@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { SITE_FILE_CORE_ERROR_REASONS, SITE_FILE_CORE_REASON_CODES, SITE_FILES_RESULT_SCHEMAS } from "@hosting-panel/contracts";
@@ -28,9 +28,9 @@ async function tempDir(): Promise<string> {
 }
 
 // The site program, byte for byte: the application's builder shares its core and changed none of it. The hash moves
-// with the core (#362: the list and the archive walk leave out a name with a control character), as does
-// fixtures/site-type-pins/files-program.php.
-const SITE_PROGRAM_SHA256 = "b390e883d64bee6e5ecfcca9e04c2e24ffbae33126397d42c5d754c02562f2ba";
+// with the core (#362: the list and the archive walk leave out a name with a control character; #419: the sweep
+// removes only the two staging names the core writes), as does fixtures/site-type-pins/files-program.php.
+const SITE_PROGRAM_SHA256 = "ebf4fd87af4a04ea182565836fc442de6776663c8b01947424520a68707bc366";
 
 describe("application files program: the argv", () => {
   const argv = buildAppStackFilesProgramArgv();
@@ -63,6 +63,16 @@ describe("application files program: the argv", () => {
     expect(program).not.toContain("import.");
     expect(program).toContain("$op === 'owner'");
     for (const op of ["list", "read", "write", "mkdir", "move", "delete"]) expect(program).toContain(`$op === '${op}'`);
+  });
+
+  it("sweeps only the two staging names the core writes, not any .htpanel-* name (#419)", () => {
+    const start = program.indexOf("function hp_op_sweep(");
+    const sweep = program.slice(start, program.indexOf("return array('removed' => $removed);", start));
+    expect(start).toBeGreaterThan(0);
+    expect(sweep).toContain("hp_sweep_own_name($name)");
+    expect(program).toContain(String.raw`preg_match('/^\.htpanel-upload-[A-Za-z0-9_-]{16,64}\.part$/D', $name) === 1`);
+    expect(program).toContain(String.raw`preg_match('/^\.htpanel-archive-[0-9a-f]{16}\.part$/D', $name) === 1`);
+    expect(sweep).not.toContain("strncmp($name, '.htpanel-', 9)");
   });
 
   it("is the site core with one more branch: the site program is byte for byte what it was", () => {
@@ -175,6 +185,26 @@ describe.skipIf(!hasPhp)("application files program under php -r", () => {
     expect(reply.ok).toBe(true);
     const owner = AppStackFilesOwnerResultSchema.parse(reply.result);
     expect(owner).toEqual({ uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
+  });
+
+  it("a sweep removes an old upload part but leaves an old .htpanel-* file of the application (#419)", async () => {
+    const root = await tempDir();
+    const old = new Date(Date.now() - 25 * 3600 * 1000);
+    const fresh = new Date(Date.now() - 2 * 3600 * 1000);
+    const part = path.join(root, ".htpanel-upload-0123456789abcdefAB_-.part");
+    const archive = path.join(root, ".htpanel-archive-00ff00ff00ff00ff.part");
+    const notes = path.join(root, ".htpanel-notes.txt");
+    const freshPart = path.join(root, ".htpanel-upload-freshAAAAAAAAAAAAA.part");
+    for (const f of [part, archive, notes, freshPart]) await writeFile(f, path.basename(f));
+    for (const f of [part, archive, notes]) await utimes(f, old, old);
+    await utimes(freshPart, fresh, fresh);
+    const reply = run(root, { op: "sweep" });
+    expect(reply.ok).toBe(true);
+    expect(reply.result).toEqual({ removed: 2 });
+    await expect(lstat(part)).rejects.toThrow();
+    await expect(lstat(archive)).rejects.toThrow();
+    expect(await readFile(notes, "utf8")).toBe(".htpanel-notes.txt");
+    expect(await readFile(freshPart, "utf8")).toBe(path.basename(freshPart));
   });
 
   it("refuses an op it does not know", async () => {
