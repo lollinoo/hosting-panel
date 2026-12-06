@@ -19,7 +19,7 @@ import {
   buildAppStackContainerCreatePayload,
 } from "../src/app-stacks/index.js";
 import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter, type InMemoryDockerSimulatorAdapterOptions } from "../src/index.js";
-import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
+import { TEST_ALLOWLIST, appStackTestPlan, appStackTestPlanV2, rehash } from "./support/app-stack-plans.js";
 
 const plan = appStackTestPlan();
 const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
@@ -798,5 +798,191 @@ describe("SimulatedAppStacks recreating one component (#352)", () => {
     await bare.prepareAppStack({ plan });
     expect(await failure(bare.createAppStackComponents({ plan, recreate: "web" }))).toMatchObject({ reason: "STACK_IMAGE_MISSING" });
     expect(bare.appStacks.appStackMutations.map((m) => m.kind)).not.toContain("pull");
+  });
+});
+
+// Issue #401: the answers the real engine gives that the simulator never did (engine.ts: the status read of a check whose
+// first run has not finished and of a container that loops, and the repair a start makes). `web` has an http check and no
+// secret file; `worker` has no check and one secret file. `checked` is a plan of the second format with one component of
+// each kind of check: `cmd` by a command, `port` by a port, `bare` by none.
+describe("SimulatedAppStacks: a check's first run, a looping component and the repair of a start (#401)", () => {
+  const cacheOf = appStackTestPlanV2().components[2]!;
+  const checked = appStackTestPlanV2({
+    components: [
+      { ...cacheOf, key: "bare" },
+      { ...cacheOf, key: "cmd", healthcheck: { kind: "exec", intervalSeconds: 10, timeoutSeconds: 3 } },
+      { ...cacheOf, key: "port", healthcheck: { kind: "tcp", port: 6379, intervalSeconds: 10, timeoutSeconds: 3 } },
+    ],
+    volumes: [],
+    ingress: [],
+  });
+  const COMMAND = { componentKey: "cmd", command: ["check-health"], intervalSeconds: 10 };
+  async function deployChecked(sim: InMemoryDockerSimulatorAdapter): Promise<void> {
+    await sim.pullAppStackImage({ plan: checked, image: cacheOf.image });
+    await sim.prepareAppStack({ plan: checked });
+    await sim.createAppStackComponents({ plan: checked });
+    for (const componentKey of ["bare", "cmd", "port"]) await sim.startAppStackComponent({ plan: checked, componentKey, secretFileContents: [] });
+  }
+  /** The status of the checked plan, with the command of `cmd` in the request, as the API sends it. */
+  const checkedStatus = async (sim: InMemoryDockerSimulatorAdapter) =>
+    Object.fromEntries((await sim.getAppStackStatus({ ...ref, healthCommands: [COMMAND] })).components.map((c) => [c.componentKey, c]));
+
+  const status = async (sim: InMemoryDockerSimulatorAdapter) => Object.fromEntries((await sim.getAppStackStatus(ref)).components.map((c) => [c.componentKey, c]));
+  const restarts = (sim: InMemoryDockerSimulatorAdapter) => sim.appStacks.appStackMutations.filter((m) => m.kind === "container_restart").map((m) => m.name);
+  const startWorker = (sim: InMemoryDockerSimulatorAdapter) => sim.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: [SECRET] });
+  const startWeb = (sim: InMemoryDockerSimulatorAdapter) => sim.startAppStackComponent({ plan, componentKey: "web", secretFileContents: [] });
+  /** Both ways the simulator holds secrets: in memory, and as real files in a folder. */
+  const both = () => [simulator(), simulator({ secretsRootDir: tempDir() })];
+
+  it("a command check marked not_run is unhealthy with the probe not_run on a running component, as the engine answers; the others are as they were", async () => {
+    const sim = simulator();
+    await deployChecked(sim);
+    sim.appStacks.setAppStackComponentProbe(ID, "cmd", "not_run");
+    const marked = await checkedStatus(sim);
+    expect(marked.cmd).toMatchObject({ componentKey: "cmd", state: "running", health: "unhealthy", probe: "not_run", exitCode: null });
+    expect(marked.port).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    expect(marked.bare).toMatchObject({ state: "running", health: "healthy", probe: "none" });
+    expect(AppStackStatusIpcResultSchema.safeParse(await sim.getAppStackStatus({ ...ref, healthCommands: [COMMAND] })).success).toBe(true);
+    // The mark is the same kind of test hook as passed and failed: the last one set is the answer.
+    sim.appStacks.setAppStackComponentProbe(ID, "cmd", "passed");
+    expect((await checkedStatus(sim)).cmd).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    sim.appStacks.setAppStackComponentProbe(ID, "cmd", "failed");
+    expect((await checkedStatus(sim)).cmd).toMatchObject({ state: "running", health: "unhealthy", probe: "failed" });
+  });
+
+  it("not_run is refused for a component whose check is not a command, and for one that is not there: the answers stay as they were", async () => {
+    // The engine answers it for a command check only: a port probe is passed or failed, and no check is none.
+    const sim = simulator();
+    await deploy(sim);
+    expect(() => sim.appStacks.setAppStackComponentProbe(ID, "web", "not_run")).toThrow("does not check by a command");
+    expect(() => sim.appStacks.setAppStackComponentProbe(ID, "worker", "not_run")).toThrow("does not check by a command");
+    expect(() => sim.appStacks.setAppStackComponentProbe(ID, "ghost", "not_run")).toThrow("No simulated component ghost");
+    const read = await status(sim);
+    expect(read.web).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    // A component whose check is none answers none, whatever a test marked, as for failed.
+    expect(read.worker).toMatchObject({ state: "running", health: "healthy", probe: "none" });
+
+    const ported = simulator();
+    await deployChecked(ported);
+    expect(() => ported.appStacks.setAppStackComponentProbe(ID, "port", "not_run")).toThrow("does not check by a command");
+    expect((await checkedStatus(ported)).port).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    // The other two outcomes are still accepted for any component.
+    expect(() => ported.appStacks.setAppStackComponentProbe(ID, "port", "failed")).not.toThrow();
+    expect((await checkedStatus(ported)).port).toMatchObject({ health: "unhealthy", probe: "failed" });
+  });
+
+  it("a looping component reads restarting, unhealthy, check not run; the others are as they were", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    sim.appStacks.loopAppStackComponent(ID, "worker");
+    const read = await status(sim);
+    expect(read.worker).toMatchObject({ componentKey: "worker", state: "restarting", health: "unhealthy", probe: "not_run", exitCode: null });
+    expect(read.web).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    expect(AppStackStatusIpcResultSchema.safeParse(await sim.getAppStackStatus(ref)).success).toBe(true);
+    expect(sim.appStacks.getAppStackSnapshot(ID)?.containers.worker?.state).toBe("restarting");
+  });
+
+  it("marking a component that is missing or not running as looping is refused, like a crash of a missing one", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    expect(() => sim.appStacks.loopAppStackComponent(ID, "ghost")).toThrow("No simulated component ghost");
+    sim.appStacks.crashAppStackComponent(ID, "web");
+    expect(() => sim.appStacks.loopAppStackComponent(ID, "web")).toThrow("not running");
+    expect((await status(sim)).web).toMatchObject({ state: "exited", health: "stopped", probe: "not_run" });
+  });
+
+  it("a terminal opens on a looping container, as the engine does for any container Docker reports running, and is refused on one that is not running", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const open = (componentKey: string, n: number) =>
+      sim.openAppStackTerminal({ sessionId: `term_${String(n).padStart(32, "0")}`, ...ref, componentKey });
+    sim.appStacks.loopAppStackComponent(ID, "worker");
+    expect(await open("worker", 1)).toMatchObject({ containerName: `hp_app_${ID}_worker` });
+    expect(await open("web", 2)).toMatchObject({ containerName: `hp_app_${ID}_web` });
+    // A container that is not running has none, looping or not.
+    sim.appStacks.crashAppStackComponent(ID, "web");
+    await expect(open("web", 3)).rejects.toMatchObject({ code: "NOT_FOUND", message: "The component is not running" });
+    await expect(open("ghost", 4)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("Docker keeps a looping container running: a dependent starts on it and a stop stops it", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    sim.appStacks.crashAppStackComponent(ID, "worker");
+    sim.appStacks.loopAppStackComponent(ID, "web");
+    // worker depends on web: the engine only asks that web's Running flag is true, and it is while web loops.
+    expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "started" });
+    const stopped = await sim.stopAppStack(ref);
+    expect(stopped.components.map((c) => [c.componentKey, c.outcome]).sort()).toEqual([["web", "stopped"], ["worker", "stopped"]]);
+    expect(await status(sim)).toMatchObject({ web: { state: "exited", health: "stopped" }, worker: { state: "exited", health: "stopped" } });
+  });
+
+  it.each([
+    ["in memory", () => simulator()],
+    ["with real secret files", () => simulator({ secretsRootDir: tempDir() })],
+  ])("a start on a looping component that has secret files restarts it and answers restarted (%s)", async (_name, make) => {
+    const sim = make();
+    await deploy(sim);
+    sim.appStacks.loopAppStackComponent(ID, "worker");
+    const before = sim.appStacks.appStackMutations.length;
+    expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "restarted" });
+    expect(sim.appStacks.appStackMutations.slice(before)).toEqual([{ kind: "container_restart", name: `hp_app_${ID}_worker` }]);
+    expect((await status(sim)).worker).toMatchObject({ state: "running", health: "healthy" });
+    // It runs again: the next start is the plain answer.
+    expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "already_running" });
+    expect(restarts(sim)).toHaveLength(1);
+  });
+
+  it.each([
+    ["in memory", () => simulator()],
+    ["with real secret files", () => simulator({ secretsRootDir: tempDir() })],
+  ])("a start on a running component that lost its secret files restarts it and writes them again (%s)", async (_name, make) => {
+    const sim = make();
+    await deploy(sim);
+    await sim.appStacks.dropAppStackComponentSecretFiles(ID, "worker");
+    // The loss is not in a status read: the container runs.
+    expect((await status(sim)).worker).toMatchObject({ state: "running", health: "healthy" });
+    expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "restarted" });
+    expect(restarts(sim)).toEqual([`hp_app_${ID}_worker`]);
+    expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "already_running" });
+    expect(restarts(sim)).toHaveLength(1);
+  });
+
+  it("the secret files are really gone from the folder after the hook, and a start writes them back", async () => {
+    const root = tempDir();
+    const sim = simulator({ secretsRootDir: root });
+    await deploy(sim);
+    const file = path.join(root, `app_${ID}__worker`, "shared_key");
+    expect(existsSync(file)).toBe(true);
+    await sim.appStacks.dropAppStackComponentSecretFiles(ID, "worker");
+    expect(existsSync(file)).toBe(false);
+    await startWorker(sim);
+    expect(readFileSync(file, "utf8")).toBe(SECRET.content);
+  });
+
+  it("any other running component stays already_running and changes nothing", async () => {
+    for (const sim of both()) {
+      await deploy(sim);
+      const before = sim.appStacks.appStackMutations.length;
+      expect(await startWeb(sim)).toEqual({ componentKey: "web", outcome: "already_running" });
+      expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "already_running" });
+      expect(sim.appStacks.appStackMutations).toHaveLength(before);
+      // The engine repairs a start for secret files only: a component without any is left as it is, looping or not.
+      sim.appStacks.loopAppStackComponent(ID, "web");
+      await sim.appStacks.dropAppStackComponentSecretFiles(ID, "web");
+      expect(await startWeb(sim)).toEqual({ componentKey: "web", outcome: "already_running" });
+      expect(sim.appStacks.appStackMutations).toHaveLength(before);
+      expect(sim.appStacks.getAppStackSnapshot(ID)?.containers.web?.state).toBe("restarting");
+    }
+  });
+
+  it("an explicit restart of a looping component runs it again, and a start of a component that is not running starts it", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    sim.appStacks.loopAppStackComponent(ID, "worker");
+    expect(await sim.restartAppStackComponent({ plan, componentKey: "worker", secretFileContents: [SECRET] })).toEqual({ componentKey: "worker", outcome: "restarted" });
+    expect((await status(sim)).worker).toMatchObject({ state: "running", health: "healthy" });
+    sim.appStacks.crashAppStackComponent(ID, "worker");
+    expect(await startWorker(sim)).toEqual({ componentKey: "worker", outcome: "started" });
   });
 });
