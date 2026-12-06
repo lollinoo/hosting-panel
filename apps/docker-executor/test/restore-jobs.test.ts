@@ -1,6 +1,6 @@
 import { chmod, lstat, mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -374,6 +374,136 @@ describe("restore-jobs strip_db_qual (R88/R91)", () => {
     ["a header cut at the end of the dump", `${HDR} t1 AFTER INSERT\n`],
   ])("fails closed on a trigger header with %s", (_label, dump) => {
     expect(runStrip(DB, dump).status).not.toBe(0);
+  });
+});
+
+// Runs the files script for a site whose files live under `root` (the `W` of the script), with `mv` recorded instead of run
+// (`mv --exchange` needs a newer coreutils than a host may have; the plan's own `mv -Tf` still runs) and `sync` a no-op.
+// Each recorded call is its argument list, so a name's tabs are read back exactly.
+const HP_H = "0123456789abcdef0123456789abcdef";
+function runFilesScript(root: string, step: "switch" | "undo"): { status: number | null; stderr: string; calls: string[][] } {
+  const bin = createTempDir();
+  const log = path.join(bin, "mv.log");
+  writeFileSync(path.join(bin, "mv"), `#!/bin/sh\ncase "$1" in -Tf) exec /bin/mv "$@" ;; esac\nprintf '%s\\037' "$@" >> "${log}"; printf '\\n' >> "${log}"\n`);
+  writeFileSync(path.join(bin, "sync"), "#!/bin/sh\nexit 0\n");
+  chmodSync(path.join(bin, "mv"), 0o755);
+  chmodSync(path.join(bin, "sync"), 0o755);
+  writeFileSync(log, "");
+  const type = { ...WP, def: { ...WP.def, files: { ...WP.def.files, mountPath: root } } };
+  const r = spawnSync("sh", ["-c", buildRestoreFilesScript(type)], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HP_H, HP_STEP: step },
+  });
+  const calls = readFileSync(log, "utf8")
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => l.split("\x1f").slice(0, -1));
+  return { status: r.status, stderr: r.stderr, calls };
+}
+
+describe("restore-jobs files script reads a name's tabs back exactly", () => {
+  // At the root, in wp-content and in mu-plugins; a name that starts, ends or holds two tabs, and one whose stripped name is
+  // also a name of the site.
+  const BOTH = [
+    "\tlead.php",
+    "trail.php\t",
+    "\t\tboth\t\t",
+    "in\t\tside.txt",
+    "index.php",
+    "index.php\t",
+    "wp-content/tail\t",
+    "wp-content/\tlead",
+    "wp-content/mu-plugins/mu\t",
+  ];
+  const ONLY_LIVE = "only-live\t"; // an O line
+  const ONLY_BACKUP = "\tonly-backup"; // an I line
+  const sorted = (calls: string[][]) => calls.map((c) => c.join("\x1f")).sort();
+
+  function seed(root: string): { live: string; backup: string } {
+    const live = root;
+    const backup = path.join(root, `.hp_rs_${HP_H}`, "c", "files");
+    for (const base of [live, backup]) mkdirSync(path.join(base, "wp-content", "mu-plugins"), { recursive: true });
+    for (const name of BOTH) for (const base of [live, backup]) writeFileSync(path.join(base, name), name);
+    writeFileSync(path.join(live, ONLY_LIVE), "live");
+    writeFileSync(path.join(backup, ONLY_BACKUP), "backup");
+    return { live, backup };
+  }
+
+  it("moves each name of the plan as the plan wrote it, in the switch", () => {
+    const root = createTempDir();
+    const { live, backup } = seed(root);
+    const run = runFilesScript(root, "switch");
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(sorted(run.calls)).toEqual(
+      sorted([
+        ...BOTH.map((n) => ["--exchange", "-T", path.join(backup, n), path.join(live, n)]),
+        ["-T", path.join(backup, ONLY_BACKUP), path.join(live, ONLY_BACKUP)],
+        ["-T", path.join(live, ONLY_LIVE), path.join(backup, ONLY_LIVE)],
+      ]),
+    );
+  });
+
+  it("puts each name of the plan back as the plan wrote it, in the undo", () => {
+    const root = createTempDir();
+    const { live, backup } = seed(root);
+    // The plan a switch wrote, with an inode that is not the live file's: every exchange is undone.
+    const plan = [...BOTH.map((n) => `X\t1\t${n}`), `I\t-\t${ONLY_BACKUP}`, `O\t-\t${ONLY_LIVE}`].join("\n") + "\n";
+    // After the switch the live side holds the moved files: the backup side's O and I names are where the plan sent them.
+    writeFileSync(path.join(live, ONLY_BACKUP), "moved");
+    writeFileSync(path.join(backup, ONLY_LIVE), "moved");
+    rmSync(path.join(backup, ONLY_BACKUP));
+    rmSync(path.join(live, ONLY_LIVE));
+    writeFileSync(path.join(root, `.hp_rs_${HP_H}`, "c", "plan"), plan);
+    const run = runFilesScript(root, "undo");
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(sorted(run.calls)).toEqual(
+      sorted([
+        ...BOTH.map((n) => ["--exchange", "-T", path.join(backup, n), path.join(live, n)]),
+        ["-T", path.join(live, ONLY_BACKUP), path.join(backup, ONLY_BACKUP)],
+        ["-T", path.join(backup, ONLY_LIVE), path.join(live, ONLY_LIVE)],
+      ]),
+    );
+  });
+
+  it("splits the plan lines without a tab in IFS: a read there strips the edge tabs of the last field", () => {
+    expect(RESTORE_FILES_SCRIPT).not.toContain("IFS=\"$(printf '\\t')\" read");
+    expect(RESTORE_FILES_SCRIPT.match(/IFS= read -r l; do/g)).toHaveLength(2);
+  });
+});
+
+// Runs one of the database script's name checks (check_prefix, validate_dbs_file) on a value; the script runs under the
+// image's sh, whose echo reads backslash escapes (a `\c` cuts the line there).
+function runNameCheck(fn: "check_prefix" | "validate_dbs_file", value: string): number | null {
+  const lines = RESTORE_DB_SCRIPT.split("\n");
+  const start = lines.findIndex((l) => l.startsWith(`${fn}() {`));
+  const end = lines[start]!.endsWith("}") ? start : lines.indexOf("}", start);
+  const body = lines.slice(start, end + 1).join("\n");
+  const dir = createTempDir();
+  writeFileSync(path.join(dir, "dbs"), `${value}\n`);
+  const prefix = fn === "check_prefix" ? value : "wp_0123456789ab";
+  return spawnSync("sh", ["-c", `${body}\n${fn}`], { encoding: "utf8", env: { ...process.env, HP_PREFIX: prefix, S: dir } }).status;
+}
+
+describe("restore-jobs database name checks read a name as it is", () => {
+  const PREFIX = "wp_0123456789ab";
+  it.each([
+    ["check_prefix", PREFIX, 0],
+    ["check_prefix", `${PREFIX}\\cx`, RESTORE_EXIT_INVALID_DB_NAME],
+    ["check_prefix", `${PREFIX}\\n`, RESTORE_EXIT_INVALID_DB_NAME],
+    ["validate_dbs_file", PREFIX, 0],
+    ["validate_dbs_file", `${PREFIX}_site`, 0],
+    ["validate_dbs_file", `${PREFIX}_site\\cx`, RESTORE_EXIT_INVALID_DB_NAME],
+    ["validate_dbs_file", `${PREFIX}\\c`, RESTORE_EXIT_INVALID_DB_NAME],
+  ] as const)("%s on %j exits %i", (fn, value, expected) => {
+    expect(runNameCheck(fn, value)).toBe(expected);
+  });
+
+  it("writes no name with echo, which reads backslash escapes", () => {
+    for (const script of [RESTORE_DB_SCRIPT, RESTORE_FILES_SCRIPT, RESTORE_FETCH_SCRIPT, RESTORE_FETCH_FILES_SCRIPT]) {
+      expect(script).not.toMatch(/\becho\b/);
+    }
   });
 });
 
