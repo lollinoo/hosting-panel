@@ -838,7 +838,8 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
         await drain();
         expect((await app.tlsPublish.converge()).status).toBe("converged");
         expect(await versionRow(versionId)).toMatchObject({ status: "active" });
-        expect((await inventory()).entries).toHaveLength(1);
+        // The moved address has left what the version is published for; the kept one stays.
+        expect((await inventory()).entries).toEqual([{ versionId, assignedHosts: ["hotel.it"] }]);
         expect((await app.tlsPublish.converge()).status).toBe("idle");
       });
     });
