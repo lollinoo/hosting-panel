@@ -68,11 +68,11 @@ describe("the card sits on a border, with no shadow", () => {
     for (const list of [content, footer, classesOf(renderToStaticMarkup(h(CardHeader, null)), "div")]) expect(list).not.toContain("p-6");
   });
 
-  it("sets the title at the section size, which carries its weight, and the description at the caption size in the muted colour", () => {
+  it("sets the title at the section size with an explicit weight, and the description at the caption size in the muted colour", () => {
     const title = classesOf(renderToStaticMarkup(h(CardTitle, null, "T")), "h3");
     expect(title).toContain("text-section");
     expect(title).toContain("text-foreground");
-    expect(title).not.toContain("font-semibold");
+    expect(title).toContain("font-semibold");
     expect(title).not.toContain("leading-none");
     const description = classesOf(renderToStaticMarkup(h(CardDescription, null, "D")), "p");
     expect(description).toContain("text-caption");
@@ -86,6 +86,14 @@ describe("the card sits on a border, with no shadow", () => {
     expect(list).toContain("text-down");
     expect(list).not.toContain("text-foreground");
     expect(list).toContain("text-section");
+  });
+
+  // `cn` reads text-section as a size, so a caller's size drops it, and the weight it carries goes with it.
+  it("keeps the title's weight when a caller sets another size", () => {
+    const list = classesOf(renderToStaticMarkup(h(CardTitle, { className: "text-base" }, "T")), "h3");
+    expect(list).toContain("text-base");
+    expect(list).not.toContain("text-section");
+    expect(list).toContain("font-semibold");
   });
 });
 
@@ -126,7 +134,6 @@ describe("the table", () => {
     const list = classesOf(markup, "th");
     for (const token of ["h-9", "px-3", "text-label", "text-muted-2", "text-left", "align-middle"]) expect(list, token).toContain(token);
     expect(list).not.toContain("text-muted-foreground");
-    expect(list).not.toContain("font-medium");
     expect(list).not.toContain("h-10");
   });
 
@@ -168,6 +175,19 @@ describe("the table", () => {
     expect(list).toContain("text-muted");
     expect(list).not.toContain("text-sm");
     expect(list).not.toContain("text-muted-foreground");
+  });
+
+  it("keeps a head cell's weight when a caller sets another size, and its size when a caller sets the alignment", () => {
+    const head = (className: string) =>
+      classesOf(renderToStaticMarkup(h(Table, null, h(TableHeader, null, h(TableRow, null, h(TableHead, { className }, "x"))))), "th");
+    const aligned = head("text-right");
+    expect(aligned).toContain("text-right");
+    expect(aligned).toContain("text-label");
+    expect(aligned).toContain("font-medium");
+    const resized = head("text-body");
+    expect(resized).toContain("text-body");
+    expect(resized).not.toContain("text-label");
+    expect(resized).toContain("font-medium");
   });
 
   it("lets a caller's class win over a row's own border colour", () => {

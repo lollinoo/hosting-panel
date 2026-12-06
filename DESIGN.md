@@ -352,14 +352,14 @@ A card groups a block of content on the page: a form, a set of facts, a short li
 |---|---|
 | Card | `rounded-lg border bg-surface text-foreground` |
 | CardHeader | `flex flex-col space-y-1.5 p-5` |
-| CardTitle | `text-section text-foreground` |
+| CardTitle | `text-section font-semibold text-foreground` |
 | CardDescription | `text-caption text-muted` |
 | CardContent | `p-5 pt-0` |
 | CardFooter | `flex items-center p-5 pt-0` |
 
 - **Borders, not shadows.** A card is told apart from the page by its `border` and by `bg-surface` on the `bg` ground. It carries no `shadow-*` class.
 - **Padding is 20 px (`p-5`)** on the header, the content and the footer. The content and the footer have no top padding (`pt-0`), so they sit under the header at the header's own spacing.
-- **Text.** The title is `text-section`, which carries weight 600, so the card sets no `font-*`. The description is `text-caption` in `muted`. A caller's own `className` wins, so a title can take another text colour.
+- **Text.** The title is `text-section` (15 px) with `font-semibold` written beside it. `text-section` carries weight 600 already, but `cn` reads it as a size, so a caller that sets another size (`text-base`) removes it, and the weight with it. The explicit `font-semibold` keeps the title bold then. The description is `text-caption` in `muted`. A caller's own `className` wins, so a title can take another text colour or size.
 - **States.** A card has none. Something that acts on a click is a button or a link inside it.
 
 ### Table
@@ -372,13 +372,13 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
 |---|---|
 | Table | `w-full caption-bottom text-table` |
 | TableHeader | `bg-surface-2 [&_tr]:border-b [&_tr]:border-border [&_tr]:hover:bg-transparent` |
-| TableHead | `h-9 px-3 text-left align-middle text-label text-muted-2` |
+| TableHead | `h-9 px-3 text-left align-middle text-label font-medium text-muted-2` |
 | TableRow | `border-b border-border-soft transition-colors hover:bg-hover data-[state=selected]:bg-accent-soft` |
 | TableCell | `px-3 py-2.5 align-middle` |
 | TableFooter | `border-t bg-surface-2 font-medium [&>tr]:last:border-b-0` |
 | TableCaption | `mt-4 text-caption text-muted` |
 
-- **Header.** The head row sits on `surface-2`, with a `border` under it, which is a stronger line than the soft dividers between rows. It does not take the hover fill: `[&_tr]:hover:bg-transparent` keeps it still. Head cells are 36 px tall, in the label size (`text-label`, weight 500) and `muted-2`.
+- **Header.** The head row sits on `surface-2`, with a `border` under it, which is a stronger line than the soft dividers between rows. It does not take the hover fill: `[&_tr]:hover:bg-transparent` keeps it still. Head cells are 36 px tall, in the label size (`text-label`) with `font-medium` written beside it, and `muted-2`. As with the card title, the explicit weight keeps a head at 500 when a caller sets another size and `cn` removes `text-label`.
 - **Rows.** The divider between rows is `border-border-soft` (see "Shape and space"). The body's last row has no divider (`[&_tr:last-child]:border-0`).
 - **States of a row.**
   - Rest: the soft divider, on the ground the table sits on.
