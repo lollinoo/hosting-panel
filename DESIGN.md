@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Step 1 is done: the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1 and 2 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -274,7 +274,7 @@ Status: the radius and the border colour are built in step 1. The control height
 
 ## Components
 
-Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill and the badge, and the page parts (page header, panel, task tile, facts, alert row, key and meter). Until the others are restyled they follow the new palette through the shadcn names.
+Status: built in step 2, except the terminal (step 5). The step restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill and the badge, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -290,6 +290,9 @@ Added:
 | AlertRow | A status pill, one sentence, and a single "what to do" link. Props: `tone`, `status`, `children`, `action?` (`{ href, label }`). | Built in step 2 |
 | Kbd | A keyboard key. Props: `children`, `className?`. | Built in step 2 |
 | Meter | A thin bar for a level, such as disk or memory use, coloured by threshold: neutral, then `warn`, then `down`. Props: `value`, `label`, `warnAt?` (80), `downAt?` (90), `showValue?` (true). | Built in step 2 |
+| EmptyState | A dashed block that says what is missing and offers the one action that fills it. Props: `title`, `body?`, `icon?`, `action?`. | Built in step 2 |
+| LoadingState | A busy ring and a word, so an area waiting for data is never blank. Props: `label`. | Built in step 2 |
+| ErrorState | A block that says what failed and what to do, announced as an alert. Props: `title`, `body`, `action?`. The shared `LoadError` renders it. | Built in step 2 |
 | Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
 
 ### Button
@@ -654,6 +657,61 @@ A thin bar for a **level**: how full a disk is, how much memory is in use. Progr
 - **A status colour is a threshold, not a state.** The fill goes `warn` and `down` by value, so it says the level is high in colour, and the percent beside it says the number. It never uses `busy` or the accent.
 - **States.** None: a meter is a reading.
 - **Contrast.** Each fill on the track is held to 3:1 in both themes (see "Contrast rules").
+
+## States
+
+Status: built in step 2. Three parts in one file, `apps/web/src/components/ui/states.tsx`: `EmptyState`, `LoadingState` and `ErrorState`. `apps/web/test/ui-states.test.ts` pins their markup and classes.
+
+Next to showing its data, a page or a panel can be in one of three other states: there is nothing to show yet, the data is on its way, or it could not be read. Each has one look, so the same situation reads the same on every page and for both roles.
+
+| State | Use it when | Says | Look |
+|---|---|---|---|
+| Empty | A list, a table or a panel has nothing in it, and the read worked. | What is missing, and the one action that fills it. | A dashed block with an optional quiet chip. |
+| Loading | The data is not here yet. | A busy ring and a word. It never leaves an area blank. | A ring and a label, with no box. |
+| Error | The data could not be read, or the thing could not be done. | What failed and what to do about it. It does not apologise. | A solid block with a `down` chip, announced as an alert. |
+
+- **A failed read is an error, never an empty state.** An empty list says there is nothing. A list the panel could not read says that it could not read it. Showing the second as the first would tell someone their data is gone.
+- **Server components, with no words of their own.** None has `"use client"` or state. The caller passes every word, taken from the console's texts (`src/i18n`), in both languages. `title` and `body` take a `ReactNode`, and the loading `label` is a `string`.
+- **Pages adopt them in their page-group step.** Until then pages keep what they have, except `LoadError`, which is already the error state (see below).
+- **Contrast.** The pairs the states use are held in both themes by `theme-contrast.test.ts` (see "Contrast rules"): `idle` on `idle-bg`, `down` on `down-bg`, `busy` and `muted` on the page grounds.
+
+### Empty and error: the shared block
+
+An empty and an error state are one pattern, a centred block, and differ in a few classes.
+
+| Part | Classes |
+|---|---|
+| Block, a `div` | `flex flex-col items-center gap-1 rounded-lg border bg-surface px-6 py-10 text-center` |
+| Icon chip, a `span`, only when there is an icon | `mb-2 flex size-9 items-center justify-center rounded-full`, holding the icon at `size-4` with `aria-hidden="true"` |
+| Title, a `p` | `text-section font-semibold text-foreground` |
+| Body, a `p`, optional in an empty state | `max-w-prose text-body text-muted` |
+| Action, a `div`, only when there is one | `mt-3` |
+
+| | Empty | Error |
+|---|---|---|
+| Block, besides the above | `border-dashed` | `role="alert"` |
+| Chip | `bg-idle-bg text-idle`, and only when the caller passes `icon` (a `LucideIcon`) | `bg-down-bg text-down`, always, holding lucide's `CircleAlert` |
+| Body | optional | required |
+
+- **The title is a paragraph, not a heading.** A state sits inside a panel or a page whose heading level it cannot know, and a wrong level is worse than none. `LoadError` shows it: it renders inside the site layout, which already has the site's name as its `h1`.
+- **The weight is written beside the size,** `text-section font-semibold`, for the reason given under "Card". `ui-states.test.ts` checks it.
+- **The body is capped at `max-w-prose`,** so a long sentence in a wide panel stays readable. The block itself fills the width it is given.
+- **The chip is never the message.** The icon is decoration and hidden from a screen reader. The title and the body say what happened, so the state is words first (see "Principles").
+- **The action is the caller's:** a button or a link, such as "Add a site" in an empty state or "Try again" in an error. An error that has nothing the person can do says so in its body and leaves the action out.
+- **Dashed is for empty.** The dashed edge reads as a place waiting to be filled. An error is a solid block, because something happened.
+
+### Loading
+
+The state of an area waiting for its data: a ring and a label in a row, centred, with room around it (`flex items-center justify-center gap-2 px-6 py-10 text-body text-muted`). It is not a box, so it sits in a panel body, a table's place or a page area without a second border.
+
+- **The ring is the busy tone,** the colour of the status pill's busy dot, drawn as a ring with one open quarter so that its turning shows: `size-3.5 animate-spin rounded-full border-2 border-busy border-t-transparent`. It is decoration (`aria-hidden`), and the label carries the meaning.
+- **It stands still for a person who asked for less motion:** `motion-reduce:animate-none`. The label stays, so the state still says that work is under way.
+- **It is a polite status.** The row has `role="status"` and `aria-live="polite"`, so a screen reader hears the label without being interrupted.
+- **The label says what is loading** ("Loading sites"), from the caller.
+
+### LoadError
+
+`apps/web/src/components/shared/load-error.tsx`. The notice the pages show when the panel could not read what they need. It is the error state with `m.shell.loadErrorTitle` and `m.shell.loadErrorBody`, takes `LoadError({ m })` and keeps `role="alert"`. It draws no box of its own, so it fills the width it is given, and its title is a paragraph, not an `h1`.
 
 ## Raw colours
 
