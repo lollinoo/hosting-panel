@@ -2,6 +2,10 @@
 @import "tw-animate-css";
 @import "./tokens.css";
 
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--hp-border); }
+}
+
 @theme {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);

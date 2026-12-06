@@ -30,6 +30,13 @@ describe("the generated token CSS", () => {
     expect(read("src/app/globals.css")).toContain('@import "./tokens.css";');
   });
 
+  it("paints a plain border with --hp-border, which Tailwind 4 would leave to the text colour", () => {
+    const css = read("src/app/globals.css");
+    expect(css).toMatch(
+      /@layer base\s*\{\s*\*,\s*::after,\s*::before,\s*::backdrop,\s*::file-selector-button\s*\{\s*border-color:\s*var\(--hp-border\);\s*\}\s*\}/,
+    );
+  });
+
   it.each(TOKEN_NAMES)("%s is a Tailwind colour", (n) => {
     expect(tokenCss()).toContain(`--color-${n}: var(--hp-${n});`);
   });
