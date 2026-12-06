@@ -87,6 +87,8 @@ Se il pannello si ferma durante un'importazione, al riavvio la ripresa delle ope
 
 La copia preventiva viene chiusa dalla ripresa solo se il suo passo era `running` o `unknown`; un passo ancora `pending` vuol dire `skipped` (`R164.5.2`).
 
+Un passo `database` o `switch` ancora `running` o `unknown` non si chiude subito (issue #429): la risposta a un lavoro lungo si è persa al limite d'attesa del client, ma il lavoro può girare ancora, e la coppia di annullamento è di un altro tipo, che il blocco dell'executor non rifiuta. La ripresa risponde «in attesa», lascia l'operazione `unknown` e il sito bloccato, e non manda nulla finché dall'inizio del passo (`startedAt`) non è passato il tempo che le sue chiamate possono aver usato, ciascuna dentro l'attesa del client, più il limite dell'ultimo lavoro: `database` = attesa di `db.import` + attesa di `db.import-load` + limite di `db.import-load`; `switch` = attesa di `import.switch` + attesa di `db.import` + attesa di `wordpress.import-finalize` + limite di `wordpress.import-finalize`. Un passo `pending`, `skipped` o già chiuso si chiude subito, come sopra.
+
 ### 2.4 La superficie chiusa dell'helper: otto operazioni
 
 L'helper dei file riceve otto operazioni nuove, nell'enum zod di `packages/contracts/src/ipc-schemas.ts`. Nessuna accetta un percorso libero: lavorano solo dentro `.htpanel-import/` e sulle due «caselle» (`slot`) fisse `archive` e `dump`.
