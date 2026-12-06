@@ -87,6 +87,13 @@ describe("the alert", () => {
     expect(classesOf(renderToStaticMarkup(h(AlertDescription, null, "D")), "div")).toContain("text-body");
   });
 
+  it("has a title that takes its size and line height from the alert, and no tight leading or tracking of its own", () => {
+    const title = classesOf(renderToStaticMarkup(h(AlertTitle, null, "T")), "h5");
+    expect(title).toContain("mb-1");
+    expect(title.some((c) => c === "leading-none" || c.startsWith("tracking-"))).toBe(false);
+    expect(title.some((c) => /^text-/.test(c))).toBe(false);
+  });
+
   it("is written once per tone: the legacy names are the same strings, not copies", () => {
     const src = source("alert.tsx");
     for (const tone of ["ok", "warn", "down", "idle"]) {

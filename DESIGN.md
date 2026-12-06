@@ -29,7 +29,7 @@ Where each part lives:
 
 ## Principles
 
-1. **Status is a word plus a colour.** Each status keeps the word the panel uses for it today ("Online", "Setting up", "Problem", "Stopped"…) and takes one of five tones: `ok` (working), `warn` (needs someone's attention), `down` (failed or broken), `busy` (the panel is working on it: wait) and `idle` (not in use, or not known). A state the panel could not check is never shown as failed. Status is never a colour alone and never an icon alone. Which tone each status takes is decided page group by page group.
+1. **Status is a word plus a colour.** Each status keeps the word the panel uses for it today ("Online", "Setting up", "Problem", "Stopped"…) and takes one of five tones: `ok` (working), `warn` (needs someone's attention, or the panel could not tell: an `unknown` status is `warn`), `down` (failed or broken), `busy` (the panel is working on it: wait) and `idle` (not in use, at rest). A state the panel could not check is never shown as failed. Status is never a colour alone and never an icon alone. Which tone each status takes is decided page group by page group.
 2. **Every alert says what to do next,** with one link to the place where it can be done.
 3. **Dense but calm.** The body text is 14 px. Lists are tables, and cards are used only for task tiles and key facts. There are no decorative shadows or gradients.
 4. **One accent, for "you are here" and "do this".** It marks the current place, the primary action and links. It is never used to show a status.
@@ -57,24 +57,24 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `bg` | `bg-bg` | `--hp-bg` | `#F5F6F8` | Page ground |
 | `chrome` | `bg-chrome` | `--hp-chrome` | `#FFFFFF` | Sidebar, top bar |
 | `surface` | `bg-surface` | `--hp-surface` | `#FFFFFF` | Panels, inputs, buttons |
-| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads, search field |
+| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads and footers, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#F0F2F5` | Hovered nav rows, hovered menu items and rows |
 | `border` | `border-border` | `--hp-border` | `#E2E5EA` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
 | `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#CDD2DA` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#15181D` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#3D4450` | Nav items |
-| `muted` | `text-muted` | `--hp-muted` | `#4F5866` | Secondary text, subtitles |
-| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#5B6472` | Captions, table heads, breadcrumbs |
+| `muted` | `text-muted` | `--hp-muted` | `#4F5866` | Secondary text, subtitles, captions |
+| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#5B6472` | Labels: table heads, fact labels, tags, breadcrumbs |
 | `faint` | `text-faint` | `--hp-faint` | `#6B7380` | Sidebar group labels, nav icons (on `chrome` and `surface` only) |
 | `ok` | `text-ok` | `--hp-ok` | `#126B3E` | Working, Online: text and dot |
 | `ok-bg` | `bg-ok-bg` | `--hp-ok-bg` | `#E6F4EC` | Working, Online: pill ground |
-| `warn` | `text-warn` | `--hp-warn` | `#8F4D00` | Attention, Being connected: text and dot |
-| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `#FDF1E1` | Attention, Being connected: pill ground |
+| `warn` | `text-warn` | `--hp-warn` | `#8F4D00` | Attention, Being connected, Not checked: text and dot |
+| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `#FDF1E1` | Attention, Being connected, Not checked: pill ground |
 | `down` | `text-down` | `--hp-down` | `#B42326` | Down, failed, destructive: text, dot and destructive button |
 | `down-bg` | `bg-down-bg` | `--hp-down-bg` | `#FCE9E9` | Down, failed: pill ground |
-| `idle` | `text-idle` | `--hp-idle` | `#4F5866` | Not in use, Stopped, not checked: text and dot |
-| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `#EEF0F3` | Not in use, Stopped, not checked: pill ground |
+| `idle` | `text-idle` | `--hp-idle` | `#4F5866` | Not in use, Stopped: text and dot |
+| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `#EEF0F3` | Not in use, Stopped: pill ground |
 | `busy` | `text-busy` | `--hp-busy` | `#4F5866` | Setting up, Updating: text and ring (the dot is a ring) |
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
@@ -90,24 +90,24 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `bg` | `bg-bg` | `--hp-bg` | `#10141C` | Page ground |
 | `chrome` | `bg-chrome` | `--hp-chrome` | `#0C1018` | Sidebar, top bar |
 | `surface` | `bg-surface` | `--hp-surface` | `#161B25` | Panels, inputs, buttons |
-| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads, search field |
+| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads and footers, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#1C2331` | Hovered nav rows, hovered menu items and rows |
 | `border` | `border-border` | `--hp-border` | `#262E3D` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
 | `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#364055` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#E8ECF3` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#C9D0DC` | Nav items |
-| `muted` | `text-muted` | `--hp-muted` | `#A9B2C3` | Secondary text, subtitles |
-| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#A9B2C3` | Captions, table heads, breadcrumbs |
+| `muted` | `text-muted` | `--hp-muted` | `#A9B2C3` | Secondary text, subtitles, captions |
+| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#A9B2C3` | Labels: table heads, fact labels, tags, breadcrumbs |
 | `faint` | `text-faint` | `--hp-faint` | `#8A94A6` | Sidebar group labels, nav icons (on `chrome` and `surface` only) |
 | `ok` | `text-ok` | `--hp-ok` | `#5BE0A4` | Working, Online: text and dot |
 | `ok-bg` | `bg-ok-bg` | `--hp-ok-bg` | `rgba(91, 224, 164, 0.12)` | Working, Online: pill ground |
-| `warn` | `text-warn` | `--hp-warn` | `#F4BC5B` | Attention, Being connected: text and dot |
-| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `rgba(244, 188, 91, 0.12)` | Attention, Being connected: pill ground |
+| `warn` | `text-warn` | `--hp-warn` | `#F4BC5B` | Attention, Being connected, Not checked: text and dot |
+| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `rgba(244, 188, 91, 0.12)` | Attention, Being connected, Not checked: pill ground |
 | `down` | `text-down` | `--hp-down` | `#FF8A8A` | Down, failed, destructive: text, dot and destructive button |
 | `down-bg` | `bg-down-bg` | `--hp-down-bg` | `rgba(255, 138, 138, 0.12)` | Down, failed: pill ground |
-| `idle` | `text-idle` | `--hp-idle` | `#A9B2C3` | Not in use, Stopped, not checked: text and dot |
-| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `rgba(169, 178, 195, 0.12)` | Not in use, Stopped, not checked: pill ground |
+| `idle` | `text-idle` | `--hp-idle` | `#A9B2C3` | Not in use, Stopped: text and dot |
+| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `rgba(169, 178, 195, 0.12)` | Not in use, Stopped: pill ground |
 | `busy` | `text-busy` | `--hp-busy` | `#A9B2C3` | Setting up, Updating: text and ring (the dot is a ring) |
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
@@ -142,10 +142,10 @@ The five tones give a status its colour. A tone is always shown with its status 
 | Tone | Meaning | Words it carries | Tokens |
 |---|---|---|---|
 | `ok` | Working | Working, Online | `ok`, `ok-bg` |
-| `warn` | Needs someone's attention | Attention, Being connected | `warn`, `warn-bg` |
+| `warn` | Needs someone's attention, or the panel could not tell (`unknown`) | Attention, Being connected, Not checked | `warn`, `warn-bg` |
 | `down` | Failed or broken | Down, failed, destructive actions | `down`, `down-bg` |
 | `busy` | The panel is working on it: wait | Setting up, Updating (the dot is a ring) | `busy`, `busy-bg` |
-| `idle` | Not in use, or not known | Not in use, Stopped, not checked | `idle`, `idle-bg` |
+| `idle` | Not in use, at rest | Not in use, Stopped | `idle`, `idle-bg` |
 
 The words in the third column are the examples the design gives. Which tone each status takes is decided page group by page group, and the status keeps the word the panel uses today.
 
@@ -198,7 +198,7 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 | `input` | `border-input` | `control-border` | `--hp-control-border` |
 | `ring` | `ring-ring` | `accent` | `--hp-accent` |
 
-- **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, alerts, inputs, tab chips) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
+- **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, inputs, tab chips, and the default alert) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
 - **Still on `bg-background` until their page group.** Five files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx`, `components/admin/code-editor.tsx` and `components/admin/host-detail-actions.tsx`.
 - **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
 - **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border-soft`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
@@ -214,7 +214,7 @@ Status: built in step 1. The sidebar footer placement is planned for the shell s
 - **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. Until the shell step the menu is in the header (the administrator's `Header` and the customer's top bar). The shell step moves it to the sidebar footer.
 - **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account button beside it, and it is as tall as that button.
 - **The provider follows the server.** `ThemeProvider` starts from the theme the root layout rendered. When that value changes (another tab picked a theme, and this page refreshed) the provider takes the new value, so the trigger icon and the checked item are right. A pick made in this tab stands until the server's value changes again.
-- **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, and `accent-soft` would keep the root's accent.
+- **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, so the child would take the light colours of its accent, `accent-soft` among them.
 - **No `dark:` in components.** Tokens change with the theme, so a component never styles a theme by hand. The `dark:` variant is still defined, as `@custom-variant dark` in `tokens.css`: it follows the chosen theme (`data-theme="dark"`, or `system` inside the OS media query), and it exists only for the allowlisted files that still use it. The raw-colour test counts `dark:` as a raw colour (see "Raw colours").
 
 ## Type
@@ -227,7 +227,7 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
   - `apps/web/src/fonts/README.md` gives each file's upstream source and SHA-256, and `apps/web/test/fonts.test.ts` checks them. A new font or other web asset needs the owner's approval first.
   - Use `font-sans` and `font-mono`. The fallback is the system UI stack, and the system monospace stack for mono.
 - **Weights (the target).** Instrument Sans 400, 500 and 600. JetBrains Mono 400 and 500. The files are variable fonts and cover more weights, but the system will use only these. Pages still use 700 (`font-bold`, and one `font-extrabold` on the HP mark, which renders at 700) until each page is restyled.
-- **Scale.** Seven classes, declared in the `@theme` block of `apps/web/src/app/globals.css`. Each sets the size and the line height, and the weight and letter spacing where the role has them, so a text needs only the class. A `font-*` class written after it still wins.
+- **Scale.** Seven classes, declared in the `@theme` block of `apps/web/src/app/globals.css`. Each sets the size and the line height, and the weight and letter spacing where the role has them, so a text needs only the class. A `font-*` class written after it still wins. A size class that a caller merges in through `cn` (`text-xs`, `text-sm`) replaces the scale class, and the weight and letter spacing that came with it go too. So a part that needs its weight writes `font-medium` or `font-semibold` beside the scale class, and never counts on the scale for it.
 
 | Role | Class | Size | Line height | Weight | Letter spacing |
 |---|---|---|---|---|---|
@@ -263,7 +263,7 @@ Status: the radius and the border colour are built in step 1. The control height
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
 
-- `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) stays for the shadcn parts that still use it.
+- `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) is kept for `Kbd`, a key chip that is a little tighter than a control on purpose, and for the focus outline of a few text links in pages that are not restyled yet. No other ui component uses it.
 - **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft` (a table row, built in step 2). A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
 - **Control heights.** A button, input and select trigger are 34 px tall: `h-8.5` (Tailwind 4 reads `8.5` as 8.5 × 0.25 rem, which is 34 px). A small button is `h-7.5` (30 px) and a large one `h-10` (40 px). An icon button is `size-8.5`, a 34 px square. The textarea has no fixed height: its minimum is 60 px. A caller that gives a button its own `h-*` or `w-*` class overrides these.
 - **Two focus recipes,** both in `apps/web/src/components/ui/focus.ts`. Both show for the keyboard only (`focus-visible`), and both are drawn in the `ring` token, which is the accent, held to 3:1 against the grounds it sits on (see "Contrast rules").
@@ -436,7 +436,7 @@ A progress bar shows work under way, such as an upload or a task that finishes b
 
 Status: built in step 2. `apps/web/src/components/ui/alert.tsx`.
 
-An alert is a box that tells someone something about the page they are on: a failure, a warning, a note. It is not a toast, and it has no states of its own. It sets `role="alert"`, and a caller that only informs passes `role="status"`. Every alert says what to do next (see "Principles"), so its text carries the one link or button that does it.
+An alert is a box that tells someone something about the page they are on: a failure, a warning, a note. It is not a toast, and it has no states of its own. It sets `role="alert"`, and a caller that only informs passes `role="status"`. Every alert says what to do next (see "Principles"). That is the caller's job: the alert shows the children it is given and does not check that they hold a link or a button.
 
 | Variant | Job | Classes |
 |---|---|---|
@@ -444,12 +444,12 @@ An alert is a box that tells someone something about the page they are on: a fai
 | `ok` | Something worked, or is working. | `border-ok/30 bg-ok-bg text-ok` |
 | `warn` | Something needs attention. | `border-warn/30 bg-warn-bg text-warn` |
 | `down` | Something failed or is broken. | `border-down/30 bg-down-bg text-down` |
-| `idle` | A note about something not in use, or not known. | `border-idle/30 bg-idle-bg text-idle` |
+| `idle` | A note about something not in use. | `border-idle/30 bg-idle-bg text-idle` |
 
 - **Base.** `relative w-full rounded-lg border px-4 py-3 text-body`. The tone's ground sits on `bg` or on `surface`, and each tone's text on its own ground over both is held to 4.5:1 (see "Contrast rules"). The edge is the tone at 30 %: a decoration, so it is not held to 3:1.
 - **The tone names are the ones to use.** `destructive`, `warning` and `info` are kept as aliases of `down`, `warn` and `idle`, because the callers still pass them. `alert.tsx` writes each tone's classes once and points both names at them, so an alias renders the very same classes as its tone. New code passes the tone name. The aliases go when the callers are restyled.
 - **The icon** is a child `svg`. It is placed at the left (`[&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4`), the text is padded 28 px past it (`[&>svg~*]:pl-7`), and the icon takes the colour of the text (`[&>svg]:text-current`), so it follows the tone. A tone is never shown by the colour or the icon alone: the alert's words say it.
-- **Text.** The description is `text-body`. The title is `font-medium`, written beside the size it inherits, so a caller's own size does not take the weight away.
+- **Text.** The description is `text-body`. The title is `mb-1 font-medium`. It has no size class of its own: it takes `text-body`, with its line height, from the alert, so it has no `leading-none` and no `tracking-tight`, and a caller that sets a size on it changes only the size. `ui-overlays.test.ts` checks it.
 - **No accent.** The accent never shows a status, so no alert variant uses it.
 
 ### StatusPill
@@ -461,13 +461,14 @@ A status pill says what state something is in: a site is online, a certificate i
 | Tone | Meaning | Ground and text | Dot |
 |---|---|---|---|
 | `ok` | Working, online | `bg-ok-bg text-ok` | `size-1.5 rounded-full bg-ok` |
-| `warn` | Needs attention | `bg-warn-bg text-warn` | `size-1.5 rounded-full bg-warn` |
+| `warn` | Needs attention, or could not be read (`unknown`) | `bg-warn-bg text-warn` | `size-1.5 rounded-full bg-warn` |
 | `down` | Down, failed | `bg-down-bg text-down` | `size-1.5 rounded-full bg-down` |
-| `idle` | Not in use, stopped, not known | `bg-idle-bg text-idle` | `size-1.5 rounded-full bg-idle` |
+| `idle` | Not in use, stopped | `bg-idle-bg text-idle` | `size-1.5 rounded-full bg-idle` |
 | `busy` | The panel is working on it: wait | `bg-busy-bg text-busy` | `size-2 rounded-full border-[1.5px] border-busy` |
 
-- **Base.** `inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-label font-medium`, then the tone's ground and text, then the caller's `className`. The span carries `data-tone` with the tone's name. The word is `text-label` (12 px) with `font-medium` written beside it, for the reason given under "Card": a caller that sets a size such as `text-xs` removes the scale class, and `font-medium` keeps the weight.
+- **Base.** `inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-label font-medium`, then the tone's ground and text, then the caller's `className`. The span carries `data-tone` with the tone's name, written after the caller's props so that a caller cannot change the tone the pill reports. The word is `text-label` (12 px) with `font-medium` written beside it, for the reason given under "Card": a caller that sets a size such as `text-xs` removes the scale class, and `font-medium` keeps the weight.
 - **The dot is decoration.** It is an `aria-hidden` span, first in the pill, and the word follows it. The tone is never told by the colour alone: the word says it.
+- **An icon may sit between the dot and the word.** A status may carry an icon (the warning triangle of a partial backup is one) after the dot and before the word. The icon is decoration too, and `aria-hidden`: the word still carries the meaning, and a status is never an icon alone.
 - **Busy is a ring.** A settled state has a filled dot. `busy` has a ring (a border and no fill), a little larger, so a thing in progress looks unlike a thing that is done even to someone who cannot tell the colours apart.
 - **Contrast.** Each tone's text on its own ground is held to 4.5:1 in both themes (see "Contrast rules"). The dot is not text and a word sits beside it, so it is not held to 3:1.
 - **The classes are written out in full,** as two `Record<Tone, string>` in the file, so Tailwind finds each one in the source.
@@ -658,7 +659,7 @@ A thin bar for a **level**: how full a disk is, how much memory is in use. Progr
 | From `downAt` up | `bg-down` |
 
 - **Thresholds.** `warnAt` is 80 and `downAt` is 90 unless the caller passes others. They are compared with the value after it is rounded, so 89.6 is 90 and is `down`.
-- **The value is rounded and held to 0–100.** `NaN` reads as 0, so a failed read never draws a full or a broken bar.
+- **The value is rounded and held to 0–100.** `NaN` reads as 0 only as a guard, so a bad number cannot break the bar. A failed read is not a level: the page shows it as a failure and never hands it to a meter.
 - **For a screen reader** the track is a `meter` named by `label`, with `aria-valuemin` 0, `aria-valuemax` 100, `aria-valuenow` the value and `aria-valuetext` the value and a percent sign (`50%`). The label is the thing measured (the disk's name, the card's title), and the part has no words of its own.
 - **`showValue`** (default true) writes the percent after the bar. A caller that already shows the figure beside it passes `false`: the text is not drawn, and `aria-valuetext` stays.
 - **First users.** The host page's CPU, memory and storage cards pass `showValue={false}`, because each card shows its value as its headline number, and the label is the card's own title. The Health page's disk rows use the default, so the meter writes the percent and the caption under it keeps only "used of total".
@@ -701,7 +702,7 @@ An empty and an error state are one pattern, a centred block, and differ in a fe
 | Chip | `bg-idle-bg text-idle`, and only when the caller passes `icon` (a `LucideIcon`) | `bg-down-bg text-down`, always, holding lucide's `CircleAlert` |
 | Body | optional | required |
 
-- **The title is a paragraph, not a heading.** A state sits inside a panel or a page whose heading level it cannot know, and a wrong level is worse than none. `LoadError` shows it: it renders inside the site layout, which already has the site's name as its `h1`.
+- **The title is a paragraph, not a heading.** A state sits inside a panel or a page whose heading level it cannot know, and a wrong level is worse than none. `LoadError` shows it: it often renders inside the site layout, which already has the site's name as its `h1`. A `LoadError` that fills a whole page gets its `PageHeader` in the step of its page group.
 - **The weight is written beside the size,** `text-section font-semibold`, for the reason given under "Card". `ui-states.test.ts` checks it.
 - **The body is capped at `max-w-prose`,** so a long sentence in a wide panel stays readable. The block itself fills the width it is given.
 - **The chip is never the message.** The icon is decoration and hidden from a screen reader. The title and the body say what happened, so the state is words first (see "Principles").
