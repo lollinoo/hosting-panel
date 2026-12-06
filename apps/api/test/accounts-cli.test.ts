@@ -489,6 +489,109 @@ describe("accounts CLI", () => {
     await expect(unlockUser(db(), { email: "no@x.it" })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
+  // Issue #411: the change, the end of the sessions and the `accounts.*` row stand or fall together.
+  const refuseAuditRow = async (action: string | null) => {
+    await db().execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+    if (action === null) return;
+    await db().execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+    );
+    await db().execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+  };
+  const auditCount = async (action: string): Promise<number> =>
+    (await db().select().from(auditEvents).where(eq(auditEvents.action, action))).length;
+  const openSessions = async (): Promise<number> =>
+    (await db().select().from(userSessions)).filter((s) => s.revokedAt === null).length;
+  /** A locked account with an open session; the customer one also has a second factor. */
+  async function seedLockedAccounts(): Promise<void> {
+    await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
+    await db().insert(users).values({ id: "usr_c", email: "c@x.it", name: "C", passwordHash: "x", totpEnabledAt: new Date(), totpCiphertextBase64: "a", totpIvBase64: "b", totpAuthTagBase64: "c" });
+    const locked = { lockedUntil: new Date(Date.now() + 1e6), failedLoginCount: 5, totpFailedCount: 3 };
+    await db().update(users).set(locked);
+    const a = await getUser("a@x.it");
+    const expiresAt = new Date(Date.now() + 1e6);
+    await db().insert(userSessions).values([
+      { id: "s_a", userId: a.id, expiresAt },
+      { id: "s_c", userId: "usr_c", expiresAt },
+    ]);
+  }
+
+  it("resetUserPassword and its audit row stand or fall together: a row that cannot be written leaves the hash, the lock and the sessions as they were (#411)", async () => {
+    await seedLockedAccounts();
+    const before = await getUser("a@x.it");
+    await refuseAuditRow("accounts.password.reset");
+
+    await expect(resetUserPassword(db(), { email: "a@x.it" })).rejects.toThrow();
+
+    expect(await getUser("a@x.it")).toEqual(before);
+    expect(await openSessions()).toBe(2);
+    expect(await auditCount("accounts.password.reset")).toBe(0);
+    await refuseAuditRow(null);
+    const { temporaryPassword } = await resetUserPassword(db(), { email: "a@x.it" });
+    expect(await verifyPassword(temporaryPassword, (await getUser("a@x.it")).passwordHash!)).toBe(true);
+    expect(await openSessions()).toBe(1);
+    expect(await auditCount("accounts.password.reset")).toBe(1);
+  });
+
+  it("resetUserTotp and its audit row stand or fall together, for a server administrator and for a customer (#411)", async () => {
+    await seedLockedAccounts();
+    for (const [email, action] of [
+      ["a@x.it", "accounts.totp.reset"],
+      ["c@x.it", "accounts.totp.cleared"],
+    ] as const) {
+      const before = await getUser(email);
+      await refuseAuditRow(action);
+
+      await expect(resetUserTotp(db(), KEY, { email })).rejects.toThrow();
+
+      expect(await getUser(email), email).toEqual(before);
+      expect(await openSessions(), email).toBe(2);
+      expect(await auditCount(action), email).toBe(0);
+      await refuseAuditRow(null);
+    }
+    await resetUserTotp(db(), KEY, { email: "a@x.it" });
+    await resetUserTotp(db(), KEY, { email: "c@x.it" });
+    expect(await openSessions()).toBe(0);
+    expect(await auditCount("accounts.totp.reset")).toBe(1);
+    expect(await auditCount("accounts.totp.cleared")).toBe(1);
+  });
+
+  it("unlockUser and its audit row stand or fall together: a row that cannot be written leaves the lock as it was (#411)", async () => {
+    await seedLockedAccounts();
+    const before = await getUser("a@x.it");
+    await refuseAuditRow("accounts.unlock");
+
+    await expect(unlockUser(db(), { email: "a@x.it" })).rejects.toThrow();
+
+    expect(await getUser("a@x.it")).toEqual(before);
+    expect(before.lockedUntil).not.toBeNull();
+    expect(await auditCount("accounts.unlock")).toBe(0);
+    await refuseAuditRow(null);
+    await unlockUser(db(), { email: "a@x.it" });
+    expect((await getUser("a@x.it")).lockedUntil).toBeNull();
+    expect(await auditCount("accounts.unlock")).toBe(1);
+  });
+
+  it("the three commands work inside the caller's transaction: when it ends in an error, none of them has changed anything (#411)", async () => {
+    await seedLockedAccounts();
+    const before = [await getUser("a@x.it"), await getUser("c@x.it")];
+
+    await expect(
+      db().transaction(async (tx) => {
+        await resetUserPassword(tx, { email: "a@x.it" });
+        await resetUserTotp(tx, KEY, { email: "a@x.it" });
+        await resetUserTotp(tx, KEY, { email: "c@x.it" });
+        await unlockUser(tx, { email: "c@x.it" });
+        throw new Error("the caller's own row failed");
+      }),
+    ).rejects.toThrow("the caller's own row failed");
+
+    expect([await getUser("a@x.it"), await getUser("c@x.it")]).toEqual(before);
+    expect(await openSessions()).toBe(2);
+    expect((await db().select().from(auditEvents)).filter((r) => r.action.startsWith("accounts.") && r.action !== "accounts.admin.created")).toEqual([]);
+  });
+
   it("runCli migrates a fresh, unmigrated database before running the command", async () => {
     const fresh = createDatabaseClient({ mode: "pglite" });
     const lines: string[] = [];

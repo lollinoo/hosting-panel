@@ -84,6 +84,17 @@ export async function setAppStackBackupSchedule(
   return { state: { enabled: input.enabled, lastRunOn, lastSkip: null }, changed: true };
 }
 
+/**
+ * Reads the switch row of an application and locks it for the rest of the transaction, so the nightly phase that is about
+ * to queue the application's backup sees the switch as it is then and the switch route (which locks the same row) waits
+ * for it, or the other way round (#407). Null when the application has no row: its switch was never turned on. The
+ * order of the locks is the run state of the night, this row, then the application's row.
+ */
+export async function lockAppStackBackupSchedule(db: DatabaseExecutor, stackId: string): Promise<AppStackBackupScheduleState | null> {
+  const [row] = await db.select(STATE_COLUMNS).from(appStackBackupSchedules).where(eq(appStackBackupSchedules.stackId, stackId)).for("update");
+  return row ?? null;
+}
+
 export interface DueAppStackBackup {
   readonly stackId: string;
   readonly organizationId: string;

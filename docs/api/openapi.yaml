@@ -8553,6 +8553,11 @@ paths:
       operationId: adminSiteAction
       summary: Retry a failed site operation; other actions are refused here (audited as admin.site.retry)
       description: >-
+        A retry re-issues a failed owner change when that is the newest failed operation: the newest `site.reassign`
+        failed and is at least as new as the newest setup (or there is no setup). The site then moves to the owner
+        that change asked for, platform-ops or a customer, and the retry is refused with `404` `NOT_FOUND` when that
+        customer has no active allocation any more. Otherwise it builds the site again, as for a failed setup. The
+        `retryable` field of the site says which of the two the retry would be and whether it is accepted.
         Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
         the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
         `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
@@ -12785,9 +12790,15 @@ components:
             retryable:
               type: boolean
               description: >-
-                Whether the `retry` action would be accepted for this site now: its stored status is `degraded`,
-                its last provision failed and no delete was asked. A site listed `degraded` only because a service
-                stopped running is not retryable.
+                Whether the `retry` action would be accepted for this site now. It is never true when a delete was
+                asked. Otherwise there are two cases. When the newest owner change failed and is at least as new as
+                the newest setup (or the site has none), the retry re-issues that owner change whatever the setup
+                did, and the flag is true only while the owner it asked for can still be chosen: platform-ops, or a
+                customer with an active allocation. So a site whose setup succeeded can be retryable, and a
+                `degraded` site whose setup failed can be not. With no such owner change, the retry builds the site
+                again, and the flag is true when the site type is known, its stored status is `degraded` and its
+                newest setup failed. A site listed `degraded` only because a service stopped running is not
+                retryable.
             owner:
               type: object
               nullable: true
