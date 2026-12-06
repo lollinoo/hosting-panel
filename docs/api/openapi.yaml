@@ -4886,6 +4886,10 @@ paths:
       tags: [Admin Sites]
       operationId: adminChangeSiteOwner
       summary: Move a site to another customer or to platform-ops (null); site secrets are re-encrypted for the new owner (audited as admin.site.reassign)
+      description: >-
+        A replayed key answers the first operation before any check, also once the move is done or when the new
+        owner's site limit has been reached since: no second operation and no second audit row. A key already used
+        for another request of the site is refused with `409` `IDEMPOTENCY_CONFLICT`.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
