@@ -1,4 +1,5 @@
 import {
+  SITE_JOB_LIMIT_MS,
   SiteWordpressLastImportDtoSchema,
   siteJobClientWaitMs,
   type BackupJobStatus,
@@ -791,7 +792,11 @@ describe("SiteWordpressImportApplier", () => {
 
   describe("recover", () => {
     /** An import whose steps stopped as given, with the files side in the matching state. */
-    async function unknownImport(stepStatus: Record<string, string>, opts: { copy?: boolean; switched?: boolean } = {}) {
+    // `startedAgoMs` is when the open steps started (their startedAt), as the step writer stamps it the first time a step runs.
+    async function unknownImport(
+      stepStatus: Record<string, string>,
+      opts: { copy?: boolean; switched?: boolean; startedAgoMs?: number } = {},
+    ) {
       quiet = true;
       await fill();
       const op = await enqueue(opts.copy);
@@ -804,7 +809,12 @@ describe("SiteWordpressImportApplier", () => {
       for (const [key, status] of Object.entries(stepStatus)) {
         await dbClient.db
           .update(operationSteps)
-          .set({ status: status as never })
+          .set({
+            status: status as never,
+            ...(opts.startedAgoMs !== undefined && ["running", "unknown"].includes(status)
+              ? { startedAt: new Date(Date.now() - opts.startedAgoMs) }
+              : {}),
+          })
           .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, key)));
       }
       await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
@@ -903,6 +913,79 @@ describe("SiteWordpressImportApplier", () => {
       // The next pass ends it.
       expect(await applier().recover(op)).toBe("settled");
       expect(await lastImport()).toMatchObject({ outcome: "site_restored" });
+    });
+
+    // Issue #429: the answer to a long job was lost at the client's wait, but the job may start up to that long after
+    // the request and then lives its own limit, so for that long after the step started it may still be running. The
+    // undo is a job of another kind, which the executor's lock does not refuse, so it must not be sent before.
+    describe("a step whose long job may still run (issue #429)", () => {
+      const wait = siteJobClientWaitMs;
+      // Each call of the step ran one after another inside its client's wait; the last job lives its limit longer.
+      const MAY_RUN_MS = {
+        database: wait("db.import") + wait("db.import-load") + SITE_JOB_LIMIT_MS["db.import-load"],
+        switch: 60_000 + wait("db.import") + wait("wordpress.import-finalize") + SITE_JOB_LIMIT_MS["wordpress.import-finalize"],
+      } as const;
+
+      it("is the sum of the step's client waits and the last job's own limit", () => {
+        expect(MAY_RUN_MS).toEqual({ database: 3_900_000, switch: 3_360_000 });
+      });
+
+      it.each([
+        ["database", "running", { unpack: "succeeded" }],
+        ["database", "unknown", { unpack: "succeeded" }],
+        ["switch", "running", { unpack: "succeeded", database: "succeeded" }],
+        ["switch", "unknown", { unpack: "succeeded", database: "succeeded" }],
+      ] as const)("%s %s, started inside that time: pending, no call, nothing written", async (step, status, done) => {
+        const calls = log();
+        const op = await unknownImport({ ...before, ...done, [step]: status }, { switched: step === "switch", startedAgoMs: MAY_RUN_MS[step] - 60_000 });
+        expect(await applier().recover(op)).toBe("pending");
+        expect(calls).toEqual([]);
+        expect((await opRow(op.id)).status).toBe("unknown");
+        expect((await steps(op.id))[step]).toBe(status);
+        expect(await lastImport()).toBeNull();
+        expect(await finishedAudits(op.id)).toEqual([]);
+        // Every pass until then answers the same.
+        expect(await applier().recover(op)).toBe("pending");
+        expect(calls).toEqual([]);
+      });
+
+      it.each([
+        ["database", "running", { unpack: "succeeded" }],
+        ["database", "unknown", { unpack: "succeeded" }],
+        ["switch", "running", { unpack: "succeeded", database: "succeeded" }],
+        ["switch", "unknown", { unpack: "succeeded", database: "succeeded" }],
+      ] as const)("%s %s, started longer ago: the undo pair as before", async (step, status, done) => {
+        const calls = log();
+        const op = await unknownImport({ ...before, ...done, [step]: status }, { switched: step === "switch", startedAgoMs: MAY_RUN_MS[step] + 1_000 });
+        expect(await applier().recover(op)).toBe("settled");
+        expect(names(calls)).toEqual(UNDO);
+        expect(await lastImport()).toMatchObject({ outcome: step === "switch" ? "site_restored" : "nothing_changed", reason: "interrupted" });
+        expect((await opRow(op.id)).status).toBe("failed");
+      });
+
+      it("a step that ended, or never began, settles at once however recently it started", async () => {
+        const calls = log();
+        const ended: Array<Record<string, string>> = [
+          { unpack: "unknown" },
+          { unpack: "succeeded", database: "failed", switch: "skipped" },
+          { unpack: "succeeded", database: "succeeded", switch: "failed" },
+        ];
+        for (const s of ended) {
+          const op = await unknownImport({ ...before, ...s }, { switched: s.switch === "failed", startedAgoMs: 1_000 });
+          expect(await applier().recover(op)).toBe("settled");
+          expect(names(calls)).toEqual(UNDO);
+          calls.length = 0;
+        }
+      });
+
+      it("a site that is gone ends at once: no call is sent, so none can meet the job", async () => {
+        const calls = log();
+        const op = await unknownImport({ ...before, unpack: "succeeded", database: "unknown" }, { startedAgoMs: 1_000 });
+        await dbClient.db.update(operations).set({ resourceId: "site_gone" }).where(eq(operations.id, op.id));
+        expect(await applier().recover({ ...op, resourceId: "site_gone" })).toBe("settled");
+        expect(calls).toEqual([]);
+        await dbClient.db.update(operations).set({ resourceId: siteId }).where(eq(operations.id, op.id));
+      });
     });
 
     it("switch done and finish not: finish again, imported, succeeded", async () => {
@@ -1305,11 +1388,15 @@ describe("SiteWordpressImportApplier", () => {
           sim.jobs
             .filter((j) => j.jobId.startsWith(`job_${op.id.slice(3)}_`))
             .map((j) => (j.kind === "db.import" ? `db.import:${j.params?.["step"]}` : j.kind));
-        /** The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown. */
+        /**
+         * The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown.
+         * The panel reads an answer it cannot read like a lost one, so recovery waits for the job's time (issue #429);
+         * the step is made a day old here, as if the worker had come back after that.
+         */
         async function park(op: Op) {
           await dbClient.db
             .update(operationSteps)
-            .set({ status: "unknown" })
+            .set({ status: "unknown", startedAt: new Date(Date.now() - 86_400_000) })
             .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
           await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
           return { ...op, status: "unknown" as const };

@@ -6,10 +6,12 @@ import {
   WORDPRESS_IMPORT_REASONS,
 } from "@hosting-panel/contracts";
 import {
+  and,
   auditEvents,
   createDatabaseClient,
   eq,
   getSiteWordpressState,
+  isNotNull,
   operations,
   operationSteps,
   outboxEvents,
@@ -147,6 +149,11 @@ describe("qa-api: what an import writes, the reasons it stores and the answers i
     sent.length = 0;
     arm();
     await app.outboxWorker.processPendingOnce();
+    // The recovery of these tests comes after the time a long job may still run (issue #429).
+    await dbClient.db
+      .update(operationSteps)
+      .set({ startedAt: new Date(Date.now() - 86_400_000) })
+      .where(and(eq(operationSteps.operationId, id), isNotNull(operationSteps.startedAt)));
     return id;
   }
 

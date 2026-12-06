@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   SITE_FILES_RESULT_SCHEMAS,
+  SITE_JOB_LIMIT_MS,
   SiteWordpressLastImportDtoSchema,
   siteJobClientWaitMs,
   WordpressImportLoadResultSchema,
@@ -71,6 +72,21 @@ const FILE_WAIT_MS: Record<ImportFileOp, number> = {
   "import.finish": 600_000,
 };
 const SECRET = "HP_IMPORT_DB_PASSWORD";
+/**
+ * How long after a step started the long job it ran last can still be running (issue #429). Its calls ran one after
+ * another, each inside its client's wait, and a job the executor started inside that wait lives its own limit longer
+ * at most. The undo is a job of another kind, which the executor's lock does not refuse, so recovery sends it only
+ * after that; the steps without a long job have nothing to wait for.
+ */
+const STEP_JOB_MAY_RUN_MS: Partial<Record<StepKey, number>> = {
+  database:
+    siteJobClientWaitMs("db.import") + siteJobClientWaitMs("db.import-load") + SITE_JOB_LIMIT_MS["db.import-load"],
+  switch:
+    FILE_WAIT_MS["import.switch"] +
+    siteJobClientWaitMs("db.import") +
+    siteJobClientWaitMs("wordpress.import-finalize") +
+    SITE_JOB_LIMIT_MS["wordpress.import-finalize"],
+};
 
 /** Helper refusals carried as the error message, mapped to their reason (R157). */
 const HELPER_REASONS: Record<string, WordpressImportReason> = {
@@ -304,12 +320,11 @@ export class SiteWordpressImportApplier {
       await this.#move(op, stored, "OPERATION_INTERRUPTED");
       return "settled";
     }
-    const steps = new Map(
-      (await this.dbClient.db
-        .select({ key: operationSteps.key, status: operationSteps.status })
-        .from(operationSteps)
-        .where(eq(operationSteps.operationId, op.id))).map((s) => [s.key, s.status]),
-    );
+    const stepRows = await this.dbClient.db
+      .select({ key: operationSteps.key, status: operationSteps.status, startedAt: operationSteps.startedAt })
+      .from(operationSteps)
+      .where(eq(operationSteps.operationId, op.id));
+    const steps = new Map(stepRows.map((s) => [s.key, s.status]));
     // "skipped" is left by an end that could not be written: that step never ran.
     const status = (key: StepKey) => {
       const s = steps.get(key) ?? "pending";
@@ -347,6 +362,15 @@ export class SiteWordpressImportApplier {
       out.backup = settled === "succeeded" ? "taken" : "failed";
       if (settled !== "succeeded" && settled.code !== "OPERATION_INTERRUPTED") out.reason = "backup_failed";
     } else {
+      // The answer to a long job was lost, not the job: nothing is sent while it may still run, and the operation stays
+      // unknown (and the site locked) for the next pass. A step that ended had its answer read.
+      const now = Date.now();
+      const jobMayRun = stepRows.some((r) => {
+        const mayRunMs = STEP_JOB_MAY_RUN_MS[r.key as StepKey];
+        const open = r.status === "running" || r.status === "unknown";
+        return mayRunMs !== undefined && open && r.startedAt !== null && now < r.startedAt.getTime() + mayRunMs;
+      });
+      if (jobMayRun) return "pending";
       const backup = steps.get("backup");
       out.backup = backup === "succeeded" ? "taken" : backup === "failed" ? "failed" : "skipped";
       const importId = op.id.replace(/^op_/, "");
