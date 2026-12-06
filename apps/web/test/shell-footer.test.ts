@@ -218,8 +218,11 @@ describe("the language menu", () => {
     expect(picked.choose).toHaveBeenCalledWith("it");
   });
 
-  it("is off while a choice is being saved", () => {
-    expect(html(en, createElement(LanguageMenu, { choice: { ...choice("en"), busy: true } }))).toMatch(/<button[^>]*disabled[^>]*>EN<\/button>/);
+  it("is off while a choice is being saved, and on otherwise", () => {
+    // The `disabled` attribute itself: the button's `disabled:` classes are in its class list either way.
+    const trigger = (busy: boolean) => tagWith(html(en, createElement(LanguageMenu, { choice: { ...choice("en"), busy } })), 'aria-label="Language: English"');
+    expect(trigger(true)).toMatch(/\sdisabled=""/);
+    expect(trigger(false)).not.toMatch(/\sdisabled=/);
   });
 });
 
