@@ -442,8 +442,8 @@ describe("application page", () => {
     const h = await page(webStack(), m);
     expect(h).toContain(m.apps.status.degraded);
     expect(h).toContain(format(m.apps.components.summary, { healthy: 1, total: 2 }));
-    expect(h).toMatch(new RegExp(`cache</span><div[^>]*>${m.apps.health.unhealthy}<`));
-    expect(h).toMatch(new RegExp(`web</span><div[^>]*>${m.apps.health.healthy}<`));
+    expect(h).toMatch(new RegExp(`cache</span><span[^>]*>(?:<span[^>]*></span>)?${m.apps.health.unhealthy}<`));
+    expect(h).toMatch(new RegExp(`web</span><span[^>]*>(?:<span[^>]*></span>)?${m.apps.health.healthy}<`));
     expect(h).not.toContain(m.apps.status.failed);
   });
 

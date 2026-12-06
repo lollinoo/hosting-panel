@@ -269,21 +269,19 @@ Status: the radius and the border colour are built in step 1. The control height
   - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
   - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
   - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
-- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content keeps `shadow-lg`. The button, input, textarea, select trigger, card, tabs and alert carry none (built in step 2). The badge still carries a shadow until it is restyled in step 2.
+- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content keeps `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx` and `select.tsx` names a `shadow-*` class.
 
 ## Components
 
-Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog and the dropdown menu. Until the others are restyled they follow the new palette through the shadcn names.
+Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill and the badge. Until the others are restyled they follow the new palette through the shadcn names.
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
-
-`ui/badge.tsx` still uses Tailwind palette colours and white text, and is not yet the five-tone StatusPill. Step 2 maps it onto `ok`, `warn`, `down`, `idle` and `busy` with their `-bg` grounds.
 
 Added:
 
 | Component | Job | Status |
 |---|---|---|
-| StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. It replaces `customer/status-pill.tsx`, `customer/certificate-pill.tsx` and the hand-coloured status text. | Planned |
+| StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. The badge and the customer's site and certificate pills render it. | Built in step 2 |
 | PageHeader | Title, subtitle, actions on the right, an optional status pill. | Planned |
 | Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. | Planned |
 | TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. | Planned |
@@ -450,6 +448,45 @@ An alert is a box that tells someone something about the page they are on: a fai
 - **Text.** The description is `text-body`. The title is `font-medium`, written beside the size it inherits, so a caller's own size does not take the weight away.
 - **No accent.** The accent never shows a status, so no alert variant uses it.
 
+### StatusPill
+
+Status: built in step 2. `apps/web/src/components/ui/status-pill.tsx`.
+
+A status pill says what state something is in: a site is online, a certificate is about to end, a task is under way. It is a dot and a word, and the word comes from the caller, because a ui component has no words of its own. Its tone is one of the five: `ok`, `warn`, `down`, `idle` and `busy` (see "Colour tokens"). `TONES` lists them and `Tone` is their type. The accent never shows a status, so no tone uses it.
+
+| Tone | Meaning | Ground and text | Dot |
+|---|---|---|---|
+| `ok` | Working, online | `bg-ok-bg text-ok` | `size-1.5 rounded-full bg-ok` |
+| `warn` | Needs attention | `bg-warn-bg text-warn` | `size-1.5 rounded-full bg-warn` |
+| `down` | Down, failed | `bg-down-bg text-down` | `size-1.5 rounded-full bg-down` |
+| `idle` | Not in use, stopped, not known | `bg-idle-bg text-idle` | `size-1.5 rounded-full bg-idle` |
+| `busy` | The panel is working on it: wait | `bg-busy-bg text-busy` | `size-2 rounded-full border-[1.5px] border-busy` |
+
+- **Base.** `inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-label font-medium`, then the tone's ground and text, then the caller's `className`. The span carries `data-tone` with the tone's name. The word is `text-label` (12 px) with `font-medium` written beside it, for the reason given under "Card": a caller that sets a size such as `text-xs` removes the scale class, and `font-medium` keeps the weight.
+- **The dot is decoration.** It is an `aria-hidden` span, first in the pill, and the word follows it. The tone is never told by the colour alone: the word says it.
+- **Busy is a ring.** A settled state has a filled dot. `busy` has a ring (a border and no fill), a little larger, so a thing in progress looks unlike a thing that is done even to someone who cannot tell the colours apart.
+- **Contrast.** Each tone's text on its own ground is held to 4.5:1 in both themes (see "Contrast rules"). The dot is not text and a word sits beside it, so it is not held to 3:1.
+- **The classes are written out in full,** as two `Record<Tone, string>` in the file, so Tailwind finds each one in the source.
+- **The customer's pills are adapters.** `customer/status-pill.tsx` turns a site's status into a tone: `ready` is `ok`, `deploying` is `busy`, `degraded` is `down`, `stopped` is `idle` and `maintenance` is `warn`. A `ready` site whose running setup has drifted from what was asked for is `warn`, with the word "problem". `customer/certificate-pill.tsx` keeps `domainView`'s own tones and maps them: `ok` to `ok`, `warn` to `warn`, `error` to `down` and `muted` to `idle`. A certificate with an end date shows it as a `LocalTime`.
+
+### Badge
+
+Status: built in step 2. `apps/web/src/components/ui/badge.tsx`.
+
+A badge is a short tag next to a name or a number. It is one of two things, and the variant decides which.
+
+| Variant | Renders |
+|---|---|
+| `ok`, `warn`, `down`, `idle`, `busy` | The status pill of that tone. |
+| `success`, `warning`, `destructive` | The status pill of `ok`, `warn` and `down`. The names the callers use today. |
+| `secondary`, `outline`, `default`, or none | A neutral label: `inline-flex items-center whitespace-nowrap rounded-md border border-border px-1.5 py-0.5 text-label font-medium text-muted-2`. It has no dot and no ground. |
+
+- **A status is a pill.** `BADGE_TONE` in the file maps each variant that is a status to its tone, and `Badge` returns a `StatusPill` for it, so a badge with `success` and a pill with `ok` are the same markup.
+- **Everything else is a label,** a plain tag in the same text size as the pill, with a border and no fill. `secondary`, `outline` and `default` are the same label, because none of them is a status. A `default` badge is no longer a filled accent chip: the accent never shows a status, and a tag is not an action.
+- **The legacy names stay as aliases** until the callers are restyled. New code uses the tone names. `badgeVariants` is gone: nothing outside the file used it.
+- **A caller's `className` merges last,** so a badge can take a margin or a font. A badge is a `span`, so it sits inside a line of text.
+- **No shadow, no focus ring.** A badge is not a control.
+
 ### Dialog
 
 Status: built in step 2. `apps/web/src/components/ui/dialog.tsx`.
@@ -518,7 +555,7 @@ A colour is set in one place, `apps/web/src/theme/tokens.ts`. Everywhere else a 
 
 Token classes such as `text-muted`, `bg-accent-soft`, `text-ok` and `border-control-border` pass.
 
-**The allowlist.** `ALLOWLIST` in the test lists the 14 files that still set colours by hand. It began step 1 with 17 and ended it with 16: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. `components/ui/alert.tsx` and `components/ui/dialog.tsx` left it in step 2, when the alert moved onto the tones and the dialog onto the overlay token. It only shrinks.
+**The allowlist.** `ALLOWLIST` in the test lists the 13 files that still set colours by hand. It began step 1 with 17 and ended it with 16: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. `components/ui/alert.tsx`, `components/ui/dialog.tsx` and `components/ui/badge.tsx` left it in step 2, when the alert moved onto the tones, the dialog onto the overlay token and the badge onto the status pill. It only shrinks.
 
 - A pull request that cleans a file removes it from the list in the same pull request. The test fails if a listed file is already clean.
 - A new file, or a file not on the list, never goes on it. It uses tokens.

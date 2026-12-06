@@ -77,8 +77,8 @@ const visibleText = (markup: string) =>
     .replace(/<script[\s\S]*?<\/script>/g, " ")
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ");
-/** An element holding only text and at most one icon: the status badge, never an outer wrapper. */
-const BADGE_RE = /<(?:div|span)[^>]*>(?:<svg[\s\S]*?<\/svg>)?[^<]*<\/(?:div|span)>/g;
+/** An element holding only text, the pill's decorative dot and at most one icon: the status badge, never an outer wrapper. */
+const BADGE_RE = /<(?:div|span)[^>]*>(?:<span[^>]*aria-hidden="true"[^>]*><\/span>)?(?:<svg[\s\S]*?<\/svg>)?[^<]*<\/(?:div|span)>/g;
 const stripColour = (s: string) => s.replace(/\sclass="[^"]*"/g, "");
 
 // ---------------------------------------------------------------------------------------------

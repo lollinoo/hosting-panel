@@ -557,8 +557,8 @@ describe("detail page", () => {
   it("a degraded application names the unhealthy component in words, row by row", async () => {
     const h = await page();
     expect(h).toContain(format(en.apps.components.summary, { healthy: 1, total: 2 }));
-    expect(h).toMatch(new RegExp(`web</span><div[^>]*>${en.apps.health.healthy}<`));
-    expect(h).toMatch(new RegExp(`cache</span><div[^>]*>${en.apps.health.unhealthy}<`));
+    expect(h).toMatch(new RegExp(`web</span><span[^>]*>(?:<span[^>]*></span>)?${en.apps.health.healthy}<`));
+    expect(h).toMatch(new RegExp(`cache</span><span[^>]*>(?:<span[^>]*></span>)?${en.apps.health.unhealthy}<`));
   });
 
   it("unknown reads «Esito da verificare» and never «Non riuscita»; a draft explains what to do", async () => {

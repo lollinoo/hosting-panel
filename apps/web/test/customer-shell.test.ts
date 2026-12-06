@@ -27,7 +27,7 @@ describe("customer shell", () => {
       const { labelKey, tone } = toSiteStatusView(status);
       expect(Object.hasOwn(en.site.status, labelKey), status).toBe(true);
       expect(Object.hasOwn(itMsgs.site.status, labelKey), status).toBe(true);
-      expect(["ok", "warn", "error", "muted"]).toContain(tone);
+      expect(["ok", "warn", "down", "idle", "busy"]).toContain(tone);
     }
   });
 

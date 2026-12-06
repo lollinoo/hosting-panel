@@ -1,15 +1,14 @@
 import type { DriftSummary, SiteStatus } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
-import { Badge } from "@/components/ui/badge";
+import { StatusPill as Pill, type Tone } from "@/components/ui/status-pill";
 
-type Tone = "ok" | "warn" | "error" | "muted";
 type LabelKey = keyof Messages["site"]["status"];
 
 const VIEWS: Record<SiteStatus, { tone: Tone; labelKey: LabelKey }> = {
   ready: { tone: "ok", labelKey: "online" },
-  deploying: { tone: "muted", labelKey: "settingUp" },
-  degraded: { tone: "error", labelKey: "problem" },
-  stopped: { tone: "muted", labelKey: "stopped" },
+  deploying: { tone: "busy", labelKey: "settingUp" },
+  degraded: { tone: "down", labelKey: "problem" },
+  stopped: { tone: "idle", labelKey: "stopped" },
   maintenance: { tone: "warn", labelKey: "maintenance" },
 };
 
@@ -24,8 +23,6 @@ export function toSiteStatusView(
   return VIEWS[status];
 }
 
-const BADGE_VARIANT = { ok: "success", warn: "warning", error: "destructive", muted: "secondary" } as const;
-
 export function StatusPill({
   status,
   driftSummary,
@@ -36,5 +33,5 @@ export function StatusPill({
   labels: Messages["site"]["status"];
 }) {
   const { tone, labelKey } = toSiteStatusView(status, driftSummary);
-  return <Badge variant={BADGE_VARIANT[tone]}>{labels[labelKey]}</Badge>;
+  return <Pill tone={tone}>{labels[labelKey]}</Pill>;
 }

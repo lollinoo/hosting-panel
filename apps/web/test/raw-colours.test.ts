@@ -34,7 +34,6 @@ const ALLOWLIST = [
   "components/customer/site-databases.tsx",
   "components/customer/site-progress.tsx",
   "components/shared/operation-timeline.tsx",
-  "components/ui/badge.tsx",
 ];
 
 // Files that keep a raw colour for good.

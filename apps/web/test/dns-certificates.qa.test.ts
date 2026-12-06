@@ -225,14 +225,14 @@ describe("DNS provider form is write-only", () => {
           expect(input, f).toContain(`placeholder="${m.admin.certificates.keep}"`);
           expect(input, f).toContain('autoComplete="new-password"');
         }
-        expect(html.split(`>${m.admin.certificates.fieldSet}</div>`).length - 1, p).toBe(fieldsSet.length);
+        expect(html.split(`>${m.admin.certificates.fieldSet}</span>`).length - 1, p).toBe(fieldsSet.length);
       }
     }
   });
 
   it("marks only the fields that are stored", () => {
     const html = markup(en, createElement(DnsProviderForm, { csrfToken: "c", initial: dto({ provider: "ovh", fieldsSet: ["OVH_APPLICATION_KEY"] }) }));
-    expect(html.split(`>${en.admin.certificates.fieldSet}</div>`).length - 1).toBe(1);
+    expect(html.split(`>${en.admin.certificates.fieldSet}</span>`).length - 1).toBe(1);
     expect(html.split(`placeholder="${en.admin.certificates.keep}"`).length - 1).toBe(1);
   });
 
