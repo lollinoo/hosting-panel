@@ -32,6 +32,7 @@ import {
   settleSiteBackup,
   siteBackups,
   sites,
+  sql,
   updatePolicySettings,
   upsertBackupSettings,
   type DatabaseClient,
@@ -822,6 +823,45 @@ describe("nightly panel copy (panel.backups.create)", () => {
     await expectNoSecrets();
   });
 
+  it("Recovery (#427): a row that cannot be written leaves the copy unknown with nothing recorded, and the next pass ends it with one", async () => {
+    const opId = await runUntilAmbiguous();
+    sim.backupState.simulateRestart();
+    const refuse = async (action: string | null) => {
+      await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_refuse_audit ON audit_events"));
+      if (action === null) return;
+      await dbClient.db.execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION hp_test_refuse_audit() RETURNS trigger AS $$
+          BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+      );
+      await dbClient.db.execute(
+        sql.raw("CREATE TRIGGER hp_test_refuse_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_refuse_audit()"),
+      );
+    };
+    const recoveredRows = async () =>
+      (await dbClient.db.select().from(auditEvents)).filter((a) => a.targetId === opId && a.action.startsWith("operation.recovered."));
+
+    await refuse("operation.recovered.failed");
+    try {
+      const failed = await app.outboxWorker.recoverUnknownOperations();
+      expect(failed.recoveryErrors?.map((e) => e.operationId)).toEqual([opId]);
+    } finally {
+      await refuse(null);
+    }
+    // The settle of the run, its own outcome row and the night's line went down with the row that failed.
+    expect((await panelOps())[0]!.status).toBe("unknown");
+    expect(await panelAudits()).toEqual([]);
+    expect((await settingsRow()).lastPanelBackupStatus).toBeNull();
+    expect(await recoveredRows()).toEqual([]);
+
+    await app.outboxWorker.recoverUnknownOperations();
+    expect((await panelOps())[0]!.status).toBe("failed");
+    expect(await settingsRow()).toMatchObject({ lastPanelBackupStatus: "failed", lastPanelBackupProblem: "interrupted" });
+    expect((await panelAudits()).map((a) => a.action)).toEqual(["panel.backups.failed"]);
+    expect((await recoveredRows()).map((a) => a.action)).toEqual(["operation.recovered.failed"]);
+    const events = await dbClient.db.select().from(outboxEvents);
+    expect(events.filter((e) => (e.payload as { operationId?: string } | null)?.operationId === opId).map((e) => e.status)).toEqual(["failed"]);
+  });
+
   it("Deadline (R120): a copy the executor keeps running ends the poll as ambiguous and records nothing", async () => {
     sim.backupState.holdJobs();
     applier.pollDeadlineMs = 1;
@@ -947,8 +987,13 @@ describe("nightly panel copy (panel.backups.create)", () => {
           dump: ["succeeded", "Panel database copied"],
           upload: ["failed", RECOVERY_UNCONFIRMED_TEXT],
         });
-        // One audit row for the closing, not the copy's own outcome row as well.
+        // One audit row for the closing, not the copy's own outcome row as well, nor the pass's row for an ended run (#427).
         expect(await panelAudits()).toEqual([]);
+        expect(
+          (await dbClient.db.select().from(auditEvents))
+            .filter((a) => a.targetId === opId && a.action.startsWith("operation.recovered."))
+            .map((a) => a.action),
+        ).toEqual([RECOVERY_UNCONFIRMED_AUDIT_ACTION]);
         const rows = await unconfirmed(opId);
         expect(rows).toHaveLength(1);
         expect(rows[0]!.details).toEqual({
