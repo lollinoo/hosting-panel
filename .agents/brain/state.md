@@ -70,6 +70,7 @@ Implement **`HCP-SPEC-003` Fase 2 — Runtime Operativo `Dedicated`, Split Agent
 - **Database**: `drizzle-orm@0.45.4`, `drizzle-kit@0.31.11`, `@electric-sql/pglite@0.5.15`, `pg@8.23.1`, `@types/pg@8.23.1`
 - **API (`apps/api`)**: `@nestjs/common@12.4.0`, `@nestjs/core@12.4.0`, `@nestjs/platform-fastify@12.4.0`, `fastify@5.12.8`, `reflect-metadata@0.2.2`, `rxjs@7.8.2`
 - **Web (`apps/web`)**: `next@16.4.5`, `react@19.3.1`, `react-dom@19.3.1`, `@types/react@19.3.0`, `@types/react-dom@19.3.0`, `@tanstack/react-query@5.107.1`, `lucide-react@1.70.0`, `tailwindcss@4.3.5`, `@tailwindcss/postcss@4.3.5`, `postcss@8.5.32`, `shadcn@4.23.0`, `radix-ui@1.8.1`, `class-variance-authority@0.7.1`, `clsx@2.1.1`, `tailwind-merge@3.7.0`, `tw-animate-css@1.4.0`
+- **Web assets**: two SIL OFL 1.1 font files, unmodified upstream files, kept in `apps/web/src/fonts/` and pinned by SHA-256 in `apps/web/src/fonts/README.md`: `instrument-sans/InstrumentSans-Variable.woff2` and `jetbrains-mono/JetBrainsMono-Variable.woff2`, each with its `OFL.txt`. Approved by the owner on 2026-12-06.
 - **Phase 2 Daemons (`apps/docker-executor`, `apps/host-agent`)**: Pure Node.js 26 built-ins (`node:http`, `node:net`, `node:crypto`, `node:fs/promises`, `node:child_process`) + workspace packages + `zod@4.6.7` (**zero new external npm packages required**).
 
 ---

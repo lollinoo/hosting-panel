@@ -2,6 +2,8 @@
 
 The project's operating contract (boundaries, forbidden actions, verification protocol) is `HARNESS.md`; the active task and owner decisions are in `.agents/brain/`. The workflow below decides how that work reaches `main`.
 
+The panel's design system is `DESIGN.md`: every UI change follows it and updates it in the same PR.
+
 <!-- devflow:start -->
 ## Development Workflow (devflow)
 

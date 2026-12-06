@@ -1,0 +1,330 @@
+# Design system
+
+The panel's colours, type, shape, components and rules for using them. Written for the people and the agents who change the panel's interface.
+
+## What this is
+
+This file is the source of truth for how the panel looks and how its interface is built. Every pull request that changes the interface follows it, and updates it in the same pull request when it adds or changes a token, a component or a pattern. A design reviewer checks each step of the redesign against it: tokens instead of raw colours, the same component for the same job, the type scale, spacing, both themes, every state (empty, loading, error), focus and keyboard, and copy in both languages.
+
+The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
+
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Step 1 is done: the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+
+Where each part lives:
+
+| Part | File |
+|---|---|
+| Colour values, the only place a colour is written | `apps/web/src/theme/tokens.ts` |
+| Generated CSS: the variables, the Tailwind colours, the `dark` variant | `apps/web/src/app/tokens.css` (generated, never edited by hand) |
+| Radius, font stacks, page ground | `apps/web/src/app/globals.css` |
+| Contrast maths | `apps/web/src/theme/contrast.ts` |
+| Theme choice | `apps/web/src/theme/theme.ts`, `apps/web/src/theme/server.ts`, `apps/web/src/theme/provider.tsx` |
+| Theme menu | `apps/web/src/components/shared/theme-menu.tsx` |
+| Fonts | `apps/web/src/app/fonts.ts`, `apps/web/src/fonts/README.md` |
+| Snapshot of the generated CSS | `apps/web/test/theme-tokens.test.ts` |
+| Contrast test | `apps/web/test/theme-contrast.test.ts` |
+| Raw-colour test | `apps/web/test/raw-colours.test.ts` |
+
+## Principles
+
+1. **Status is a word plus a colour.** Each status keeps the word the panel uses for it today ("Online", "Setting up", "Problem", "Stopped"…) and takes one of five tones: `ok` (working), `warn` (needs someone's attention), `down` (failed or broken), `busy` (the panel is working on it: wait) and `idle` (not in use, or not known). A state the panel could not check is never shown as failed. Status is never a colour alone and never an icon alone. Which tone each status takes is decided page group by page group.
+2. **Every alert says what to do next,** with one link to the place where it can be done.
+3. **Dense but calm.** The body text is 14 px. Lists are tables, and cards are used only for task tiles and key facts. There are no decorative shadows or gradients.
+4. **One accent, for "you are here" and "do this".** It marks the current place, the primary action and links. It is never used to show a status.
+5. **The same job uses the same component,** on every page and for both roles.
+6. **One set of tokens for both themes.** Components never style a theme by hand (no `dark:` variants in components).
+7. **Monospace only for machine values:** identifiers, addresses, versions and the terminal. Labels and headings are never monospace.
+
+## Colour tokens
+
+Status: built in step 1.
+
+Every token has two names that read the same value:
+
+- a CSS variable, `--hp-<token>`, for example `--hp-surface`;
+- a Tailwind colour of the same name, so the utilities are `<prefix>-<token>`: `bg-surface`, `text-muted`, `border-border-soft`, `ring-accent`.
+
+Components use the Tailwind class. A value written in a component is a raw colour, which the tests refuse (see "Raw colours"). The tables give the class each token is mostly used with.
+
+### Light theme
+
+The light values are the defaults, declared on `:root`. `data-theme="light"` has no rule of its own.
+
+| Token | Class | Variable | Value | Use |
+|---|---|---|---|---|
+| `bg` | `bg-bg` | `--hp-bg` | `#F5F6F8` | Page ground |
+| `chrome` | `bg-chrome` | `--hp-chrome` | `#FFFFFF` | Sidebar, top bar |
+| `surface` | `bg-surface` | `--hp-surface` | `#FFFFFF` | Panels, inputs, buttons |
+| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads, search field |
+| `hover` | `bg-hover` | `--hp-hover` | `#F0F2F5` | Hovered nav rows, hovered menu items and rows |
+| `border` | `border-border` | `--hp-border` | `#E2E5EA` | Panel and chrome borders |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers |
+| `border-strong` | `border-border-strong` | `--hp-border-strong` | `#CDD2DA` | Buttons, kbd |
+| `text` | `text-text` | `--hp-text` | `#15181D` | Primary text |
+| `text-2` | `text-text-2` | `--hp-text-2` | `#3D4450` | Nav items |
+| `muted` | `text-muted` | `--hp-muted` | `#4F5866` | Secondary text, subtitles |
+| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#5B6472` | Captions, table heads, breadcrumbs |
+| `faint` | `text-faint` | `--hp-faint` | `#6B7380` | Sidebar group labels, nav icons (on `chrome` and `surface` only) |
+| `ok` | `text-ok` | `--hp-ok` | `#126B3E` | Working, Online: text and dot |
+| `ok-bg` | `bg-ok-bg` | `--hp-ok-bg` | `#E6F4EC` | Working, Online: pill ground |
+| `warn` | `text-warn` | `--hp-warn` | `#8F4D00` | Attention, Being connected: text and dot |
+| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `#FDF1E1` | Attention, Being connected: pill ground |
+| `down` | `text-down` | `--hp-down` | `#B42326` | Down, failed, destructive: text, dot and destructive button |
+| `down-bg` | `bg-down-bg` | `--hp-down-bg` | `#FCE9E9` | Down, failed: pill ground |
+| `idle` | `text-idle` | `--hp-idle` | `#4F5866` | Not in use, Stopped, not checked: text and dot |
+| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `#EEF0F3` | Not in use, Stopped, not checked: pill ground |
+| `busy` | `text-busy` | `--hp-busy` | `#4F5866` | Setting up, Updating: text and ring (the dot is a ring) |
+| `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
+| `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches |
+| `on-down` | `text-on-down` | `--hp-on-down` | `#FFFFFF` | Text on a destructive button |
+
+### Dark theme
+
+The dark values are declared for `data-theme="dark"`, and again for `data-theme="system"` inside the OS dark media query. The tokens, classes and variables are the same as in the light theme, and so is what each one is used for.
+
+| Token | Class | Variable | Value | Use |
+|---|---|---|---|---|
+| `bg` | `bg-bg` | `--hp-bg` | `#10141C` | Page ground |
+| `chrome` | `bg-chrome` | `--hp-chrome` | `#0C1018` | Sidebar, top bar |
+| `surface` | `bg-surface` | `--hp-surface` | `#161B25` | Panels, inputs, buttons |
+| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads, search field |
+| `hover` | `bg-hover` | `--hp-hover` | `#1C2331` | Hovered nav rows, hovered menu items and rows |
+| `border` | `border-border` | `--hp-border` | `#262E3D` | Panel and chrome borders |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers |
+| `border-strong` | `border-border-strong` | `--hp-border-strong` | `#364055` | Buttons, kbd |
+| `text` | `text-text` | `--hp-text` | `#E8ECF3` | Primary text |
+| `text-2` | `text-text-2` | `--hp-text-2` | `#C9D0DC` | Nav items |
+| `muted` | `text-muted` | `--hp-muted` | `#A9B2C3` | Secondary text, subtitles |
+| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#A9B2C3` | Captions, table heads, breadcrumbs |
+| `faint` | `text-faint` | `--hp-faint` | `#8A94A6` | Sidebar group labels, nav icons (on `chrome` and `surface` only) |
+| `ok` | `text-ok` | `--hp-ok` | `#5BE0A4` | Working, Online: text and dot |
+| `ok-bg` | `bg-ok-bg` | `--hp-ok-bg` | `rgba(91, 224, 164, 0.12)` | Working, Online: pill ground |
+| `warn` | `text-warn` | `--hp-warn` | `#F4BC5B` | Attention, Being connected: text and dot |
+| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `rgba(244, 188, 91, 0.12)` | Attention, Being connected: pill ground |
+| `down` | `text-down` | `--hp-down` | `#FF8A8A` | Down, failed, destructive: text, dot and destructive button |
+| `down-bg` | `bg-down-bg` | `--hp-down-bg` | `rgba(255, 138, 138, 0.12)` | Down, failed: pill ground |
+| `idle` | `text-idle` | `--hp-idle` | `#A9B2C3` | Not in use, Stopped, not checked: text and dot |
+| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `rgba(169, 178, 195, 0.12)` | Not in use, Stopped, not checked: pill ground |
+| `busy` | `text-busy` | `--hp-busy` | `#A9B2C3` | Setting up, Updating: text and ring (the dot is a ring) |
+| `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
+| `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches |
+| `on-down` | `text-on-down` | `--hp-on-down` | `#0D1526` | Text on a destructive button |
+
+### Accent
+
+The administrator picks one accent, and each accent has a light and a dark value. The accent is used for the current place, the primary action and links, and never to show a status. Three tokens carry it:
+
+| Token | Class | Variable | What it is |
+|---|---|---|---|
+| `accent` | `bg-accent`, `text-accent`, `ring-accent` | `--hp-accent` | The accent colour, and the focus ring. |
+| `on-accent` | `text-on-accent` | `--hp-on-accent` | Text on a surface filled with the accent. |
+| `accent-soft` | `bg-accent-soft` | `--hp-accent-soft` | The accent at 10 % (light) or 14 % (dark) over `surface`: the current nav row. It is computed with `color-mix`. |
+
+The accent pairs. Each pair meets 4.5:1 for text on the accent and for the accent as link text on `surface` and `bg`, in its theme.
+
+| Accent | Attribute | Light | Text on it (light) | Dark | Text on it (dark) |
+|---|---|---|---|---|---|
+| Blue (default) | `data-accent="blue"` | `#1F4FD8` | `#FFFFFF` | `#8AB4FF` | `#0D1526` |
+| Teal | `data-accent="teal"` | `#0F6E66` | `#FFFFFF` | `#7FD4C8` | `#0D1526` |
+| Violet | `data-accent="violet"` | `#5B3CC4` | `#FFFFFF` | `#C3A6FF` | `#0D1526` |
+| Rose | `data-accent="rose"` | `#A3245A` | `#FFFFFF` | `#F0A6C8` | `#0D1526` |
+
+Blue is the default. A missing or unknown `data-accent` gives blue, so `data-accent="blue"` needs no rule. The other three accents have their own rules for each theme (see "Theme").
+
+### Tones
+
+The five tones give a status its colour. A tone is always shown with its status word, never as a colour or an icon alone. A state the panel could not check is never shown as failed. Each tone has a text token and a ground token, for example `text-ok` on `bg-ok-bg`.
+
+| Tone | Meaning | Words it carries | Tokens |
+|---|---|---|---|
+| `ok` | Working | Working, Online | `ok`, `ok-bg` |
+| `warn` | Needs someone's attention | Attention, Being connected | `warn`, `warn-bg` |
+| `down` | Failed or broken | Down, failed, destructive actions | `down`, `down-bg` |
+| `busy` | The panel is working on it: wait | Setting up, Updating (the dot is a ring) | `busy`, `busy-bg` |
+| `idle` | Not in use, or not known | Not in use, Stopped, not checked | `idle`, `idle-bg` |
+
+The words in the third column are the examples the design gives. Which tone each status takes is decided page group by page group, and the status keeps the word the panel uses today.
+
+### Contrast rules
+
+`apps/web/test/theme-contrast.test.ts` computes the WCAG 2 contrast ratio of every pair below, in both themes, from `tokens.ts`. A change that breaks a pair fails the test.
+
+- **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
+- **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
+- **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over the page ground first. `on-down` on `down` is 4.5:1 too.
+- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent and `text` on `accent-soft`.
+- **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
+- **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`), so the accent pairs above, at 4.5:1, cover it.
+
+Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage. `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
+
+The test reads values written as `#RRGGBB` or `rgba(r, g, b, a)` and refuses anything else, so write tokens in one of those two forms.
+
+### How to change a token
+
+1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, and a new text or edge token also needs its pairs in `apps/web/test/theme-contrast.test.ts`.
+2. Regenerate the CSS: `corepack pnpm exec vitest run apps/web/test/theme-tokens.test.ts -u`. This rewrites `apps/web/src/app/tokens.css`. Never edit that file by hand.
+3. Run `corepack pnpm exec vitest run apps/web/test/theme-contrast.test.ts` and keep it green. When a pair fails, change the value, not the test.
+4. Update this file in the same pull request: the tables above, and anything else that names the token.
+
+## shadcn names
+
+Status: built in step 1.
+
+The panel's components came from shadcn, and the ones not yet restyled still read its names. `globals.css` imports `tokens.css`, which maps each name onto a token, so those components follow the new palette from step 1.
+
+| shadcn name | Class | Reads token | Variable |
+|---|---|---|---|
+| `background` | `bg-background` | `bg` | `--hp-bg` |
+| `foreground` | `text-foreground` | `text` | `--hp-text` |
+| `card` | `bg-card` | `surface` | `--hp-surface` |
+| `popover` | `bg-popover` | `surface` | `--hp-surface` |
+| `card-foreground` | `text-card-foreground` | `text` | `--hp-text` |
+| `popover-foreground` | `text-popover-foreground` | `text` | `--hp-text` |
+| `primary` | `bg-primary` | `accent` | `--hp-accent` |
+| `primary-foreground` | `text-primary-foreground` | `on-accent` | `--hp-on-accent` |
+| `secondary` | `bg-secondary` | `surface-2` | `--hp-surface-2` |
+| `secondary-foreground` | `text-secondary-foreground` | `text` | `--hp-text` |
+| `muted-foreground` | `text-muted-foreground` | `muted` | `--hp-muted` |
+| `destructive` | `bg-destructive` | `down` | `--hp-down` |
+| `destructive-foreground` | `text-destructive-foreground` | `on-down` | `--hp-on-down` |
+| `input` | `border-input` | `control-border` | `--hp-control-border` |
+| `ring` | `ring-ring` | `accent` | `--hp-accent` |
+
+- **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
+- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in `apps/web/src`.
+- **A component added from shadcn later must be renamed on the way in.** The shadcn source uses `bg-accent`, `text-accent-foreground`, `bg-muted` and the like with their old meaning. Rename its `accent` hover classes to `bg-hover` and `text-foreground`, and its `bg-muted` to `bg-surface-2`, before it is committed.
+
+## Theme
+
+Status: built in step 1. The sidebar footer placement is planned for the shell step, and `data-accent` for the branding step.
+
+- **The choice.** A person picks System, Light or Dark. The choice is kept in the `hp_theme` cookie, with the value `system`, `light` or `dark`. Any other value, or no cookie, is read as `system`. The cookie lasts a year and is written by the browser when the person picks.
+- **The server renders it.** The root layout reads the cookie and writes `data-theme` on `<html>` before the page is sent, so the first paint is right and no theme flashes. `resolveTheme` returns one of the three known values and never the cookie's own text, so the cookie cannot reach the markup.
+- **System follows the OS, live.** `data-theme="system"` uses the light values, and inside `@media (prefers-color-scheme: dark)` the dark ones. It is CSS only, with no script, so it changes at once when the OS setting changes. The same rules set `color-scheme`, so form controls and scrollbars follow the theme.
+- **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. Until the shell step the menu is in the header (the administrator's `Header` and the customer's top bar). The shell step moves it to the sidebar footer.
+- **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, and `accent-soft` would keep the root's accent.
+- **No `dark:` in components.** Tokens change with the theme, so a component never styles a theme by hand. The `dark:` variant is still defined, as `@custom-variant dark` in `tokens.css`: it follows the chosen theme (`data-theme="dark"`, or `system` inside the OS media query), and it exists only for the allowlisted files that still use it. The raw-colour test counts `dark:` as a raw colour (see "Raw colours").
+
+## Type
+
+Status: the families are built in step 1. The scale is a target, applied as the components and the pages are restyled.
+
+- **Families.** Instrument Sans for everything, and JetBrains Mono for machine values and the terminal.
+  - Both are loaded with `next/font/local` in `apps/web/src/app/fonts.ts`, from files in `apps/web/src/fonts/`. They are served by the panel itself, and the browser asks no other host for them.
+  - The files are `apps/web/src/fonts/instrument-sans/InstrumentSans-Variable.woff2` and `apps/web/src/fonts/jetbrains-mono/JetBrainsMono-Variable.woff2`, each with its `OFL.txt` next to it.
+  - `apps/web/src/fonts/README.md` gives each file's upstream source and SHA-256, and `apps/web/test/fonts.test.ts` checks them. A new font or other web asset needs the owner's approval first.
+  - Use `font-sans` and `font-mono`. The fallback is the system UI stack, and the system monospace stack for mono.
+- **Weights.** Instrument Sans 400, 500 and 600. JetBrains Mono 400 and 500. The files are variable fonts and cover more weights, but the system uses only these.
+- **Scale** (size in px, weight):
+
+| Role | Size and weight |
+|---|---|
+| Page title | 26, 600, letter spacing -0.01em |
+| Page subtitle | 14.5, 400 |
+| Section title | 15, 600 |
+| Body | 14, 400 |
+| Table | 13.5, 400 |
+| Caption | 12.5 to 13, 400 |
+| Sidebar group label | 12, 500 |
+| Mono | 12 to 13.5 |
+
+- **Monospace only for machine values:** identifiers, addresses, versions and the terminal. Labels and headings are never monospace.
+- **Sentence case everywhere.** No all-caps labels, and no labels above headings.
+
+## Shape and space
+
+Status: the radius is built in step 1. The heights and spacing are planned, applied as the components and the shell are built.
+
+| Rule | Value |
+|---|---|
+| Controls (buttons, inputs, nav rows) | Radius 6 px: `rounded-md` |
+| Panels, tiles and the terminal | Radius 8 px: `rounded-lg` |
+| Status pills | Fully rounded: `rounded-full` |
+| Control height | 34 px |
+| Top bar height | 56 px |
+| Sidebar width | 240 px |
+| Content column | At most 1160 px, padded 28 px at the top and 32 px at the sides |
+| Between sections | 24 px |
+| Grid gaps | 20 px |
+| Between tiles | 12 px |
+
+- `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) stays for the shadcn parts that still use it.
+- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page.
+
+## Components
+
+Status: planned, for the components step. The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Until then the existing components follow the new palette through the shadcn names.
+
+Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
+
+Added:
+
+| Component | Job | Status |
+|---|---|---|
+| StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. It replaces `customer/status-pill.tsx`, `customer/certificate-pill.tsx` and the hand-coloured status text. | Planned |
+| PageHeader | Title, subtitle, actions on the right, an optional status pill. | Planned |
+| Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. | Planned |
+| TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. | Planned |
+| Facts | A row of key facts (label, value, one line of context) divided by soft rules. | Planned |
+| AlertRow | A status pill, one sentence, and a single "what to do" link. | Planned |
+| Kbd | A keyboard key. | Planned |
+| Meter | A thin bar for disk use, coloured by threshold: neutral, then `warn`, then `down`. | Planned |
+| Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
+
+## Raw colours
+
+A colour is set in one place, `apps/web/src/theme/tokens.ts`. Everywhere else a component names a token. A colour written by hand in a component cannot follow the theme and cannot be held to the contrast rules.
+
+**The test.** `apps/web/test/raw-colours.test.ts` reads every `.ts`, `.tsx` and `.css` file under `apps/web/src`, except the `apps/web/src/theme/` folder, and fails when a file outside the allowlist breaks one of these four rules. Comments are removed before the scan, so prose in a comment never counts.
+
+**What counts.**
+
+1. **A Tailwind palette class.** A colour utility (`bg`, `text`, `border` and its sides, `ring`, `ring-offset`, `outline`, `divide`, `fill`, `stroke`, `from`, `via`, `to`, `decoration`, `placeholder`, `caret`, `accent`, `shadow`) followed by a palette name and a shade, such as `text-amber-700`, or by `black` or `white`, such as `bg-black/80`. Variants in front do not hide it: `hover:text-white` and `data-[state=open]:bg-blue-500` count. The palette names are slate, gray, zinc, neutral, stone, red, orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue, indigo, violet, purple, fuchsia, pink and rose.
+2. **The `dark:` variant,** with no space after the colon, in any compound form (`dark:bg-surface`, `md:dark:text-muted`). An object key such as `dark: Moon`, with a space after the colon, is not the variant and passes.
+3. **A hex colour** in a value: `bg-[#0b57d0]`, `"#fff"`.
+4. **A colour function:** `rgb(`, `rgba(`, `hsl(`, `hsla(`, `oklch(`, `oklab(`, `lab(`, `lch(` or `color-mix(`.
+
+Token classes such as `text-muted`, `bg-accent-soft`, `text-ok` and `border-control-border` pass.
+
+**The allowlist.** `ALLOWLIST` in the test lists the files that set colours by hand when step 1 began. It only shrinks.
+
+- A pull request that cleans a file removes it from the list in the same pull request. The test fails if a listed file is already clean.
+- A new file, or a file not on the list, never goes on it. It uses tokens.
+- The list is empty at the end of the redesign.
+
+**The exceptions.** `EXCEPTIONS` in the test lists files that keep a raw colour for good, each with its reason. The test fails if a listed file is clean or missing. A new exception needs a reason written in the record, and it is rare. A pull request that changes `EXCEPTIONS` updates this table.
+
+| File under `apps/web/src` | Reason |
+|---|---|
+| `lib/phpmyadmin-forwarder.ts` | A standalone HTML page served without the panel's CSS. |
+| `app/tokens.css` | Generated from `theme/tokens.ts`. |
+
+The `apps/web/src/theme/` folder is skipped because it is where the values are written, parsed and turned into CSS.
+
+**How to fix a failure.** The failure message lists the files, not the lines, so search the file for the four things above.
+
+1. Replace each colour with the token that means the same thing, not the one that looks closest. A warning text is `text-warn`, a working or success text is `text-ok`, an error text is `text-down`, secondary text is `text-muted`, an area's ground is `bg-surface` or `bg-surface-2`, and a control edge is `border-control-border`. A status keeps its word, and which tone it takes is decided page group by page group.
+2. Delete every `dark:` variant. The token already changes with the theme.
+3. If no token fits, do not write the colour. Ask what it is (a status, a ground, text, an edge) and use that token. If the design really needs a new one, add it as described in "How to change a token", with its contrast pairs, in the same pull request.
+4. If the file was on the allowlist, remove it from `ALLOWLIST`.
+
+## The terminal palette
+
+Status: planned, completed by the terminal step (step 5). The step also adds the ADR for the shell change and the page.
+
+The terminal has one palette in both themes. It is not a theme token. These values are fixed by the design:
+
+| Part | Value |
+|---|---|
+| Ground | #0A0D12 |
+| Chrome | #12161D |
+| Border | #232A36 |
+| Text | #D7DEE8 |
+| Dim | #7D8798 |
+| Green | #5BE0A4 |
+| Blue | #8AB4FF |
+| Yellow | #F4BC5B |
+| Red | #FF8A8A |
+
+The remaining basic colours are chosen to the same contrast, and the terminal step adds them here. It also decides where these values live in the code and records that here. Radius is 8 px, like panels. The output keeps the basic colour codes (reset, bold, dim, and the 8 normal and 8 bright foreground colours) drawn in this palette. Background, 256-colour and true-colour codes are dropped, and the text they apply to stays.
