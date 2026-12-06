@@ -8199,6 +8199,9 @@ paths:
       summary: Check the DNS of a web address of an application again now (app.read)
       description: >-
         At most one check every 10 seconds per address; a sooner request answers the list unchanged. Not audited.
+        As on a site, it also brings the retry of a failed certificate forward, so the pass that follows orders it
+        again when the name now points to the server: at once when 15 minutes have passed since the last order,
+        otherwise at the end of that gap, and never for a `rate_limited` failure.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
