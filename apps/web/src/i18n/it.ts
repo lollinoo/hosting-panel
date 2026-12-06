@@ -2611,7 +2611,7 @@ export const it = {
           title: "Da una destinazione locale ({targetId})",
           body: "Monta sul nuovo server lo stesso disco, nella stessa cartella gestita, prima di lanciare il comando. Il comando legge la copia del pannello in sola lettura.",
           command: "hp-restore-panel --local-repo {root}/{targetId}/panel",
-          exits: "Se il comando esce con 7 il disco non è montato; con 8 la cartella non è sicura. Correggi e riprova.",
+          exits: "Se il comando si ferma, ne dice il motivo: il disco non è montato o la cartella non è sicura da leggere. Correggi quanto indicato e rilancialo.",
           lostDisk:
             "Se il disco è andato perso insieme al server, quella copia non si può recuperare: per questo serve anche una copia fuori dal server.",
           empty: "Nessuna destinazione locale salvata.",

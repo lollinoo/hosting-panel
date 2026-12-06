@@ -2586,7 +2586,7 @@ export const en: Messages = {
           title: "From a local destination ({targetId})",
           body: "Mount the same disk on the new server, on the same managed folder, before running the command. The command reads the panel copy read only.",
           command: "hp-restore-panel --local-repo {root}/{targetId}/panel",
-          exits: "If the command exits with 7 the disk is not mounted; with 8 the folder is not safe. Fix it and try again.",
+          exits: "If the command stops, it says why: the disk is not mounted or the folder is not safe to read. Fix what it says and run it again.",
           lostDisk:
             "If the disk was lost together with the server, that copy cannot be recovered: this is why you also need a copy off the server.",
           empty: "No local destination saved.",

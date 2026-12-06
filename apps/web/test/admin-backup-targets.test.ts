@@ -392,6 +392,15 @@ describe("BackupDisasterRecovery (recovery tab)", () => {
     expect(out([LOCAL])).toContain(en.admin.backups.recovery.s3.empty);
   });
 
+  it.each([["en", en], ["it", itMsgs]] as const)("the local note says why the command stops and names no exit code (#389, %s)", (_l, m) => {
+    // The command turns the fetch step's codes 7 and 8 into exit 1 and a message, so no one ever sees them.
+    const text = out([S3, LOCAL], m).replace(/<[^>]+>/g, " ");
+    expect(text).toContain(m.admin.backups.recovery.local.exits);
+    expect(text).not.toMatch(/\b[78]\b/);
+    expect(m.admin.backups.recovery.local.exits).not.toMatch(/\d|exit|esce|uscita/i);
+    expect(m.admin.backups.recovery.local.exits).toMatch(_l === "en" ? /not mounted.*not safe/i : /non è montato.*non è sicura/i);
+  });
+
   it("renders in Italian with the same commands", () => {
     const markup = out([S3, LOCAL], itMsgs);
     expect(markup).toContain(itMsgs.admin.backups.recovery.title);
