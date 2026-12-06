@@ -798,6 +798,7 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       expect(queued.status).toBe(202);
       expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
       expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme", certChallenge: "dns-01", certStatus: "requested" });
+      expect((await audits("site.tls_certificate.applied")).at(-1)!.details).not.toHaveProperty("challengeDropped");
       const cleared = await clearProvider();
       expect(cleared.status).toBe(400);
       expect(cleared.body.error.details).toEqual([expect.objectContaining({ reason: "dns_challenge_in_use" })]);
@@ -830,6 +831,8 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
 
       expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
       expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme", certChallenge: "http-01", certStatus: "requested" });
+      // The enqueue's row said DNS-01; the applied row says that the switch was dropped.
+      expect((await audits("site.tls_certificate.applied")).at(-1)!.details).toMatchObject({ challengeDropped: true });
     });
   });
 

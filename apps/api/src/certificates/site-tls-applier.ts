@@ -444,10 +444,14 @@ export class SiteTlsApplier {
     // method, as an address the reconciler would never order. The domain rows are locked before the provider row, as the
     // challenge PATCH does, and the lock holds until the commit, so a clear that comes later finds the DNS-01 domain.
     let challenge = r.challenge;
+    let challengeDropped = false;
     const toAcme = r.changes.filter((c) => c.versionId === null).map((c) => c.domainId);
     if (challenge === "dns-01" && toAcme.length > 0) {
       await tx.select({ id: domains.id }).from(domains).where(inArray(domains.id, toAcme)).orderBy(domains.id).for("update");
-      if (!(await lockDnsProviderRow(tx))) challenge = null;
+      if (!(await lockDnsProviderRow(tx))) {
+        challenge = null;
+        challengeDropped = true;
+      }
     }
     const left = new Set<string>();
     for (const change of r.changes) {
@@ -528,6 +532,8 @@ export class SiteTlsApplier {
           removedVersionIds: [...r.removed],
           evicted: r.evicted.map((e) => ({ resolver: e.resolver, main: e.main })),
           collateralHosts: [...r.collateralHosts],
+          // The enqueue's row said `dns-01`: the provider was removed since, so the address kept its method.
+          ...(challengeDropped ? { challengeDropped: true } : {}),
         },
       });
     }
