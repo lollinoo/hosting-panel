@@ -142,6 +142,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      otherwise `delete_failed`.
 
    If the executor cannot be read, the operation stays `unknown` and the next pass tries again.
+   The audit row recovery writes for an operation it ends (`operation.recovered.succeeded`, `.failed` or `.unconfirmed`)
+   is part of the transaction that ends it, as is the `operation.ambiguous` row with the move to `unknown`: a row that
+   cannot be written leaves the operation as it was, and a later pass ends it (issue #427).
 3. **If it stays `unknown`.** Check the executor and the API, then look at their logs:
    ```bash
    systemctl status hp-docker-executor hp-api

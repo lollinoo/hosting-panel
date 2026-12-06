@@ -23,6 +23,7 @@ import {
   DB_IMPORT_SCRIPT,
   DEFAULT_SITE_JOB_TIMEOUT_MS,
   SITE_JOB_SPECS,
+  SITE_JOB_TIMEOUT_MS,
   WORDPRESS_IMPORT_FINALIZE_SCRIPT,
   WORDPRESS_INSPECT_SCRIPT,
   WORDPRESS_INSTALL_SCRIPT,
@@ -32,6 +33,7 @@ import {
   WORDPRESS_UPDATE_SCRIPT,
   parseWordpressJobResult,
   siteJobTimeoutMs,
+  siteJobWaitMs,
 } from "../src/site-jobs.js";
 import { startMockDockerDaemon } from "./mock-docker-daemon.js";
 
@@ -1103,6 +1105,70 @@ describe("DockerEngineSocketAdapter.runSiteJob", () => {
       expect(capped, req.kind).not.toContain(1_500_000);
       expect(capped, req.kind).not.toContain(DEFAULT_SITE_JOB_TIMEOUT_MS);
     }
+  });
+
+  // Issue #429: the client gives up on a job at its wait, and recovery reads that as "may still run for its own limit
+  // longer". So a job that starts must be able to end inside that wait: the steps before the start (pull, create,
+  // network) get what the wait leaves after the job's own limit and 5 s for the calls after it. Past that the job is
+  // refused before it starts, and its container goes with it.
+  describe("the budget before the start (issue #429)", () => {
+    const BUDGET_MS = (req: SiteJobRequest) => siteJobWaitMs(req.kind) - siteJobTimeoutMs(req.kind) - 5_000;
+
+    // The steps before the start take `slowMs` in all: the mock daemon's answer to the create moves the clock.
+    async function slowCreate(req: SiteJobRequest, slowMs: number, options?: Parameters<typeof setup>[0]) {
+      const clock = { now: Date.now() };
+      vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+      cleanupTasks.push(async () => vi.restoreAllMocks());
+      const s = await setup({
+        waitStatusCode: 0,
+        ...options,
+        onRequest: (method, routePath) => {
+          if (method === "POST" && routePath === "/containers/create") clock.now += slowMs;
+        },
+      });
+      s.addRunningMariadb();
+      const started = () => s.mockDaemon.requestedPaths.some((p) => /\/containers\/[^/]+\/start/.test(p));
+      return { ...s, req, started };
+    }
+
+    it("is the client's wait less the job's own limit and 5 s, for each kind", () => {
+      expect(BUDGET_MS(wpJob("wordpress.update"))).toBe(SITE_JOB_TIMEOUT_MS - DEFAULT_SITE_JOB_TIMEOUT_MS - 5_000);
+      expect(BUDGET_MS(wpJob("wordpress.update"))).toBe(265_000);
+      expect(BUDGET_MS(wpJob("wordpress.reset-password"))).toBe(10_000);
+    });
+
+    it.each([
+      ["wordpress.update", wpJob("wordpress.update")],
+      ["wordpress.reset-password", wpJob("wordpress.reset-password")],
+    ] as const)("%s: a start past the budget is refused, the container removed, nothing started", async (_kind, req) => {
+      const { adapter, mockDaemon, secretsRootDir, jobContainers, started } = await slowCreate(req, BUDGET_MS(req) + 1_000);
+      await expect(adapter.runSiteJob(req)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+      expect(started()).toBe(false);
+      expect(jobContainers()).toEqual([]);
+      expect(mockDaemon.requestedPaths.some((p) => p.includes(`/containers/create?name=${req.jobId}`))).toBe(true);
+      expect(mockDaemon.requestedPaths.some((p) => p.includes("?force=true&v=true"))).toBe(true);
+      expect(await readdir(secretsRootDir).catch(() => [])).not.toContain(req.jobId);
+      // The lock went with it: the same job, quick this time, runs.
+      vi.restoreAllMocks();
+      await expect(adapter.runSiteJob({ ...req, jobId: "job_wpt_2" })).resolves.toMatchObject({ exitCode: 0 });
+    });
+
+    it.each([
+      ["wordpress.update", wpJob("wordpress.update")],
+      ["wordpress.reset-password", wpJob("wordpress.reset-password")],
+    ] as const)("%s: a start inside the budget runs as before", async (_kind, req) => {
+      const { adapter, started } = await slowCreate(req, BUDGET_MS(req) - 1_000);
+      await expect(adapter.runSiteJob(req)).resolves.toMatchObject({ exitCode: 0 });
+      expect(started()).toBe(true);
+    });
+
+    it("a job limit capped by jobTimeoutMs leaves the budget the cap leaves", async () => {
+      const req = wpJob("wordpress.update");
+      // 1 s of limit: the wait left over is 510 s - 1 s - 5 s, so 300 s before the start is fine.
+      const { adapter, started } = await slowCreate(req, 300_000, { jobTimeoutMs: 1_000 });
+      await expect(adapter.runSiteJob(req)).resolves.toMatchObject({ exitCode: 0 });
+      expect(started()).toBe(true);
+    });
   });
 
   it("db jobs fail fast when the shared database is not running", async () => {

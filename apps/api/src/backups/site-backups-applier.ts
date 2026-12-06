@@ -213,7 +213,7 @@ export async function updateOpenStep(
   db: HostingPanelDatabase,
   operationId: string,
   stepKey: string,
-  status: "running" | "succeeded" | "failed" | "skipped",
+  status: "running" | "succeeded" | "failed" | "skipped" | "unknown",
   message: string,
 ): Promise<void> {
   const [existing] = await db
@@ -224,6 +224,14 @@ export async function updateOpenStep(
   if (!existing || isTerminalStepStatus(existing.status)) return;
   await updateOperationStepTransactional(db, operationId, stepKey, status, message);
 }
+
+/**
+ * What a step says when the executor answered the call open in it and the answer could not be read (issue #429). It is
+ * the one record that tells that case from an answer that never came: the worker moves a step still running to
+ * unknown with its own sentence, and leaves a step that is already unknown as it is. A recovery that reads this
+ * sentence knows the call has ended, so nothing of it can still run, and it does not wait for the job's time.
+ */
+export const STEP_ANSWER_UNREADABLE_TEXT = "The site tools answered, but the answer could not be read. The result is being checked.";
 
 /** Executes and recovers site backup and prune operations against the executor. */
 @Injectable()
@@ -954,6 +962,15 @@ export class SiteBackupsApplier {
     db: HostingPanelDatabase = this.dbClient.db,
   ): Promise<void> {
     await updateOpenStep(db, operationId, stepKey, status, message);
+  }
+
+  /**
+   * Writes {@link STEP_ANSWER_UNREADABLE_TEXT} on the step the unreadable answer came in, as unknown, before the
+   * applier raises the error to the worker. A mark that is not written leaves a recovery to wait, which is the safe
+   * side: the failure to write it never replaces the error that is raised.
+   */
+  public async markStepAnswerUnreadable(operationId: string, stepKey: string): Promise<void> {
+    await updateOpenStep(this.dbClient.db, operationId, stepKey, "unknown", STEP_ANSWER_UNREADABLE_TEXT).catch(() => undefined);
   }
 
   async #failStepAndOperation(

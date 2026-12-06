@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  assertNoForeignManualCoverage,
   auditEvents,
   createDatabaseClient,
   desc,
@@ -746,6 +747,102 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       const after = await state();
       expect(after.confirmedGeneration).toBeGreaterThanOrEqual(after.desiredGeneration);
       expect((await app.tlsPublish.converge()).status).toBe("idle");
+    });
+
+    describe("an address removed while its certificate change runs (#421)", () => {
+      /** Runs `during` once, right after the executor answered the first publish: the run is in flight and settles next. */
+      function duringPublish(during: () => Promise<unknown>): { readonly ran: () => boolean } {
+        const publish = sim.manualTls.bind(sim);
+        let ran = false;
+        sim.manualTls = (async (req: Parameters<typeof sim.manualTls>[0]) => {
+          const answer = await publish(req);
+          if (req.action === "publish" && !ran) {
+            ran = true;
+            await during();
+          }
+          return answer;
+        }) as typeof sim.manualTls;
+        return { ran: () => ran };
+      }
+
+      it("an apply whose addresses all remain settles with nothing left to converge", async () => {
+        await activeCert(["www.hotel.it"]);
+
+        const after = await state();
+        expect(after.desiredGeneration).toBeLessThanOrEqual(after.confirmedGeneration);
+        expect((await app.tlsPublish.converge()).status).toBe("idle");
+      });
+
+      it("raises the desired generation at the settle, so the next converge retires the version, frees the certificate and the name", async () => {
+        const { versionId, certificateId } = await importCert(["www.hotel.it"]);
+        const id = (await domainRow("www.hotel.it")).id;
+        // The customer removes the address after the publish served the certificate for it, before the run settles. The
+        // address is still automatic, so the removal does not bump the generation.
+        const removal = duringPublish(async () => {
+          const res = await call("DELETE", `/v1/organizations/${orgA}/managed-sites/${siteA}/domains/${id}`);
+          expect(res.status).toBe(200);
+        });
+        const queued = await call("POST", `${certs()}/${certificateId}/versions/${versionId}/activate`, { domainIds: [id] });
+        expect(queued.status).toBe(202);
+
+        await drain();
+
+        expect(removal.ran()).toBe(true);
+        expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+        expect(await dbClient.db.select().from(domains).where(eq(domains.hostname, "www.hotel.it"))).toEqual([]);
+        const settled = await state();
+        expect(settled.desiredGeneration).toBeGreaterThan(settled.confirmedGeneration);
+        expect(await versionRow(versionId)).toMatchObject({ status: "active" });
+
+        // Until the converge pass the version still counts as published: another customer cannot take the name (the guard
+        // a domain or site add runs).
+        const otherCustomerTakes = () =>
+          dbClient.db.transaction((tx) => assertNoForeignManualCoverage(tx, "org_other", ["www.hotel.it"], "DOMAIN_CONFLICT"));
+        await expect(otherCustomerTakes()).rejects.toMatchObject({ code: "DOMAIN_CONFLICT", reason: "foreign_coverage" });
+
+        expect((await app.tlsPublish.converge()).status).toBe("converged");
+        expect(await versionRow(versionId)).toMatchObject({ status: "inactive" });
+        const [cert] = await dbClient.db.select().from(tlsCertificates).where(eq(tlsCertificates.id, certificateId));
+        expect(cert!.activeVersionId).toBeNull();
+        expect((await inventory()).entries).toEqual([]);
+        const converged = await state();
+        expect(converged.confirmedGeneration).toBeGreaterThanOrEqual(converged.desiredGeneration);
+        expect((await call("DELETE", `${certs()}/${certificateId}`)).status).toBe(204);
+        await expect(otherCustomerTakes()).resolves.toBeUndefined();
+      });
+
+      it("across two sites: the removed address of one site is dropped, the other keeps the certificate through the converge pass", async () => {
+        const created = await call("POST", `/v1/organizations/${orgA}/managed-sites`, siteBody("Hotel Annex", "annex.it", { includeWww: true }));
+        expect(created.status).toBe(202);
+        await drain();
+        await dbClient.db.update(domains).set({ status: "active" });
+        const siteA2 = created.body.data.siteId as string;
+        const { versionId, certificateId } = await importCert(["hotel.it", "www.annex.it"]);
+        const kept = (await domainRow("hotel.it")).id;
+        const gone = (await domainRow("www.annex.it")).id;
+        const removal = duringPublish(async () => {
+          const res = await call("DELETE", `/v1/organizations/${orgA}/managed-sites/${siteA2}/domains/${gone}`);
+          expect(res.status).toBe(200);
+        });
+        const queued = await call("POST", `${certs()}/${certificateId}/versions/${versionId}/activate`, { domainIds: [kept, gone] });
+        expect(queued.status).toBe(202);
+
+        await drain();
+
+        expect(removal.ran()).toBe(true);
+        expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+        expect(await domainRow("hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: versionId });
+        const settled = await state();
+        expect(settled.desiredGeneration).toBeGreaterThan(settled.confirmedGeneration);
+
+        // The removal queued its own route change for the second site, which runs once the apply is over.
+        await drain();
+        expect((await app.tlsPublish.converge()).status).toBe("converged");
+        expect(await versionRow(versionId)).toMatchObject({ status: "active" });
+        // The moved address has left what the version is published for; the kept one stays.
+        expect((await inventory()).entries).toEqual([{ versionId, assignedHosts: ["hotel.it"] }]);
+        expect((await app.tlsPublish.converge()).status).toBe("idle");
+      });
     });
 
     it("does not converge while a certificate change is queued", async () => {

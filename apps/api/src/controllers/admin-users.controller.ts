@@ -470,12 +470,14 @@ export class AdminUsersController {
     await this.#findUser(userId);
     const updated = await this.dbClient.db.transaction(async (tx) => {
       // Fixed lock order: two admins disabling each other serialize here and the second sees the first.
+      // NO KEY UPDATE, not UPDATE: the audit row of a removal, a takeover or a reset takes KEY SHARE on its acting
+      // administrator's row through actor_id, after it holds the person's row; UPDATE would deadlock with it (#442).
       const admins = await tx
         .select({ id: users.id, userStatus: users.userStatus })
         .from(users)
         .where(eq(users.platformRole, "infrastructure_admin"))
         .orderBy(asc(users.id))
-        .for("update");
+        .for("no key update");
       if (
         status === "disabled" &&
         admins.some((a) => a.id === userId) &&

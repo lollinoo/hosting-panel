@@ -12,6 +12,7 @@ import {
   enqueueOperationTransactional,
   eq,
   getSiteWordpressState,
+  isNotNull,
   memberships,
   membershipRoles,
   operations,
@@ -378,8 +379,18 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
     await upload(c, "dump", DUMP);
   };
 
-  /** Starts an import through the route; the armed fault leaves it unknown through the real worker. */
-  async function crash(c: Customer, arm: () => void): Promise<string> {
+  /** Makes the steps of an operation a day old: the time a long job may still run after its step started (issue #429) is over. */
+  const ageSteps = (opId: string) =>
+    dbClient.db
+      .update(operationSteps)
+      .set({ startedAt: new Date(Date.now() - 86_400_000) })
+      .where(and(eq(operationSteps.operationId, opId), isNotNull(operationSteps.startedAt)));
+
+  /**
+   * Starts an import through the route; the armed fault leaves it unknown through the real worker. The recovery of the
+   * tests comes after the time a job may still run, unless `aged` is false (issue #429).
+   */
+  async function crash(c: Customer, arm: () => void, aged = true): Promise<string> {
     await ready(c);
     const res = await call("POST", imp(c), c.token, { confirm: true });
     expect(res.status).toBe(202);
@@ -387,6 +398,7 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
     await app.outboxWorker.processPendingOnce();
     const id = res.body.data.operationId as string;
     expect((await opRow(id)).status).toBe("unknown");
+    if (aged) await ageSteps(id);
     return id;
   }
 
@@ -590,6 +602,32 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
     const state = await call("GET", imp(a), a.token);
     expect(state.body.data.slots).toMatchObject({ archive: { state: "complete" }, dump: { state: "complete" } });
     expect(state.body.data.earlierImportUnfinished).toBe(false);
+    expect((await refresh(a)).status).toBe(202);
+  });
+
+  // Issue #429: the undo is a job of another kind, which the executor's lock does not refuse, so the worker sends it
+  // only after the time the load or the finalize may still run; until then the import stays unknown and the site locked.
+  it.each([
+    ["database", "nothing_changed"],
+    ["switch", "site_restored"],
+  ] as const)("unknown during %s, a pass before the job's time is over: pending, nothing sent, the lock held; after it: the undo pair", async (at, outcome) => {
+    const opId = await crash(a, arms[at]!, false);
+    const first = await pass();
+    expect(first.result).toMatchObject({ convergedFailed: 0, convergedSucceeded: 0 });
+    expect(first.calls).toEqual([]);
+    expect(await opRow(opId)).toMatchObject({ status: "unknown" });
+    expect(await stepsOf(opId)).toMatchObject({ [at]: "unknown" });
+    expect(await lastImport(a)).toBeNull();
+    expect(await ended(opId)).toEqual([]);
+    const locked = await refresh(a);
+    expect([locked.status, locked.body.error?.code]).toEqual([409, "RESOURCE_LOCKED"]);
+
+    await ageSteps(opId);
+    const second = await pass();
+    expect(second.result).toMatchObject({ convergedFailed: 1 });
+    expect(second.calls).toEqual(UNDO);
+    expect(await lastImport(a)).toMatchObject({ operationId: opId, outcome, reason: "interrupted" });
+    expect((await opRow(opId)).status).toBe("failed");
     expect((await refresh(a)).status).toBe(202);
   });
 

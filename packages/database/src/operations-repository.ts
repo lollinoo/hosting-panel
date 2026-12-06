@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, exists, inArray, not, sql } from "drizzle-orm";
 import {
@@ -1134,9 +1135,50 @@ export type OperationOutcome =
   | { readonly status: "failed"; readonly errorCode: ErrorCode; readonly errorMessage: string };
 
 /**
+ * What the recovery pass asks to be written in the transaction that ends the operation it is recovering: its outbox
+ * settle and its `operation.recovered.*` row. `ran` says it was written; `closed` says the pass has left the call.
+ */
+export interface RecoveryFinish {
+  readonly operationId: string;
+  readonly finish: (tx: HostingPanelDatabase) => Promise<void>;
+  ran: boolean;
+  closed: boolean;
+}
+
+const recoveryFinishStore = new AsyncLocalStorage<RecoveryFinish>();
+
+export function recoveryFinish(operationId: string, finish: (tx: HostingPanelDatabase) => Promise<void>): RecoveryFinish {
+  return { operationId, finish, ran: false, closed: false };
+}
+
+/** Runs `recover` with `finish` in reach of `settleOperation`; no caller outside the call sees any change. */
+export async function runWithRecoveryFinish<T>(finish: RecoveryFinish, recover: () => Promise<T>): Promise<T> {
+  try {
+    return await recoveryFinishStore.run(finish, recover);
+  } finally {
+    finish.closed = true;
+  }
+}
+
+/**
+ * The last write of a transaction that ended `operationId`: runs the pending `finish` for it, once, and gives it back
+ * for the caller to `confirmRecoveryFinish` when the transaction has committed (a rolled-back write has not run).
+ */
+export async function runRecoveryFinish(tx: HostingPanelDatabase, operationId: string): Promise<RecoveryFinish | null> {
+  const pending = recoveryFinishStore.getStore();
+  if (!pending || pending.closed || pending.ran || pending.operationId !== operationId) return null;
+  await pending.finish(tx);
+  return pending;
+}
+
+export function confirmRecoveryFinish(written: RecoveryFinish | null): void {
+  if (written) written.ran = true;
+}
+
+/**
  * Settles an operation in one transaction: row locked, caller's writes, end state. False when missing or already ended.
  * `after` runs in the same transaction once the row is terminal: the place to enqueue the next operation on the same
- * lock (the unique index on active locks allows one active operation per key).
+ * lock (the unique index on active locks allows one active operation per key). The recovery pass's own rows follow it.
  */
 export async function settleOperation(
   db: HostingPanelDatabase,
@@ -1146,7 +1188,8 @@ export async function settleOperation(
   after?: (tx: HostingPanelDatabase) => Promise<void>,
 ): Promise<boolean> {
   try {
-    return await db.transaction(async (tx) => {
+    let written: RecoveryFinish | null = null;
+    const settled = await db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       const [row] = await tx
         .select({ status: operations.status })
@@ -1166,8 +1209,11 @@ export async function settleOperation(
         });
       }
       await after?.(t);
+      written = await runRecoveryFinish(t, operationId);
       return true;
     });
+    confirmRecoveryFinish(written);
+    return settled;
   } catch (err) {
     // The work is done and only its record failed: recovery reads what was recorded (R104).
     if (outcome.status === "succeeded" && typeof err === "object" && err !== null) {

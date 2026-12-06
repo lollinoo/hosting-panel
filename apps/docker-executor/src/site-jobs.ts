@@ -5,6 +5,7 @@ import {
   SITE_JOB_LIMIT_MS,
   SITE_DB_IDENTIFIER_PATTERN,
   SUPPORTED_PHP_VERSIONS,
+  WORDPRESS_RESET_CLIENT_WAIT_MS,
   WORDPRESS_RESULT_MAX_BYTES,
   WORDPRESS_TABLE_PREFIX_PATTERN,
   WORDPRESS_UPDATE_TARGET_PATTERN,
@@ -17,6 +18,7 @@ import {
   redactSensitiveString,
   resolveWordpressCliImage,
   siteDatabasePrefix,
+  siteJobClientWaitMs,
   type PhpVersion,
   type WordpressImportLoadResult,
   type WordpressStateResult,
@@ -519,6 +521,15 @@ export const SITE_JOB_SPECS: Readonly<Record<SiteJobKind, SiteJobSpec>> = {
 /** The executor's limit for one job of this kind. */
 export const siteJobTimeoutMs = (kind: SiteJobKind): number =>
   SITE_JOB_SPECS[kind].timeoutMs ?? DEFAULT_SITE_JOB_TIMEOUT_MS;
+
+/** The API client's wait for a job of a kind without a wait of its own: a pull, the kind's limit and the calls around them. */
+export const SITE_JOB_TIMEOUT_MS = 510_000;
+
+/** The API client's wait for the answer to one job of this kind: limit + 300 s for the kinds with their own limit. */
+export function siteJobWaitMs(kind: SiteJobKind): number {
+  if (Object.hasOwn(SITE_JOB_LIMIT_MS, kind)) return siteJobClientWaitMs(kind as keyof typeof SITE_JOB_LIMIT_MS);
+  return kind === "wordpress.reset-password" ? WORDPRESS_RESET_CLIENT_WAIT_MS : SITE_JOB_TIMEOUT_MS;
+}
 
 /** The checked result of an inspect, update or import-load job; undefined for anything else, never throws. */
 export function parseWordpressJobResult(
