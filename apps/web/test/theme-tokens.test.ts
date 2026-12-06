@@ -15,6 +15,9 @@ function walk(dir: string): string[] {
 }
 const sourceFiles = () => walk(path.join(webRoot, "src")).map((f) => path.relative(webRoot, f));
 
+// bg-accent with a state in front and no opacity after it: shadcn's old hover ground. `bg-accent` and `hover:bg-accent/90` stay.
+const RETIRED_STATE_ACCENT = /(?:hover|focus|focus-visible|aria-[\w-]+|data-\[[^\]]+\]|\[[^\]]+\]):bg-accent(?![\w/-])/;
+
 function rule(selector: string, media?: string) {
   const found = tokenRules().find((r) => r.selector === selector && r.media === media);
   if (!found) throw new Error(`no rule for ${selector}${media ? ` in ${media}` : ""}`);
@@ -37,7 +40,7 @@ describe("the generated token CSS", () => {
     );
   });
 
-  it.each(TOKEN_NAMES)("%s is a Tailwind colour", (n) => {
+  it.each([...TOKEN_NAMES, "accent", "on-accent", "accent-soft"])("%s is a Tailwind colour", (n) => {
     expect(tokenCss()).toContain(`--color-${n}: var(--hp-${n});`);
   });
 
@@ -55,6 +58,10 @@ describe("the generated token CSS", () => {
 
   it("follows the OS only inside the media query, with no script", () => {
     expect(tokenRules().filter((r) => r.selector.includes('"system"') && r.media !== "(prefers-color-scheme: dark)")).toEqual([]);
+  });
+
+  it("puts nothing but the system theme inside the media query", () => {
+    expect(tokenRules().filter((r) => r.media && !r.selector.includes('"system"'))).toEqual([]);
   });
 
   it("gives an accent its own pair in each theme", () => {
@@ -78,6 +85,19 @@ describe("the generated token CSS", () => {
   it("retires the shadcn names whose meaning changed", () => {
     expect(tokenCss()).not.toContain("--color-accent-foreground");
     expect(sourceFiles().filter((f) => /(?<![\w-])bg-muted(?![\w-])|accent-foreground/.test(read(f)))).toEqual([]);
+  });
+
+  it("retires a state-prefixed bg-accent, which was the hover ground before accent became the brand colour", () => {
+    expect(sourceFiles().filter((f) => RETIRED_STATE_ACCENT.test(read(f)))).toEqual([]);
+  });
+
+  it("tells a retired state-prefixed bg-accent from a filled accent", () => {
+    for (const retired of ["hover:bg-accent", "focus:bg-accent", "aria-selected:bg-accent", "data-[state=open]:bg-accent"]) {
+      expect(RETIRED_STATE_ACCENT.test(`"${retired} text-foreground"`), retired).toBe(true);
+    }
+    for (const kept of ["bg-accent text-on-accent", "bg-accent hover:bg-accent/90", "hover:bg-accent-soft"]) {
+      expect(RETIRED_STATE_ACCENT.test(`"${kept}"`), kept).toBe(false);
+    }
   });
 
   it("fills a raised primitive with surface, never with the page ground", () => {

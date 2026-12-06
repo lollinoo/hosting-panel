@@ -11,7 +11,7 @@ const TEXT_GROUNDS = ["bg", "chrome", "surface", "surface-2", "hover"] as const;
 const TONES = ["ok", "warn", "down", "idle", "busy"] as const;
 const PAGE_GROUNDS = ["surface", "bg"] as const;
 
-/** The pairs a theme must keep: text at 4.5:1 (WCAG 1.4.3), control edges at 3:1 (WCAG 1.4.11). */
+/** The pairs a theme must keep: text at 4.5:1 (WCAG 1.4.3), control edges and the focus ring at 3:1 (WCAG 1.4.11). */
 function pairsFor(theme: Theme, p: Palette): Pair[] {
   const pairs: Pair[] = [];
   for (const t of TEXT_TOKENS) {
@@ -31,6 +31,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     const soft = mix(accent, ACCENT_SOFT_PERCENT[theme], p.surface);
     pairs.push([`${theme}: ${key} on-accent on ${key}`, onAccent, accent, 4.5]);
     for (const g of ["surface", "bg", "chrome"] as const) pairs.push([`${theme}: ${key} on ${g}`, accent, p[g], 4.5]);
+    // The focus ring is the accent; on surface, bg and chrome it is held to 4.5:1 above.
+    for (const g of ["surface-2", "hover"] as const) pairs.push([`${theme}: ${key} focus ring on ${g}`, accent, p[g], 3]);
     pairs.push([`${theme}: ${key} on ${key}-soft`, accent, soft, 4.5]);
     pairs.push([`${theme}: text on ${key}-soft`, p.text, soft, 4.5]);
   }
@@ -46,6 +48,11 @@ describe("the contrast helpers", () => {
   });
   it("refuse a colour they cannot read", () => {
     expect(() => contrastRatio("oklch(0.5 0 0)", "#FFFFFF")).toThrow();
+    expect(() => parseColour("rgba(256, 0, 0, 1)")).toThrow(/Cannot read the colour/);
+  });
+  it("refuse a translucent colour where only an opaque one has a contrast", () => {
+    expect(() => contrastRatio(dark["ok-bg"], dark.surface)).toThrow(/translucent/);
+    expect(() => composite("#000000", "rgba(0, 0, 0, 0.5)")).toThrow(/translucent/);
   });
 });
 

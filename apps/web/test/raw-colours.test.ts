@@ -3,10 +3,9 @@
 // each redesign PR shrinks by the files it cleans.
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const SRC = fileURLToPath(new URL("../src", import.meta.url));
+const SRC = path.resolve(__dirname, "../src");
 
 const PALETTE =
   "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
@@ -104,6 +103,7 @@ describe("raw colours", () => {
     'className="bg-black/80"',
     'className="hover:text-white"',
     'className="data-[state=open]:bg-blue-500"',
+    'const a = "https://x.io", c = "#fff";',
   ])("catches %s", (src) => {
     expect(colours(src, "ts")).not.toEqual([]);
   });
@@ -112,7 +112,11 @@ describe("raw colours", () => {
     "// fixes #329\nconst a = 1;",
     'const url = "https://example.com/#top";',
     "const ICONS = { system: Monitor, light: Sun, dark: Moon };",
+    "/** see #412 */\nconst a = 1;",
   ])("lets %s through", (src) => {
     expect(colours(src, "ts")).toEqual([]);
+  });
+  it("catches a colour after a protocol-relative url in CSS, where // is not a comment", () => {
+    expect(colours("a { background: url(//cdn.example/a.png); color: #fff; }", "css")).toContain("hex");
   });
 });
