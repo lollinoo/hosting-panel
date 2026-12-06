@@ -32,7 +32,7 @@ import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting
 import type { SiteFilesRequest, SiteJobRequest, SiteJobResult } from "@hosting-panel/executor-contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
-import { SiteBackupsApplier } from "../src/backups/site-backups-applier.js";
+import { SiteBackupsApplier, STEP_ANSWER_UNREADABLE_TEXT } from "../src/backups/site-backups-applier.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { runBreakGlassUnlock } from "../src/cli/break-glass.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -1383,20 +1383,27 @@ describe("SiteWordpressImportApplier", () => {
 
         const isJob = (body: Json, kind: string, step?: string) =>
           body["kind"] === kind && (step === undefined || (body["params"] as Json)["step"] === step);
+        const noteOf = async (op: Op, key: string) =>
+          (
+            await dbClient.db
+              .select({ message: operationSteps.message })
+              .from(operationSteps)
+              .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, key)))
+          )[0]!.message;
         /** What was sent for this operation, in order: the kind, and the step of a database job. */
         const sent = (op: Op) =>
           sim.jobs
             .filter((j) => j.jobId.startsWith(`job_${op.id.slice(3)}_`))
             .map((j) => (j.kind === "db.import" ? `db.import:${j.params?.["step"]}` : j.kind));
         /**
-         * The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown.
-         * The panel reads an answer it cannot read like a lost one, so recovery waits for the job's time (issue #429);
-         * the step is made a day old here, as if the worker had come back after that.
+         * The worker parks an operation that raised the unknown outcome: each step still running goes to unknown with
+         * its own sentence (a step that is already unknown keeps its text), and the operation goes to unknown. The step
+         * keeps its start: the answer was read, so recovery does not wait for the job's time (issue #429).
          */
         async function park(op: Op) {
           await dbClient.db
             .update(operationSteps)
-            .set({ status: "unknown", startedAt: new Date(Date.now() - 86_400_000) })
+            .set({ status: "unknown", message: "The result of this action is being checked." })
             .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
           await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
           return { ...op, status: "unknown" as const };
@@ -1412,14 +1419,57 @@ describe("SiteWordpressImportApplier", () => {
           expect(sent(op)).toEqual(["db.import:prepare", "db.import-load"]);
           expect(await lastImport()).toBeNull();
           expect(await opRow(op.id)).toMatchObject({ status: "processing" });
+          // The answer came: the step is marked so, and the worker's parking leaves that text as it is (issue #429).
+          expect(await noteOf(op, "database")).toBe(STEP_ANSWER_UNREADABLE_TEXT);
 
           const parked = await park(op);
+          expect(await noteOf(op, "database")).toBe(STEP_ANSWER_UNREADABLE_TEXT);
+          // The step began a moment ago, inside the time a lost answer waits, and this one settles at the first pass.
           expect(await pass(parked)).toBe("settled");
           expect(sent(op)).toEqual(["db.import:prepare", "db.import-load", "db.import:undo"]);
           expect(await lastImport()).toMatchObject({ outcome: "nothing_changed", reason: "interrupted" });
           expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
           expect(JSON.stringify(await stepNotes(op.id))).not.toContain(UNREADABLE_BODY);
           await expectLockFree();
+        });
+
+        it("a finalize that ran and cannot be read settles at the first pass too: the switch step is marked the same way", async () => {
+          garbleWhen = (body) => isJob(body, "wordpress.import-finalize");
+          await fill();
+          const op = await enqueue();
+          await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+          expect(executor.garbled()).toBe(1);
+          expect(sent(op).slice(-1)).toEqual(["wordpress.import-finalize"]);
+          expect(await noteOf(op, "switch")).toBe(STEP_ANSWER_UNREADABLE_TEXT);
+
+          const parked = await park(op);
+          expect(await pass(parked)).toBe("settled");
+          expect(sent(op).slice(-2)).toEqual(["wordpress.import-finalize", "db.import:undo"]);
+          expect(sent(op).filter((n) => n === "wordpress.import-finalize")).toHaveLength(1);
+          expect(await lastImport()).toMatchObject({ outcome: "site_restored" });
+          expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+          await expectLockFree();
+        });
+
+        it("an answer that never came, in the same place, is not marked: recovery waits for the job's time and sends nothing", async () => {
+          // The simulator did the work and the connection died: the client raises the same code, without the fixed words.
+          sim.runSiteJob = (async (req: SiteJobRequest) => {
+            const done = await direct.call(sim, req);
+            if (req.kind === "db.import-load") {
+              throw Object.assign(new Error("Docker executor IPC request timed out"), { code: "OPERATION_AMBIGUOUS" });
+            }
+            return done;
+          }) as typeof sim.runSiteJob;
+          await fill();
+          const op = await enqueue();
+          await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+          expect(await noteOf(op, "database")).not.toBe(STEP_ANSWER_UNREADABLE_TEXT);
+
+          const parked = await park(op);
+          expect(await noteOf(op, "database")).not.toBe(STEP_ANSWER_UNREADABLE_TEXT);
+          expect(await pass(parked)).toBe("pending");
+          expect(sent(op)).toEqual(["db.import:prepare", "db.import-load"]);
+          expect(await opRow(op.id)).toMatchObject({ status: "unknown" });
         });
 
         it("an undo that cannot be read on every pass is sent at most 362 times, then the import ends as not confirmed", async () => {

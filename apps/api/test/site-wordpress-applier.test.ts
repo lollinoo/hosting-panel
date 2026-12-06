@@ -39,7 +39,7 @@ import {
 import type { SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
-import { SiteBackupsApplier } from "../src/backups/site-backups-applier.js";
+import { SiteBackupsApplier, STEP_ANSWER_UNREADABLE_TEXT } from "../src/backups/site-backups-applier.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { runBreakGlassUnlock } from "../src/cli/break-glass.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -951,14 +951,14 @@ describe("SiteWordpressApplier", () => {
 
       const sent = (op: Op) => sim.jobs.filter((j) => j.jobId.startsWith(`job_${op.id.slice(3)}_`)).map((j) => j.kind);
       /**
-       * The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown.
-       * The panel reads an answer it cannot read like a lost one, so recovery waits for the job's time (issue #429);
-       * the step is made a day old here, as if the worker had come back after that.
+       * The worker parks an operation that raised the unknown outcome: each step still running goes to unknown with its
+       * own sentence (a step that is already unknown keeps its text), and the operation goes to unknown. The step keeps
+       * its start: the answer was read, so recovery does not wait for the job's time (issue #429).
        */
       async function park(op: Op) {
         await dbClient.db
           .update(operationSteps)
-          .set({ status: "unknown", startedAt: new Date(Date.now() - 86_400_000) })
+          .set({ status: "unknown", message: "The result of this action is being checked." })
           .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
         await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
       }
@@ -972,9 +972,12 @@ describe("SiteWordpressApplier", () => {
         expect(sent(op)).toEqual(["wordpress.update"]);
         expect(await opRow(op.id)).toMatchObject({ status: "processing" });
         expect((await stored())?.lastUpdate ?? null).toBeNull();
-        expect((await steps(op.id))["update"]!.status).toBe("running");
+        // The answer came: the step is marked so, and the worker's parking leaves that text as it is (issue #429).
+        expect((await steps(op.id))["update"]).toMatchObject({ status: "unknown", message: STEP_ANSWER_UNREADABLE_TEXT });
 
         await park(op);
+        expect((await steps(op.id))["update"]).toMatchObject({ status: "unknown", message: STEP_ANSWER_UNREADABLE_TEXT });
+        // The step began a moment ago, inside the time a lost answer waits, and this one settles at the first pass.
         expect(await applier().recover(op)).toBe("settled");
         expect(sent(op)).toEqual(["wordpress.update", "wordpress.settle", "wordpress.inspect"]);
         expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: UNKNOWN_SENTENCE });
@@ -983,6 +986,23 @@ describe("SiteWordpressApplier", () => {
         expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({ problem: "outcome_unknown", items: [] });
         expect(await finishedAudits(op.id)).toHaveLength(1);
         expect(JSON.stringify(await steps(op.id))).not.toContain(UNREADABLE_BODY);
+      });
+
+      it("an answer that never came, in the same place, is not marked: recovery waits for the job's time and sends nothing", async () => {
+        // The simulator did the work and the connection died: the client raises the same code, without the fixed words.
+        sim.runSiteJob = (async (req: SiteJobRequest) => {
+          await direct.call(sim, req);
+          throw Object.assign(new Error("Docker executor IPC request timed out"), { code: "OPERATION_AMBIGUOUS" });
+        }) as typeof sim.runSiteJob;
+        const op = await enqueue("site.wordpress.update", { scope: "all" });
+        await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+        expect((await steps(op.id))["update"]).toMatchObject({ status: "running" });
+
+        await park(op);
+        expect((await steps(op.id))["update"]!.message).not.toBe(STEP_ANSWER_UNREADABLE_TEXT);
+        expect(await applier().recover(op)).toBe("pending");
+        expect(sent(op)).toEqual(["wordpress.update"]);
+        expect(await opRow(op.id)).toMatchObject({ status: "unknown" });
       });
 
       it("a check that cannot be read is parked with the stored state untouched; recovery fails it without asking again", async () => {

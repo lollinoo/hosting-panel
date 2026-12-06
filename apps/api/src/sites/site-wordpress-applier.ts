@@ -30,9 +30,10 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
-import { SITE_JOB_TIMEOUT_MS, siteJobTimeoutMs } from "@hosting-panel/docker-executor";
+import { isUnreadableChangeAnswer, siteJobTimeoutMs, siteJobWaitMs } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteJobKind } from "@hosting-panel/executor-contracts";
 import {
+  STEP_ANSWER_UNREADABLE_TEXT,
   isAmbiguousError,
   isTerminalStepStatus,
   writeSiteBackupUnconfirmed,
@@ -78,7 +79,7 @@ const NO_COPY = "Backups are not set up on this server; no copy was taken";
  * client's wait, and it lives its own limit at most after that. Until then a recovery that sent the settle job would
  * remove the maintenance marker from a site the update is still changing.
  */
-const UPDATE_JOB_MAY_RUN_MS = SITE_JOB_TIMEOUT_MS + siteJobTimeoutMs("wordpress.update");
+const UPDATE_JOB_MAY_RUN_MS = siteJobWaitMs("wordpress.update") + siteJobTimeoutMs("wordpress.update");
 
 /** Problems a site can have that the stored state shows instead of versions. */
 const SITE_PROBLEMS: Partial<Record<WordpressJobReason, WordpressProblem>> = {
@@ -227,7 +228,12 @@ export class SiteWordpressApplier {
       return "settled";
     }
     const stepRows = await this.dbClient.db
-      .select({ key: operationSteps.key, status: operationSteps.status, startedAt: operationSteps.startedAt })
+      .select({
+        key: operationSteps.key,
+        status: operationSteps.status,
+        message: operationSteps.message,
+        startedAt: operationSteps.startedAt,
+      })
       .from(operationSteps)
       .where(eq(operationSteps.operationId, op.id));
     const steps = new Map(stepRows.map((s) => [s.key, s.status]));
@@ -261,9 +267,11 @@ export class SiteWordpressApplier {
     if (end.problem !== "outcome_unknown") return this.#interrupted(op, target, end.backup, end.problem);
 
     // The answer to the update was lost, not the update: while its job may still run nothing is sent to the site, and
-    // the operation stays unknown (and the site locked) for the next pass. A step that ended had its answer read.
+    // the operation stays unknown (and the site locked) for the next pass. A step that ended had its answer read, and
+    // so had one marked unreadable: the executor answered, so its job has ended and there is nothing to wait for.
     const update = stepRows.find((s) => s.key === "update");
-    const mayRun = update?.status === "running" || update?.status === "unknown";
+    const mayRun =
+      (update?.status === "running" || update?.status === "unknown") && update.message !== STEP_ANSWER_UNREADABLE_TEXT;
     if (site && target && mayRun && update.startedAt && Date.now() < update.startedAt.getTime() + UPDATE_JOB_MAY_RUN_MS) {
       return "pending";
     }
@@ -327,7 +335,9 @@ export class SiteWordpressApplier {
       problem = reason === null ? null : (UPDATE_PROBLEMS[reason] ?? "outcome_unknown");
       if (parsed.success && (reason === null || reason === "update_failed")) items = parsed.data.items;
     } catch (err) {
-      // Recovery settles an update whose end was not seen; it is never sent again.
+      // Recovery settles an update whose end was not seen; it is never sent again. An answer that came and could not be
+      // read is marked on the step first: the job has ended, which a lost answer does not say (issue #429).
+      if (isUnreadableChangeAnswer(err)) await this.backupsApplier.markStepAnswerUnreadable(op.id, "update");
       if (isAmbiguousError(err)) throw err;
     }
     await this.#step(

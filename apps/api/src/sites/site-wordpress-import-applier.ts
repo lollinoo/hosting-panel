@@ -26,8 +26,10 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
+import { isUnreadableChangeAnswer } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteFilesResult } from "@hosting-panel/executor-contracts";
 import {
+  STEP_ANSWER_UNREADABLE_TEXT,
   isAmbiguousError,
   updateOpenStep,
   writeSiteBackupUnconfirmed,
@@ -288,7 +290,11 @@ export class SiteWordpressImportApplier {
       if (fin.exitCode !== 0) throw new Failed(jobReason("wordpress.import-finalize", null, fin.exitCode));
       await this.#step(op.id, "switch", "succeeded", DONE.switch);
     } catch (err) {
-      // R151: an unknown end is left to recovery, which never sends the call again.
+      // R151: an unknown end is left to recovery, which never sends the call again. An answer that came and could not be
+      // read is marked on the step first: the call has ended, which a lost answer does not say (issue #429).
+      if (isUnreadableChangeAnswer(err) && STEP_JOB_MAY_RUN_MS[at] !== undefined) {
+        await this.backupsApplier.markStepAnswerUnreadable(op.id, at);
+      }
       if (!(err instanceof Failed) && isAmbiguousError(err)) throw err;
       const reason = errorReason(err);
       out.reason = reason;
@@ -321,7 +327,12 @@ export class SiteWordpressImportApplier {
       return "settled";
     }
     const stepRows = await this.dbClient.db
-      .select({ key: operationSteps.key, status: operationSteps.status, startedAt: operationSteps.startedAt })
+      .select({
+        key: operationSteps.key,
+        status: operationSteps.status,
+        message: operationSteps.message,
+        startedAt: operationSteps.startedAt,
+      })
       .from(operationSteps)
       .where(eq(operationSteps.operationId, op.id));
     const steps = new Map(stepRows.map((s) => [s.key, s.status]));
@@ -363,11 +374,12 @@ export class SiteWordpressImportApplier {
       if (settled !== "succeeded" && settled.code !== "OPERATION_INTERRUPTED") out.reason = "backup_failed";
     } else {
       // The answer to a long job was lost, not the job: nothing is sent while it may still run, and the operation stays
-      // unknown (and the site locked) for the next pass. A step that ended had its answer read.
+      // unknown (and the site locked) for the next pass. A step that ended had its answer read, and so had one marked
+      // unreadable: the executor answered, so the call has ended and there is nothing to wait for.
       const now = Date.now();
       const jobMayRun = stepRows.some((r) => {
         const mayRunMs = STEP_JOB_MAY_RUN_MS[r.key as StepKey];
-        const open = r.status === "running" || r.status === "unknown";
+        const open = (r.status === "running" || r.status === "unknown") && r.message !== STEP_ANSWER_UNREADABLE_TEXT;
         return mayRunMs !== undefined && open && r.startedAt !== null && now < r.startedAt.getTime() + mayRunMs;
       });
       if (jobMayRun) return "pending";
