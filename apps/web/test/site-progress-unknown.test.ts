@@ -1,10 +1,11 @@
 // Issue #449: a site setup or a WordPress update the worker left `unknown` (the executor's answer was lost, the result is
 // being checked) shows its step in doubt as running and says so, as the import card does, instead of drawing a step that
 // has not started with no sentence. The cards that end the operation keep their own texts.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { OperationDto } from "@hosting-panel/contracts";
+import { BACKUP_POLL_LIMIT_MS } from "@/components/customer/site-backups";
+import type { OperationDto, SiteWordpressDto } from "@hosting-panel/contracts";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/sites/s1",
@@ -15,7 +16,8 @@ import { en } from "@/i18n/en";
 import { it as itCatalog } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import { SiteProgress } from "@/components/customer/site-progress";
-import { WordpressProgress, stepWord } from "@/components/customer/site-wordpress";
+import { SiteWordpress, WordpressProgress, stepWord } from "@/components/customer/site-wordpress";
+import { els, mountWithHooks, textOf } from "./hook-runtime";
 
 const LOCALES = [
   ["en", en],
@@ -104,6 +106,90 @@ describe("SiteProgress: a setup left unknown (issue #449)", () => {
   });
 });
 
+describe("SiteProgress: the sentence goes when the card stops reading (issue #449)", () => {
+  const SITE_URL = "/api/bff/orgs/o1/operations/op_1";
+  const RAW = "Sessione non autenticata o scaduta";
+  const fetchMock = vi.fn();
+  const refusal = (status: number) =>
+    new Response(JSON.stringify({ error: { code: "X", message: RAW, requestId: "r", retryable: false, details: [] } }), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const mount = () =>
+    mountWithHooks(
+      SiteProgress,
+      {
+        orgId: "o1",
+        siteId: "s1",
+        csrfToken: "c",
+        initial: { id: "op_1", status: "unknown" as const, steps: [setupStep("deploy_site", "unknown")] },
+        steps: SETUP_STEPS,
+      },
+      en,
+    );
+  // The step's own list item, read from the element tree: its marker and its spinner.
+  const stepMark = (tree: unknown) => {
+    const li = els(tree).find((e) => e.type === "li" && textOf(e).includes(en.site.progress.deploy_site));
+    const icon = els(li).find((e) => typeof e.props.className === "string" && (e.props.className as string).includes("h-4"));
+    return { current: li?.props["aria-current"], spinning: String(icon?.props.className).includes("animate-spin") };
+  };
+
+  it("keeps the sentence while the card is still reading, with the step marked", async () => {
+    const p = mount();
+    expect(textOf(p.tree)).toContain(en.site.progress.checking);
+    expect(stepMark(p.tree)).toEqual({ current: "step", spinning: true });
+  });
+
+  it("keeps the sentence while it only keeps trying after a failed read", async () => {
+    fetchMock.mockResolvedValue(refusal(500));
+    const p = mount();
+    await vi.advanceTimersByTimeAsync(2500);
+    p.render();
+    expect(fetchMock).toHaveBeenCalledWith(SITE_URL, expect.anything());
+    expect(textOf(p.tree)).toContain(en.site.progress.pollError);
+    expect(textOf(p.tree)).toContain(en.site.progress.checking);
+    p.unmount();
+  });
+
+  it.each([
+    ["the user is signed out", 401, en.errors.UNAUTHENTICATED],
+    ["the read is refused", 404, en.site.progress.pollStopped],
+  ] as const)("when %s the note says to reload, the step stays marked and the sentence is gone", async (_n, status, note) => {
+    fetchMock.mockResolvedValue(refusal(status));
+    const p = mount();
+    await vi.advanceTimersByTimeAsync(2500);
+    p.render();
+    expect(textOf(p.tree)).toContain(note);
+    expect(textOf(p.tree)).not.toContain(en.site.progress.checking);
+    expect(stepMark(p.tree)).toEqual({ current: "step", spinning: true });
+  });
+
+  it("in Italian too", async () => {
+    fetchMock.mockResolvedValue(refusal(403));
+    const p = mountWithHooks(
+      SiteProgress,
+      { orgId: "o1", siteId: "s1", csrfToken: "c", initial: { id: "op_1", status: "unknown" as const, steps: [setupStep("deploy_site", "unknown")] }, steps: SETUP_STEPS },
+      itCatalog,
+    );
+    expect(textOf(p.tree)).toContain(itCatalog.site.progress.checking);
+    await vi.advanceTimersByTimeAsync(2500);
+    p.render();
+    expect(textOf(p.tree)).toContain(itCatalog.site.progress.pollStopped);
+    expect(textOf(p.tree)).not.toContain(itCatalog.site.progress.checking);
+  });
+});
+
 type RunningOperation = Parameters<typeof WordpressProgress>[0]["operation"];
 
 const update = (status: RunningOperation["status"], steps: RunningOperation["steps"]): RunningOperation => ({
@@ -158,6 +244,52 @@ describe("WordpressProgress: an update left unknown (issue #449)", () => {
     const html = render(createElement(WordpressProgress, { operation: update("processing", [{ key: "update", status: "running" }]) }), "en");
     expect(decode(html)).not.toContain(en.site.wordpress.progress.checking);
     expect(html.match(/aria-current="step"/g)).toHaveLength(1);
+  });
+
+  it.each(LOCALES)("%s: with the tab no longer reading, the step stays marked running and the sentence is gone", (name, m) => {
+    const t = m.site.wordpress;
+    const html = render(
+      createElement(WordpressProgress, {
+        operation: update("unknown", [{ key: "update", status: "unknown" }]),
+        following: false,
+      }),
+      name,
+    );
+    const doubt = itemOf(html, t.progress.update);
+    expect(doubt).toContain('aria-current="step"');
+    expect(doubt).toContain("animate-spin");
+    expect(doubt).toContain(t.step.running);
+    expect(decode(html)).not.toContain(t.progress.checking);
+  });
+
+  it("the tab tells the list it no longer follows once the slow notice shows, after 10 minutes of reading", async () => {
+    vi.useFakeTimers();
+    const operation = update("unknown", [
+      { key: "backup", status: "succeeded" },
+      { key: "update", status: "unknown" },
+    ]);
+    const body: SiteWordpressDto = { backupsConfigured: true, state: null, runningOperation: operation, lastUpdate: null, stale: false };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ data: body }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    try {
+      const p = mountWithHooks(SiteWordpress, { basePath: "/api/bff/orgs/o1/managed-sites/s1/wordpress", initial: body, csrfToken: "c" }, en);
+      // The list is a component of its own, so the tab is read by what it hands to it.
+      const list = () => els(p.tree).find((e) => e.type === WordpressProgress);
+      expect(list()?.props.operation).toEqual(operation);
+      expect(list()?.props.following).toBe(true);
+      expect(textOf(p.tree)).not.toContain(en.site.wordpress.notices.slow);
+      await vi.advanceTimersByTimeAsync(BACKUP_POLL_LIMIT_MS + 5_000);
+      p.render();
+      expect(textOf(p.tree)).toContain(en.site.wordpress.notices.slow);
+      expect(list()?.props.operation).toEqual(operation);
+      expect(list()?.props.following).toBe(false);
+      p.unmount();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("stepWord answers what it did for its other callers", () => {

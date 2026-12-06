@@ -121,7 +121,8 @@ export function SiteProgress({
             );
           })}
         </ol>
-        {unsettled && (
+        {/* Not once the card has stopped reading: its note then says to reload, and "the page updates by itself" would be false. */}
+        {unsettled && pollNote !== "stopped" && pollNote !== "signedOut" && (
           <p role="status" className="text-sm">
             {m.site.progress.checking}
           </p>

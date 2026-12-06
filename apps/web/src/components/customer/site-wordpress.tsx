@@ -117,7 +117,7 @@ export const stepWord = (s: OperationStepStatus) =>
 export const STEP_ICON = { done: CheckCircle2, running: Loader2, skipped: MinusCircle, failed: XCircle, waiting: Circle } as const;
 
 /** Progress list of the running operation (exported for static-render tests). */
-export function WordpressProgress({ operation }: { operation: RunningOperation }) {
+export function WordpressProgress({ operation, following = true }: { operation: RunningOperation; following?: boolean }) {
   const t = useMessages().site.wordpress;
   const keys = operation.kind === "site.wordpress.update" ? (["backup", "update", "settle"] as const) : (["inspect"] as const);
   // The job's answer was lost and the worker parked the operation `unknown`: the step in doubt is being checked, not
@@ -141,7 +141,8 @@ export function WordpressProgress({ operation }: { operation: RunningOperation }
             );
           })}
         </ol>
-        {unsettled && <p className="text-sm">{t.progress.checking}</p>}
+        {/* Only while the tab still reads the operation: once it stopped, "the page updates by itself" would be false. */}
+        {unsettled && following && <p className="text-sm">{t.progress.checking}</p>}
       </CardContent>
     </Card>
   );
@@ -422,7 +423,7 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
       )}
       {notice && status(t.notices[notice])}
       {op?.kind === "site.wordpress.inspect" && status(t.notices.checking)}
-      {op?.kind === "site.wordpress.update" && <WordpressProgress operation={op} />}
+      {op?.kind === "site.wordpress.update" && <WordpressProgress operation={op} following={!pollStopped} />}
       {state === null && !running && status(t.notices.notCheckedYet)}
       {state?.problem && status(t.problem[wordpressStateProblemKey(state.problem)])}
 
