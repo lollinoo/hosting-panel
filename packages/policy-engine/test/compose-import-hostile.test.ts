@@ -245,6 +245,22 @@ describe("bounds", () => {
     });
   });
 
+  it("lists the first ports a service publishes in the note about them and counts the rest, so the note stays inside the bound", () => {
+    // A service can name thousands of ports and the stack takes 16 at most: the file is refused, and the note is still one answer of the route.
+    const result = run(web("ports:", ...Array.from({ length: 200 }, (_unused, index) => `  - "${20000 + index}"`)));
+    expectWellFormed(result);
+    expect(result.ok).toBe(false);
+    expect(refusals(result)).toContain("refused EXPOSE_TOO_MANY services");
+    expect(messageOf(result, "PORTS_DROPPED")).toBe(
+      "Published ports are dropped: a stack is reached through its ingress entries only. The container side (20000, 20001, 20002, 20003, 20004, 20005, 20006, 20007 and 192 more) is kept under 'expose'.",
+    );
+    // Eight ports or fewer are all named, as before.
+    const few = run(web("ports:", ...Array.from({ length: 8 }, (_unused, index) => `  - "${20000 + index}"`)));
+    expect(messageOf(few, "PORTS_DROPPED")).toBe(
+      "Published ports are dropped: a stack is reached through its ingress entries only. The container side (20000, 20001, 20002, 20003, 20004, 20005, 20006, 20007) is kept under 'expose'.",
+    );
+  });
+
   it("keeps the refusals when it cuts a report: they decide the outcome", () => {
     const compose = web("environment:", ...Array.from({ length: 300 }, (_unused, index) => `  bad${index}: x`));
     const result = importComposeToAppTemplate({ compose, digests: new Map() });
