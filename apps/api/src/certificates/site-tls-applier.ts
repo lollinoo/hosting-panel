@@ -15,6 +15,7 @@ import {
   holdRoutesBeforePublish,
   inArray,
   listSiteDomains,
+  lockTlsPublishState,
   operationSteps,
   operations,
   renewOperationLease,
@@ -437,22 +438,34 @@ export class SiteTlsApplier {
       collateralHosts: readonly string[];
     },
   ): Promise<void> {
-    // No explicit TLS lock: domain rows are written first and the generation UPDATE last, the order a domain remove
-    // (row, then bump) also uses, so the two never wait on each other.
+    // The order of the row locks, as the enqueue (the assignment check), the converge pass, a certificate delete and
+    // the challenge PATCH keep it (#431): the DNS provider row (DNS-01 only), then the site rows in id order, then the
+    // TLS publish state, then the domain rows, the versions and the certificates. Every writer of a site's domain rows
+    // (add, remove, set primary, move) takes that site's row first, so holding the site rows here keeps them out of
+    // the domain rows below; a settle that took the domain rows first waited for a writer that held the site row and
+    // wanted the same domain rows.
     //
     // DNS-01 is only written while the DNS provider is still set up. The administrator may have cleared it after the
     // switch was queued (a queued switch is no DNS-01 domain yet, so the clear passed): the address then keeps its
-    // method, as an address the reconciler would never order. The domain rows are locked before the provider row, as the
-    // challenge PATCH does, and the lock holds until the commit, so a clear that comes later finds the DNS-01 domain.
+    // method, as an address the reconciler would never order. The provider row is locked first, as the enqueue and
+    // the challenge PATCH do, and the lock holds until the commit, so a clear that comes later finds the DNS-01 domain.
     let challenge = r.challenge;
     let challengeDropped = false;
     const toAcme = r.changes.filter((c) => c.versionId === null).map((c) => c.domainId);
-    if (challenge === "dns-01" && toAcme.length > 0) {
+    const dnsChallenge = challenge === "dns-01" && toAcme.length > 0;
+    if (dnsChallenge && !(await lockDnsProviderRow(tx))) {
+      challenge = null;
+      challengeDropped = true;
+    }
+    await tx
+      .select({ id: sites.id })
+      .from(sites)
+      .where(inArray(sites.id, r.sites.map((s) => s.siteId)))
+      .orderBy(sites.id)
+      .for("update");
+    await lockTlsPublishState(tx);
+    if (dnsChallenge) {
       await tx.select({ id: domains.id }).from(domains).where(inArray(domains.id, toAcme)).orderBy(domains.id).for("update");
-      if (!(await lockDnsProviderRow(tx))) {
-        challenge = null;
-        challengeDropped = true;
-      }
     }
     const left = new Set<string>();
     // An address removed while this run was in flight was still automatic, so its removal did not bump the generation.
