@@ -1,0 +1,75 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { tokenCss, tokenRules } from "@/theme/token-css";
+import { accents, dark, light, SHADCN_ALIASES, TOKEN_NAMES } from "@/theme/tokens";
+
+const webRoot = path.resolve(__dirname, "..");
+const read = (rel: string) => fs.readFileSync(path.join(webRoot, rel), "utf-8");
+
+function walk(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const full = path.join(dir, e.name);
+    return e.isDirectory() ? walk(full) : /\.tsx?$/.test(e.name) ? [full] : [];
+  });
+}
+const sourceFiles = () => walk(path.join(webRoot, "src")).map((f) => path.relative(webRoot, f));
+
+function rule(selector: string, media?: string) {
+  const found = tokenRules().find((r) => r.selector === selector && r.media === media);
+  if (!found) throw new Error(`no rule for ${selector}${media ? ` in ${media}` : ""}`);
+  return found;
+}
+
+describe("the generated token CSS", () => {
+  it("tokens.css is generated from tokens.ts", async () => {
+    await expect(tokenCss()).toMatchFileSnapshot("../src/app/tokens.css");
+  });
+
+  it("globals.css imports the generated tokens", () => {
+    expect(read("src/app/globals.css")).toContain('@import "./tokens.css";');
+  });
+
+  it.each(TOKEN_NAMES)("%s is a Tailwind colour", (n) => {
+    expect(tokenCss()).toContain(`--color-${n}: var(--hp-${n});`);
+  });
+
+  it.each(Object.entries(SHADCN_ALIASES))("shadcn %s reads %s", (alias, token) => {
+    expect(tokenCss()).toContain(`--color-${alias}: var(--hp-${token});`);
+  });
+
+  it("declares every light value on :root and every dark value for dark and system", () => {
+    for (const n of TOKEN_NAMES) {
+      expect(rule(":root").decls[`--hp-${n}`]).toBe(light[n]);
+      expect(rule('[data-theme="dark"]').decls[`--hp-${n}`]).toBe(dark[n]);
+      expect(rule('[data-theme="system"]', "(prefers-color-scheme: dark)").decls[`--hp-${n}`]).toBe(dark[n]);
+    }
+  });
+
+  it("follows the OS only inside the media query, with no script", () => {
+    expect(tokenRules().filter((r) => r.selector.includes('"system"') && r.media !== "(prefers-color-scheme: dark)")).toEqual([]);
+  });
+
+  it("gives an accent its own pair in each theme", () => {
+    // order: light accent < dark default < dark accent, so the attribute pair wins
+    const at = (s: string, m?: string) => tokenRules().findIndex((r) => r.selector === s && r.media === m);
+    expect(at('[data-accent="rose"]')).toBeLessThan(at('[data-theme="dark"]'));
+    expect(at('[data-theme="dark"]')).toBeLessThan(at('[data-theme="dark"][data-accent="rose"]'));
+    expect(rule('[data-theme="dark"][data-accent="rose"]').decls["--hp-accent"]).toBe(accents.rose.dark.accent);
+    expect(rule('[data-theme="system"][data-accent="rose"]', "(prefers-color-scheme: dark)").decls["--hp-on-accent"]).toBe(
+      accents.rose.dark.onAccent,
+    );
+    expect(rule('[data-accent="rose"]').decls["--hp-accent"]).toBe(accents.rose.light.accent);
+  });
+
+  it("makes dark: follow the chosen theme, not the OS alone", () => {
+    const css = tokenCss();
+    expect(css).toContain('&:where([data-theme="dark"], [data-theme="dark"] *)');
+    expect(css).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*&:where\(\[data-theme="system"\]/);
+  });
+
+  it("retires the shadcn names whose meaning changed", () => {
+    expect(tokenCss()).not.toContain("--color-accent-foreground");
+    expect(sourceFiles().filter((f) => /(?<![\w-])bg-muted(?![\w-])|accent-foreground/.test(read(f)))).toEqual([]);
+  });
+});

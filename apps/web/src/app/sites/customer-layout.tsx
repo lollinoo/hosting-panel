@@ -18,7 +18,7 @@ export async function CustomerLayout({ children }: { children: React.ReactNode }
     : await Promise.all([getSites(ctx.orgId), ctx.orgId !== null && appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null]);
   const apps = appLinks(m, appEntries(sites ?? [], stacks?.ok ? stacks.data : [], locale));
   return (
-    <div className="flex min-h-screen flex-col bg-muted/30">
+    <div className="flex min-h-screen flex-col bg-surface-2/30">
       <CustomerTopBar apps={apps} userName={ctx.session.user.name} csrfToken={ctx.session.csrfToken} />
       {ctx.support && <SupportBanner support={ctx.support} csrfToken={ctx.session.csrfToken} />}
       <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-8">{ctx.loadError ? <LoadError m={m} /> : children}</main>

@@ -211,7 +211,7 @@ export function OperationTimeline({
             {operation.steps.map((step) => (
               <li
                 key={step.id}
-                className="flex items-start justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+                className="flex items-start justify-between gap-3 rounded-md border bg-surface-2/20 px-3 py-2 text-xs"
               >
                 <div className="flex items-start gap-2.5">
                   <div className="mt-0.5">{renderStepIcon(step.status)}</div>

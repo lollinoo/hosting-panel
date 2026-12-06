@@ -28,7 +28,7 @@ export function SidebarNav({ applicationTemplatesAvailable = false }: { applicat
   ];
 
   return (
-    <aside className="w-64 border-r bg-muted/20 flex flex-col min-h-[calc(100vh-4rem)] p-4">
+    <aside className="w-64 border-r bg-surface-2/20 flex flex-col min-h-[calc(100vh-4rem)] p-4">
       <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground px-3 mb-2 flex items-center gap-1.5">
         <Shield aria-hidden className="h-3.5 w-3.5" />
         <span>{t.label}</span>
@@ -45,7 +45,7 @@ export function SidebarNav({ applicationTemplatesAvailable = false }: { applicat
                 "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
                 isActive
                   ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
               )}
             >
               <Icon aria-hidden className="h-4 w-4 shrink-0" />

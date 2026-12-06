@@ -27,7 +27,7 @@ export default async function AccountNotificationsPage() {
   const settings = orgId ? await fetchServerOrgNotifications(orgId) : null;
 
   return (
-    <div className="flex min-h-screen flex-col bg-muted/30">
+    <div className="flex min-h-screen flex-col bg-surface-2/30">
       <CustomerTopBar userName={session.user.name} csrfToken={session.csrfToken} />
       <main className="mx-auto w-full max-w-2xl flex-1 space-y-6 px-6 py-8">
         <Link href="/account" className="text-sm text-muted-foreground hover:text-foreground">

@@ -345,7 +345,7 @@ export function AppStackTasks({
                           ) : run.output !== "" ? (
                             <>
                               <p className="text-muted-foreground">{t.runs.output}</p>
-                              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 font-mono text-xs">{run.output}</pre>
+                              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-2 p-2 font-mono text-xs">{run.output}</pre>
                               {run.outputTruncated && <p className="text-xs text-muted-foreground">{t.runs.truncated}</p>}
                             </>
                           ) : (

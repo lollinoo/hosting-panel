@@ -100,7 +100,7 @@ export default async function AdminBackupsPage({
         <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
         <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
       </div>
-      <nav aria-label={t.tabs.label} className="inline-flex h-9 items-center rounded-lg bg-muted p-1 text-muted-foreground">
+      <nav aria-label={t.tabs.label} className="inline-flex h-9 items-center rounded-lg bg-surface-2 p-1 text-muted-foreground">
         {TABS.map((x) => (
           <Link
             key={x}

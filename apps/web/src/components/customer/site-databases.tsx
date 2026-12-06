@@ -269,7 +269,7 @@ export function AddDatabaseNameFormView({
       <div className="space-y-1.5">
         <Label htmlFor={inputId}>{copy.label}</Label>
         <div className="flex items-stretch rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1">
-          <span className="inline-flex items-center border-r border-input bg-muted/50 px-3 font-mono text-xs text-muted-foreground select-none">
+          <span className="inline-flex items-center border-r border-input bg-surface-2/50 px-3 font-mono text-xs text-muted-foreground select-none">
             {prefix}_
           </span>
           <Input
@@ -994,7 +994,7 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
                           {u.databases.map((dbName) => (
                             <code
                               key={dbName}
-                              className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                              className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs"
                             >
                               {dbName}
                             </code>

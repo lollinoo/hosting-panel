@@ -257,7 +257,7 @@ export function HostDetailActions({
       )}
 
       {/* 1. Shared Mode Gating (AC-F1-06 & AC-F2-10) */}
-      <div className="rounded-lg border p-4 bg-muted/20 space-y-3">
+      <div className="rounded-lg border p-4 bg-surface-2/20 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -295,7 +295,7 @@ export function HostDetailActions({
       </div>
 
       {/* 2. Allowlisted Host Maintenance Triggers (AC-F2-04 & AC-F2-06) */}
-      <div className="rounded-lg border p-4 bg-muted/20 space-y-3">
+      <div className="rounded-lg border p-4 bg-surface-2/20 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
@@ -370,7 +370,7 @@ export function HostDetailActions({
       </div>
 
       {/* 3. Allowlisted Host Security / nftables Triggers */}
-      <div className="rounded-lg border p-4 bg-muted/20 space-y-3">
+      <div className="rounded-lg border p-4 bg-surface-2/20 space-y-3">
         <div>
           <h4 className="text-sm font-semibold">
             {t.secSectionTitle}
