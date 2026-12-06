@@ -420,7 +420,7 @@ export function HostDetailActions({
           <DialogContent>
             <DialogHeader>
               <DialogTitle>{m.admin.firewall.base.applyTitle}</DialogTitle>
-              <DialogDescription>{m.admin.firewall.base.applyBody}</DialogDescription>
+              <DialogDescription>{m.admin.firewall.base.applyBodyFromServer}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setAsking(null)}>

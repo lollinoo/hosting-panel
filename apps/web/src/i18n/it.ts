@@ -1771,6 +1771,7 @@ export const it = {
         apply: "Applica le regole di base",
         applyTitle: "Applicare le regole di base e chiudere le altre porte in ingresso?",
         applyBody: "Restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte in questa pagina; tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicare: lo perderesti. Poi il server carica i blocchi salvati qui. Di solito basta meno di un minuto.",
+        applyBodyFromServer: "Restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte nella pagina Firewall; tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicare: lo perderesti. Poi il server carica i blocchi salvati nella pagina Firewall. Di solito basta meno di un minuto.",
         applyConfirm: "Applica",
         applying: "Applicazione in corso…",
         applyDone: "Regole di base applicate.",

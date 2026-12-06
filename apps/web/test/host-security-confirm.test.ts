@@ -111,11 +111,14 @@ describe("the server page asks before it loads the base firewall rules (issue #3
     const open = render();
     const dialog = dialogOf(open)!;
     expect(dialog.props.open).toBe(true);
-    // The Firewall page's own sentences: the same keys, no text of the server page's.
+    // The Firewall page's title and buttons; the body is its own sentence, which names the Firewall page instead of "this page".
     const t = m.admin.firewall.base;
     expect(textOf(open.find((e) => e.type === DialogTitle))).toBe(t.applyTitle);
-    expect(textOf(open.find((e) => e.type === DialogDescription))).toBe(t.applyBody);
-    expect(t.applyBody).toContain("SSH");
+    expect(textOf(open.find((e) => e.type === DialogDescription))).toBe(t.applyBodyFromServer);
+    expect(t.applyBodyFromServer).toContain("SSH");
+    expect(t.applyBodyFromServer).toContain("Firewall");
+    expect(t.applyBodyFromServer).not.toBe(t.applyBody);
+    expect(t.applyBodyFromServer).not.toMatch(/\b(this page|questa pagina|stored here|salvati qui)\b/);
     expect(buttonsOf(open, t.applyConfirm)).toHaveLength(1);
     expect(buttonsOf(open, m.common.cancel)).toHaveLength(1);
 

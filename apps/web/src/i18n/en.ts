@@ -1746,6 +1746,7 @@ export const en: Messages = {
         apply: "Apply base rules",
         applyTitle: "Apply the base rules and close the other incoming ports?",
         applyBody: "Only ports 22 (SSH), 80 and 443 stay open for incoming connections, together with the ports opened on this page; everything else incoming is closed, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply: you would lose it. Then the server loads the blocks stored here. It usually takes less than a minute.",
+        applyBodyFromServer: "Only ports 22 (SSH), 80 and 443 stay open for incoming connections, together with the ports opened on the Firewall page; everything else incoming is closed, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply: you would lose it. Then the server loads the blocks stored on the Firewall page. It usually takes less than a minute.",
         applyConfirm: "Apply",
         applying: "Applying…",
         applyDone: "Base rules applied.",
