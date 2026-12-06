@@ -15,15 +15,31 @@ import {
   tlsPublishState,
   upsertDnsProviderSettings,
   type DatabaseClient,
+  type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter, ManualTlsStoreError } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { installLockProbe, lockProbeRows, probeLocks } from "./fixtures/lock-probe.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 import { issueCert, issuePki, type IssuedCert } from "./fixtures/tls-certgen.js";
 import { UNREADABLE_BODY, startUnreadableExecutor, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
+
+// The lock of the DNS provider row, seen from the transaction that takes it (#431): the hook runs first, in that transaction.
+let beforeProviderLock: ((tx: HostingPanelDatabase) => Promise<void>) | null = null;
+
+vi.mock("../src/certificates/dns-provider.service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/certificates/dns-provider.service.js")>();
+  return {
+    ...actual,
+    lockDnsProviderRow: async (...args: Parameters<typeof actual.lockDnsProviderRow>) => {
+      await beforeProviderLock?.(args[0]);
+      return actual.lockDnsProviderRow(...args);
+    },
+  };
+});
 
 // HCP-SPEC-004 (TLS-05/06/09) API side: the site.tls.apply applier, the publish convergence and the outbox wiring,
 // through the in-memory executor (the same plan function as the real one). Certificates are real, Node-built X.509
@@ -166,6 +182,7 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
   });
 
   afterEach(async () => {
+    beforeProviderLock = null;
     await executorServer?.stop();
     executorServer = null;
     await app.close();
@@ -930,6 +947,62 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme", certChallenge: "http-01", certStatus: "requested" });
       // The enqueue's row said DNS-01; the applied row says that the switch was dropped.
       expect((await audits("site.tls_certificate.applied")).at(-1)!.details).toMatchObject({ challengeDropped: true });
+    });
+
+    it("takes the provider row before the site rows, the publish state and the domain rows (#431)", async () => {
+      const id = await onImportedCertificate();
+      await saveProvider();
+      expect((await switchBack(id)).status).toBe(202);
+      await installLockProbe(dbClient.db);
+      beforeProviderLock = (tx) => probeLocks(tx, "provider lock");
+
+      await drain();
+
+      expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme", certChallenge: "dns-01" });
+      const probes = await lockProbeRows(dbClient.db);
+      // The enqueue and the challenge PATCH take the provider row first: a settle that holds a site or domain row while it
+      // waits for the provider can wait for them in a cycle.
+      expect(probes.find((p) => p.tag === "provider lock")).toMatchObject({ sites: 0, state: false, provider: false, domains: 0 });
+      expect(probes.find((p) => p.tag === "domain write")).toMatchObject({ sites: 1, state: true, provider: true });
+    });
+  });
+
+  // #431: a site domain writer takes the site row and then the domain rows; the settle has to take the site rows before
+  // the domain rows too. The test database is one connection, so the order is read from what the settle holds when it
+  // first writes a domain row.
+  describe("the locks a certificate change takes when it settles (#431)", () => {
+    const firstDomainWrite = async () => (await lockProbeRows(dbClient.db)).find((p) => p.tag === "domain write");
+
+    it("holds the site row and the publish state before it writes a domain row", async () => {
+      const { versionId, certificateId } = await importCert(["hotel.it"]);
+      const id = (await domainRow("hotel.it")).id;
+      const queued = await call("POST", `${certs()}/${certificateId}/versions/${versionId}/activate`, { domainIds: [id] });
+      expect(queued.status).toBe(202);
+      await installLockProbe(dbClient.db);
+
+      await drain();
+
+      expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: versionId });
+      expect(await firstDomainWrite()).toMatchObject({ sites: 1, state: true });
+    });
+
+    it("holds the rows of every site of a change that spans two sites", async () => {
+      const created = await call("POST", `/v1/organizations/${orgA}/managed-sites`, siteBody("Hotel Annex", "annex.it", { includeWww: true }));
+      expect(created.status).toBe(202);
+      await drain();
+      await dbClient.db.update(domains).set({ status: "active" });
+      const { versionId, certificateId } = await importCert(["hotel.it", "www.annex.it"]);
+      const ids = [(await domainRow("hotel.it")).id, (await domainRow("www.annex.it")).id];
+      const queued = await call("POST", `${certs()}/${certificateId}/versions/${versionId}/activate`, { domainIds: ids });
+      expect(queued.status).toBe(202);
+      await installLockProbe(dbClient.db);
+
+      await drain();
+
+      expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+      expect(await firstDomainWrite()).toMatchObject({ sites: 2, state: true });
     });
   });
 
