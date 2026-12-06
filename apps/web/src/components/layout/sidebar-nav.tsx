@@ -66,12 +66,18 @@ export function adminNavGroups(applicationTemplatesAvailable: boolean): AdminNav
   ];
 }
 
+/** The page an application's own pages belong to in the sidebar: the Applications row, whose path is `/admin/sites`. */
+function pathOfNavRow(pathname: string): string {
+  return pathname.startsWith("/admin/apps/") ? "/admin/sites" : pathname;
+}
+
 /**
  * The administrator's navigation: Health first, then the groups. It is only the `nav`: the `aside` that holds it, with its
  * width, edge and ground, belongs to the layout.
  */
 export function SidebarNav({ applicationTemplatesAvailable = false }: { applicationTemplatesAvailable?: boolean }) {
-  const pathname = usePathname();
+  // An application's own pages (`/admin/apps/<id>`) are listed under Applications, as their breadcrumb names them.
+  const pathname = pathOfNavRow(usePathname());
   const t = useMessages().admin.nav;
   const idBase = useId();
   const [health, ...groups] = adminNavGroups(applicationTemplatesAvailable);

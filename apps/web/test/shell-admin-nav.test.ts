@@ -156,6 +156,25 @@ describe("the current row", () => {
     expect(html(en, createElement(SidebarNav))).not.toContain("aria-current");
   });
 
+  it("an application's page marks the Applications row current, as its breadcrumb names it, and no other row", () => {
+    for (const path of ["/admin/apps/st1", "/admin/apps/st1/files"]) {
+      pathname = path;
+      for (const m of [en, itMsgs]) {
+        const rows = links(html(m, createElement(SidebarNav, { applicationTemplatesAvailable: true })));
+        const current = rows.filter((l) => l.current);
+        expect(current.map((l) => l.href), path).toEqual(["/admin/sites"]);
+        expect(current[0]!.classes).toContain("bg-accent-soft");
+        expect(current[0]!.classes).toContain("text-accent");
+        expect(rows.find((l) => l.href === "/admin/health")!.current).toBe(false);
+      }
+    }
+  });
+
+  it("a path that only starts like the applications' pages marks nothing", () => {
+    pathname = "/admin/appsx/st1";
+    expect(html(en, createElement(SidebarNav))).not.toContain("aria-current");
+  });
+
   it("the icon of the current row is the accent, the others' is faint", () => {
     pathname = "/admin/mail";
     const markup = html(en, createElement(SidebarNav));
