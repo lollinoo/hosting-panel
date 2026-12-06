@@ -25,6 +25,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     }
   }
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
+  // The filled destructive button darkens on hover to `down` at 90% over the ground it sits on, and its word stays `on-down`.
+  for (const g of PAGE_GROUNDS) pairs.push([`${theme}: on-down on down/90 over ${g}`, p["on-down"], mix(p.down, 90, p[g]), 4.5]);
   // The bar of a progress track is `busy` on `idle-bg`: a graphic, so 3:1 (WCAG 1.4.11), over each ground the track sits on.
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: busy bar on idle-bg track over ${g}`, p.busy, composite(p["idle-bg"], p[g]), 3]);
   // The fill of a meter is `muted-2`, `warn` or `down` on that same track: also a graphic, so 3:1.
@@ -37,6 +39,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     // The hex that tokens.css declares, rounded as the generator rounds it, not the unrounded blend.
     const soft = toHex(mix(accent, ACCENT_SOFT_PERCENT[theme], p.surface));
     pairs.push([`${theme}: ${key} on-accent on ${key}`, onAccent, accent, 4.5]);
+    // The filled button darkens on hover to the accent at 90% over the ground it sits on, and its word stays `on-accent`.
+    for (const g of PAGE_GROUNDS) pairs.push([`${theme}: ${key} on-accent on ${key}/90 over ${g}`, onAccent, mix(accent, 90, p[g]), 4.5]);
     for (const g of ["surface", "bg", "chrome"] as const) pairs.push([`${theme}: ${key} on ${g}`, accent, p[g], 4.5]);
     // The focus ring is the accent; on surface, bg and chrome it is held to 4.5:1 above.
     for (const g of ["surface-2", "hover"] as const) pairs.push([`${theme}: ${key} focus ring on ${g}`, accent, p[g], 3]);

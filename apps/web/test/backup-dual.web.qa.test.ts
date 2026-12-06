@@ -238,7 +238,8 @@ describe("partial without colour: admin sites list", () => {
         badges.set(key, found[0]!);
       }
       expect(badges.get("partial")).toContain("<svg");
-      expect(badges.get("partial")).toContain('aria-hidden="true"');
+      // The pill's dot is hidden too, so the check is on the icon itself.
+      expect(badges.get("partial")).toMatch(/<svg\b[^>]*aria-hidden="true"/);
       expect(new Set(badges.values()).size).toBe(states.length);
       // the words are all different too, so a reader without colour or icon still tells them apart
       expect(new Set(Object.values(t)).size).toBe(Object.values(t).length);

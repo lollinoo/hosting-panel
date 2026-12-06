@@ -31,13 +31,13 @@ export interface StatusPillProps extends React.HTMLAttributes<HTMLSpanElement> {
 function StatusPill({ tone, className, children, ...props }: StatusPillProps) {
   return (
     <span
-      data-tone={tone}
       className={cn(
         "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-label font-medium",
         GROUND[tone],
         className,
       )}
       {...props}
+      data-tone={tone}
     >
       <span aria-hidden="true" className={DOT[tone]} />
       {children}

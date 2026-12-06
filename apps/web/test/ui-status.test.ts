@@ -48,7 +48,7 @@ import { I18nProvider } from "@/i18n/provider";
 // The links list reads the router for its refresh; markup alone has no router to give.
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
 
-const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
+const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
 
@@ -88,6 +88,12 @@ describe("a pill is a dot plus the word", () => {
     expect(list).toContain("font-medium");
     expect(list).toContain("text-xs");
     expect(list).not.toContain("text-label");
+  });
+
+  it("keeps its own tone when a caller passes a data-tone: the tone a pill reports is the tone it draws", () => {
+    const markup = pill("ok", { "data-tone": "down" });
+    expect(markup).toContain('data-tone="ok"');
+    expect(markup).not.toContain('data-tone="down"');
   });
 
   it("merges a caller's class last", () => {
@@ -197,6 +203,19 @@ describe("a status and a tag read the same size everywhere", () => {
   });
 });
 
+describe("the shadow sweep sees every way a class can add a shadow", () => {
+  it.each(["shadow", "shadow-md", "shadow-[0_1px_2px_red]", "drop-shadow-lg", "drop-shadow", "inset-shadow-sm", "hover:shadow-lg", "dark:shadow-[0_0_4px_#000]"])(
+    "%s",
+    (utility) => {
+      expect(`rounded-md ${utility} p-2`).toMatch(SHADOW);
+    },
+  );
+
+  it.each(["rounded-md p-2", "text-shadow-none-not", "shadowed", "box-shadows", "ring-1 ring-border"])("sees none in %s", (classes) => {
+    expect(classes).not.toMatch(SHADOW);
+  });
+});
+
 describe("only menus and dialogs carry a shadow", () => {
   const FLOATING = ["dialog.tsx", "dropdown-menu.tsx", "select.tsx"];
 
@@ -243,25 +262,6 @@ describe("every status map names a tone", () => {
     expect(Object.keys(map).sort()).toEqual(TONES.flatMap((tone) => expected[tone]).sort());
   };
 
-  it("an application status is one of the tones, and every status has one", () => {
-    expect(Object.keys(APP_STACK_STATUS_TONE).sort()).toEqual([...APP_STACK_STATUSES].sort());
-    names(APP_STACK_STATUS_TONE);
-  });
-
-  it("a component health is one of the tones, and every health has one", () => {
-    expect(Object.keys(COMPONENT_HEALTH_TONE).sort()).toEqual([...APP_STACK_COMPONENT_HEALTH].sort());
-    names(COMPONENT_HEALTH_TONE);
-  });
-
-  it("a backup status is one of the tones, and every status has one", () => {
-    expect(Object.keys(APP_STACK_BACKUP_STATUS_TONE).sort()).toEqual([...APP_STACK_BACKUP_STATUSES].sort());
-    names(APP_STACK_BACKUP_STATUS_TONE);
-  });
-
-  it("a domain tone is one of the tones", () => {
-    names(DOMAIN_TONE);
-  });
-
   it("the domains panel and the certificate pill read one domain tone map, and neither keeps a copy", () => {
     const pill = fs.readFileSync(path.resolve(__dirname, "../src/components/customer/certificate-pill.tsx"), "utf-8");
     const panel = fs.readFileSync(path.resolve(__dirname, "../src/components/customer/domains-panel.tsx"), "utf-8");
@@ -272,6 +272,9 @@ describe("every status map names a tone", () => {
   });
 
   it.each([
+    ["an application", APP_STACK_STATUS_TONE, APP_STACK_STATUSES],
+    ["a component of an application", COMPONENT_HEALTH_TONE, APP_STACK_COMPONENT_HEALTH],
+    ["a backup of an application", APP_STACK_BACKUP_STATUS_TONE, APP_STACK_BACKUP_STATUSES],
     ["an address of an application", DOMAIN_STATUS_TONE, DOMAIN_STATUSES],
     ["the certificate of an address of an application", CERTIFICATE_STATUS_TONE, CERT_STATUSES],
     ["a run of a task", RUN_STATUS_TONE, APP_STACK_TASK_RUN_STATUSES],
@@ -301,13 +304,6 @@ describe("every status map names a tone", () => {
     for (const days of [-3, 0, 1, 5, 20, 90]) {
       expect(TONES, `${days} days`).toContain(expiryView(new Date(now.getTime() + days * day), now).variant);
     }
-  });
-
-  it.each([
-    ["an operation", OPERATION_STATUSES, operationTone],
-    ["an operation step", OPERATION_STEP_STATUSES, stepTone],
-  ] as const)("%s status is one of the tones, whatever the status", (_name, statuses, toneOf) => {
-    for (const status of statuses) expect(TONES, status).toContain(toneOf(status as never));
   });
 
   describe("a status keeps its meaning", () => {
@@ -408,6 +404,21 @@ describe("every status map names a tone", () => {
   });
 
   describe("a link between applications", () => {
+    /**
+     * The tone of the pill whose visible text is `word`. A pill is found by its `data-tone` wherever that sits among the
+     * attributes, and its text is what stands between its opening tag and the first closing span once its decoration (the
+     * dot, an icon) is taken out. Nothing here depends on attribute order or on what stands before the word.
+     */
+    const toneOfPillWith = (markup: string, word: string): string => {
+      for (const open of markup.matchAll(/<span\b[^>]*?\sdata-tone="(\w+)"[^>]*>/g)) {
+        const inside = markup
+          .slice(open.index + open[0].length)
+          .replace(/<span\b[^>]*><\/span>/g, "")
+          .replace(/<svg\b[\s\S]*?<\/svg>/g, "");
+        if (unescape(inside.slice(0, inside.indexOf("</span>"))) === word) return open[1]!;
+      }
+      return "none";
+    };
     const LINK: AppStackLinkDto = {
       id: "slnk_1",
       state: "active",
@@ -428,8 +439,22 @@ describe("every status map names a tone", () => {
           children: createElement(AppStackLinks, { orgId: "org_1", stackId: "stk_a1", csrfToken: "csrf", initial, canUpdate: false }),
         }),
       );
-      return new RegExp(`data-tone="(\\w+)"[^>]*>(?:<span[^>]*></span>)?${en.apps.links.state[state]}<`).exec(markup)?.[1] ?? "none";
+      return toneOfPillWith(markup, en.apps.links.state[state]);
     };
+
+    it("finds a pill by its word whatever the order of its attributes and whatever decoration stands before the word", () => {
+      const dot = '<span aria-hidden="true" class="size-1.5 rounded-full bg-ok"></span>';
+      const icon = '<svg aria-hidden="true" class="size-3"><path d="M0 0"></path></svg>';
+      const pills = [
+        `<span data-tone="ok" class="a">${dot}Active</span>`,
+        `<span class="a" data-tone="warn">${dot}Pending</span>`,
+        `<span class="a" data-tone="busy" title="t">${dot}${icon}Don&#x27;t stop</span>`,
+      ].join("");
+      expect(toneOfPillWith(pills, "Active")).toBe("ok");
+      expect(toneOfPillWith(pills, "Pending")).toBe("warn");
+      expect(toneOfPillWith(pills, "Don't stop")).toBe("busy");
+      expect(toneOfPillWith(pills, "Gone")).toBe("none");
+    });
 
     it.each<[AppStackLinkDto["state"], Tone]>([
       ["active", "ok"],

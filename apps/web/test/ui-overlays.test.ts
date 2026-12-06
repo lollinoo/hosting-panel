@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
-const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
+const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 const SIZE_UTILITY = /(?<![\w-])text-(?:xs|sm|\[\d+px\])(?![\w-])/;
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
@@ -36,7 +36,8 @@ const alertClasses = (variant?: string) => classesOf(renderToStaticMarkup(h(Aler
  * dialog renders its parts only inside a browser, so their classes are read from the source, one part at a time.
  */
 function part(src: string, marker: string, until = "{...props}"): string {
-  const start = src.indexOf(marker);
+  // The marker is a whole name: `<DropdownMenuPrimitive.Item` is not found in `<DropdownMenuPrimitive.ItemIndicator`.
+  const start = src.search(new RegExp(`${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.])`));
   expect(start, marker).toBeGreaterThan(-1);
   const end = src.indexOf(until, start);
   expect(end, `${marker} ends at ${until}`).toBeGreaterThan(start);
@@ -176,6 +177,13 @@ describe("the dropdown menu", () => {
     const item = part(src, marker);
     for (const token of ["rounded-md", "text-body", "focus:bg-hover", "outline-none"]) expect(item, token).toContain(token);
     expect(item).not.toContain("rounded-sm");
+  });
+
+  it("finds a part by its whole name: a marker that is only the start of another part's name finds nothing", () => {
+    expect(() => part(src, "<DropdownMenuPrimitive.Sub")).toThrow();
+    expect(() => part(src, "<DropdownMenuPrimitive.Radio")).toThrow();
+    expect(part(src, "<DropdownMenuPrimitive.Item")).not.toContain("ItemIndicator");
+    expect(part(src, "<DropdownMenuPrimitive.CheckboxItem")).toContain("CheckboxItem");
   });
 
   it("has a label at the label size with its weight beside it, and a separator on the soft border", () => {

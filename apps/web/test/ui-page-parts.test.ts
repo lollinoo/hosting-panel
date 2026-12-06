@@ -474,7 +474,7 @@ describe("a part keeps a number 0 and drops what is empty (m31)", () => {
 describe("the page part files", () => {
   const FILES = ["page-header.tsx", "panel.tsx", "task-tile.tsx", "facts.tsx", "alert-row.tsx", "kbd.tsx", "meter.tsx"];
   const SIZE_UTILITY = /(?<![\w-])text-(?:xs|sm|\[\d+px\])(?![\w-])/;
-  const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
+  const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 
   it.each(FILES)("%s uses the type scale, names no shadow and keeps the outline on", (file) => {
     const text = source(file);

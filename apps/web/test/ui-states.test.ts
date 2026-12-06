@@ -195,7 +195,7 @@ describe("LoadError", () => {
     ["en", en],
   ] as const)("keeps no shadow, no large radius, no card ground and no heading in %s", (_locale, m) => {
     const markup = render(h(LoadError, { m }));
-    expect(markup).not.toMatch(/(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/);
+    expect(markup).not.toMatch(/(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/);
     expect(markup).not.toContain("rounded-xl");
     expect(markup).not.toContain("bg-card");
     expect(markup).not.toMatch(/<h[1-6][\s>]/);
@@ -204,14 +204,14 @@ describe("LoadError", () => {
   it("is only the error state: the file draws no box of its own", () => {
     const text = source("shared/load-error.tsx");
     expect(text).toContain("ErrorState");
-    expect(text).not.toMatch(/(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/);
+    expect(text).not.toMatch(/(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/);
     expect(text).not.toContain("rounded-xl");
   });
 });
 
 describe("the states file", () => {
   const SIZE_UTILITY = /(?<![\w-])text-(?:xs|sm|\[\d+px\])(?![\w-])/;
-  const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
+  const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
   const text = source("ui/states.tsx");
 
   it("uses the type scale, names no shadow and keeps the outline on", () => {

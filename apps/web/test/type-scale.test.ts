@@ -18,6 +18,9 @@ const SCALE = {
 
 type Role = { size: string; lineHeight: string; weight?: string; letterSpacing?: string };
 
+/** Every `--text-<name>` size the `@theme` block declares, read from the file: a `--text-<name>--…` modifier is not a name. */
+const DECLARED_NAMES = [...(/@theme\s*\{([^}]*)\}/.exec(css)?.[1] ?? "").matchAll(/--text-([a-z][a-z0-9]*)\s*:/g)].map((m) => m[1]!);
+
 /** The value a `--prop: value;` declaration gives in globals.css, or undefined when it is not declared. */
 function declared(prop: string): string | undefined {
   const escaped = prop.replace(/[-]/g, "\\-");
@@ -30,6 +33,10 @@ describe("the type scale in globals.css", () => {
     expect(declared(`--text-${name}--line-height`), "line height").toBe(role.lineHeight);
     expect(declared(`--text-${name}--font-weight`), "weight").toBe(role.weight);
     expect(declared(`--text-${name}--letter-spacing`), "letter spacing").toBe(role.letterSpacing);
+  });
+
+  it("declares exactly the names of the scale: a size added to globals.css without a row here is not pinned", () => {
+    expect([...DECLARED_NAMES].sort()).toEqual(Object.keys(SCALE).sort());
   });
 
   it("declares the scale in @theme, so Tailwind generates the text-<name> classes", () => {
@@ -51,7 +58,7 @@ describe("cn", () => {
     expect(cn("text-title", "text-label")).toBe("text-label");
   });
 
-  it.each(Object.keys(SCALE))("knows text-%s as a size, so every name in globals.css is in the list cn is built with", (name) => {
+  it.each(DECLARED_NAMES)("knows text-%s as a size, so every name in globals.css is in the list cn is built with", (name) => {
     expect(cn(`text-${name}`, "text-muted")).toBe(`text-${name} text-muted`);
     expect(cn("text-sm", `text-${name}`)).toBe(`text-${name}`);
   });

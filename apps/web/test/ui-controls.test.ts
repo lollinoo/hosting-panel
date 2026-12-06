@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
-const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
+const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 
 const buttonSource = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/button.tsx"), "utf-8");
 
@@ -90,9 +90,12 @@ describe("button heights", () => {
 
   it("sets the text at the body size, and at the caption size for a small button, never both", () => {
     expect(classes(button({}))).toContain("text-body");
+    expect(classes(button({}))).toContain("font-medium");
     const small = classes(button({ size: "sm" }));
     expect(small).toContain("text-caption");
     expect(small).not.toContain("text-body");
+    // The weight is written beside the size in the base, so the small size does not take it away.
+    expect(small).toContain("font-medium");
   });
 
   it("keeps the same text rule when a caller takes the classes from buttonVariants for a link", () => {
@@ -166,14 +169,24 @@ describe("the select", () => {
   // A Radix select renders its parts only inside a browser, so its classes are read from the source.
   const source = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/select.tsx"), "utf-8");
 
-  /** The source of one part, from its opening tag to the `{...props}` that closes its attributes, so a test reads one part at a time. */
+  /**
+   * The source of one part, from its opening tag to the `{...props}` that closes its attributes, so a test reads one part at a
+   * time. The marker is a whole name: `<SelectPrimitive.Item` is not found in `<SelectPrimitive.ItemText`.
+   */
   function part(marker: string): string {
-    const start = source.indexOf(marker);
+    const start = source.search(new RegExp(`${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.])`));
     expect(start, marker).toBeGreaterThan(-1);
     const end = source.indexOf("{...props}", start);
     expect(end, `${marker} spreads its props`).toBeGreaterThan(start);
     return source.slice(start, end);
   }
+
+  it("finds a part by its whole name: a marker that is only the start of another part's name finds nothing", () => {
+    expect(() => part("<SelectPrimitive.Scroll")).toThrow();
+    expect(() => part("<SelectPrimitive.Item>")).toThrow();
+    expect(part("<SelectPrimitive.ScrollUpButton")).toContain("ScrollUpButton");
+    expect(part("<SelectPrimitive.Item")).not.toContain("ItemIndicator");
+  });
 
   it("has a trigger with the field look, the field's focus recipe and the control height", () => {
     const trigger = part("<SelectPrimitive.Trigger");

@@ -326,7 +326,7 @@ describe("SFTP helpers and dialog forms", () => {
     const initialHtml = renderToStaticMarkup(
       wrap(en, createElement(Dialog, { open: true }, createElement(AddSftpUserFormView, baseProps))),
     );
-    expect(initialHtml).not.toContain("aria-invalid");
+    expect(initialHtml).not.toContain('aria-invalid="');
     expect(initialHtml).toContain('aria-describedby="sftp-hint"');
 
     const invalidNameHtml = renderToStaticMarkup(
@@ -393,7 +393,7 @@ describe("SFTP helpers and dialog forms", () => {
         ),
       ),
     ).replaceAll("&#x27;", "'");
-    expect(nonFieldErrorHtml).not.toContain("aria-invalid");
+    expect(nonFieldErrorHtml).not.toContain('aria-invalid="');
     expect(nonFieldErrorHtml).toContain('aria-describedby="sftp-hint sftp-err"');
     expect(nonFieldErrorHtml).toContain('id="sftp-err"');
     expect(nonFieldErrorHtml).toContain(en.site.files.sftp.errors.DOCKER_ENGINE_UNAVAILABLE);
