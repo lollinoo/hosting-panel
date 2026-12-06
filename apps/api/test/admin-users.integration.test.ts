@@ -391,4 +391,42 @@ describe("admin user management API", () => {
     const admins = await dbClient.db.select().from(users).where(eq(users.platformRole, "infrastructure_admin"));
     expect(admins.filter((a) => a.userStatus === "active")).toHaveLength(1);
   });
+
+  // The test database has one connection, so two transactions cannot meet here: the lock mode is pinned instead.
+  // A removal, a takeover or a reset holds the person's row and then writes an audit row, whose actor_id takes KEY SHARE
+  // on the acting administrator's row. FOR UPDATE on that row waits for it, and the two wait for each other (40P01).
+  it("a status change locks the administrators FOR NO KEY UPDATE in id order, before it writes the person, and locks no user row FOR UPDATE (#442)", async () => {
+    const b = await secondAdmin();
+    type Raw = { query: (...a: unknown[]) => Promise<unknown>; transaction: (work: (tx: Raw) => Promise<unknown>, ...rest: unknown[]) => Promise<unknown> };
+    const client = (dbClient.db as unknown as { $client: Raw }).$client;
+    const sent: string[] = [];
+    const record = (query: Raw["query"]): Raw["query"] => async (...a) => {
+      sent.push(String(a[0]));
+      return query(...a);
+    };
+    const query = client.query.bind(client);
+    const transaction = client.transaction.bind(client);
+    vi.spyOn(client, "query").mockImplementation(record(query));
+    // The queries of a transaction go through the transaction's own handle, not the client's.
+    vi.spyOn(client, "transaction").mockImplementation((work, ...rest) =>
+      transaction(async (tx) => {
+        tx.query = record(tx.query.bind(tx));
+        return work(tx);
+      }, ...rest),
+    );
+
+    for (const status of ["disabled", "active"]) {
+      sent.length = 0;
+      expect((await setStatus(adminToken, b.id, status)).status, status).toBe(200);
+
+      const lock = sent.filter((q) => q.includes('from "users" where "users"."platform_role" = $1'));
+      expect(lock, status).toHaveLength(1);
+      expect(lock[0], status).toMatch(/ order by "users"\."id" asc for no key update$/);
+      const write = sent.findIndex((q) => q.startsWith('update "users"'));
+      expect(write, `${status}: the person is written inside the recorded transaction`).toBeGreaterThan(-1);
+      expect(sent.indexOf(lock[0]!), status).toBeLessThan(write);
+      expect(sent.filter((q) => q.includes('"users"') && /\bfor update\b/i.test(q)), status).toEqual([]);
+    }
+    expect(await statusOf(b.id)).toBe("active");
+  });
 });
