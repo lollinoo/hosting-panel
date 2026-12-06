@@ -1038,7 +1038,7 @@ export class ManagedSitesService {
     idempotencyKey?: string,
     onNew?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
-    const accepted = idempotencyKey ? await this.#acceptedUnderKey(siteId, idempotencyKey, ["site.reassign"]) : null;
+    const accepted = idempotencyKey ? await this.acceptedUnderKey(siteId, idempotencyKey, ["site.reassign"]) : null;
     if (accepted) return accepted;
     const from = await this.ownerOf(siteId);
     let redeployOnly = false;
@@ -1087,7 +1087,7 @@ export class ManagedSitesService {
   public async adminRetry(siteId: string, actorId: string, idempotencyKey?: string, write?: SiteOperationWrite): Promise<ManagedSiteAccepted> {
     const db = this.dbClient.db;
     // The state below changes once the first request is accepted: a repeat is answered before it is read.
-    const accepted = idempotencyKey ? await this.#acceptedUnderKey(siteId, idempotencyKey, ["site.reassign", "site.provision"]) : null;
+    const accepted = idempotencyKey ? await this.acceptedUnderKey(siteId, idempotencyKey, ["site.reassign", "site.provision"]) : null;
     if (accepted) return accepted;
     const owner = await this.ownerOf(siteId);
     const reassign = await latestSiteOperation(db, { siteId, kind: "site.reassign" });
@@ -1222,9 +1222,10 @@ export class ManagedSitesService {
   /**
    * The operation of this site accepted under this key, if any, in whatever organization holds it now: an owner change
    * rewrites the owner of the site's operations. A key of another kind of request is a conflict; a key of another site
-   * is not found here, so it reaches the enqueue's own conflict check.
+   * is not found here, so it reaches the enqueue's own conflict check. Public for the controller, which must answer a
+   * repeat before it looks the target customer up again.
    */
-  async #acceptedUnderKey(siteId: string, idempotencyKey: string, kinds: readonly string[]): Promise<ManagedSiteAccepted | null> {
+  public async acceptedUnderKey(siteId: string, idempotencyKey: string, kinds: readonly string[]): Promise<ManagedSiteAccepted | null> {
     const [previous] = await this.dbClient.db
       .select({ id: operations.id, kind: operations.kind })
       .from(operations)

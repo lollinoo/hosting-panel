@@ -369,6 +369,24 @@ describe("server administrator site API", () => {
         expect(await auditRows("admin.site.reassign")).toHaveLength(1);
       });
 
+      it("an owner change sent again with its key is answered although the customer has been removed since", async () => {
+        const { siteId } = await createAndRun(null);
+        const first = await ownerChange(siteId, orgId, "move-key");
+        expect(first.status).toBe(202);
+        await run();
+        expect((await ownerChange(siteId, null, "back-key")).status).toBe(202);
+        await run();
+        expect((await call("DELETE", `/v1/admin/customer-account/${orgId}`, adminToken, { confirmName: "Hotel Mario" })).status).toBe(200);
+        // A new key to the removed customer is refused.
+        expect((await ownerChange(siteId, orgId, "another-key")).status).toBe(404);
+
+        const again = await ownerChange(siteId, orgId, "move-key");
+        expect(again.status).toBe(202);
+        expect(again.body.data).toEqual(first.body.data);
+        expect(await operationsOf(siteId, "site.reassign")).toHaveLength(2);
+        expect(await auditRows("admin.site.reassign")).toHaveLength(2);
+      });
+
       it("a key used for another site is refused and answers nothing of that site", async () => {
         sim.failNextDeploy();
         const failed = await createAndRun(null, OTHER);
