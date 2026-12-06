@@ -46,6 +46,7 @@ import {
   users,
   type DatabaseClient,
   type DatabaseExecutor,
+  type HostingPanelDatabase,
   type TlsCertificateRecord,
   type TlsVersionRecord,
 } from "@hosting-panel/database";
@@ -53,6 +54,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { SiteDomainsService } from "../sites/site-domains.service.js";
+import { lockDnsProviderRow } from "./dns-provider.service.js";
 import { checkAssignment, enqueueSiteTlsOperation, type AssignmentPlan, type TlsChange } from "./tls-assignment.js";
 import { TlsCertificateValidator, TlsValidationGate } from "./tls-certificate-validator.js";
 import { manualExpiryAlerts } from "./tls-expiry.js";
@@ -624,6 +626,13 @@ export class TlsCertificatesService {
     if (input.changes.length === 0) return current(false);
 
     const queued = await this.dbClient.db.transaction(async (tx) => {
+      // DNS-01 is only ordered while a DNS provider is set up (the PATCH of the challenge says the same). The provider
+      // row is locked before the site rows the assignment check locks, the order the applier's settle also keeps (its
+      // provider lock comes before its site writes), so the two never wait on each other.
+      if (input.challenge === "dns-01" && !(await lockDnsProviderRow(tx as unknown as HostingPanelDatabase))) {
+        const message = "Set up a DNS provider first.";
+        throw new ControlPlaneError("VALIDATION_ERROR", message, { details: [{ message, reason: "dns_provider_missing" }] });
+      }
       const plan = await checkAssignment(tx, {
         organizationId,
         siteId,

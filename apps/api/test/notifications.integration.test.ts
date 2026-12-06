@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   NotificationSettingsDtoSchema,
   NotificationWebhookBodySchema,
@@ -7,6 +8,8 @@ import {
   type NotificationEvent,
 } from "@hosting-panel/contracts";
 import {
+  appStackComponents,
+  appStackRevisions,
   appStacks,
   appTemplateVersions,
   appTemplates,
@@ -1012,6 +1015,101 @@ describe("notifications (ADR-0040)", () => {
       expect(body.events.filter((e) => e.kind === "operation_stuck").map((e) => [e.state, e.operation, e.site])).toEqual([["opened", "stack.backup", null]]);
       expect(body.text).toContain("stack.backup");
       expect(outbound.to(CUSTOMER_HOOK)).toEqual([]);
+    });
+
+    /**
+     * The parts an application of `createApplication` needs to be read for the alert: a plan with a database and the site
+     * behind its address, applied, and the two components, healthy and read just now (issue #413).
+     */
+    async function giveParts(stackId: string): Promise<{ readonly read: (health: "healthy" | "unhealthy") => Promise<void> }> {
+      const notes = JSON.parse(
+        readFileSync(new URL("../../../packages/contracts/test/fixtures/app-stack-notes-demo/plan.json", import.meta.url), "utf8"),
+      ) as { components: { key: string; dependsOn: string[]; environment: unknown[] }[] } & Record<string, unknown>;
+      const part = (key: string) => notes.components.find((c) => c.key === key)!;
+      const [stack] = await dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId));
+      const revisionId = `rev_${stackId}`;
+      await dbClient.db.insert(appStackRevisions).values({
+        id: revisionId, stackId, organizationId: stack!.organizationId, revisionNumber: 1, templateVersionId: stack!.templateVersionId,
+        plan: {
+          ...notes,
+          components: [{ ...part("cache"), key: "database" }, { ...part("app"), key: "wordpress", dependsOn: ["database"], environment: [] }],
+          ingress: [{ componentKey: "wordpress", port: 8080 }],
+          stackId, organizationId: stack!.organizationId, hostAllocationId: stack!.hostAllocationId, templateVersionId: stack!.templateVersionId, revisionId,
+        },
+        planHash: "b".repeat(64), componentCount: 2, cpuMilli: 2000, memoryBytes: 1_073_741_824,
+      });
+      await dbClient.db.update(appStacks).set({ appliedRevisionId: revisionId, desiredRevisionId: revisionId, appliedRoutesHash: "c".repeat(64) }).where(eq(appStacks.id, stackId));
+      for (const componentKey of ["database", "wordpress"]) {
+        await dbClient.db.insert(appStackComponents).values({
+          stackId, organizationId: stack!.organizationId, componentKey, health: "healthy", healthObservedAt: new Date(),
+          updatedAt: new Date(Date.now() - 2 * DAY), appliedRevisionId: revisionId,
+        });
+      }
+      return {
+        // Both parts read again just now: not healthy since ten minutes, or healthy since a day.
+        read: async (health) => {
+          await dbClient.db
+            .update(appStackComponents)
+            .set({ health, healthObservedAt: new Date(), updatedAt: new Date(Date.now() - (health === "healthy" ? DAY : 10 * MIN)), unhealthySince: null })
+            .where(eq(appStackComponents.stackId, stackId));
+        },
+      };
+    }
+
+    it("with the real look: an application told down while failed, then left stored unknown, is told over once its parts are healthy and no operation holds it (issue #413)", async () => {
+      await start({ stub: false });
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      await adminWebhook();
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      const stackId = await createApplication(mario.orgId, "Blog Mario");
+      const parts = await giveParts(stackId);
+      // Stored `failed` for ten minutes: the alert opens from the stored status, whatever the parts read.
+      await dbClient.db.update(appStacks).set({ updatedAt: new Date(Date.now() - 10 * MIN) }).where(eq(appStacks.id, stackId));
+
+      await app.notifications.tick();
+      await app.notifications.tick();
+      expect(eventsOf(outbound.to(ADMIN_HOOK)[0]!)).toEqual([["app_stack_down", "opened"]]);
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[0]!)).toEqual([["app_stack_down", "opened"]]);
+
+      // An action whose outcome could not be read ends and leaves it stored `unknown`; an operation is still open on it.
+      await dbClient.db.update(appStacks).set({ status: "unknown", updatedAt: new Date() }).where(eq(appStacks.id, stackId));
+      const operationId = `op_${randomUUID()}`;
+      await dbClient.db.insert(operations).values({
+        id: operationId, organizationId: mario.orgId, kind: "stack.start", status: "unknown", resourceType: "stack", resourceId: stackId,
+        lockKey: `stack:${stackId}`, submittedAt: new Date(Date.now() - MIN),
+      });
+      await parts.read("healthy");
+      await app.notifications.tick();
+      await app.notifications.tick();
+      expect(outbound.calls).toHaveLength(2);
+      // Still told on both channels: neither is over while the operation holds the application.
+      expect((await told()).map((r) => [r.alertKey, r.announcedAt !== null])).toEqual([[`app_stack_down:${stackId}`, true], [`app_stack_down:${stackId}`, true]]);
+
+      // The recovery gives up: nothing holds the application, and its parts have been healthy for longer than the quiet period.
+      await dbClient.db.update(operations).set({ status: "failed", completedAt: new Date() }).where(eq(operations.id, operationId));
+      await app.notifications.tick();
+      expect(eventsOf(outbound.to(ADMIN_HOOK)[1]!)).toEqual([["app_stack_down", "closed"]]);
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[1]!)).toEqual([["app_stack_down", "closed"]]);
+      expect(await told()).toEqual([]);
+    });
+
+    it("with the real look: an application left stored unknown whose essential part is not healthy is told down after the grace (issue #413)", async () => {
+      await start({ stub: false });
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      await adminWebhook();
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      const stackId = await createApplication(mario.orgId, "Blog Mario");
+      const parts = await giveParts(stackId);
+      await dbClient.db.update(appStacks).set({ status: "unknown", updatedAt: new Date() }).where(eq(appStacks.id, stackId));
+      await parts.read("unhealthy");
+
+      await app.notifications.tick();
+      expect(outbound.calls).toEqual([]);
+      await app.notifications.tick();
+      expect(eventsOf(outbound.to(ADMIN_HOOK)[0]!)).toEqual([["app_stack_down", "opened"]]);
+      const customer = outbound.to(CUSTOMER_HOOK);
+      expect(customer).toHaveLength(1);
+      expect((customer[0]!.body["events"] as NotificationEvent[]).map((e) => [e.kind, e.state, e.name])).toEqual([["app_stack_down", "opened", "Blog Mario"]]);
     });
 
     it("with the real look: a certificate shared by sites of one customer reaches that customer, and no other", async () => {

@@ -13,6 +13,7 @@ import {
   tlsCertificateVersions,
   tlsCertificates,
   tlsPublishState,
+  upsertDnsProviderSettings,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter, ManualTlsStoreError } from "@hosting-panel/docker-executor";
@@ -79,10 +80,10 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
     return ((await res.json()) as Json).data.accessToken as string;
   }
 
-  async function call(method: string, path: string, body?: unknown, as: string = tokenA) {
+  async function call(method: string, path: string, body?: unknown, as: string = tokenA, key: string = randomUUID()) {
     const res = await fetch(`${app.baseUrl!}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${as}`, "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+      headers: { Authorization: `Bearer ${as}`, "Content-Type": "application/json", "Idempotency-Key": key },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const raw = await res.text();
@@ -850,6 +851,85 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       await call("POST", `${certs()}/${certId}/versions/${versionId}/activate`, { domainIds: [(await domainRow("hotel.it")).id] });
       expect((await app.tlsPublish.converge({ boot: true })).status).toBe("busy");
       expect(await versionRow(versionId)).toMatchObject({ status: "applying" });
+    });
+  });
+
+  // #415: the administrator's switch back to ACME may name DNS-01, which is only ordered while a DNS provider is set up.
+  describe("the administrator's switch back to ACME with DNS-01 (#415)", () => {
+    const CLOUDFLARE = { provider: "cloudflare" as const, credentials: { CLOUDFLARE_DNS_API_TOKEN: "cf-token" } };
+    const saveProvider = () => upsertDnsProviderSettings(dbClient.db, KEY.toString("hex"), { ...CLOUDFLARE, actorId: null });
+    const clearProvider = () => call("DELETE", "/v1/admin/dns-provider", undefined, adminToken);
+    const switchBack = (domainId: string, key?: string) =>
+      call("POST", `/v1/admin/sites/${siteA}/domains/${domainId}/tls`, { mode: "acme", challenge: "dns-01" }, adminToken, key);
+
+    /** hotel.it on an imported certificate, ready to go back to ACME. */
+    async function onImportedCertificate(): Promise<string> {
+      await activeCert(["hotel.it"]);
+      // The proxy answers with something else once the manual certificate leaves: the simulator needs an ACME entry.
+      sim.issueCertificate("hotel.it", new Date(Date.now() + 60 * DAY).toISOString());
+      return (await domainRow("hotel.it")).id;
+    }
+
+    it("is refused with dns_provider_missing while no DNS provider is set up, and queues nothing", async () => {
+      const id = await onImportedCertificate();
+      const opCount = (await tlsOps()).length;
+      const events = (await dbClient.db.select().from(outboxEvents)).length;
+
+      const refused = await switchBack(id);
+
+      expect(refused.status).toBe(400);
+      expect(refused.body.error.code).toBe("VALIDATION_ERROR");
+      expect(refused.body.error.details).toEqual([{ message: "Set up a DNS provider first.", reason: "dns_provider_missing" }]);
+      expect(await tlsOps()).toHaveLength(opCount);
+      expect(await dbClient.db.select().from(outboxEvents)).toHaveLength(events);
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "manual", certChallenge: "http-01" });
+    });
+
+    it("with a DNS provider it ends on DNS-01, and the provider then cannot be cleared", async () => {
+      const id = await onImportedCertificate();
+      await saveProvider();
+
+      const queued = await switchBack(id);
+      await drain();
+
+      expect(queued.status).toBe(202);
+      expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme", certChallenge: "dns-01", certStatus: "requested" });
+      expect((await audits("site.tls_certificate.applied")).at(-1)!.details).not.toHaveProperty("challengeDropped");
+      const cleared = await clearProvider();
+      expect(cleared.status).toBe(400);
+      expect(cleared.body.error.details).toEqual([expect.objectContaining({ reason: "dns_challenge_in_use" })]);
+    });
+
+    it("answers a replay of an accepted request first, even once the provider is gone", async () => {
+      const id = await onImportedCertificate();
+      await saveProvider();
+      const first = await switchBack(id, "switch-back-key");
+      expect(first.status).toBe(202);
+      // The queued switch is not a DNS-01 domain yet, so the clear passes.
+      expect((await clearProvider()).status).toBe(200);
+      const opCount = (await tlsOps()).length;
+
+      const again = await switchBack(id, "switch-back-key");
+
+      expect(again.status).toBe(202);
+      expect(again.body.error ?? null).toBeNull();
+      expect(await tlsOps()).toHaveLength(opCount);
+    });
+
+    it("keeps the method of the address when the provider is cleared after the switch was queued", async () => {
+      const id = await onImportedCertificate();
+      await saveProvider();
+      expect((await switchBack(id)).status).toBe(202);
+      // No domain uses DNS-01 yet, so the clear passes while the switch waits in the queue.
+      expect((await clearProvider()).status).toBe(200);
+
+      await drain();
+
+      expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme", certChallenge: "http-01", certStatus: "requested" });
+      // The enqueue's row said DNS-01; the applied row says that the switch was dropped.
+      expect((await audits("site.tls_certificate.applied")).at(-1)!.details).toMatchObject({ challengeDropped: true });
     });
   });
 

@@ -1066,7 +1066,9 @@ approval.
       application, those that exist and the new ones. Anyone who may control the application (`app.control`) changes it
       (`PUT /v1/organizations/<orgId>/app-stacks/<stackId>/backup-schedule`); a change writes the audit row
       `app.stack.backup.schedule`, a repeat of what is set writes none. While it is off the application is saved only by
-      hand. **While it is on, the application is stopped for the length of its backup** and starts again by itself (an
+      hand: a switch turned off while the night is already checking that application takes effect, because the night reads
+      the switch again at the moment it queues the backup, and an application switched off by then is neither queued nor
+      stopped (a backup already queued stays as it is). **While it is on, the application is stopped for the length of its backup** and starts again by itself (an
       application that was stopped stays stopped), until a backup without stopping exists (issue #58); the section says so.
     - **When.** After the sites' nightly run is over (the row of the sites' run in the audit log is written), for that
       run's day, and only when a usable destination exists. One application at a time: the next is queued only when no
@@ -1090,8 +1092,8 @@ approval.
       night: the application is closed for the day with the skip `queue_failed`, the log of `hp-api` gets one line
       `app_nightly_backup_queue_failed` with the application and the code of the error, and the next application is
       asked (a log line and the count of the record, no alert). One record,
-      `backups.app_nightly_run`, says per day how many were queued and how many skipped and why; the sites' record
-      `backups.nightly_run` is not changed.
+      `backups.app_nightly_run`, says per day how many were queued and how many skipped and why, and is written once even
+      when two API processes finish the night together; the sites' record `backups.nightly_run` is not changed.
     - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian, with a
       link to the page of the application): the newest nightly backup of an application whose switch is on failed, or
       reached only some of its destinations (`partial`: it was saved on one and failed on the other, so the application
@@ -1970,6 +1972,16 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    have not been read for 5 minutes (`unknown`), one that was never installed (no version applied) and a deleted one.
    An alert that is already open stays open through such a moment and ends when the application has been healthy for
    the quiet period (point 1).
+
+   An application stored as `unknown` is read in one of two ways. While an operation is open on it (queued, running or
+   `unknown`: the **Da verificare** line of its history), it is one of these moments. Once no operation is open (the
+   recovery gave up, an administrator unlocked it with `hp-break-glass`, or an interrupted stop was repaired at API start)
+   the page keeps showing `unknown` until the customer acts again, but the observer keeps reading its components, so the
+   alert judges it by them as it does a running one: `failed` or `degraded` after the 5 minutes, and over after the quiet
+   period (point 1). A reading older than 5 minutes leaves it as it is, and so does one whose components all read `stopped` (a stop whose
+   outcome could not be read ends like that, and the panel cannot tell it from a start that never ran): it raises
+   nothing. So an alert on an application whose page says
+   `unknown` is not a mistake: read its components (procedure 1) and ask the customer to act, **Avvia** or **Riavvia**.
 5. **`app_certificate_expiring` and `app_certificate_not_issued`.** The rules of a site's `certificate_expiring` and
    `certificate_not_issued`, over the addresses of the applications (an address being removed does not count). The
    alert names the address and the application; the message gives the cause when there is one. Check that the address

@@ -362,7 +362,10 @@ describe("running an operation", () => {
     await h.run(LIST);
     await h.run(LIST);
     await vi.waitFor(() => expect(f.state.execs.filter((e) => e.stdin.includes('"sweep"'))).toHaveLength(1));
-    expect(f.state.execs.find((e) => e.stdin.includes('"sweep"'))?.spec.user).toBe("33:33");
+    const sweep = f.state.execs.find((e) => e.stdin.includes('"sweep"'));
+    expect(sweep?.spec.user).toBe("33:33");
+    // The request names no file and no pattern: which names go is the program's rule alone (#419).
+    expect(JSON.parse(sweep?.stdin ?? "null")).toEqual({ op: "sweep" });
   });
 
   it("does not find the volume of another application, of another customer or without its key label", async () => {

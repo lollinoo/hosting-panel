@@ -30,7 +30,7 @@ import {
 import { checkComposeKeys } from "./compose-import-keys.js";
 import { readParameterOverrides } from "./compose-import-overrides.js";
 import { LITERAL_SECRETS_MAX, ParameterRegistry, VariableCensus } from "./compose-import-parameters.js";
-import { ImportReport, type ComposeImportNote } from "./compose-import-report.js";
+import { clip, ImportReport, type ComposeImportNote } from "./compose-import-report.js";
 import { convertHealthcheck, convertLimits, readComposeHealthcheck } from "./compose-import-runtime.js";
 import {
   VolumeBook,
@@ -270,7 +270,7 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
         report.refused(
           "INGRESS_PORT_UNKNOWN",
           request.path,
-          `The variable ${request.variable} asks for the public address of the service ${name} without naming a port, and no 'ports' entry of that service could be read as one TCP port: name the port in the variable (SERVICE_FQDN_<NAME>_<PORT>, with the name of the service in upper case and '_' for '-') or write one TCP port.`,
+          `The variable ${clip(request.variable)} asks for the public address of the service ${name} without naming a port, and no 'ports' entry of that service could be read as one TCP port: name the port in the variable (SERVICE_FQDN_<NAME>_<PORT>, with the name of the service in upper case and '_' for '-') or write one TCP port.`,
         );
         continue;
       }
@@ -281,7 +281,7 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
         report.info(
           "INGRESS_SERVICE_UNKNOWN",
           request.path,
-          `The variable ${request.variable} names no service of the file: the service that carries it, ${name}, is published.`,
+          `The variable ${clip(request.variable)} names no service of the file: the service that carries it, ${name}, is published.`,
         );
       }
       if (request.port === null && filePorts.length === 0) {
@@ -290,7 +290,7 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
       const because =
         request.carrier === name
           ? "as its platform URL variable asks"
-          : `because the variable ${request.variable} of the service ${request.carrier} names it`;
+          : `because the variable ${clip(request.variable)} of the service ${request.carrier} names it`;
       report.changed("INGRESS_FROM_VARIABLE", request.path, `The service ${name} is published by an ingress entry on port ${port}, ${because}.`);
     }
     const healthPath = [...path, "healthcheck"];

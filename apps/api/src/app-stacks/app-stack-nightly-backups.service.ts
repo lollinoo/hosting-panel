@@ -13,6 +13,7 @@ import {
   hasAppStackNightlySummary,
   listAppStackVolumes,
   listDueAppStackBackupSchedules,
+  lockAppStackBackupSchedule,
   lockNightlyRunState,
   markAppStackBackupSchedule,
   resolveAppStackBackupTargets,
@@ -113,7 +114,10 @@ export class AppStackNightlyBackupsService {
   /**
    * Queues the backup of one application. Not a `#` method, so the test can run two of them at the same moment: the
    * transaction takes the lock of the sites' run state, so two API processes never queue an application each, and asks
-   * again inside it whether a backup or a restore is waiting.
+   * again inside it whether a backup or a restore is waiting. It also reads the switch again, under the lock of the
+   * switch's row (the switch route locks the same one): the list of the due applications and the question to the
+   * destination were answered some time ago, and a customer who turned the switch off since is not stopped for a backup
+   * (#407). The order of the locks is the run state, the switch's row, the application's row.
    */
   private async queue(due: DueAppStackBackup, runDay: string): Promise<Dealt> {
     const db = this.dbClient.db;
@@ -124,6 +128,10 @@ export class AppStackNightlyBackupsService {
       await db.transaction(async (raw) => {
         const tx = raw as unknown as HostingPanelDatabase;
         await lockNightlyRunState(tx);
+        // Switched off since the pass listed it, or already dealt with for this day by another process: nothing is queued,
+        // the application is not touched, and the pass goes on to the next one.
+        const switchNow = await lockAppStackBackupSchedule(tx, due.stackId);
+        if (switchNow === null || !switchNow.enabled || switchNow.lastRunOn === runDay) return;
         // Another process queued one since this pass looked: this application waits for the next pass.
         if (await hasActiveAppStackBackupOperation(tx)) {
           raced = true;
@@ -252,13 +260,20 @@ export class AppStackNightlyBackupsService {
     return refused ? "no_space" : "ok";
   }
 
-  /** Every application of the night is dealt with: one record says how many were queued, how many skipped and why. */
+  /**
+   * Every application of the night is dealt with: one record says how many were queued, how many skipped and why. It is
+   * read and written under the lock of the sites' run state, so two API processes that finish the night together write
+   * one record: the one that comes second finds it (#407).
+   */
   async #summarise(runDay: string): Promise<void> {
     if (this.#summarisedOn === runDay) return;
-    const db = this.dbClient.db;
-    const tally = await tallyAppStackNightlyRun(db, runDay);
-    if (tally.queued + tally.skipped > 0 && !(await hasAppStackNightlySummary(db, runDay))) {
-      await appendAuditEvent(db, {
+    await this.dbClient.db.transaction(async (raw) => {
+      const tx = raw as unknown as HostingPanelDatabase;
+      await lockNightlyRunState(tx);
+      if (await hasAppStackNightlySummary(tx, runDay)) return;
+      const tally = await tallyAppStackNightlyRun(tx, runDay);
+      if (tally.queued + tally.skipped === 0) return;
+      await appendAuditEvent(tx, {
         actorId: null,
         actorType: "system",
         organizationId: null,
@@ -267,7 +282,7 @@ export class AppStackNightlyBackupsService {
         targetId: null,
         details: { date: runDay, queued: tally.queued, skipped: tally.skipped, reasons: tally.reasons },
       });
-    }
+    });
     this.#summarisedOn = runDay;
   }
 }
