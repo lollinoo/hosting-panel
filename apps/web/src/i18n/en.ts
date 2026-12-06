@@ -143,6 +143,7 @@ export const en: Messages = {
       retrying: "Trying again...",
       pollError: "We lost the connection for a moment. We will keep trying; reload the page if this stays here.",
       pollStopped: "We can no longer read the progress. Reload the page to see where it stands.",
+      checking: "We are checking how the last step ended. This can take a few minutes; the page updates by itself.",
     },
     title: "Applications",
     visit: "Visit site",
@@ -1165,6 +1166,7 @@ export const en: Messages = {
         update: "Installing the updates",
         settle: "Finishing and reading the versions again",
         inspect: "Checking for updates",
+        checking: "We are checking how the last step ended. This can take a few minutes; the page updates by itself.",
       },
       step: {
         done: "done",

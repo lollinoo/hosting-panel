@@ -144,6 +144,7 @@ export const it = {
       retrying: "Nuovo tentativo...",
       pollError: "Abbiamo perso la connessione per un attimo e continuiamo a riprovare; se questo messaggio resta, ricarica la pagina.",
       pollStopped: "Non riusciamo più a leggere l'avanzamento. Ricarica la pagina per vedere a che punto è.",
+      checking: "Stiamo controllando come è finito l'ultimo passaggio. Può volerci qualche minuto; la pagina si aggiorna da sola.",
     },
     title: "Applicazioni",
     visit: "Visita il sito",
@@ -1180,6 +1181,7 @@ export const it = {
         update: "Installazione degli aggiornamenti",
         settle: "Chiusura e nuova lettura delle versioni",
         inspect: "Controllo degli aggiornamenti",
+        checking: "Stiamo controllando come è finito l'ultimo passaggio. Può volerci qualche minuto; la pagina si aggiorna da sola.",
       },
       step: {
         done: "completato",
