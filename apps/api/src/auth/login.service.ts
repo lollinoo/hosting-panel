@@ -104,7 +104,7 @@ export class LoginService {
         .update(users)
         .set({ failedLoginCount: 0, totpFailedCount: 0, lockedUntil: null })
         .where(eq(users.id, user.id));
-      return this.succeed(user, ip);
+      return this.succeed(user, ip, locked);
     }
 
     if (input.totpCode === undefined) return { status: "totp_required" };
@@ -127,7 +127,7 @@ export class LoginService {
     if (!saved) {
       return this.fail(user, ip, locked ? "ACCOUNT_LOCKED" : "TOTP_INVALID", "totp_reused");
     }
-    return this.succeed(user, ip);
+    return this.succeed(user, ip, locked);
   }
 
   /** As reservePasswordAttempt: the 5th try locks for 15 minutes and sets the count back to 0. */
@@ -144,7 +144,7 @@ export class LoginService {
     }
   }
 
-  private async succeed(user: UserRow, ip: string | null): Promise<LoginResultDto> {
+  private async succeed(user: UserRow, ip: string | null, locked: boolean): Promise<LoginResultDto> {
     // The row was read before the password check, which may have waited at the gate: a reset by mail, a disabling or a
     // removal can have committed since. The person's row is locked FOR SHARE (the reset's UPDATE of the hash waits for
     // it; FOR KEY SHARE would not conflict) and the session is inserted only while the verified hash stands and the
@@ -168,9 +168,10 @@ export class LoginService {
     if ("refused" in token) {
       // A person removed meanwhile is an unknown address: no row to count on or to point an audit row at.
       if (token.refused === "unknown_user") return this.fail(undefined, ip, "INVALID_CREDENTIALS", token.refused);
-      // A wrong password, as it is recorded: the try counted again (the right one was given back) and its row.
-      await reservePasswordAttempt(this.dbClient.db, user.id);
-      return this.fail(user, ip, "INVALID_CREDENTIALS", token.refused);
+      // A wrong password, as it is answered above: the try counted again (the right one was given back) and its row.
+      // A bypass of a lock counted nothing for the password and stays ACCOUNT_LOCKED, so it shows no more than a wrong one.
+      if (!locked) await reservePasswordAttempt(this.dbClient.db, user.id);
+      return this.fail(user, ip, locked ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS", token.refused);
     }
     await this.audit(user.id, ip, "auth.login.success", { jti: token.jti });
     return {
