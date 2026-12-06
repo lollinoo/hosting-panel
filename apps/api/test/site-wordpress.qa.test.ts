@@ -9,6 +9,7 @@ import {
   type WordpressStateResult,
 } from "@hosting-panel/contracts";
 import {
+  and,
   auditEvents,
   createDatabaseClient,
   eq,
@@ -531,6 +532,19 @@ describe("QA: WordPress tools through the real routes and the real outbox worker
       await app.outboxWorker.processPendingOnce();
       expect(updates()).toHaveLength(1);
 
+      // Issue #429: the job may still run for as long as the client waited and its own limit after that, so the
+      // passes before then send nothing and the operation stays open, with the site locked.
+      await app.outboxWorker.recoverUnknownOperations();
+      await app.outboxWorker.recoverUnknownOperations();
+      expect(jobsOf(opId).map((j) => j.kind)).toEqual(["wordpress.update"]);
+      expect((await opRow(opId)).status).toBe("unknown");
+      expect((await tab()).runningOperation).toMatchObject({ id: opId, status: "unknown" });
+
+      // That time has passed.
+      await dbClient.db
+        .update(operationSteps)
+        .set({ startedAt: new Date(Date.now() - 86_400_000) })
+        .where(and(eq(operationSteps.operationId, opId), eq(operationSteps.key, "update")));
       await app.outboxWorker.recoverUnknownOperations();
       await app.outboxWorker.recoverUnknownOperations();
       await app.outboxWorker.processPendingOnce();

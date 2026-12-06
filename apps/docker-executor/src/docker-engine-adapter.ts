@@ -223,6 +223,7 @@ import {
   formatSiteJobOutputTail,
   parseWordpressJobResult,
   siteJobTimeoutMs,
+  siteJobWaitMs,
 } from "./site-jobs.js";
 import {
   DEFAULT_SFTP_STATE_DIR,
@@ -336,6 +337,8 @@ export interface DockerContainerInspectPayload {
 
 /** json-file rotation of every long-lived panel container (R184 2.1). Not part of any config hash. */
 const ROTATED_LOG_CONFIG = { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } } as const;
+/** What a site job's wait leaves for the logs and the remove after the job ends (issue #429). */
+const SITE_JOB_AFTER_RUN_MS = 5_000;
 
 export interface HardenedContainerCreatePayload {
   readonly Image: string;
@@ -2586,9 +2589,16 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     };
   }
 
-  /** Worst case: pull 240 s + the kind's wait (240 s, or its own limit) + ~20 s of create, logs and remove, inside the client's wait (510 s, or limit + 300 s). */
+  /**
+   * A job ends inside the client's wait (510 s, or the kind's limit + 300 s), and the API reads a lost answer as "the job
+   * may still run for its own limit longer" (issue #429). So the steps before the start (pull 240 s, create, network)
+   * may use at most the wait less the job's limit (240 s, or its own) and 5 s for the logs and the remove after it; a job
+   * that is past that is refused before it starts.
+   */
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
     assertValidSiteJobRequest(req); // jobId, ids, params and secrets, before anything touches Docker
+    const began = Date.now();
+    const limitMs = Math.min(siteJobTimeoutMs(req.kind), this.jobTimeoutMs ?? Infinity);
     const lockKey = `${req.siteId}:${req.kind}`;
     if (this.runningSiteJobs.has(lockKey)) {
       throw new ExecutorCodedError("This setup step is already running for the site", "RESOURCE_LOCKED");
@@ -2668,6 +2678,13 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
           throw edgeFailed;
         }
       }
+      if (Date.now() - began > siteJobWaitMs(req.kind) - limitMs - SITE_JOB_AFTER_RUN_MS) {
+        // The client may be gone by the time this job ends: never start what its caller would read as "not started".
+        throw new ExecutorCodedError(
+          "The site tools took too long to get ready. Retry in a few minutes",
+          "DOCKER_ENGINE_UNAVAILABLE",
+        );
+      }
       const startRes = await this.dockerClient.request("POST", `/containers/${id}/start`);
       if (startRes.statusCode !== 204 && startRes.statusCode !== 304) {
         throw new ExecutorCodedError(
@@ -2676,7 +2693,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
         );
       }
 
-      const exitCode = await this.waitForSiteJob(id, Math.min(siteJobTimeoutMs(req.kind), this.jobTimeoutMs ?? Infinity));
+      const exitCode = await this.waitForSiteJob(id, limitMs);
       // A kind with a result keeps stdout for it alone; the tail then comes from stderr.
       const logsRes = await this.dockerClient.request(
         "GET",

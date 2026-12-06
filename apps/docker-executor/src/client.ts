@@ -62,10 +62,7 @@ import {
   SITE_DATABASES_RESULT_SCHEMAS,
   APP_STACK_FILES_RESULT_SCHEMAS,
   SITE_FILES_RESULT_SCHEMAS,
-  SITE_JOB_LIMIT_MS,
   signIpcRequest,
-  siteJobClientWaitMs,
-  WORDPRESS_RESET_CLIENT_WAIT_MS,
   type CertificateStatusIpcRequest,
   type DeployServiceIpcRequest,
   type DnsProviderApplyRequest,
@@ -137,7 +134,7 @@ import {
   DEFAULT_EXECUTOR_SOCKET_PATH,
   type IpcTransportMode,
 } from "./server.js";
-import { SITE_JOB_SPECS } from "./site-jobs.js";
+import { SITE_JOB_SPECS, SITE_JOB_TIMEOUT_MS, siteJobWaitMs } from "./site-jobs.js";
 import { ExecutorCodedError, assertSafeIdentifier } from "./traefik-config.js";
 
 const ExecutionResultDataEnvelopeSchema = z.object({
@@ -181,18 +178,14 @@ const ServiceLogsDataEnvelopeSchema = z.object({
 
 /** Per-call budgets, each above the executor's own worst case for that call. */
 export const DEPLOY_TIMEOUT_MS = 300_000;
-export const SITE_JOB_TIMEOUT_MS = 510_000;
+// The wait of a site job lives with the jobs (site-jobs.ts): the executor enforces the same budget.
+export { SITE_JOB_TIMEOUT_MS };
 export const SITE_PURGE_TIMEOUT_MS = 120_000;
 export const MAIL_RELAY_APPLY_TIMEOUT_MS = 300_000;
 /** A proxy recreate may pull the image. */
 export const DNS_PROVIDER_APPLY_TIMEOUT_MS = 300_000;
 export const SITE_FILES_TIMEOUT_MS = 60_000;
 
-/** Kinds with their own limit wait limit + 300 s; the rest keep the shipped waits. */
-function siteJobWaitMs(kind: SiteJobIpcRequest["kind"]): number {
-  if (Object.hasOwn(SITE_JOB_LIMIT_MS, kind)) return siteJobClientWaitMs(kind as keyof typeof SITE_JOB_LIMIT_MS);
-  return kind === "wordpress.reset-password" ? WORDPRESS_RESET_CLIENT_WAIT_MS : SITE_JOB_TIMEOUT_MS;
-}
 export const SITE_FILES_DELETE_TIMEOUT_MS = 100_000;
 export const SITE_FILES_ARCHIVE_TIMEOUT_MS = 600_000;
 export const SFTP_APPLY_TIMEOUT_MS = 120_000;
