@@ -130,7 +130,8 @@ const makeTarget = (over: Partial<AdminBackupTargetDto> & { id: string; kind: "s
   s3: null,
   local: null,
   lastTest: null,
-  usage: { policies: [], copies: 0, applications: 0 },
+  // A destination only makes backups when a policy names it: the default site policy, as a set-up destination has.
+  usage: { policies: ["default_site"], copies: 0, applications: 0 },
   createdAt: "2026-11-14T09:00:00Z",
   updatedAt: "2026-11-14T09:00:00Z",
   ...over,
@@ -466,6 +467,13 @@ describe("admin backups page and component states (d, e, f)", () => {
   describe("a page with no S3 destination (#385)", () => {
     const LOCAL = makeTarget({ id: "bkt_cccccccccccccccccccccccccccccccc", kind: "local" });
     const S3 = makeTarget({ id: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", kind: "s3" });
+    // The same destinations when the panel policy names them too.
+    const withPanel = (t: AdminBackupTargetDto): AdminBackupTargetDto => ({
+      ...t,
+      usage: { ...t.usage, policies: ["default_site", "panel"] },
+    });
+    const LOCAL_PANEL = withPanel(LOCAL);
+    const S3_PANEL = withPanel(S3);
     // What the legacy answer says when no S3 target exists, whatever else is set up.
     const noS3 = (over: Partial<BackupSettingsDto> = {}) =>
       makeSettings({
@@ -533,10 +541,88 @@ describe("admin backups page and component states (d, e, f)", () => {
       expect(out).not.toContain(en.admin.backups.state.localOnly);
     });
 
-    it("shows the last panel copy when it went to a local destination", () => {
-      const settings = noS3({ lastPanelBackup: { at: "2026-11-14T02:30:00Z", status: "succeeded", problem: null } });
-      expect(page(en, settings, [LOCAL])).toContain(en.admin.backups.panel.made.split("{")[0]);
-      expect(page(en, settings, [])).not.toContain(en.admin.backups.panel.made.split("{")[0]);
+    it("shows the last panel copy when it went to a local destination, without the lost-server promise", () => {
+      const at = "2026-11-14T02:30:00Z";
+      const settings = noS3({ lastPanelBackup: { at, status: "succeeded", problem: null } });
+      for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
+        const t = m.admin.backups.panel;
+        const date = formatDateTime(at, locale);
+        const out = page(m, settings, [LOCAL_PANEL]);
+        expect(out).toContain(format(t.madeLocal, { date }));
+        expect(out).not.toContain(format(t.made, { date }));
+        expect(page(m, settings, [])).not.toContain(format(t.madeLocal, { date }));
+      }
+      // The sentence says the copy is on this server's disk only and does not promise the README brings the panel back.
+      expect(en.admin.backups.panel.madeLocal).toMatch(/this server's disk only/);
+      expect(en.admin.backups.panel.madeLocal).not.toMatch(/lost|README/);
+      expect(itMsgs.admin.backups.panel.madeLocal).not.toMatch(/perso|README/);
+      expect(Object.keys(en.admin.backups.panel).sort()).toEqual(Object.keys(itMsgs.admin.backups.panel).sort());
+    });
+
+    it("keeps the normal panel sentence when a panel destination is off this server, even next to a local one", () => {
+      const at = "2026-11-14T02:30:00Z";
+      const settings = makeSettings({ lastPanelBackup: { at, status: "succeeded", problem: null } });
+      const date = formatDateTime(at, "en");
+      for (const targets of [
+        [S3_PANEL],
+        [LOCAL_PANEL, S3_PANEL],
+        [LOCAL, S3_PANEL],
+      ]) {
+        const out = page(en, settings, targets);
+        expect(out).toContain(format(en.admin.backups.panel.made, { date }));
+        expect(out).not.toContain(format(en.admin.backups.panel.madeLocal, { date }));
+      }
+      // The panel copy stays on this server even when the sites' copies go off it.
+      const mixed = page(en, settings, [S3, LOCAL_PANEL]);
+      expect(mixed).toContain(format(en.admin.backups.panel.madeLocal, { date }));
+      expect(mixed).not.toContain(format(en.admin.backups.panel.made, { date }));
+    });
+
+    it("says no destination is set, and offers no panel line, when no policy names a destination", () => {
+      const at = "2026-11-14T02:30:00Z";
+      // A destination added on the Destinations tab joins no policy: nothing is backed up until a policy names it.
+      const none = (t: AdminBackupTargetDto) => ({ ...t, usage: { ...t.usage, policies: [] } });
+      const panelOnly = (t: AdminBackupTargetDto) => ({ ...t, usage: { ...t.usage, policies: ["panel" as const] } });
+      const cases: [string, BackupSettingsDto, AdminBackupTargetDto[]][] = [
+        ["a local destination in no policy", noS3(), [none(LOCAL)]],
+        ["an S3 destination in no policy", makeSettings(), [none(S3)]],
+        ["both in no policy", makeSettings(), [none(S3), none(LOCAL)]],
+        ["a destination in the panel policy only", noS3(), [panelOnly(LOCAL)]],
+      ];
+      for (const [label, settings, targets] of cases) {
+        for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
+          const t = m.admin.backups;
+          const out = page(m, { ...settings, lastPanelBackup: { at, status: "succeeded", problem: null } }, targets);
+          const date = formatDateTime(at, locale);
+          expect(out, label).toContain(t.state.neverSetUp);
+          expect(out, label).not.toContain(t.state.localOnly);
+          expect(out, label).not.toContain(t.state.working.split("{")[0]);
+          expect(out, label).not.toContain(format(t.panel.made, { date }));
+          expect(out, label).not.toContain(format(t.panel.madeLocal, { date }));
+          expect(out, label).not.toContain(t.panel.never);
+          expect(backUp(out, m), label).toContain('disabled=""');
+          expect(restore(out, m), label).not.toContain('disabled=""');
+        }
+      }
+    });
+
+    it("counts a destination in another site policy as live, and shows the panel line only for a panel policy", () => {
+      const forSite = (t: AdminBackupTargetDto) => ({ ...t, usage: { ...t.usage, policies: ["site" as const] } });
+      const out = page(en, noS3(), [forSite(LOCAL)]);
+      expect(out).toContain(en.admin.backups.state.localOnly);
+      expect(out).not.toContain(en.admin.backups.state.neverSetUp);
+      expect(backUp(out)).not.toContain('disabled=""');
+      // The site policy alone says nothing about the panel copy.
+      expect(out).not.toContain(en.admin.backups.panel.never);
+      expect(page(en, noS3(), [LOCAL_PANEL])).toContain(en.admin.backups.panel.never);
+    });
+
+    it("keeps a destination out of the reading when it is also disabled or archived", () => {
+      const settings = makeSettings({ lastPanelBackup: { at: "2026-11-14T02:30:00Z", status: "succeeded", problem: null } });
+      const off = [{ ...S3_PANEL, enabled: false }, { ...S3_PANEL, archivedAt: "2026-11-14T09:00:00Z" }];
+      const out = page(en, settings, [...off, LOCAL_PANEL]);
+      expect(out).toContain(en.admin.backups.state.localOnly);
+      expect(out).toContain(format(en.admin.backups.panel.madeLocal, { date: formatDateTime("2026-11-14T02:30:00Z", "en") }));
     });
   });
 

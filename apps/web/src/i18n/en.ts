@@ -2402,6 +2402,7 @@ export const en: Messages = {
       panel: {
         never: "Copy of the panel (accounts, sites and settings): not made yet. It is made every night after the sites' backups.",
         made: 'Copy of the panel (accounts, sites and settings): made {date}. If this server is lost, the README section "The server is lost" explains how to bring the panel back with it.',
+        madeLocal: "Copy of the panel (accounts, sites and settings): made {date}. The copy is on this server's disk only.",
         failed: "Copy of the panel (accounts, sites and settings): the last attempt ({date}) failed.",
       },
       panelProblem: {

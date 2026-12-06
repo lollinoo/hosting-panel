@@ -2427,6 +2427,7 @@ export const it = {
       panel: {
         never: "Copia del pannello (account, siti e impostazioni): non ancora fatta. Viene fatta ogni notte dopo i backup dei siti.",
         made: 'Copia del pannello (account, siti e impostazioni): fatta il {date}. Se questo server va perso, la sezione "Il server è perso" del README spiega come riportare il pannello con questa copia.',
+        madeLocal: "Copia del pannello (account, siti e impostazioni): fatta il {date}. La copia è solo sul disco di questo server.",
         failed: "Copia del pannello (account, siti e impostazioni): l'ultimo tentativo ({date}) non è riuscito.",
       },
       panelProblem: {

@@ -141,20 +141,40 @@ export function formatNightlyDate(dateStr: string | null, locale: string, neverL
 }
 
 /**
- * Where backups can go, read from the destination list: "none" when no destination is live (not archived and enabled),
- * "localOnly" when every live one is on this server's disk, "offsite" otherwise. Without the list (it could not be
- * read) the S3 settings are all there is, as before: an S3 target means "offsite".
+ * Where backups can go, read from the destination list: "none" when no destination is live, "localOnly" when every live
+ * one is on this server's disk, "offsite" otherwise. A destination is live when it is enabled, not archived and named by
+ * a site policy (the default or one site's): a destination added on the Destinations tab joins no policy, so nothing is
+ * backed up to it until a policy names it. Without the list (it could not be read) the S3 settings are all there is, as
+ * before: an S3 target means "offsite".
  */
 export type BackupDestinationState = "none" | "localOnly" | "offsite";
+
+const stateOfLive = (live: readonly AdminBackupTargetDto[]): BackupDestinationState => {
+  if (live.length === 0) return "none";
+  return live.every((x) => x.kind === "local") ? "localOnly" : "offsite";
+};
+
+const isLiveDestination = (x: AdminBackupTargetDto) =>
+  !x.archivedAt && x.enabled && x.usage.policies.some((p) => p === "default_site" || p === "site");
 
 export function backupDestinationState(
   targets: readonly AdminBackupTargetDto[] | null | undefined,
   s3Configured: boolean,
 ): BackupDestinationState {
   if (!targets) return s3Configured ? "offsite" : "none";
-  const live = targets.filter((x) => !x.archivedAt && x.enabled);
-  if (live.length === 0) return "none";
-  return live.every((x) => x.kind === "local") ? "localOnly" : "offsite";
+  return stateOfLive(targets.filter(isLiveDestination));
+}
+
+/**
+ * Where the panel copy goes: the live destinations (see above) that the panel policy names. "localOnly" means the copy
+ * is on this server's disk and is lost with it. Without the list, the S3 settings decide, as before.
+ */
+export function panelBackupDestinationState(
+  targets: readonly AdminBackupTargetDto[] | null | undefined,
+  s3Configured: boolean,
+): BackupDestinationState {
+  if (!targets) return s3Configured ? "offsite" : "none";
+  return stateOfLive(targets.filter((x) => isLiveDestination(x) && x.usage.policies.includes("panel")));
 }
 
 /** Checks whether endpoint, bucket, or prefix differs from the currently saved target. */
@@ -746,6 +766,7 @@ export function BackupSettings({
   };
 
   const destinations = backupDestinationState(targets, data.configured);
+  const panelDestinations = panelBackupDestinationState(targets, data.configured);
 
   const renderStateBanner = () => {
     if (!data.available) {
@@ -793,8 +814,8 @@ export function BackupSettings({
   };
 
   const renderPanelLine = () => {
-    // The panel copy goes to whichever destination the panel policy names, S3 or local.
-    if (!data.available || destinations === "none") return null;
+    // The panel copy goes to whichever live destination the panel policy names, S3 or local.
+    if (!data.available || destinations === "none" || panelDestinations === "none") return null;
     const line = data.lastPanelBackup;
     if (line?.status === "failed") {
       const panelProblem = t.panelProblem as Partial<Record<BackupProblem, string>>;
@@ -810,7 +831,9 @@ export function BackupSettings({
     return (
       <Alert role="status">
         <AlertDescription>
-          {line ? format(t.panel.made, { date: formatDateTime(line.at, locale) }) : t.panel.never}
+          {line
+            ? format(panelDestinations === "localOnly" ? t.panel.madeLocal : t.panel.made, { date: formatDateTime(line.at, locale) })
+            : t.panel.never}
         </AlertDescription>
       </Alert>
     );
