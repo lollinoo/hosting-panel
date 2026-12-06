@@ -8556,6 +8556,8 @@ paths:
         Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
         the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
         `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        The replay answers any operation of this site created under that key by a retry or an owner change
+        (`site.provision` or `site.reassign`), before every check; a key of another site is not a replay.
         A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
