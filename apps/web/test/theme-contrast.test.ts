@@ -27,6 +27,10 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
   // The bar of a progress track is `busy` on `idle-bg`: a graphic, so 3:1 (WCAG 1.4.11), over each ground the track sits on.
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: busy bar on idle-bg track over ${g}`, p.busy, composite(p["idle-bg"], p[g]), 3]);
+  // The fill of a meter is `muted-2`, `warn` or `down` on that same track: also a graphic, so 3:1.
+  for (const fill of ["muted-2", "warn", "down"] as const) {
+    for (const g of PAGE_GROUNDS) pairs.push([`${theme}: meter ${fill} fill on idle-bg track over ${g}`, p[fill], composite(p["idle-bg"], p[g]), 3]);
+  }
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: control-border on ${g}`, p["control-border"], p[g], 3]);
   for (const key of ACCENT_KEYS) {
     const { accent, onAccent } = accents[key][theme];

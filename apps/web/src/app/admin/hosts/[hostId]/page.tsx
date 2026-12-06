@@ -24,7 +24,7 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
+import { Meter } from "@/components/ui/meter";
 import {
   Table,
   TableHeader,
@@ -119,6 +119,7 @@ export default async function AdminHostDetailPage({
   const executorHeartbeat = daemons.find((d) => d.component === "docker_executor");
   const hostAgentHeartbeat = daemons.find((d) => d.component === "host_agent");
 
+  const cpuTitle = format(t.cpuTitle, { n: host.totalCpuMilli / 1000 });
   const ramPercent = telemetry
     ? calcUsagePercent(telemetry.memoryUsedBytes, telemetry.memoryTotalBytes)
     : 0;
@@ -179,7 +180,7 @@ export default async function AdminHostDetailPage({
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-xs font-medium text-muted-foreground">
-                  {format(t.cpuTitle, { n: host.totalCpuMilli / 1000 })}
+                  {cpuTitle}
                 </CardTitle>
                 <Cpu aria-hidden className="h-4 w-4 text-blue-500" />
               </CardHeader>
@@ -189,7 +190,7 @@ export default async function AdminHostDetailPage({
                     <div className="text-2xl font-bold">
                       {telemetry.cpuUsagePercent.toFixed(1)}%
                     </div>
-                    <Progress value={Math.round(telemetry.cpuUsagePercent)} className="h-2" />
+                    <Meter value={telemetry.cpuUsagePercent} label={cpuTitle} showValue={false} />
                     <p className="text-[11px] text-muted-foreground">
                       {format(t.cpuLive, { n: host.totalCpuMilli })}
                     </p>
@@ -216,7 +217,7 @@ export default async function AdminHostDetailPage({
                 {telemetry ? (
                   <>
                     <div className="text-2xl font-bold">{ramPercent}%</div>
-                    <Progress value={ramPercent} className="h-2" />
+                    <Meter value={ramPercent} label={t.ramTitle} showValue={false} />
                     <p className="text-[11px] text-muted-foreground">
                       {format(t.usedOf, {
                         used: formatGib(telemetry.memoryUsedBytes),
@@ -246,7 +247,7 @@ export default async function AdminHostDetailPage({
                 {telemetry ? (
                   <>
                     <div className="text-2xl font-bold">{storagePercent}%</div>
-                    <Progress value={storagePercent} className="h-2" />
+                    <Meter value={storagePercent} label={t.storageTitle} showValue={false} />
                     <p className="text-[11px] text-muted-foreground">
                       {format(t.usedOf, {
                         used: formatGib(telemetry.storageUsedBytes),

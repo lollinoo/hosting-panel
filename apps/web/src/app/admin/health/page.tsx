@@ -12,7 +12,7 @@ import { formatSize } from "@/lib/file-browser";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
+import { Meter } from "@/components/ui/meter";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 export const dynamic = "force-dynamic";
@@ -209,9 +209,8 @@ export default async function AdminHealthPage() {
                         <TableRow key={d.paths.join("+")}>
                           <TableCell>{names}</TableCell>
                           <TableCell className="space-y-1">
-                            <Progress value={d.usedPercent} aria-label={`${names}: ${format(t.usedPercent, { percent: d.usedPercent })}`} />
+                            <Meter value={d.usedPercent} label={names} />
                             <p className="text-xs text-muted-foreground">
-                              {format(t.usedPercent, { percent: d.usedPercent })} ·{" "}
                               {format(m.admin.host.usedOf, { used: formatSize(Number(d.usedBytes), L), total: formatSize(Number(d.totalBytes), L) })}
                             </p>
                           </TableCell>

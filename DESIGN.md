@@ -158,11 +158,12 @@ The words in the third column are the examples the design gives. Which tone each
 - **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
 - **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent, `text` and `muted` on `accent-soft` (the hex `tokens.css` declares). `muted` is there because a cell in a selected table row may hold muted text.
 - **The progress bar, 3:1** (WCAG 1.4.11). `busy` on `idle-bg`, the track it fills, laid over `surface` and over `bg`. The bar is a graphic, so it is held to the lower ratio, and a `busy` text on its ground is held to 4.5:1 by the tones rule above.
+- **The meter's fill, 3:1.** `muted-2`, `warn` and `down` on the same `idle-bg` track, laid over `surface` and over `bg`, for the same reason.
 - **`overlay` has no pair.** It is a dimmed ground with no text on it, so the test only checks that it is a colour it can read.
 - **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
 - **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`). The test holds `accent` to at least 3:1 against `surface`, `bg`, `chrome`, `surface-2` and `hover`, for each of the four accents in each theme. On `surface`, `bg` and `chrome` the accent pairs above, at 4.5:1, already cover it. `surface-2` and `hover` have their own pairs at 3:1.
 
-Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage. `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
+Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage (or its caller shows the figure beside it). `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
 
 The test reads values written as `#RRGGBB` or `rgba(r, g, b, a)` and refuses anything else, so write tokens in one of those two forms.
 
@@ -273,7 +274,7 @@ Status: the radius and the border colour are built in step 1. The control height
 
 ## Components
 
-Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill and the badge. Until the others are restyled they follow the new palette through the shadcn names.
+Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill and the badge, and the page parts (page header, panel, task tile, facts, alert row, key and meter). Until the others are restyled they follow the new palette through the shadcn names.
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -282,13 +283,13 @@ Added:
 | Component | Job | Status |
 |---|---|---|
 | StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. The badge and the customer's site and certificate pills render it. | Built in step 2 |
-| PageHeader | Title, subtitle, actions on the right, an optional status pill. | Planned |
-| Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. | Planned |
-| TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. | Planned |
-| Facts | A row of key facts (label, value, one line of context) divided by soft rules. | Planned |
-| AlertRow | A status pill, one sentence, and a single "what to do" link. | Planned |
-| Kbd | A keyboard key. | Planned |
-| Meter | A thin bar for disk use, coloured by threshold: neutral, then `warn`, then `down`. | Planned |
+| PageHeader | Title, subtitle, actions on the right, an optional status pill. Props: `title`, `subtitle?`, `status?`, `actions?`. | Built in step 2 |
+| Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. Props: `title`, `description?`, `link?` (`{ href, label }`), `children`, `className?`. | Built in step 2 |
+| TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. Props: `href`, `icon`, `title`, `description`. | Built in step 2 |
+| Facts | A row of key facts (label, value, one line of context) divided by soft rules. Props: `items` (each with `label`, `value`, `context?`). | Built in step 2 |
+| AlertRow | A status pill, one sentence, and a single "what to do" link. Props: `tone`, `status`, `children`, `action?` (`{ href, label }`). | Built in step 2 |
+| Kbd | A keyboard key. Props: `children`, `className?`. | Built in step 2 |
+| Meter | A thin bar for a level, such as disk or memory use, coloured by threshold: neutral, then `warn`, then `down`. Props: `value`, `label`, `warnAt?` (80), `downAt?` (90), `showValue?` (true). | Built in step 2 |
 | Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
 
 ### Button
@@ -426,7 +427,7 @@ A progress bar shows work under way, such as an upload or a task that finishes b
 | Indicator | `h-full w-full flex-1 bg-busy transition-all` |
 
 - **The track is `idle-bg` and the bar is `busy`,** held to 3:1 (see "Contrast rules"). The bar is as wide as the value, from the left.
-- **A level is not progress.** Disk use, memory and other levels use the Meter, which is planned for this step. A bar that shows how full something is changes its colour by threshold, and a progress bar does not.
+- **A level is not progress.** Disk use, memory and other levels use the Meter (see "Page parts"). A bar that shows how full something is changes its colour by threshold, and a progress bar does not. The host page's CPU, memory and storage cards and the Health page's disk rows were progress bars and are meters now.
 
 ### Alert
 
@@ -540,6 +541,119 @@ A dropdown menu lists the actions of one thing, such as the row actions of a tab
 - **Radius.** The content is `rounded-lg`, like the select's content and every panel. The items are `rounded-md`, so they sit inside it with their own softer corner, and nothing in the file is `rounded-sm`.
 - **Text.** The label is `text-label` with `font-medium` beside it, for the reason given under "Card". The shortcut is `text-caption` in `muted-2` and has no opacity on top, because an opacity would thin it below 4.5:1.
 - **The shadow** is `shadow-md` on the content and on the sub-content, and nowhere else in the file.
+
+## Page parts
+
+Status: built in step 2. Seven small parts in `apps/web/src/components/ui/`, one file each: `page-header.tsx`, `panel.tsx`, `task-tile.tsx`, `facts.tsx`, `alert-row.tsx`, `kbd.tsx` and `meter.tsx`. The pages of the later steps are composed from them. `apps/web/test/ui-page-parts.test.ts` pins their markup and classes.
+
+- **Server components.** None has `"use client"` or state. The panel's `useId`, which names its title for a screen reader, works in a server component.
+- **No words of their own.** Every word comes from the caller, who takes it from the console's texts (`src/i18n`). A part takes a `ReactNode` where the caller may need markup (a title, a value) and a `string` for a name that is only text (a label, a status word).
+- **Weights are written beside the size.** The scale classes carry a weight (see "Type"), but a caller's size class drops it through `cn`, so the title, the section title, the fact's label and value, the key and the links each keep an explicit `font-*` next to their `text-*`, for the reason given under "Card". `ui-page-parts.test.ts` checks them.
+- **The links are links,** with `FOCUS_RING` and never `outline-none`. A page part that is clickable is a `next/link`.
+
+### PageHeader
+
+The top of a page. A `header` that wraps (`flex flex-wrap items-start justify-between gap-4`), so the actions fall under the title on a phone.
+
+| Part | Classes |
+|---|---|
+| Title, an `h1` | `text-title font-semibold text-foreground` |
+| Status, beside the title | whatever the caller passes, usually a `StatusPill`, in a row with the title (`flex flex-wrap items-center gap-3`) |
+| Subtitle, a `p` | `mt-1 text-subtitle text-muted` |
+| Actions, on the right | `flex flex-wrap items-center gap-2` |
+
+- **One `h1` per page,** and this is it. With no subtitle, status or actions, the header is the `h1` alone: nothing else is drawn.
+- **No states.** The part does nothing on its own. Its actions are buttons and links with their own states.
+
+### Panel
+
+A section of a page: a header over a body. It is a `section` named by its `h2` (`aria-labelledby` is the `h2`'s id, from `useId`), on a bordered surface: `rounded-lg border bg-surface`. A caller's `className` merges last.
+
+| Part | Classes |
+|---|---|
+| Header | `flex items-start justify-between gap-4 border-b px-5 py-3.5` |
+| Title, an `h2` | `text-section font-semibold text-foreground` |
+| Description, a `p` | `text-caption text-muted` |
+| Link, a `next/link` | `text-body font-medium text-accent hover:underline`, and `FOCUS_RING` |
+
+- **The body is unpadded.** It is a plain `div`, so a table or a row of facts reaches the panel's edges, and a caller that holds text pads it itself.
+- **One link, optional.** It sits on the right of the header and goes to the place that shows more (all sites, the full list). The description is optional and is one line.
+- **States.** Only the link has any: hover underlines it and the keyboard shows `FOCUS_RING`.
+- **`ACTION_LINK`,** exported from `panel.tsx`, is the link's classes, so the alert row's link looks the same.
+
+### TaskTile
+
+A link to a task a person does often: an icon in the accent, the task's name, and one line about it. **Three or four per page at most.**
+
+| Part | Classes |
+|---|---|
+| Tile, a `next/link` | `flex items-start gap-3 rounded-lg border bg-surface p-4 transition-colors hover:border-border-strong hover:bg-hover`, and `FOCUS_RING` |
+| Icon chip | `flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent`, holding the icon at `size-4` with `aria-hidden="true"` |
+| Title | `text-body font-medium text-foreground` |
+| Description | `text-caption text-muted` |
+
+- **States.** Rest: a border on `surface`. Hover: the edge turns to `border-strong` and the ground to `hover`, with a colour transition. Focus: `FOCUS_RING`, for the keyboard only.
+- **The accent marks the task, not a status.** The chip is `accent-soft` with the accent's icon, the "do this" job of the accent (see "Principles"). The icon is decoration, so a screen reader reads the title and the description only.
+
+### Facts
+
+A row of key facts, each a label, a value and an optional line of context, divided by soft rules. A `dl` that is a column on a phone and a row from the `sm` breakpoint: `flex flex-col divide-y divide-border-soft sm:flex-row sm:divide-x sm:divide-y-0`.
+
+| Part | Classes |
+|---|---|
+| Item, a `div` | `min-w-0 flex-1 px-5 py-4`, so the items share the row equally |
+| Label, a `dt` | `text-label font-medium text-muted-2` |
+| Value, a `dd` | `mt-1 text-section font-semibold text-foreground` |
+| Context, a `dd`, only when there is one | `mt-0.5 text-caption text-muted` |
+
+- **It sits in a panel,** whose body is unpadded, so the dividers run the panel's full height and width.
+- **The label is the item's key,** so it is a string and is unique within one row of facts.
+- **States.** None: a fact is text. A value that leads somewhere carries its own link.
+
+### AlertRow
+
+A row of a list of things that need attention: a status pill, one sentence, and a single "what to do" link on the right. It is the row, not the box: it has no border or ground, and it sits in a panel body (see "Alert" for the box).
+
+| Part | Classes |
+|---|---|
+| Row, a `div` | `flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-3` |
+| Pill | a `StatusPill` of the row's `tone`, holding the `status` word |
+| Sentence, a `p` | `min-w-0 flex-1 text-body text-foreground` |
+| Action, a `next/link` | `ACTION_LINK` and `ml-auto` |
+
+- **The status is a word and a tone** (see "Principles"), so the row says "Attention" or "Critical" in words and never by the colour alone. The word comes from the caller.
+- **A row says what to do** with its `action`, as every alert does (see "Principles"). The prop is optional in the code, so a row with no place to send the person still renders.
+- **It wraps.** On a phone the link falls under the sentence.
+
+### Kbd
+
+A keyboard key, such as the Esc in a hint. A `kbd` that is a small chip: `inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border-strong bg-surface-2 px-1 font-mono text-label font-medium text-text-2`. A caller's `className` merges last. It is mono because a key is a machine value (see "Type"). Its radius is `rounded-sm` (4 px), a little tighter than a control's.
+
+### Meter
+
+A thin bar for a **level**: how full a disk is, how much memory is in use. Progress is for work under way (see "Progress"), and the two are not interchangeable: a level has thresholds, and work under way has none.
+
+| Part | Classes |
+|---|---|
+| Row, a `div` | `flex items-center gap-3` |
+| Track, with `role="meter"` | `h-1.5 flex-1 overflow-hidden rounded-full bg-idle-bg` |
+| Fill | `h-full`, its width the value, and one of the three colours below |
+| Percent, a `span` | `w-10 text-right text-caption tabular-nums text-muted` |
+
+| Value | Fill |
+|---|---|
+| Below `warnAt` | `bg-muted-2`, neutral |
+| From `warnAt` up to below `downAt` | `bg-warn` |
+| From `downAt` up | `bg-down` |
+
+- **Thresholds.** `warnAt` is 80 and `downAt` is 90 unless the caller passes others. They are compared with the value after it is rounded, so 89.6 is 90 and is `down`.
+- **The value is rounded and held to 0–100.** `NaN` reads as 0, so a failed read never draws a full or a broken bar.
+- **For a screen reader** the track is a `meter` named by `label`, with `aria-valuemin` 0, `aria-valuemax` 100, `aria-valuenow` the value and `aria-valuetext` the value and a percent sign (`50%`). The label is the thing measured (the disk's name, the card's title), and the part has no words of its own.
+- **`showValue`** (default true) writes the percent after the bar. A caller that already shows the figure beside it passes `false`: the text is not drawn, and `aria-valuetext` stays.
+- **First users.** The host page's CPU, memory and storage cards pass `showValue={false}`, because each card shows its value as its headline number, and the label is the card's own title. The Health page's disk rows use the default, so the meter writes the percent and the caption under it keeps only "used of total".
+- **A status colour is a threshold, not a state.** The fill goes `warn` and `down` by value, so it says the level is high in colour, and the percent beside it says the number. It never uses `busy` or the accent.
+- **States.** None: a meter is a reading.
+- **Contrast.** Each fill on the track is held to 3:1 in both themes (see "Contrast rules").
 
 ## Raw colours
 

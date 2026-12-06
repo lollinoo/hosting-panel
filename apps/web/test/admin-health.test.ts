@@ -436,11 +436,16 @@ describe("Health page (e)", () => {
 
     expect(h).toContain(`${t.disks.docker_data}, ${t.disks.root}`);
     expect(h).toContain(`${formatSize(5368709120, "en-GB")} used of ${formatSize(10737418240, "en-GB")}`);
-    expect(h).toContain(`aria-label="${t.disks.docker_data}, ${t.disks.root}: 50% used"`);
-    // R186 2.2: the disk bar carries its row's value for a screen reader
-    const bar = h.match(/<div[^>]*: 50% used"[^>]*>/)?.[0] ?? "";
-    expect(bar).toContain('role="progressbar"');
+    // R186 2.2: the disk bar is a level, so a meter named by its disk, and it carries its row's value for a screen reader
+    const names = `${t.disks.docker_data}, ${t.disks.root}`;
+    const bar = h.match(/<div[^>]*>/g)?.find((tag) => tag.includes(`aria-label="${names}"`)) ?? "";
+    expect(bar).toContain('role="meter"');
     expect(bar).toContain('aria-valuenow="50"');
+    expect(bar).toContain('aria-valuetext="50%"');
+    // the meter writes the percent, so the caption keeps only "used of total"
+    expect(h).toContain(">50%</span>");
+    expect(h).not.toContain("50% used");
+    expect(h).not.toContain('role="progressbar"');
 
     expect(h).not.toContain("<img");
     expect(h).toContain("&lt;img src=x onerror=alert(1)&gt;");
