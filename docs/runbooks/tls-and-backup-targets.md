@@ -217,8 +217,9 @@ proxy; an update recreates it only when the release changes the proxy's own star
    disk read-only (no lock, no network) and accepts only a canonical absolute path with no symlink, not owned by root, not
    world-writable.
 5. Exit codes: `0` restored, `1` a step failed (safe to run again), `2` refused (bad arguments, not root, `backup.key` missing,
-   sites already present, applications already present, copy from a newer panel, question not answered `y`), `7` local
-   destination not mounted, `8` local folder unsafe (only with `--local-repo`). An `HP_PANEL_IPV4` in
+   sites already present, applications already present, copy from a newer panel, question not answered `y`). With
+   `--local-repo`, a disk that is not mounted or a folder that is not safe also ends with `1`, and the message says which:
+   mount the disk, or fix the owner and permissions of the folder, then run it again. An `HP_PANEL_IPV4` in
    `/etc/hosting-panel/executor.env` the panel cannot record (a leading zero, a carriage return) stops it with `1` before
    anything changes: run `install.sh` again with `--ipv4 <address>`, then the restore.
 6. Then sign in with the old administrator account, point the domains to the new server, and use **Ripristina** on each site.
