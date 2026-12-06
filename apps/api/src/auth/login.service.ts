@@ -145,12 +145,33 @@ export class LoginService {
   }
 
   private async succeed(user: UserRow, ip: string | null): Promise<LoginResultDto> {
-    const token = await this.oidcService.issueSessionToken({
-      userId: user.id,
-      email: user.email,
-      displayName: user.name,
-      ip,
+    // The row was read before the password check, which may have waited at the gate: a reset by mail, a disabling or a
+    // removal can have committed since. The person's row is locked FOR SHARE (the reset's UPDATE of the hash waits for
+    // it; FOR KEY SHARE would not conflict) and the session is inserted only while the verified hash stands and the
+    // person is active, so a change either commits first and refuses the sign-in, or finds the session and ends it.
+    // Lock order as the reset confirm, the removal and the status change: the person's row, then the sessions.
+    const token = await this.dbClient.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({ passwordHash: users.passwordHash, userStatus: users.userStatus })
+        .from(users)
+        .where(eq(users.id, user.id))
+        .for("share");
+      if (!row) return { refused: "unknown_user" } as const;
+      if (row.passwordHash !== user.passwordHash || row.userStatus !== "active") {
+        return { refused: row.userStatus === "active" ? "bad_password" : "inactive" } as const;
+      }
+      return this.oidcService.issueSessionToken(
+        { userId: user.id, email: user.email, displayName: user.name, ip },
+        tx,
+      );
     });
+    if ("refused" in token) {
+      // A person removed meanwhile is an unknown address: no row to count on or to point an audit row at.
+      if (token.refused === "unknown_user") return this.fail(undefined, ip, "INVALID_CREDENTIALS", token.refused);
+      // A wrong password, as it is recorded: the try counted again (the right one was given back) and its row.
+      await reservePasswordAttempt(this.dbClient.db, user.id);
+      return this.fail(user, ip, "INVALID_CREDENTIALS", token.refused);
+    }
     await this.audit(user.id, ip, "auth.login.success", { jti: token.jti });
     return {
       status: "ok",

@@ -20,6 +20,7 @@ import {
   not,
   userSessions,
   type DatabaseClient,
+  type DatabaseExecutor,
 } from "@hosting-panel/database";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
@@ -126,7 +127,8 @@ export class OidcService implements OnModuleInit {
     };
   }
 
-  public async issueToken(input: IssueJwtInput): Promise<IssuedJwtResult> {
+  /** `executor`: the transaction the session row is inserted in, when the caller checks the person in the same one. */
+  public async issueToken(input: IssueJwtInput, executor: DatabaseExecutor = this.dbClient.db): Promise<IssuedJwtResult> {
     const { privateKey } = await this.#ensureKeys();
     const expiresIn = Math.max(
       1,
@@ -149,7 +151,7 @@ export class OidcService implements OnModuleInit {
       .setExpirationTime(expEpoch)
       .sign(privateKey);
 
-    await this.dbClient.db.insert(userSessions).values({
+    await executor.insert(userSessions).values({
       id: jti,
       userId: input.subject,
       expiresAt: new Date(expEpoch * 1_000),
@@ -213,13 +215,16 @@ export class OidcService implements OnModuleInit {
     });
   }
 
-  public issueSessionToken(input: IssueSessionTokenInput): Promise<IssuedJwtResult> {
-    return this.issueToken({
-      subject: input.userId,
-      email: input.email,
-      displayName: input.displayName,
-      ip: input.ip,
-    });
+  public issueSessionToken(input: IssueSessionTokenInput, executor?: DatabaseExecutor): Promise<IssuedJwtResult> {
+    return this.issueToken(
+      {
+        subject: input.userId,
+        email: input.email,
+        displayName: input.displayName,
+        ip: input.ip,
+      },
+      executor,
+    );
   }
 
   public async revokeSession(jti: string): Promise<void> {
