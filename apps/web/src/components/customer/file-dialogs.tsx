@@ -534,7 +534,7 @@ export function ReplaceFilesForm({
         <Button type="button" variant="outline" onClick={onCancel}>
           {t.cancel}
         </Button>
-        <Button type="button" variant="secondary" onClick={onSkip}>
+        <Button type="button" variant="outline" onClick={onSkip}>
           {t.upload.skip}
         </Button>
         <Button type="button" variant="destructive" onClick={onReplace}>

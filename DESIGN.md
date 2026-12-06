@@ -237,7 +237,7 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
 | Body | `text-body` | 14 px (`0.875rem`) | 20 px (`1.25rem`) | not set: 400 | not set |
 | Table | `text-table` | 13.5 px (`0.84375rem`) | 20 px (`1.25rem`) | not set: 400 | not set |
 | Caption | `text-caption` | 12.5 px (`0.78125rem`) | 18 px (`1.125rem`) | not set: 400 | not set |
-| Label (sidebar group label) | `text-label` | 12 px (`0.75rem`) | 16 px (`1rem`) | 500 | not set |
+| Label (field labels, table heads, fact labels, pills and tags, sidebar group labels) | `text-label` | 12 px (`0.75rem`) | 16 px (`1rem`) | 500 | not set |
 
 - **Where a weight is not set, the text takes the weight it inherits,** which is 400 on the page body.
 - **Mono has no class of its own.** Machine values use `font-mono` with the size class that fits the text around them, which puts them between 12 and 13.5 px.
@@ -307,7 +307,6 @@ A button starts an action: save, create, delete, cancel. With `asChild` it gives
 | `default` | The primary action of a view. There is one at a time. | `bg-accent text-on-accent hover:bg-accent/90` |
 | `destructive` | An action that deletes or cannot be undone. | `bg-down text-on-down hover:bg-down/90` |
 | `outline` | A secondary action beside the primary one. | `border border-border-strong bg-surface text-foreground hover:bg-hover` |
-| `secondary` | A quiet action on a plain ground. | `bg-surface-2 text-foreground hover:bg-hover` |
 | `ghost` | A tool in a toolbar or a row, and an icon button. | `text-text-2 hover:bg-hover hover:text-foreground` |
 | `link` | An action written as a link. | `text-accent underline-offset-4 hover:underline` |
 
@@ -321,7 +320,7 @@ A button starts an action: save, create, delete, cancel. With `asChild` it gives
 - **Base.** `inline-flex items-center justify-center gap-2 rounded-md text-body font-medium`, with `FOCUS_RING`. A small button swaps `text-body` for `text-caption`. `buttonVariants` merges its result through `cn`, so a link that borrows the look (`buttonVariants({ size: "sm" })`) gets the same classes as the button.
 - **States.**
   - Rest: the variant's classes.
-  - Hover: the ground turns to `bg-hover` (outline, secondary, ghost) or the fill to 90 % (default, destructive), or the link is underlined.
+  - Hover: the ground turns to `bg-hover` (outline, ghost) or the fill to 90 % (default, destructive), or the link is underlined.
   - Focus: `FOCUS_RING` (see "Shape and space").
   - Disabled: half opacity, no pointer events.
 - **No shadow, and no `ring`.** A button has an edge or a fill, never a shadow. The focus look is the outline, not a ring.
@@ -342,7 +341,7 @@ An input, a textarea and a select trigger look the same, so a form reads as one 
   - Focus: `FIELD_FOCUS` (see "Shape and space"): the edge and a 1 px ring turn to the accent.
   - Invalid: `aria-invalid="true"` turns the edge to `down` (`aria-invalid:border-down`). The edge stays `down` while the field has focus, and the ring stays the accent.
   - Disabled: half opacity and a `not-allowed` cursor.
-- **The label** is `text-label text-text-2` (12 px, weight 500), in sentence case. `peer-disabled` dims it when the field before it, marked `peer`, is disabled.
+- **The label** is `text-label font-medium text-text-2` (12 px, weight 500), in sentence case. The weight is written beside the size, so a caller that sets its own size does not take the weight away (see "Card"). `peer-disabled` dims it when the field before it, marked `peer`, is disabled. The text of an option beside a checkbox or a radio is not a label: it is `text-body`.
 - **The select's trigger** also holds `[&>span]:line-clamp-1`, so a long value is cut to one line, with a chevron on the right.
 
 ### Card
@@ -387,7 +386,7 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
   - Rest: the soft divider, on the ground the table sits on.
   - Hover: the ground turns to `bg-hover`, with a colour transition.
   - Selected: `data-state="selected"` fills the row with `accent-soft`, the tint of the accent. It marks a choice the person made, so it is the accent's job, and it shows no status.
-- **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text.
+- **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text. In a Panel the first and the last cell of a row sit 20 px from the edge (`pl-5`, `pr-5`), so the table lines up with the panel's header, its facts and its alert rows. The Panel's body sets that, as `[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5`; the table's own cell stays `px-3`, so a table outside a panel is unchanged.
 - **Text.** The table is `text-table`, 13.5 px, and a cell takes it from the table. A head is `text-label`. The caption is `text-caption` in `muted`, under the table (`caption-bottom`).
 - **Footer.** A footer row sits on `surface-2` at full strength, with a `border-t`, in weight 500.
 
@@ -400,14 +399,14 @@ Tabs switch between views of one thing, such as the tabs of a host page. A perso
 | Part | Classes |
 |---|---|
 | TabsList | `inline-flex h-9 items-center justify-center rounded-lg bg-background p-1 text-muted` |
-| TabsTrigger | `rounded-md border border-transparent px-3 py-1 text-body font-medium text-muted transition-colors hover:text-foreground`, `FOCUS_RING`, and `data-[state=active]:bg-surface data-[state=active]:border-border data-[state=active]:text-foreground`, on top of `inline-flex items-center justify-center whitespace-nowrap` |
+| TabsTrigger | `rounded-md border border-transparent px-3 py-0.5 text-body font-medium text-muted transition-colors hover:text-foreground`, `FOCUS_RING`, and `data-[state=active]:bg-surface data-[state=active]:border-control-border data-[state=active]:text-foreground`, on top of `inline-flex items-center justify-center whitespace-nowrap` |
 | TabsContent | `mt-3`, and `FOCUS_RING` |
 
-- **A chip in a track.** The list is a track on the page ground (`bg-background`, with `p-1`). The active tab is a chip: `bg-surface` with a `border`, so it lifts off the track without a shadow. Every trigger already has a 1 px `border-transparent`, so the chip appearing does not move the text.
+- **A chip in a track.** The list is a track on the page ground (`bg-background`, with `p-1`). The active tab is a chip: `bg-surface` with a `control-border` edge, so it is told from its neighbours at 3:1 in both themes. On the page ground the track itself does not show, and the chip's edge does the work. The trigger is `py-0.5` (2 px) with a 20 px line and a 2 px border, which fills the 28 px inside the 36 px list. Every trigger already has a 1 px `border-transparent`, so the chip appearing does not move the text.
 - **States of a trigger.**
   - Rest: `muted` text, on the track.
   - Hover: the text turns to `foreground`.
-  - Active (`data-state="active"`): `surface` ground, `border` edge, `foreground` text.
+  - Active (`data-state="active"`): `surface` ground, `control-border` edge, `foreground` text.
   - Focus: `FOCUS_RING`, for the keyboard only (see "Shape and space").
   - Disabled: half opacity, no pointer events.
 - **The panel** is 12 px under the list and takes `FOCUS_RING` too, because Radix makes it focusable.
@@ -529,7 +528,7 @@ A menu floats above the page, so it is the one place besides a dialog that carri
 |---|---|
 | Content | `rounded-lg border bg-surface text-foreground shadow-md` |
 | Item | `rounded-md text-body focus:bg-hover focus:text-foreground`, and `outline-none`: Radix moves focus onto an item, and `focus:bg-hover` is its focus look |
-| Label | `text-label text-muted-2` |
+| Label | `text-label font-medium text-muted-2` |
 | Separator | `bg-border-soft` |
 
 ### Dropdown menu
@@ -569,7 +568,7 @@ The top of a page. A `header` that wraps (`flex flex-wrap items-start justify-be
 |---|---|
 | Title, an `h1` | `text-title font-semibold text-foreground` |
 | Status, beside the title | whatever the caller passes, usually a `StatusPill`, in a row with the title (`flex flex-wrap items-center gap-3`) |
-| Subtitle, a `p` | `mt-1 text-subtitle text-muted` |
+| Subtitle, a `p` | `mt-1.5 max-w-[68ch] text-subtitle text-muted` |
 | Actions, on the right | `flex flex-wrap items-center gap-2` |
 
 - **One `h1` per page,** and this is it. With no subtitle, status or actions, the header is the `h1` alone: nothing else is drawn.
@@ -598,12 +597,12 @@ A link to a task a person does often: an icon in the accent, the task's name, an
 | Part | Classes |
 |---|---|
 | Tile, a `next/link` | `flex items-start gap-3 rounded-lg border bg-surface p-4 transition-colors hover:border-border-strong hover:bg-hover`, and `FOCUS_RING` |
-| Icon chip | `flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent`, holding the icon at `size-4` with `aria-hidden="true"` |
-| Title | `text-body font-medium text-foreground` |
+| Icon | `size-5 shrink-0 text-accent`, with `aria-hidden="true"` |
+| Title | `text-body font-semibold text-foreground` |
 | Description | `text-caption text-muted` |
 
 - **States.** Rest: a border on `surface`. Hover: the edge turns to `border-strong` and the ground to `hover`, with a colour transition. Focus: `FOCUS_RING`, for the keyboard only.
-- **The accent marks the task, not a status.** The chip is `accent-soft` with the accent's icon, the "do this" job of the accent (see "Principles"). The icon is decoration, so a screen reader reads the title and the description only.
+- **The accent marks the task, not a status.** The icon is bare, `size-5 text-accent`, the "do this" job of the accent (see "Principles"). `accent-soft` is the ground of the current nav row (see the spec), so a tile does not use it. The icon is decoration, so a screen reader reads the title and the description only.
 
 ### Facts
 
@@ -626,14 +625,14 @@ A row of a list of things that need attention: a status pill, one sentence, and 
 
 | Part | Classes |
 |---|---|
-| Row, a `div` | `flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-3` |
+| Row, a `div` | `flex flex-wrap items-start gap-x-3 gap-y-1 px-5 py-3` |
 | Pill | a `StatusPill` of the row's `tone`, holding the `status` word |
 | Sentence, a `p` | `min-w-0 flex-1 text-body text-foreground` |
 | Action, a `next/link` | `ACTION_LINK` and `ml-auto` |
 
 - **The status is a word and a tone** (see "Principles"), so the row says "Attention" or "Critical" in words and never by the colour alone. The word comes from the caller.
 - **A row says what to do** with its `action`, as every alert does (see "Principles"). The prop is optional in the code, so a row with no place to send the person still renders.
-- **It wraps.** On a phone the link falls under the sentence.
+- **It wraps.** On a phone the link falls under the sentence. The row aligns to the start, so the pill and the link stay on the first line of a sentence that runs to two.
 
 ### Kbd
 

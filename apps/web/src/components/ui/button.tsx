@@ -12,7 +12,6 @@ const buttonStyles = cva(
         default: "bg-accent text-on-accent hover:bg-accent/90",
         destructive: "bg-down text-on-down hover:bg-down/90",
         outline: "border border-border-strong bg-surface text-foreground hover:bg-hover",
-        secondary: "bg-surface-2 text-foreground hover:bg-hover",
         ghost: "text-text-2 hover:bg-hover hover:text-foreground",
         link: "text-accent underline-offset-4 hover:underline",
       },

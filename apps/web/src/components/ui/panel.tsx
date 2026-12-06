@@ -18,7 +18,8 @@ export interface PanelProps {
 
 /**
  * A section of a page: a header (title, one-line description, one link) over a body that holds a table, rows or facts.
- * The body has no padding of its own, so those reach the edges.
+ * The body has no padding of its own, so those reach the edges. A table in it sits its first and last cell 20 px from the
+ * edge, where the header's text and the facts begin, so the columns line up with them.
  */
 function Panel({ title, description, link, children, className }: PanelProps) {
   const titleId = useId();
@@ -37,7 +38,7 @@ function Panel({ title, description, link, children, className }: PanelProps) {
           </Link>
         ) : null}
       </div>
-      <div>{children}</div>
+      <div className="[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5">{children}</div>
     </section>
   );
 }

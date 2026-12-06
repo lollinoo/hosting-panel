@@ -83,6 +83,12 @@ describe("PageHeader", () => {
     for (const token of ["text-subtitle", "text-muted"]) expect(list, token).toContain(token);
   });
 
+  it("gives the subtitle a measure of 68 characters and 6 px under the title", () => {
+    const list = classesOf(full, "p");
+    for (const token of ["mt-1.5", "max-w-[68ch]"]) expect(list, token).toContain(token);
+    expect(list).not.toContain("mt-1");
+  });
+
   it("puts the actions on the right, in a row that wraps", () => {
     const match = /<div class="([^"]*)"><button>Add<\/button><\/div>/.exec(full);
     expect(match, full).not.toBeNull();
@@ -158,9 +164,23 @@ describe("Panel", () => {
   });
 
   it("leaves the body unpadded, so a table or facts reach the edges", () => {
-    const body = full.slice(full.indexOf("<p>Body") - 40);
-    expect(body).toMatch(/<div>\s*<p>Body<\/p><\/div>/);
-    expect(full.slice(full.indexOf("<p>Body") - 40, full.indexOf("<p>Body"))).not.toMatch(/class="[^"]*\bp[xy]?-\d/);
+    const body = full.slice(0, full.indexOf("<p>Body"));
+    const bodyTag = body.slice(body.lastIndexOf("<div"));
+    expect(bodyTag).toMatch(/^<div[^>]*>$/);
+    expect(unescape(bodyTag).replace(/\[&_tr>:(?:first|last)-child\]:p[lr]-5/g, "")).not.toMatch(/class="[^"]*(?<![\w-])p[xytblr]?-\d/);
+  });
+
+  it("sits the first and the last cell of every table row 20 px from the edge, as a rule of its body", () => {
+    const body = full.slice(0, full.indexOf("<p>Body"));
+    const list = classesOf(body.slice(body.lastIndexOf("<div")) + "</div>", "div");
+    expect(list).toContain("[&_tr>:first-child]:pl-5");
+    expect(list).toContain("[&_tr>:last-child]:pr-5");
+  });
+
+  it("leaves the table's own cell padding alone: the rule belongs to the panel", () => {
+    const table = fs.readFileSync(path.join(UI_DIR, "table.tsx"), "utf-8");
+    expect(table).not.toContain("pl-5");
+    expect(table).not.toContain("pr-5");
   });
 
   it("merges a caller's class last", () => {
@@ -187,22 +207,23 @@ describe("TaskTile", () => {
     expectFocusRing(classesOf(tile, "a"));
   });
 
-  it("holds the icon in a soft accent chip, hidden from a screen reader", () => {
-    const chip = classesOf(tile, "span");
-    const tokens = ["flex", "size-8", "shrink-0", "items-center", "justify-center", "rounded-md", "bg-accent-soft", "text-accent"];
-    for (const token of tokens) expect(chip, token).toContain(token);
+  it("shows the icon bare in the accent, hidden from a screen reader, with no ground of its own", () => {
+    const icon = classesOf(tile, "svg");
+    for (const token of ["size-5", "shrink-0", "text-accent"]) expect(icon, token).toContain(token);
     expect(attrOf(tile, "svg", "aria-hidden")).toBe("true");
-    expect(classesOf(tile, "svg")).toContain("size-4");
+    expect(tile).not.toContain("bg-accent-soft");
+    expect(tile).not.toContain("size-8");
   });
 
-  it("names the task in a medium body line and says what it does in a muted caption", () => {
+  it("names the task in a semibold body line and says what it does in a muted caption", () => {
     const classesOfText = (text: string) => {
       const match = new RegExp(`<span[^>]*\\sclass="([^"]*)"[^>]*>${text}</span>`).exec(tile);
       expect(match, `${text} in ${tile}`).not.toBeNull();
       return match![1]!.split(/\s+/);
     };
     const title = classesOfText("Add a host");
-    for (const token of ["text-body", "font-medium", "text-foreground"]) expect(title, token).toContain(token);
+    for (const token of ["text-body", "font-semibold", "text-foreground"]) expect(title, token).toContain(token);
+    expect(title).not.toContain("font-medium");
     const description = classesOfText("Connect a server");
     for (const token of ["text-caption", "text-muted"]) expect(description, token).toContain(token);
   });
@@ -272,7 +293,13 @@ describe("AlertRow", () => {
 
   it("is a row that wraps, so the link falls under the sentence on a phone", () => {
     const list = classesOf(row(), "div");
-    for (const token of ["flex", "flex-wrap", "items-center", "gap-x-3", "gap-y-1", "px-5", "py-3"]) expect(list, token).toContain(token);
+    for (const token of ["flex", "flex-wrap", "gap-x-3", "gap-y-1", "px-5", "py-3"]) expect(list, token).toContain(token);
+  });
+
+  it("keeps the pill and the link on the first line of a sentence that wraps", () => {
+    const list = classesOf(row(), "div");
+    expect(list).toContain("items-start");
+    expect(list).not.toContain("items-center");
   });
 
   it.each(TONES)("shows a %s status pill holding the status word", (tone) => {

@@ -224,14 +224,14 @@ describe("the tabs", () => {
       "border",
       "border-transparent",
       "px-3",
-      "py-1",
+      "py-0.5",
       "text-body",
       "font-medium",
       "text-muted",
       "hover:text-foreground",
       "transition-colors",
       "data-[state=active]:bg-surface",
-      "data-[state=active]:border-border",
+      "data-[state=active]:border-control-border",
       "data-[state=active]:text-foreground",
       "inline-flex",
       "whitespace-nowrap",
@@ -243,6 +243,18 @@ describe("the tabs", () => {
     expect(list).not.toContain("text-sm");
     expect(list).not.toContain("text-muted-foreground");
     expect(list).not.toContain("transition-all");
+  });
+
+  it("fits the 28 px inside the 36 px list: 2 px of padding, a 20 px line and a 2 px border", () => {
+    const list = classesWith(markup, 'role="tab"');
+    expect(list).toContain("py-0.5");
+    expect(list).not.toContain("py-1");
+  });
+
+  it("edges the active chip with the control border, the one edge that is told from the page ground at 3:1 in both themes", () => {
+    const list = classesWith(markup, 'role="tab"');
+    expect(list).toContain("data-[state=active]:border-control-border");
+    expect(list).not.toContain("data-[state=active]:border-border");
   });
 
   it("gives the trigger and the panel the focus recipe for something people click", () => {

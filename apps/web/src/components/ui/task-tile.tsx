@@ -12,7 +12,7 @@ export interface TaskTileProps {
   description: ReactNode;
 }
 
-/** A link to a task: an icon in the accent, the task's name, and one line about it. A page shows three or four at most. */
+/** A link to a task: a bare icon in the accent, the task's name, and one line about it. A page shows three or four at most. */
 function TaskTile({ href, icon: Icon, title, description }: TaskTileProps) {
   return (
     <Link
@@ -22,11 +22,9 @@ function TaskTile({ href, icon: Icon, title, description }: TaskTileProps) {
         FOCUS_RING,
       )}
     >
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent">
-        <Icon aria-hidden="true" className="size-4" />
-      </span>
+      <Icon aria-hidden="true" className="size-5 shrink-0 text-accent" />
       <span className="min-w-0">
-        <span className="block text-body font-medium text-foreground">{title}</span>
+        <span className="block text-body font-semibold text-foreground">{title}</span>
         <span className="block text-caption text-muted">{description}</span>
       </span>
     </Link>

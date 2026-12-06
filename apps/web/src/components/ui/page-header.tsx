@@ -18,7 +18,7 @@ function PageHeader({ title, subtitle, status, actions }: PageHeaderProps) {
           <h1 className="text-title font-semibold text-foreground">{title}</h1>
           {status}
         </div>
-        {subtitle ? <p className="mt-1 text-subtitle text-muted">{subtitle}</p> : null}
+        {subtitle ? <p className="mt-1.5 max-w-[68ch] text-subtitle text-muted">{subtitle}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </header>

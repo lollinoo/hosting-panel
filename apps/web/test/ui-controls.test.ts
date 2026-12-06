@@ -13,6 +13,8 @@ import { Textarea } from "@/components/ui/textarea";
 
 const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
 
+const buttonSource = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/button.tsx"), "utf-8");
+
 /** The class attribute of the first element in the markup. */
 function classOf(markup: string): string {
   const match = /^<[a-z]+[^>]*?\sclass="([^"]*)"/.exec(markup);
@@ -25,7 +27,7 @@ function classes(markup: string): string[] {
   return classOf(markup).split(/\s+/);
 }
 
-const VARIANTS = ["default", "destructive", "outline", "secondary", "ghost", "link"] as const;
+const VARIANTS = ["default", "destructive", "outline", "ghost", "link"] as const;
 
 const button = (props: object) => renderToStaticMarkup(createElement(Button, props));
 
@@ -56,12 +58,16 @@ describe("the button variants name tokens", () => {
     ["default", ["bg-accent", "text-on-accent", "hover:bg-accent/90"]],
     ["destructive", ["bg-down", "text-on-down", "hover:bg-down/90"]],
     ["outline", ["border", "border-border-strong", "bg-surface", "text-foreground", "hover:bg-hover"]],
-    ["secondary", ["bg-surface-2", "text-foreground", "hover:bg-hover"]],
     ["ghost", ["text-text-2", "hover:bg-hover", "hover:text-foreground"]],
     ["link", ["text-accent", "underline-offset-4", "hover:underline"]],
   ] as const)("the %s variant", (variant, expected) => {
     const list = classes(button({ variant }));
     for (const token of expected) expect(list, token).toContain(token);
+  });
+
+  it("has no secondary variant: its ground sat within 1.1:1 of every surface it could be on, so it read as plain text", () => {
+    expect(buttonSource).not.toMatch(/(?<![\w-])secondary\s*:/);
+    expect(buttonSource).not.toContain("bg-surface-2");
   });
 
   it("does not use a shadcn name for a button's colour", () => {
@@ -150,6 +156,10 @@ describe("the label", () => {
     expect(list).toContain("peer-disabled:opacity-70");
     expect(list).not.toContain("text-sm");
   });
+
+  it("writes its weight beside its size, so a caller's size does not take the weight away", () => {
+    expect(classes(renderToStaticMarkup(createElement(Label, { htmlFor: "x" }, "Name")))).toContain("font-medium");
+  });
 });
 
 describe("the select", () => {
@@ -195,7 +205,7 @@ describe("the select", () => {
   });
 
   it("has a label at the label size and a separator on the soft border", () => {
-    expect(part("<SelectPrimitive.Label")).toContain("text-label text-muted-2");
+    expect(part("<SelectPrimitive.Label")).toContain("text-label font-medium text-muted-2");
     expect(part("<SelectPrimitive.Separator")).toContain("bg-border-soft");
   });
 
