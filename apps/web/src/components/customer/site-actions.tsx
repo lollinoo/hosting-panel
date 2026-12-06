@@ -10,11 +10,17 @@ import { Label } from "@/components/ui/label";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
+import { followOperation } from "@/lib/follow-operation";
 import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter } from "@/lib/site-setup";
 
 type Sent = { ok: true; operationId: string } | { ok: false; code: string; field?: string; reason?: string };
 type Outcome = { tone: "ok" | "error"; text: string };
+/** How an operation read ended: it finished, it is taking too long, or the read was refused (401, 403, 404; issue #397). */
+type Ended = "succeeded" | "failed" | "slow" | "stopped" | { refused: number };
+
+/** How long the card follows one change before it says to reload the page. */
+const FOLLOW_LIMIT_MS = 5 * 60_000;
 
 export function SiteActions({
   orgId,
@@ -39,6 +45,7 @@ export function SiteActions({
   const router = useRouter();
   const keys = useRef<Record<string, string>>({});
   const alive = useRef(true);
+  const stopFollowing = useRef<(() => void) | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [php, setPhp] = useState(phpVersion);
@@ -48,6 +55,8 @@ export function SiteActions({
     alive.current = true;
     return () => {
       alive.current = false;
+      stopFollowing.current?.();
+      stopFollowing.current = null;
     };
   }, []);
 
@@ -82,18 +91,27 @@ export function SiteActions({
     }
   }
 
-  async function finish(operationId: string): Promise<"succeeded" | "failed" | null> {
-    for (let i = 0; i < 150 && alive.current; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
-      try {
-        const res = await fetch(`/api/bff/orgs/${orgId}/operations/${operationId}`, { cache: "no-store" });
-        const op = (await res.json().catch(() => null))?.data;
-        if (op && isTerminalOperationStatus(op.status)) return op.status === "succeeded" ? "succeeded" : "failed";
-      } catch {
-        // keep trying; the page can be reloaded to see the final state
-      }
-    }
-    return null;
+  // The same follow as the setup card (issue #329): a refused read ends it at once, as it is refused again.
+  function finish(operationId: string): Promise<Ended> {
+    return new Promise((resolve) => {
+      const stop = followOperation({
+        url: `/api/bff/orgs/${orgId}/operations/${operationId}`,
+        intervalMs: 2000,
+        immediate: false,
+        limitMs: FOLLOW_LIMIT_MS,
+        onOperation: (op) => {
+          if (isTerminalOperationStatus(op.status)) resolve(op.status === "succeeded" ? "succeeded" : "failed");
+        },
+        // A read that could not be used is tried again; the page can be reloaded to see the final state.
+        onTrouble: () => {},
+        onRefused: (status) => resolve({ refused: status }),
+        onGiveUp: () => resolve("slow"),
+      });
+      stopFollowing.current = () => {
+        stop();
+        resolve("stopped");
+      };
+    });
   }
 
   async function run(name: string, method: string, url: string, body: unknown) {
@@ -109,7 +127,14 @@ export function SiteActions({
     }
     router.refresh();
     const result = await finish(sent.operationId);
+    stopFollowing.current = null;
     if (!alive.current) return;
+    if (typeof result === "object") {
+      // Nothing more is read, and the buttons are free again: the person is told why, not that the change is slow.
+      setOutcome({ tone: "error", text: result.refused === 401 ? m.errors.UNAUTHENTICATED : t.followStopped });
+      setBusy(null);
+      return;
+    }
     setOutcome(
       result === "succeeded"
         ? { tone: "ok", text: t.done }

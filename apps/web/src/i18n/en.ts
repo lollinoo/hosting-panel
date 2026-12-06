@@ -428,6 +428,7 @@ export const en: Messages = {
       done: "Done. Your site is up to date.",
       failed: "That did not work. Try again; if it fails again, contact your administrator.",
       slow: "This is taking longer than usual. Reload the page in a minute to see where it stands.",
+      followStopped: "This change can no longer be followed from here. Reload the page to see where the site stands.",
       phpVersion: "PHP version",
       phpApply: "Change version",
       phpHint: "Your site restarts for a few seconds.",

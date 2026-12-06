@@ -429,6 +429,7 @@ export const it = {
       done: "Fatto. Il sito è aggiornato.",
       failed: "Non è andata a buon fine. Riprova; se fallisce ancora, contatta il tuo amministratore.",
       slow: "Ci sta mettendo più del solito. Ricarica la pagina tra un minuto per vedere a che punto è.",
+      followStopped: "Non è più possibile seguire questa modifica da qui. Ricarica la pagina per vedere lo stato del sito.",
       phpVersion: "Versione PHP",
       phpApply: "Cambia versione",
       phpHint: "Il sito si riavvia per qualche secondo.",
