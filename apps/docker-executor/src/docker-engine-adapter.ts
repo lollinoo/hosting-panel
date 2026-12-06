@@ -3854,6 +3854,12 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   public async deleteService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    // A removal that outlasts the API's wait is read as changing, as a deploy is, so a site delete whose answer was
+    // lost is not failed under it (#438).
+    return this.whileChanging(serviceInstanceId, () => this.deleteKnownService(serviceInstanceId));
+  }
+
+  private async deleteKnownService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     const knownSiteId =
       summary?.Labels?.[MANAGED_DOCKER_LABELS.siteId] ??

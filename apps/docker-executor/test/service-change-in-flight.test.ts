@@ -196,6 +196,35 @@ describe("a deploy, restart or stop that still runs in the executor is reported 
     expect(await adapter.getObservedState(SVC)).toMatchObject({ observedRevisionHash: "hash_rev_2", changing: false });
   });
 
+  it("a delete held at the daemon reports the service as changing until it ends (#438)", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/[^/]+\/stop/);
+
+    // The delete of a site's service is not an instant: a site delete whose answer is lost is read while it runs.
+    const removal = adapter.deleteService(SVC);
+    await held.reached;
+    expect(await adapter.getObservedState(SVC)).toMatchObject({ observedStatus: "running", changing: true });
+
+    held.open();
+    await removal;
+    expect(await adapter.getObservedState(SVC)).toBeNull();
+  });
+
+  it("a delete that throws is not changing any more (#438)", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/[^/]+\/stop/);
+    adapter["ingressManager"].removeServiceRoute = () => Promise.reject(new Error("route file cannot be written"));
+
+    const removal = adapter.deleteService(SVC);
+    const refused = expect(removal).rejects.toThrow("route file cannot be written");
+    await held.reached;
+    expect(await adapter.getObservedState(SVC)).toMatchObject({ changing: true });
+
+    held.open();
+    await refused;
+    expect(await adapter.getObservedState(SVC)).not.toMatchObject({ changing: true });
+  });
+
   it("a service without a container that nobody is changing is not there", async () => {
     const { adapter } = await setup();
     expect(await adapter.getObservedState("svc_never_deployed")).toBeNull();
