@@ -74,7 +74,7 @@ import { SITE_FILES_INTERRUPTED, SiteFilesApplier } from "../sites/site-files-ap
 import { SITE_BACKUPS_INTERRUPTED, SiteBackupsApplier } from "../backups/site-backups-applier.js";
 import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-wordpress-applier.js";
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
-import { SiteProvisioner, isAmbiguousFailure, markSiteDegraded } from "./site-provisioner.js";
+import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
 import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskRuntime } from "../app-stacks/app-stack-task-runtime.js";
@@ -1175,10 +1175,11 @@ export class OutboxWorkerService {
           op.kind === "site.wordpress.update" ||
           op.kind === WORDPRESS_IMPORT_KIND ||
           op.kind === HOST_JOB_KIND ||
+          SITE_OPERATION_KINDS.has(op.kind) ||
           APP_STACK_RUNTIME_KINDS.includes(op.kind) ||
           op.kind === STACK_TASK_KIND
         ) {
-          // Backup, update, import and host job recovery never replay a change; each settles what it can.
+          // Backup, update, import, site and host job recovery never replay a change; each settles what it can.
           const outcome =
             op.kind === STACK_TASK_KIND
               ? await this.#appStackTasks.recover(op, this.recoveryReads) // a read: the command of a run is never started again
@@ -1186,6 +1187,8 @@ export class OutboxWorkerService {
               ? await this.#appStacks.recover(op, this.recoveryReads)
               : op.kind === HOST_JOB_KIND
               ? await (await hostJobs()).recoverHostJob(db, this.hostAgent, op)
+              : SITE_OPERATION_KINDS.has(op.kind)
+              ? await this.siteProvisioner.recover(op, this.recoveryReads) // a read: waits while the executor still changes the site (#438)
               : op.kind === "site.wordpress.update"
               ? await this.#wordpressApplier.recover(op, this.recoveryReads)
               : op.kind === WORDPRESS_IMPORT_KIND
@@ -1247,11 +1250,6 @@ export class OutboxWorkerService {
             });
             convergedFailed += 1;
           }
-        } else if (SITE_OPERATION_KINDS.has(op.kind)) {
-          // Site steps are not safely replayable mid-way: fail and let the customer retry.
-          await this.#convergeUnknownToFailed(op, "This operation was interrupted before it finished.");
-          await markSiteDegraded(db, op.resourceId, now);
-          convergedFailed += 1;
         } else if (
           op.kind === "service.deploy" ||
           op.kind === "service.restart" ||

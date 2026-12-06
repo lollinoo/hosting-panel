@@ -10,6 +10,7 @@ import {
 import {
   and,
   appendAuditEvent,
+  asc,
   bumpTlsDesiredGeneration,
   deleteEncryptedSecretTransactional,
   domains,
@@ -33,6 +34,7 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
+import { isUnreadableChangeAnswer } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
@@ -47,6 +49,7 @@ import { generateDatabasePassword } from "../sites/site-databases.service.js";
 import { siteLimitError } from "../sites/site-limit.js";
 import { SiteSftpService } from "../sites/site-sftp.service.js";
 import { networkRangeFullFailure } from "./network-range.js";
+import { closeUnconfirmedOperation, RECOVERY_UNCONFIRMED_TEXT, type RecoveryOutcome, type RecoveryReadBound } from "./recovery-read-bound.js";
 import { buildApprovedServiceSpec, recordDeployedState } from "./service-spec.js";
 
 /** The claim sets a 60 s lease; one site job may take up to 510 s, so each step renews it first. */
@@ -114,6 +117,8 @@ const STEP_RUNNING = "In progress";
 const STEP_FAILED = "Could not finish this step";
 const STEP_SKIPPED = "Skipped due to prior step failure";
 export const SITE_SETUP_FAILED = "Site setup did not finish";
+/** What a site operation says when recovery finds nothing of it still running: it did not finish, and nothing is replayed. */
+export const SITE_OPERATION_INTERRUPTED = "This operation was interrupted before it finished.";
 
 /**
  * The resource side of a site operation that ended without its outcome being known, as the recovery and a failed step
@@ -122,6 +127,16 @@ export const SITE_SETUP_FAILED = "Site setup did not finish";
  */
 export async function markSiteDegraded(db: HostingPanelDatabase, siteId: string, at: Date = new Date()): Promise<void> {
   await db.update(sites).set({ status: "degraded", updatedAt: at }).where(eq(sites.id, siteId));
+}
+
+/** Fails the steps of an operation that are not over, the way the worker's recovery does for the operations it closes. */
+async function failOpenSteps(db: HostingPanelDatabase, operationId: string, message: string): Promise<void> {
+  const steps = await db.select().from(operationSteps).where(eq(operationSteps.operationId, operationId)).orderBy(asc(operationSteps.id));
+  for (const step of steps) {
+    if (step.status === "pending" || step.status === "running" || step.status === "unknown") {
+      await updateOperationStepTransactional(db, operationId, step.key, "failed", message);
+    }
+  }
 }
 
 /** Database name and user of a site's database. */
@@ -595,6 +610,60 @@ export class SiteProvisioner {
     return rows.length > 0;
   }
 
+  /**
+   * Recovery of a site.provision, site.delete or site.reassign left `unknown`: its answer was lost, or the API stopped
+   * in the middle (#438). Read-only, as every recovery (TH-08): the only call to the executor is getObservedState, and
+   * nothing is sent again. "pending" while the executor still changes a service of the site (a deploy waits up to 840 s
+   * for the proxy and a removal may outlast the API's wait), so the operation keeps its lock and its site as they are
+   * and the next pass reads again. With nothing changing it is failed as interrupted and the site is degraded, in one
+   * transaction, for the customer to try again. A read that keeps failing is bounded by `reads` (#183).
+   */
+  public async recover(op: typeof operations.$inferSelect, reads: RecoveryReadBound): Promise<RecoveryOutcome> {
+    const db = this.dbClient.db;
+    // Without a runtime there is nothing to read: the operation is settled from what the panel knows, as before.
+    if (this.executor.isRuntimeAvailable) {
+      const services = await db
+        .select({ id: serviceInstances.id })
+        .from(serviceInstances)
+        .where(eq(serviceInstances.siteId, op.resourceId))
+        .orderBy(asc(serviceInstances.id));
+      for (const svc of services) {
+        let changing: boolean;
+        try {
+          changing = (await this.executor.getObservedState(svc.id))?.changing === true;
+        } catch (err) {
+          // The executor cannot be read for now: the operation stays unknown with its lock, until the bound is spent.
+          const giveUp = reads.failed(op.id, err);
+          if (giveUp === null) return "pending";
+          const closed = await closeUnconfirmedOperation(db, op.id, giveUp, async (tx) => {
+            await failOpenSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+            await markSiteDegraded(tx, op.resourceId);
+          });
+          return closed ? "unconfirmed" : "pending";
+        }
+        if (changing) {
+          reads.answered(op.id);
+          return "pending";
+        }
+      }
+      reads.answered(op.id);
+    }
+
+    return db.transaction(async (tx) => {
+      const t = tx as unknown as HostingPanelDatabase;
+      const [row] = await tx.select().from(operations).where(eq(operations.id, op.id)).for("update");
+      // Settled or unlocked by hand since the pass read it: nothing of this pass is written.
+      if (row?.status !== "unknown") return "pending";
+      await failOpenSteps(t, op.id, SITE_OPERATION_INTERRUPTED);
+      await transitionOperation(t, op.id, "failed", {
+        errorCode: "OPERATION_INTERRUPTED",
+        errorMessage: SITE_OPERATION_INTERRUPTED,
+      });
+      await markSiteDegraded(t, op.resourceId);
+      return "settled";
+    });
+  }
+
   async #settleFailure(
     op: typeof operations.$inferSelect,
     failedStep: string,
@@ -602,6 +671,12 @@ export class SiteProvisioner {
     publicMessage: string,
     auditAction: string,
   ): Promise<void> {
+    // A lost answer is not a failure: the executor may still run the call. The operation is left as it is for the
+    // worker, which parks it `unknown` under its lock, and the site keeps its state until recovery has read whether the
+    // executor still changes it (#438). An answer that arrived and cannot be read is a call that ended: waiting cures
+    // nothing, and it fails the setup as before (#202).
+    if (isAmbiguousFailure(err) && !isUnreadableChangeAnswer(err)) return;
+
     const db = this.dbClient.db;
     const steps = await db.select().from(operationSteps).where(eq(operationSteps.operationId, op.id));
     for (const s of steps) {
