@@ -575,6 +575,34 @@ describe("an administrator removes a customer (issue #14)", () => {
     expect(await sessionsOpen(adminId)).toBeGreaterThan(0);
   });
 
+  it("holds the user row of every person whose sessions it ends before it writes the first session, as a reset confirm does (#436)", async () => {
+    // A reset confirm locks the user row and then ends the sessions; a removal that ends a session first and then asks for
+    // that user row waits on the reset while the reset waits on the session: PostgreSQL aborts one with 40P01. The test
+    // database has one connection, so two transactions cannot meet here; the trigger refuses a session write unless this
+    // transaction already holds the user row (it wrote the row, or it holds the lock, the lock-only xmax of the row).
+    await dbClient.db.insert(userSessions).values({ id: `ses_${randomUUID()}`, userId: soloId, expiresAt: new Date(Date.now() + 3_600_000) });
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_session_after_user() RETURNS trigger AS $$
+        DECLARE me text := pg_current_xact_id()::xid::text; held boolean;
+        BEGIN
+          SELECT xmin::text = me OR xmax::text = me INTO held FROM users WHERE id = NEW.user_id;
+          IF NOT COALESCE(held, false) THEN RAISE EXCEPTION 'session of % written before its user row is held', NEW.user_id; END IF;
+          RETURN NEW;
+        END; $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_session_after_user BEFORE UPDATE ON user_sessions FOR EACH ROW EXECUTE FUNCTION hp_test_session_after_user()"));
+
+    const removed = await dbClient.db.transaction((tx) =>
+      removeCustomerTransactional(tx as unknown as HostingPanelDatabase, { organizationId: orgId, confirmName: NAME }),
+    );
+
+    // The person who belongs to another customer has no user row write, only the lock: the session is still ended.
+    expect([...removed.disabledUserIds].sort()).toEqual([ownerId, soloId].sort());
+    for (const id of [ownerId, soloId, bothId]) expect(await sessionsOpen(id), id).toBe(0);
+    expect((await userRow(bothId)).userStatus).toBe("active");
+    expect(await live()).toBe(false);
+  });
+
   it("stops the old sessions and the sign-in of the members, and the removed customer's routes answer 404", async () => {
     const own = `/v1/organizations/${orgId}/sites`;
     expect((await call("GET", own, ownerToken)).status).toBe(200);
