@@ -149,8 +149,9 @@ export const DEFAULT_BACKUP_LOCAL_ROOT = "/var/lib/hosting-panel/local-repos" as
 /**
  * How long the checks before the copy or the restore of an application may take (#434). The API waits
  * `BACKUPS_TIMEOUT_MS` for the answer of that start and reads a lost answer as "the job may have started". A start whose
- * checks used more than this is refused, whatever they found, so a lost answer never hides a job that starts later:
- * 5 s are left for the answer to travel.
+ * checks used more than this is refused, whatever they found, so a lost answer does not hide a job that starts later.
+ * The 5 s left cover the answer's way back and any stall of the executor before it took the lane, which this count
+ * does not see.
  */
 const APP_STACK_START_CHECKS_BUDGET_MS = BACKUPS_TIMEOUT_MS - 5_000;
 
