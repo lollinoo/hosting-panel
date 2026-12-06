@@ -16,6 +16,7 @@ import {
   SITE_STATUSES,
   type AppStackLinkDto,
   type AppStackLinksDto,
+  type SiteDomainDto,
 } from "@hosting-panel/contracts";
 import { Badge, BADGE_TONE, type BadgeVariant } from "@/components/ui/badge";
 import { StatusPill, TONES, type Tone } from "@/components/ui/status-pill";
@@ -24,6 +25,8 @@ import { APP_STACK_STATUS_TONE, COMPONENT_HEALTH_TONE } from "@/components/app-s
 import { APP_STACK_BACKUP_STATUS_TONE } from "@/components/app-stacks/app-stack-backups";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
 import { DOMAIN_TONE } from "@/components/customer/domains-panel";
+import { CertificatePill } from "@/components/customer/certificate-pill";
+import { domainView } from "@/lib/domain-view";
 import { getOperationBadgeVariant, getStepBadgeVariant } from "@/components/shared/operation-timeline";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
@@ -262,14 +265,14 @@ describe("every status map names a tone", () => {
       });
     });
 
-    it("an operation step: pending and running are busy, cancelled and skipped are idle", () => {
+    it("an operation step: only the running one is busy, a step not reached yet and cancelled and skipped ones are idle", () => {
       const tones = Object.fromEntries(OPERATION_STEP_STATUSES.map((s) => [s, getStepBadgeVariant(s)]));
       groups(tones, {
         ok: ["succeeded"],
         warn: ["unknown"],
         down: ["failed"],
-        idle: ["cancelled", "skipped"],
-        busy: ["pending", "running"],
+        idle: ["pending", "cancelled", "skipped"],
+        busy: ["running"],
       });
     });
   });
@@ -305,5 +308,41 @@ describe("every status map names a tone", () => {
     ])("a %s link shows the %s pill", (state, tone) => {
       expect(stateOf(state)).toBe(tone);
     });
+  });
+});
+
+describe("the certificate pill and the domains panel give an address the same tone", () => {
+  const NOW = new Date("2026-02-01T00:00:00.000Z");
+  const domain = (over: Partial<SiteDomainDto> = {}, certificate: Partial<SiteDomainDto["certificate"]> = {}): SiteDomainDto => ({
+    id: "d1",
+    hostname: "shop.example.com",
+    isPrimary: true,
+    routed: true,
+    challenge: "http-01",
+    dns: { status: "ok", checkedAt: null, nextCheckAt: "2026-02-01T00:05:00.000Z", observedA: [], observedAaaa: [] },
+    certificate: { status: "active", problem: null, expiresAt: null, retryAt: null, trusted: true, ...certificate },
+    tls: { mode: "acme", certificateId: null, versionId: null, state: null, problem: null },
+    ...over,
+  });
+  const toneOf = (d: SiteDomainDto) => {
+    const markup = renderToStaticMarkup(createElement(CertificatePill, { domain: d, primary: d, m: en, locale: "en", now: NOW }));
+    return /data-tone="(\w+)"/.exec(markup)?.[1];
+  };
+
+  it.each<[string, SiteDomainDto, "ok" | "warn" | "error" | "muted"]>([
+    ["a secure address", domain(), "ok"],
+    ["an address waiting for DNS", domain({ dns: { ...domain().dns, status: "not_found" } }), "warn"],
+    ["a certificate that failed", domain({}, { status: "failed" }), "error"],
+    ["an address not yet routed", domain({ routed: false }), "muted"],
+    ["a certificate being requested", domain({}, { status: "requested" }), "muted"],
+    ["a certificate change being applied", domain({ tls: { mode: "acme", certificateId: null, versionId: null, state: "applying", problem: null } }), "muted"],
+  ])("%s", (_name, d, view) => {
+    expect(domainView(d, d, NOW).tone).toBe(view);
+    expect(toneOf(d)).toBe(DOMAIN_TONE[view]);
+  });
+
+  it("a name being set up or secured is busy, not idle", () => {
+    expect(toneOf(domain({ routed: false }))).toBe("busy");
+    expect(toneOf(domain({}, { status: "requested" }))).toBe("busy");
   });
 });

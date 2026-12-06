@@ -59,9 +59,9 @@ export function getStepBadgeVariant(status: OperationStepStatus): Tone {
       return "down";
     case "unknown":
       return "warn";
-    case "pending":
     case "running":
       return "busy";
+    case "pending":
     case "cancelled":
     case "skipped":
       return "idle";

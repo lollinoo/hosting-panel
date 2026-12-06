@@ -5,7 +5,7 @@ import { LocalTime } from "@/components/shared/local-time";
 import { domainView } from "@/lib/domain-view";
 
 // `domainView` names its tones in its own words; the pill takes the five tones of the panel.
-const TONE: Record<ReturnType<typeof domainView>["tone"], Tone> = { ok: "ok", warn: "warn", error: "down", muted: "idle" };
+const TONE: Record<ReturnType<typeof domainView>["tone"], Tone> = { ok: "ok", warn: "warn", error: "down", muted: "busy" };
 
 /** HTTPS state of one address; a working certificate shows its end date, and an imported one says so. */
 export function CertificatePill({
