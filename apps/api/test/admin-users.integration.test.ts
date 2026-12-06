@@ -271,6 +271,46 @@ describe("admin user management API", () => {
     expect(await createRows()).toHaveLength(1);
   });
 
+  it("an administrator's reset writes the change, the end of the sessions and both rows together: a row that cannot be written leaves the account as it was (#411)", async () => {
+    const { data } = (await (await createCustomer()).json()) as Created;
+    await skipPasswordChange(dbClient.db, "mario@hotel.it");
+    const token = (await login("mario@hotel.it", data.temporaryPassword)).data.accessToken;
+    await dbClient.db
+      .update(users)
+      .set({ totpEnabledAt: new Date(), totpCiphertextBase64: "c", totpIvBase64: "i", totpAuthTagBase64: "t", failedLoginCount: 2, totpFailedCount: 1 })
+      .where(eq(users.id, data.userId));
+    const account = async () => (await dbClient.db.select().from(users).where(eq(users.id, data.userId)))[0]!;
+    const rows = async (action: string) => (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, action))).length;
+    const before = await account();
+    const cases = [
+      { path: "reset-password", row: "admin.user.reset_password", helperRow: "accounts.password.reset", ok: 200 },
+      { path: "reset-totp", row: "admin.user.reset_totp", helperRow: "accounts.totp.cleared", ok: 204 },
+    ] as const;
+
+    for (const c of cases) {
+      for (const refused of [c.row, c.helperRow]) {
+        await refuseAudit(refused);
+        const res = await call(adminToken, "POST", `/v1/admin/users/${data.userId}/${c.path}`);
+        expect([c.path, refused, res.status]).toEqual([c.path, refused, 500]);
+        expect(await account(), `${c.path} / ${refused}`).toEqual(before);
+        expect((await call(token, "GET", "/v1/me")).status, `${c.path} / ${refused}`).toBe(200);
+        expect(await rows(c.row)).toBe(0);
+        expect(await rows(c.helperRow)).toBe(0);
+      }
+    }
+
+    await refuseAudit(null);
+    for (const c of cases) {
+      expect((await call(adminToken, "POST", `/v1/admin/users/${data.userId}/${c.path}`)).status).toBe(c.ok);
+      expect(await rows(c.row)).toBe(1);
+      expect(await rows(c.helperRow)).toBe(1);
+    }
+    expect((await call(token, "GET", "/v1/me")).status).toBe(401);
+    const after = await account();
+    expect(after.passwordHash).not.toBe(before.passwordHash);
+    expect(after.totpEnabledAt).toBeNull();
+  });
+
   it("two requests for the same address give one account, one row and one refusal, never a 500 (#339)", async () => {
     const answers = await Promise.all([
       createAdmin({ email: "twin@example.test", name: "First" }),
