@@ -12,6 +12,7 @@ import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { followOperation, OPERATION_FOLLOW_LIMIT_MS } from "@/lib/follow-operation";
 import { Badge } from "@/components/ui/badge";
+import type { Tone } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import {
@@ -32,35 +33,38 @@ export interface OperationTimelineProps {
   onDismiss?: () => void;
 }
 
-function getOperationBadgeVariant(status: OperationStatus) {
+export function getOperationBadgeVariant(status: OperationStatus): Tone {
   switch (status) {
     case "succeeded":
-      return "success" as const;
+      return "ok";
     case "failed":
-      return "destructive" as const;
+      return "down";
     case "unknown":
-      return "warning" as const;
+      return "warn";
+    case "queued":
     case "processing":
     case "accepted":
     case "reconciling":
-      return "default" as const;
-    default:
-      return "secondary" as const;
+      return "busy";
+    case "cancelled":
+      return "idle";
   }
 }
 
-function getStepBadgeVariant(status: OperationStepStatus) {
+export function getStepBadgeVariant(status: OperationStepStatus): Tone {
   switch (status) {
     case "succeeded":
-      return "success" as const;
+      return "ok";
     case "failed":
-      return "destructive" as const;
+      return "down";
     case "unknown":
-      return "warning" as const;
+      return "warn";
+    case "pending":
     case "running":
-      return "default" as const;
-    default:
-      return "outline" as const;
+      return "busy";
+    case "cancelled":
+    case "skipped":
+      return "idle";
   }
 }
 

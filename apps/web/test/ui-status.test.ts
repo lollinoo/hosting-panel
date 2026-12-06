@@ -1,14 +1,35 @@
 // The status components of the redesign (DESIGN.md, "Components"): one pill, a dot plus the word in one of five tones; a badge
-// that renders that pill for a status and is a neutral label otherwise; and the customer site pill, which speaks in the tones.
+// that renders that pill for a status and is a neutral label otherwise; the customer site pill, which speaks in the tones; and
+// the status maps of the application pages, which name a tone each.
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SITE_STATUSES } from "@hosting-panel/contracts";
+import {
+  APP_STACK_BACKUP_STATUSES,
+  APP_STACK_BUSY_STATUSES,
+  APP_STACK_COMPONENT_HEALTH,
+  APP_STACK_STATUSES,
+  OPERATION_STATUSES,
+  OPERATION_STEP_STATUSES,
+  SITE_STATUSES,
+  type AppStackLinkDto,
+  type AppStackLinksDto,
+} from "@hosting-panel/contracts";
 import { Badge, BADGE_TONE, type BadgeVariant } from "@/components/ui/badge";
 import { StatusPill, TONES, type Tone } from "@/components/ui/status-pill";
 import { toSiteStatusView } from "@/components/customer/status-pill";
+import { APP_STACK_STATUS_TONE, COMPONENT_HEALTH_TONE } from "@/components/app-stacks/app-stack-view";
+import { APP_STACK_BACKUP_STATUS_TONE } from "@/components/app-stacks/app-stack-backups";
+import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
+import { DOMAIN_TONE } from "@/components/customer/domains-panel";
+import { getOperationBadgeVariant, getStepBadgeVariant } from "@/components/shared/operation-timeline";
+import { en } from "@/i18n/en";
+import { I18nProvider } from "@/i18n/provider";
+
+// The links list reads the router for its refresh; markup alone has no router to give.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
 
 const SHADOW = /(?<![\w-])shadow(?:-[\w]+)?(?![\w-])/;
 
@@ -161,5 +182,128 @@ describe("the customer site pill speaks in tones", () => {
 
   it("returns a tone of the pill for every status", () => {
     for (const status of SITE_STATUSES) expect(TONES, status).toContain(toSiteStatusView(status).tone);
+  });
+});
+
+describe("every status map names a tone", () => {
+  /** The map's tone for each key, and every tone in the pill's five: a map may not name a badge variant that is not one. */
+  const names = (map: Readonly<Record<string, string>>) => {
+    for (const [key, tone] of Object.entries(map)) expect(TONES, key).toContain(tone);
+  };
+  /** Each tone with the statuses it stands for, and together they are every status of the map, once. */
+  const groups = (map: Readonly<Record<string, string>>, expected: Readonly<Record<Tone, readonly string[]>>) => {
+    for (const tone of TONES) for (const key of expected[tone]) expect(map[key], key).toBe(tone);
+    expect(Object.keys(map).sort()).toEqual(TONES.flatMap((tone) => expected[tone]).sort());
+  };
+
+  it("an application status is one of the tones, and every status has one", () => {
+    expect(Object.keys(APP_STACK_STATUS_TONE).sort()).toEqual([...APP_STACK_STATUSES].sort());
+    names(APP_STACK_STATUS_TONE);
+  });
+
+  it("a component health is one of the tones, and every health has one", () => {
+    expect(Object.keys(COMPONENT_HEALTH_TONE).sort()).toEqual([...APP_STACK_COMPONENT_HEALTH].sort());
+    names(COMPONENT_HEALTH_TONE);
+  });
+
+  it("a backup status is one of the tones, and every status has one", () => {
+    expect(Object.keys(APP_STACK_BACKUP_STATUS_TONE).sort()).toEqual([...APP_STACK_BACKUP_STATUSES].sort());
+    names(APP_STACK_BACKUP_STATUS_TONE);
+  });
+
+  it("a domain tone is one of the tones", () => {
+    names(DOMAIN_TONE);
+  });
+
+  it.each([
+    ["an operation", OPERATION_STATUSES, getOperationBadgeVariant],
+    ["an operation step", OPERATION_STEP_STATUSES, getStepBadgeVariant],
+  ] as const)("%s status is one of the tones, whatever the status", (_name, statuses, toneOf) => {
+    for (const status of statuses) expect(TONES, status).toContain(toneOf(status as never));
+  });
+
+  describe("a status keeps its meaning", () => {
+    it("an application: what the panel is working on is busy, what is at rest is idle", () => {
+      groups(APP_STACK_STATUS_TONE, {
+        ok: ["running"],
+        warn: ["degraded", "unknown"],
+        down: ["failed", "delete_failed"],
+        idle: ["draft", "stopped", "deleted"],
+        busy: [...APP_STACK_BUSY_STATUSES],
+      });
+    });
+
+    it("a component: starting is busy, stopped is idle, a warning stays a warning", () => {
+      groups(COMPONENT_HEALTH_TONE, {
+        ok: ["healthy"],
+        warn: ["unknown"],
+        down: ["unhealthy", "missing"],
+        idle: ["stopped"],
+        busy: ["starting"],
+      });
+    });
+
+    it("a backup: running is busy, partial stays a warning", () => {
+      groups(APP_STACK_BACKUP_STATUS_TONE, { ok: ["succeeded"], warn: ["partial"], down: ["failed"], idle: [], busy: ["running"] });
+    });
+
+    it("a domain: the muted tone is work in progress, the error tone is down", () => {
+      groups(DOMAIN_TONE, { ok: ["ok"], warn: ["warn"], down: ["error"], idle: [], busy: ["muted"] });
+    });
+
+    it("an operation: processing, accepted, reconciling and queued are busy, cancelled is idle", () => {
+      const tones = Object.fromEntries(OPERATION_STATUSES.map((s) => [s, getOperationBadgeVariant(s)]));
+      groups(tones, {
+        ok: ["succeeded"],
+        warn: ["unknown"],
+        down: ["failed"],
+        idle: ["cancelled"],
+        busy: ["queued", "processing", "accepted", "reconciling"],
+      });
+    });
+
+    it("an operation step: pending and running are busy, cancelled and skipped are idle", () => {
+      const tones = Object.fromEntries(OPERATION_STEP_STATUSES.map((s) => [s, getStepBadgeVariant(s)]));
+      groups(tones, {
+        ok: ["succeeded"],
+        warn: ["unknown"],
+        down: ["failed"],
+        idle: ["cancelled", "skipped"],
+        busy: ["pending", "running"],
+      });
+    });
+  });
+
+  describe("a link between applications", () => {
+    const LINK: AppStackLinkDto = {
+      id: "slnk_1",
+      state: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      databaseStackId: "stk_db1",
+      databaseName: "orders-db",
+      databaseKind: "Database MariaDB",
+      applicationStackId: "stk_a1",
+      applicationName: "team-notes",
+      connection: null,
+    };
+    const stateOf = (state: AppStackLinkDto["state"]): string => {
+      const initial: AppStackLinksDto = { stackId: "stk_a1", role: "application", connection: null, links: [{ ...LINK, state }], candidates: [], limit: 4 };
+      const markup = renderToStaticMarkup(
+        createElement(I18nProvider, {
+          locale: "en",
+          messages: en,
+          children: createElement(AppStackLinks, { orgId: "org_1", stackId: "stk_a1", csrfToken: "csrf", initial, canUpdate: false }),
+        }),
+      );
+      return new RegExp(`data-tone="(\\w+)"[^>]*>(?:<span[^>]*></span>)?${en.apps.links.state[state]}<`).exec(markup)?.[1] ?? "none";
+    };
+
+    it.each<[AppStackLinkDto["state"], Tone]>([
+      ["active", "ok"],
+      ["pending", "busy"],
+      ["removing", "busy"],
+    ])("a %s link shows the %s pill", (state, tone) => {
+      expect(stateOf(state)).toBe(tone);
+    });
   });
 });

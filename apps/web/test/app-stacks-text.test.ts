@@ -16,6 +16,7 @@ import { errorMessage } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
+import { TONES } from "@/components/ui/status-pill";
 import {
   APP_STACK_BACKUP_SHARED_PROBLEMS,
   APP_STACK_STATUS_TONE,
@@ -45,7 +46,6 @@ const CODES = [
   "RATE_LIMITED",
   "DOCKER_ENGINE_UNAVAILABLE",
 ];
-const TONES = ["success", "warning", "destructive", "secondary", "outline"];
 const MIB = 2 ** 20;
 
 function leaves(o: object, prefix = ""): [string, string][] {
@@ -463,7 +463,7 @@ describe("application formats and tones", () => {
     }
   });
 
-  it("the tone tables cover every status and every component health with a Badge variant", () => {
+  it("the tone tables cover every status and every component health with a tone", () => {
     expect(Object.keys(APP_STACK_STATUS_TONE).sort()).toEqual([...APP_STACK_STATUSES].sort());
     expect(Object.keys(COMPONENT_HEALTH_TONE).sort()).toEqual([...APP_STACK_COMPONENT_HEALTH].sort());
     for (const t of [...Object.values(APP_STACK_STATUS_TONE), ...Object.values(COMPONENT_HEALTH_TONE)]) expect(TONES).toContain(t);

@@ -484,6 +484,7 @@ A badge is a short tag next to a name or a number. It is one of two things, and 
 - **A status is a pill.** `BADGE_TONE` in the file maps each variant that is a status to its tone, and `Badge` returns a `StatusPill` for it, so a badge with `success` and a pill with `ok` are the same markup.
 - **Everything else is a label,** a plain tag in the same text size as the pill, with a border and no fill. `secondary`, `outline` and `default` are the same label, because none of them is a status. A `default` badge is no longer a filled accent chip: the accent never shows a status, and a tag is not an action.
 - **The legacy names stay as aliases** until the callers are restyled. New code uses the tone names. `badgeVariants` is gone: nothing outside the file used it.
+- **The status maps name tones.** The application status, component health, backup status and link state maps, `DOMAIN_TONE` and the two status functions of the operation timeline return a tone, not a variant name: what the panel is working on (queued, deploying, starting, stopping, updating, deleting, pending, running, setting up, securing) is `busy`, so work in progress shows the busy ring wherever it appears, and what is at rest (a draft, stopped, deleted, cancelled, skipped) is `idle`. A warning stays `warn` and a failure `down`.
 - **A caller's `className` merges last,** so a badge can take a margin or a font. A badge is a `span`, so it sits inside a line of text.
 - **No shadow, no focus ring.** A badge is not a control.
 
