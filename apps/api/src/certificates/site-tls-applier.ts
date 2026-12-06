@@ -41,6 +41,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { lockDnsProviderRow } from "./dns-provider.service.js";
 import { TLS_APPLY_STEPS } from "./tls-assignment.js";
 import {
   TlsPublishService,
@@ -437,6 +438,21 @@ export class SiteTlsApplier {
   ): Promise<void> {
     // No explicit TLS lock: domain rows are written first and the generation UPDATE last, the order a domain remove
     // (row, then bump) also uses, so the two never wait on each other.
+    //
+    // DNS-01 is only written while the DNS provider is still set up. The administrator may have cleared it after the
+    // switch was queued (a queued switch is no DNS-01 domain yet, so the clear passed): the address then keeps its
+    // method, as an address the reconciler would never order. The domain rows are locked before the provider row, as the
+    // challenge PATCH does, and the lock holds until the commit, so a clear that comes later finds the DNS-01 domain.
+    let challenge = r.challenge;
+    let challengeDropped = false;
+    const toAcme = r.changes.filter((c) => c.versionId === null).map((c) => c.domainId);
+    if (challenge === "dns-01" && toAcme.length > 0) {
+      await tx.select({ id: domains.id }).from(domains).where(inArray(domains.id, toAcme)).orderBy(domains.id).for("update");
+      if (!(await lockDnsProviderRow(tx))) {
+        challenge = null;
+        challengeDropped = true;
+      }
+    }
     const left = new Set<string>();
     for (const change of r.changes) {
       if (change.versionId !== null) {
@@ -471,7 +487,7 @@ export class SiteTlsApplier {
             certAttempts: 0,
             certExpiresAt: null,
             certRequestedAt: r.acmeEnabled ? r.now : null,
-            ...(r.challenge ? { certChallenge: r.challenge } : {}),
+            ...(challenge ? { certChallenge: challenge } : {}),
             updatedAt: r.now,
           })
           .where(eq(domains.id, change.domainId));
@@ -516,6 +532,8 @@ export class SiteTlsApplier {
           removedVersionIds: [...r.removed],
           evicted: r.evicted.map((e) => ({ resolver: e.resolver, main: e.main })),
           collateralHosts: [...r.collateralHosts],
+          // The enqueue's row said `dns-01`: the provider was removed since, so the address kept its method.
+          ...(challengeDropped ? { challengeDropped: true } : {}),
         },
       });
     }
