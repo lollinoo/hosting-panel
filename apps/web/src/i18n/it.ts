@@ -2122,6 +2122,8 @@ export const it = {
       upgradeBody:
         "Questa applicazione viene ripubblicata con la nuova versione del modello. File, database e domini restano come sono; si riavvia per qualche secondo.",
       upgradeConfirm: "Aggiorna",
+      upgradeSettingRefused: "La versione più recente non consente {setting} di questo sito. Cambialo nel sito oppure salva una versione del modello che lo consenta.",
+      upgradePhpVersion: "la versione PHP",
       limitReached: "Il cliente ha raggiunto il suo limite di applicazioni WordPress. Aumenta il limite nella sezione Clienti e riprova.",
       customers: {
         title: "Clienti",

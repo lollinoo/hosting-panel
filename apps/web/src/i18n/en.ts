@@ -2097,6 +2097,8 @@ export const en: Messages = {
       upgradeBody:
         "The application is redeployed with the new template version. Files, database and domains stay as they are; the application restarts for a few seconds.",
       upgradeConfirm: "Upgrade",
+      upgradeSettingRefused: "The newer version does not allow this site's {setting}. Change it on the site, or save a template version that allows it.",
+      upgradePhpVersion: "PHP version",
       limitReached: "The customer has reached their WordPress application limit. Raise the limit in the Customers section and try again.",
       customers: {
         title: "Customers",

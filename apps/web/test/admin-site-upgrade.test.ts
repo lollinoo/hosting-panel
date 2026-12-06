@@ -252,6 +252,35 @@ describe("UpgradeSiteTemplateDialog", () => {
     expect(await shown({ code: "RESOURCE_LOCKED", reason: "template_archived" })).toEqual([1, m.admin.templates.detail.archivedNotice]);
   });
 
+  it.each(locales)("settings the newer version does not allow name the setting, not 'check the highlighted fields' (#388, %s)", async (_l, m) => {
+    const shown = async (answer: Record<string, unknown>) => {
+      keyedSend.mockResolvedValue({ ok: false, ...answer });
+      const { tree, sets } = callHooks(UpgradeSiteTemplateDialog, props(mk("a")), m);
+      await submit(tree);
+      return sets.filter(([k]) => k === 1).at(-1);
+    };
+    const refused = { code: "VALIDATION_ERROR", reason: "not_in_options" };
+    const php = format(m.admin.sites.upgradeSettingRefused, { setting: m.admin.sites.upgradePhpVersion });
+    expect(await shown({ ...refused, field: "phpVersion" })).toEqual([1, php]);
+    expect(await shown({ ...refused, field: "phpVersion", reason: "not_applicable" })).toEqual([1, php]);
+    expect(php).toContain(m.admin.sites.upgradePhpVersion);
+    expect(await shown({ ...refused, field: "parameters.foo" })).toEqual([1, format(m.admin.sites.upgradeSettingRefused, { setting: "`foo`" })]);
+    expect(await shown({ ...refused, field: "parameters.max_upload", fields: ["parameters.max_upload", "phpVersion"] })).toEqual([
+      1,
+      format(m.admin.sites.upgradeSettingRefused, { setting: "`max_upload`" }),
+    ]);
+    // Another field, no field, an empty key, or another code keeps the generic sentence.
+    for (const field of ["versionId", "name", "parametersfoo", "parameters.", undefined]) {
+      expect(await shown({ ...refused, field })).toEqual([1, m.errors.VALIDATION_ERROR]);
+    }
+    expect(await shown({ code: "NOT_FOUND", field: "phpVersion" })).toEqual([1, m.errors.NOT_FOUND]);
+    expect(await shown({ code: "RESOURCE_LOCKED", reason: "other", field: "parameters.foo" })).toEqual([1, m.errors.RESOURCE_LOCKED]);
+    // The permanent refusals keep their own sentences, even when they carry a field.
+    expect(await shown({ code: "VALIDATION_ERROR", reason: "template_invalid", field: "parameters.foo" })).toEqual([1, m.admin.templates.invalid]);
+    expect(await shown({ code: "RESOURCE_LOCKED", reason: "template_archived", field: "phpVersion" })).toEqual([1, m.admin.templates.detail.archivedNotice]);
+    expect(await shown({ code: "RESOURCE_LOCKED", reason: "delete_requested", field: "phpVersion" })).toEqual([1, m.site.manage.deleteRequested]);
+  });
+
   it.each(locales)("keeps the dialog open and shows the refusal (%s)", async (_l, m) => {
     keyedSend.mockResolvedValue({ ok: false, code: "NOT_FOUND" });
     const p = props(mk("a"));
