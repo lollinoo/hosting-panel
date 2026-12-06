@@ -200,7 +200,7 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 - **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, alerts, inputs, tab chips) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
 - **Still on `bg-background` until their page group.** Five files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx`, `components/admin/code-editor.tsx` and `components/admin/host-detail-actions.tsx`.
 - **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
-- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
+- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border-soft`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
 - **A component added from shadcn later must be renamed on the way in.** The shadcn source uses `bg-accent`, `text-accent-foreground`, `bg-muted` and the like with their old meaning. Rename its `accent` hover classes to `bg-hover` and `text-foreground`, and its `bg-muted` to `bg-surface-2`, before it is committed.
 
 ## Theme
@@ -247,7 +247,7 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
 
 ## Shape and space
 
-Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2. The rest of the spacing is planned, applied as the components and the shell are built.
+Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2, and so are the dialog's radius and the dropdown menu's. The rest of the spacing is planned, applied as the components and the shell are built.
 
 | Rule | Value |
 |---|---|
@@ -269,11 +269,11 @@ Status: the radius and the border colour are built in step 1. The control height
   - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
   - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
   - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
-- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page. The button, input, textarea, select trigger, card and tabs carry none (built in step 2), and the select's menu keeps `shadow-md`. The badge still carries a shadow until it is restyled in step 2.
+- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content keeps `shadow-lg`. The button, input, textarea, select trigger, card, tabs and alert carry none (built in step 2). The badge still carries a shadow until it is restyled in step 2.
 
 ## Components
 
-Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, and the surfaces (card, table, tabs, separator, progress). Until the others are restyled they follow the new palette through the shadcn names.
+Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog and the dropdown menu. Until the others are restyled they follow the new palette through the shadcn names.
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -430,9 +430,49 @@ A progress bar shows work under way, such as an upload or a task that finishes b
 - **The track is `idle-bg` and the bar is `busy`,** held to 3:1 (see "Contrast rules"). The bar is as wide as the value, from the left.
 - **A level is not progress.** Disk use, memory and other levels use the Meter, which is planned for this step. A bar that shows how full something is changes its colour by threshold, and a progress bar does not.
 
+### Alert
+
+Status: built in step 2. `apps/web/src/components/ui/alert.tsx`.
+
+An alert is a box that tells someone something about the page they are on: a failure, a warning, a note. It is not a toast, and it has no states of its own. It sets `role="alert"`, and a caller that only informs passes `role="status"`. Every alert says what to do next (see "Principles"), so its text carries the one link or button that does it.
+
+| Variant | Job | Classes |
+|---|---|---|
+| `default` | A neutral note. | `border-border bg-surface text-foreground` |
+| `ok` | Something worked, or is working. | `border-ok/30 bg-ok-bg text-ok` |
+| `warn` | Something needs attention. | `border-warn/30 bg-warn-bg text-warn` |
+| `down` | Something failed or is broken. | `border-down/30 bg-down-bg text-down` |
+| `idle` | A note about something not in use, or not known. | `border-idle/30 bg-idle-bg text-idle` |
+
+- **Base.** `relative w-full rounded-lg border px-4 py-3 text-body`. The tone's ground sits on `bg` or on `surface`, and each tone's text on its own ground over both is held to 4.5:1 (see "Contrast rules"). The edge is the tone at 30 %: a decoration, so it is not held to 3:1.
+- **The tone names are the ones to use.** `destructive`, `warning` and `info` are kept as aliases of `down`, `warn` and `idle`, because the callers still pass them. `alert.tsx` writes each tone's classes once and points both names at them, so an alias renders the very same classes as its tone. New code passes the tone name. The aliases go when the callers are restyled.
+- **The icon** is a child `svg`. It is placed at the left (`[&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4`), the text is padded 28 px past it (`[&>svg~*]:pl-7`), and the icon takes the colour of the text (`[&>svg]:text-current`), so it follows the tone. A tone is never shown by the colour or the icon alone: the alert's words say it.
+- **Text.** The description is `text-body`. The title is `font-medium`, written beside the size it inherits, so a caller's own size does not take the weight away.
+- **No accent.** The accent never shows a status, so no alert variant uses it.
+
+### Dialog
+
+Status: built in step 2. `apps/web/src/components/ui/dialog.tsx`.
+
+A dialog asks for a decision or a small amount of input and keeps the rest of the page out of reach until it is answered: confirm a deletion, fill a short form. It is one of the two kinds of thing that keep a shadow, with the menus (see "Shape and space").
+
+| Part | Classes |
+|---|---|
+| Overlay | `fixed inset-0 z-50 bg-overlay`, with the fade in and out |
+| Content | `rounded-lg border bg-surface shadow-lg`, with `p-6 gap-4`, at most `max-w-lg`, and centred |
+| Close button | `absolute right-4 top-4 rounded-md text-muted transition-colors hover:text-foreground`, and `FOCUS_RING` |
+| Title | `text-section font-semibold` |
+| Description | `text-body text-muted` |
+
+- **The overlay is the `overlay` token** (`bg-overlay`), which is a dimmed page ground in each theme (see "Colour tokens"). It is never `bg-black`, which would not follow the theme.
+- **The content is a surface with a border and a shadow.** The radius is `rounded-lg` at every width, so a dialog is a panel on a phone too. It sits on `bg-surface`, so the fields inside it read as they do on a card.
+- **The close button** is an icon that turns from `muted` to `foreground` on hover, and takes `FOCUS_RING` for the keyboard (see "Shape and space"). It never carries `outline-none`. Its name for a screen reader comes from the console's texts (`common.close`), because a ui component has no words of its own.
+- **The title** is `text-section` with `font-semibold` beside it, for the reason given under "Card": a caller that sets another size removes the scale class and its weight with it. The scale gives the title its line height, so it has no `leading-none`.
+- **The header and the footer** keep their layout: the header stacks and centres its text on a phone, and the footer puts its buttons in a row from the `sm` breakpoint.
+
 ### The menu recipe
 
-Status: built for the select in step 2. The dropdown menu takes it over later in the same step.
+Status: built for the select and the dropdown menu in step 2.
 
 A menu floats above the page, so it is the one place besides a dialog that carries a shadow.
 
@@ -442,6 +482,26 @@ A menu floats above the page, so it is the one place besides a dialog that carri
 | Item | `rounded-md text-body focus:bg-hover focus:text-foreground`, and `outline-none`: Radix moves focus onto an item, and `focus:bg-hover` is its focus look |
 | Label | `text-label text-muted-2` |
 | Separator | `bg-border-soft` |
+
+### Dropdown menu
+
+Status: built in step 2. `apps/web/src/components/ui/dropdown-menu.tsx`.
+
+A dropdown menu lists the actions of one thing, such as the row actions of a table or the user menu. It opens from a trigger and closes when one is chosen. It takes the menu recipe above, so it looks the same as the select's menu.
+
+| Part | Classes |
+|---|---|
+| Content and sub-content | `z-50 min-w-[8rem] overflow-hidden rounded-lg border bg-surface p-1 text-foreground shadow-md` |
+| Item, checkbox item, radio item, sub-trigger | `rounded-md px-2 py-1.5 text-body outline-none focus:bg-hover` (an item, checkbox item and radio item add `focus:text-foreground`) |
+| Label | `px-2 py-1.5 text-label font-medium text-muted-2` |
+| Separator | `-mx-1 my-1 h-px bg-border-soft` |
+| Shortcut | `ml-auto text-caption tracking-widest text-muted-2` |
+
+- **States of an item.** Rest: `foreground` text on the menu. Focus, which is the keyboard's place and the pointer's hover (Radix moves focus to the item under the pointer): `bg-hover`. Disabled: half opacity, no pointer events. A sub-trigger also takes `bg-hover` while its sub-menu is open.
+- **Items keep `outline-none`,** like the select's: the `bg-hover` ground is the focus look, so no `FOCUS_RING` is added.
+- **Radius.** The content is `rounded-lg`, like the select's content and every panel. The items are `rounded-md`, so they sit inside it with their own softer corner, and nothing in the file is `rounded-sm`.
+- **Text.** The label is `text-label` with `font-medium` beside it, for the reason given under "Card". The shortcut is `text-caption` in `muted-2` and has no opacity on top, because an opacity would thin it below 4.5:1.
+- **The shadow** is `shadow-md` on the content and on the sub-content, and nowhere else in the file.
 
 ## Raw colours
 
@@ -458,7 +518,7 @@ A colour is set in one place, `apps/web/src/theme/tokens.ts`. Everywhere else a 
 
 Token classes such as `text-muted`, `bg-accent-soft`, `text-ok` and `border-control-border` pass.
 
-**The allowlist.** `ALLOWLIST` in the test lists the 16 files that still set colours by hand at the end of step 1. It began with 17: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. It only shrinks.
+**The allowlist.** `ALLOWLIST` in the test lists the 14 files that still set colours by hand. It began step 1 with 17 and ended it with 16: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. `components/ui/alert.tsx` and `components/ui/dialog.tsx` left it in step 2, when the alert moved onto the tones and the dialog onto the overlay token. It only shrinks.
 
 - A pull request that cleans a file removes it from the list in the same pull request. The test fails if a listed file is already clean.
 - A new file, or a file not on the list, never goes on it. It uses tokens.
