@@ -3339,7 +3339,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminSetDomainTls
-      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version (server administrator only)"
+      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version (server administrator only); a `challenge` of dns-01 needs a DNS provider (VALIDATION_ERROR reason dns_provider_missing)"
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -13100,7 +13100,10 @@ components:
             challenge:
               type: string
               enum: [http-01, dns-01]
-              description: How the automatic certificate is obtained once the domain returns to ACME
+              description: >-
+                How the automatic certificate is obtained once the domain returns to ACME. `dns-01` needs a DNS
+                provider (`VALIDATION_ERROR`, reason `dns_provider_missing`); if the provider is cleared before the
+                change runs, the domain keeps its current method
         - type: object
           additionalProperties: false
           required: [mode, versionId]
