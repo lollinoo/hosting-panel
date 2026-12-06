@@ -134,6 +134,16 @@ export interface TemplateVersionChange {
 const refusal = (message: string, reason: string, field?: string): ControlPlaneError =>
   new ControlPlaneError("VALIDATION_ERROR", message, { details: [{ ...(field ? { field } : {}), message, reason }] });
 
+/**
+ * The site row first, then the operation lock `site:<id>`: the order a certificate change, an address added with a
+ * certificate and an owner change use. A request that enqueues first and then updates the site row waits on them in the
+ * other order, and PostgreSQL aborts one side of the deadlock (500). In this order the second request waits on the row,
+ * then the enqueue sees the first one's operation and answers RESOURCE_LOCKED (409) (#444).
+ */
+const lockSiteRow = async (db: HostingPanelDatabase, siteId: string): Promise<void> => {
+  await db.select({ id: sites.id }).from(sites).where(eq(sites.id, siteId)).for("update");
+};
+
 /** A delete refused because something still holds the site: 409 with the reason the screens put into words. */
 const lockedDelete = (message: string, reason: "restore_settling" | "backup_running"): ControlPlaneError =>
   new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason }] });
@@ -516,6 +526,7 @@ export class ManagedSitesService {
 
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
+      await lockSiteRow(t, siteId);
       const { operationId, idempotentReplay } = await this.#enqueueProvision(t, type, {
         organizationId,
         siteId,
@@ -600,7 +611,9 @@ export class ManagedSitesService {
 
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
-      // Enqueue first: a held site lock aborts the whole transaction before any revision is written.
+      // The site row, then the enqueue, then the revision: a held site lock aborts the whole transaction before any
+      // revision is written, and a certificate or owner change that holds the row answers 409, not a deadlock (#444).
+      await lockSiteRow(t, siteId);
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId,
         kind: "service.deploy",
@@ -723,7 +736,9 @@ export class ManagedSitesService {
 
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
-      // Enqueue first: a held site lock aborts the whole transaction before any revision is written.
+      // The site row, then the enqueue, then the revision: a held site lock aborts the whole transaction before any
+      // revision is written, and a certificate or owner change that holds the row answers 409, not a deadlock (#444).
+      await lockSiteRow(t, siteId);
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId,
         kind: "service.deploy",
@@ -791,6 +806,7 @@ export class ManagedSitesService {
     await this.#assertSiteIdle(siteId, organizationId, idempotencyKey);
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
+      await lockSiteRow(t, siteId);
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId,
         kind: "site.delete",

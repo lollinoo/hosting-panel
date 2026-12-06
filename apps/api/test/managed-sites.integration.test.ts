@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { BUILT_IN_WORDPRESS_SOURCE, BUILT_IN_WORDPRESS_TEMPLATE_ID } from "@hosting-panel/contracts";
 import {
   appendStackRevisionTransactional,
   auditEvents,
@@ -18,6 +19,7 @@ import {
   serviceInstances,
   siteDatabases,
   sites,
+  sql,
   stackRevisions,
   users,
   type DatabaseClient,
@@ -653,6 +655,85 @@ describe("managed WordPress sites API", () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
       expect(await revisionCount(siteId)).toBe(1);
+    });
+  });
+
+  // Issue #444: a certificate change, an address added with a certificate and an owner change take the site row, then
+  // enqueue under `site:<id>`. A request that enqueues first and then updates the site row waits on them in the other
+  // order: PostgreSQL aborts one side of that deadlock, and the aborted request answered 500 instead of 409. The test
+  // database has one connection, so two requests cannot overlap here: the test asserts the order itself. A trigger
+  // records, when an operation under `site:<id>` is inserted, whether this transaction already holds the site row
+  // (a row locked FOR UPDATE carries the transaction's id in its `xmax`).
+  describe("a request that updates the site row takes it before it enqueues under the site's lock", () => {
+    const paths = [
+      {
+        name: "Try again",
+        prepare: async () => {
+          sim.failNextJob("wordpress.install", 1);
+          const { siteId } = await createAndRun();
+          return { siteId, send: () => call("POST", siteUrl(siteId, "/actions"), { action: "retry" }, key()) };
+        },
+      },
+      {
+        name: "a PHP change",
+        prepare: async () => {
+          const { siteId } = await createAndRun();
+          return { siteId, send: () => call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion: "8.5" }, key()) };
+        },
+      },
+      {
+        name: "a template version change",
+        prepare: async () => {
+          const { siteId } = await createAndRun();
+          const added = await call(
+            "POST",
+            `/v1/admin/site-templates/${BUILT_IN_WORDPRESS_TEMPLATE_ID}/versions`,
+            { source: BUILT_IN_WORDPRESS_SOURCE.replace("memory: 512M", "memory: 768M") },
+            {},
+            adminToken,
+          );
+          expect(added.status, added.raw).toBe(201);
+          const versionId = added.body.data.id as string;
+          return {
+            siteId,
+            send: () => call("POST", `/v1/admin/sites/${siteId}/template-version`, { versionId }, key(), adminToken),
+          };
+        },
+      },
+      {
+        name: "a delete",
+        prepare: async () => {
+          const { siteId } = await createAndRun();
+          return { siteId, send: () => call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key()) };
+        },
+      },
+    ];
+
+    const probeSiteLocks = async () => {
+      await dbClient.db.execute(sql.raw("CREATE TABLE hp_test_lock_probe (lock_key text NOT NULL, site_row_locked boolean NOT NULL)"));
+      await dbClient.db.execute(
+        sql.raw(`CREATE FUNCTION hp_test_lock_probe() RETURNS trigger AS $$
+          BEGIN
+            IF NEW.lock_key LIKE 'site:%' THEN
+              INSERT INTO hp_test_lock_probe
+                SELECT NEW.lock_key, s.xmax = pg_current_xact_id()::xid FROM sites s WHERE s.id = substr(NEW.lock_key, 6);
+            END IF;
+            RETURN NEW;
+          END $$ LANGUAGE plpgsql`),
+      );
+      await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_lock_probe BEFORE INSERT ON operations FOR EACH ROW EXECUTE FUNCTION hp_test_lock_probe()"));
+    };
+    const probed = async () =>
+      (await dbClient.db.execute(sql.raw("SELECT lock_key, site_row_locked FROM hp_test_lock_probe"))).rows;
+
+    it.each(paths)("$name holds the site row when it enqueues", async ({ prepare }) => {
+      const { siteId, send } = await prepare();
+      await probeSiteLocks();
+
+      const res = await send();
+
+      expect(res.status, res.raw).toBe(202);
+      expect(await probed()).toEqual([{ lock_key: `site:${siteId}`, site_row_locked: true }]);
     });
   });
 
