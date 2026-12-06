@@ -8,7 +8,7 @@ const BACKUP_KEY_PATH = "/etc/hosting-panel/backup.key";
 const withoutEmptyPrefix = (command: string) => command.replace(/\s+--prefix\s*$/, "");
 
 function Command({ children }: { children: string }) {
-  return <pre className="overflow-x-auto rounded bg-muted px-3 py-2 text-sm">{children}</pre>;
+  return <pre className="overflow-x-auto rounded bg-surface-2 px-3 py-2 text-sm">{children}</pre>;
 }
 
 /** The Lost-server tab: text only, with the real destination details filled into each command. */

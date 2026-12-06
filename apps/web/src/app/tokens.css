@@ -1,0 +1,197 @@
+/* Generated from src/theme/tokens.ts by test/theme-tokens.test.ts. Do not edit: change tokens.ts, then run vitest on that test with -u. */
+
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:where([data-theme="system"], [data-theme="system"] *) { @slot; }
+  }
+}
+
+@theme inline {
+  --color-bg: var(--hp-bg);
+  --color-chrome: var(--hp-chrome);
+  --color-surface: var(--hp-surface);
+  --color-surface-2: var(--hp-surface-2);
+  --color-hover: var(--hp-hover);
+  --color-border: var(--hp-border);
+  --color-border-soft: var(--hp-border-soft);
+  --color-border-strong: var(--hp-border-strong);
+  --color-text: var(--hp-text);
+  --color-text-2: var(--hp-text-2);
+  --color-muted: var(--hp-muted);
+  --color-muted-2: var(--hp-muted-2);
+  --color-faint: var(--hp-faint);
+  --color-ok: var(--hp-ok);
+  --color-ok-bg: var(--hp-ok-bg);
+  --color-warn: var(--hp-warn);
+  --color-warn-bg: var(--hp-warn-bg);
+  --color-down: var(--hp-down);
+  --color-down-bg: var(--hp-down-bg);
+  --color-idle: var(--hp-idle);
+  --color-idle-bg: var(--hp-idle-bg);
+  --color-busy: var(--hp-busy);
+  --color-busy-bg: var(--hp-busy-bg);
+  --color-control-border: var(--hp-control-border);
+  --color-on-down: var(--hp-on-down);
+  --color-accent: var(--hp-accent);
+  --color-on-accent: var(--hp-on-accent);
+  --color-accent-soft: var(--hp-accent-soft);
+  --color-background: var(--hp-bg);
+  --color-foreground: var(--hp-text);
+  --color-card: var(--hp-surface);
+  --color-popover: var(--hp-surface);
+  --color-card-foreground: var(--hp-text);
+  --color-popover-foreground: var(--hp-text);
+  --color-primary: var(--hp-accent);
+  --color-primary-foreground: var(--hp-on-accent);
+  --color-secondary: var(--hp-surface-2);
+  --color-secondary-foreground: var(--hp-text);
+  --color-muted-foreground: var(--hp-muted);
+  --color-destructive: var(--hp-down);
+  --color-destructive-foreground: var(--hp-on-down);
+  --color-input: var(--hp-control-border);
+  --color-ring: var(--hp-accent);
+}
+
+:root {
+  color-scheme: light;
+  --hp-bg: #F5F6F8;
+  --hp-chrome: #FFFFFF;
+  --hp-surface: #FFFFFF;
+  --hp-surface-2: #F8F9FB;
+  --hp-hover: #F0F2F5;
+  --hp-border: #E2E5EA;
+  --hp-border-soft: #EEF0F3;
+  --hp-border-strong: #CDD2DA;
+  --hp-text: #15181D;
+  --hp-text-2: #3D4450;
+  --hp-muted: #4F5866;
+  --hp-muted-2: #5B6472;
+  --hp-faint: #6B7380;
+  --hp-ok: #126B3E;
+  --hp-ok-bg: #E6F4EC;
+  --hp-warn: #8F4D00;
+  --hp-warn-bg: #FDF1E1;
+  --hp-down: #B42326;
+  --hp-down-bg: #FCE9E9;
+  --hp-idle: #4F5866;
+  --hp-idle-bg: #EEF0F3;
+  --hp-busy: #4F5866;
+  --hp-busy-bg: #EEF0F3;
+  --hp-control-border: #858E9C;
+  --hp-on-down: #FFFFFF;
+  --hp-accent: #1F4FD8;
+  --hp-on-accent: #FFFFFF;
+  --hp-accent-soft: color-mix(in srgb, var(--hp-accent) 10%, var(--hp-surface));
+}
+
+[data-accent="teal"] {
+  --hp-accent: #0F6E66;
+  --hp-on-accent: #FFFFFF;
+}
+
+[data-accent="violet"] {
+  --hp-accent: #5B3CC4;
+  --hp-on-accent: #FFFFFF;
+}
+
+[data-accent="rose"] {
+  --hp-accent: #A3245A;
+  --hp-on-accent: #FFFFFF;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --hp-bg: #10141C;
+  --hp-chrome: #0C1018;
+  --hp-surface: #161B25;
+  --hp-surface-2: #1B2130;
+  --hp-hover: #1C2331;
+  --hp-border: #262E3D;
+  --hp-border-soft: #1F2633;
+  --hp-border-strong: #364055;
+  --hp-text: #E8ECF3;
+  --hp-text-2: #C9D0DC;
+  --hp-muted: #A9B2C3;
+  --hp-muted-2: #A9B2C3;
+  --hp-faint: #8A94A6;
+  --hp-ok: #5BE0A4;
+  --hp-ok-bg: rgba(91, 224, 164, 0.12);
+  --hp-warn: #F4BC5B;
+  --hp-warn-bg: rgba(244, 188, 91, 0.12);
+  --hp-down: #FF8A8A;
+  --hp-down-bg: rgba(255, 138, 138, 0.12);
+  --hp-idle: #A9B2C3;
+  --hp-idle-bg: rgba(169, 178, 195, 0.12);
+  --hp-busy: #A9B2C3;
+  --hp-busy-bg: rgba(169, 178, 195, 0.12);
+  --hp-control-border: #6A768C;
+  --hp-on-down: #0D1526;
+  --hp-accent: #8AB4FF;
+  --hp-on-accent: #0D1526;
+  --hp-accent-soft: color-mix(in srgb, var(--hp-accent) 14%, var(--hp-surface));
+}
+
+[data-theme="dark"][data-accent="teal"] {
+  --hp-accent: #7FD4C8;
+  --hp-on-accent: #0D1526;
+}
+
+[data-theme="dark"][data-accent="violet"] {
+  --hp-accent: #C3A6FF;
+  --hp-on-accent: #0D1526;
+}
+
+[data-theme="dark"][data-accent="rose"] {
+  --hp-accent: #F0A6C8;
+  --hp-on-accent: #0D1526;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    color-scheme: dark;
+    --hp-bg: #10141C;
+    --hp-chrome: #0C1018;
+    --hp-surface: #161B25;
+    --hp-surface-2: #1B2130;
+    --hp-hover: #1C2331;
+    --hp-border: #262E3D;
+    --hp-border-soft: #1F2633;
+    --hp-border-strong: #364055;
+    --hp-text: #E8ECF3;
+    --hp-text-2: #C9D0DC;
+    --hp-muted: #A9B2C3;
+    --hp-muted-2: #A9B2C3;
+    --hp-faint: #8A94A6;
+    --hp-ok: #5BE0A4;
+    --hp-ok-bg: rgba(91, 224, 164, 0.12);
+    --hp-warn: #F4BC5B;
+    --hp-warn-bg: rgba(244, 188, 91, 0.12);
+    --hp-down: #FF8A8A;
+    --hp-down-bg: rgba(255, 138, 138, 0.12);
+    --hp-idle: #A9B2C3;
+    --hp-idle-bg: rgba(169, 178, 195, 0.12);
+    --hp-busy: #A9B2C3;
+    --hp-busy-bg: rgba(169, 178, 195, 0.12);
+    --hp-control-border: #6A768C;
+    --hp-on-down: #0D1526;
+    --hp-accent: #8AB4FF;
+    --hp-on-accent: #0D1526;
+    --hp-accent-soft: color-mix(in srgb, var(--hp-accent) 14%, var(--hp-surface));
+  }
+
+  [data-theme="system"][data-accent="teal"] {
+    --hp-accent: #7FD4C8;
+    --hp-on-accent: #0D1526;
+  }
+
+  [data-theme="system"][data-accent="violet"] {
+    --hp-accent: #C3A6FF;
+    --hp-on-accent: #0D1526;
+  }
+
+  [data-theme="system"][data-accent="rose"] {
+    --hp-accent: #F0A6C8;
+    --hp-on-accent: #0D1526;
+  }
+}

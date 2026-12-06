@@ -378,7 +378,7 @@ export function AppTemplateEditor({
             <div className="space-y-2">
               <h3 className="text-sm font-medium">{e.preview}</h3>
               <p className="text-sm text-muted-foreground">{e.previewHint}</p>
-              <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
+              <pre className="max-h-96 overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs">
                 {JSON.stringify(result.preview, null, 2)}
               </pre>
             </div>

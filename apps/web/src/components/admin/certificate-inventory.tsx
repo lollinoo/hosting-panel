@@ -173,7 +173,7 @@ export function CertificateInventory({
             key={f}
             href={inventoryHref({ ...query, filter: f }, siteId)}
             aria-current={f === query.filter ? "page" : undefined}
-            className={`rounded-md border px-3 py-1 text-sm ${f === query.filter ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+            className={`rounded-md border px-3 py-1 text-sm ${f === query.filter ? "bg-primary text-primary-foreground" : "hover:bg-hover"}`}
           >
             {t.filters[f]}
           </Link>

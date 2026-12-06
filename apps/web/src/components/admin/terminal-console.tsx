@@ -28,7 +28,7 @@ export function TerminalOutput({ text, label }: { text: TerminalText; label: str
         const b = e.currentTarget;
         atEnd.current = b.scrollHeight - b.scrollTop - b.clientHeight < 20;
       }}
-      className="max-h-[60vh] overflow-auto rounded-md border bg-muted p-3 font-mono text-sm whitespace-pre-wrap break-all"
+      className="max-h-[60vh] overflow-auto rounded-md border bg-surface-2 p-3 font-mono text-sm whitespace-pre-wrap break-all"
     >
       <div role="log" aria-live="polite" aria-relevant="additions" aria-label={label}>
         {text.lines.map((l, i) => (

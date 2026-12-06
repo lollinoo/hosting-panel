@@ -53,7 +53,7 @@ export function TempPasswordBody({
       <div className="flex items-center gap-2">
         <code
           data-testid="temp-password"
-          className="flex-1 select-all break-all rounded-md border bg-muted px-3 py-2 font-mono text-sm"
+          className="flex-1 select-all break-all rounded-md border bg-surface-2 px-3 py-2 font-mono text-sm"
         >
           {password}
         </code>

@@ -121,7 +121,7 @@ export function CodeEditor({
       <div
         ref={gutterRef}
         aria-hidden
-        className="select-none overflow-hidden border-r bg-muted/40 pb-6 pt-2 text-right text-muted-foreground"
+        className="select-none overflow-hidden border-r bg-surface-2/40 pb-6 pt-2 text-right text-muted-foreground"
       >
         {numbers.map((n) => {
           const messages = marked.get(n);

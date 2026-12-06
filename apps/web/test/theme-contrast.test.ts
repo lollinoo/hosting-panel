@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { composite, contrastRatio, mix, parseColour, type Rgb } from "@/theme/contrast";
+import { ACCENT_KEYS, ACCENT_SOFT_PERCENT, accents, dark, light, TOKEN_NAMES, type Palette } from "@/theme/tokens";
+
+type Colour = string | Rgb;
+type Pair = [name: string, fg: Colour, bg: Colour, min: number];
+type Theme = "light" | "dark";
+
+const TEXT_TOKENS = ["text", "text-2", "muted", "muted-2"] as const;
+const TEXT_GROUNDS = ["bg", "chrome", "surface", "surface-2", "hover"] as const;
+const TONES = ["ok", "warn", "down", "idle", "busy"] as const;
+const PAGE_GROUNDS = ["surface", "bg"] as const;
+
+/** The pairs a theme must keep: text at 4.5:1 (WCAG 1.4.3), control edges and the focus ring at 3:1 (WCAG 1.4.11). */
+function pairsFor(theme: Theme, p: Palette): Pair[] {
+  const pairs: Pair[] = [];
+  for (const t of TEXT_TOKENS) {
+    for (const g of TEXT_GROUNDS) pairs.push([`${theme}: ${t} on ${g}`, p[t], p[g], 4.5]);
+  }
+  for (const g of ["chrome", "surface"] as const) pairs.push([`${theme}: faint on ${g}`, p.faint, p[g], 4.5]);
+  for (const tone of TONES) {
+    for (const g of PAGE_GROUNDS) {
+      pairs.push([`${theme}: ${tone} on ${tone}-bg over ${g}`, p[tone], composite(p[`${tone}-bg`], p[g]), 4.5]);
+      pairs.push([`${theme}: ${tone} on ${g}`, p[tone], p[g], 4.5]);
+    }
+  }
+  pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
+  for (const g of PAGE_GROUNDS) pairs.push([`${theme}: control-border on ${g}`, p["control-border"], p[g], 3]);
+  for (const key of ACCENT_KEYS) {
+    const { accent, onAccent } = accents[key][theme];
+    const soft = mix(accent, ACCENT_SOFT_PERCENT[theme], p.surface);
+    pairs.push([`${theme}: ${key} on-accent on ${key}`, onAccent, accent, 4.5]);
+    for (const g of ["surface", "bg", "chrome"] as const) pairs.push([`${theme}: ${key} on ${g}`, accent, p[g], 4.5]);
+    // The focus ring is the accent; on surface, bg and chrome it is held to 4.5:1 above.
+    for (const g of ["surface-2", "hover"] as const) pairs.push([`${theme}: ${key} focus ring on ${g}`, accent, p[g], 3]);
+    pairs.push([`${theme}: ${key} on ${key}-soft`, accent, soft, 4.5]);
+    pairs.push([`${theme}: text on ${key}-soft`, p.text, soft, 4.5]);
+  }
+  return pairs;
+}
+
+describe("the contrast helpers", () => {
+  it("know the reference values", () => {
+    expect(contrastRatio("#FFFFFF", "#000000")).toBeCloseTo(21, 5);
+    expect(contrastRatio("#767676", "#FFFFFF")).toBeCloseTo(4.54, 2);
+    expect(composite("rgba(0, 0, 0, 0.5)", "#FFFFFF")).toEqual([127.5, 127.5, 127.5]);
+    expect(mix("#000000", 10, "#FFFFFF")).toEqual([229.5, 229.5, 229.5]);
+  });
+  it("refuse a colour they cannot read", () => {
+    expect(() => contrastRatio("oklch(0.5 0 0)", "#FFFFFF")).toThrow();
+    expect(() => parseColour("rgba(256, 0, 0, 1)")).toThrow(/Cannot read the colour/);
+  });
+  it("refuse a translucent colour where only an opaque one has a contrast", () => {
+    expect(() => contrastRatio(dark["ok-bg"], dark.surface)).toThrow(/translucent/);
+    expect(() => composite("#000000", "rgba(0, 0, 0, 0.5)")).toThrow(/translucent/);
+  });
+});
+
+describe("the tokens", () => {
+  it.each([
+    ["light", light],
+    ["dark", dark],
+  ] as const)("%s: every token is a colour the helpers can read", (_theme, palette) => {
+    expect(Object.keys(palette)).toEqual([...TOKEN_NAMES]);
+    for (const name of TOKEN_NAMES) expect(() => parseColour(palette[name]), name).not.toThrow();
+  });
+});
+
+describe.each([
+  ["light", light],
+  ["dark", dark],
+] as const)("the %s theme meets WCAG AA", (theme, palette) => {
+  it.each(pairsFor(theme, palette))("%s", (_name, fg, bg, min) => {
+    expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(min);
+  });
+});

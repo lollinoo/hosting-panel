@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { LanguageSwitch } from "@/components/shared/language-switch";
+import { ThemeMenu } from "@/components/shared/theme-menu";
 import { useMessages } from "@/i18n/provider";
 
 export interface HeaderProps {
@@ -48,6 +49,7 @@ export function Header({ userName, email, csrfToken }: HeaderProps) {
           <span>{m.shell.productName}</span>
         </Link>
         <div className="flex items-center gap-4">
+          <ThemeMenu />
           <LanguageSwitch csrfToken={csrfToken} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

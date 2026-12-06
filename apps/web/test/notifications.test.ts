@@ -48,6 +48,8 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
     DropdownMenuItem: pass,
     DropdownMenuLabel: pass,
     DropdownMenuSeparator: () => null,
+    DropdownMenuRadioGroup: pass,
+    DropdownMenuRadioItem: pass,
   };
 });
 

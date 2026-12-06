@@ -544,7 +544,7 @@ export function SftpAccess({
     return (
       <div className="space-y-4">
         <p className="text-sm text-muted-foreground">{t.intro}</p>
-        <p role="status" className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <p role="status" className="rounded-md border bg-surface-2/40 p-4 text-sm text-muted-foreground">
           {t.unavailable}
         </p>
       </div>
@@ -600,7 +600,7 @@ export function SftpAccess({
           )}
           <p className="text-xs text-muted-foreground">{t.usernameHint}</p>
           {sftp.hostKeyFingerprint !== null && (
-            <details className="rounded-md border bg-muted/30 p-3 text-sm">
+            <details className="rounded-md border bg-surface-2/30 p-3 text-sm">
               <summary className="cursor-pointer font-medium">{t.fingerprintTitle}</summary>
               <p className="mt-2 text-muted-foreground">{t.fingerprintBody}</p>
               <code className="mt-2 block select-all break-all font-mono text-xs">

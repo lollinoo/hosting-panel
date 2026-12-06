@@ -293,7 +293,7 @@ function LocalDetails({ target, busy, onInitialise, onTest }: { target: AdminBac
       <p className="font-medium">{target.name}</p>
       <div>
         <p className="text-muted-foreground">{t.local.root}</p>
-        <code className="block rounded bg-muted px-2 py-1">{target.local?.root ?? "—"}</code>
+        <code className="block rounded bg-surface-2 px-2 py-1">{target.local?.root ?? "—"}</code>
         <p className="text-xs text-muted-foreground">{t.local.rootHint}</p>
       </div>
       <p>

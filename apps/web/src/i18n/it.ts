@@ -10,6 +10,10 @@ export const it = {
     language: "Lingua",
     italian: "Italiano",
     english: "English",
+    theme: "Tema",
+    themeSystem: "Sistema",
+    themeLight: "Chiaro",
+    themeDark: "Scuro",
   },
   login: {
     title: "Accedi",
