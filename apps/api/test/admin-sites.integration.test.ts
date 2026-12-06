@@ -10,8 +10,8 @@ import {
   sites,
   type DatabaseClient,
 } from "@hosting-panel/database";
-import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -300,6 +300,63 @@ describe("server administrator site API", () => {
       await run();
       expect((await opRow(op.id)).status).toBe("succeeded");
       expect(lastSpec(siteId).organizationId).toBe(orgId);
+    });
+
+    it("an owner change whose redeploy answer is lost waits under the site's lock while the executor changes it, then Try again finishes it (#438)", async () => {
+      const { siteId } = await createAndRun(null);
+      const said = "Timed out waiting for docker-executor IPC response after mutating command dispatch";
+      const deploy = vi.spyOn(sim, "deployService").mockRejectedValueOnce(new ExecutorIpcClientError(said, "OPERATION_AMBIGUOUS", 502, true));
+      const busy = { changing: true };
+      const real = sim.getObservedState.bind(sim);
+      vi.spyOn(sim, "getObservedState").mockImplementation(async (serviceInstanceId) =>
+        busy.changing
+          ? {
+              serviceInstanceId,
+              observedStatus: "missing",
+              observedRevisionHash: null,
+              outOfBandModified: false,
+              observedAt: new Date().toISOString(),
+              restartCount: 0,
+              changing: true,
+            }
+          : real(serviceInstanceId),
+      );
+      const idle = { markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 0 };
+      const siteStatus = async () => (await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.status;
+
+      const moved = await reassign(siteId, orgId);
+      expect(moved.status).toBe(202);
+      const operationId = moved.body.data.operationId as string;
+      await run();
+
+      // Parked: the owner is moved, the redeploy is in doubt, the lock is kept and the site is not shown as failed.
+      const parked = await opRow(operationId);
+      expect(parked.status).toBe("unknown");
+      expect(parked.lockKey).toBe(`site:${siteId}`);
+      expect(parked.steps).toEqual({ move_ownership: "succeeded", redeploy: "unknown" });
+      expect(await siteStatus()).toBe("ready");
+      const tryAgain = () => call("POST", `/v1/admin/sites/${siteId}/actions`, adminToken, { action: "retry" });
+      expect((await tryAgain()).status).toBe(400);
+      expect((await reassign(siteId, null)).status).toBe(409);
+      for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+      expect((await opRow(operationId)).status).toBe("unknown");
+      expect(deploy).toHaveBeenCalledTimes(1);
+
+      // Nothing changes it any more: it fails as interrupted and the administrator's Try again finishes the move.
+      busy.changing = false;
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      const failed = await opRow(operationId);
+      expect(failed).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(failed.steps).toEqual({ move_ownership: "succeeded", redeploy: "failed" });
+      expect(await siteStatus()).toBe("degraded");
+      expect(deploy).toHaveBeenCalledTimes(1);
+
+      const retry = await tryAgain();
+      expect(retry.status).toBe(202);
+      await run();
+      expect((await opRow(retry.body.data.operationId as string)).status).toBe("succeeded");
+      expect(lastSpec(siteId).organizationId).toBe(orgId);
+      expect(await siteStatus()).toBe("ready");
     });
 
     describe("a repeated owner change or Try again answers its first operation (#409)", () => {

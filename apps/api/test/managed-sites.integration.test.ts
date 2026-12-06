@@ -30,6 +30,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../src/auth/password.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
+import {
+  RECOVERY_READ_GIVE_UP_MS,
+  RECOVERY_UNCONFIRMED_AUDIT_ACTION,
+  RECOVERY_UNCONFIRMED_TEXT,
+  RecoveryReadBound,
+} from "../src/runtime/recovery-read-bound.js";
 import { siteDatabaseIdentifier } from "../src/runtime/site-provisioner.js";
 import { APP_STACK_UNCERTAIN_TEXT } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -492,6 +498,206 @@ describe("managed WordPress sites API", () => {
     expect(site!.status).toBe("degraded");
     expect(sim.jobs).toEqual([]);
     expect(deploySpy).not.toHaveBeenCalled();
+  });
+
+  // #438: the answer to the deploy of a site's setup, or to the removal of its services, is lost. The executor may be
+  // at it still, so the operation is parked `unknown` under the site's lock, as a service.deploy is (#331), and the
+  // first read that finds nothing changing fails it. Nothing is sent again.
+  describe("a site change whose answer is lost waits for the executor (#438)", () => {
+    const said = "Timed out waiting for docker-executor IPC response after mutating command dispatch";
+    const lost = () => new ExecutorIpcClientError(said, "OPERATION_AMBIGUOUS", 502, true);
+    const idle = { markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 0 };
+    const siteRow = async (siteId: string) => (await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!;
+    const opRow = async (operationId: string) =>
+      (await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]!;
+    const stepStatuses = async (operationId: string) =>
+      (await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, operationId))).map((s) => s.status);
+
+    /** What the executor says of every service: it is changing while `busy.changing`, and what it shows otherwise. */
+    function executorSays() {
+      const busy = { changing: true };
+      const real = sim.getObservedState.bind(sim);
+      vi.spyOn(sim, "getObservedState").mockImplementation(async (serviceInstanceId) =>
+        busy.changing
+          ? {
+              serviceInstanceId,
+              observedStatus: "missing",
+              observedRevisionHash: null,
+              outOfBandModified: false,
+              observedAt: new Date().toISOString(),
+              restartCount: 0,
+              changing: true,
+            }
+          : real(serviceInstanceId),
+      );
+      return busy;
+    }
+
+    it("a setup whose deploy answer is lost stays unknown with its lock while the executor changes it, and the first read without it fails it", async () => {
+      const deploy = vi.spyOn(sim, "deployService").mockRejectedValueOnce(lost());
+      const busy = executorSays();
+      const { siteId, operationId } = await createAndRun();
+
+      const parked = await opRow(operationId);
+      expect(parked.status).toBe("unknown");
+      expect(parked.lockKey).toBe(`site:${siteId}`);
+      expect(await stepStatuses(operationId)).toContain("unknown");
+      // The page shows the site as being set up, not as failed; nothing else is let in under the lock.
+      expect((await siteRow(siteId)).status).toBe("deploying");
+      expect((await call("GET", siteUrl(siteId))).body.data.status).toBe("deploying");
+      const deleted = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+      expect(deleted.status).toBe(409);
+      expect(deleted.body.error.code).toBe("RESOURCE_LOCKED");
+      // Try again is for a setup that failed: this one has not ended.
+      const early = await call("POST", siteUrl(siteId, "/actions"), { action: "retry" }, key());
+      expect(early.status).toBe(400);
+      expect(early.body.error.message).toBe("There is nothing to retry.");
+
+      // Every pass reads and leaves it: the lock stays, and nothing is sent again.
+      for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+      expect((await opRow(operationId)).status).toBe("unknown");
+      expect((await opRow(operationId)).lockKey).toBe(`site:${siteId}`);
+      expect((await siteRow(siteId)).status).toBe("deploying");
+      expect(deploy).toHaveBeenCalledTimes(1);
+      expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision"]);
+
+      // The executor is done with it: the setup fails as interrupted and the site is left for Try again, with no change sent.
+      busy.changing = false;
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await stepStatuses(operationId)).filter((st) => st === "unknown" || st === "running" || st === "pending")).toEqual([]);
+      expect((await siteRow(siteId)).status).toBe("degraded");
+      expect(deploy).toHaveBeenCalledTimes(1);
+      expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision"]);
+
+      // Now Try again is accepted, and finishes the setup.
+      const retry = await call("POST", siteUrl(siteId, "/actions"), { action: "retry" }, key());
+      expect(retry.status).toBe(202);
+      await run();
+      expect((await getOp(retry.body.data.operationId)).status).toBe("succeeded");
+      expect((await siteRow(siteId)).status).toBe("ready");
+    });
+
+    it("a setup whose deploy answer is lost, with nothing changing at the first read, is failed by that read", async () => {
+      vi.spyOn(sim, "deployService").mockRejectedValueOnce(lost());
+      const { siteId, operationId } = await createAndRun();
+      expect((await getOp(operationId)).status).toBe("unknown");
+
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      expect((await getOp(operationId)).status).toBe("failed");
+      expect((await siteRow(siteId)).status).toBe("degraded");
+    });
+
+    it("a setup failed by the read gets its steps, its site, its outbox settle and its row in the transaction that ends it, or none of them", async () => {
+      vi.spyOn(sim, "deployService").mockRejectedValueOnce(lost());
+      const { siteId, operationId } = await createAndRun();
+      const eventStatuses = async () =>
+        (await dbClient.db.select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${operationId}`)).map(
+          (e) => e.status,
+        );
+      const rows = async () =>
+        (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.targetId, operationId))).filter((a) =>
+          a.action.startsWith("operation.recovered"),
+        );
+      // The sweep leaves the event of an operation in doubt as it found it.
+      await dbClient.db
+        .update(outboxEvents)
+        .set({ status: "processing" })
+        .where(sql`${outboxEvents.payload}->>'operationId' = ${operationId}`);
+      const stepsBefore = await stepStatuses(operationId);
+      expect(await opRow(operationId)).toMatchObject({ status: "unknown" });
+
+      // The row that records the end cannot be written: the end is not written either, whole.
+      await dbClient.db.execute(
+        sql.raw(`CREATE FUNCTION hp_test_refuse_audit() RETURNS trigger AS $$
+          BEGIN IF NEW.action = 'operation.recovered.failed' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+      );
+      await dbClient.db.execute(
+        sql.raw("CREATE TRIGGER hp_test_refuse_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_refuse_audit()"),
+      );
+      const refused = await app.outboxWorker.recoverUnknownOperations();
+      expect(refused.recoveryErrors?.map((e) => e.operationId)).toEqual([operationId]);
+      expect(await opRow(operationId)).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await stepStatuses(operationId)).toEqual(stepsBefore);
+      expect((await siteRow(siteId)).status).toBe("deploying");
+      expect(await eventStatuses()).toEqual(["processing"]);
+      expect(await rows()).toHaveLength(0);
+
+      // The next pass ends it with all of it.
+      await dbClient.db.execute(sql.raw("DROP TRIGGER hp_test_refuse_audit ON audit_events"));
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      expect(await opRow(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await stepStatuses(operationId)).filter((st) => st === "unknown" || st === "running" || st === "pending")).toEqual([]);
+      expect((await siteRow(siteId)).status).toBe("degraded");
+      expect(await eventStatuses()).toEqual(["failed"]);
+      expect((await rows()).map((a) => a.action)).toEqual(["operation.recovered.failed"]);
+    });
+
+    it("a delete whose answer is lost keeps the site in maintenance under its lock while the executor changes it, then fails it for the customer to delete again", async () => {
+      const { siteId } = await createAndRun();
+      const removal = vi.spyOn(sim, "deleteService").mockRejectedValueOnce(lost());
+      const busy = executorSays();
+      const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+      expect(res.status).toBe(202);
+      const operationId = res.body.data.operationId as string;
+      await run();
+
+      expect((await opRow(operationId)).status).toBe("unknown");
+      expect((await opRow(operationId)).lockKey).toBe(`site:${siteId}`);
+      // The site is shown as in maintenance, as for any delete in progress, and not as failed; nothing else is let in.
+      expect((await siteRow(siteId)).status).toBe("maintenance");
+      expect((await call("GET", siteUrl(siteId))).body.data.status).toBe("maintenance");
+      const again = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe("RESOURCE_LOCKED");
+      const restart = await call("POST", siteUrl(siteId, "/actions"), { action: "stop" }, key());
+      expect(restart.status).toBe(409);
+
+      for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+      expect((await opRow(operationId)).status).toBe("unknown");
+      expect(removal).toHaveBeenCalledTimes(1);
+
+      busy.changing = false;
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await siteRow(siteId)).status).toBe("degraded");
+      expect(removal).toHaveBeenCalledTimes(1);
+
+      // The site was asked to be deleted: Try again would build it again, so it is refused, and Delete finishes the job.
+      const retry = await call("POST", siteUrl(siteId, "/actions"), { action: "retry" }, key());
+      expect(retry.status).toBe(409);
+      const finish = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+      expect(finish.status).toBe(202);
+      await run();
+      expect((await getOp(finish.body.data.operationId)).status).toBe("succeeded");
+      expect((await call("GET", siteUrl(siteId))).status).toBe(404);
+    });
+
+    it("an executor that cannot be read keeps the operation parked until the bound (#183), then closes it as not confirmed, sending nothing", async () => {
+      vi.spyOn(sim, "deployService").mockRejectedValueOnce(lost());
+      const { siteId, operationId } = await createAndRun();
+      const clock = { t: Date.now() };
+      app.outboxWorker.recoveryReads = new RecoveryReadBound(() => clock.t);
+      const unreadable = Object.assign(new Error("executor said INTERNAL_ERROR"), { code: "INTERNAL_ERROR" });
+      vi.spyOn(sim, "getObservedState").mockRejectedValue(unreadable);
+      const sent = sim.jobs.length;
+
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+      clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+      expect((await opRow(operationId)).status).toBe("unknown");
+      expect((await siteRow(siteId)).status).toBe("deploying");
+
+      clock.t += 1;
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+      expect((await siteRow(siteId)).status).toBe("degraded");
+      const audit = (await dbClient.db.select().from(auditEvents)).filter(
+        (a) => a.action === RECOVERY_UNCONFIRMED_AUDIT_ACTION && a.targetId === operationId,
+      );
+      expect(audit).toHaveLength(1);
+      expect(sim.jobs).toHaveLength(sent);
+    });
   });
 
   it("customer without site.create gets 403", async () => {
