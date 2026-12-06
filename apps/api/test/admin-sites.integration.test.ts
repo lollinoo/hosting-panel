@@ -57,13 +57,14 @@ describe("server administrator site API", () => {
     path: string,
     as: string,
     body?: unknown,
+    key: string = randomUUID(),
   ): Promise<{ status: number; body: Json }> {
     const res = await fetch(`${app.baseUrl!}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${as}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": randomUUID(),
+        "Idempotency-Key": key,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -299,6 +300,108 @@ describe("server administrator site API", () => {
       await run();
       expect((await opRow(op.id)).status).toBe("succeeded");
       expect(lastSpec(siteId).organizationId).toBe(orgId);
+    });
+
+    describe("a repeated owner change or Try again answers its first operation (#409)", () => {
+      const ownerChange = (siteId: string, owner: string | null, key: string) =>
+        call("POST", `/v1/admin/sites/${siteId}/owner`, adminToken, { ownerOrganizationId: owner }, key);
+      const tryAgain = (siteId: string, key: string) => call("POST", `/v1/admin/sites/${siteId}/actions`, adminToken, { action: "retry" }, key);
+      const createKeyed = (site: Json, key: string) => call("POST", "/v1/admin/sites", adminToken, { ...site, ownerOrganizationId: null }, key);
+      const operationsOf = async (siteId: string, kind: string) =>
+        (await dbClient.db.select().from(operations).where(eq(operations.resourceId, siteId))).filter((o) => o.kind === kind);
+      const auditRows = (action: string) => dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, action));
+      const OTHER = { ...SITE, name: "Albergo", domain: "albergo.it" };
+
+      it("Try again of a failed owner change, sent again with its key, answers the operation it started in any state", async () => {
+        const { siteId } = await createAndRun(null);
+        sim.failNextDeploy();
+        await reassign(siteId, orgId);
+        await run();
+
+        const first = await tryAgain(siteId, "retry-key");
+        expect(first.status).toBe(202);
+        const accepted = first.body.data as { siteId: string; operationId: string };
+        expect((await opRow(accepted.operationId)).kind).toBe("site.reassign");
+
+        const queued = await tryAgain(siteId, "retry-key");
+        expect(queued.status).toBe(202);
+        expect(queued.body.data).toEqual(accepted);
+
+        await run();
+        expect((await opRow(accepted.operationId)).status).toBe("succeeded");
+        const done = await tryAgain(siteId, "retry-key");
+        expect(done.status).toBe(202);
+        expect(done.body.data).toEqual(accepted);
+
+        expect(await operationsOf(siteId, "site.reassign")).toHaveLength(2);
+        expect(await auditRows("admin.site.retry")).toHaveLength(1);
+      });
+
+      it("an owner change sent again with its key answers the first operation after the move is done", async () => {
+        const { siteId } = await createAndRun(null);
+        const first = await ownerChange(siteId, orgId, "move-key");
+        expect(first.status).toBe(202);
+        await run();
+        expect((await opRow(first.body.data.operationId as string)).status).toBe("succeeded");
+        expect((await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.organizationId).toBe(orgId);
+
+        const again = await ownerChange(siteId, orgId, "move-key");
+        expect(again.status).toBe(202);
+        expect(again.body.data).toEqual(first.body.data);
+        expect(await operationsOf(siteId, "site.reassign")).toHaveLength(1);
+        expect(await auditRows("admin.site.reassign")).toHaveLength(1);
+        // A new key is still refused: the site already belongs to the customer.
+        expect((await ownerChange(siteId, orgId, "another-key")).status).toBe(400);
+      });
+
+      it("an owner change sent again with its key while queued is answered although the customer has filled up since", async () => {
+        const { siteId } = await createAndRun(null);
+        const first = await ownerChange(siteId, orgId, "move-key");
+        expect(first.status).toBe(202);
+        expect((await adminCreate(orgId, OTHER)).status).toBe(202);
+        expect((await call("PATCH", `/v1/admin/organizations/${orgId}/site-limit`, adminToken, { maxSites: 1 })).status).toBe(200);
+
+        expect((await ownerChange(siteId, orgId, "another-key")).status).toBe(409);
+        const again = await ownerChange(siteId, orgId, "move-key");
+        expect(again.status).toBe(202);
+        expect(again.body.data).toEqual(first.body.data);
+        expect(await operationsOf(siteId, "site.reassign")).toHaveLength(1);
+        expect(await auditRows("admin.site.reassign")).toHaveLength(1);
+      });
+
+      it("a key used for another site is refused and answers nothing of that site", async () => {
+        sim.failNextDeploy();
+        const failed = await createAndRun(null, OTHER);
+        expect((await opRow(failed.operationId)).status).toBe("failed");
+        expect((await createKeyed(SITE, "shared-key")).status).toBe(202);
+        const { siteId: moving } = await createAndRun(null, { ...SITE, name: "Hotel Sole", domain: "sole.it" });
+        expect((await ownerChange(moving, orgId, "move-key")).status).toBe(202);
+
+        const retry = await tryAgain(failed.siteId, "shared-key");
+        expect(retry.status).toBe(409);
+        expect(retry.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+        const move = await ownerChange(failed.siteId, orgId, "move-key");
+        expect(move.status).toBe(409);
+        expect(move.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+        expect(await operationsOf(failed.siteId, "site.reassign")).toEqual([]);
+        expect(await operationsOf(failed.siteId, "site.provision")).toHaveLength(1);
+      });
+
+      it("a key used for another kind of request on the same site is refused, not answered with that request", async () => {
+        const created = await createKeyed(SITE, "create-key");
+        await run();
+        const siteId = created.body.data.siteId as string;
+        const move = await ownerChange(siteId, orgId, "create-key");
+        expect(move.status).toBe(409);
+        expect(move.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+        expect(await operationsOf(siteId, "site.reassign")).toEqual([]);
+
+        expect((await call("DELETE", `/v1/admin/sites/${siteId}`, adminToken, { confirmName: SITE.name }, "delete-key")).status).toBe(202);
+        const retry = await tryAgain(siteId, "delete-key");
+        expect(retry.status).toBe(409);
+        expect(retry.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+        expect(await auditRows("admin.site.retry")).toEqual([]);
+      });
     });
 
     it("admin Try again retries a failed setup", async () => {

@@ -1038,6 +1038,8 @@ export class ManagedSitesService {
     idempotencyKey?: string,
     onNew?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
+    const accepted = idempotencyKey ? await this.#acceptedUnderKey(siteId, idempotencyKey, ["site.reassign"]) : null;
+    if (accepted) return accepted;
     const from = await this.ownerOf(siteId);
     let redeployOnly = false;
     if (from === toOrganizationId) {
@@ -1084,6 +1086,9 @@ export class ManagedSitesService {
   /** Admin "Try again": a failed owner change newer than the setup is re-issued; otherwise the setup is retried. */
   public async adminRetry(siteId: string, actorId: string, idempotencyKey?: string, write?: SiteOperationWrite): Promise<ManagedSiteAccepted> {
     const db = this.dbClient.db;
+    // The state below changes once the first request is accepted: a repeat is answered before it is read.
+    const accepted = idempotencyKey ? await this.#acceptedUnderKey(siteId, idempotencyKey, ["site.reassign", "site.provision"]) : null;
+    if (accepted) return accepted;
     const owner = await this.ownerOf(siteId);
     const reassign = await latestSiteOperation(db, { siteId, kind: "site.reassign" });
     const provision = await latestSiteOperation(db, { siteId, kind: "site.provision" });
@@ -1212,6 +1217,24 @@ export class ManagedSitesService {
       );
     }
     return svc;
+  }
+
+  /**
+   * The operation of this site accepted under this key, if any, in whatever organization holds it now: an owner change
+   * rewrites the owner of the site's operations. A key of another kind of request is a conflict; a key of another site
+   * is not found here, so it reaches the enqueue's own conflict check.
+   */
+  async #acceptedUnderKey(siteId: string, idempotencyKey: string, kinds: readonly string[]): Promise<ManagedSiteAccepted | null> {
+    const [previous] = await this.dbClient.db
+      .select({ id: operations.id, kind: operations.kind })
+      .from(operations)
+      .where(and(eq(operations.resourceId, siteId), eq(operations.idempotencyKey, idempotencyKey)))
+      .limit(1);
+    if (!previous) return null;
+    if (!kinds.includes(previous.kind)) {
+      throw new ControlPlaneError("IDEMPOTENCY_CONFLICT", "This Idempotency-Key was already used for another request.");
+    }
+    return { siteId, operationId: previous.id };
   }
 
   /** The site.provision already accepted under this key, if any. */
