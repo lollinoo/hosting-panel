@@ -34,7 +34,6 @@ const ALLOWLIST = [
   "components/app-stacks/app-stack-list.tsx",
   "components/customer/site-databases.tsx",
   "components/customer/site-progress.tsx",
-  "components/customer/support-banner.tsx",
   "components/shared/operation-timeline.tsx",
   "components/ui/alert.tsx",
   "components/ui/badge.tsx",
