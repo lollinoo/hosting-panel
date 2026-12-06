@@ -649,19 +649,19 @@ export class SiteProvisioner {
       reads.answered(op.id);
     }
 
-    return db.transaction(async (tx) => {
-      const t = tx as unknown as HostingPanelDatabase;
-      const [row] = await tx.select().from(operations).where(eq(operations.id, op.id)).for("update");
-      // Settled or unlocked by hand since the pass read it: nothing of this pass is written.
-      if (row?.status !== "unknown") return "pending";
-      await failOpenSteps(t, op.id, SITE_OPERATION_INTERRUPTED);
-      await transitionOperation(t, op.id, "failed", {
-        errorCode: "OPERATION_INTERRUPTED",
-        errorMessage: SITE_OPERATION_INTERRUPTED,
-      });
-      await markSiteDegraded(t, op.resourceId);
-      return "settled";
-    });
+    // One transaction ends it, as every recovery does: the steps, the site and the operation, then the outbox settle and
+    // the `operation.recovered.failed` row that the worker runs as its last write (#427). An operation settled or
+    // unlocked by hand since the pass read it is refused by settleOperation: nothing of this pass is written.
+    const settled = await settleOperation(
+      db,
+      op.id,
+      { status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: SITE_OPERATION_INTERRUPTED },
+      async (tx) => {
+        await failOpenSteps(tx, op.id, SITE_OPERATION_INTERRUPTED);
+        await markSiteDegraded(tx, op.resourceId);
+      },
+    );
+    return settled ? "settled" : "pending";
   }
 
   async #settleFailure(

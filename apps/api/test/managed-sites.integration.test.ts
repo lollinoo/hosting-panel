@@ -18,6 +18,7 @@ import {
   serviceInstances,
   siteDatabases,
   sites,
+  sql,
   stackRevisions,
   users,
   type DatabaseClient,
@@ -584,6 +585,51 @@ describe("managed WordPress sites API", () => {
       expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
       expect((await getOp(operationId)).status).toBe("failed");
       expect((await siteRow(siteId)).status).toBe("degraded");
+    });
+
+    it("a setup failed by the read gets its steps, its site, its outbox settle and its row in the transaction that ends it, or none of them", async () => {
+      vi.spyOn(sim, "deployService").mockRejectedValueOnce(lost());
+      const { siteId, operationId } = await createAndRun();
+      const eventStatuses = async () =>
+        (await dbClient.db.select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${operationId}`)).map(
+          (e) => e.status,
+        );
+      const rows = async () =>
+        (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.targetId, operationId))).filter((a) =>
+          a.action.startsWith("operation.recovered"),
+        );
+      // The sweep leaves the event of an operation in doubt as it found it.
+      await dbClient.db
+        .update(outboxEvents)
+        .set({ status: "processing" })
+        .where(sql`${outboxEvents.payload}->>'operationId' = ${operationId}`);
+      const stepsBefore = await stepStatuses(operationId);
+      expect(await opRow(operationId)).toMatchObject({ status: "unknown" });
+
+      // The row that records the end cannot be written: the end is not written either, whole.
+      await dbClient.db.execute(
+        sql.raw(`CREATE FUNCTION hp_test_refuse_audit() RETURNS trigger AS $$
+          BEGIN IF NEW.action = 'operation.recovered.failed' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+      );
+      await dbClient.db.execute(
+        sql.raw("CREATE TRIGGER hp_test_refuse_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_refuse_audit()"),
+      );
+      const refused = await app.outboxWorker.recoverUnknownOperations();
+      expect(refused.recoveryErrors?.map((e) => e.operationId)).toEqual([operationId]);
+      expect(await opRow(operationId)).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await stepStatuses(operationId)).toEqual(stepsBefore);
+      expect((await siteRow(siteId)).status).toBe("deploying");
+      expect(await eventStatuses()).toEqual(["processing"]);
+      expect(await rows()).toHaveLength(0);
+
+      // The next pass ends it with all of it.
+      await dbClient.db.execute(sql.raw("DROP TRIGGER hp_test_refuse_audit ON audit_events"));
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+      expect(await opRow(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await stepStatuses(operationId)).filter((st) => st === "unknown" || st === "running" || st === "pending")).toEqual([]);
+      expect((await siteRow(siteId)).status).toBe("degraded");
+      expect(await eventStatuses()).toEqual(["failed"]);
+      expect((await rows()).map((a) => a.action)).toEqual(["operation.recovered.failed"]);
     });
 
     it("a delete whose answer is lost keeps the site in maintenance under its lock while the executor changes it, then fails it for the customer to delete again", async () => {
