@@ -10,6 +10,7 @@ import {
   listAppStackComponentHealth,
   listAppStacksLeftStopped,
   listAppStacksWatchedForAvailability,
+  listAppStacksWithOpenOperation,
   type AppStackComponentHealthRow,
   type DatabaseExecutor,
 } from "@hosting-panel/database";
@@ -22,7 +23,10 @@ export interface AppStackAlerts {
   readonly unseen: string[];
 }
 
-/** An application being changed, or one whose parts the observer has not read lately, is neither down nor over. */
+/**
+ * An application being changed (or stored `unknown` while an operation holds it), or one whose parts the observer has not
+ * read lately, is neither down nor over.
+ */
 const NOT_READABLE: ReadonlySet<AppStackStatus> = new Set(["unknown", "queued", "deploying", "starting", "stopping", "updating"]);
 
 /** Healthy now, but in trouble before and up for less than the quiet period: no reading since has ended the trouble. */
@@ -40,7 +44,10 @@ function isRecovering(c: AppStackComponentHealthRow, now: Date): boolean {
  *   grace a site gets, counted from the start of the trouble of its first part, which a part that flaps does not move
  *   (issue #361); a part that was in trouble counts as not healthy until it has been healthy for the quiet period of a
  *   site's container, so an alert that is open ends only then; or the application is stopped and the panel, not a person,
- *   left it so;
+ *   left it so. An application stored `unknown` that no operation holds (what an action whose outcome could not be read
+ *   leaves, until a person acts again) is judged by the health of its parts, as a stored `running` is, with the same
+ *   five-minute rule for a reading that is old (issue #413); while an operation holds it, or when every part of it reads `stopped`
+ *   (a stop whose outcome could not be read), it is neither down nor over;
  * - `app_certificate_expiring` and `app_certificate_not_issued`: the rule of a site's addresses, over the addresses of
  *   applications that are not deleted.
  * A deleted application raises nothing.
@@ -61,7 +68,17 @@ export async function readAppStackAlerts(db: DatabaseExecutor, now: Date): Promi
     const keys = rows.filter((c) => isRecovering(c, now)).map((c) => c.componentKey);
     if (keys.length > 0) recovering.set(stackId, new Set(keys));
   }
-  const shown = await appStackDisplayStatuses(db, watched, now, recovering);
+  // Stored `unknown` with no operation open: the observer keeps reading its parts and nothing else moves it out of `unknown`
+  // but the next action of a person, so its parts say whether it is down (issue #413). The page keeps showing `unknown`.
+  const unknown = watched.filter((stack) => stack.status === "unknown").map((stack) => stack.id);
+  const held = new Set(await listAppStacksWithOpenOperation(db, unknown));
+  // Not one whose every part reads `stopped`: that is how a stop ends (a part that crashes loops under its restart policy and
+  // reads unhealthy, not stopped), and the panel cannot tell a stop that was asked from a start that never ran, so it says nothing.
+  const allStopped = (id: string): boolean => {
+    const parts = components.get(id) ?? [];
+    return parts.length > 0 && parts.every((c) => c.health === "stopped");
+  };
+  const shown = await appStackDisplayStatuses(db, watched, now, recovering, new Set(unknown.filter((id) => !held.has(id) && !allStopped(id))));
   for (const stack of watched) {
     const status = shown.get(stack.id) ?? stack.status;
     if (status !== "failed" && status !== "degraded") {
