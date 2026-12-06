@@ -27,8 +27,21 @@ import { skipPasswordChange } from "./fixtures/password-change.js";
 import { issueCert, issuePki, type IssuedCert } from "./fixtures/tls-certgen.js";
 import { UNREADABLE_BODY, startUnreadableExecutor, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
-// The lock of the DNS provider row, seen from the transaction that takes it (#431): the hook runs first, in that transaction.
+// The lock of the DNS provider row and the lock of the TLS publish state, seen from the transaction that takes each
+// (#431): the hook runs first, in that transaction.
 let beforeProviderLock: ((tx: HostingPanelDatabase) => Promise<void>) | null = null;
+let beforeStateLock: ((tx: HostingPanelDatabase) => Promise<void>) | null = null;
+
+vi.mock("@hosting-panel/database", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@hosting-panel/database")>();
+  return {
+    ...actual,
+    lockTlsPublishState: async (...args: Parameters<typeof actual.lockTlsPublishState>) => {
+      await beforeStateLock?.(args[0] as unknown as HostingPanelDatabase);
+      return actual.lockTlsPublishState(...args);
+    },
+  };
+});
 
 vi.mock("../src/certificates/dns-provider.service.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/certificates/dns-provider.service.js")>();
@@ -183,6 +196,7 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
 
   afterEach(async () => {
     beforeProviderLock = null;
+    beforeStateLock = null;
     await executorServer?.stop();
     executorServer = null;
     await app.close();
@@ -973,6 +987,7 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
   // first writes a domain row.
   describe("the locks a certificate change takes when it settles (#431)", () => {
     const firstDomainWrite = async () => (await lockProbeRows(dbClient.db)).find((p) => p.tag === "domain write");
+    const stateLock = async () => (await lockProbeRows(dbClient.db)).find((p) => p.tag === "state lock");
 
     it("holds the site row and the publish state before it writes a domain row", async () => {
       const { versionId, certificateId } = await importCert(["hotel.it"]);
@@ -980,12 +995,16 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       const queued = await call("POST", `${certs()}/${certificateId}/versions/${versionId}/activate`, { domainIds: [id] });
       expect(queued.status).toBe(202);
       await installLockProbe(dbClient.db);
+      beforeStateLock = (tx) => probeLocks(tx, "state lock");
 
       await drain();
 
       expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
       expect(await domainRow("hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: versionId });
       expect(await firstDomainWrite()).toMatchObject({ sites: 1, state: true });
+      // The assignment check takes the site rows and then the publish state: a settle that took the state first would wait
+      // for it in a cycle.
+      expect(await stateLock()).toMatchObject({ sites: 1, state: false });
     });
 
     it("holds the rows of every site of a change that spans two sites", async () => {
@@ -998,11 +1017,13 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       const queued = await call("POST", `${certs()}/${certificateId}/versions/${versionId}/activate`, { domainIds: ids });
       expect(queued.status).toBe(202);
       await installLockProbe(dbClient.db);
+      beforeStateLock = (tx) => probeLocks(tx, "state lock");
 
       await drain();
 
       expect((await tlsOps())[0]).toMatchObject({ status: "succeeded" });
       expect(await firstDomainWrite()).toMatchObject({ sites: 2, state: true });
+      expect(await stateLock()).toMatchObject({ sites: 2, state: false });
     });
   });
 
