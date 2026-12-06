@@ -12,6 +12,26 @@
   --radius-lg: var(--radius);
   --font-sans: var(--font-instrument-sans, ui-sans-serif, system-ui, sans-serif);
   --font-mono: var(--font-jetbrains-mono, ui-monospace, monospace);
+
+  /* The type scale of DESIGN.md: size, line height, and the weight or letter spacing a role carries. */
+  --text-title: 1.625rem;
+  --text-title--line-height: 2rem;
+  --text-title--font-weight: 600;
+  --text-title--letter-spacing: -0.01em;
+  --text-subtitle: 0.90625rem;
+  --text-subtitle--line-height: 1.375rem;
+  --text-section: 0.9375rem;
+  --text-section--line-height: 1.375rem;
+  --text-section--font-weight: 600;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-table: 0.84375rem;
+  --text-table--line-height: 1.25rem;
+  --text-caption: 0.78125rem;
+  --text-caption--line-height: 1.125rem;
+  --text-label: 0.75rem;
+  --text-label--line-height: 1rem;
+  --text-label--font-weight: 500;
 }
 
 :root {

@@ -40,6 +40,12 @@ export function mix(colour: string, percent: number, over: string | Rgb): Rgb {
   return blend(opaque(colour), percent / 100, opaque(over));
 }
 
+/** `#RRGGBB` in capitals: each channel rounded to the nearest integer and clamped to 0..255. The one place a blend is rounded, when it is written into the CSS. */
+export function toHex(rgb: Rgb): string {
+  const channel = (v: number) => Math.min(255, Math.max(0, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${rgb.map(channel).join("").toUpperCase()}`;
+}
+
 function luminance([r, g, b]: Rgb): number {
   const lin = (v: number) => {
     const c = v / 255;

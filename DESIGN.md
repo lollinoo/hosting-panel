@@ -16,13 +16,15 @@ Where each part lives:
 |---|---|
 | Colour values, the only place a colour is written | `apps/web/src/theme/tokens.ts` |
 | Generated CSS: the variables, the Tailwind colours, the `dark` variant | `apps/web/src/app/tokens.css` (generated, never edited by hand) |
-| Radius, font stacks, page ground | `apps/web/src/app/globals.css` |
-| Contrast maths | `apps/web/src/theme/contrast.ts` |
+| Radius, font stacks, the type scale, page ground | `apps/web/src/app/globals.css` |
+| Class merger `cn`, which knows the type scale | `apps/web/src/lib/utils.ts` |
+| Contrast maths, and `toHex`, which writes a blended colour as a hex | `apps/web/src/theme/contrast.ts` |
 | Theme choice | `apps/web/src/theme/theme.ts`, `apps/web/src/theme/server.ts`, `apps/web/src/theme/provider.tsx` |
 | Theme menu | `apps/web/src/components/shared/theme-menu.tsx` |
 | Fonts | `apps/web/src/app/fonts.ts`, `apps/web/src/fonts/README.md` |
 | Snapshot of the generated CSS | `apps/web/test/theme-tokens.test.ts` |
 | Contrast test | `apps/web/test/theme-contrast.test.ts` |
+| Type scale and `cn` test | `apps/web/test/type-scale.test.ts` |
 | Raw-colour test | `apps/web/test/raw-colours.test.ts` |
 
 ## Principles
@@ -77,6 +79,7 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#FFFFFF` | Text on a destructive button |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(21, 24, 29, 0.45)` | The dimmed page behind a dialog |
 
 ### Dark theme
 
@@ -109,6 +112,7 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#0D1526` | Text on a destructive button |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(5, 7, 10, 0.7)` | The dimmed page behind a dialog |
 
 ### Accent
 
@@ -118,7 +122,7 @@ The administrator picks one accent, and each accent has a light and a dark value
 |---|---|---|---|
 | `accent` | `bg-accent`, `text-accent`, `ring-accent` | `--hp-accent` | The accent colour, and the focus ring. |
 | `on-accent` | `text-on-accent` | `--hp-on-accent` | Text on a surface filled with the accent. |
-| `accent-soft` | `bg-accent-soft` | `--hp-accent-soft` | The accent at 10 % (light) or 14 % (dark) over `surface`: the current nav row. It is computed with `color-mix`. |
+| `accent-soft` | `bg-accent-soft` | `--hp-accent-soft` | The accent at 10 % (light) or 14 % (dark) over `surface`: the current nav row. It is computed in `token-css.ts` as a hex, once for each accent in each theme, so `tokens.css` holds no `color-mix`. |
 
 The accent pairs. Each pair meets 4.5:1 for text on the accent and for the accent as link text on `surface` and `bg`, in its theme.
 
@@ -152,7 +156,8 @@ The words in the third column are the examples the design gives. Which tone each
 - **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
 - **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
 - **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
-- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent and `text` on `accent-soft`.
+- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent and `text` on `accent-soft` (the hex `tokens.css` declares).
+- **`overlay` has no pair.** It is a dimmed ground with no text on it, so the test only checks that it is a colour it can read.
 - **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
 - **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`). The test holds `accent` to at least 3:1 against `surface`, `bg`, `chrome`, `surface-2` and `hover`, for each of the four accents in each theme. On `surface`, `bg` and `chrome` the accent pairs above, at 4.5:1, already cover it. `surface-2` and `hover` have their own pairs at 3:1.
 
@@ -162,7 +167,7 @@ The test reads values written as `#RRGGBB` or `rgba(r, g, b, a)` and refuses any
 
 ### How to change a token
 
-1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, in the same position in each, because `apps/web/test/theme-contrast.test.ts` asserts that each palette's keys are in `TOKEN_NAMES` order. A new text or edge token also needs its pairs in that test.
+1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, in the same position in each, because `apps/web/test/theme-contrast.test.ts` asserts that each palette's keys are in `TOKEN_NAMES` order. A new text or edge token also needs its pairs in that test. `accent-soft` is not written by hand: `token-css.ts` computes it from the accent, `ACCENT_SOFT_PERCENT` and the theme's `surface`, so changing any of those and regenerating updates it.
 2. Regenerate the CSS: `corepack pnpm exec vitest run apps/web/test/theme-tokens.test.ts -u`. This rewrites `apps/web/src/app/tokens.css`. Never edit that file by hand.
 3. Run `corepack pnpm exec vitest run apps/web/test/theme-contrast.test.ts` and keep it green. When a pair fails, change the value, not the test.
 4. Update this file in the same pull request: the tables above, and anything else that names the token.
@@ -212,7 +217,7 @@ Status: built in step 1. The sidebar footer placement is planned for the shell s
 
 ## Type
 
-Status: the families are built in step 1. The weights and the scale are a target, applied as the components and the pages are restyled.
+Status: the families are built in step 1, and the scale classes in step 2. The weights are a target, applied as the components and the pages are restyled.
 
 - **Families.** Instrument Sans for everything, and JetBrains Mono for machine values and the terminal.
   - Both are loaded with `next/font/local` in `apps/web/src/app/fonts.ts`, from files in `apps/web/src/fonts/`. They are served by the panel itself, and the browser asks no other host for them.
@@ -220,18 +225,21 @@ Status: the families are built in step 1. The weights and the scale are a target
   - `apps/web/src/fonts/README.md` gives each file's upstream source and SHA-256, and `apps/web/test/fonts.test.ts` checks them. A new font or other web asset needs the owner's approval first.
   - Use `font-sans` and `font-mono`. The fallback is the system UI stack, and the system monospace stack for mono.
 - **Weights (the target).** Instrument Sans 400, 500 and 600. JetBrains Mono 400 and 500. The files are variable fonts and cover more weights, but the system will use only these. Pages still use 700 (`font-bold`, and one `font-extrabold` on the HP mark, which renders at 700) until each page is restyled.
-- **Scale** (size in px, weight):
+- **Scale.** Seven classes, declared in the `@theme` block of `apps/web/src/app/globals.css`. Each sets the size and the line height, and the weight and letter spacing where the role has them, so a text needs only the class. A `font-*` class written after it still wins.
 
-| Role | Size and weight |
-|---|---|
-| Page title | 26, 600, letter spacing -0.01em |
-| Page subtitle | 14.5, 400 |
-| Section title | 15, 600 |
-| Body | 14, 400 |
-| Table | 13.5, 400 |
-| Caption | 12.5 to 13, 400 |
-| Sidebar group label | 12, 500 |
-| Mono | 12 to 13.5 |
+| Role | Class | Size | Line height | Weight | Letter spacing |
+|---|---|---|---|---|---|
+| Page title | `text-title` | 26 px (`1.625rem`) | 32 px (`2rem`) | 600 | -0.01em |
+| Page subtitle | `text-subtitle` | 14.5 px (`0.90625rem`) | 22 px (`1.375rem`) | not set: 400 | not set |
+| Section title | `text-section` | 15 px (`0.9375rem`) | 22 px (`1.375rem`) | 600 | not set |
+| Body | `text-body` | 14 px (`0.875rem`) | 20 px (`1.25rem`) | not set: 400 | not set |
+| Table | `text-table` | 13.5 px (`0.84375rem`) | 20 px (`1.25rem`) | not set: 400 | not set |
+| Caption | `text-caption` | 12.5 px (`0.78125rem`) | 18 px (`1.125rem`) | not set: 400 | not set |
+| Label (sidebar group label) | `text-label` | 12 px (`0.75rem`) | 16 px (`1rem`) | 500 | not set |
+
+- **Where a weight is not set, the text takes the weight it inherits,** which is 400 on the page body.
+- **Mono has no class of its own.** Machine values use `font-mono` with the size class that fits the text around them, which puts them between 12 and 13.5 px.
+- **`cn` knows the scale.** tailwind-merge reads any `text-<name>` it does not know as a text colour, so `cn("text-section", "text-muted")` would drop the size, and `cn("text-sm", "text-body")` would keep both sizes. `cn` in `apps/web/src/lib/utils.ts` is built with the seven names as font sizes. It keeps `text-section text-muted` together, and in `cn("text-sm", "text-body")` the last size wins. A new name goes in `globals.css` and in that list, and `apps/web/test/type-scale.test.ts` checks both.
 
 - **Monospace only for machine values:** identifiers, addresses, versions and the terminal. Labels and headings are never monospace.
 - **Sentence case everywhere.** No all-caps labels, and no labels above headings.
