@@ -30,6 +30,8 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
     DropdownMenuItem: pass,
     DropdownMenuLabel: pass,
     DropdownMenuSeparator: () => null,
+    DropdownMenuRadioGroup: pass,
+    DropdownMenuRadioItem: pass,
   };
 });
 
@@ -85,6 +87,8 @@ const answer = (byPath: Record<string, unknown>) =>
   fetchUpstream.mockImplementation(async (path: string) => byPath[path] ?? fail(404, "NOT_FOUND"));
 const reads = () => fetchUpstream.mock.calls.map(([p]) => String(p));
 const hrefs = (h: string) => [...h.matchAll(/<a[^>]*href="([^"]*)"[^>]*>/g)].map((m) => m[1]!);
+// The bar's menus in page order: the switcher (when there is one), the theme menu, the account menu.
+const menus = (h: string) => h.split("data-menu").slice(1);
 const rowLinks = (h: string) => hrefs(h).filter((x) => x.startsWith("/sites/") || /^\/apps\/(?!new)/.test(x));
 
 beforeEach(() => {
@@ -195,10 +199,10 @@ describe("the switcher — every combination of the site read and the stack read
     const expected = [...(s === "ok" ? ["/sites/s1"] : []), ...(k === "ok" ? ["/apps/k1"] : [])];
     if (expected.length === 0) {
       expect(h).not.toContain(en.shell.switchSite); // nothing to switch between
-      expect(h.match(/data-menu/g)).toHaveLength(1); // the account menu only
+      expect(menus(h)).toHaveLength(2); // the theme menu and the account menu, no switcher
       return;
     }
-    const menu = h.slice(h.indexOf("data-menu"), h.lastIndexOf("data-menu"));
+    const menu = menus(h)[0]!; // the switcher's menu
     expect([...menu.matchAll(/href="([^"]+)"/g)].map((x) => x[1])).toEqual([...expected, "/apps/new"]);
   });
 
@@ -206,7 +210,7 @@ describe("the switcher — every combination of the site read and the stack read
     mockData.getSites.mockResolvedValue(null);
     answer({ [STACKS]: ok([BOARD, stack("k2", "Alpha")]) });
     const h = html(await CustomerLayout({ children: child }));
-    const menu = h.slice(h.indexOf("data-menu"), h.lastIndexOf("data-menu"));
+    const menu = menus(h)[0]!; // the switcher's menu
     expect([...menu.matchAll(/href="([^"]+)"/g)].map((x) => x[1])).toEqual(["/apps/k2", "/apps/k1", "/apps/new"]);
   });
 });

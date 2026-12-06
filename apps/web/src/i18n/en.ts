@@ -11,6 +11,10 @@ export const en: Messages = {
     language: "Language",
     italian: "Italiano",
     english: "English",
+    theme: "Theme",
+    themeSystem: "System",
+    themeLight: "Light",
+    themeDark: "Dark",
   },
   login: {
     title: "Sign in",

@@ -36,6 +36,8 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
     DropdownMenuItem: pass,
     DropdownMenuLabel: pass,
     DropdownMenuSeparator: () => null,
+    DropdownMenuRadioGroup: pass,
+    DropdownMenuRadioItem: pass,
   };
 });
 
@@ -85,6 +87,8 @@ const answer = (byPath: Record<string, unknown>) =>
   fetchUpstream.mockImplementation(async (path: string) => byPath[path] ?? fail(404, "NOT_FOUND"));
 const reads = () => fetchUpstream.mock.calls.map(([p]) => String(p));
 const anchor = (h: string, href: string) => h.match(new RegExp(`<a[^>]*href="${href.replace(/[/?]/g, "\\$&")}"[^>]*>`))?.[0];
+// The bar's menus in page order: the switcher (when there is one), the theme menu, the account menu.
+const menus = (h: string) => h.split("data-menu").slice(1);
 const entry = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>([^<]*)<\/a>/);
 const LOGO = /<a[^>]*href="\/apps"[^>]*><span[^>]*>HP<\/span>/;
 const bar = (apps?: readonly AppLink[]) => html(createElement(CustomerTopBar, { apps, userName: "Someone", csrfToken: "csrf" }));
@@ -192,7 +196,7 @@ describe("top bar", () => {
     ];
     const h = bar(apps);
     expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.yourSites}"`);
-    const menu = h.slice(h.indexOf("data-menu"), h.lastIndexOf("data-menu")); // the switcher's menu, before the account menu
+    const menu = menus(h)[0]!; // the switcher's menu, before the theme and account menus
     expect(menu).toMatch(/href="\/sites\/s1"[^>]*><span[^>]*>Blog<\/span><span[^>]*>WordPress<\/span><\/a>/);
     expect(menu).toMatch(/href="\/apps\/k1"[^>]*><span[^>]*>Notes board<\/span><span[^>]*>Notes<\/span><\/a>/);
     expect(menu).toMatch(/href="\/sites\/s2"[^>]*><span[^>]*>Legacy<\/span><\/a>/);
@@ -223,7 +227,7 @@ describe("top bar", () => {
   it("hides the switcher when there is no application", () => {
     const h = bar([]);
     expect(h).not.toContain(en.shell.switchSite);
-    expect(h.match(/data-menu/g)).toHaveLength(1); // the account menu only
+    expect(menus(h)).toHaveLength(2); // the theme menu and the account menu, no switcher
   });
 });
 

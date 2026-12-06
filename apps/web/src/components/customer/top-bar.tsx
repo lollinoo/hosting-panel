@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LanguageSwitch } from "@/components/shared/language-switch";
+import { ThemeMenu } from "@/components/shared/theme-menu";
 import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
 import { useMessages } from "@/i18n/provider";
 
@@ -89,6 +90,7 @@ export function CustomerTopBar({ apps = [], userName, csrfToken }: { apps?: read
         </Button>
         <AppSwitcher apps={apps} />
         <div className="ml-auto flex items-center gap-4">
+          <ThemeMenu />
           <LanguageSwitch csrfToken={csrfToken} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
