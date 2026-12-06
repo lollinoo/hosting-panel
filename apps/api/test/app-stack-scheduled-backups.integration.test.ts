@@ -22,6 +22,7 @@ import {
   getPolicy,
   inArray,
   insertS3Target,
+  markAppStackBackupSchedule,
   operations,
   resourceQuotas,
   rolePermissions,
@@ -35,6 +36,7 @@ import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retenti
 import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { CONTROL_PLANE_CONFIG_TOKEN, type ControlPlaneRuntimeConfig } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, APP_TEST_MASTER_KEY, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 // ADR-0038 K12 through HTTP and the scheduler's tick: the switch of an application, the nightly phase that queues one
@@ -854,6 +856,107 @@ describe("application backups every night (ADR-0038 K12)", () => {
       expect(h.sim.backupState.appStackSnapshots(stackId)).toHaveLength(0);
       // A deleted application is not saved by any night.
       expect(await nightlyOps(stackId)).toHaveLength(1);
+    });
+  });
+
+  describe("the switch is read again when the night queues (issue #407)", () => {
+    const due = (stackId: string) => ({ stackId, organizationId: h.a.orgId, status: "running" as const });
+    const queueOf = () =>
+      h.app.nestApp.get(AppStackNightlyBackupsService) as unknown as {
+        queue(due: { stackId: string; organizationId: string; status: AppStackStatus }, runDay: string): Promise<string>;
+      };
+    const summaries = async (date: string) =>
+      (await db().select().from(auditEvents).where(eq(auditEvents.action, "backups.app_nightly_run"))).filter((row) => (row.details as Json).date === date);
+
+    it("an application switched off while the night asks its destination is not stopped, saved or recorded", async () => {
+      const stackId = await running("spenta-nella-notte");
+      await on(stackId);
+      const original = h.sim.backups.bind(h.sim);
+      let asked = 0;
+      // The customer turns the switch off while the night checks the room at the destination, after the list was read.
+      const spy = vi.spyOn(h.sim, "backups").mockImplementation(async (request) => {
+        if ((request as { action?: string }).action === "test") {
+          asked += 1;
+          await off(stackId);
+        }
+        return original(request);
+      });
+      try {
+        await scheduler().tick(night(60));
+      } finally {
+        spy.mockRestore();
+      }
+      expect(asked).toBeGreaterThan(0);
+      expect(await nightlyOps(stackId)).toHaveLength(0);
+      expect((await opsOf(stackId)).filter((op) => op.kind === "stack.backup")).toHaveLength(0);
+      expect(await rowsOf(stackId)).toHaveLength(0);
+      expect(await audits("app.stack.backup.scheduled", stackId)).toHaveLength(0);
+      expect((await stackRow(stackId)).status).toBe("running");
+      expect((await schedule(stackId)).body.data.enabled).toBe(false);
+      expect(await skipOf(stackId)).toBeNull();
+    });
+
+    it("queues nothing for a switch that is off, or for an application the night has already marked", async () => {
+      const stackId = await running("chiusa-in-coda");
+      await on(stackId);
+      const runDay = day(night(63));
+
+      // Off: the list that named the application is stale.
+      await off(stackId);
+      expect(await queueOf().queue(due(stackId), runDay)).toBe("closed");
+      expect(await opsOf(stackId).then((ops) => ops.filter((op) => op.kind === "stack.backup"))).toHaveLength(0);
+      expect(await audits("app.stack.backup.scheduled", stackId)).toHaveLength(0);
+      expect((await stackRow(stackId)).status).toBe("running");
+
+      // On again, and another process has dealt with the day already: it is not queued a second time.
+      await on(stackId);
+      expect(await markAppStackBackupSchedule(db(), { stackId, runDay, skip: null })).toBe(true);
+      expect(await queueOf().queue(due(stackId), runDay)).toBe("closed");
+      expect(await nightlyOps(stackId)).toHaveLength(0);
+      expect(await audits("app.stack.backup.scheduled", stackId)).toHaveLength(0);
+      expect((await stackRow(stackId)).status).toBe("running");
+
+      // Control: the next night, with the switch on, the same call queues it.
+      expect(await queueOf().queue(due(stackId), day(night(64)))).toBe("queued");
+      expect(await nightlyOps(stackId)).toHaveLength(1);
+      expect(await audits("app.stack.backup.scheduled", stackId)).toHaveLength(1);
+      await settle(stackId);
+      await off(stackId);
+    });
+
+    it("a switch turned off after the backup is queued leaves that backup as it is", async () => {
+      const stackId = await running("spenta-dopo");
+      await on(stackId);
+      await scheduler().tick(night(62));
+      expect(await nightlyOps(stackId)).toHaveLength(1);
+      await off(stackId);
+      expect(await nightlyOps(stackId)).toHaveLength(1);
+      expect(await audits("app.stack.backup.scheduled", stackId)).toHaveLength(1);
+      expect(await settle(stackId)).toBe("running");
+      expect(await rowsOf(stackId)).toMatchObject([{ kind: "scheduled", status: "succeeded" }]);
+    });
+
+    it("two processes that finish the night together write one summary row", async () => {
+      const stackId = await running("riepilogo-doppio");
+      // The sites' run of the night is over and nothing is due: the application is marked by hand, as the night would.
+      await scheduler().tick(night(61));
+      await on(stackId);
+      const runDay = day(night(61));
+      expect(await markAppStackBackupSchedule(db(), { stackId, runDay, skip: "no_data" })).toBe(true);
+      expect(await summaries(runDay)).toHaveLength(0);
+
+      // Two instances do not share the memory of the run day they have settled: as two API processes do not.
+      const config = h.app.nestApp.get<ControlPlaneRuntimeConfig>(CONTROL_PLANE_CONFIG_TOKEN);
+      const processes = [new AppStackNightlyBackupsService(h.dbClient, config, h.sim), new AppStackNightlyBackupsService(h.dbClient, config, h.sim)];
+      await Promise.all(processes.map((phase) => phase.run()));
+
+      const rows = await summaries(runDay);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.details).toEqual({ date: runDay, queued: 0, skipped: 1, reasons: { no_data: 1 } });
+      // A later pass of either adds nothing.
+      await Promise.all(processes.map((phase) => phase.run()));
+      expect(await summaries(runDay)).toHaveLength(1);
+      await off(stackId);
     });
   });
 });

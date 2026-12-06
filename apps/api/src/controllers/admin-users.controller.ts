@@ -359,8 +359,12 @@ export class AdminUsersController {
     if (user.platformRole === "infrastructure_admin") {
       throw new ControlPlaneError("PERMISSION_DENIED", "Server admin passwords can only be reset from the CLI.");
     }
-    const { temporaryPassword } = await resetUserPassword(this.dbClient.db, { email: user.email });
-    await this.authz.recordAudit(auth, req, { action: "admin.user.reset_password", targetType: "user", targetId: userId });
+    // The new password, the end of the sessions and both audit rows (the helper's and the administrator's) stand or fall together.
+    const { temporaryPassword } = await this.dbClient.db.transaction(async (tx) => {
+      const reset = await resetUserPassword(tx, { email: user.email });
+      await this.authz.recordAudit(auth, req, { action: "admin.user.reset_password", targetType: "user", targetId: userId }, tx);
+      return reset;
+    });
     return { data: { temporaryPassword } };
   }
 
@@ -372,8 +376,10 @@ export class AdminUsersController {
     if (user.platformRole === "infrastructure_admin") {
       throw new ControlPlaneError("PERMISSION_DENIED", "Server admin TOTP can only be reset from the CLI.");
     }
-    await resetUserTotp(this.dbClient.db, this.config.secretsMasterKey, { email: user.email });
-    await this.authz.recordAudit(auth, req, { action: "admin.user.reset_totp", targetType: "user", targetId: userId });
+    await this.dbClient.db.transaction(async (tx) => {
+      await resetUserTotp(tx, this.config.secretsMasterKey, { email: user.email });
+      await this.authz.recordAudit(auth, req, { action: "admin.user.reset_totp", targetType: "user", targetId: userId }, tx);
+    });
   }
 
   @Patch("users/:userId")
