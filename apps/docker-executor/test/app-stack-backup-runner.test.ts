@@ -7,6 +7,7 @@ import { AppStackFileOps } from "../src/app-stack-file-ops.js";
 import { AppStackEngine, type AppStackDockerRequest } from "../src/app-stacks/index.js";
 import {
   BACKUP_RESTORE_FETCH_TIMEOUT_MS,
+  BACKUPS_TIMEOUT_MS,
   BackupRunner,
   DockerEngineSocketAdapter,
   type BackupRunnerDeps,
@@ -133,7 +134,7 @@ const volumeView = (key: string, over: Record<string, unknown> = {}, stackId = S
   ...over,
 });
 
-async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
+async function setup(opts?: { steps?: (name: string) => StepBehavior; now?: () => number }) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "hp-runner-stack-"));
   cleanups.push(() => rm(tmp, { recursive: true, force: true }));
   const secretsRootDir = path.join(tmp, "secrets");
@@ -268,6 +269,7 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     panelDumpDir,
     sharedDbDataDir: path.join(tmp, "mariadb-data"),
     fetch: fetchSpy as unknown as typeof globalThis.fetch,
+    ...(opts?.now === undefined ? {} : { now: opts.now }),
     localRepoRoot: root,
     localTargetStatfs: async () => ({
       bsize: 1n,
@@ -522,6 +524,63 @@ describe("the check before a copy or a restore of an application (ADR-0038 K4)",
       await expect(env.runner.run(req as BackupsIpcRequest)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     }
     expect(env.requests).toEqual([]);
+  });
+});
+
+describe("the time the checks before a copy or a restore may take (#434)", () => {
+  // The API waits BACKUPS_TIMEOUT_MS for the answer of a start and reads a lost answer as "the job may have started":
+  // the executor refuses a start whose checks left less than 5 s of that wait, so a lost answer never hides a job.
+  const BUDGET_MS = BACKUPS_TIMEOUT_MS - 5_000;
+  const starts: Array<[string, (n: number) => CopyRequest | RestoreRequest]> = [
+    ["copy", (n) => copyReq(OP(n))],
+    ["restore", (n) => restoreReq(OP(n, "-apply"))],
+  ];
+
+  /** A runner on a clock the test moves, and, for a restore, the safety copy it needs. */
+  async function slowEnv(kind: string) {
+    const clock = { ms: Date.parse("2026-12-01T10:00:00Z") };
+    const env = await setup({ steps: upStep, now: () => clock.ms });
+    if (kind === "restore") await copied(env, 90);
+    return { env, clock };
+  }
+
+  /** The request, with its first look at the application's containers taking `usedMs` (the Docker call is slow). */
+  async function afterSlowChecks(env: Env, clock: { ms: number }, req: CopyRequest | RestoreRequest, usedMs: number) {
+    const slow = env.gate(/^GET \/containers\/json/);
+    const answer = env.runner.run(req).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await slow.reached;
+    clock.ms += usedMs;
+    slow.release();
+    return answer;
+  }
+
+  it.each(starts)("refuses a %s whose checks used more than the API's wait minus 5 s, and starts nothing", async (kind, make) => {
+    const { env, clock } = await slowEnv(kind);
+    const answer = await afterSlowChecks(env, clock, make(90), BUDGET_MS + 1);
+    expect(answer).toMatchObject({ ok: false, error: { code: "DOCKER_ENGINE_UNAVAILABLE" } });
+    expect(env.created).toEqual([]);
+    expect(await readdir(env.secretsRootDir)).toEqual([]);
+    // No job was recorded: a status read says what a lost answer must always mean, that nothing started.
+    await expect(env.runner.run({ action: "status", jobId: make(90).jobId })).resolves.toMatchObject({ state: "unknown" });
+    // The lane and the slot are free: two jobs of two applications are both accepted at once (the executor holds two slots).
+    const [again, other] = await Promise.all([
+      env.runner.run(copyReq(OP(91))),
+      env.runner.run(copyReq(OP(92), { stackId: OTHER_STACK, volumeKeys: ["data"] })),
+    ]);
+    expect(again).toMatchObject({ state: "running" });
+    expect(other).toMatchObject({ state: "running" });
+    await expect(settled(env.runner, OP(91))).resolves.toMatchObject({ state: "succeeded" });
+    await expect(settled(env.runner, OP(92))).resolves.toMatchObject({ state: "succeeded" });
+  });
+
+  it.each(starts)("starts a %s whose checks used the API's wait minus 5 s, as before", async (kind, make) => {
+    const { env, clock } = await slowEnv(kind);
+    const answer = await afterSlowChecks(env, clock, make(90), BUDGET_MS);
+    expect(answer).toMatchObject({ ok: true, value: { state: "running" } });
+    await expect(settled(env.runner, make(90).jobId)).resolves.toMatchObject({ state: "succeeded" });
   });
 });
 

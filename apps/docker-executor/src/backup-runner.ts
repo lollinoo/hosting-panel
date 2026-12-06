@@ -121,6 +121,7 @@ import {
   buildPanelRepoContainerPayload,
   buildPanelUploadContainerPayload,
 } from "./panel-jobs.js";
+import { BACKUPS_TIMEOUT_MS } from "./client.js";
 import { demuxDockerLogStream, readJobStdout } from "./docker-logs.js";
 import {
   guardLocalTarget,
@@ -144,6 +145,14 @@ export const DEFAULT_BACKUP_NETWORK_NAME = "hp_backup_net" as const;
 export const DEFAULT_BACKUP_WORK_DIR = "/var/lib/hosting-panel/backups" as const;
 export const DEFAULT_PANEL_DUMP_DIR = "/var/lib/hosting-panel/panel-dump" as const;
 export const DEFAULT_BACKUP_LOCAL_ROOT = "/var/lib/hosting-panel/local-repos" as const;
+
+/**
+ * How long the checks before the copy or the restore of an application may take (#434). The API waits
+ * `BACKUPS_TIMEOUT_MS` for the answer of that start and reads a lost answer as "the job may have started". A start whose
+ * checks used more than this is refused, whatever they found, so a lost answer never hides a job that starts later:
+ * 5 s are left for the answer to travel.
+ */
+const APP_STACK_START_CHECKS_BUDGET_MS = BACKUPS_TIMEOUT_MS - 5_000;
 
 /** Directories a disaster-recovery repository (`--local-repo`) may never live in or above. */
 const LOCAL_REPO_DENYLIST = ["/etc", "/proc", "/sys", "/dev", "/run", "/boot", "/root", "/var/lib/docker"] as const;
@@ -3162,6 +3171,7 @@ export class BackupRunner {
         // The lane is taken before the check: no start of the stack engine can come between the check and the job.
         const lane = appStackBackupLane(request.stackId);
         this.takeJobLane(lane);
+        const checksStartedAtMs = this.nowMs();
         try {
           // Read before the first await: a file operation that began earlier is seen here, one that comes later finds
           // the lane taken (ADR-0045).
@@ -3171,6 +3181,12 @@ export class BackupRunner {
           await this.deps.appFiles?.removeIdleHelpers(request.stackId);
           await this.assertAppStackAtRest(request.stackId, request.organizationId, request.volumeKeys);
           if (request.action === "stackRestore") this.assertAppStackSafetyCopy(request);
+          // No job is recorded yet, so an API that stopped waiting reads `unknown` and closes the operation as
+          // interrupted: the job must not start after that. The refusal gives the lane and the slot back (below), and
+          // DOCKER_ENGINE_UNAVAILABLE is what the API reads as "nothing started": the operation fails, it is not parked.
+          if (this.nowMs() - checksStartedAtMs > APP_STACK_START_CHECKS_BUDGET_MS) {
+            throw new ExecutorCodedError("The checks before the job took too long, so it was not started", "DOCKER_ENGINE_UNAVAILABLE");
+          }
         } catch (err) {
           this.activeSiteIds.delete(lane);
           this.activeJobCount = Math.max(0, this.activeJobCount - 1);
