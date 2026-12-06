@@ -134,17 +134,25 @@ export async function removeCustomerTransactional(
   }
 
   // A server administrator who also holds a membership keeps the account: their rights are not this customer's.
+  // Lock order, as in usePasswordResetToken (the user row first, then the sessions): the user row of every person whose
+  // sessions end here, in id order, before the first session write (so a reset confirm of one of them, which holds the row
+  // and then ends the sessions, and a second removal that shares a person, wait for this one and never deadlock with it),
+  // then the users disabled, then the sessions. NO KEY UPDATE conflicts with the reset's FOR UPDATE and is what the write that
+  // disables takes anyway; it does not block the key share a new session row takes on the user row.
   const people =
     memberUserIds.length === 0
       ? []
-      : (await tx.select({ id: users.id }).from(users).where(and(inArray(users.id, memberUserIds), isNull(users.platformRole)))).map((u) => u.id);
+      : (
+          await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(and(inArray(users.id, memberUserIds), isNull(users.platformRole)))
+            .orderBy(users.id)
+            .for("no key update")
+        ).map((u) => u.id);
   const now = new Date();
   let disabledUserIds: string[] = [];
   if (people.length > 0) {
-    await tx
-      .update(userSessions)
-      .set({ revokedAt: now })
-      .where(and(inArray(userSessions.userId, people), isNull(userSessions.revokedAt)));
     // The memberships of this customer are gone: what is left is the person's other customers, the live ones.
     const stay = await tx
       .select({ id: memberships.userId })
@@ -156,6 +164,10 @@ export async function removeCustomerTransactional(
     if (disabledUserIds.length > 0) {
       await tx.update(users).set({ userStatus: "disabled", updatedAt: now }).where(inArray(users.id, disabledUserIds));
     }
+    await tx
+      .update(userSessions)
+      .set({ revokedAt: now })
+      .where(and(inArray(userSessions.userId, people), isNull(userSessions.revokedAt)));
   }
   await tx.update(organizations).set({ deletedAt: now, updatedAt: now }).where(eq(organizations.id, orgId));
   return { organizationName: org.name, memberUserIds, disabledUserIds };

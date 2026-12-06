@@ -240,9 +240,12 @@ export class SiteDomainsService {
     audit?: DomainAudit,
   ): Promise<{ changed: boolean; data: SiteDomainsDto }> {
     await this.#site(siteId, organizationId);
-    // The domain row is locked, so the reconciler cannot move it between the read and the write.
+    // The DNS provider row comes first (DNS-01 only), then the domain row: the order the enqueue and the settle of a
+    // certificate change keep (#431), so a switch and a settle that both want the provider and the row never wait for
+    // each other. The domain row is locked, so the reconciler cannot move it between the read and the write.
     const changed = await this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
+      const providerSetUp = challenge === "dns-01" ? await lockDnsProviderRow(t) : true;
       const [row] = await t
         .select()
         .from(domains)
@@ -250,7 +253,7 @@ export class SiteDomainsService {
         .for("update");
       if (!row) throw notFound();
       if (row.certChallenge === challenge) return false;
-      if (challenge === "dns-01" && !(await lockDnsProviderRow(t))) {
+      if (!providerSetUp) {
         const message = "Set up a DNS provider first.";
         throw new ControlPlaneError("VALIDATION_ERROR", message, { details: [{ message, reason: "dns_provider_missing" }] });
       }

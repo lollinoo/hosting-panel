@@ -9,13 +9,29 @@ import {
   sql,
   upsertDnsProviderSettings,
   type DatabaseClient,
+  type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { installLockProbe, lockProbeRows, probeLocks } from "./fixtures/lock-probe.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
+
+// The lock of the DNS provider row, seen from the transaction that takes it (#431): the hook runs first, in that transaction.
+let beforeProviderLock: ((tx: HostingPanelDatabase) => Promise<void>) | null = null;
+
+vi.mock("../src/certificates/dns-provider.service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/certificates/dns-provider.service.js")>();
+  return {
+    ...actual,
+    lockDnsProviderRow: async (...args: Parameters<typeof actual.lockDnsProviderRow>) => {
+      await beforeProviderLock?.(args[0]);
+      return actual.lockDnsProviderRow(...args);
+    },
+  };
+});
 
 const KEY = Buffer.alloc(32, 7);
 const PW = "correct horse battery";
@@ -192,6 +208,7 @@ describe("per-domain certificate challenge", () => {
   });
 
   afterEach(async () => {
+    beforeProviderLock = null;
     await app.close();
     await dbClient.close();
   });
@@ -214,6 +231,31 @@ describe("per-domain certificate challenge", () => {
     const back = await patch(siteId, "http-01");
     expect(back.status).toBe(200);
     expect(back.body.data.domains[0].challenge).toBe("http-01");
+  });
+
+  it("takes the provider row before the domain row, and the switch and the clear still refuse each other (#431)", async () => {
+    const siteId = await createAndRun();
+    await saveProvider();
+    await installLockProbe(dbClient.db);
+    beforeProviderLock = (tx) => probeLocks(tx, "provider lock");
+
+    expect((await patch(siteId, "dns-01")).status).toBe(200);
+
+    // The enqueue and the settle of a certificate change take the provider row first: a switch that holds the domain row
+    // while it waits for the provider can wait for them in a cycle.
+    const probes = await lockProbeRows(dbClient.db);
+    expect(probes.find((p) => p.tag === "provider lock")).toMatchObject({ domains: 0 });
+    expect(probes.find((p) => p.tag === "domain write")).toMatchObject({ provider: true });
+    const refusedClear = await call("DELETE", "/v1/admin/dns-provider", undefined, adminToken);
+    expect(refusedClear.status).toBe(400);
+    expect(refusedClear.body.error.details).toEqual([expect.objectContaining({ reason: "dns_challenge_in_use" })]);
+
+    expect((await patch(siteId, "http-01")).status).toBe(200);
+    expect((await call("DELETE", "/v1/admin/dns-provider", undefined, adminToken)).status).toBe(200);
+    const refusedSwitch = await patch(siteId, "dns-01");
+    expect(refusedSwitch.status).toBe(400);
+    expect(refusedSwitch.body.error.details).toEqual([{ message: "Set up a DNS provider first.", reason: "dns_provider_missing" }]);
+    expect((await dom("hotel.it")).certChallenge).toBe("http-01");
   });
 
   it("customers see the challenge but have no PATCH route", async () => {
