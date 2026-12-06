@@ -925,7 +925,7 @@ describe("site files program (real php)", () => {
     expectRefusal(runPhp(script, root, { op: "extract", path: "locked-in.zip", to: "" }), "protected");
   });
 
-  it.skipIf(!hasPhp)("sweep deletes only .htpanel-* regular files older than 24 h without following links", async () => {
+  it.skipIf(!hasPhp)("sweep deletes only the panel's own stale staging files, regular files older than 24 h, without following links", async () => {
     const script = await writeProgramScript();
     const outer = await makeTempDir("hp-sweep-outer-");
     const root = path.join(outer, "root");
@@ -934,11 +934,11 @@ describe("site files program (real php)", () => {
     const oldDate = new Date(Date.now() - 25 * 3600 * 1000);
     const freshDate = new Date(Date.now() - 2 * 3600 * 1000);
 
-    const staleTop = path.join(root, ".htpanel-upload-stale1.part");
-    const staleNested = path.join(root, "nested", ".htpanel-archive-stale2.part");
-    const freshStage = path.join(root, ".htpanel-upload-fresh.part");
+    const staleTop = path.join(root, ".htpanel-upload-staleAAAAAAAAAAAA1.part");
+    const staleNested = path.join(root, "nested", ".htpanel-archive-0123456789abcdef.part");
+    const freshStage = path.join(root, ".htpanel-upload-freshAAAAAAAAAAAAA.part");
     const oldNormal = path.join(root, "normal-old.txt");
-    const extStale = path.join(outer, ".htpanel-upload-outside.part");
+    const extStale = path.join(outer, ".htpanel-upload-outsideAAAAAAAAAAA.part");
 
     await writeFile(staleTop, "1");
     await writeFile(staleNested, "2");
@@ -964,6 +964,46 @@ describe("site files program (real php)", () => {
     expect(await readFile(freshStage, "utf8")).toBe("3");
     expect(await readFile(oldNormal, "utf8")).toBe("4");
     expect(await readFile(extStale, "utf8")).toBe("5");
+  });
+
+  it.skipIf(!hasPhp)("sweep leaves an old .htpanel-* file that is not a staging file of the panel's own name (#419)", async () => {
+    const script = await writeProgramScript();
+    const root = await makeTempDir("hp-sweep-own-");
+    await mkdir(path.join(root, "nested"), { recursive: true });
+    const oldDate = new Date(Date.now() - 25 * 3600 * 1000);
+    const freshDate = new Date(Date.now() - 2 * 3600 * 1000);
+
+    const staleUpload = path.join(root, ".htpanel-upload-0123456789abcdefAB_-.part");
+    const staleMax = path.join(root, "nested", `.htpanel-upload-${"a".repeat(64)}.part`);
+    const staleArchive = path.join(root, "nested", ".htpanel-archive-00ff00ff00ff00ff.part");
+    const freshUpload = path.join(root, ".htpanel-upload-freshAAAAAAAAAAAAA.part");
+    const kept = [
+      path.join(root, ".htpanel-notes.txt"),
+      path.join(root, "nested", ".htpanel-notes.txt"),
+      path.join(root, ".htpanel-next"),
+      path.join(root, ".htpanel-upload-short.part"),
+      path.join(root, `.htpanel-upload-${"a".repeat(65)}.part`),
+      path.join(root, ".htpanel-upload-0123456789abcdefAB_-.part.bak"),
+      path.join(root, ".htpanel-upload-0123456789abcdef AB.part"),
+      path.join(root, ".htpanel-archive-0123456789ABCDEF.part"),
+      path.join(root, ".htpanel-archive-0123456789abcde.part"),
+      path.join(root, ".htpanel-archive-0123456789abcdef0.part"),
+      path.join(root, "x.htpanel-upload-0123456789abcdefAB_-.part"),
+    ];
+
+    for (const f of [staleUpload, staleMax, staleArchive, freshUpload, ...kept]) await writeFile(f, path.basename(f));
+    for (const f of [staleUpload, staleMax, staleArchive, ...kept]) await utimes(f, oldDate, oldDate);
+    await utimes(freshUpload, freshDate, freshDate);
+
+    const res = runPhp(script, root, { op: "sweep" });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.result).toEqual({ removed: 3 });
+    }
+
+    for (const gone of [staleUpload, staleMax, staleArchive]) await expect(lstat(gone)).rejects.toThrow();
+    expect(await readFile(freshUpload, "utf8")).toBe(path.basename(freshUpload));
+    for (const f of kept) expect(await readFile(f, "utf8")).toBe(path.basename(f));
   });
 });
 
