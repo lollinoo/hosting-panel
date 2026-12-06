@@ -60,7 +60,7 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#F0F2F5` | Hovered nav rows, hovered menu items and rows |
 | `border` | `border-border` | `--hp-border` | `#E2E5EA` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
-| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers (they move here in step 2) |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#CDD2DA` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#15181D` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#3D4450` | Nav items |
@@ -93,7 +93,7 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#1C2331` | Hovered nav rows, hovered menu items and rows |
 | `border` | `border-border` | `--hp-border` | `#262E3D` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
-| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers (they move here in step 2) |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#364055` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#E8ECF3` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#C9D0DC` | Nav items |
@@ -156,7 +156,8 @@ The words in the third column are the examples the design gives. Which tone each
 - **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
 - **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
 - **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
-- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent and `text` on `accent-soft` (the hex `tokens.css` declares).
+- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent, `text` and `muted` on `accent-soft` (the hex `tokens.css` declares). `muted` is there because a cell in a selected table row may hold muted text.
+- **The progress bar, 3:1** (WCAG 1.4.11). `busy` on `idle-bg`, the track it fills, laid over `surface` and over `bg`. The bar is a graphic, so it is held to the lower ratio, and a `busy` text on its ground is held to 4.5:1 by the tones rule above.
 - **`overlay` has no pair.** It is a dimmed ground with no text on it, so the test only checks that it is a colour it can read.
 - **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
 - **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`). The test holds `accent` to at least 3:1 against `surface`, `bg`, `chrome`, `surface-2` and `hover`, for each of the four accents in each theme. On `surface`, `bg` and `chrome` the accent pairs above, at 4.5:1, already cover it. `surface-2` and `hover` have their own pairs at 3:1.
@@ -246,7 +247,7 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
 
 ## Shape and space
 
-Status: the radius and the border colour are built in step 1. The control heights, the focus recipes and the removal of shadows from the button, input, textarea and select trigger are built in step 2. The rest of the spacing is planned, applied as the components and the shell are built.
+Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2. The rest of the spacing is planned, applied as the components and the shell are built.
 
 | Rule | Value |
 |---|---|
@@ -262,17 +263,17 @@ Status: the radius and the border colour are built in step 1. The control height
 | Between tiles | 12 px |
 
 - `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) stays for the shadcn parts that still use it.
-- **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft`, and move to it in step 2. A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
+- **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft` (a table row, built in step 2). A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
 - **Control heights.** A button, input and select trigger are 34 px tall: `h-8.5` (Tailwind 4 reads `8.5` as 8.5 × 0.25 rem, which is 34 px). A small button is `h-7.5` (30 px) and a large one `h-10` (40 px). An icon button is `size-8.5`, a 34 px square. The textarea has no fixed height: its minimum is 60 px. A caller that gives a button its own `h-*` or `w-*` class overrides these.
 - **Two focus recipes,** both in `apps/web/src/components/ui/focus.ts`. Both show for the keyboard only (`focus-visible`), and both are drawn in the `ring` token, which is the accent, held to 3:1 against the grounds it sits on (see "Contrast rules").
   - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
   - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
   - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
-- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page. The button, input, textarea and select trigger carry none (built in step 2), and the select's menu keeps `shadow-md`. The card, badge and tabs still carry shadows until their components are restyled in step 2.
+- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page. The button, input, textarea, select trigger, card and tabs carry none (built in step 2), and the select's menu keeps `shadow-md`. The badge still carries a shadow until it is restyled in step 2.
 
 ## Components
 
-Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, and the select's menu. Until the others are restyled they follow the new palette through the shadcn names.
+Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, the select's menu, and the surfaces (card, table, tabs, separator, progress). Until the others are restyled they follow the new palette through the shadcn names.
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -340,6 +341,94 @@ An input, a textarea and a select trigger look the same, so a form reads as one 
   - Disabled: half opacity and a `not-allowed` cursor.
 - **The label** is `text-label text-text-2` (12 px, weight 500), in sentence case. `peer-disabled` dims it when the field before it, marked `peer`, is disabled.
 - **The select's trigger** also holds `[&>span]:line-clamp-1`, so a long value is cut to one line, with a chevron on the right.
+
+### Card
+
+Status: built in step 2. `apps/web/src/components/ui/card.tsx`.
+
+A card groups a block of content on the page: a form, a set of facts, a short list. It is a surface with a border, and it has no shadow.
+
+| Part | Classes |
+|---|---|
+| Card | `rounded-lg border bg-surface text-foreground` |
+| CardHeader | `flex flex-col space-y-1.5 p-5` |
+| CardTitle | `text-section text-foreground` |
+| CardDescription | `text-caption text-muted` |
+| CardContent | `p-5 pt-0` |
+| CardFooter | `flex items-center p-5 pt-0` |
+
+- **Borders, not shadows.** A card is told apart from the page by its `border` and by `bg-surface` on the `bg` ground. It carries no `shadow-*` class.
+- **Padding is 20 px (`p-5`)** on the header, the content and the footer. The content and the footer have no top padding (`pt-0`), so they sit under the header at the header's own spacing.
+- **Text.** The title is `text-section`, which carries weight 600, so the card sets no `font-*`. The description is `text-caption` in `muted`. A caller's own `className` wins, so a title can take another text colour.
+- **States.** A card has none. Something that acts on a click is a button or a link inside it.
+
+### Table
+
+Status: built in step 2. `apps/web/src/components/ui/table.tsx`.
+
+A table lists records, one per row, with the same columns in each. `Table` wraps the `<table>` in a `div` with `overflow-auto`, so a wide table scrolls on a phone.
+
+| Part | Classes |
+|---|---|
+| Table | `w-full caption-bottom text-table` |
+| TableHeader | `bg-surface-2 [&_tr]:border-b [&_tr]:border-border [&_tr]:hover:bg-transparent` |
+| TableHead | `h-9 px-3 text-left align-middle text-label text-muted-2` |
+| TableRow | `border-b border-border-soft transition-colors hover:bg-hover data-[state=selected]:bg-accent-soft` |
+| TableCell | `px-3 py-2.5 align-middle` |
+| TableFooter | `border-t bg-surface-2 font-medium [&>tr]:last:border-b-0` |
+| TableCaption | `mt-4 text-caption text-muted` |
+
+- **Header.** The head row sits on `surface-2`, with a `border` under it, which is a stronger line than the soft dividers between rows. It does not take the hover fill: `[&_tr]:hover:bg-transparent` keeps it still. Head cells are 36 px tall, in the label size (`text-label`, weight 500) and `muted-2`.
+- **Rows.** The divider between rows is `border-border-soft` (see "Shape and space"). The body's last row has no divider (`[&_tr:last-child]:border-0`).
+- **States of a row.**
+  - Rest: the soft divider, on the ground the table sits on.
+  - Hover: the ground turns to `bg-hover`, with a colour transition.
+  - Selected: `data-state="selected"` fills the row with `accent-soft`, the tint of the accent. It marks a choice the person made, so it is the accent's job, and it shows no status.
+- **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text.
+- **Text.** The table is `text-table`, 13.5 px, and a cell takes it from the table. A head is `text-label`. The caption is `text-caption` in `muted`, under the table (`caption-bottom`).
+- **Footer.** A footer row sits on `surface-2` at full strength, with a `border-t`, in weight 500.
+
+### Tabs
+
+Status: built in step 2. `apps/web/src/components/ui/tabs.tsx`.
+
+Tabs switch between views of one thing, such as the tabs of a host page. A person sees one view at a time.
+
+| Part | Classes |
+|---|---|
+| TabsList | `inline-flex h-9 items-center justify-center rounded-lg bg-background p-1 text-muted` |
+| TabsTrigger | `rounded-md border border-transparent px-3 py-1 text-body font-medium text-muted transition-colors hover:text-foreground`, `FOCUS_RING`, and `data-[state=active]:bg-surface data-[state=active]:border-border data-[state=active]:text-foreground`, on top of `inline-flex items-center justify-center whitespace-nowrap` |
+| TabsContent | `mt-3`, and `FOCUS_RING` |
+
+- **A chip in a track.** The list is a track on the page ground (`bg-background`, with `p-1`). The active tab is a chip: `bg-surface` with a `border`, so it lifts off the track without a shadow. Every trigger already has a 1 px `border-transparent`, so the chip appearing does not move the text.
+- **States of a trigger.**
+  - Rest: `muted` text, on the track.
+  - Hover: the text turns to `foreground`.
+  - Active (`data-state="active"`): `surface` ground, `border` edge, `foreground` text.
+  - Focus: `FOCUS_RING`, for the keyboard only (see "Shape and space").
+  - Disabled: half opacity, no pointer events.
+- **The panel** is 12 px under the list and takes `FOCUS_RING` too, because Radix makes it focusable.
+- **Pinned classes.** `apps/web/test/theme-tokens.test.ts` reads `bg-background p-1` on the list and `data-[state=active]:bg-surface ` (with the space after it) on the trigger, so the trigger keeps another class after that one.
+
+### Separator
+
+Status: built in step 2. `apps/web/src/components/ui/separator.tsx`.
+
+A separator is a rule between two blocks of content: a 1 px line in `bg-border`, full width when horizontal and full height when vertical (`orientation="vertical"`). It is decorative by default (`decorative`), so a screen reader skips it. The soft divider between table rows is `border-border-soft`, and the menu's own separator is `bg-border-soft` (see "The menu recipe"): a separator that stands alone is the stronger `border`.
+
+### Progress
+
+Status: built in step 2. `apps/web/src/components/ui/progress.tsx`.
+
+A progress bar shows work under way, such as an upload or a task that finishes by itself. It is a `busy` thing, which is the tone for "the panel is working on it: wait", so it is not the accent.
+
+| Part | Classes |
+|---|---|
+| Track | `relative h-1.5 w-full overflow-hidden rounded-full bg-idle-bg` |
+| Indicator | `h-full w-full flex-1 bg-busy transition-all` |
+
+- **The track is `idle-bg` and the bar is `busy`,** held to 3:1 (see "Contrast rules"). The bar is as wide as the value, from the left.
+- **A level is not progress.** Disk use, memory and other levels use the Meter, which is planned for this step. A bar that shows how full something is changes its colour by threshold, and a progress bar does not.
 
 ### The menu recipe
 

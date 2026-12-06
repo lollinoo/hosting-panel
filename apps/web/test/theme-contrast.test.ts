@@ -25,6 +25,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     }
   }
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
+  // The bar of a progress track is `busy` on `idle-bg`: a graphic, so 3:1 (WCAG 1.4.11), over each ground the track sits on.
+  for (const g of PAGE_GROUNDS) pairs.push([`${theme}: busy bar on idle-bg track over ${g}`, p.busy, composite(p["idle-bg"], p[g]), 3]);
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: control-border on ${g}`, p["control-border"], p[g], 3]);
   for (const key of ACCENT_KEYS) {
     const { accent, onAccent } = accents[key][theme];
@@ -36,6 +38,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     for (const g of ["surface-2", "hover"] as const) pairs.push([`${theme}: ${key} focus ring on ${g}`, accent, p[g], 3]);
     pairs.push([`${theme}: ${key} on ${key}-soft`, accent, soft, 4.5]);
     pairs.push([`${theme}: text on ${key}-soft`, p.text, soft, 4.5]);
+    // A selected table row is filled with accent-soft, and a cell in it may hold muted text.
+    pairs.push([`${theme}: muted on ${key}-soft`, p.muted, soft, 4.5]);
   }
   return pairs;
 }
