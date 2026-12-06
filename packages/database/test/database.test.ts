@@ -12,6 +12,7 @@ import {
   domains,
   enqueueOperationTransactional,
   eq,
+  hostAllocations,
   hosts,
   organizations,
   quotaReservations,
@@ -190,6 +191,42 @@ describe("@hosting-panel/database — Phase 1 Docker-Native Architecture & Invar
     ).rejects.toMatchObject({
       code: "DEDICATED_HOST_OCCUPIED",
     });
+  });
+
+  it("4b. allocateHostTransactional refuses an unknown or removed customer and writes nothing", async () => {
+    const [installation] = await client.db.select().from(organizations).limit(1);
+    const removedId = "org_removed_customer";
+    await client.db.insert(organizations).values({
+      id: removedId,
+      platformInstallationId: installation!.platformInstallationId,
+      name: "Removed customer",
+      slug: "removed-customer-0001",
+      deletedAt: new Date(),
+    });
+    // A server that is ready and has no customer: a copy of the free one.
+    const [free] = await client.db.select().from(hosts).where(eq(hosts.id, DEMO_IDS.hosts.free));
+    const hostId = "hst_ded_for_removed";
+    await client.db.insert(hosts).values({ ...free!, id: hostId, hostname: "node-for-removed.internal" });
+    const rows = async () => ({
+      allocations: (await client.db.select().from(hostAllocations)).length,
+      quotas: (await client.db.select().from(resourceQuotas)).length,
+      audit: (await client.db.select().from(auditEvents)).length,
+    });
+    const before = await rows();
+
+    for (const organizationId of ["org_never_existed", removedId]) {
+      await expect(
+        allocateHostTransactional(client.db, {
+          hostId,
+          organizationId,
+          hostingMode: "dedicated",
+          actorId: DEMO_IDS.users.infra,
+        }),
+        organizationId,
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+
+    expect(await rows()).toEqual(before);
   });
 
   it("5. reserveQuotaTransactional enforces concurrency limits & idempotency (AC-F1-07)", async () => {
