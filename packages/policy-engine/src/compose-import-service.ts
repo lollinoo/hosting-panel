@@ -249,6 +249,9 @@ export interface ContainerPorts {
   readonly unread: boolean;
 }
 
+/** The note about the published ports names at most this many of the container ports. */
+const PORTS_NAMED = 8;
+
 /** The container side of 'ports' (TCP, one port per entry): the published side is dropped, a stack is reached through its ingress only. */
 export function readContainerPorts(report: ImportReport, raw: unknown, path: TemplatePath): ContainerPorts {
   if (raw === undefined || raw === null) return { ports: [], unread: false };
@@ -287,7 +290,10 @@ export function readContainerPorts(report: ImportReport, raw: unknown, path: Tem
       );
     }
   });
-  const kept = ports.length > 0 ? ` The container side (${ports.join(", ")}) is kept under 'expose'.` : "";
+  // A service can name thousands of ports and a note is at most 600 characters: the first ones are named, the rest counted.
+  const named = ports.slice(0, PORTS_NAMED).join(", ");
+  const rest = ports.length > PORTS_NAMED ? ` and ${ports.length - PORTS_NAMED} more` : "";
+  const kept = ports.length > 0 ? ` The container side (${named}${rest}) is kept under 'expose'.` : "";
   report.dropped("PORTS_DROPPED", path, `Published ports are dropped: a stack is reached through its ingress entries only.${kept}`);
   return { ports, unread };
 }
