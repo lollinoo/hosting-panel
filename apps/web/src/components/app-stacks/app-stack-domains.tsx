@@ -109,21 +109,55 @@ export function AppStackDomains({
   useEffect(() => {
     if (initial) setRows(initial);
   }, [initial]);
+  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const following = watchCertificates && rows.some((row) =>
     !row.removing &&
     (row.status === "pending" || (row.status === "active" && (row.certificateStatus === "none" || row.certificateStatus === "requested"))),
   );
+  // The rows on screen, for the poll to compare its read with: it does not run again when they change.
+  const shown = useRef(rows);
+  shown.current = rows;
+  // The poll reads the list from the browser (#399): rendering the whole page every few seconds could end in its load
+  // error card, which does not refresh and ends the poll. A failed read changes nothing and the next tick reads again;
+  // the page is rendered again only when an address or a certificate changed state, for the parts of it that follow.
   useEffect(() => {
     if (!following || busy) return;
     const startedAt = Date.now();
+    let reading = false;
+    let ended = false;
+    async function read() {
+      reading = true;
+      try {
+        const res = await fetch(base, { cache: "no-store" });
+        const body = await res.json().catch(() => null);
+        if (ended || !res.ok || !Array.isArray(body?.data)) return;
+        const next = body.data as AppStackDomainDto[];
+        const before = shown.current;
+        const changed =
+          next.length !== before.length ||
+          next.some((d) => {
+            const was = before.find((x) => x.id === d.id);
+            return !was || was.status !== d.status || was.certificateStatus !== d.certificateStatus;
+          });
+        shown.current = next;
+        setRows(next);
+        if (changed) router.refresh();
+      } catch {
+        // The next tick reads again; what is on screen stays.
+      } finally {
+        reading = false;
+      }
+    }
     const timer = setInterval(() => {
       if (Date.now() - startedAt >= ADDRESS_POLL_LIMIT_MS) clearInterval(timer);
-      else router.refresh();
+      else if (!reading) void read();
     }, ADDRESS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [following, busy, router]);
+    return () => {
+      ended = true;
+      clearInterval(timer);
+    };
+  }, [following, busy, router, base]);
 
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const confirming = rows.find((d) => d.id === removing);
   const edited = rows.find((d) => d.id === editing);
   const choosing = rows.find((d) => d.id === making);

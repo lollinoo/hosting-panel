@@ -1480,38 +1480,137 @@ describe("web addresses", () => {
     expect(els(allowed).find((e) => e.type === AppStackDomainOptions)).toBeDefined();
   });
 
-  it("refreshes while a certificate is requested and stops after it becomes active or the section unmounts", () => {
-    vi.useFakeTimers();
-    try {
-      const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
-      const before = callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true }));
-      const cleanup = before.effects[1]!() as () => void;
-      vi.advanceTimersByTime(8_000);
+  describe("the address poll reads the list, not the page (#399)", () => {
+    const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null } as AppStackDomainDto;
+    const issued = { ...waiting, certificateStatus: "active", certificateExpiresAt: "2027-02-20T10:00:00.000Z" } as AppStackDomainDto;
+    const listOf = (rows: unknown) => ({ ok: true, status: 200, json: async () => ({ data: rows }) });
+    const followed = (over: Record<string, unknown> = {}, state: Record<number, unknown> = {}) =>
+      callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, ...over }), en, state);
+    const tick = (ms = 8_000) => vi.advanceTimersByTimeAsync(ms);
+    const stubFetch = (impl: (...a: unknown[]) => unknown) => {
+      const f = vi.fn(impl);
+      vi.stubGlobal("fetch", f);
+      return f;
+    };
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("reads the address list every 8 seconds and renders the page again once, when a row's certificate changed", async () => {
+      const f = stubFetch(async () => listOf([waiting]));
+      const { effects, sets } = followed();
+      const cleanup = effects[1]!() as () => void;
+      await tick();
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(f).toHaveBeenCalledWith(`${BASE}/domains`, { cache: "no-store" });
+      // The same states: the rows are not touched and the server page is not rendered.
+      expect(router.refresh).not.toHaveBeenCalled();
+      expect(sets.filter(([k]) => k === 0).every(([, v]) => (v as AppStackDomainDto[])[0]!.certificateStatus === "requested")).toBe(true);
+
+      f.mockImplementation(async () => listOf([issued]));
+      await tick();
+      expect(f).toHaveBeenCalledTimes(2);
+      expect(sets.at(-1)).toEqual([0, [issued]]);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      // The next reads see what the last one set: an unchanged list does not render the page again.
+      await tick(24_000);
       expect(router.refresh).toHaveBeenCalledTimes(1);
       cleanup();
-      const after = callHooks(AppStackDomains, props({ watchCertificates: true }));
-      after.effects[1]!();
-      vi.advanceTimersByTime(16_000);
-      expect(router.refresh).toHaveBeenCalledTimes(1);
-      expect(html(after.out)).toContain(en.apps.domains.certificate.active);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    });
 
-  it("keeps the previous pending address and retries when a refresh could not read the rows", () => {
-    vi.useFakeTimers();
-    try {
-      const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
+    it("renders the page again when an address appears, vanishes or changes its own status", async () => {
+      const second = { ...SECOND, status: "pending" } as AppStackDomainDto;
+      const f = stubFetch(async () => listOf([waiting, second]));
+      const { effects } = followed();
+      const cleanup = effects[1]!() as () => void;
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      f.mockImplementation(async () => listOf([waiting, { ...second, status: "active" }]));
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      f.mockImplementation(async () => listOf([waiting]));
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(3);
+      cleanup();
+    });
+
+    it("keeps the rows, the page and the timer when a read fails, and reads again at the next tick", async () => {
+      const refused = { ok: false, status: 502, json: async () => ({ error: { code: "UPSTREAM_ERROR" } }) };
+      const unreadable = { ok: true, status: 200, json: async () => { throw new Error("not json"); } };
+      const wrongShape = { ok: true, status: 200, json: async () => ({ data: "no" }) };
+      const answers: unknown[] = [refused, unreadable, wrongShape, "network"];
+      const f = stubFetch(async () => {
+        const next = answers.shift();
+        if (next === "network") throw new Error("offline");
+        return next ?? listOf([waiting]);
+      });
+      const { effects, sets } = followed();
+      const cleanup = effects[1]!() as () => void;
+      for (let read = 1; read <= 4; read++) {
+        await tick();
+        expect(f).toHaveBeenCalledTimes(read);
+        expect(sets, `read ${read}`).toEqual([]);
+        expect(router.refresh, `read ${read}`).not.toHaveBeenCalled();
+      }
+      // A good read after the failures goes on as before.
+      f.mockImplementation(async () => listOf([issued]));
+      await tick();
+      expect(sets).toEqual([[0, [issued]]]);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      cleanup();
+    });
+
+    it("does not start a second read while one is still running, and drops an answer that arrives after the poll stopped", async () => {
+      let answer!: (v: unknown) => void;
+      const f = stubFetch(() => new Promise((resolve) => { answer = resolve; }));
+      const { effects, sets } = followed();
+      const cleanup = effects[1]!() as () => void;
+      await tick(40_000);
+      expect(f).toHaveBeenCalledTimes(1);
+      cleanup();
+      answer(listOf([issued]));
+      await tick(0);
+      expect(sets).toEqual([]);
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("reads nothing when no address is followed, while an action runs, or when the page does not follow", async () => {
+      const f = stubFetch(async () => listOf([issued]));
+      // Every address is open with a certificate: nothing to follow.
+      for (const run of [
+        followed({ initial: [DOMAIN] }),
+        followed({ initial: [{ ...waiting, removing: true }] }),
+        followed({ watchCertificates: false }),
+        // An action is running: the poll waits for its answer.
+        followed({}, { 3: true }),
+      ]) {
+        expect(run.effects[1]!()).toBeUndefined();
+      }
+      await tick(60_000);
+      expect(f).not.toHaveBeenCalled();
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("stops after 12 minutes", async () => {
+      const f = stubFetch(async () => listOf([waiting]));
+      const { effects } = followed();
+      effects[1]!();
+      await tick(12 * 60_000);
+      // The tick at the 12th minute ends it: 89 reads, one every 8 seconds before that.
+      expect(f).toHaveBeenCalledTimes(89);
+      await tick(5 * 60_000);
+      expect(f).toHaveBeenCalledTimes(89);
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("still takes the rows the server page gives when it renders again, and keeps the previous ones when they could not be read", () => {
       const { out, effects } = callHooks(AppStackDomains, props({ initial: null, watchCertificates: true }), en, { 0: [waiting] });
       expect(html(out)).toContain(en.apps.domains.certificate.requested);
-      const cleanup = effects[1]!() as () => void;
-      vi.advanceTimersByTime(8_000);
-      expect(router.refresh).toHaveBeenCalledTimes(1);
-      cleanup();
-    } finally {
-      vi.useRealTimers();
-    }
+      expect(effects[1]!()).toBeTypeOf("function");
+    });
   });
 
   it("shows HTTP only for an address confirmed published and puts the check on that row", async () => {
