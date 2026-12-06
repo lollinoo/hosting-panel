@@ -40,6 +40,9 @@ export function SiteProgress({
   const opId = op?.id;
   const done = op ? isTerminalOperationStatus(op.status) : false;
   const failed = op?.status === "failed" || op?.status === "cancelled";
+  // The executor's answer was lost: the worker parked the setup `unknown` and its running step with it. It is being
+  // checked, neither stopped nor not started, and the card goes on following it (issue #449).
+  const unsettled = !done && (op?.status === "unknown" || (op?.steps.some((x) => x.status === "unknown") ?? false));
   const refreshed = useRef(false);
   const keys = useRef<KeptKeys>({});
 
@@ -105,18 +108,24 @@ export function SiteProgress({
         <ol className="space-y-2 text-sm" aria-live="polite">
           {steps.map((key) => {
             const s = stepStatus(key);
-            const Icon = s === "succeeded" ? CheckCircle2 : s === "failed" ? XCircle : s === "running" ? Loader2 : Circle;
+            const running = s === "running" || (s === "unknown" && unsettled);
+            const Icon = s === "succeeded" ? CheckCircle2 : s === "failed" ? XCircle : running ? Loader2 : Circle;
             return (
-              <li key={key} className="flex items-center gap-2" aria-current={s === "running" ? "step" : undefined}>
+              <li key={key} className="flex items-center gap-2" aria-current={running ? "step" : undefined}>
                 <Icon
                   aria-hidden
-                  className={`h-4 w-4 ${s === "running" ? "animate-spin" : ""} ${s === "failed" ? "text-destructive" : s === "succeeded" ? "text-green-600" : "text-muted-foreground"}`}
+                  className={`h-4 w-4 ${running ? "animate-spin" : ""} ${s === "failed" ? "text-destructive" : s === "succeeded" ? "text-green-600" : "text-muted-foreground"}`}
                 />
                 <span className={s ? "" : "text-muted-foreground"}>{m.site.progress[key]}</span>
               </li>
             );
           })}
         </ol>
+        {unsettled && (
+          <p role="status" className="text-sm">
+            {m.site.progress.checking}
+          </p>
+        )}
         {pollNote && !done && (
           <p role="status" className="text-xs text-muted-foreground">
             {pollNote === "retrying" ? m.site.progress.pollError : pollNote === "signedOut" ? m.errors.UNAUTHENTICATED : m.site.progress.pollStopped}

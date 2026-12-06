@@ -120,6 +120,9 @@ export const STEP_ICON = { done: CheckCircle2, running: Loader2, skipped: MinusC
 export function WordpressProgress({ operation }: { operation: RunningOperation }) {
   const t = useMessages().site.wordpress;
   const keys = operation.kind === "site.wordpress.update" ? (["backup", "update", "settle"] as const) : (["inspect"] as const);
+  // The job's answer was lost and the worker parked the operation `unknown`: the step in doubt is being checked, not
+  // waiting (issue #449). `stepWord` stays as it is for the other lists.
+  const unsettled = operation.status === "unknown" || operation.steps.some((s) => s.status === "unknown");
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
@@ -127,7 +130,7 @@ export function WordpressProgress({ operation }: { operation: RunningOperation }
         <ol className="space-y-2 text-sm" aria-live="polite">
           {keys.map((key) => {
             const status = operation.steps.find((s) => s.key === key)?.status ?? "pending";
-            const word = stepWord(status);
+            const word = unsettled && status === "unknown" ? "running" : stepWord(status);
             const Icon = STEP_ICON[word];
             return (
               <li key={key} className="flex items-center gap-2" aria-current={word === "running" ? "step" : undefined}>
@@ -138,6 +141,7 @@ export function WordpressProgress({ operation }: { operation: RunningOperation }
             );
           })}
         </ol>
+        {unsettled && <p className="text-sm">{t.progress.checking}</p>}
       </CardContent>
     </Card>
   );
