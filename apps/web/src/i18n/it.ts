@@ -89,6 +89,7 @@ export const it = {
     accountMenu: "Menu account",
     account: "Account",
     notifications: "Notifiche",
+    roleAdmin: "Amministratore",
     support: {
       mark: "Vista di assistenza: stai vedendo le applicazioni di {name} fino alle {time}.",
       markUnassigned: "Vista di assistenza: stai vedendo le applicazioni non assegnate a nessun cliente, fino alle {time}.",

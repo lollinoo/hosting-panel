@@ -88,6 +88,7 @@ export const en: Messages = {
     accountMenu: "Account menu",
     account: "Account",
     notifications: "Notifications",
+    roleAdmin: "Administrator",
     support: {
       mark: "Support view: you are seeing the applications of {name} until {time}.",
       markUnassigned: "Support view: you are seeing the applications not assigned to any customer, until {time}.",

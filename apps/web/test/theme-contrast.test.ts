@@ -24,6 +24,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
       pairs.push([`${theme}: ${tone} on ${g}`, p[tone], p[g], 4.5]);
     }
   }
+  // An error line in the sidebar (the footer's refused language change) is `down` on `chrome`, which is not a page ground.
+  pairs.push([`${theme}: down on chrome`, p.down, p.chrome, 4.5]);
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
   // The filled destructive button darkens on hover to `down` at 90% over the ground it sits on, and its word stays `on-down`.
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: on-down on down/90 over ${g}`, p["on-down"], mix(p.down, 90, p[g]), 4.5]);

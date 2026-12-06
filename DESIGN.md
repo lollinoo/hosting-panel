@@ -156,6 +156,7 @@ The words in the third column are the examples the design gives. Which tone each
 - **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
 - **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
 - **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
+- **An error line in the sidebar, 4.5:1.** `down` on `chrome`, for the sidebar footer's refusal (`text-destructive` reads `down`). The tones rule above stops at `surface` and `bg`, so this pair is tested on its own.
 - **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent, `text` and `muted` on `accent-soft` (the hex `tokens.css` declares). `muted` is there because a cell in a selected table row may hold muted text.
 - **The progress bar, 3:1** (WCAG 1.4.11). `busy` on `idle-bg`, the track it fills, laid over `surface` and over `bg`. The bar is a graphic, so it is held to the lower ratio, and a `busy` text on its ground is held to 4.5:1 by the tones rule above.
 - **The meter's fill, 3:1.** `muted-2`, `warn` and `down` on the same `idle-bg` track, laid over `surface` and over `bg`, for the same reason.
@@ -206,13 +207,13 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 
 ## Theme
 
-Status: built in step 1. The sidebar footer placement is planned for the shell step, and `data-accent` for the branding step.
+Status: built in step 1, and moved to the sidebar footer in the shell step (step 3). `data-accent` is planned for the branding step.
 
 - **The choice.** A person picks System, Light or Dark. The choice is kept in the `hp_theme` cookie, with the value `system`, `light` or `dark`. Any other value, or no cookie, is read as `system`. The cookie lasts a year and is written by the browser when the person picks.
 - **The server renders it.** The root layout reads the cookie and writes `data-theme` on `<html>` before the page is sent, so the first paint is right and no theme flashes. `resolveTheme` returns one of the three known values and never the cookie's own text, so the cookie cannot reach the markup.
 - **System follows the OS, live.** `data-theme="system"` uses the light values, and inside `@media (prefers-color-scheme: dark)` the dark ones. It is CSS only, with no script, so it changes at once when the OS setting changes. The same rules set `color-scheme`, so form controls and scrollbars follow the theme.
-- **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. Until the shell step the menu is in the header (the administrator's `Header` and the customer's top bar). The shell step moves it to the sidebar footer.
-- **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account button beside it, and it is as tall as that button.
+- **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. The menu is in the sidebar footer (see "Sidebar footer").
+- **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account and language buttons beside it, and it is as tall as the footer's controls (32 px, `h-8`).
 - **The provider follows the server.** `ThemeProvider` starts from the theme the root layout rendered. When that value changes (another tab picked a theme, and this page refreshed) the provider takes the new value, so the trigger icon and the checked item are right. A pick made in this tab stands until the server's value changes again.
 - **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, so the child would take the light colours of its accent, `accent-soft` among them.
 - **No `dark:` in components.** Tokens change with the theme, so a component never styles a theme by hand. The `dark:` variant is still defined, as `@custom-variant dark` in `tokens.css`: it follows the chosen theme (`data-theme="dark"`, or `system` inside the OS media query), and it exists only for the allowlisted files that still use it. The raw-colour test counts `dark:` as a raw colour (see "Raw colours").
@@ -536,6 +537,8 @@ A menu floats above the page, so it is the one place besides a dialog that carri
 | Label | `text-label font-medium text-muted-2` |
 | Separator | `bg-border-soft` |
 
+- **Who uses it.** The select and the dropdown menu, and so the sidebar footer's account and language menus, which are dropdown menus (see "Sidebar footer").
+
 ### Dropdown menu
 
 Status: built in step 2. `apps/web/src/components/ui/dropdown-menu.tsx`.
@@ -727,9 +730,9 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 
 ## The shell
 
-Status: in progress, step 3. Built so far: the grouped admin sidebar. The shared frame, the account switcher and footer menus, the customer sidebar, the drawer and the search are planned for the rest of step 3.
+Status: in progress, step 3. Built so far: the grouped admin sidebar and the sidebar footer. The shared frame that mounts the footer, the account switcher, the customer sidebar, the drawer and the search are planned for the rest of step 3.
 
-The shell is what stays on screen while the pages change: the sidebar, and later the top bar and the footer menus. Its parts keep to the same tokens, type scale and focus recipes as the components.
+The shell is what stays on screen while the pages change: the sidebar with the menus in its footer, and later the top bar. Its parts keep to the same tokens, type scale and focus recipes as the components.
 
 ### Sidebar navigation
 
@@ -743,6 +746,21 @@ The shell is what stays on screen while the pages change: the sidebar, and later
 - **Group labels** are `NavGroupLabel`: a `p` with `px-2.5 pt-4.5 pb-1.5 text-label text-faint`, which is 18 px above, 10 px at the sides and 6 px below. The group is a `div` with `role="group"` and `aria-labelledby` the label's id, so a screen reader announces the group by its name. The rows are a list (`ul`) inside it, 2 px apart.
 - **Only the `nav`.** `SidebarNav` returns `<nav aria-label>` and nothing else: no heading row, no `aside`. Its name is "Administration" ("Amministrazione"). The `aside` (240 px wide, `border-r bg-chrome p-3`) is written by the admin layout for now, and moves into the shared frame later in step 3, so a page has one `aside` and never one inside another.
 - **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
+
+### Sidebar footer
+
+`apps/web/src/components/layout/sidebar-footer.tsx` is the foot of a sidebar, the same for both roles. `apps/web/src/components/layout/account-menu.tsx` holds the person block and its menu, and `LanguageMenu` lives in `apps/web/src/components/shared/language-switch.tsx`. `apps/web/test/shell-footer.test.ts` pins them. The shared frame mounts the footer under the navigation of the administrator's sidebar and the customer's.
+
+- **One row, three controls, in this order:** the person, the theme button, the language button (`flex items-center gap-1`). The avatar and the two buttons are 32 px (`size-8`, `h-8`), so they sit on one centre line.
+- **The person block is the account menu's trigger.** It is a `button` that takes the width the two buttons leave (`min-w-0 flex-1`), with `rounded-md p-1.5`, `hover:bg-hover` and `FOCUS_RING` (never `outline-none`). It is named "Account menu: <name>" ("Menu account: <name>"), and it is off while the sign-out request is running.
+  - The avatar is `size-8 rounded-full bg-accent-soft text-accent text-label`, hidden from assistive technology, and holds the initials: the first letter of the first and of the last word of the name in capitals, one letter for one word, and "?" for an empty name. A letter is a whole code point, so "Élodie Durand" is "ÉD".
+  - The name is `truncate text-body font-medium` with the full name as its `title`. The second line is `truncate text-caption text-muted-2`: "Administrator" ("Amministratore") for an administrator, the customer's name for a customer, and no line for a customer without a name. Both lines sit in a `min-w-0` box, so a long name ends in an ellipsis and never widens the 240 px sidebar.
+- **The account menu** uses the menu recipe. It opens upwards from the person (`align="start" side="top"`) and is `w-56` wide. Its items are, in this order: the e-mail as a label (when it is known), Account, Notifications (a customer's only), a separator and Log out ("Esci"). Log out sends `POST /api/session/logout` with the CSRF header, then goes to `/login` with a full page load, because the root layout drops the account's language with the session.
+- **The theme button** is `ThemeMenu` (see "Theme").
+- **The language button** is `LanguageMenu`: a ghost button `h-8 px-2 text-label` with the two letters of the language in force (`IT`, `EN`), named "Language: English" ("Lingua: Italiano"), which is also its `title`. Its menu, which opens upwards and ends at the button's right edge, is a radio group of the two languages, each written in its own language and carrying its `lang`, with the current one checked. The button is off while a choice is being saved.
+- **The footer owns the language choice.** `useLanguageChoice(csrfToken)`, in `language-switch.tsx` (where the `LanguageSwitch` of the sign-in pages uses it too), saves the choice on the account with `PATCH /api/account/locale` and refreshes the page. `LanguageMenu` takes the choice as a prop and holds no state, because the footer shows its refusal.
+- **A refusal** shows above the row as `<p role="alert">` in `px-1.5 pb-1 text-caption text-destructive`: the reload sentence for a stale CSRF token, the general failure otherwise. Its colour is `down` on `chrome`, held to 4.5:1 in both themes (see "Contrast rules").
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow (the menus carry their own, see "The menu recipe"), no `text-sm` or `text-xs`.
 
 ## Raw colours
 

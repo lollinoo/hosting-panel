@@ -5,6 +5,7 @@
 import * as React from "react";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type { Messages } from "@/i18n";
+import { en } from "@/i18n/en";
 
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
 
@@ -100,3 +101,28 @@ export const textOf = (node: unknown): string =>
       : isValidElement(node)
         ? textOf((node.props as Record<string, unknown>).children)
         : "";
+
+// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` sets the first value of a slot.
+export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
+  let s = 0;
+  const sets: unknown[] = [];
+  const ctx = { locale: m === en ? "en" : "it", messages: m };
+  const prev = internals.H;
+  internals.H = {
+    useState: (v: unknown) => {
+      const k = s++;
+      return [k in state ? state[k] : v, (x: unknown) => void sets.push(x)];
+    },
+    useRef: (v: unknown) => ({ current: v }),
+    useEffect: () => {},
+    useContext: () => ctx,
+    useMemo: (f: () => unknown) => f(),
+    useCallback: (f: unknown) => f,
+    useId: () => "id",
+  };
+  try {
+    return { tree: C(props), sets };
+  } finally {
+    internals.H = prev;
+  }
+}
