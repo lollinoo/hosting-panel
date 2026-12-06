@@ -27,7 +27,7 @@ export class AppStackLinkError extends Error {
     message: string,
     /** STACK_BUSY: the status that refuses. */
     readonly status?: AppStackStatus,
-    /** STACK_BUSY: which of the two has that status (the first one found, in id order, when both do). */
+    /** STACK_BUSY: which of the two has that status (the application when both do). */
     readonly side?: AppStackLinkSide,
   ) {
     super(message);
@@ -47,8 +47,8 @@ export const APP_STACK_NO_NEW_LINK_STATUSES: readonly AppStackStatus[] = [...APP
  * of either and this insert never interleave: a database that is being deleted takes no new link, and the delete of a
  * database counts its links under the same lock. Refuses NOT_FOUND (either application missing, deleted or of another
  * customer), STACK_BUSY (a change of either is queued or running, or its deletion stopped half way; the error says
- * which side refused), LINK_EXISTS and the two caps (a link being disconnected still counts: it may still be there on
- * the server). A pair the customer disconnected and the server has not confirmed yet is taken back (same row, pending
+ * which side refused, the application's when both did), LINK_EXISTS and the two caps (a link being disconnected still
+ * counts: it may still be there on the server). A pair the customer disconnected and the server has not confirmed yet is taken back (same row, pending
  * again). The caller has checked which of the two is the database.
  */
 export async function createAppStackLinkTransactional(
@@ -61,6 +61,9 @@ export async function createAppStackLinkTransactional(
   },
 ): Promise<AppStackLinkRow> {
   return db.transaction(async (tx) => {
+    // Both rows are locked first, in id order, and only then judged: a missing one wins, then the application (the consumer),
+    // then the database, so what is refused never depends on which id happens to be the lower.
+    const statuses = new Map<string, AppStackStatus>();
     for (const stackId of [input.consumerStackId, input.providerStackId].sort()) {
       const [stack] = await tx
         .select({ status: appStacks.status })
@@ -68,13 +71,15 @@ export async function createAppStackLinkTransactional(
         .where(and(eq(appStacks.id, stackId), eq(appStacks.organizationId, input.organizationId), isNull(appStacks.deletedAt)))
         .for("update");
       if (!stack) throw new AppStackLinkError("NOT_FOUND", "The application was not found.");
-      if (APP_STACK_NO_NEW_LINK_STATUSES.includes(stack.status)) {
-        throw new AppStackLinkError(
-          "STACK_BUSY",
-          "One of the two applications cannot be connected in the state it is in.",
-          stack.status,
-          stackId === input.providerStackId ? "database" : "application",
-        );
+      statuses.set(stackId, stack.status);
+    }
+    for (const [stackId, side] of [
+      [input.consumerStackId, "application"],
+      [input.providerStackId, "database"],
+    ] as const) {
+      const status = statuses.get(stackId)!;
+      if (APP_STACK_NO_NEW_LINK_STATUSES.includes(status)) {
+        throw new AppStackLinkError("STACK_BUSY", "One of the two applications cannot be connected in the state it is in.", status, side);
       }
     }
     const rows = await tx

@@ -191,6 +191,25 @@ describe("@hosting-panel/database — app stack links repository", () => {
     expect(await listAppStackLinks(db(), { organizationId: orgA, stackId: steady })).toEqual([]);
   });
 
+  it("when both sides are busy the application's refusal wins, whichever id is lower (issue #382)", async () => {
+    // The ids are handed out in order, so the first stack made has the lower id and its row is locked first.
+    for (const applicationFirst of [true, false]) {
+      const first = await stack(orgA, { status: applicationFirst ? "deploying" : "updating" });
+      const second = await stack(orgA, { status: applicationFirst ? "updating" : "deploying" });
+      const [application, database] = applicationFirst ? [first, second] : [second, first];
+      const err = await link(application, database).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toMatchObject({ name: "AppStackLinkError", code: "STACK_BUSY", status: "deploying", side: "application" });
+    }
+    // A half-deleted application and a changing database: the application's status is the one reported, in either direction.
+    const half = await stack(orgA, { status: "delete_failed" });
+    const changing = await stack(orgA, { status: "updating" });
+    expect(await link(half, changing).then(() => null, (e: unknown) => e)).toMatchObject({ code: "STACK_BUSY", status: "delete_failed", side: "application" });
+    expect(await link(changing, half).then(() => null, (e: unknown) => e)).toMatchObject({ code: "STACK_BUSY", status: "updating", side: "application" });
+  });
+
   it("takes a link on a draft and on a stopped or failed application", async () => {
     const database = await stack(orgA, { status: "draft", installed: false });
     for (const status of ["draft", "stopped", "failed", "degraded", "running"] as const) {
