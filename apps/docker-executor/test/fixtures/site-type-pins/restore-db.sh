@@ -14,10 +14,10 @@ run_m() { mariadb --defaults-extra-file=/tmp/c.cnf --default-character-set=utf8m
 run_m_sql() { mariadb --defaults-extra-file=/tmp/c.cnf --default-character-set=utf8mb4 --init-command="SET SESSION lock_wait_timeout=$HP_LOCK_S" -N -B --sandbox --binary-mode "$@"; }
 D0="mariadb-dump --defaults-extra-file=/tmp/c.cnf --default-character-set=utf8mb4 --skip-dump-date --no-data --skip-opt --skip-comments"
 q() { run_m -e "$1"; }
-check_prefix() { echo "$HP_PREFIX" | grep -Eqx 'wp_[0-9a-f]{12}' || exit 81; }
+check_prefix() { printf '%s\n' "$HP_PREFIX" | grep -Eqx 'wp_[0-9a-f]{12}' || exit 81; }
 validate_dbs_file() {
   while IFS= read -r db || [ -n "$db" ]; do
-    echo "$db" | grep -Eqx "${HP_PREFIX}(_[a-z0-9][a-z0-9_]{0,15})?" || exit 81
+    printf '%s\n' "$db" | grep -Eqx "${HP_PREFIX}(_[a-z0-9][a-z0-9_]{0,15})?" || exit 81
   done < "$S/dbs"
 }
 check_obj_names() {
@@ -234,7 +234,7 @@ switch)
     [ -z "$db" ] && continue
     p=hp_rn_${HP_H}_$i; o=hp_ro_${HP_H}_$i
     if ! exists "$db"; then
-      grep -qx "$db" "$S/created" 2>/dev/null || { echo "$db" >> "$S/created"; sync "$S/created"; }
+      grep -qx "$db" "$S/created" 2>/dev/null || { printf '%s\n' "$db" >> "$S/created"; sync "$S/created"; }
       q "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
     fi
     q "CREATE DATABASE IF NOT EXISTS \`$o\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"

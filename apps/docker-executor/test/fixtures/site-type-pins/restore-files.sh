@@ -1,5 +1,6 @@
 set -eu
 W=/var/www/html; R=$W/.hp_rs_$HP_H; F=$R/c/files; P=$R/c/plan
+T=$(printf '\t')
 case "$HP_H" in *[!0-9a-f]*) exit 1;; esac
 [ "${#HP_H}" -eq 32 ] || exit 1
 case "$HP_STEP" in
@@ -30,7 +31,8 @@ switch)
     done >> "$P.tmp"
   done
   sync "$P.tmp"; mv -Tf "$P.tmp" "$P"; sync "$R/c"
-  while IFS="$(printf '\t')" read -r k i e; do
+  while IFS= read -r l; do
+    k=${l%%"$T"*}; r=${l#*"$T"}; i=${r%%"$T"*}; e=${r#*"$T"}
     case "$k" in
       X) mv --exchange -T "$F/$e" "$W/$e" ;;
       I) mv -T "$F/$e" "$W/$e" ;;
@@ -40,7 +42,8 @@ switch)
   sync "$W" ;;
 undo)
   [ -f "$P" ] || exit 0
-  tac "$P" | while IFS="$(printf '\t')" read -r k i e; do
+  tac "$P" | while IFS= read -r l; do
+    k=${l%%"$T"*}; r=${l#*"$T"}; i=${r%%"$T"*}; e=${r#*"$T"}
     case "$k" in
       X) [ "$(stat -c %i "$W/$e")" = "$i" ] || mv --exchange -T "$F/$e" "$W/$e" ;;
       I) if [ -e "$W/$e" ] || [ -L "$W/$e" ]; then [ -e "$F/$e" ] || [ -L "$F/$e" ] || mv -T "$W/$e" "$F/$e"; fi ;;
