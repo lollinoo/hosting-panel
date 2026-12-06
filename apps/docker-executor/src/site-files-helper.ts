@@ -14,7 +14,8 @@ import {
 } from "@hosting-panel/contracts";
 import type { SiteFilesRequest, SiteFilesResult } from "@hosting-panel/executor-contracts";
 import type { z } from "zod";
-import { runDockerExec, type DockerExecResult, type DockerExecTarget } from "./docker-exec.js";
+import { SITE_FILES_ARCHIVE_TIMEOUT_MS } from "./client.js";
+import { EXEC_HTTP_TIMEOUT_MS, runDockerExec, type DockerExecResult, type DockerExecTarget } from "./docker-exec.js";
 import { resolveExecutorSiteType, type ExecutorSiteType } from "./site-types/index.js";
 import { ExecutorCodedError, assertSafeIdentifier, getManagedVolumeName } from "./traefik-config.js";
 
@@ -33,6 +34,14 @@ const SWEEP_TIMEOUT_MS = 30_000;
 const DEFAULT_OP_TIMEOUT_MS = 45_000;
 const DELETE_OP_TIMEOUT_MS = 90_000;
 const ARCHIVE_OP_TIMEOUT_MS = 570_000;
+/**
+ * How long a call with the long budget may spend before its exec starts: the helper's start-up (`ensure`, and the second
+ * one after a `NOT_FOUND`) and the exec's own create and upgrade, each of which waits up to `EXEC_HTTP_TIMEOUT_MS`
+ * before the exec's timer starts. The API waits `SITE_FILES_ARCHIVE_TIMEOUT_MS` for these calls and reads a lost answer
+ * as "the call may have run", so the start-up gets what is left of that wait after the budget and the two waits of the
+ * handshake (#446). A start-up that used more is refused before the exec exists: the call never outlives the wait.
+ */
+export const SITE_FILES_START_ALLOWANCE_MS = SITE_FILES_ARCHIVE_TIMEOUT_MS - ARCHIVE_OP_TIMEOUT_MS - 2 * EXEC_HTTP_TIMEOUT_MS;
 
 const PHP_CMD: readonly string[] = [
   "php",
@@ -277,11 +286,16 @@ interface ContainerSummaryJson {
   readonly Image?: unknown;
 }
 
+/** The calls with the long budget: the API waits `SITE_FILES_ARCHIVE_TIMEOUT_MS` for them. */
+function hasLongBudget(op: SiteFilesRequest["op"], t: ExecutorSiteType): boolean {
+  return op === "archive" || op === "extract" || t.files.slowOps.includes(op);
+}
+
 function opTimeoutBudgetMs(op: SiteFilesRequest["op"], t: ExecutorSiteType, overrideMs?: number): number {
   if (overrideMs !== undefined) {
     return overrideMs;
   }
-  if (op === "archive" || op === "extract" || t.files.slowOps.includes(op)) {
+  if (hasLongBudget(op, t)) {
     return ARCHIVE_OP_TIMEOUT_MS;
   }
   if (op === "delete") {
@@ -318,6 +332,7 @@ export class SiteFilesHelpers {
   private readonly programDir: string;
   private readonly idleMs: number;
   private readonly opTimeoutMs?: number;
+  private readonly startAllowanceMs: number;
   private readonly resolveSiteType: (key: SiteTypeKey) => ExecutorSiteType;
   private readonly states = new Map<string, HelperState>();
   private readonly ensureInFlight = new Map<string, Promise<string>>();
@@ -330,12 +345,15 @@ export class SiteFilesHelpers {
     programDir: string;
     idleMs?: number;
     opTimeoutMs?: number;
+    /** For tests: the time the start-up of a call with the long budget may take. */
+    startAllowanceMs?: number;
     resolveSiteType?: (key: SiteTypeKey) => ExecutorSiteType;
   }) {
     this.target = deps.target;
     this.programDir = deps.programDir;
     this.idleMs = Math.max(1, deps.idleMs ?? DEFAULT_IDLE_MS);
     this.opTimeoutMs = deps.opTimeoutMs;
+    this.startAllowanceMs = deps.startAllowanceMs ?? SITE_FILES_START_ALLOWANCE_MS;
     this.resolveSiteType = deps.resolveSiteType ?? resolveExecutorSiteType;
   }
 
@@ -355,15 +373,29 @@ export class SiteFilesHelpers {
     const stdin = Buffer.from(`${JSON.stringify(programPayload)}\n`, "utf8");
     const timeoutMs = opTimeoutBudgetMs(parsedReq.op, t, this.opTimeoutMs);
 
+    // One read of the clock, before the first `ensure`: the second `ensure` after a `NOT_FOUND` counts from here too.
+    const startedAtMs = Date.now();
+    const refuseSlowStart = (): void => {
+      if (hasLongBudget(parsedReq.op, t) && Date.now() - startedAtMs > this.startAllowanceMs) {
+        // Nothing has run: the API reads this code as "not started", while a lost answer would read as "may have run".
+        throw new ExecutorCodedError(
+          "The site files helper took too long to start, so the call was not started",
+          "DOCKER_ENGINE_UNAVAILABLE",
+        );
+      }
+    };
+
     try {
       let containerRef = await this.ensure(svc, t);
       let execResult: DockerExecResult;
       try {
+        refuseSlowStart();
         execResult = await this.execPhp(containerRef, stdin, timeoutMs, t);
       } catch (err) {
         if (err instanceof ExecutorCodedError && err.code === "NOT_FOUND") {
           this.clearStateContainer(svc, containerRef);
           containerRef = await this.ensure(svc, t);
+          refuseSlowStart();
           execResult = await this.execPhp(containerRef, stdin, timeoutMs, t);
         } else {
           throw err;

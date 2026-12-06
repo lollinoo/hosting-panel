@@ -104,6 +104,8 @@ L'helper dei file riceve otto operazioni nuove, nell'enum zod di `packages/contr
 
 I limiti stanno in `site-files-helper.ts` (`DEFAULT_OP_TIMEOUT_MS = 45_000`, `ARCHIVE_OP_TIMEOUT_MS = 570_000`) e in `client.ts` (`SITE_FILES_TIMEOUT_MS`, `SITE_FILES_ARCHIVE_TIMEOUT_MS`).
 
+**L'avvio non mangia l'attesa del client.** I `570 s` contano dall'inizio dell'esecuzione del programma, ma prima di quel momento l'helper avvia il suo contenitore (fino a sette chiamate a Docker, ciascuna limitata a `30 s`, e un secondo avvio se il contenitore è sparito) e poi crea e collega l'esecuzione (due attese da `10 s`). Per le operazioni con il limite lungo (`archive`, `extract`, `import.discard`, `import.unpack`, `import.undo`, `import.finish`) l'avvio ha quindi `SITE_FILES_START_ALLOWANCE_MS`: l'attesa del client meno il limite meno le due attese dell'esecuzione, cioè `10 s`. Se l'avvio ha usato di più, l'helper rifiuta la chiamata con `DOCKER_ENGINE_UNAVAILABLE` («non avviata») prima di creare l'esecuzione, così una chiamata non sopravvive mai all'attesa del client e una risposta persa vuol dire sempre «avviata in tempo» (la stessa regola dei backup di applicazione, ADR-0038). Le altre operazioni (`45 s` nell'helper contro `60 s` nel client, la cancellazione `90 s` contro `100 s`) non hanno questa soglia: il margine che lasciano è più piccolo delle due attese dell'esecuzione, quindi nessuna soglia dell'avvio potrebbe garantirlo.
+
 **Tetti dell'estrazione** (`site-files-program.ts`):
 - per l'importazione: al massimo `200000` voci (`HP_IMPORT_MAX_ENTRIES`) e `4 GiB` estratti (`HP_IMPORT_MAX_UNCOMPRESSED`);
 - l'estrazione di uno zip dal file manager del cliente resta a `20000` voci e `1 GiB`;
