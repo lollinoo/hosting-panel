@@ -11,6 +11,11 @@ import {
   SiteSftpUserCreatedDtoSchema,
   findForbiddenPublicDtoKeys,
 } from "@hosting-panel/contracts";
+import {
+  deleteSiteSftpUser,
+  insertSiteSftpUser,
+  updateSiteSftpUserPassword,
+} from "@hosting-panel/database";
 import type {
   DatabaseClient,
   SftpDesiredUser,
@@ -30,6 +35,7 @@ import type { ManagedSitesService } from "../src/sites/managed-sites.service.js"
 import {
   SiteSftpService,
   sftpUsernamePrefix,
+  type SftpAuditFn,
   type SiteRef,
 } from "../src/sites/site-sftp.service.js";
 import type { ControlPlaneRuntimeConfig } from "../src/tokens.js";
@@ -341,6 +347,11 @@ class FakeDockerExecutor implements DockerExecutorPort {
   public backups: DockerExecutorPort["backups"] = (req) => this.#base.backups(req);
 }
 
+/** What the controller hands the service, minus the actor: it writes into the fake audit log, so a rolled back transaction takes its row with it. */
+const audit: SftpAuditFn = async (_tx, event) => {
+  repoState.audits.push({ actorId: null, organizationId: null, ...event });
+};
+
 function createFakeDbClient(): DatabaseClient {
   const select = (cols?: Record<string, unknown>) => {
     const chain = {
@@ -360,11 +371,27 @@ function createFakeDbClient(): DatabaseClient {
     return chain;
   };
 
+  const db = {
+    select,
+    // The mocked repository writes into repoState at once: a transaction that throws puts the accounts and the audit log back.
+    transaction: async <T>(work: (tx: unknown) => Promise<T>): Promise<T> => {
+      const users = new Map(repoState.users);
+      const audits = [...repoState.audits];
+      try {
+        return await work({ ...db, inTransaction: true });
+      } catch (err) {
+        repoState.users.clear();
+        for (const [id, row] of users) repoState.users.set(id, row);
+        repoState.audits.length = 0;
+        repoState.audits.push(...audits);
+        throw err;
+      }
+    },
+  };
+
   return {
     mode: "pglite",
-    db: {
-      select,
-    } as unknown as DatabaseClient["db"],
+    db: db as unknown as DatabaseClient["db"],
     migrate: async () => [],
     close: async () => undefined,
   };
@@ -446,13 +473,13 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       });
       expect(executor.statusSpy).not.toHaveBeenCalled();
 
-      await expect(unavailable.createUser(siteA, "dev1")).rejects.toMatchObject({
+      await expect(unavailable.createUser(siteA, "dev1", audit)).rejects.toMatchObject({
         code: "NOT_SUPPORTED",
       });
-      await expect(unavailable.resetPassword(siteA, "usr_1")).rejects.toMatchObject({
+      await expect(unavailable.resetPassword(siteA, "usr_1", audit)).rejects.toMatchObject({
         code: "NOT_SUPPORTED",
       });
-      await expect(unavailable.deleteUser(siteA, "usr_1")).rejects.toMatchObject({
+      await expect(unavailable.deleteUser(siteA, "usr_1", audit)).rejects.toMatchObject({
         code: "NOT_SUPPORTED",
       });
       expect(executor.applySpy).not.toHaveBeenCalled();
@@ -463,8 +490,8 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     const expectedPrefix = `s${createHash("sha256").update(siteA.id).digest("hex").slice(0, 8)}`;
     expect(sftpUsernamePrefix(siteA.id)).toBe(expectedPrefix);
 
-    const otherSiteCreated = await service.createUser(siteB, "ops");
-    const created = await service.createUser(siteA, "dev1");
+    const otherSiteCreated = await service.createUser(siteB, "ops", audit);
+    const created = await service.createUser(siteA, "dev1", audit);
 
     expect(created.user.username).toBe(`${expectedPrefix}_dev1`);
     expect(SFTP_USERNAME_PATTERN.test(created.user.username)).toBe(true);
@@ -499,17 +526,17 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("enforces the 10-user limit per site (QUOTA_EXCEEDED: sftp_user_limit), username pattern, and duplicate username (ALREADY_EXISTS)", async () => {
-    await expect(service.createUser(siteA, "bad_name")).rejects.toMatchObject({
+    await expect(service.createUser(siteA, "bad_name", audit)).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
 
     for (let i = 0; i < 10; i += 1) {
-      await service.createUser(siteA, `u${i}`);
+      await service.createUser(siteA, `u${i}`, audit);
     }
 
     let limitErr: unknown;
     try {
-      await service.createUser(siteA, "u10");
+      await service.createUser(siteA, "u10", audit);
     } catch (err) {
       limitErr = err;
     }
@@ -520,13 +547,13 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     ]);
 
     // Other site is unaffected by siteA's 10-user limit
-    const siteBUser = await service.createUser(siteB, "u0");
+    const siteBUser = await service.createUser(siteB, "u0", audit);
     expect(siteBUser.user.username).toBe(`${sftpUsernamePrefix(siteB.id)}_u0`);
 
     // Duplicate name on siteB -> ALREADY_EXISTS
     let dupErr: unknown;
     try {
-      await service.createUser(siteB, "u0");
+      await service.createUser(siteB, "u0", audit);
     } catch (err) {
       dupErr = err;
     }
@@ -539,7 +566,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
   it("serializes concurrent mutations through one in-process queue so the 10-user limit cannot race", async () => {
     for (let i = 0; i < 9; i += 1) {
-      await service.createUser(siteA, `u${i}`);
+      await service.createUser(siteA, `u${i}`, audit);
     }
 
     let enteredFirst!: () => void;
@@ -560,8 +587,8 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       return { applied: req.users.length };
     });
 
-    const p1 = service.createUser(siteA, "ninth");
-    const p2 = service.createUser(siteA, "eleventh");
+    const p1 = service.createUser(siteA, "ninth", audit);
+    const p2 = service.createUser(siteA, "eleventh", audit);
 
     await firstEntered;
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -576,7 +603,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("compensates create, reset, and delete on apply failure or OPERATION_AMBIGUOUS, marks dirty, never replays blindly, and throws retryable DOCKER_ENGINE_UNAVAILABLE", async () => {
-    const created = await service.createUser(siteA, "alice");
+    const created = await service.createUser(siteA, "alice", audit);
     const initialRow = { ...repoState.users.get(created.user.id)! };
 
     // 1. Create fails with OPERATION_AMBIGUOUS -> row deleted, dirty set, 1 apply attempt
@@ -590,7 +617,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
     let createErr: unknown;
     try {
-      await service.createUser(siteA, "bob");
+      await service.createUser(siteA, "bob", audit);
     } catch (err) {
       createErr = err;
     }
@@ -610,7 +637,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     );
     let resetErr: unknown;
     try {
-      await service.resetPassword(siteA, created.user.id);
+      await service.resetPassword(siteA, created.user.id, audit);
     } catch (err) {
       resetErr = err;
     }
@@ -628,7 +655,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     );
     let deleteErr: unknown;
     try {
-      await service.deleteUser(siteA, created.user.id);
+      await service.deleteUser(siteA, created.user.id, audit);
     } catch (err) {
       deleteErr = err;
     }
@@ -644,8 +671,125 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     expect(executor.applySpy).toHaveBeenCalledTimes(1);
   });
 
+  // Issue #417: an account change and its audit row are written together, before the host apply.
+  const refuseAudit: SftpAuditFn = async () => {
+    throw new Error("audit refused");
+  };
+
+  it("a row that cannot be written leaves the account row, the audit log and the host as they were: create, reset and delete (#417)", async () => {
+    const created = await service.createUser(siteA, "alice", audit);
+    const usersBefore = new Map(repoState.users);
+    const auditsBefore = [...repoState.audits];
+    executor.applySpy.mockClear();
+
+    await expect(service.createUser(siteA, "bob", refuseAudit)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(service.resetPassword(siteA, created.user.id, refuseAudit)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(service.deleteUser(siteA, created.user.id, refuseAudit)).rejects.toThrow("audit refused");
+
+    expect(repoState.users).toEqual(usersBefore);
+    expect(repoState.audits).toEqual(auditsBefore);
+    expect(executor.applySpy).not.toHaveBeenCalled();
+  });
+
+  it("each row is written inside the transaction of its account change, before the host apply, with only { userId, username } (#417)", async () => {
+    const seen: Array<{ tx: unknown; event: Parameters<SftpAuditFn>[1]; applied: number; users: Map<string, SiteSftpUserSecretRow> }> = [];
+    const recording: SftpAuditFn = async (tx, event) => {
+      seen.push({ tx, event, applied: executor.applySpy.mock.calls.length, users: new Map(repoState.users) });
+      await audit(tx, event);
+    };
+    const callTx = (fn: unknown) => (fn as { mock: { calls: unknown[][] } }).mock.calls.at(-1)![0];
+
+    // The account row is already there when its row is written, and the host has not been asked yet.
+    const created = await service.createUser(siteA, "alice", recording);
+    const id = created.user.id;
+    const createdHash = repoState.users.get(id)!.passwordHash;
+    expect(seen[0]!.applied).toBe(0);
+    expect(seen[0]!.users.get(id)?.passwordHash).toBe(createdHash);
+    expect(seen[0]!.tx).toBe(callTx(insertSiteSftpUser));
+    expect(seen[0]!.tx).not.toBe(dbClient.db);
+
+    await service.resetPassword(siteA, id, recording);
+    expect(seen[1]!.applied).toBe(1);
+    expect(seen[1]!.users.get(id)!.passwordHash).toBe(repoState.users.get(id)!.passwordHash);
+    expect(seen[1]!.users.get(id)!.passwordHash).not.toBe(createdHash);
+    expect(seen[1]!.tx).toBe(callTx(updateSiteSftpUserPassword));
+
+    await service.deleteUser(siteA, id, recording);
+    expect(seen[2]!.applied).toBe(2);
+    expect(seen[2]!.users.has(id)).toBe(false);
+    expect(seen[2]!.tx).toBe(callTx(deleteSiteSftpUser));
+
+    const details = { userId: id, username: created.user.username };
+    expect(seen.map((row) => row.event)).toEqual([
+      { action: "site.sftp.user.create", targetType: "site", targetId: siteA.id, details },
+      { action: "site.sftp.user.password_reset", targetType: "site", targetId: siteA.id, details },
+      { action: "site.sftp.user.delete", targetType: "site", targetId: siteA.id, details },
+    ]);
+  });
+
+  it("a change taken back after a failed apply writes a failed row with the restored account, in one transaction (#417)", async () => {
+    const created = await service.createUser(siteA, "alice", audit);
+    const id = created.user.id;
+    const initialRow = { ...repoState.users.get(id)! };
+    const cases = [
+      { action: "site.sftp.user.create", run: () => service.createUser(siteA, "bob", audit) },
+      { action: "site.sftp.user.password_reset", run: () => service.resetPassword(siteA, id, audit) },
+      { action: "site.sftp.user.delete", run: () => service.deleteUser(siteA, id, audit) },
+    ];
+    for (const c of cases) {
+      repoState.audits.length = 0;
+      executor.applySpy.mockRejectedValueOnce(Object.assign(new Error("docker engine down"), { code: "DOCKER_ENGINE_UNAVAILABLE" }));
+
+      await expect(c.run(), c.action).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE", retryable: true });
+
+      expect([...repoState.users.keys()], c.action).toEqual([id]);
+      expect(repoState.users.get(id), c.action).toEqual(initialRow);
+      // The change in force, then its take-back: the log tells what stayed in force.
+      expect(repoState.audits.map((a) => [a.action, a.details.outcome ?? "succeeded"]), c.action).toEqual([
+        [c.action, "succeeded"],
+        [c.action, "failed"],
+      ]);
+      expect(repoState.audits[1]!.details, c.action).toMatchObject({ reason: "host_apply_failed" });
+    }
+    expect(repoState.audits[1]!.details).toEqual({
+      outcome: "failed",
+      reason: "host_apply_failed",
+      userId: id,
+      username: created.user.username,
+    });
+  });
+
+  it("a take-back that cannot write its failed row leaves the change in force, still dirty for the next tick to apply (#417)", async () => {
+    const created = await service.createUser(siteA, "alice", audit);
+    const id = created.user.id;
+    const hashBefore = repoState.users.get(id)!.passwordHash;
+    repoState.audits.length = 0;
+    let written = 0;
+    const secondRefused: SftpAuditFn = async (tx, event) => {
+      written += 1;
+      if (written === 2) throw new Error("audit refused");
+      await audit(tx, event);
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    executor.applySpy.mockRejectedValueOnce(Object.assign(new Error("docker engine down"), { code: "DOCKER_ENGINE_UNAVAILABLE" }));
+
+    await expect(service.resetPassword(siteA, id, secondRefused)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+
+    // The take-back and its row stand or fall together: the new hash stays, with the one row that says it was written.
+    const newHash = repoState.users.get(id)!.passwordHash;
+    expect(newHash).not.toBe(hashBefore);
+    expect(repoState.audits.map((a) => a.action)).toEqual(["site.sftp.user.password_reset"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("sftp_compensation_failed"));
+    executor.applySpy.mockClear();
+    await service.tick();
+    expect(executor.applySpy).toHaveBeenCalledTimes(1);
+    expect(executor.applySpy.mock.calls[0]![0].users[0]!.passwordHash).toBe(newHash);
+  });
+
   it("answers a nonce the executor refused with the retryable 503 sentence, never IDEMPOTENCY_CONFLICT, and keeps the state dirty", async () => {
-    await service.createUser(siteA, "alice");
+    await service.createUser(siteA, "alice", audit);
     executor.applySpy.mockClear();
     const reason = "Replayed IPC nonce rejected";
     executor.applySpy.mockRejectedValueOnce(
@@ -666,18 +810,18 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("resets password and deletes user on success, and throws NOT_FOUND for unknown or cross-site userId", async () => {
-    const created = await service.createUser(siteA, "alice");
+    const created = await service.createUser(siteA, "alice", audit);
     const oldHash = repoState.users.get(created.user.id)!.passwordHash;
     const oldChangedAt = repoState.users.get(created.user.id)!.passwordChangedAt;
 
-    await expect(service.resetPassword(siteB, created.user.id)).rejects.toMatchObject({
+    await expect(service.resetPassword(siteB, created.user.id, audit)).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
-    await expect(service.deleteUser(siteB, created.user.id)).rejects.toMatchObject({
+    await expect(service.deleteUser(siteB, created.user.id, audit)).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
 
-    const resetResult = await service.resetPassword(siteA, created.user.id);
+    const resetResult = await service.resetPassword(siteA, created.user.id, audit);
     expect(resetResult.username).toBe(created.user.username);
     expect(resetResult.temporaryPassword).toMatch(/^[A-Za-z0-9_-]{24}$/);
     expect(SiteSftpPasswordResetDtoSchema.parse({ temporaryPassword: resetResult.temporaryPassword })).toEqual({
@@ -689,7 +833,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     expect(updatedRow.passwordHash.startsWith("$6$")).toBe(true);
     expect(updatedRow.passwordChangedAt.getTime()).toBeGreaterThanOrEqual(oldChangedAt.getTime());
 
-    const deleted = await service.deleteUser(siteA, created.user.id);
+    const deleted = await service.deleteUser(siteA, created.user.id, audit);
     expect(deleted).toEqual({ username: created.user.username });
     expect(repoState.users.has(created.user.id)).toBe(false);
     expect(executor.applySpy).toHaveBeenLastCalledWith({ users: [] });
@@ -753,8 +897,8 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("handles removeSite in all three cases: success after apply, unavailable deletes directly, failure keeps rows", async () => {
-    const uA = await service.createUser(siteA, "one");
-    const uB = await service.createUser(siteB, "two");
+    const uA = await service.createUser(siteA, "one", audit);
+    const uB = await service.createUser(siteB, "two", audit);
     executor.applySpy.mockClear();
 
     // Case 1: apply fails -> throws DOCKER_ENGINE_UNAVAILABLE and rows stay
@@ -800,7 +944,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("GET returns host IPv4, port/fingerprint from status, falls back to null when getSftpStatus fails, and never returns hashes", async () => {
-    const created = await service.createUser(siteA, "reader");
+    const created = await service.createUser(siteA, "reader", audit);
 
     const ok = await service.get(siteA);
     expect(SiteSftpDtoSchema.parse(ok)).toEqual({
@@ -828,7 +972,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     repoState.forceDbErrorWithHashOnInsert = true;
     let dbErr: unknown;
     try {
-      await service.createUser(siteA, "leaktest");
+      await service.createUser(siteA, "leaktest", audit);
     } catch (err) {
       dbErr = err;
     }
@@ -1017,7 +1161,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("refuses createUser and resetPassword when site is maintenance, deploying, or missing (404), while keeping deleteUser allowed", async () => {
-    const existing = await service.createUser(siteA, "existing");
+    const existing = await service.createUser(siteA, "existing", audit);
     const existingHash = repoState.users.get(existing.user.id)!.passwordHash;
     executor.applySpy.mockClear();
 
@@ -1025,7 +1169,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       repoState.siteStatus = badStatus;
       let createErr: unknown;
       try {
-        await service.createUser(siteA, "blocked");
+        await service.createUser(siteA, "blocked", audit);
       } catch (err) {
         createErr = err;
       }
@@ -1037,7 +1181,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
       let resetErr: unknown;
       try {
-        await service.resetPassword(siteA, existing.user.id);
+        await service.resetPassword(siteA, existing.user.id, audit);
       } catch (err) {
         resetErr = err;
       }
@@ -1050,10 +1194,10 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     }
 
     repoState.siteStatus = null;
-    await expect(service.createUser(siteA, "missing")).rejects.toMatchObject({
+    await expect(service.createUser(siteA, "missing", audit)).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
-    await expect(service.resetPassword(siteA, existing.user.id)).rejects.toMatchObject({
+    await expect(service.resetPassword(siteA, existing.user.id, audit)).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
     expect(repoState.users.size).toBe(1);
@@ -1069,10 +1213,10 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       await inFlightGate;
       return { applied: req.users.length };
     });
-    const pFirst = service.createUser(siteA, "first");
+    const pFirst = service.createUser(siteA, "first", audit);
     await Promise.resolve();
     await Promise.resolve();
-    const pQueued = service.createUser(siteA, "queued");
+    const pQueued = service.createUser(siteA, "queued", audit);
     repoState.siteStatus = "maintenance";
     releaseInFlight();
     await expect(pFirst).resolves.toBeDefined();
@@ -1085,7 +1229,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
     // Delete stays allowed in every status (including maintenance).
     repoState.siteStatus = "maintenance";
-    await expect(service.deleteUser(siteA, existing.user.id)).resolves.toEqual({
+    await expect(service.deleteUser(siteA, existing.user.id, audit)).resolves.toEqual({
       username: existing.user.username,
     });
     expect(repoState.users.size).toBe(1);
@@ -1099,8 +1243,8 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   });
 
   it("next tick calls applySftpAccess with the exact changed desired list when organization status changes", async () => {
-    const userA = await service.createUser(siteA, "alpha");
-    const userB = await service.createUser(siteB, "beta");
+    const userA = await service.createUser(siteA, "alpha", audit);
+    const userB = await service.createUser(siteB, "beta", audit);
     const hashA = repoState.users.get(userA.user.id)!.passwordHash;
     const hashB = repoState.users.get(userB.user.id)!.passwordHash;
     executor.applySpy.mockClear();
@@ -1150,7 +1294,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
   it("rejects queued create, reset, and delete with retryable DOCKER_ENGINE_UNAVAILABLE after > 8 s queue wait without touching DB or executor, while tick and removeSite are not limited", async () => {
     vi.useFakeTimers();
-    const seed = await service.createUser(siteB, "seed");
+    const seed = await service.createUser(siteB, "seed", audit);
     executor.applySpy.mockClear();
 
     let releaseFirst!: () => void;
@@ -1162,13 +1306,13 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       return { applied: req.users.length };
     });
 
-    const p1 = service.createUser(siteA, "first");
+    const p1 = service.createUser(siteA, "first", audit);
     await Promise.resolve();
     await Promise.resolve();
 
-    const p2Create = service.createUser(siteA, "second");
-    const p3Reset = service.resetPassword(siteB, seed.user.id);
-    const p4Delete = service.deleteUser(siteB, seed.user.id);
+    const p2Create = service.createUser(siteA, "second", audit);
+    const p3Reset = service.resetPassword(siteB, seed.user.id, audit);
+    const p4Delete = service.deleteUser(siteB, seed.user.id, audit);
 
     await vi.advanceTimersByTimeAsync(9_000);
     releaseFirst();
@@ -1201,7 +1345,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       return { applied: req.users.length };
     });
 
-    const pSlow = service.createUser(siteA, "slow");
+    const pSlow = service.createUser(siteA, "slow", audit);
     await Promise.resolve();
     await Promise.resolve();
 
@@ -1219,7 +1363,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
   it("sends strictly { users: [{ username, passwordHash, siteId, serviceInstanceId, siteType }] } with no extra keys", async () => {
     repoState.extraDesiredKeys = { organizationId: "org_alpha", extra: true };
-    await service.createUser(siteA, "strict");
+    await service.createUser(siteA, "strict", audit);
 
     expect(executor.applySpy).toHaveBeenCalledTimes(1);
     const sent = executor.applySpy.mock.calls[0]![0];
@@ -1238,11 +1382,11 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
   it("refuses the 13th change that restarts the shared SFTP server for one organisation in an hour, before the queue, the database and the executor", async () => {
     const t0 = Date.parse("2026-11-17T10:00:00Z");
     vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 });
-    const alice = await service.createUser(siteA, "alice"); // 1: the site's first account
-    await service.createUser(siteA, "bob"); // a second account does not restart the server: not counted
+    const alice = await service.createUser(siteA, "alice", audit); // 1: the site's first account
+    await service.createUser(siteA, "bob", audit); // a second account does not restart the server: not counted
     const bob = [...repoState.users.values()].find((u) => u.username.endsWith("_bob"))!;
-    await service.deleteUser(siteA, bob.id); // 2
-    for (let i = 0; i < 9; i += 1) await service.resetPassword(siteA, alice.user.id); // 3..11
+    await service.deleteUser(siteA, bob.id, audit); // 2
+    for (let i = 0; i < 9; i += 1) await service.resetPassword(siteA, alice.user.id, audit); // 3..11
 
     // The 12th holds the queue; the 13th is refused at once, while the queue is still busy.
     let release!: () => void;
@@ -1252,32 +1396,32 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
       });
       return { applied: req.users.length };
     });
-    const twelfth = service.resetPassword(siteA, alice.user.id);
+    const twelfth = service.resetPassword(siteA, alice.user.id, audit);
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     const applies = executor.applySpy.mock.calls.length;
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     release();
     await twelfth;
     const hashAfter12 = repoState.users.get(alice.user.id)!.passwordHash;
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     // R207 a.5: a new account beside an existing one is refused too while the budget is spent (a removal runs: next case).
-    await expect(service.createUser(siteA, "carol")).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.createUser(siteA, "carol", audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(executor.applySpy).toHaveBeenCalledTimes(applies);
     expect(repoState.users.get(alice.user.id)!.passwordHash).toBe(hashAfter12);
 
     // Another organisation is not affected.
-    const dave = await service.createUser(siteB, "dave");
-    await service.resetPassword(siteB, dave.user.id);
+    const dave = await service.createUser(siteB, "dave", audit);
+    await service.resetPassword(siteB, dave.user.id, audit);
 
     // Refused calls are not counted: half an hour later three more are refused, and an hour after
     // the first twelve a full twelve pass again.
     vi.advanceTimersByTime(30 * 60_000);
     for (let i = 0; i < 3; i += 1) {
-      await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+      await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     }
     vi.advanceTimersByTime(31 * 60_000);
-    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id, audit);
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
 
     // An operation's step (the removal of a site) is never refused.
     const before = executor.applySpy.mock.calls.length;
@@ -1290,47 +1434,47 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     const t0 = Date.parse("2026-11-17T10:00:00Z");
     // The wall clock runs three hours ahead for the twelve changes.
     vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 + 3 * 3_600_000 });
-    const alice = await service.createUser(siteA, "alice"); // 1
-    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    const alice = await service.createUser(siteA, "alice", audit); // 1
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id, audit); // 2..12
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
 
     // The clock is set right (the wall clock only: no time passes) and nothing is asked for two hours.
     vi.setSystemTime(t0);
     vi.advanceTimersByTime(2 * 3_600_000);
     // Two hours have passed since the twelve, so the next change is allowed, and the sentence "in the last hour" is true.
-    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id, audit);
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
   });
 
   it("the clock set back an hour does not shorten or lengthen the hour the twelve changes hold for (issue #317)", async () => {
     const t0 = Date.parse("2026-11-17T10:00:00Z");
     vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 });
-    const alice = await service.createUser(siteA, "alice"); // 1
-    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
+    const alice = await service.createUser(siteA, "alice", audit); // 1
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id, audit); // 2..12
 
     // Thirty minutes pass and the wall clock is moved back three hours: the twelve are still thirty minutes old.
     vi.advanceTimersByTime(30 * 60_000);
     vi.setSystemTime(t0 - 3 * 3_600_000);
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     vi.advanceTimersByTime(29 * 60_000);
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     vi.advanceTimersByTime(2 * 60_000);
-    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id, audit);
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
   });
 
   it("with the twelve changes of the hour spent, a removal still reaches the executor and is counted, a new account and a new password answer 429", async () => {
-    const alice = await service.createUser(siteA, "alice"); // 1: the site's first account
-    await service.createUser(siteA, "bob"); // not counted
-    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
+    const alice = await service.createUser(siteA, "alice", audit); // 1: the site's first account
+    await service.createUser(siteA, "bob", audit); // not counted
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id, audit); // 2..12
     const bob = [...repoState.users.values()].find((u) => u.username.endsWith("_bob"))!;
     const applies = executor.applySpy.mock.calls.length;
-    await service.deleteUser(siteA, bob.id);
+    await service.deleteUser(siteA, bob.id, audit);
     expect(executor.applySpy).toHaveBeenCalledTimes(applies + 1);
     expect(repoState.users.has(bob.id)).toBe(false);
     expect((service as unknown as { restarts: Map<string, number[]> }).restarts.get(siteA.organizationId)).toHaveLength(13);
-    await expect(service.createUser(siteA, "carol")).rejects.toMatchObject({ code: "RATE_LIMITED" });
-    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.createUser(siteA, "carol", audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(service.resetPassword(siteA, alice.user.id, audit)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(executor.applySpy).toHaveBeenCalledTimes(applies + 1);
   });
 });
