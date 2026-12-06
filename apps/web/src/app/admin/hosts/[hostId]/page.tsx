@@ -127,15 +127,15 @@ export default async function AdminHostDetailPage({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold tracking-tight">{host.name}</h1>
-              <Tag className="font-mono text-xs border-blue-500/30 text-blue-600">
+              <Tag className="font-mono border-blue-500/30 text-blue-600">
                 {host.hostingMode}
               </Tag>
-              <Badge variant={HOST_STATUS_TONE[host.status]} className="text-xs">
+              <Badge variant={HOST_STATUS_TONE[host.status]}>
                 {host.status}
               </Badge>
               {/* The backend is a kind of runtime, not a state: the same label whichever it is. */}
               {!runtimeReadFailed && (
-                <Tag className="font-mono text-xs">
+                <Tag className="font-mono">
                   {format(t.backend, { backend: runtimeBackend })}
                 </Tag>
               )}
@@ -286,10 +286,7 @@ export default async function AdminHostDetailPage({
                   <div className="rounded-lg border p-3">
                     <span className="text-muted-foreground">{t.docker}</span>
                     <div className="mt-1">
-                      <Badge
-                        variant={telemetry.dockerEngineReachable ? "success" : "destructive"}
-                        className="text-[10px]"
-                      >
+                      <Badge variant={telemetry.dockerEngineReachable ? "success" : "destructive"}>
                         {telemetry.dockerEngineReachable ? t.reachable : t.unreachable}
                       </Badge>
                     </div>
@@ -320,10 +317,7 @@ export default async function AdminHostDetailPage({
                         )}
                       </div>
                     </div>
-                    <Badge
-                      variant={daemonTone(executorHeartbeat?.status)}
-                      className="text-[10px]"
-                    >
+                    <Badge variant={daemonTone(executorHeartbeat?.status)}>
                       {executorHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
                     </Badge>
                   </div>
@@ -344,10 +338,7 @@ export default async function AdminHostDetailPage({
                         )}
                       </div>
                     </div>
-                    <Badge
-                      variant={daemonTone(hostAgentHeartbeat?.status)}
-                      className="text-[10px]"
-                    >
+                    <Badge variant={daemonTone(hostAgentHeartbeat?.status)}>
                       {hostAgentHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
                     </Badge>
                   </div>
@@ -377,9 +368,9 @@ export default async function AdminHostDetailPage({
                   <span className="text-muted-foreground">{t.securityReview}</span>
                   <div className="mt-1">
                     {host.securityReviewed ? (
-                      <Badge variant="success" className="text-[10px]">{t.approved}</Badge>
+                      <Badge variant="success">{t.approved}</Badge>
                     ) : (
-                      <Badge variant="warning" className="text-[10px]">{t.notVerified}</Badge>
+                      <Badge variant="warning">{t.notVerified}</Badge>
                     )}
                   </div>
                 </div>
@@ -433,12 +424,12 @@ export default async function AdminHostDetailPage({
                           <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
                           <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
                           <TableCell>
-                            <Badge variant={ALLOCATION_STATUS_TONE[alloc.status]} className="text-[10px]">
+                            <Badge variant={ALLOCATION_STATUS_TONE[alloc.status]}>
                               {alloc.status}
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Tag className="text-[10px]">
+                            <Tag>
                               {alloc.dedicatedScope ? t.exclusive : t.shared}
                             </Tag>
                           </TableCell>

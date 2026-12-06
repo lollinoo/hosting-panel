@@ -137,12 +137,12 @@ export function OperationTimeline({
             <span className="text-sm font-semibold">
               {title || t.defaultTitle}
             </span>
-            <Badge variant={getOperationBadgeVariant(currentStatus)} className="text-[10px]">
+            <Badge variant={getOperationBadgeVariant(currentStatus)}>
               {!isTerminal && <Loader2 className="h-3 w-3 animate-spin mr-1 inline" />}
               {t.status[currentStatus]}
             </Badge>
             {operation?.kind && (
-              <Tag className="font-mono text-[10px]">
+              <Tag className="font-mono">
                 {operation.kind}
               </Tag>
             )}
@@ -227,7 +227,7 @@ export function OperationTimeline({
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
-                  <Badge variant={getStepBadgeVariant(step.status)} className="text-[10px]">
+                  <Badge variant={getStepBadgeVariant(step.status)}>
                     {t.step[step.status]}
                   </Badge>
                   {step.completedAt && (

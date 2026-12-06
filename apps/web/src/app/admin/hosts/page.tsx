@@ -109,12 +109,12 @@ export default async function AdminHostsPage() {
                     </TableCell>
                     <TableCell className="font-mono text-xs">{host.ipv4Address}</TableCell>
                     <TableCell>
-                      <Badge variant={HOST_STATUS_TONE[host.status]} className="text-[10px]">
+                      <Badge variant={HOST_STATUS_TONE[host.status]}>
                         {host.status}
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      <Tag className="text-[10px] font-mono border-blue-500/30 text-blue-600">
+                      <Tag className="font-mono border-blue-500/30 text-blue-600">
                         {host.hostingMode}
                       </Tag>
                     </TableCell>

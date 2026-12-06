@@ -48,12 +48,12 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
                   </TableCell>
                   <TableCell className="text-xs">
                     <div className="font-medium">{event.actorId || t.system}</div>
-                    <Tag className="text-[9px]">
+                    <Tag>
                       {event.actorType}
                     </Tag>
                   </TableCell>
                   <TableCell className="font-mono text-xs font-semibold">
-                    <Tag className="text-[10px]">
+                    <Tag>
                       {event.action}
                     </Tag>
                   </TableCell>

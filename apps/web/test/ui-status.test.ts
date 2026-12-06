@@ -176,6 +176,27 @@ describe("Tag is the neutral label of a kind of thing", () => {
   });
 });
 
+describe("a status and a tag read the same size everywhere", () => {
+  const SRC_DIR = path.resolve(__dirname, "../src");
+  const SIZE = /(?<![\w-])text-(?:\[\d+px\]|xs|sm|base|lg|\d?xl)(?![\w-])/;
+
+  it("no Badge and no Tag takes a text size from its caller", () => {
+    const sources = fs
+      .readdirSync(SRC_DIR, { recursive: true, encoding: "utf-8" })
+      .filter((file) => file.endsWith(".tsx") && !file.startsWith(`components${path.sep}ui${path.sep}`));
+    expect(sources.length).toBeGreaterThan(50);
+    const sized: string[] = [];
+    for (const file of sources) {
+      const source = fs.readFileSync(path.join(SRC_DIR, file), "utf-8");
+      for (const opening of source.matchAll(/<(?:Badge|Tag)\b[^>]*>/g)) {
+        const className = /className="([^"]*)"/.exec(opening[0])?.[1];
+        if (className !== undefined && SIZE.test(className)) sized.push(`${file}: ${opening[0].replace(/\s+/g, " ")}`);
+      }
+    }
+    expect(sized).toEqual([]);
+  });
+});
+
 describe("only menus and dialogs carry a shadow", () => {
   const FLOATING = ["dialog.tsx", "dropdown-menu.tsx", "select.tsx"];
 

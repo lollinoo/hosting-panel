@@ -303,7 +303,7 @@ export function HostDetailActions({
                 {t.maintSectionTitle}
               </h4>
               {runtimeBackend !== null && (
-                <Tag className="font-mono text-[10px]">
+                <Tag className="font-mono">
                   {format(m.admin.host.backend, { backend: runtimeBackend })}
                 </Tag>
               )}
