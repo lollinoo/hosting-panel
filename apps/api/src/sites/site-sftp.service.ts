@@ -16,6 +16,7 @@ import {
 import {
   and,
   type DatabaseClient,
+  type DatabaseExecutor,
   deleteSiteSftpUser,
   deleteSiteSftpUsersForSite,
   eq,
@@ -47,6 +48,34 @@ export interface SiteRef {
   readonly id: string;
   readonly organizationId: string;
   readonly status: string;
+}
+
+/**
+ * Writes one audit row on `tx`, the transaction of the account change it records (the controller adds the actor, the
+ * request context and the organisation). The row and the change are saved together or not at all.
+ */
+export type SftpAuditFn = (
+  tx: DatabaseExecutor,
+  event: {
+    readonly action: string;
+    readonly targetType: string;
+    readonly targetId: string;
+    readonly details: Record<string, unknown>;
+  },
+) => Promise<void>;
+
+type SftpAuditAction = "site.sftp.user.create" | "site.sftp.user.password_reset" | "site.sftp.user.delete";
+
+/** The row of a change in force; `failed` is the row of the change taken back because the host did not apply it. */
+function sftpAuditEvent(site: SiteRef, action: SftpAuditAction, user: { id: string; username: string }, failed = false) {
+  return {
+    action,
+    targetType: "site",
+    targetId: site.id,
+    details: failed
+      ? { outcome: "failed", reason: "host_apply_failed", userId: user.id, username: user.username }
+      : { userId: user.id, username: user.username },
+  };
 }
 
 const FORCED_APPLY_EVERY_TICKS = 10;
@@ -189,9 +218,10 @@ export class SiteSftpService {
 
   /**
    * Creates an SFTP user for a site, returning the generated password once while storing
-   * only its SHA-512 crypt hash and compensating DB state if host apply fails.
+   * only its SHA-512 crypt hash. The account row and its audit row are saved in one transaction before the host
+   * apply; if the apply fails, the row is taken back and a `failed` row is written in one transaction.
    */
-  public async createUser(site: SiteRef, name: string): Promise<SiteSftpUserCreatedDto> {
+  public async createUser(site: SiteRef, name: string, audit: SftpAuditFn): Promise<SiteSftpUserCreatedDto> {
     this.#assertAvailable();
     const username = `${sftpUsernamePrefix(site.id)}_${name}`;
     if (!/^[a-z0-9]{1,16}$/.test(name) || !SFTP_USERNAME_PATTERN.test(username)) {
@@ -238,14 +268,18 @@ export class SiteSftpService {
 
       let created: SiteSftpUserRow;
       try {
-        created = await insertSiteSftpUser(this.dbClient.db, {
-          id: userId,
-          organizationId: site.organizationId,
-          siteId: site.id,
-          username,
-          passwordHash,
-          createdAt: now,
-          passwordChangedAt: now,
+        created = await this.dbClient.db.transaction(async (tx) => {
+          const row = await insertSiteSftpUser(tx, {
+            id: userId,
+            organizationId: site.organizationId,
+            siteId: site.id,
+            username,
+            passwordHash,
+            createdAt: now,
+            passwordChangedAt: now,
+          });
+          await audit(tx, sftpAuditEvent(site, "site.sftp.user.create", row));
+          return row;
         });
       } catch (err) {
         if (isUniqueViolation(err)) {
@@ -272,10 +306,13 @@ export class SiteSftpService {
       } catch {
         this.#dirty = true;
         try {
-          await deleteSiteSftpUser(this.dbClient.db, {
-            organizationId: site.organizationId,
-            siteId: site.id,
-            userId: created.id,
+          await this.dbClient.db.transaction(async (tx) => {
+            await deleteSiteSftpUser(tx, {
+              organizationId: site.organizationId,
+              siteId: site.id,
+              userId: created.id,
+            });
+            await audit(tx, sftpAuditEvent(site, "site.sftp.user.create", created, true));
           });
         } catch {
           console.warn(JSON.stringify({ event: "sftp_compensation_failed", action: "create" }));
@@ -291,12 +328,14 @@ export class SiteSftpService {
   }
 
   /**
-   * Generates a new password for an SFTP user and compensates back to the previous hash
-   * and timestamp if host apply fails or returns an ambiguous outcome.
+   * Generates a new password for an SFTP user. The new hash and its audit row are saved in one transaction before
+   * the host apply; if the apply fails or its outcome is ambiguous, the previous hash and timestamp come back
+   * together with a `failed` row.
    */
   public async resetPassword(
     site: SiteRef,
     userId: string,
+    audit: SftpAuditFn,
   ): Promise<SiteSftpPasswordResetDto & { username: string }> {
     this.#assertAvailable();
 
@@ -318,12 +357,16 @@ export class SiteSftpService {
 
       let updated: boolean;
       try {
-        updated = await updateSiteSftpUserPassword(this.dbClient.db, {
-          organizationId: site.organizationId,
-          siteId: site.id,
-          userId,
-          passwordHash,
-          passwordChangedAt,
+        updated = await this.dbClient.db.transaction(async (tx) => {
+          const done = await updateSiteSftpUserPassword(tx, {
+            organizationId: site.organizationId,
+            siteId: site.id,
+            userId,
+            passwordHash,
+            passwordChangedAt,
+          });
+          if (done) await audit(tx, sftpAuditEvent(site, "site.sftp.user.password_reset", existing));
+          return done;
         });
       } catch {
         throw new ControlPlaneError("INTERNAL_ERROR", "Failed to update SFTP password.");
@@ -338,12 +381,15 @@ export class SiteSftpService {
       } catch {
         this.#dirty = true;
         try {
-          await updateSiteSftpUserPassword(this.dbClient.db, {
-            organizationId: existing.organizationId,
-            siteId: existing.siteId,
-            userId: existing.id,
-            passwordHash: existing.passwordHash,
-            passwordChangedAt: existing.passwordChangedAt,
+          await this.dbClient.db.transaction(async (tx) => {
+            await updateSiteSftpUserPassword(tx, {
+              organizationId: existing.organizationId,
+              siteId: existing.siteId,
+              userId: existing.id,
+              passwordHash: existing.passwordHash,
+              passwordChangedAt: existing.passwordChangedAt,
+            });
+            await audit(tx, sftpAuditEvent(site, "site.sftp.user.password_reset", existing, true));
           });
         } catch {
           console.warn(
@@ -361,9 +407,10 @@ export class SiteSftpService {
   }
 
   /**
-   * Deletes an SFTP user from a site and re-inserts the prior record on host apply failure.
+   * Deletes an SFTP user from a site. The removal and its audit row are saved in one transaction before the host
+   * apply; if the apply fails, the prior record is inserted again together with a `failed` row.
    */
-  public async deleteUser(site: SiteRef, userId: string): Promise<{ username: string }> {
+  public async deleteUser(site: SiteRef, userId: string, audit: SftpAuditFn): Promise<{ username: string }> {
     this.#assertAvailable();
 
     // A removal is never refused by the budget: a leaked account can always be taken away.
@@ -377,10 +424,14 @@ export class SiteSftpService {
         throw new ControlPlaneError("NOT_FOUND", "SFTP user not found.");
       }
 
-      const deleted = await deleteSiteSftpUser(this.dbClient.db, {
-        organizationId: site.organizationId,
-        siteId: site.id,
-        userId,
+      const deleted = await this.dbClient.db.transaction(async (tx) => {
+        const done = await deleteSiteSftpUser(tx, {
+          organizationId: site.organizationId,
+          siteId: site.id,
+          userId,
+        });
+        if (done) await audit(tx, sftpAuditEvent(site, "site.sftp.user.delete", existing));
+        return done;
       });
       if (!deleted) {
         throw new ControlPlaneError("NOT_FOUND", "SFTP user not found.");
@@ -392,14 +443,17 @@ export class SiteSftpService {
       } catch {
         this.#dirty = true;
         try {
-          await insertSiteSftpUser(this.dbClient.db, {
-            id: existing.id,
-            organizationId: existing.organizationId,
-            siteId: existing.siteId,
-            username: existing.username,
-            passwordHash: existing.passwordHash,
-            createdAt: existing.createdAt,
-            passwordChangedAt: existing.passwordChangedAt,
+          await this.dbClient.db.transaction(async (tx) => {
+            await insertSiteSftpUser(tx, {
+              id: existing.id,
+              organizationId: existing.organizationId,
+              siteId: existing.siteId,
+              username: existing.username,
+              passwordHash: existing.passwordHash,
+              createdAt: existing.createdAt,
+              passwordChangedAt: existing.passwordChangedAt,
+            });
+            await audit(tx, sftpAuditEvent(site, "site.sftp.user.delete", existing, true));
           });
         } catch {
           console.warn(JSON.stringify({ event: "sftp_compensation_failed", action: "delete" }));
