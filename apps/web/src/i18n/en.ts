@@ -428,6 +428,7 @@ export const en: Messages = {
       done: "Done. Your site is up to date.",
       failed: "That did not work. Try again; if it fails again, contact your administrator.",
       slow: "This is taking longer than usual. Reload the page in a minute to see where it stands.",
+      followStopped: "This change can no longer be followed from here. Reload the page to see where the site stands.",
       phpVersion: "PHP version",
       phpApply: "Change version",
       phpHint: "Your site restarts for a few seconds.",
@@ -1746,6 +1747,7 @@ export const en: Messages = {
         apply: "Apply base rules",
         applyTitle: "Apply the base rules and close the other incoming ports?",
         applyBody: "Only ports 22 (SSH), 80 and 443 stay open for incoming connections, together with the ports opened on this page; everything else incoming is closed, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply: you would lose it. Then the server loads the blocks stored here. It usually takes less than a minute.",
+        applyBodyFromServer: "Only ports 22 (SSH), 80 and 443 stay open for incoming connections, together with the ports opened on the Firewall page; everything else incoming is closed, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply: you would lose it. Then the server loads the blocks stored on the Firewall page. It usually takes less than a minute.",
         applyConfirm: "Apply",
         applying: "Applying…",
         applyDone: "Base rules applied.",
@@ -2096,6 +2098,8 @@ export const en: Messages = {
       upgradeBody:
         "The application is redeployed with the new template version. Files, database and domains stay as they are; the application restarts for a few seconds.",
       upgradeConfirm: "Upgrade",
+      upgradeSettingRefused: "The newer version does not allow this site's {setting}. Change it on the site, or save a template version that allows it.",
+      upgradePhpVersion: "PHP version",
       limitReached: "The customer has reached their WordPress application limit. Raise the limit in the Customers section and try again.",
       customers: {
         title: "Customers",
@@ -2399,6 +2403,7 @@ export const en: Messages = {
       panel: {
         never: "Copy of the panel (accounts, sites and settings): not made yet. It is made every night after the sites' backups.",
         made: 'Copy of the panel (accounts, sites and settings): made {date}. If this server is lost, the README section "The server is lost" explains how to bring the panel back with it.',
+        madeLocal: "Copy of the panel (accounts, sites and settings): made {date}. The copy is on this server's disk only.",
         failed: "Copy of the panel (accounts, sites and settings): the last attempt ({date}) failed.",
       },
       panelProblem: {
@@ -2420,6 +2425,10 @@ export const en: Messages = {
           "Backups are not available on this kind of install: they need a server installed with the Linux (systemd) installer.",
         neverSetUp:
           "No destination set: no backups are being made. Enter the S3 bucket details and save.",
+        sitesNoDestination:
+          "No destination is set for the sites' backups, so no site backup is being made; the panel copy below is still made. Name a destination in the sites' backup policy.",
+        localOnly:
+          "Backups are kept on this server's disk only. Add an S3 destination to keep a copy off this server.",
         working:
           "Destination set. Nightly backups start at {utc} UTC ({local} in your time zone). Last nightly run: {date}.",
         nightlyNever: "not run yet",
@@ -2554,6 +2563,8 @@ export const en: Messages = {
           destination: "Destination",
         },
         option: "{name} ({kind})",
+        optionDisabled: "{name} ({kind}, disabled)",
+        targetUnavailable: "A ticked destination is disabled or archived: untick it, or enable it on the Destinations tab.",
         destinations: "Destinations",
         destinationsHint:
           "Choose one destination, or two to keep each backup in two places. Each copy is reported on its own: Partial means one copy failed and the other succeeded.",
@@ -2583,7 +2594,7 @@ export const en: Messages = {
           title: "From a local destination ({targetId})",
           body: "Mount the same disk on the new server, on the same managed folder, before running the command. The command reads the panel copy read only.",
           command: "hp-restore-panel --local-repo {root}/{targetId}/panel",
-          exits: "If the command exits with 7 the disk is not mounted; with 8 the folder is not safe. Fix it and try again.",
+          exits: "If the command stops, it says why: the disk is not mounted or the folder is not safe to read. Fix what it says and run it again.",
           lostDisk:
             "If the disk was lost together with the server, that copy cannot be recovered: this is why you also need a copy off the server.",
           empty: "No local destination saved.",
@@ -3989,6 +4000,7 @@ x-hp-ingress:
         makeNamed: "Make {hostname} the main address",
         hint: "This application reads its main address: when it changes, the application restarts to use the new one.",
         addFirst: "This will be the main address, the one the application reads: the application restarts to use it.",
+        startFirst: "Start the application to change its main address.",
         makeTitle: "Make this the main address?",
         makeBody:
           "{hostname} becomes the main address, the one the application reads. The application restarts to use it and is briefly unavailable.",
@@ -4163,6 +4175,7 @@ x-hp-ingress:
       database_as_application: "A database is not connected to another database.",
       not_a_database: "This application is not a database.",
       database_not_linkable: "This database cannot be connected to applications.",
+      database_busy: "This database cannot be connected right now: it is being installed, changed or removed.",
       link_exists: "The application is already connected to this database.",
       database_in_use: "Applications still use this database: disconnect them first. If one is being disconnected or deleted, try again in a minute.",
       PARAM_VALUE_NOT_CUSTOMER: "The application decides this setting: it cannot be changed.",

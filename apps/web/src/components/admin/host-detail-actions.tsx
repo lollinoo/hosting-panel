@@ -6,6 +6,7 @@ import { OperationTimeline } from "@/components/shared/operation-timeline";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
@@ -33,9 +34,10 @@ const MAINTENANCE_ACTIONS = [
   { action: "refresh_host_inventory", text: "refreshInventory" },
 ] as const;
 
+/** `asks`: the policy closes every incoming port but the base ones, so it is sent only after the Firewall page's dialog (#387). */
 const SECURITY_POLICIES = [
-  { policyRef: "verify_baseline_firewall", text: "verifyFirewall" },
-  { policyRef: "apply_dedicated_nftables_22_80_443", text: "applyFirewall" },
+  { policyRef: "verify_baseline_firewall", text: "verifyFirewall", asks: false },
+  { policyRef: "apply_dedicated_nftables_22_80_443", text: "applyFirewall", asks: true },
 ] as const;
 
 type RefusedAnswer = { code?: string; message?: string; details?: { reason?: string }[] } | undefined;
@@ -75,6 +77,9 @@ export function HostDetailActions({
     status: OperationStatus;
     title: string;
   } | null>(null);
+
+  /** The policy that waits for the administrator's confirmation: nothing is sent until then. */
+  const [asking, setAsking] = React.useState<{ policyRef: string; label: string } | null>(null);
 
   const testSharedModeGating = async () => {
     if (!csrfToken) return;
@@ -393,7 +398,7 @@ export function HostDetailActions({
                   size="sm"
                   variant="outline"
                   disabled={isAnyActionBusy}
-                  onClick={() => triggerHostSecurity(sec.policyRef, text.label)}
+                  onClick={() => (sec.asks ? setAsking({ policyRef: sec.policyRef, label: text.label }) : triggerHostSecurity(sec.policyRef, text.label))}
                   className="w-full text-xs gap-1.5 mt-1"
                 >
                   {busy ? (
@@ -408,6 +413,32 @@ export function HostDetailActions({
           })}
         </div>
       </div>
+
+      {/* The Firewall page's own dialog: SSH on another port is lost when the base rules load (ADR 0028 limit 25). */}
+      {asking && (
+        <Dialog open onOpenChange={(open) => !open && setAsking(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{m.admin.firewall.base.applyTitle}</DialogTitle>
+              <DialogDescription>{m.admin.firewall.base.applyBodyFromServer}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAsking(null)}>
+                {m.common.cancel}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  setAsking(null);
+                  return triggerHostSecurity(asking.policyRef, asking.label);
+                }}
+              >
+                {m.admin.firewall.base.applyConfirm}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   operations,
   resourceQuotas,
   sites,
+  sql,
   tlsCertificates,
   tlsCertificateVersions,
 } from "@hosting-panel/database";
@@ -18,6 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockIns
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
 import { APP_STACK_ANSWER_WAIT_MS } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { MANUAL_CERT_RETRY_GAP_MS, orderGapPassed } from "../src/sites/domain-policy.js";
 import { driveAnswerWait } from "./fixtures/answer-wait-clock.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
@@ -327,6 +329,122 @@ describe("application stack domains HTTP API (H6)", () => {
     const [written] = await rows(stackId);
     expect(written!.dnsAttempts).toBe(0);
     expect(written!.dnsNextCheckAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  describe("Check now brings a failed certificate's retry forward, as on a site (issue #398)", () => {
+    const MIN = 60_000;
+    const ago = (min: number) => new Date(Date.now() - min * MIN);
+    const ahead = (min: number) => new Date(Date.now() + min * MIN);
+
+    /** An address whose certificate failed: the name was not pointing here, the order was `orderedMin` minutes ago, the next try hours away. */
+    async function failed(hostname: string, set: Partial<typeof appStackDomains.$inferInsert> = {}) {
+      const stackId = await draft();
+      const added = await add(stackId, appDomain(hostname));
+      const domainId = added.body.data[0].id as string;
+      await h.dbClient.db
+        .update(appStackDomains)
+        .set({
+          status: "active",
+          dnsStatus: "ok",
+          dnsAttempts: 3,
+          certStatus: "failed",
+          certProblem: "not_pointing",
+          certAttempts: 2,
+          certRequestedAt: ago(20),
+          certRetryAt: ahead(5 * 60),
+          ...set,
+        })
+        .where(eq(appStackDomains.id, domainId));
+      reconcile.mockClear();
+      const read = async () => (await rows(stackId))[0]!;
+      const check = () => h.call(h.a.token, "POST", `${base(h.a, stackId)}/${domainId}/check`);
+      return { stackId, domainId, read, check };
+    }
+
+    it("orders the retry now when 15 minutes have passed since the last order, before the pass looks at the row", async () => {
+      const { stackId, domainId, read, check } = await failed("retry-now.example.test");
+      const before = await read();
+      let seen: typeof before | null = null;
+      reconcile.mockImplementationOnce(async () => {
+        seen = await read();
+      });
+      const from = Date.now();
+      const res = await check();
+      const to = Date.now();
+      expect(res.status, res.raw).toBe(200);
+      const after = await read();
+      expect(after.certRetryAt!.getTime()).toBeGreaterThanOrEqual(from);
+      expect(after.certRetryAt!.getTime()).toBeLessThanOrEqual(to);
+      // Only the time moves: the failure, its problem and the count of failures stay as they were.
+      expect(after).toMatchObject({ certStatus: "failed", certProblem: "not_pointing", certAttempts: 2, certRequestedAt: before.certRequestedAt, dnsAttempts: 0 });
+      // The pass runs after the write and finds the certificate due and the gap passed: it orders it again (observer unit tests).
+      expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [domainId] });
+      expect(seen!.certRetryAt).toEqual(after.certRetryAt);
+      expect(seen!.certRetryAt!.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(orderGapPassed(seen!.certRequestedAt, new Date())).toBe(true);
+    });
+
+    it("holds the 15-minute gap after an order made 5 minutes ago: the retry time is the end of the gap", async () => {
+      const requestedAt = ago(5);
+      const { read, check } = await failed("retry-gap.example.test", { certRequestedAt: requestedAt });
+      const res = await check();
+      expect(res.status, res.raw).toBe(200);
+      const after = await read();
+      expect(after.certRetryAt).toEqual(new Date(requestedAt.getTime() + MANUAL_CERT_RETRY_GAP_MS));
+      expect(after.dnsAttempts).toBe(0);
+    });
+
+    it("never brings a retry forward that is already sooner than the end of the gap", async () => {
+      const retryAt = ahead(3);
+      const { read, check } = await failed("retry-soon.example.test", { certRequestedAt: ago(5), certRetryAt: retryAt });
+      expect((await check()).status).toBe(200);
+      expect((await read()).certRetryAt).toEqual(retryAt);
+    });
+
+    it("leaves a rate-limited failure alone, and still looks the name up", async () => {
+      const retryAt = ahead(5 * 60);
+      const { stackId, domainId, read, check } = await failed("retry-limited.example.test", { certProblem: "rate_limited", certRetryAt: retryAt });
+      expect((await check()).status).toBe(200);
+      expect(await read()).toMatchObject({ certRetryAt: retryAt, certProblem: "rate_limited", dnsAttempts: 0 });
+      expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [domainId] });
+    });
+
+    it("leaves an address whose certificate is not failed alone", async () => {
+      const retryAt = ahead(5 * 60);
+      const { read, check } = await failed("retry-active.example.test", { certStatus: "active", certProblem: null, certAttempts: 0, certRetryAt: retryAt });
+      expect((await check()).status).toBe(200);
+      expect((await read()).certRetryAt).toEqual(retryAt);
+    });
+
+    it("changes nothing within 10 seconds of the last check", async () => {
+      const retryAt = ahead(5 * 60);
+      const { read, check } = await failed("retry-recent.example.test", { dnsCheckedAt: new Date(Date.now() - 2_000), certRetryAt: retryAt });
+      expect((await check()).status).toBe(200);
+      expect(await read()).toMatchObject({ certRetryAt: retryAt, dnsAttempts: 3 });
+      expect(reconcile).not.toHaveBeenCalled();
+    });
+
+    it("keeps its own retry time when the certificate changed between the read and the write", async () => {
+      const retryAt = ahead(5 * 60);
+      const { read, check } = await failed("retry-race.example.test", { certRetryAt: retryAt });
+      // The first write of the check (the DNS reset) is what the observer's own transition lands with: the certificate is
+      // `requested` by the time the retry time is written, and that write is guarded on the `failed` state the check read.
+      await h.dbClient.db.execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION hp_test_398_race() RETURNS trigger AS $$
+          BEGIN IF NEW.dns_attempts = 0 AND OLD.dns_attempts <> 0 THEN NEW.cert_status := 'requested'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+      );
+      await h.dbClient.db.execute(
+        sql.raw("CREATE TRIGGER hp_test_398_race BEFORE UPDATE ON app_stack_domains FOR EACH ROW EXECUTE FUNCTION hp_test_398_race()"),
+      );
+      try {
+        expect((await check()).status).toBe(200);
+      } finally {
+        await h.dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_398_race ON app_stack_domains"));
+      }
+      const after = await read();
+      expect(after.certStatus).toBe("requested");
+      expect(after.certRetryAt).toEqual(retryAt);
+    });
   });
 
   it("answers the write even when the reconcile fails", async () => {

@@ -429,6 +429,7 @@ export const it = {
       done: "Fatto. Il sito è aggiornato.",
       failed: "Non è andata a buon fine. Riprova; se fallisce ancora, contatta il tuo amministratore.",
       slow: "Ci sta mettendo più del solito. Ricarica la pagina tra un minuto per vedere a che punto è.",
+      followStopped: "Non è più possibile seguire questa modifica da qui. Ricarica la pagina per vedere lo stato del sito.",
       phpVersion: "Versione PHP",
       phpApply: "Cambia versione",
       phpHint: "Il sito si riavvia per qualche secondo.",
@@ -1771,6 +1772,7 @@ export const it = {
         apply: "Applica le regole di base",
         applyTitle: "Applicare le regole di base e chiudere le altre porte in ingresso?",
         applyBody: "Restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte in questa pagina; tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicare: lo perderesti. Poi il server carica i blocchi salvati qui. Di solito basta meno di un minuto.",
+        applyBodyFromServer: "Restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte nella pagina Firewall; tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicare: lo perderesti. Poi il server carica i blocchi salvati nella pagina Firewall. Di solito basta meno di un minuto.",
         applyConfirm: "Applica",
         applying: "Applicazione in corso…",
         applyDone: "Regole di base applicate.",
@@ -2121,6 +2123,8 @@ export const it = {
       upgradeBody:
         "Questa applicazione viene ripubblicata con la nuova versione del modello. File, database e domini restano come sono; si riavvia per qualche secondo.",
       upgradeConfirm: "Aggiorna",
+      upgradeSettingRefused: "La versione più recente non consente {setting} di questo sito. Cambia questa impostazione nel sito oppure salva una versione del modello che la consenta.",
+      upgradePhpVersion: "la versione PHP",
       limitReached: "Il cliente ha raggiunto il suo limite di applicazioni WordPress. Aumenta il limite nella sezione Clienti e riprova.",
       customers: {
         title: "Clienti",
@@ -2424,6 +2428,7 @@ export const it = {
       panel: {
         never: "Copia del pannello (account, siti e impostazioni): non ancora fatta. Viene fatta ogni notte dopo i backup dei siti.",
         made: 'Copia del pannello (account, siti e impostazioni): fatta il {date}. Se questo server va perso, la sezione "Il server è perso" del README spiega come riportare il pannello con questa copia.',
+        madeLocal: "Copia del pannello (account, siti e impostazioni): fatta il {date}. La copia è solo sul disco di questo server.",
         failed: "Copia del pannello (account, siti e impostazioni): l'ultimo tentativo ({date}) non è riuscito.",
       },
       panelProblem: {
@@ -2445,6 +2450,10 @@ export const it = {
           "I backup non sono disponibili su questo tipo di installazione: servono un server installato con l'installer Linux (systemd).",
         neverSetUp:
           "Nessuna destinazione configurata: i backup non vengono fatti. Inserisci i dati del bucket S3 e salva.",
+        sitesNoDestination:
+          "Nessuna destinazione è impostata per i backup dei siti, quindi nessun backup dei siti viene fatto; la copia del pannello qui sotto viene comunque fatta. Indica una destinazione nelle regole di backup dei siti.",
+        localOnly:
+          "I backup sono conservati solo sul disco di questo server. Aggiungi una destinazione S3 per tenerne una copia fuori dal server.",
         working:
           "Destinazione configurata. I backup notturni partono alle {utc} UTC ({local} nel tuo fuso orario). Ultimo giro notturno: {date}.",
         nightlyNever: "non ancora partito",
@@ -2579,6 +2588,9 @@ export const it = {
           destination: "Destinazione",
         },
         option: "{name} ({kind})",
+        optionDisabled: "{name} ({kind}, disattivata)",
+        targetUnavailable:
+          "Una destinazione selezionata è disattivata o archiviata: deselezionala oppure riattivala nella scheda Destinazioni.",
         destinations: "Destinazioni",
         destinationsHint:
           "Scegli una destinazione, oppure due per conservare ogni backup in due posti. Ogni copia viene segnalata a parte: Parziale significa che una copia non è riuscita e l'altra sì.",
@@ -2608,7 +2620,7 @@ export const it = {
           title: "Da una destinazione locale ({targetId})",
           body: "Monta sul nuovo server lo stesso disco, nella stessa cartella gestita, prima di lanciare il comando. Il comando legge la copia del pannello in sola lettura.",
           command: "hp-restore-panel --local-repo {root}/{targetId}/panel",
-          exits: "Se il comando esce con 7 il disco non è montato; con 8 la cartella non è sicura. Correggi e riprova.",
+          exits: "Se il comando si ferma, ne dice il motivo: il disco non è montato o la cartella non è sicura da leggere. Correggi quanto indicato e rilancialo.",
           lostDisk:
             "Se il disco è andato perso insieme al server, quella copia non si può recuperare: per questo serve anche una copia fuori dal server.",
           empty: "Nessuna destinazione locale salvata.",
@@ -4017,6 +4029,7 @@ x-hp-ingress:
         makeNamed: "Rendi {hostname} l'indirizzo principale",
         hint: "Questa applicazione legge il suo indirizzo principale: quando cambia, si riavvia per usare quello nuovo.",
         addFirst: "Sarà l'indirizzo principale, quello che l'applicazione legge: l'applicazione si riavvia per usarlo.",
+        startFirst: "Avvia l'applicazione per cambiarne l'indirizzo principale.",
         makeTitle: "Rendere principale questo indirizzo?",
         makeBody:
           "{hostname} diventa l'indirizzo principale, quello che l'applicazione legge. L'applicazione si riavvia per usarlo e per un momento non è disponibile.",
@@ -4192,6 +4205,7 @@ x-hp-ingress:
       database_as_application: "Un database non si collega a un altro database.",
       not_a_database: "Questa applicazione non è un database.",
       database_not_linkable: "Questo database non può essere collegato alle applicazioni.",
+      database_busy: "Questo database ora non può essere collegato: è in installazione, in modifica o in rimozione.",
       link_exists: "L'applicazione è già collegata a questo database.",
       database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o eliminando, riprova tra un minuto.",
       PARAM_VALUE_NOT_CUSTOMER: "Questa impostazione la decide l'applicazione: non si può cambiare.",

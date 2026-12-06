@@ -31,7 +31,7 @@ import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine"
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
-import { recentlyChecked } from "../sites/domain-policy.js";
+import { manualCertRetryAt, recentlyChecked } from "../sites/domain-policy.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { addressRevision, queueAddressRevision } from "./app-stack-address-values.js";
 import { validatedSpec } from "./app-stack-compile.js";
@@ -219,11 +219,18 @@ export class AppStackDomainsService {
     return this.list(stack);
   }
 
-  /** Looks this one address up now, at most every 10 seconds; not audited. */
+  /**
+   * Looks this one address up now, at most every 10 seconds; not audited. Like a site's, it also brings the retry of a
+   * failed certificate forward (never within 15 minutes of the last order, never for a rate limit), so that the pass
+   * that follows orders it again when the name now points here (#398).
+   */
   public async check(stack: AppStackRow, domainId: string, now = new Date()): Promise<AppStackDomainDto[]> {
     const row = await this.#row(stack, domainId);
     if (!recentlyChecked(row.dnsCheckedAt, now)) {
       await updateAppStackDomainState(this.dbClient.db, { domainId, set: { dnsNextCheckAt: now, dnsAttempts: 0 } });
+      const retryAt = manualCertRetryAt(now, row);
+      // Guarded on the state read: a certificate change in between keeps its own retry time.
+      if (retryAt) await updateAppStackDomainState(this.dbClient.db, { domainId, expect: { certStatus: row.certStatus }, set: { certRetryAt: retryAt } });
       await this.#reconcile(stack, [domainId]);
     }
     return this.list(stack);

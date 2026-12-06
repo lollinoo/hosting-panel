@@ -12,11 +12,11 @@ import {
   type AppStackLinkConnectionDto,
   type AppStackLinkDto,
   type AppStackLinksDto,
-  type AppStackStatus,
   type CreateAppStackLinkInput,
   type PermissionKey,
 } from "@hosting-panel/contracts";
 import {
+  APP_STACK_NO_NEW_LINK_STATUSES,
   and,
   appStacks,
   appTemplates,
@@ -57,9 +57,6 @@ const CANDIDATES_MAX = 50;
 export const LINK_CANDIDATES_LIMIT = 500;
 /** Databases of a customer the search reads in all, page after page; the ones after that are not offered. */
 export const LINK_CANDIDATES_SEARCH_MAX = 5_000;
-
-/** A database in one of these cannot take a new link. */
-const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
 
 /** What the caller may do with one application: the policy engine's answer for that application, grants and denials included. */
 export type MayOnApplication = (permission: PermissionKey, stackId: string) => boolean;
@@ -272,8 +269,9 @@ export class AppStackLinksService {
    * The customer's databases the application is not connected to yet, by name, that the caller may read and update: a
    * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place. A caller
    * who may not update the application itself is offered the ones they may read. The ones already linked and the ones
-   * being deleted are left out by the query. The caller's permissions are the policy engine's answer for each database,
-   * in memory (the controller's `#may`: no query per row), so they stay out of the query and are asked of each row read.
+   * a connect refuses (being installed, changed or deleted, or a deletion that stopped half way) are left out by the
+   * query. The caller's permissions are the policy engine's answer for each database, in memory (the controller's
+   * `#may`: no query per row), so they stay out of the query and are asked of each row read.
    * The rows come a page of LINK_CANDIDATES_LIMIT at a time, after the last (name, id) of the page before, until the list
    * is full, a page is short, LINK_CANDIDATES_SEARCH_MAX rows were read, or LINK_CANDIDATES_LIMIT databases were checked
    * for an address: a denied database costs no check, one that cannot take a link does. When a bound stops the search,
@@ -303,7 +301,7 @@ export class AppStackLinksService {
             eq(appStacks.organizationId, stack.organizationId),
             isNull(appStacks.deletedAt),
             eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
-            not(inArray(appStacks.status, NOT_OFFERED)),
+            not(inArray(appStacks.status, [...APP_STACK_NO_NEW_LINK_STATUSES])),
             not(inArray(appStacks.id, [...linked])),
             after === undefined ? undefined : sql`(${appStacks.name}, ${appStacks.id}) > (${after.name}, ${after.id})`,
           ),

@@ -328,6 +328,71 @@ describe("detail page", () => {
     expect(await page()).toMatch(open);
   });
 
+  it("an application being removed offers no change of its private values, connections or addresses, and shows them all (#381)", async () => {
+    const write = (name: string) => new RegExp(`<button[^>]*>${name}<`);
+    const writes = (h: string) => ({
+      secret: write(en.apps.secrets.replace).test(h),
+      disconnect: write(en.apps.links.disconnect).test(h),
+      connect: h.includes('id="app-link-database"'),
+      options: write(en.apps.domains.options.open).test(h),
+      remove: write(en.apps.domains.remove).test(h),
+      add: h.includes('id="app-domain-hostname"'),
+    });
+    const read = async (status: AppStackDetailDto["status"]) => {
+      answer({
+        [UP]: ok({ ...DETAIL, status }),
+        [`${UP}/deployments?limit=20`]: ok([]),
+        [`${UP}/domains`]: ok([DOMAIN]),
+        [`${UP}/links`]: ok(LINKS),
+      });
+      return page();
+    };
+    const all = { secret: true, disconnect: true, connect: true, options: true, remove: true, add: true };
+    const none = { secret: false, disconnect: false, connect: false, options: false, remove: false, add: false };
+    expect(writes(await read("running"))).toEqual(all);
+    for (const status of ["deleting", "delete_failed"] as const) {
+      const h = await read(status);
+      expect(writes(h), status).toEqual(none);
+      // What exists stays readable: the private value, the connection and its database, the address.
+      expect(h, status).toContain("Admin password");
+      expect(h, status).toContain(LINK.databaseName);
+      expect(h, status).toContain(DOMAIN.hostname);
+      // «Check now» only reads the address (app.read, and the API refuses it in no state): it stays, as it does for a reader.
+      expect(write(en.apps.domains.check).test(h), status).toBe(true);
+    }
+    // A caller who may not change the application sees none either, as before.
+    answer({ [UP]: ok({ ...DETAIL, can: { update: false, control: true } }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([DOMAIN]), [`${UP}/links`]: ok(LINKS) });
+    expect(writes(await page())).toEqual(none);
+  });
+
+  it("the page tells the addresses panel the status it shows, so a stopped application that reads its address offers no change of it (#380)", async () => {
+    const other: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", isPrimary: false };
+    const P = en.apps.domains.primary;
+    const read = async (status: AppStackDetailDto["status"], readsAddress: boolean) => {
+      answer({
+        [UP]: ok({ ...DETAIL, status, readsAddress }),
+        [`${UP}/deployments?limit=20`]: ok([]),
+        [`${UP}/domains`]: ok([DOMAIN, other]),
+        [`${UP}/links`]: ok(LINKS),
+      });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      return { shown: els(tree).find((e) => e.type === AppStackDomains)!.props.status, h: html(tree) };
+    };
+    const makeMain = new RegExp(`<button[^>]*>${P.make}<`);
+    const stopped = await read("stopped", true);
+    expect(stopped.shown).toBe("stopped");
+    expect(stopped.h).toContain(P.startFirst);
+    expect(stopped.h).not.toMatch(makeMain);
+    const running = await read("running", true);
+    expect(running.shown).toBe("running");
+    expect(running.h).not.toContain(P.startFirst);
+    expect(running.h).toMatch(makeMain);
+    // Stopped, but the application does not read its address: nothing of it is said.
+    const plain = await read("stopped", false);
+    expect(plain.h).not.toContain(P.startFirst);
+    expect(plain.h).not.toMatch(makeMain);
+  });
+
   it("issue #106: a crashed application reads «Non riuscita» and offers restart, never a start the API refuses", async () => {
     const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
     for (const m of [en, itMsgs]) {
@@ -1415,38 +1480,186 @@ describe("web addresses", () => {
     expect(els(allowed).find((e) => e.type === AppStackDomainOptions)).toBeDefined();
   });
 
-  it("refreshes while a certificate is requested and stops after it becomes active or the section unmounts", () => {
-    vi.useFakeTimers();
-    try {
-      const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
-      const before = callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true }));
-      const cleanup = before.effects[1]!() as () => void;
-      vi.advanceTimersByTime(8_000);
-      expect(router.refresh).toHaveBeenCalledTimes(1);
-      cleanup();
-      const after = callHooks(AppStackDomains, props({ watchCertificates: true }));
-      after.effects[1]!();
-      vi.advanceTimersByTime(16_000);
-      expect(router.refresh).toHaveBeenCalledTimes(1);
-      expect(html(after.out)).toContain(en.apps.domains.certificate.active);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  describe("the address poll reads the list, not the page (#399)", () => {
+    const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null } as AppStackDomainDto;
+    const issued = { ...waiting, certificateStatus: "active", certificateExpiresAt: "2027-02-20T10:00:00.000Z" } as AppStackDomainDto;
+    const listOf = (rows: unknown) => ({ ok: true, status: 200, json: async () => ({ data: rows }) });
+    const followed = (over: Record<string, unknown> = {}, state: Record<number, unknown> = {}) =>
+      callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, ...over }), en, state);
+    const tick = (ms = 8_000) => vi.advanceTimersByTimeAsync(ms);
+    const stubFetch = (impl: (...a: unknown[]) => unknown) => {
+      const f = vi.fn(impl);
+      vi.stubGlobal("fetch", f);
+      return f;
+    };
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
 
-  it("keeps the previous pending address and retries when a refresh could not read the rows", () => {
-    vi.useFakeTimers();
-    try {
-      const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
-      const { out, effects } = callHooks(AppStackDomains, props({ initial: null, watchCertificates: true }), en, { 0: [waiting] });
-      expect(html(out)).toContain(en.apps.domains.certificate.requested);
+    it("reads the address list every 8 seconds and renders the page again once, when a row's certificate changed", async () => {
+      const f = stubFetch(async () => listOf([waiting]));
+      const { effects, sets } = followed();
       const cleanup = effects[1]!() as () => void;
-      vi.advanceTimersByTime(8_000);
+      await tick();
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(f).toHaveBeenCalledWith(`${BASE}/domains`, { cache: "no-store" });
+      // The same states: the rows are not touched and the server page is not rendered.
+      expect(router.refresh).not.toHaveBeenCalled();
+      expect(sets.filter(([k]) => k === 0).every(([, v]) => (v as AppStackDomainDto[])[0]!.certificateStatus === "requested")).toBe(true);
+
+      f.mockImplementation(async () => listOf([issued]));
+      await tick();
+      expect(f).toHaveBeenCalledTimes(2);
+      expect(sets.at(-1)).toEqual([0, [issued]]);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      // The next reads see what the last one set: an unchanged list does not render the page again.
+      await tick(24_000);
       expect(router.refresh).toHaveBeenCalledTimes(1);
       cleanup();
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+
+    it("renders the page again when an address appears, vanishes or changes its own status", async () => {
+      const second = { ...SECOND, status: "pending" } as AppStackDomainDto;
+      const f = stubFetch(async () => listOf([waiting, second]));
+      const { effects } = followed();
+      const cleanup = effects[1]!() as () => void;
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      f.mockImplementation(async () => listOf([waiting, { ...second, status: "active" }]));
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      f.mockImplementation(async () => listOf([waiting]));
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(3);
+      cleanup();
+    });
+
+    it("keeps the rows, the page and the timer when a read fails, and reads again at the next tick", async () => {
+      const refused = { ok: false, status: 502, json: async () => ({ error: { code: "UPSTREAM_ERROR" } }) };
+      const unreadable = { ok: true, status: 200, json: async () => { throw new Error("not json"); } };
+      const wrongShape = { ok: true, status: 200, json: async () => ({ data: "no" }) };
+      const answers: unknown[] = [refused, unreadable, wrongShape, "network"];
+      const f = stubFetch(async () => {
+        const next = answers.shift();
+        if (next === "network") throw new Error("offline");
+        return next ?? listOf([waiting]);
+      });
+      const { effects, sets } = followed();
+      const cleanup = effects[1]!() as () => void;
+      for (let read = 1; read <= 4; read++) {
+        await tick();
+        expect(f).toHaveBeenCalledTimes(read);
+        expect(sets, `read ${read}`).toEqual([]);
+        expect(router.refresh, `read ${read}`).not.toHaveBeenCalled();
+      }
+      // A good read after the failures goes on as before.
+      f.mockImplementation(async () => listOf([issued]));
+      await tick();
+      expect(sets).toEqual([[0, [issued]]]);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      cleanup();
+    });
+
+    it("does not start a second read while one is still running, and drops an answer that arrives after the poll stopped", async () => {
+      let answer!: (v: unknown) => void;
+      const f = stubFetch(() => new Promise((resolve) => { answer = resolve; }));
+      const { effects, sets } = followed();
+      const cleanup = effects[1]!() as () => void;
+      await tick(40_000);
+      expect(f).toHaveBeenCalledTimes(1);
+      cleanup();
+      answer(listOf([issued]));
+      await tick(0);
+      expect(sets).toEqual([]);
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("reads nothing when no address is followed, while an action runs, or when the page does not follow", async () => {
+      const f = stubFetch(async () => listOf([issued]));
+      // Every address is open with a certificate: nothing to follow.
+      for (const run of [
+        followed({ initial: [DOMAIN] }),
+        followed({ initial: [{ ...waiting, removing: true }] }),
+        followed({ watchCertificates: false }),
+        // An action is running: the poll waits for its answer.
+        followed({}, { 3: true }),
+      ]) {
+        expect(run.effects[1]!()).toBeUndefined();
+      }
+      await tick(60_000);
+      expect(f).not.toHaveBeenCalled();
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("stops after 12 minutes", async () => {
+      const f = stubFetch(async () => listOf([waiting]));
+      const { effects } = followed();
+      effects[1]!();
+      await tick(12 * 60_000);
+      // The tick at the 12th minute ends it: 89 reads, one every 8 seconds before that.
+      expect(f).toHaveBeenCalledTimes(89);
+      await tick(5 * 60_000);
+      expect(f).toHaveBeenCalledTimes(89);
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("renders the page again after every successful read while its routes are still being applied, and only on a change otherwise", async () => {
+      const f = stubFetch(async () => listOf([waiting]));
+      const applying = followed({ pending: true });
+      const stopApplying = applying.effects[1]!() as () => void;
+      await tick(24_000);
+      expect(f).toHaveBeenCalledTimes(3);
+      expect(router.refresh).toHaveBeenCalledTimes(3);
+      // A read that fails renders nothing.
+      f.mockImplementation(async () => ({ ok: false, status: 502, json: async () => ({}) }));
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(3);
+      stopApplying();
+
+      router.refresh.mockClear();
+      f.mockImplementation(async () => listOf([waiting]));
+      const idle = followed({ pending: false });
+      const stopIdle = idle.effects[1]!() as () => void;
+      await tick(24_000);
+      expect(router.refresh).not.toHaveBeenCalled();
+      stopIdle();
+    });
+
+    it("takes the page's routes flag of its latest render, not the one the poll started with", async () => {
+      // The customer saves password protection while an address is followed: the page then says the routes are being applied.
+      const f = stubFetch(async () => listOf([waiting]));
+      const refs: Array<{ current: unknown }> = [];
+      const first = callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, pending: false }), en, {}, refs);
+      const stop = first.effects[1]!() as () => void;
+      await tick();
+      expect(router.refresh).not.toHaveBeenCalled();
+      // The page renders again with the flag set; the poll's effect is not started again (its inputs did not change).
+      callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, pending: true }), en, {}, refs);
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      // The routes are applied: the flag goes down and an unchanged read renders nothing.
+      callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, pending: false }), en, {}, refs);
+      await tick(16_000);
+      expect(f).toHaveBeenCalledTimes(4);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it("takes the rows the server page gives when it renders again, and keeps the previous ones when they could not be read", () => {
+      // The server page rendered again with the certificate issued: the effect on `initial` takes those rows.
+      const fresh = callHooks(AppStackDomains, props({ initial: [issued], watchCertificates: true }), en, { 0: [waiting] });
+      fresh.effects[0]!();
+      expect(fresh.sets).toEqual([[0, [issued]]]);
+      // Its read of the list failed (`initial` is null): the rows on screen stay and the poll goes on.
+      const failed = callHooks(AppStackDomains, props({ initial: null, watchCertificates: true }), en, { 0: [waiting] });
+      failed.effects[0]!();
+      expect(failed.sets).toEqual([]);
+      expect(html(failed.out)).toContain(en.apps.domains.certificate.requested);
+      expect(failed.effects[1]!()).toBeTypeOf("function");
+    });
   });
 
   it("shows HTTP only for an address confirmed published and puts the check on that row", async () => {
@@ -1589,7 +1802,7 @@ describe("web addresses", () => {
   describe("an application that reads its own address shows its main address, lets the customer choose it and warns about the restart (#46)", () => {
     const P = en.apps.domains.primary;
     const withReads = (over: Record<string, unknown> = {}) => props({ readsAddress: true, initial: [DOMAIN, SECOND], ...over });
-    const WORDS = [P.badge, P.hint, P.addFirst, P.makeTitle, P.removeWarning];
+    const WORDS = [P.badge, P.hint, P.addFirst, P.startFirst, P.makeTitle, P.removeWarning];
 
     it("a template that does not read it shows none of it, whatever the addresses are", () => {
       for (const initial of [[DOMAIN, SECOND], []]) {
@@ -1692,6 +1905,123 @@ describe("web addresses", () => {
       expect(html(callHooks(AppStackDomains, withReads({ initial: [leaving] })).out)).toContain(P.addFirst);
       // Who may not update has no form, so no sentence about it.
       expect(html(callHooks(AppStackDomains, withReads({ initial: [], canUpdate: false })).out)).not.toContain(P.addFirst);
+    });
+
+    describe("a stopped application takes no change of its main address: none is offered, and the way out is said (#380)", () => {
+      /** The buttons of one address's row, by text; the destructive ones are the confirmations inside the dialogs. */
+      const row = (out: unknown, hostname: string) => els(out).find((e) => e.type === "li" && textOf(e).includes(hostname))!;
+      const own = (out: unknown, hostname: string, text: string) => buttons(row(out, hostname), text).filter((b) => b.props.variant === "outline");
+      const makeOf = (out: unknown, hostname: string) =>
+        els(row(out, hostname)).filter((e) => typeof e.props["aria-label"] === "string" && String(e.props["aria-label"]).startsWith("Make "));
+      const MAIN = DOMAIN.hostname;
+      const OTHER = "notes2.example.test";
+
+      it("no Make main, no Remove on the main address, the sentence instead of the hint; Remove on the other address stays", () => {
+        const out = callHooks(AppStackDomains, withReads({ status: "stopped" })).out;
+        const h = html(out);
+        expect(makeOf(out, OTHER)).toHaveLength(0);
+        expect(own(out, MAIN, en.apps.domains.remove)).toHaveLength(0);
+        expect(own(out, OTHER, en.apps.domains.remove)).toHaveLength(1);
+        // What does not change the main address stays: the options of both, a second address to add.
+        expect(own(out, MAIN, en.apps.domains.options.open)).toHaveLength(1);
+        expect(own(out, OTHER, en.apps.domains.options.open)).toHaveLength(1);
+        expect(byId(out, "app-domain-hostname")).toBeDefined();
+        expect(h).toContain(P.startFirst);
+        expect(h).not.toContain(P.hint);
+        expect(h).toContain(P.badge);
+      });
+
+      it("Check now is a read the API takes in every state: it stays on both addresses, for a caller who may not update too", () => {
+        for (const canUpdate of [true, false]) {
+          const out = callHooks(AppStackDomains, withReads({ status: "stopped", canUpdate })).out;
+          expect(own(out, MAIN, en.apps.domains.check), String(canUpdate)).toHaveLength(1);
+          expect(own(out, OTHER, en.apps.domains.check), String(canUpdate)).toHaveLength(1);
+        }
+      });
+
+      it("the same application running, or in any other state, is as it was: Make main, Remove on both, the old hint", () => {
+        for (const status of [undefined, "running", "degraded", "failed", "unknown", "draft"] as const) {
+          const out = callHooks(AppStackDomains, withReads({ status })).out;
+          const h = html(out);
+          expect(makeOf(out, OTHER), String(status)).toHaveLength(1);
+          expect(own(out, MAIN, en.apps.domains.remove), String(status)).toHaveLength(1);
+          expect(own(out, OTHER, en.apps.domains.remove), String(status)).toHaveLength(1);
+          expect(h, String(status)).toContain(P.hint);
+          expect(h, String(status)).not.toContain(P.startFirst);
+        }
+      });
+
+      it("an application that does not read its address, or a caller who may not update it, sees nothing of it", () => {
+        const plain = callHooks(AppStackDomains, props({ initial: [DOMAIN, SECOND], status: "stopped" })).out;
+        expect(own(plain, MAIN, en.apps.domains.remove)).toHaveLength(1);
+        expect(html(plain)).not.toContain(P.startFirst);
+        const read = html(callHooks(AppStackDomains, withReads({ status: "stopped", canUpdate: false })).out);
+        expect(read).toContain(P.hint);
+        expect(read).not.toContain(P.startFirst);
+      });
+
+      it("with no main address there is no form to add the first one, and the sentence stands for the hint and the restart note", () => {
+        for (const initial of [[], [{ ...DOMAIN, removing: true }]]) {
+          const out = callHooks(AppStackDomains, withReads({ status: "stopped", initial })).out;
+          const h = html(out);
+          expect(byId(out, "app-domain-hostname")).toBeUndefined();
+          expect(els(out).filter((e) => e.type === "form")).toHaveLength(0);
+          expect(h).toContain(P.startFirst);
+          expect(h).not.toContain(P.addFirst);
+          expect(h).not.toContain(P.hint);
+        }
+        // Running, the form and its note are as they were.
+        const running = callHooks(AppStackDomains, withReads({ status: "running", initial: [] })).out;
+        expect(byId(running, "app-domain-hostname")).toBeDefined();
+        expect(html(running)).toContain(P.addFirst);
+      });
+
+      it("a refusal for a stopped application from a change of the main address shows the sentence; any other refusal keeps its words", async () => {
+        const refuse = (reason: string) => keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason });
+        const errorOf = (sets: Array<[number, unknown]>) => sets.filter(([i, v]) => i === 4 && typeof v === "string" && v !== "").map(([, v]) => v);
+        const choose = async (reason: string, status?: string) => {
+          const { out, sets } = callHooks(AppStackDomains, withReads({ status }), en, { 12: "sdom_2" });
+          refuse(reason);
+          await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+          return errorOf(sets);
+        };
+        // The page was read while the application ran: it was stopped since, and the answer says how to go on.
+        expect(await choose("stopped", "running")).toEqual([P.startFirst]);
+        expect(await choose("stopped")).toEqual([P.startFirst]);
+        // A stop that did not finish, a task, an operation: their own sentences.
+        expect(await choose("stop_unfinished", "running")).toEqual([en.apps.reasons.stop_unfinished]);
+        expect(await choose("task_running", "running")).toEqual([en.apps.reasons.task_running]);
+        // A status the page does not show reads «not now» (the state changed under it), the one it shows is named.
+        expect(await choose("failed", "running")).toEqual([en.apps.reasons.notNow]);
+        expect(await choose("failed", "failed")).toEqual([format(en.apps.reasons.status, { status: en.apps.status.failed })]);
+        // Removing the main address, and adding the first one, are changes of the main address too.
+        const removeMain = callHooks(AppStackDomains, withReads({ status: "running" }), en, { 5: "sdom_1" });
+        refuse("stopped");
+        await (buttons(removeMain.out, en.apps.domains.remove).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
+        expect(errorOf(removeMain.sets)).toEqual([P.startFirst]);
+        const addFirst = callHooks(AppStackDomains, withReads({ status: "running", initial: [] }), en, { 1: "blog.example.test" });
+        refuse("stopped");
+        await submit(addFirst.out);
+        expect(errorOf(addFirst.sets)).toEqual([P.startFirst]);
+        // Removing another address, or adding one beside a main one, changes no main address: the sentence does not apply.
+        const removeOther = callHooks(AppStackDomains, withReads({ status: "running" }), en, { 5: "sdom_2" });
+        refuse("stopped");
+        await (buttons(removeOther.out, en.apps.domains.remove).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
+        expect(errorOf(removeOther.sets)).toEqual([en.apps.reasons.notNow]);
+        const addSecond = callHooks(AppStackDomains, withReads({ status: "running" }), en, { 1: "blog.example.test" });
+        refuse("stopped");
+        await submit(addSecond.out);
+        expect(errorOf(addSecond.sets)).toEqual([en.apps.reasons.notNow]);
+      });
+
+      it("the sentence is said in Italian too", () => {
+        const out = callHooks(AppStackDomains, withReads({ status: "stopped" }), itMsgs).out;
+        const h = html(out, itMsgs);
+        expect(h).toContain(itMsgs.apps.domains.primary.startFirst);
+        expect(h).not.toContain(itMsgs.apps.domains.primary.hint);
+        expect(itMsgs.apps.domains.primary.startFirst).toBe("Avvia l'applicazione per cambiarne l'indirizzo principale.");
+        expect(en.apps.domains.primary.startFirst).toBe("Start the application to change its main address.");
+      });
     });
 
     it("both languages have the words, each said in its own", () => {
@@ -2127,6 +2457,21 @@ describe("databases", () => {
     // A choice that is no longer offered falls back to the first one, like no choice at all.
     for (const state of [{}, { 1: "stk_gone" }]) await submit(callHooks(AppStackLinks, props(), en, state).out);
     expect(keyedSend.mock.calls.map((c) => c[5])).toEqual([{ databaseStackId: "stk_db2" }, { databaseStackId: "stk_db2" }]);
+  });
+
+  it("a database that cannot be connected right now has its own sentence in both languages, and does not refresh the page (issue #382)", async () => {
+    keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "database_busy" });
+    for (const [msgs, text] of [
+      [en, "This database cannot be connected right now: it is being installed, changed or removed."],
+      [itMsgs, "Questo database ora non può essere collegato: è in installazione, in modifica o in rimozione."],
+    ] as const) {
+      expect(msgs.apps.reasons.database_busy).toBe(text);
+      const { out, sets } = callHooks(AppStackLinks, props(), msgs);
+      await submit(out);
+      expect(sets).toContainEqual([3, text]);
+      expect(sets.filter(([slot]) => slot === 0)).toEqual([]);
+    }
+    expect(router.refresh).not.toHaveBeenCalled();
   });
 
   it("an answer that is not the section is not shown, and nothing is sent while a call is running", async () => {
@@ -3316,6 +3661,111 @@ describe("scheduled tasks", () => {
     const failed = callHooks(AppStackTasks, props);
     await (buttons(failed.out, en.apps.tasks.runs.show)[0]!.props.onClick as () => Promise<void>)();
     expect(failed.sets).toContainEqual([8, en.apps.tasks.runs.error]);
+  });
+
+  describe("the runs of a task read while another task's runs are asked for (issue #383)", () => {
+    const COUNTED: AppStackTaskRunDto[] = [
+      { ...RUNS[0]!, id: "srun_bbbbbbbbbbbbbbbbbbbbbbbb", taskKey: "count", status: "succeeded", output: "3 notes", outputTruncated: false },
+    ];
+    const slow = () => {
+      let resolve!: (answer: unknown) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const click = (out: unknown, label: string) => (buttons(out, label)[0]!.props.onClick as () => Promise<void>)();
+    /** The runs of "save" are asked for, and before they come those of "count": two reads are out, each answered when the test says. Each render has its own `sets`; the refs are the page's. */
+    function openTwo() {
+      const save = slow();
+      const count = slow();
+      const fetchMock = vi.fn((url: string) => (url === `${BASE}/tasks/save/runs` ? save.promise : count.promise));
+      vi.stubGlobal("fetch", fetchMock);
+      const refs: Array<{ current: unknown }> = [];
+      const first = callHooks(AppStackTasks, props, en, {}, refs);
+      const readSave = click(first.out, en.apps.tasks.runs.show);
+      const second = callHooks(AppStackTasks, props, en, { 6: "save" }, refs);
+      const readCount = click(second.out, en.apps.tasks.runs.show);
+      expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([`${BASE}/tasks/save/runs`, `${BASE}/tasks/count/runs`]);
+      expect(second.sets).toContainEqual([6, "count"]);
+      return { first, second, save, count, readSave, readCount };
+    }
+    /** What a render stored of a read's answer: the runs and the error, not the reset a click makes. */
+    const stored = (sets: Array<[number, unknown]>) => sets.filter(([slot, value]) => (slot === 7 || slot === 8) && value !== null);
+
+    it("the second task's runs are the ones shown when the first task's answer comes last", async () => {
+      const { first, second, save, count, readSave, readCount } = openTwo();
+      count.resolve(respond(200, { data: { runs: COUNTED } }));
+      await readCount;
+      save.resolve(respond(200, { data: { runs: RUNS } }));
+      await readSave;
+      expect(stored(second.sets)).toEqual([[7, COUNTED]]);
+      expect(stored(first.sets)).toEqual([]);
+    });
+
+    it("the first task's answer is not stored when it comes before the second's either", async () => {
+      const { first, second, save, count, readSave, readCount } = openTwo();
+      save.resolve(respond(200, { data: { runs: RUNS } }));
+      await readSave;
+      expect(stored(first.sets)).toEqual([]);
+      count.resolve(respond(200, { data: { runs: COUNTED } }));
+      await readCount;
+      expect(stored(second.sets)).toEqual([[7, COUNTED]]);
+    });
+
+    it("a failed read of a task that is no longer shown shows no error, and a failed read of the shown one does", async () => {
+      for (const failure of ["refused", "lost"] as const) {
+        const { first, second, save, count, readSave, readCount } = openTwo();
+        count.resolve(respond(200, { data: { runs: COUNTED } }));
+        await readCount;
+        if (failure === "refused") save.resolve(respond(500, { error: { code: "INTERNAL_ERROR" } }));
+        else save.reject(new TypeError("fetch failed"));
+        await readSave;
+        expect(stored(first.sets), failure).toEqual([]);
+        expect(stored(second.sets), failure).toEqual([[7, COUNTED]]);
+      }
+      const { first, second, save, count, readSave, readCount } = openTwo();
+      save.resolve(respond(200, { data: { runs: RUNS } }));
+      await readSave;
+      count.resolve(respond(500, { error: { code: "INTERNAL_ERROR" } }));
+      await readCount;
+      expect(stored(first.sets)).toEqual([]);
+      expect(stored(second.sets)).toEqual([[8, en.apps.tasks.runs.error]]);
+    });
+
+    it("closing the runs makes the answer on its way stale, also when the same task is opened again before it comes", async () => {
+      const older = slow();
+      const newer = slow();
+      const answers = [older, newer];
+      vi.stubGlobal("fetch", vi.fn(() => answers.shift()!.promise));
+      const refs: Array<{ current: unknown }> = [];
+      const opened = callHooks(AppStackTasks, props, en, {}, refs);
+      const readOlder = click(opened.out, en.apps.tasks.runs.show);
+      const closed = callHooks(AppStackTasks, props, en, { 6: "save" }, refs);
+      await click(closed.out, en.apps.tasks.runs.hide);
+      expect(closed.sets).toContainEqual([6, null]);
+      const again = callHooks(AppStackTasks, props, en, {}, refs);
+      const readNewer = click(again.out, en.apps.tasks.runs.show);
+      older.resolve(respond(200, { data: { runs: [RUNS[1]!] } }));
+      await readOlder;
+      expect(stored(opened.sets)).toEqual([]);
+      newer.resolve(respond(200, { data: { runs: RUNS } }));
+      await readNewer;
+      expect(stored(again.sets)).toEqual([[7, RUNS]]);
+
+      // A task closed for good takes no answer either.
+      const last = slow();
+      vi.stubGlobal("fetch", vi.fn(() => last.promise));
+      const lastRefs: Array<{ current: unknown }> = [];
+      const shown = callHooks(AppStackTasks, props, en, {}, lastRefs);
+      const read = click(shown.out, en.apps.tasks.runs.show);
+      await click(callHooks(AppStackTasks, props, en, { 6: "save" }, lastRefs).out, en.apps.tasks.runs.hide);
+      last.resolve(respond(200, { data: { runs: RUNS } }));
+      await read;
+      expect(stored(shown.sets)).toEqual([]);
+    });
   });
 
   it("a run whose output was not kept does not say it printed nothing, and a run that printed nothing does (issue #188)", () => {

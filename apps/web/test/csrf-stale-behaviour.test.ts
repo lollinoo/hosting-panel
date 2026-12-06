@@ -249,14 +249,16 @@ describe("the host actions (#256)", () => {
     const first = callHooks(HostDetailActions, { hostId: "h1", csrfToken: "t" }, m);
     // The mode test, three maintenance actions, the one that is refused, and two security policies.
     expect(buttons(first.tree).length).toBe(7);
+    // The last policy loads the base firewall rules: its card asks first (#387), and the dialog's confirm sends.
+    const asked = { policyRef: "apply_dedicated_nftables_22_80_443", label: m.admin.actions.applyFirewall.label };
     for (let i = 0; i < 7; i++) {
       for (const [, body, want, other] of [
         ["a stale token", STALE, m.errors.csrfStale, GUARD_MESSAGE],
         ["a plain refusal", DENIED, "Permesso negato", m.errors.csrfStale],
       ] as const) {
         answers(body);
-        const { tree, sets } = callHooks(HostDetailActions, { hostId: "h1", csrfToken: "t" }, m);
-        await click(buttons(tree)[i]!);
+        const { tree, sets } = callHooks(HostDetailActions, { hostId: "h1", csrfToken: "t" }, m, i === 6 ? { 5: asked } : {});
+        await click(i === 6 ? buttonWith(tree, m.admin.firewall.base.applyConfirm) : buttons(tree)[i]!);
         const messages = sets.flatMap((s) => (typeof s === "object" && s !== null && "message" in s ? [(s as { message: string }).message] : []));
         expect(messages, `button ${i}`).toEqual([want]);
         expect(messages, `button ${i}`).not.toContain(other);

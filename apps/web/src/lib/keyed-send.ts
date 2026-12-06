@@ -21,7 +21,7 @@ export function settleKey(keys: Record<string, unknown>, name: string, status: n
   if ((status >= 200 && status < 300) || renewKeyAfter(status)) delete keys[name];
 }
 
-/** One Idempotency-Key per action name: kept after a 5xx or lost reply (replay), dropped after success or a 4xx. On a 2xx it returns the answer's body; a refusal carries the reason, the field and the bound (`limit`) of its first detail, and `fields`, the path of every detail that names one; its code is `refusalCode`'s. */
+/** One Idempotency-Key per action name: kept after a 5xx or lost reply (replay), dropped after success or a 4xx. On a 2xx it returns the answer's body; a refusal carries the reason, the message, the field and the bound (`limit`) of its first detail, and `fields`, the path of every detail that names one; its code is `refusalCode`'s. */
 export async function keyedSend(
   keys: Record<string, string>,
   csrfToken: string,
@@ -29,7 +29,7 @@ export async function keyedSend(
   method: string,
   url: string,
   body: unknown,
-): Promise<{ ok: true; data: unknown } | { ok: false; code: string; reason?: string; field?: string; fields?: string[]; limit?: string }> {
+): Promise<{ ok: true; data: unknown } | { ok: false; code: string; reason?: string; message?: string; field?: string; fields?: string[]; limit?: string }> {
   const key = (keys[name] ??= crypto.randomUUID());
   try {
     const res = await fetch(url, {
@@ -42,7 +42,7 @@ export async function keyedSend(
     if (res.ok) return { ok: true, data };
     const first = data?.error?.details?.[0];
     const fields = (Array.isArray(data?.error?.details) ? data.error.details : []).map((d: { field?: unknown } | null) => d?.field).filter((f: unknown): f is string => typeof f === "string");
-    return { ok: false, code: refusalCode(data?.error?.code, first?.reason), reason: first?.reason, field: first?.field, fields, limit: first?.limit };
+    return { ok: false, code: refusalCode(data?.error?.code, first?.reason), reason: first?.reason, message: first?.message, field: first?.field, fields, limit: first?.limit };
   } catch {
     return { ok: false, code: "" };
   }

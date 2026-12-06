@@ -198,6 +198,17 @@ const cases: Case[] = [
     ],
   },
   {
+    // The address poll of the application page reads this list instead of rendering the whole page again (#399).
+    name: "domain list",
+    handler: domainsRoute.GET as unknown as Handler,
+    method: "GET",
+    params: { orgId: ORG, stackId: STACK },
+    path: `${BASE}/${STACK}/domains`,
+    idempotency: false,
+    status: 200,
+    timeoutMs: 8_000,
+  },
+  {
     name: "domain add",
     handler: domainsRoute.POST as unknown as Handler,
     method: "POST",

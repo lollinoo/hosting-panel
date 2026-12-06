@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   BackupSettingsInputSchema,
   DEFAULT_BACKUP_HOUR_UTC,
   DEFAULT_BACKUP_RETENTION_DAYS,
+  type AdminBackupTargetDto,
   type AdminSiteBackupStatusDto,
   type BackupLastRestoreDto,
   type BackupProblem,
@@ -136,6 +138,50 @@ export function formatNightlyDate(dateStr: string | null, locale: string, neverL
     );
   }
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(dateStr));
+}
+
+/**
+ * Where backups can go, read from the destination list: "none" when no destination is live, "localOnly" when every live
+ * one is on this server's disk, "offsite" otherwise. For the sites a destination is live when it is enabled, not
+ * archived and named by a site policy (the default or one site's): a destination added on the Destinations tab joins no
+ * policy, so nothing is backed up to it until a policy names it. Without the list (it could not be read) the S3
+ * settings are all there is, as before: an S3 target means "offsite".
+ */
+export type BackupDestinationState = "none" | "localOnly" | "offsite";
+
+const stateOfLive = (live: readonly AdminBackupTargetDto[]): BackupDestinationState => {
+  if (live.length === 0) return "none";
+  return live.every((x) => x.kind === "local") ? "localOnly" : "offsite";
+};
+
+const isUsable = (x: AdminBackupTargetDto) => !x.archivedAt && x.enabled;
+
+/** A destination the sites' backups go to. */
+const isLiveSiteDestination = (x: AdminBackupTargetDto) =>
+  isUsable(x) && x.usage.policies.some((p) => p === "default_site" || p === "site");
+
+/** A destination the panel copy goes to: the scheduler makes it to any usable destination the panel policy names. */
+const isLivePanelDestination = (x: AdminBackupTargetDto) => isUsable(x) && x.usage.policies.includes("panel");
+
+export function backupDestinationState(
+  targets: readonly AdminBackupTargetDto[] | null | undefined,
+  s3Configured: boolean,
+): BackupDestinationState {
+  if (!targets) return s3Configured ? "offsite" : "none";
+  return stateOfLive(targets.filter(isLiveSiteDestination));
+}
+
+/**
+ * Where the panel copy goes: the enabled, unarchived destinations that the panel policy names, whether or not a site
+ * policy names them too. "localOnly" means the copy is on this server's disk and is lost with it. Without the list, the
+ * S3 settings decide, as before.
+ */
+export function panelBackupDestinationState(
+  targets: readonly AdminBackupTargetDto[] | null | undefined,
+  s3Configured: boolean,
+): BackupDestinationState {
+  if (!targets) return s3Configured ? "offsite" : "none";
+  return stateOfLive(targets.filter(isLivePanelDestination));
 }
 
 /** Checks whether endpoint, bucket, or prefix differs from the currently saved target. */
@@ -417,11 +463,15 @@ export function BackupSettings({
   csrfToken,
   initial,
   sites: initialSites,
+  targets = null,
 }: {
   csrfToken: string;
   initial: BackupSettingsDto;
   sites: AdminSiteBackupStatusDto[] | null;
+  /** The destinations the page already read for the cards below; null when that read failed. */
+  targets?: AdminBackupTargetDto[] | null;
 }) {
+  const router = useRouter();
   const m = useMessages();
   const t = m.admin.backups;
   const locale = useLocale();
@@ -529,6 +579,8 @@ export function BackupSettings({
         setTestError(null);
         setNotice(t.saved);
         void refreshSites();
+        // The destination list above is the page's: read it again, so the banner follows the new S3 destination.
+        router.refresh();
         return;
       }
       const code = typeof json?.error?.code === "string" ? json.error.code : "";
@@ -608,6 +660,7 @@ export function BackupSettings({
         setTestError(null);
         setNotice(t.removed);
         void refreshSites();
+        router.refresh();
       } else {
         setError(backupApiErrorText(m, res.status, json, "settings"));
       }
@@ -719,6 +772,9 @@ export function BackupSettings({
     );
   };
 
+  const destinations = backupDestinationState(targets, data.configured);
+  const panelDestinations = panelBackupDestinationState(targets, data.configured);
+
   const renderStateBanner = () => {
     if (!data.available) {
       return (
@@ -727,10 +783,18 @@ export function BackupSettings({
         </Alert>
       );
     }
-    if (!data.configured) {
+    if (destinations === "none") {
+      // With the list read, a panel destination means the nightly panel copy is still made: only the sites have none.
       return (
         <Alert role="status">
-          <AlertDescription>{t.state.neverSetUp}</AlertDescription>
+          <AlertDescription>{targets && panelDestinations !== "none" ? t.state.sitesNoDestination : t.state.neverSetUp}</AlertDescription>
+        </Alert>
+      );
+    }
+    if (destinations === "localOnly") {
+      return (
+        <Alert role="status">
+          <AlertDescription>{t.state.localOnly}</AlertDescription>
         </Alert>
       );
     }
@@ -758,7 +822,8 @@ export function BackupSettings({
   };
 
   const renderPanelLine = () => {
-    if (!data.available || !data.configured) return null;
+    // The panel copy goes to whichever usable destination the panel policy names, S3 or local, with or without site backups.
+    if (!data.available || panelDestinations === "none") return null;
     const line = data.lastPanelBackup;
     if (line?.status === "failed") {
       const panelProblem = t.panelProblem as Partial<Record<BackupProblem, string>>;
@@ -774,7 +839,9 @@ export function BackupSettings({
     return (
       <Alert role="status">
         <AlertDescription>
-          {line ? format(t.panel.made, { date: formatDateTime(line.at, locale) }) : t.panel.never}
+          {line
+            ? format(panelDestinations === "localOnly" ? t.panel.madeLocal : t.panel.made, { date: formatDateTime(line.at, locale) })
+            : t.panel.never}
         </AlertDescription>
       </Alert>
     );
@@ -1114,7 +1181,7 @@ export function BackupSettings({
                                 size="sm"
                                 variant="outline"
                                 disabled={
-                                  !data.configured ||
+                                  destinations === "none" ||
                                   rowBusy ||
                                   busy !== null ||
                                   startingSiteId !== null
@@ -1129,7 +1196,7 @@ export function BackupSettings({
                                   size="sm"
                                   variant="outline"
                                   aria-label={`${t.restore.button} ${row.siteName}`}
-                                  disabled={!data.configured || rowBusy || busy !== null}
+                                  disabled={rowBusy || busy !== null}
                                   onClick={() => setRestoreRow(row)}
                                 >
                                   {t.restore.button}

@@ -9,6 +9,7 @@ import {
   discardCertificate,
   EMPTY_PEM,
   ImportFormStep,
+  importErrorText,
   importFormIssues,
   importStepModel,
   pendingVersion,
@@ -66,8 +67,9 @@ const cert = (over: Partial<TlsCertificateDto> = {}): TlsCertificateDto => ({
   ...over,
 });
 
-const domain = (id: string, hostname: string): SiteDomainDto =>
-  ({ id, hostname }) as unknown as SiteDomainDto;
+// `routed`: the address is active (a site that is still being set up has its addresses pending).
+const domain = (id: string, hostname: string, routed = true): SiteDomainDto =>
+  ({ id, hostname, routed }) as unknown as SiteDomainDto;
 const SITE_DOMAINS = [domain("d1", "shop.example.com"), domain("d2", "www.shop.example.com"), domain("d3", "blog.example.com")];
 
 const render = (locale: "it" | "en", node: React.ReactElement) =>
@@ -358,6 +360,20 @@ describe("review", () => {
     expect(reviewDomains(cert({ coveredDomains: [] }), SITE_DOMAINS)).toEqual([]);
   });
 
+  it("does not pre-check the address it was opened from while that address is not active (#400); it stays listed", () => {
+    const pending = [domain("d1", "shop.example.com", false), domain("d2", "www.shop.example.com", false), domain("d3", "blog.example.com")];
+    // d1 is not active: it is listed and unchecked, so Confirm stays off until an active address is checked by hand.
+    expect(reviewDomains(cert(), pending, "d1")).toEqual([
+      { id: "d1", hostname: "shop.example.com", checked: false },
+      { id: "d2", hostname: "www.shop.example.com", checked: true },
+    ]);
+    expect(reviewDomains(cert({ coveredDomains: [{ domainId: "d1", hostname: "shop.example.com", assigned: false, versionId: null }] }), pending, "d1")).toEqual([
+      { id: "d1", hostname: "shop.example.com", checked: false },
+    ]);
+    // An active address opened from is still pre-checked.
+    expect(reviewDomains(cert(), [domain("d1", "shop.example.com"), ...pending.slice(1)], "d1")[0]).toEqual({ id: "d1", hostname: "shop.example.com", checked: true });
+  });
+
   it("pendingVersion picks the newest pending version", () => {
     const c = cert({ versions: [version({ id: "v1" }), version({ id: "v2", versionNumber: 2 }), version({ id: "v3", versionNumber: 3, status: "active" })] });
     expect(pendingVersion(c)?.id).toBe("v2");
@@ -401,5 +417,29 @@ describe("review", () => {
       const html = render(locale, createElement(ReviewStep, reviewProps({ busy: "cancel" })));
       expect(html).toMatch(new RegExp(`role="status"[^>]*>${w.cancelling}</p>`));
     }
+  });
+});
+
+describe("the refusal of Confirm because the site is not set up yet (#400)", () => {
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: VALIDATION_ERROR with the reason domain_not_active reads as the site sentence, not the highlighted fields", (_name, m) => {
+    for (const replacing of [false, true]) {
+      const text = importErrorText(m as Messages, "VALIDATION_ERROR", "domain_not_active", replacing);
+      expect(text).toBe(m.site.domains.errors.domain_not_active);
+      expect(text).not.toBe(m.errors.VALIDATION_ERROR);
+    }
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: every other VALIDATION_ERROR reads as before", (_name, m) => {
+    for (const reason of [undefined, "", "not_in_options", "domain_not_found", "domain_blocked"]) {
+      expect(importErrorText(m as Messages, "VALIDATION_ERROR", reason)).toBe(m.errors.VALIDATION_ERROR);
+    }
+    // The reason belongs to a validation refusal: another code keeps its own sentence.
+    expect(importErrorText(m as Messages, "PERMISSION_DENIED", "domain_not_active")).toBe(m.errors.PERMISSION_DENIED);
   });
 });

@@ -24,7 +24,7 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
-import { appStackRefusalText, formatCpu, formatMemory } from "./app-stack-view";
+import { appStackRefusalText, appStackSecretRefusalText, formatCpu, formatMemory } from "./app-stack-view";
 import { RoutePasswordSuggest } from "./route-password-suggest";
 import { WIZARD_STEPS, WizardSteps, type WizardStep } from "./wizard-steps";
 
@@ -90,7 +90,7 @@ export function wizardErrorView(
   return { error: appStackRefusalText(m, code, details[0]?.reason), fieldErrors, step };
 }
 
-type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; details?: { field?: string; reason?: string }[] } } | null;
+type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; details?: { field?: string; reason?: string; limit?: string }[] } } | null;
 
 /** keyedSend, but a refusal keeps every detail so the form can point at each field. `known` is false when the key is kept: whether the request took effect is unknown. `settles` names the refusals that end the request for good. */
 async function post(
@@ -286,7 +286,9 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
       const value = retyped.current.get(key) ?? secretValues.current.get(key);
       const r = await post(keys.current, csrfToken, `secret:${key}`, `${at}/secrets`, { parameterKey: key, value });
       if (!r.ok) {
-        setFieldErrors({ [`param:${key}`]: appStackRefusalText(m, r.data?.error?.code ?? "", r.data?.error?.details?.[0]?.reason) });
+        // As the secrets panel reads it: a value too long for what the store keeps names no number of characters.
+        const first = r.data?.error?.details?.[0];
+        setFieldErrors({ [`param:${key}`]: appStackSecretRefusalText(m, { code: r.data?.error?.code ?? "", reason: first?.reason, limit: first?.limit }) });
         setError(t.secretFailed);
         setBusy(false);
         return;

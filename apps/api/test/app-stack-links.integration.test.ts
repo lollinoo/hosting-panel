@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   APP_BUILT_IN_TEMPLATES,
   APP_IMAGE_ALLOWLIST,
+  APP_STACK_BUSY_STATUSES,
   AppStackLinksDtoSchema,
   appStackLinkAlias,
   isTerminalOperationStatus,
@@ -563,14 +564,47 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect((await linkRows()).length).toBe(rows + 1);
     expect((await linkAudit()).length).toBe(audit + 1);
 
-    // Not while one of the two is changing.
-    for (const busy of [second.stackId, other.stackId]) {
+    // Not while one of the two is changing: a database that started changing since the list was read says so (issue #382),
+    // an application that is changing keeps its status as the reason.
+    for (const [busy, detail] of [
+      [second.stackId, { field: "status", reason: "deploying" }],
+      [other.stackId, { field: "databaseStackId", reason: "database_busy" }],
+    ] as const) {
       await h.dbClient.db.update(appStacks).set({ status: "deploying" }).where(eq(appStacks.id, busy));
       const res = await connect(second.stackId, other.stackId);
-      expectRefusal(res, 409, "RESOURCE_LOCKED", { field: "status", reason: "deploying" });
+      expectRefusal(res, 409, "RESOURCE_LOCKED", detail);
+      expect(res.body.error.details).toHaveLength(1);
+      expect(res.body.error.retryable, "as the status refusal was").toBe(false);
       await h.dbClient.db.update(appStacks).set({ status: "draft" }).where(eq(appStacks.id, busy));
     }
+    // Any busy status, and a deletion that stopped half way, refuses on the database side with the same reason.
+    for (const status of [...APP_STACK_BUSY_STATUSES, "delete_failed"] as const) {
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, other.stackId));
+      expectRefusal(await connect(second.stackId, other.stackId), 409, "RESOURCE_LOCKED", { field: "databaseStackId", reason: "database_busy" });
+    }
+    await h.dbClient.db.update(appStacks).set({ status: "draft" }).where(eq(appStacks.id, other.stackId));
     expect((await linkRows()).length).toBe(rows + 1);
+  }, 60_000);
+
+  it("a database that is being installed, changed or deleted is not offered; one that is not changing is (issue #382)", async () => {
+    const cache = await valkey(false);
+    const app = await application(false);
+    const offered = async () => ((await read(app.stackId)).body.data.candidates as Json[]).map((c) => c.stackId);
+    const setStatus = (status: (typeof appStacks.$inferSelect)["status"]) =>
+      h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, cache.stackId));
+
+    expect(await offered()).toContain(cache.stackId);
+    // The statuses the write path refuses a new link for, one by one: the list and the connect agree.
+    for (const status of [...APP_STACK_BUSY_STATUSES, "delete_failed"] as const) {
+      await setStatus(status);
+      expect(await offered(), status).not.toContain(cache.stackId);
+      expectRefusal(await connect(app.stackId, cache.stackId), 409, "RESOURCE_LOCKED", { field: "databaseStackId", reason: "database_busy" });
+    }
+    for (const status of ["draft", "running", "degraded", "failed", "unknown", "stopped"] as const) {
+      await setStatus(status);
+      expect(await offered(), status).toContain(cache.stackId);
+    }
+    expect((await linkRows()).filter((row) => row.providerStackId === cache.stackId)).toEqual([]);
   }, 60_000);
 
   it("reads with app.read and writes with app.update; without the key 403 and one denied row", async () => {

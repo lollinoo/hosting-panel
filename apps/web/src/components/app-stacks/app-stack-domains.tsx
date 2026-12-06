@@ -10,6 +10,7 @@ import {
   type AddAppStackDomainInput,
   type AppStackDetailDto,
   type AppStackDomainDto,
+  type AppStackStatus,
   type UpdateAppStackDomainInput,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -52,6 +53,7 @@ export function AppStackDomains({
   readsAddress = false,
   watchCertificates = false,
   httpAddresses = [],
+  status,
 }: {
   orgId: string;
   stackId: string;
@@ -74,6 +76,11 @@ export function AppStackDomains({
    * address is the main one, offers to choose it, and says where a change of it restarts the application.
    */
   readsAddress?: boolean;
+  /**
+   * The status the page shows. A stopped application that reads its address does not take a change of the main one (its
+   * start reads the new value, and the API refuses until then, #380), so the page offers none and says to start it first.
+   */
+  status?: AppStackStatus;
 }) {
   const m = useMessages();
   const t = m.apps.domains;
@@ -102,26 +109,67 @@ export function AppStackDomains({
   useEffect(() => {
     if (initial) setRows(initial);
   }, [initial]);
+  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const following = watchCertificates && rows.some((row) =>
     !row.removing &&
     (row.status === "pending" || (row.status === "active" && (row.certificateStatus === "none" || row.certificateStatus === "requested"))),
   );
+  // The rows on screen, for the poll to compare its read with: it does not run again when they change.
+  const shown = useRef(rows);
+  shown.current = rows;
+  // The page's latest word on its routes, which the poll reads on each tick: while they are being applied the page's own
+  // parts (the options badge, the HTTP notice) wait for the end of that, which changes no address.
+  const routesPending = useRef(pending);
+  routesPending.current = pending;
+  // The poll reads the list from the browser (#399): rendering the whole page every few seconds could end in its load
+  // error card, which does not refresh and ends the poll. A failed read changes nothing and the next tick reads again;
+  // the page is rendered again when an address or a certificate changed state, and after each read while its routes are
+  // being applied (that end changes no address), for the parts of it that follow.
   useEffect(() => {
     if (!following || busy) return;
     const startedAt = Date.now();
+    let reading = false;
+    let ended = false;
+    async function read() {
+      reading = true;
+      try {
+        const res = await fetch(base, { cache: "no-store" });
+        const body = await res.json().catch(() => null);
+        if (ended || !res.ok || !Array.isArray(body?.data)) return;
+        const next = body.data as AppStackDomainDto[];
+        const before = shown.current;
+        const changed =
+          next.length !== before.length ||
+          next.some((d) => {
+            const was = before.find((x) => x.id === d.id);
+            return !was || was.status !== d.status || was.certificateStatus !== d.certificateStatus;
+          });
+        shown.current = next;
+        setRows(next);
+        if (changed || routesPending.current) router.refresh();
+      } catch {
+        // The next tick reads again; what is on screen stays.
+      } finally {
+        reading = false;
+      }
+    }
     const timer = setInterval(() => {
       if (Date.now() - startedAt >= ADDRESS_POLL_LIMIT_MS) clearInterval(timer);
-      else router.refresh();
+      else if (!reading) void read();
     }, ADDRESS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [following, busy, router]);
+    return () => {
+      ended = true;
+      clearInterval(timer);
+    };
+  }, [following, busy, router, base]);
 
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const confirming = rows.find((d) => d.id === removing);
   const edited = rows.find((d) => d.id === editing);
   const choosing = rows.find((d) => d.id === making);
   // The address added now becomes the main one when there is none: the application then restarts with it.
   const firstMain = readsAddress && !rows.some((d) => d.isPrimary && !d.removing);
+  // Where the main address cannot be changed now: no button for it, and the way out is told once (#380). Another address is not the main one, and is added and removed as always.
+  const startFirst = canUpdate && readsAddress && status === "stopped";
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   const targetText = (componentKey: string, port: number) => format(m.apps.wizard.target, { component: componentKey, port });
   // Behind a password until an address is open to everyone: the box is checked and stays so, as the API would refuse otherwise.
@@ -134,7 +182,7 @@ export function AppStackDomains({
 
   /** The answer of the API, or null when it refused (the refusal is shown). */
   async function send(
-    name: string, method: string, url: string, body: object, uncertain?: string,
+    name: string, method: string, url: string, body: object, uncertain?: string, mainChange = false,
   ): Promise<{ data?: unknown; applies?: unknown } | null> {
     setBusy(true);
     setError(null);
@@ -153,7 +201,9 @@ export function AppStackDomains({
           ? uncertain ?? m.apps.links.stillApplying
           : sent.reason === "STACK_QUOTA_EXCEEDED"
             ? format(t.limitReached, { max: MAX_APP_STACK_DOMAINS })
-            : appStackRefusalText(m, sent.code, sent.reason),
+            : mainChange && sent.reason === "stopped"
+              ? t.primary.startFirst
+              : appStackRefusalText(m, sent.code, sent.reason, status),
       );
       return null;
     }
@@ -192,7 +242,7 @@ export function AppStackDomains({
       }
       body.protection = { username: user, password };
     }
-    if (await send("add", "POST", base, body)) {
+    if (await send("add", "POST", base, body, undefined, firstMain)) {
       setHostname("");
       // A refusal keeps the password typed; only an address that was added empties the field, hides it again and
       // starts the suggestion over.
@@ -229,7 +279,7 @@ export function AppStackDomains({
       pathRoutes: d.pathRoutes,
       primary: true,
     };
-    const answer = await send(`primary:${d.id}`, "PATCH", `${base}/${d.id}`, body);
+    const answer = await send(`primary:${d.id}`, "PATCH", `${base}/${d.id}`, body, undefined, true);
     setMaking(null);
     if (answer) setNotice(format(t.primary.saved, { hostname: d.hostname }));
   }
@@ -248,7 +298,7 @@ export function AppStackDomains({
 
   async function remove(id: string) {
     if (busy) return;
-    await send(`remove:${id}`, "DELETE", `${base}/${id}`, {});
+    await send(`remove:${id}`, "DELETE", `${base}/${id}`, {}, undefined, readsAddress && rows.find((d) => d.id === id)?.isPrimary === true);
     setRemoving(null);
   }
 
@@ -297,7 +347,7 @@ export function AppStackDomains({
               </div>
               {!d.removing && (
                 <div className="flex flex-wrap gap-2">
-                  {canUpdate && readsAddress && !d.isPrimary && d.redirectToDomainId === null && (
+                  {canUpdate && readsAddress && !startFirst && !d.isPrimary && d.redirectToDomainId === null && (
                     <Button
                       type="button"
                       variant="outline"
@@ -331,7 +381,7 @@ export function AppStackDomains({
                   >
                     {t.check}
                   </Button>
-                  {canUpdate && (
+                  {canUpdate && !(startFirst && d.isPrimary) && (
                     <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(d.id)}>
                       {t.remove}
                     </Button>
@@ -342,7 +392,7 @@ export function AppStackDomains({
           ))}
         </ul>
       )}
-      {canUpdate && ingress.length > 0 && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
+      {canUpdate && ingress.length > 0 && !(startFirst && firstMain) && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
         <form onSubmit={add} className="flex flex-wrap items-end gap-2">
           <div className="min-w-64 flex-1 space-y-1">
             <Label htmlFor="app-domain-hostname">{m.apps.list.col.address}</Label>
@@ -452,10 +502,8 @@ export function AppStackDomains({
       <p id="app-domain-hint" className="text-sm text-muted-foreground">
         {t.hint}
       </p>
-      {readsAddress && (
-        <p className="text-sm text-muted-foreground">{t.primary.hint}</p>
-      )}
-      {firstMain && canUpdate && ingress.length > 0 && (
+      {readsAddress && <p className="text-sm text-muted-foreground">{startFirst ? t.primary.startFirst : t.primary.hint}</p>}
+      {firstMain && canUpdate && ingress.length > 0 && !startFirst && (
         <p id="app-domain-first-main" className="text-sm text-muted-foreground">
           {t.primary.addFirst}
         </p>

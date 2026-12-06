@@ -67,6 +67,9 @@ export function importErrorText(m: Messages, code: string, reason?: string, repl
     return replacing ? w.quotaVersions : w.quotaCertificates;
   }
   if (code === "RATE_LIMITED") return m.site.domains.tls.wizard.rateLimited;
+  // Confirm on an address that is not active yet (the site is still being set up): the one validation refusal this wizard
+  // can meet that is not about a field, so the shared "check the highlighted fields" would point at nothing (issue #400).
+  if (code === "VALIDATION_ERROR" && reason === "domain_not_active") return m.site.domains.errors.domain_not_active;
   // Any other code reads as its shared sentence (a suspended account, an ended session).
   return errorMessage(m, code);
 }
@@ -129,13 +132,14 @@ export interface ReviewDomain {
 
 /**
  * The addresses of this site the certificate covers (per the API's `coveredDomains`), each with its default choice:
- * checked when already on this certificate or when the wizard was opened from it.
+ * checked when already on this certificate, or when the wizard was opened from it and the address is active. An address
+ * that is not active yet (its site is still being set up) is refused by Confirm, so it stays listed and unchecked.
  */
 export function reviewDomains(c: TlsCertificateDto, domains: readonly SiteDomainDto[], initialDomainId?: string): ReviewDomain[] {
   const covered = new Map(c.coveredDomains.map((d) => [d.domainId, d]));
   return domains
     .filter((d) => covered.has(d.id))
-    .map((d) => ({ id: d.id, hostname: d.hostname, checked: covered.get(d.id)!.assigned || d.id === initialDomainId }));
+    .map((d) => ({ id: d.id, hostname: d.hostname, checked: covered.get(d.id)!.assigned || (d.id === initialDomainId && d.routed) }));
 }
 
 const certificatesPath = (basePath: string) => `${basePath}/tls-certificates`;
