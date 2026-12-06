@@ -19,7 +19,7 @@ import {
   buildAppStackContainerCreatePayload,
 } from "../src/app-stacks/index.js";
 import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter, type InMemoryDockerSimulatorAdapterOptions } from "../src/index.js";
-import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
+import { TEST_ALLOWLIST, appStackTestPlan, appStackTestPlanV2, rehash } from "./support/app-stack-plans.js";
 
 const plan = appStackTestPlan();
 const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
@@ -803,8 +803,30 @@ describe("SimulatedAppStacks recreating one component (#352)", () => {
 
 // Issue #401: the answers the real engine gives that the simulator never did (engine.ts: the status read of a check whose
 // first run has not finished and of a container that loops, and the repair a start makes). `web` has an http check and no
-// secret file; `worker` has no check and one secret file.
+// secret file; `worker` has no check and one secret file. `checked` is a plan of the second format with one component of
+// each kind of check: `cmd` by a command, `port` by a port, `bare` by none.
 describe("SimulatedAppStacks: a check's first run, a looping component and the repair of a start (#401)", () => {
+  const cacheOf = appStackTestPlanV2().components[2]!;
+  const checked = appStackTestPlanV2({
+    components: [
+      { ...cacheOf, key: "bare" },
+      { ...cacheOf, key: "cmd", healthcheck: { kind: "exec", intervalSeconds: 10, timeoutSeconds: 3 } },
+      { ...cacheOf, key: "port", healthcheck: { kind: "tcp", port: 6379, intervalSeconds: 10, timeoutSeconds: 3 } },
+    ],
+    volumes: [],
+    ingress: [],
+  });
+  const COMMAND = { componentKey: "cmd", command: ["check-health"], intervalSeconds: 10 };
+  async function deployChecked(sim: InMemoryDockerSimulatorAdapter): Promise<void> {
+    await sim.pullAppStackImage({ plan: checked, image: cacheOf.image });
+    await sim.prepareAppStack({ plan: checked });
+    await sim.createAppStackComponents({ plan: checked });
+    for (const componentKey of ["bare", "cmd", "port"]) await sim.startAppStackComponent({ plan: checked, componentKey, secretFileContents: [] });
+  }
+  /** The status of the checked plan, with the command of `cmd` in the request, as the API sends it. */
+  const checkedStatus = async (sim: InMemoryDockerSimulatorAdapter) =>
+    Object.fromEntries((await sim.getAppStackStatus({ ...ref, healthCommands: [COMMAND] })).components.map((c) => [c.componentKey, c]));
+
   const status = async (sim: InMemoryDockerSimulatorAdapter) => Object.fromEntries((await sim.getAppStackStatus(ref)).components.map((c) => [c.componentKey, c]));
   const restarts = (sim: InMemoryDockerSimulatorAdapter) => sim.appStacks.appStackMutations.filter((m) => m.kind === "container_restart").map((m) => m.name);
   const startWorker = (sim: InMemoryDockerSimulatorAdapter) => sim.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: [SECRET] });
@@ -812,29 +834,41 @@ describe("SimulatedAppStacks: a check's first run, a looping component and the r
   /** Both ways the simulator holds secrets: in memory, and as real files in a folder. */
   const both = () => [simulator(), simulator({ secretsRootDir: tempDir() })];
 
-  it("a check marked not_run is unhealthy with the probe not_run on a running component, as the engine answers; the others are as they were", async () => {
+  it("a command check marked not_run is unhealthy with the probe not_run on a running component, as the engine answers; the others are as they were", async () => {
     const sim = simulator();
-    await deploy(sim);
-    sim.appStacks.setAppStackComponentProbe(ID, "web", "not_run");
-    const marked = await status(sim);
-    expect(marked.web).toMatchObject({ componentKey: "web", state: "running", health: "unhealthy", probe: "not_run", exitCode: null });
-    expect(marked.worker).toMatchObject({ state: "running", health: "healthy", probe: "none" });
-    expect(AppStackStatusIpcResultSchema.safeParse(await sim.getAppStackStatus(ref)).success).toBe(true);
+    await deployChecked(sim);
+    sim.appStacks.setAppStackComponentProbe(ID, "cmd", "not_run");
+    const marked = await checkedStatus(sim);
+    expect(marked.cmd).toMatchObject({ componentKey: "cmd", state: "running", health: "unhealthy", probe: "not_run", exitCode: null });
+    expect(marked.port).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    expect(marked.bare).toMatchObject({ state: "running", health: "healthy", probe: "none" });
+    expect(AppStackStatusIpcResultSchema.safeParse(await sim.getAppStackStatus({ ...ref, healthCommands: [COMMAND] })).success).toBe(true);
     // The mark is the same kind of test hook as passed and failed: the last one set is the answer.
-    sim.appStacks.setAppStackComponentProbe(ID, "web", "passed");
-    expect((await status(sim)).web).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
-    sim.appStacks.setAppStackComponentProbe(ID, "web", "failed");
-    expect((await status(sim)).web).toMatchObject({ state: "running", health: "unhealthy", probe: "failed" });
+    sim.appStacks.setAppStackComponentProbe(ID, "cmd", "passed");
+    expect((await checkedStatus(sim)).cmd).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    sim.appStacks.setAppStackComponentProbe(ID, "cmd", "failed");
+    expect((await checkedStatus(sim)).cmd).toMatchObject({ state: "running", health: "unhealthy", probe: "failed" });
   });
 
-  it("a component that is not marked keeps its answers: passed by default, none without a check", async () => {
+  it("not_run is refused for a component whose check is not a command, and for one that is not there: the answers stay as they were", async () => {
+    // The engine answers it for a command check only: a port probe is passed or failed, and no check is none.
     const sim = simulator();
     await deploy(sim);
-    sim.appStacks.setAppStackComponentProbe(ID, "worker", "not_run");
+    expect(() => sim.appStacks.setAppStackComponentProbe(ID, "web", "not_run")).toThrow("does not check by a command");
+    expect(() => sim.appStacks.setAppStackComponentProbe(ID, "worker", "not_run")).toThrow("does not check by a command");
+    expect(() => sim.appStacks.setAppStackComponentProbe(ID, "ghost", "not_run")).toThrow("No simulated component ghost");
     const read = await status(sim);
     expect(read.web).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
     // A component whose check is none answers none, whatever a test marked, as for failed.
     expect(read.worker).toMatchObject({ state: "running", health: "healthy", probe: "none" });
+
+    const ported = simulator();
+    await deployChecked(ported);
+    expect(() => ported.appStacks.setAppStackComponentProbe(ID, "port", "not_run")).toThrow("does not check by a command");
+    expect((await checkedStatus(ported)).port).toMatchObject({ state: "running", health: "healthy", probe: "passed" });
+    // The other two outcomes are still accepted for any component.
+    expect(() => ported.appStacks.setAppStackComponentProbe(ID, "port", "failed")).not.toThrow();
+    expect((await checkedStatus(ported)).port).toMatchObject({ health: "unhealthy", probe: "failed" });
   });
 
   it("a looping component reads restarting, unhealthy, check not run; the others are as they were", async () => {
@@ -855,6 +889,20 @@ describe("SimulatedAppStacks: a check's first run, a looping component and the r
     sim.appStacks.crashAppStackComponent(ID, "web");
     expect(() => sim.appStacks.loopAppStackComponent(ID, "web")).toThrow("not running");
     expect((await status(sim)).web).toMatchObject({ state: "exited", health: "stopped", probe: "not_run" });
+  });
+
+  it("a terminal opens on a looping container, as the engine does for any container Docker reports running, and is refused on one that is not running", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const open = (componentKey: string, n: number) =>
+      sim.openAppStackTerminal({ sessionId: `term_${String(n).padStart(32, "0")}`, ...ref, componentKey });
+    sim.appStacks.loopAppStackComponent(ID, "worker");
+    expect(await open("worker", 1)).toMatchObject({ containerName: `hp_app_${ID}_worker` });
+    expect(await open("web", 2)).toMatchObject({ containerName: `hp_app_${ID}_web` });
+    // A container that is not running has none, looping or not.
+    sim.appStacks.crashAppStackComponent(ID, "web");
+    await expect(open("web", 3)).rejects.toMatchObject({ code: "NOT_FOUND", message: "The component is not running" });
+    await expect(open("ghost", 4)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("Docker keeps a looping container running: a dependent starts on it and a stop stops it", async () => {

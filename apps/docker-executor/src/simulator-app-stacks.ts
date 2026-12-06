@@ -265,8 +265,16 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
   }
 
   /** The outcome of a component's check; `not_run` is a first run that has not finished (the engine answers it for a
-   *  command check, #365): the component is unhealthy and its probe is not_run. Unmarked, a check passes. */
+   *  command check only, #365; a port probe is passed or failed): the component is unhealthy and its probe is not_run,
+   *  and a component whose check is not a command, or that is not there, refuses it. Unmarked, a check passes. */
   public setAppStackComponentProbe(stackId: string, componentKey: string, outcome: "passed" | "failed" | "not_run"): void {
+    if (outcome === "not_run") {
+      const container = this.stacks.get(stackId)?.containers.get(componentKey);
+      if (container === undefined) throw new Error(`No simulated component ${componentKey}`);
+      if (decodeAppStackHealthLabel(container.labels[APP_STACK_LABELS.health])?.kind !== "exec") {
+        throw new Error(`Simulated component ${componentKey} does not check by a command: only a command check is answered not_run`);
+      }
+    }
     this.probes.set(appStackContainerName(stackId, componentKey), outcome);
   }
 
@@ -306,7 +314,8 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
 
   /**
    * The running container of one component, for a terminal (ADR-0041): refused when the application is another
-   * customer's, NOT_FOUND when the component is missing or not running. `user` is the Config.User of its payload.
+   * customer's, NOT_FOUND when the component is missing or not running (a container that loops under its restart policy
+   * is running to Docker, and a terminal opens on it, #401). `user` is the Config.User of its payload.
    */
   public runningAppStackComponent(req: { readonly stackId: string; readonly organizationId: string; readonly componentKey: string }): {
     readonly name: string;
@@ -315,7 +324,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     this.options.assertEngineAvailable();
     const container = this.own(req.stackId, req.organizationId)?.containers.get(req.componentKey);
     if (container === undefined) throw new ExecutorCodedError("Component not found", "NOT_FOUND");
-    if (container.state !== "running") throw new ExecutorCodedError("The component is not running", "NOT_FOUND");
+    if (!isUp(container)) throw new ExecutorCodedError("The component is not running", "NOT_FOUND");
     return { name: container.name, user: container.payload.User ?? null };
   }
 

@@ -1466,8 +1466,16 @@ x-hp-tasks:
     const healthOf = async (appId: string) =>
       Object.fromEntries((await dbClient.db.select().from(appStackComponents).where(eq(appStackComponents.stackId, appId))).map((r) => [r.componentKey, r.health]));
 
+    // The engine answers not_run for a check by a command only (a port probe is passed or failed): web, behind the address,
+    // checks by one here, as the second format allows.
+    const WEB_COMMAND = ["wget", "--quiet", "--spider", "http://127.0.0.1:8080/"];
+    const COMMAND_WEB = APP_BUILT_IN_TEMPLATES[0]!
+      .source.replace("schemaVersion: 1", "schemaVersion: 2")
+      .replace("      kind: http\n      port: 8080\n      path: /\n", `      kind: exec\n      command: ${JSON.stringify(WEB_COMMAND)}\n`);
+    if (!COMMAND_WEB.includes("kind: exec")) throw new Error("the command-check template fixture did not change");
+
     beforeAll(async () => {
-      const tpl = await call("POST", "/v1/admin/app-templates", { slug: `fr-${randomUUID().slice(0, 8)}`, source: APP_BUILT_IN_TEMPLATES[0]!.source }, adminToken);
+      const tpl = await call("POST", "/v1/admin/app-templates", { slug: `fr-${randomUUID().slice(0, 8)}`, source: COMMAND_WEB }, adminToken);
       expect(tpl.status, tpl.raw).toBe(201);
       expect((await call("PATCH", `/v1/admin/app-templates/${tpl.body.data.id as string}`, { enabled: true }, adminToken)).status).toBe(200);
       versionId = tpl.body.data.defaultVersionId as string;
@@ -1494,7 +1502,8 @@ x-hp-tasks:
 
       // The check of web is on its first run: the engine answers running, unhealthy, probe not_run.
       sim.appStacks.setAppStackComponentProbe(appId, "web", "not_run");
-      expect((await sim.getAppStackStatus({ stackId: appId, organizationId: orgId })).components.find((c) => c.componentKey === "web")).toMatchObject({
+      const healthCommands = [{ componentKey: "web", command: WEB_COMMAND, intervalSeconds: 10 }];
+      expect((await sim.getAppStackStatus({ stackId: appId, organizationId: orgId, healthCommands })).components.find((c) => c.componentKey === "web")).toMatchObject({
         state: "running",
         health: "unhealthy",
         probe: "not_run",
