@@ -12,13 +12,21 @@ const Ctx = createContext<ThemeValue>({
 });
 
 export function ThemeProvider({ theme: initial, children }: { theme: ThemeChoice; children: ReactNode }) {
-  const [theme, setThemeState] = useState(initial);
+  // `from` is the server's value the choice was made against. When that value changes (another tab picked a
+  // theme and this page refreshed) the server's value wins, until the next choice made here.
+  const [state, setState] = useState({ choice: initial, from: initial });
+  let current = state;
+  if (state.from !== initial) {
+    current = { choice: initial, from: initial };
+    setState(current);
+  }
+  const theme = current.choice;
   const value = useMemo<ThemeValue>(
     () => ({
       theme,
       setTheme: (next) => {
         applyTheme(next, document);
-        setThemeState(next);
+        setState((s) => ({ ...s, choice: next }));
       },
     }),
     [theme],
