@@ -1,7 +1,10 @@
 import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe } from "@/lib/server-api";
-import { Header } from "@/components/layout/header";
+import { getServerAddress } from "@/lib/server-address";
+import { AdminBreadcrumb, AdminSwitcher } from "@/components/layout/admin-shell";
+import { AppShell, Sidebar } from "@/components/layout/app-shell";
+import { SidebarFooter } from "@/components/layout/sidebar-footer";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { AlertLine } from "@/components/admin/alert-line";
 
@@ -12,17 +15,24 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session) redirect("/login");
   if (!session.user.isServerAdmin) redirect("/");
   if (session.user.mustChangePassword) redirect("/account/change-password");
-  const me = await fetchServerMe(); // a revoked/expired API session redirects to login instead of rendering empty tables
+  // A revoked/expired API session redirects to login instead of rendering empty tables.
+  const [me, address] = await Promise.all([fetchServerMe(), getServerAddress()]);
+  const applicationTemplatesAvailable = me?.platformCapabilities?.applicationTemplatesAvailable === true;
 
   return (
-    <div className="min-h-screen flex flex-col bg-background">
-      <Header userName={session.user.name} email={session.user.email} csrfToken={session.csrfToken} />
-      <div className="flex flex-1">
-        <aside className="w-60 shrink-0 border-r bg-chrome p-3">
-          <SidebarNav applicationTemplatesAvailable={me?.platformCapabilities?.applicationTemplatesAvailable === true} />
-        </aside>
-        <main className="flex-1 p-8 overflow-y-auto"><AlertLine />{children}</main>
-      </div>
-    </div>
+    <AppShell
+      sidebar={
+        <Sidebar
+          switcher={<AdminSwitcher serverAddress={address} />}
+          footer={<SidebarFooter who="admin" name={session.user.name} email={session.user.email} csrfToken={session.csrfToken} />}
+        >
+          <SidebarNav applicationTemplatesAvailable={applicationTemplatesAvailable} />
+        </Sidebar>
+      }
+      breadcrumb={<AdminBreadcrumb applicationTemplatesAvailable={applicationTemplatesAvailable} />}
+    >
+      <AlertLine />
+      {children}
+    </AppShell>
   );
 }

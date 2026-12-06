@@ -19,6 +19,7 @@ vi.mock("@/lib/upstream", async () => ({
   fetchUpstream: (...a: unknown[]) => fetchUpstream(...a),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "203.0.113.10:3000" }) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);

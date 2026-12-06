@@ -249,7 +249,7 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
 
 ## Shape and space
 
-Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2, and so are the dialog's radius and the dropdown menu's. The rest of the spacing is planned, applied as the components and the shell are built.
+Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2, and so are the dialog's radius and the dropdown menu's. The top bar, the sidebar and the content column are built in step 3, with the shared frame (see "The shell"). The rest of the spacing is planned, applied as the components and the page groups are built.
 
 | Rule | Value |
 |---|---|
@@ -259,9 +259,9 @@ Status: the radius and the border colour are built in step 1. The control height
 | Control height | 34 px: `h-8.5` (small 30 px: `h-7.5`, large 40 px: `h-10`) |
 | Nav row height | 34 px: `h-8.5`, the control height (see "The shell") |
 | Group label padding | 18 px above, 10 px at the sides, 6 px below: `pt-4.5 px-2.5 pb-1.5` (see "The shell") |
-| Top bar height | 56 px |
-| Sidebar width | 240 px |
-| Content column | At most 1160 px, padded 28 px at the top and 32 px at the sides |
+| Top bar height | 56 px: `h-14` (built in step 3) |
+| Sidebar width | 240 px: `w-60` (built in step 3) |
+| Content column | At most 1160 px: `max-w-290`, padded 28 px at the top and 32 px at the sides: `pt-7 sm:px-8` (built in step 3) |
 | Between sections | 24 px |
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
@@ -730,9 +730,39 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 
 ## The shell
 
-Status: in progress, step 3. Built so far: the grouped admin sidebar and the sidebar footer. The shared frame that mounts the footer, the account switcher, the customer sidebar, the drawer and the search are planned for the rest of step 3.
+Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, and the administrator's switcher. The customer's sidebar and switcher, the drawer for a phone and the search are planned for the rest of step 3.
 
-The shell is what stays on screen while the pages change: the sidebar with the menus in its footer, and later the top bar. Its parts keep to the same tokens, type scale and focus recipes as the components.
+The shell is what stays on screen while the pages change: the sidebar with its switcher at the top and the menus in its footer, and the top bar with the path to the page. Its parts keep to the same tokens, type scale and focus recipes as the components.
+
+### Frame
+
+`apps/web/src/components/layout/app-shell.tsx` holds `AppShell`, the frame every shell page sits in, and `Sidebar`, what goes inside its `aside`. `apps/web/test/shell-frame.test.ts` pins them.
+
+- **Slots.** `AppShell` takes `sidebar` (the content of the `aside`), `breadcrumb` (the left of the top bar), `search` (optional, the right of the top bar, before the actions), `notice` (optional, a row between the top bar and the page) and the page as `children`. A page never writes a frame of its own: the admin layout fills the slots, and the account page of an administrator goes through the admin layout.
+- **Order in the markup.** The skip link, then the `aside`, then the top bar, the notice and the `main`. The skip link is an `a` to `#main`, hidden until the keyboard reaches it (`sr-only focus:not-sr-only`, with `FOCUS_RING`), so the first stop of the keyboard is the way past the navigation. The `main` has `id="main"` and `tabIndex={-1}`, so the link moves focus into it, and it carries `outline-hidden` because it is a landing place, not a control.
+- **One `main`, one `aside`.** The frame writes the page's only `main` and only `aside`. A page or a layout that is given to the frame writes neither, and the `SidebarNav` inside the aside returns only its `nav`.
+- **Who scrolls.** The window scrolls the page. The `aside` is `sticky top-0 h-dvh`, so it stays in view, and `Sidebar` lets its navigation scroll on its own (`min-h-0 flex-1 overflow-y-auto`) when it is taller than the room it has, with the switcher above and the footer below it always in view.
+- **Measures.** The `aside` is 240 px wide (`w-60 shrink-0`) with `border-r bg-chrome`. The top bar is 56 px tall (`h-14`) with `border-b bg-chrome` and `px-4 lg:px-8`. The page is `mx-auto w-full max-w-290 flex-1` (1160 px) with `px-4 pt-7 pb-10 sm:px-8`. The column is `min-w-0 flex-1`, so wide content in a page never widens the frame.
+
+### Top bar
+
+The top bar is a `header` of the frame: the breadcrumb on the left and, on the right (`ml-auto`), the `search` slot and then a region for the actions of the page that is empty for now (`data-slot="top-bar-actions"`). The search trigger of the customer's sidebar is the content of the `search` slot, and the page groups put their actions in the other region as they are restyled. The top bar has no title of its own: the page's `h1` is in the page.
+
+### Breadcrumb
+
+`apps/web/src/components/layout/breadcrumb.tsx` holds `Breadcrumb`, which takes a list of crumbs (`label`, and an `href` that is null for a crumb with no page of its own). `adminCrumbs`, in `admin-shell.tsx`, builds the administrator's.
+
+- **Markup.** A `nav` named "Breadcrumb" ("Percorso"), with an ordered list in the body size. Between two crumbs there is a `/` in `text-faint`, hidden from assistive technology.
+- **The last crumb is the page.** It is `font-medium text-foreground`; when it is not a link it carries `aria-current="page"`. A last crumb that has an address (an application's page, which is under Applications) is a link and does not carry the mark, because its page is not the one the person sees. The crumbs before it are `text-muted-2` and take `hover:text-foreground` when they are links.
+- **On a phone only the last crumb shows.** The others are `hidden sm:flex`: the path does not fit in the room the top bar has, and the page's own name is the part that tells the person where they are. Every label is `truncate` inside a box that may shrink (`min-w-0`), so a long label ends in an ellipsis and never pushes the actions away.
+- **The administrator's path** is "Administration", a link to `/admin/hosts`, then the sidebar entry the page belongs to. The entry is the one with the longest address that stands for the page, found as the sidebar finds its current row, so the crumb and the highlighted row never disagree. The account page has its own crumb, "Account". A page that no entry stands for has "Administration" alone.
+
+### Account switcher
+
+`AdminSwitcher`, in `apps/web/src/components/layout/admin-shell.tsx`, is the block at the top of the administrator's sidebar. It is not a control: an administrator has one server and nothing to switch to.
+
+- **What it shows.** The panel's mark, a 32 px square (`size-8 rounded-md bg-accent text-on-accent text-label font-semibold`) with the letters "HP", hidden from assistive technology. Next to it "Administration" (`truncate text-body font-semibold`) and under it "Server" followed by the address (`truncate text-caption text-muted-2`, the address in the mono font). Both lines are inside a `min-w-0` box, so a long address ends in an ellipsis.
+- **The address** is the one the browser used to reach the server, read from the request in the layout (`apps/web/src/lib/server-address.ts`): `X-Forwarded-Host` first (its first value, when there are several), otherwise `Host`, with the port removed. Only a host name made of letters, digits and hyphens in labels of up to 63 characters (253 in all), or an IPv6 address in brackets, is accepted. Anything else leaves the line out, and the block shows the mark and "Administration" alone. The line is text in a `p`, never markup, so a header that was made to look like markup stays text.
 
 ### Sidebar navigation
 
@@ -744,12 +774,12 @@ The shell is what stays on screen while the pages change: the sidebar with the m
 - **The row** is the link `NavRow`: `group flex h-8.5 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-body font-medium`, plus `FOCUS_RING` (never `outline-none`). It is 34 px tall, like a control. The icon is `size-4 shrink-0` and hidden from assistive technology, and the label is a `span` with `truncate`, inside the row's `min-w-0`, so a long label ends in an ellipsis and never widens the 240 px sidebar.
 - **The current row** has `bg-accent-soft text-accent`, its icon is `text-accent`, and the link carries `aria-current="page"`. Any other row is `text-text-2` and takes `hover:bg-hover hover:text-foreground`, and its icon is `text-faint`, turning `text-text-2` when the row is hovered. A row is current when the path is its own or a page under it (`/admin/sites/s1/domains` is under `/admin/sites`), and never on a near miss: `/admin/sitesx` marks nothing. `isCurrentPath(pathname, href, exact)` decides; `exact` makes a row current on its own path only, for a row whose child pages are rows of their own.
 - **Group labels** are `NavGroupLabel`: a `p` with `px-2.5 pt-4.5 pb-1.5 text-label text-faint`, which is 18 px above, 10 px at the sides and 6 px below. The group is a `div` with `role="group"` and `aria-labelledby` the label's id, so a screen reader announces the group by its name. The rows are a list (`ul`) inside it, 2 px apart.
-- **Only the `nav`.** `SidebarNav` returns `<nav aria-label>` and nothing else: no heading row, no `aside`. Its name is "Administration" ("Amministrazione"). The `aside` (240 px wide, `border-r bg-chrome p-3`) is written by the admin layout for now, and moves into the shared frame later in step 3, so a page has one `aside` and never one inside another.
+- **Only the `nav`.** `SidebarNav` returns `<nav aria-label>` and nothing else: no heading row, no `aside`. Its name is "Administration" ("Amministrazione"). The `aside` (240 px wide, `border-r bg-chrome`) is written by the shared frame (see "Frame"), so a page has one `aside` and never one inside another.
 - **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
 
 ### Sidebar footer
 
-`apps/web/src/components/layout/sidebar-footer.tsx` is the foot of a sidebar, the same for both roles. `apps/web/src/components/layout/account-menu.tsx` holds the person block and its menu, and `LanguageMenu` lives in `apps/web/src/components/shared/language-switch.tsx`. `apps/web/test/shell-footer.test.ts` pins them. The shared frame mounts the footer under the navigation of the administrator's sidebar and the customer's.
+`apps/web/src/components/layout/sidebar-footer.tsx` is the foot of a sidebar, the same for both roles. `apps/web/src/components/layout/account-menu.tsx` holds the person block and its menu, and `LanguageMenu` lives in `apps/web/src/components/shared/language-switch.tsx`. `apps/web/test/shell-footer.test.ts` pins them. The shared frame mounts the footer under the navigation of the administrator's sidebar. The customer's sidebar takes it later in step 3.
 
 - **One row, three controls, in this order:** the person, the theme button, the language button (`flex items-center gap-1`). The avatar and the two buttons are 32 px (`size-8`, `h-8`), so they sit on one centre line.
 - **The person block is the account menu's trigger.** It is a `button` that takes the width the two buttons leave (`min-w-0 flex-1`), with `rounded-md p-1.5`, `hover:bg-hover` and `FOCUS_RING` (never `outline-none`). It is named "Account menu: <name>" ("Menu account: <name>"), and it is off while the sign-out request is running.

@@ -66,8 +66,11 @@ export function adminNavGroups(applicationTemplatesAvailable: boolean): AdminNav
   ];
 }
 
-/** The page an application's own pages belong to in the sidebar: the Applications row, whose path is `/admin/sites`. */
-function pathOfNavRow(pathname: string): string {
+/**
+ * The path a sidebar row is matched against: an application's own pages (`/admin/apps/<id>`) belong to the Applications row,
+ * whose path is `/admin/sites`. The breadcrumb reads it too, so the current row and the crumb never disagree.
+ */
+export function pathOfNavRow(pathname: string): string {
   return pathname.startsWith("/admin/apps/") ? "/admin/sites" : pathname;
 }
 

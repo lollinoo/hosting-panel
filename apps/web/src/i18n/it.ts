@@ -90,6 +90,11 @@ export const it = {
     account: "Account",
     notifications: "Notifiche",
     roleAdmin: "Amministratore",
+    skipToContent: "Vai al contenuto",
+    breadcrumb: "Percorso",
+    switcher: {
+      server: "Server",
+    },
     support: {
       mark: "Vista di assistenza: stai vedendo le applicazioni di {name} fino alle {time}.",
       markUnassigned: "Vista di assistenza: stai vedendo le applicazioni non assegnate a nessun cliente, fino alle {time}.",

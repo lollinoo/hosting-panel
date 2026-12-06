@@ -22,7 +22,6 @@ const code = (f: string) => fs.readFileSync(f, "utf-8").replace(/\/\*[\s\S]*?\*\
 const EXCEPTIONS: Record<string, string> = {
   "lib/bff-guard.ts": "the guard itself: `X-CSRF-Token` is the field name of its refusal",
   "lib/keyed-send.ts": "maps the refusal for every caller that goes through it",
-  "components/layout/header.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/layout/account-menu.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/customer/top-bar.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/auth/change-password-form.tsx": "only signs out, and the sign-out route checks the Origin only",

@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { TLS_INVENTORY_FILTERS } from "@hosting-panel/contracts";
 import { getServerSession } from "./server-session";
@@ -146,10 +147,13 @@ export async function serverGetAllPages<T>(path: string): Promise<ServerResult<T
 const orNull = <T>(r: ServerResult<T>): T | null => (r.ok ? r.data : null);
 const orEmpty = <T>(r: ServerResult<T[]>): T[] => (r.ok ? r.data : []);
 
-/** null = /v1/me failed for a reason other than a dead session (that one redirects to login). */
-export async function fetchServerMe(): Promise<MeDto | null> {
+/**
+ * null = /v1/me failed for a reason other than a dead session (that one redirects to login). Read once per request: a layout
+ * and the page under it both ask, and so does the account page when it mounts the administrator's layout.
+ */
+export const fetchServerMe = cache(async (): Promise<MeDto | null> => {
   return orNull(await serverGet<MeDto>("v1/me"));
-}
+});
 
 /** null = the read failed: an empty list is a list that was read and has no server. */
 export async function fetchServerHosts(): Promise<HostDto[] | null> {

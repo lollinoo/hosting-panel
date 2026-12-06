@@ -89,6 +89,11 @@ export const en: Messages = {
     account: "Account",
     notifications: "Notifications",
     roleAdmin: "Administrator",
+    skipToContent: "Skip to content",
+    breadcrumb: "Breadcrumb",
+    switcher: {
+      server: "Server",
+    },
     support: {
       mark: "Support view: you are seeing the applications of {name} until {time}.",
       markUnassigned: "Support view: you are seeing the applications not assigned to any customer, until {time}.",
