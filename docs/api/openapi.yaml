@@ -1339,6 +1339,7 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
+          description: The host, or the customer, does not exist or was removed; nothing is written
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: Dedicated host occupied (AC-F1-01) or shared mode gated (AC-F1-06)

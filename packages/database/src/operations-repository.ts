@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, exists, inArray, not, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNull, not, sql } from "drizzle-orm";
 import {
   canTransitionOperation,
   findForbiddenPublicDtoKeys,
@@ -39,6 +39,7 @@ import {
   observedStates,
   operationSteps,
   operations,
+  organizations,
   outboxEvents,
   quotaReservations,
   resourceQuotas,
@@ -73,6 +74,22 @@ export async function allocateHostTransactional(
   input: AllocateHostInput,
 ) {
   return db.transaction(async (tx) => {
+    // The customer first, before any write: a missing or removed one takes no server, and the lock (shared with the
+    // removal, which locks the same row FOR UPDATE) keeps it from being removed while the allocation is written.
+    // The customer row is locked before the host row, and the removal never locks a host row. The one exception is
+    // ensureAdminHoldingAllocation (apps/api), which locks the host first to serialize the first use of platform-ops:
+    // a cycle needs an allocation request naming platform-ops at that moment, and PostgreSQL then ends one of the two.
+    const [customer] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deletedAt)))
+      .for("no key update");
+    if (!customer) {
+      throw Object.assign(new Error(`Organization '${input.organizationId}' not found`), {
+        code: "NOT_FOUND" satisfies ErrorCode,
+      });
+    }
+
     // Lock host row FOR UPDATE to prevent concurrent races
     const hostRows = await tx
       .select()
