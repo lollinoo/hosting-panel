@@ -1,8 +1,11 @@
 import {
   auditEvents,
   createDatabaseClient,
+  createPasswordResetToken,
   encryptSecretAesGcm,
   eq,
+  sql,
+  userSessions,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -12,6 +15,8 @@ import * as password from "../src/auth/password.js";
 import * as totp from "../src/auth/totp.js";
 import { generateTotpSecret, totpCodeAt } from "../src/auth/totp.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+// After index.js: the service sits in the import cycle of the app module.
+import { LoginService } from "../src/auth/login.service.js";
 
 vi.mock("../src/auth/password.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/auth/password.js")>();
@@ -647,4 +652,144 @@ describe("POST /v1/auth/login", () => {
       gate.release();
     }
   }, 30_000);
+
+  // #451: the session is issued from the row read before the password check. A change of the person that commits
+  // between that check and the issue (a reset by mail, a disabling) must refuse the sign-in, not leave a session the
+  // change did not end. The hook runs in the gap, as the other request would.
+  describe("a sign-in that meets a change of the person after its password check (#451)", () => {
+    type Succeed = (this: LoginService, ...args: unknown[]) => Promise<unknown>;
+
+    const proto = LoginService.prototype as unknown as { succeed: Succeed };
+    const original = proto.succeed;
+    afterEach(() => {
+      proto.succeed = original;
+    });
+
+    /** Runs `change` after the password check of the next sign-in and before its session is issued. */
+    function inTheGap(change: () => Promise<void>) {
+      return vi.spyOn(proto, "succeed").mockImplementation(async function (this: LoginService, ...args: unknown[]) {
+        await change();
+        return original.apply(this, args);
+      });
+    }
+
+    /** A reset by mail, confirmed: the token is made as the request route makes it, and confirmed through the route. */
+    async function confirmReset(newPassword: string): Promise<void> {
+      const token = crypto.randomBytes(24).toString("base64url");
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      expect(await createPasswordResetToken(dbClient.db, { userId: "usr_mario", tokenHash })).toBe(true);
+      const res = await fetch(`${app.baseUrl!}/v1/auth/password-reset/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, newPassword }),
+      });
+      expect(res.status, await res.clone().text()).toBe(204);
+    }
+
+    const sessionsOf = (id: string) => dbClient.db.select().from(userSessions).where(eq(userSessions.userId, id));
+    const failures = async () =>
+      (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "auth.login.failure"))).map(
+        (a) => (a.details as { reason?: string }).reason,
+      );
+    const me = (token: string) => fetch(`${app.baseUrl!}/v1/me`, { headers: { Authorization: `Bearer ${token}` } });
+
+    it("a reset confirmed after the password check opens no session, and the sign-in is a wrong password", async () => {
+      await seedUser();
+      const gap = inTheGap(() => confirmReset("brand new password 1"));
+      const res = await login({ email: "mario@hotel.it", password: PASSWORD });
+      expect(gap).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(401);
+      const json = (await res.json()) as Err;
+      expect(json.error).toMatchObject({ code: "INVALID_CREDENTIALS", message: BAD_MESSAGE });
+      expect(await sessionsOf("usr_mario")).toEqual([]);
+      // Recorded as a wrong password is: its row, and the try counted.
+      expect(await failures()).toEqual(["bad_password"]);
+      expect((await getUser()).failedLoginCount).toBe(1);
+      gap.mockRestore();
+
+      const fresh = await login({ email: "mario@hotel.it", password: "brand new password 1" });
+      expect(fresh.status).toBe(200);
+      expect((await me(((await fresh.json()) as Ok).data.accessToken!)).status).toBe(200);
+    });
+
+    it("a reset confirmed after the password check and the code opens no session", async () => {
+      const secret = generateTotpSecret();
+      await seedUser({ totpSecret: secret });
+      inTheGap(() => confirmReset("brand new password 1"));
+      const res = await login({ email: "mario@hotel.it", password: PASSWORD, totpCode: currentCode(secret) });
+      expect(res.status).toBe(401);
+      expect(((await res.json()) as Err).error.code).toBe("INVALID_CREDENTIALS");
+      expect(await sessionsOf("usr_mario")).toEqual([]);
+      expect(await failures()).toEqual(["bad_password"]);
+    });
+
+    it("a person disabled after the password check opens no session", async () => {
+      await seedUser();
+      inTheGap(async () => {
+        await dbClient.db.update(users).set({ userStatus: "disabled" }).where(eq(users.id, "usr_mario"));
+      });
+      const res = await login({ email: "mario@hotel.it", password: PASSWORD });
+      expect(res.status).toBe(401);
+      expect(((await res.json()) as Err).error.code).toBe("INVALID_CREDENTIALS");
+      expect(await sessionsOf("usr_mario")).toEqual([]);
+      expect(await failures()).toEqual(["inactive"]);
+    });
+
+    it("a refused sign-in that bypassed a lock answers as a wrong password does there: locked, with no second count", async () => {
+      const secret = generateTotpSecret();
+      await seedUser({ totpSecret: secret });
+      for (let i = 0; i < 5; i++) await login({ email: "mario@hotel.it", password: "nope nope" });
+      expect((await getUser()).lockedUntil!.getTime()).toBeGreaterThan(Date.now());
+      const before = (await failures()).length;
+      inTheGap(() => confirmReset("brand new password 1"));
+      const res = await login({ email: "mario@hotel.it", password: PASSWORD, totpCode: currentCode(secret) });
+      expect(res.status).toBe(423);
+      expect(((await res.json()) as Err).error.code).toBe("ACCOUNT_LOCKED");
+      expect(await sessionsOf("usr_mario")).toEqual([]);
+      // Its row is kept, and the reset's cleared count is not counted up again.
+      expect((await failures()).length - before).toBe(1);
+      expect((await getUser()).failedLoginCount).toBe(0);
+    });
+
+    it("holds the person's row while it inserts the session", async () => {
+      // The test database has one connection, so the sign-in and a reset cannot meet in two transactions. A trigger asks
+      // what the lock leaves in the row instead: the lock-only xmax of the row is this transaction's id (the sign-in
+      // writes no user row, so xmin does not apply), and the insert is refused without it.
+      await seedUser();
+      await dbClient.db.execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION hp_test_session_needs_user_lock() RETURNS trigger AS $$
+          DECLARE me text := pg_current_xact_id()::xid::text; held boolean;
+          BEGIN
+            SELECT xmax::text = me INTO held FROM users WHERE id = NEW.user_id;
+            IF NOT COALESCE(held, false) THEN RAISE EXCEPTION 'session of % inserted without the user row held', NEW.user_id; END IF;
+            RETURN NEW;
+          END; $$ LANGUAGE plpgsql`),
+      );
+      await dbClient.db.execute(
+        sql.raw(
+          "CREATE TRIGGER hp_test_session_needs_user_lock BEFORE INSERT ON user_sessions FOR EACH ROW EXECUTE FUNCTION hp_test_session_needs_user_lock()",
+        ),
+      );
+      try {
+        const res = await login({ email: "mario@hotel.it", password: PASSWORD });
+        expect(res.status).toBe(200);
+        expect(await sessionsOf("usr_mario")).toHaveLength(1);
+      } finally {
+        await dbClient.db.execute(sql.raw("DROP TRIGGER hp_test_session_needs_user_lock ON user_sessions"));
+        await dbClient.db.execute(sql.raw("DROP FUNCTION hp_test_session_needs_user_lock()"));
+      }
+    });
+
+    it("a sign-in with no change in between opens its session as before", async () => {
+      await seedUser();
+      inTheGap(async () => undefined);
+      const res = await login({ email: "mario@hotel.it", password: PASSWORD });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as Ok;
+      expect(json.data.status).toBe("ok");
+      expect(await sessionsOf("usr_mario")).toHaveLength(1);
+      expect((await me(json.data.accessToken!)).status).toBe(200);
+      expect(await failures()).toEqual([]);
+    });
+  });
 });
