@@ -245,7 +245,7 @@ describe("the tabs", () => {
     expect(list).not.toContain("transition-all");
   });
 
-  it("fits the 28 px inside the 36 px list: 2 px of padding, a 20 px line and a 2 px border", () => {
+  it("fits inside the 28 px of the 36 px list: 2 px of padding and a 1 px border on each side of a 20 px line make 26 px", () => {
     const list = classesWith(markup, 'role="tab"');
     expect(list).toContain("py-0.5");
     expect(list).not.toContain("py-1");
