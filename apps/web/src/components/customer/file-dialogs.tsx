@@ -309,7 +309,7 @@ export function MoveDialogForm({
                 disabled={busy}
                 onClick={() => setDest(joinPath(dest, f.name))}
                 aria-label={format(t.move.open, { name: f.name })}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-surface-2/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <Folder aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span>{f.name}</span>
