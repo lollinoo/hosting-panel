@@ -142,6 +142,8 @@ const WEB: AppStackPlanComponentV1 = {
 };
 const INGRESS = [{ componentKey: "web", port: 8080 }];
 const busy = () => Object.assign(new Error("busy"), { code: "RESOURCE_LOCKED" });
+/** What the executor answers to a start whose checks used the API's wait (#434): refused, nothing started. */
+const tooSlow = () => Object.assign(new Error("took too long"), { code: "DOCKER_ENGINE_UNAVAILABLE" });
 
 describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0038)", () => {
   let dbClient: DatabaseClient;
@@ -785,6 +787,22 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect((await stackOf(stackId)).status).toBe("stopped");
     });
 
+    it("a copy the executor refuses because its checks took too long is a failed copy, not a lost answer (#434)", async () => {
+      const { stackId } = await stopped();
+      const { operation: op, backup } = await request(stackId);
+      before = (req) => {
+        if (req.action === "stackStart") throw tooSlow();
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.backup");
+
+      // Failed at once with nothing to read afterwards: recovery has no job to close as interrupted.
+      expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "other" });
+      expect((await opOf(op.id)).status).toBe("failed");
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
     it("a long copy is read every five seconds until it ends", async () => {
       const { stackId } = await stopped();
       const { operation: op, backup } = await request(stackId);
@@ -980,6 +998,20 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
 
       expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "site_busy" });
       expect(await stepsOf(op.id)).toEqual({ ...done("stack.restore"), restore: FAILED, settle: SKIPPED });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+    });
+
+    it("a restore the executor refuses because its checks took too long is a failed restore, not a lost answer (#434)", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        if (req.action === "stackRestore") throw tooSlow();
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.restore");
+
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "other" });
+      expect((await opOf(op.id)).status).toBe("failed");
       expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
     });
 

@@ -34,8 +34,10 @@ import {
   outboxEvents,
   rebindDockerResourceTransactional,
   recordObservedStateReconciliationTransactional,
+  recoveryFinish,
   renewOperationLease,
   repairOrphanedAppStackStatusesTransactional,
+  runWithRecoveryFinish,
   serviceInstances,
   settleOperation,
   sql,
@@ -626,28 +628,33 @@ export class OutboxWorkerService {
         // The executor's own sentence names its process: the members of the customer read steps and operation, the
         // administrator reads the outbox row and the audit row below.
         const shownMessage = siteOp ? APP_STACK_UNCERTAIN_TEXT : sanitizedMessage;
-        await this.#markRunningStepsUnknown(op.id, shownMessage);
-        await transitionOperation(db, op.id, "unknown", {
-          errorCode: "OPERATION_AMBIGUOUS",
-          errorMessage: shownMessage,
-          leaseExpiresAt: null,
-        });
-        // Park outbox event without automatic mutating replay (TH-08 / AC-F2-07)
-        await failOutboxEvent(db, event.id, sanitizedMessage);
-        await appendAuditEvent(db, {
-          actorId: null,
-          actorType: "system",
-          organizationId: op.organizationId,
-          action: "operation.ambiguous",
-          targetType: "operation",
-          targetId: op.id,
-          details: {
-            kind: op.kind,
-            resourceType: op.resourceType,
-            resourceId: op.resourceId,
+        // One transaction: the move to unknown, the event parked and the row stand or fall together. A row that cannot
+        // be written leaves the operation as it was, and its lease runs out into the sweep (#427).
+        await db.transaction(async (tx) => {
+          const t = tx as unknown as typeof db;
+          await this.#markRunningStepsUnknown(op.id, shownMessage, t);
+          await transitionOperation(t, op.id, "unknown", {
             errorCode: "OPERATION_AMBIGUOUS",
-            reason: sanitizedMessage,
-          },
+            errorMessage: shownMessage,
+            leaseExpiresAt: null,
+          });
+          // Park outbox event without automatic mutating replay (TH-08 / AC-F2-07)
+          await failOutboxEvent(t, event.id, sanitizedMessage);
+          await appendAuditEvent(t, {
+            actorId: null,
+            actorType: "system",
+            organizationId: op.organizationId,
+            action: "operation.ambiguous",
+            targetType: "operation",
+            targetId: op.id,
+            details: {
+              kind: op.kind,
+              resourceType: op.resourceType,
+              resourceId: op.resourceId,
+              errorCode: "OPERATION_AMBIGUOUS",
+              reason: sanitizedMessage,
+            },
+          });
         });
         return "failed";
       }
@@ -1180,7 +1187,13 @@ export class OutboxWorkerService {
           op.kind === STACK_TASK_KIND
         ) {
           // Backup, update, import, site and host job recovery never replay a change; each settles what it can.
-          const outcome =
+          // The outbox settle and the row are written by the transaction that ends the operation (#427): an applier
+          // that ends it through `settleOperation` runs `finish` as that transaction's last write.
+          const recovered: { result: "succeeded" | "failed" | null } = { result: null };
+          const finish = recoveryFinish(op.id, async (tx) => {
+            recovered.result = await this.#finishRecoveredOperation(tx, op);
+          });
+          const outcome = await runWithRecoveryFinish(finish, async () =>
             op.kind === STACK_TASK_KIND
               ? await this.#appStackTasks.recover(op, this.recoveryReads) // a read: the command of a run is never started again
               : APP_STACK_RUNTIME_KINDS.includes(op.kind)
@@ -1193,7 +1206,8 @@ export class OutboxWorkerService {
               ? await this.#wordpressApplier.recover(op, this.recoveryReads)
               : op.kind === WORDPRESS_IMPORT_KIND
                 ? await this.#wordpressImportApplier.recover(op, this.recoveryReads)
-                : await this.#backupsApplier.recover(op, this.recoveryReads);
+                : await this.#backupsApplier.recover(op, this.recoveryReads),
+          );
           if (outcome === "pending") {
             continue;
           }
@@ -1204,50 +1218,11 @@ export class OutboxWorkerService {
             convergedFailed += 1;
             continue;
           }
-          const [settled] = await db
-            .select({
-              status: operations.status,
-              errorCode: operations.errorCode,
-              errorMessage: operations.errorMessage,
-            })
-            .from(operations)
-            .where(eq(operations.id, op.id))
-            .limit(1);
-          if (settled?.status === "succeeded") {
-            await this.#settleAssociatedOutboxEvents(op.id, "succeeded");
-            await appendAuditEvent(db, {
-              actorId: null,
-              actorType: "system",
-              organizationId: op.organizationId,
-              action: "operation.recovered.succeeded",
-              targetType: "operation",
-              targetId: op.id,
-              details: {
-                kind: op.kind,
-                resourceType: op.resourceType,
-                resourceId: op.resourceId,
-              },
-            });
+          // A path that ended the operation without running `finish` is written as before, in separate statements.
+          if (!finish.ran) recovered.result = await this.#finishRecoveredOperation(db, op);
+          if (recovered.result === "succeeded") {
             convergedSucceeded += 1;
           } else {
-            const reason = settled?.errorMessage ?? SITE_BACKUPS_INTERRUPTED;
-            const errorCode = settled?.errorCode ?? "OPERATION_INTERRUPTED";
-            await this.#settleAssociatedOutboxEvents(op.id, "failed", reason);
-            await appendAuditEvent(db, {
-              actorId: null,
-              actorType: "system",
-              organizationId: op.organizationId,
-              action: "operation.recovered.failed",
-              targetType: "operation",
-              targetId: op.id,
-              details: {
-                kind: op.kind,
-                resourceType: op.resourceType,
-                resourceId: op.resourceId,
-                errorCode,
-                reason,
-              },
-            });
             convergedFailed += 1;
           }
         } else if (
@@ -1409,10 +1384,11 @@ export class OutboxWorkerService {
     const db = this.dbClient.db;
     const sanitizedReason = redactSensitiveString(reasonMessage);
 
-    await this.#settleNonTerminalSteps(op.id, "failed", sanitizedReason);
-
+    // One transaction: the steps, the end of the operation, its outbox events and its row stand or fall together. A pass
+    // that cannot write the row leaves the operation unknown for the next one, which reads it again (#427).
     await db.transaction(async (tx) => {
       const t = tx as unknown as typeof db;
+      await this.#settleNonTerminalSteps(op.id, "failed", sanitizedReason, t);
       await transitionOperation(t, op.id, "failed", {
         errorCode: "OPERATION_INTERRUPTED",
         errorMessage: sanitizedReason,
@@ -1425,10 +1401,63 @@ export class OutboxWorkerService {
           .where(eq(serviceInstances.id, op.resourceId));
       }
       await write?.(t);
+      await this.#settleAssociatedOutboxEvents(op.id, "failed", sanitizedReason, t);
+      await appendAuditEvent(t, {
+        actorId: null,
+        actorType: "system",
+        organizationId: op.organizationId,
+        action: "operation.recovered.failed",
+        targetType: "operation",
+        targetId: op.id,
+        details: {
+          kind: op.kind,
+          resourceType: op.resourceType,
+          resourceId: op.resourceId,
+          errorCode: "OPERATION_INTERRUPTED",
+          reason: sanitizedReason,
+        },
+      });
     });
+  }
 
-    await this.#settleAssociatedOutboxEvents(op.id, "failed", sanitizedReason);
-
+  /**
+   * The outbox settle and the `operation.recovered.*` row of an operation an applier's recovery has ended: written in
+   * the transaction that ended it, or, when the path did not run `finish`, in separate statements (#427). The row says
+   * what the operation ended with.
+   */
+  async #finishRecoveredOperation(
+    db: HostingPanelDatabase,
+    op: typeof operations.$inferSelect,
+  ): Promise<"succeeded" | "failed"> {
+    const [settled] = await db
+      .select({
+        status: operations.status,
+        errorCode: operations.errorCode,
+        errorMessage: operations.errorMessage,
+      })
+      .from(operations)
+      .where(eq(operations.id, op.id))
+      .limit(1);
+    if (settled?.status === "succeeded") {
+      await this.#settleAssociatedOutboxEvents(op.id, "succeeded", undefined, db);
+      await appendAuditEvent(db, {
+        actorId: null,
+        actorType: "system",
+        organizationId: op.organizationId,
+        action: "operation.recovered.succeeded",
+        targetType: "operation",
+        targetId: op.id,
+        details: {
+          kind: op.kind,
+          resourceType: op.resourceType,
+          resourceId: op.resourceId,
+        },
+      });
+      return "succeeded";
+    }
+    const reason = settled?.errorMessage ?? SITE_BACKUPS_INTERRUPTED;
+    const errorCode = settled?.errorCode ?? "OPERATION_INTERRUPTED";
+    await this.#settleAssociatedOutboxEvents(op.id, "failed", reason, db);
     await appendAuditEvent(db, {
       actorId: null,
       actorType: "system",
@@ -1440,18 +1469,19 @@ export class OutboxWorkerService {
         kind: op.kind,
         resourceType: op.resourceType,
         resourceId: op.resourceId,
-        errorCode: "OPERATION_INTERRUPTED",
-        reason: sanitizedReason,
+        errorCode,
+        reason,
       },
     });
+    return "failed";
   }
 
   async #settleAssociatedOutboxEvents(
     operationId: string,
     outcome: "succeeded" | "failed",
     errorMessage?: string,
+    db: HostingPanelDatabase = this.dbClient.db,
   ): Promise<void> {
-    const db = this.dbClient.db;
     const candidateEvents = await db
       .select()
       .from(outboxEvents)
@@ -1502,8 +1532,11 @@ export class OutboxWorkerService {
     }
   }
 
-  async #markRunningStepsUnknown(operationId: string, message: string): Promise<void> {
-    const db = this.dbClient.db;
+  async #markRunningStepsUnknown(
+    operationId: string,
+    message: string,
+    db: HostingPanelDatabase = this.dbClient.db,
+  ): Promise<void> {
     const steps = await db
       .select()
       .from(operationSteps)
