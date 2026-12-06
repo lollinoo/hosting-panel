@@ -18,7 +18,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     <div className="min-h-screen flex flex-col bg-background">
       <Header userName={session.user.name} email={session.user.email} csrfToken={session.csrfToken} />
       <div className="flex flex-1">
-        <SidebarNav applicationTemplatesAvailable={me?.platformCapabilities?.applicationTemplatesAvailable === true} />
+        <aside className="w-60 shrink-0 border-r bg-chrome p-3">
+          <SidebarNav applicationTemplatesAvailable={me?.platformCapabilities?.applicationTemplatesAvailable === true} />
+        </aside>
         <main className="flex-1 p-8 overflow-y-auto"><AlertLine />{children}</main>
       </div>
     </div>

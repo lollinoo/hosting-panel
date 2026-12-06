@@ -256,6 +256,8 @@ Status: the radius and the border colour are built in step 1. The control height
 | Panels, tiles and the terminal | Radius 8 px: `rounded-lg` |
 | Status pills | Fully rounded: `rounded-full` |
 | Control height | 34 px: `h-8.5` (small 30 px: `h-7.5`, large 40 px: `h-10`) |
+| Nav row height | 34 px: `h-8.5`, the control height (see "The shell") |
+| Group label padding | 18 px above, 10 px at the sides, 6 px below: `pt-4.5 px-2.5 pb-1.5` (see "The shell") |
 | Top bar height | 56 px |
 | Sidebar width | 240 px |
 | Content column | At most 1160 px, padded 28 px at the top and 32 px at the sides |
@@ -722,6 +724,25 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 ### LoadError
 
 `apps/web/src/components/shared/load-error.tsx`. The notice the pages show when the panel could not read what they need. It is the error state with `m.shell.loadErrorTitle` and `m.shell.loadErrorBody`, takes `LoadError({ m })` and keeps `role="alert"`. It draws no box of its own, so it fills the width it is given, and its title is a paragraph, not an `h1`.
+
+## The shell
+
+Status: in progress, step 3. Built so far: the grouped admin sidebar. The shared frame, the account switcher and footer menus, the customer sidebar, the drawer and the search are planned for the rest of step 3.
+
+The shell is what stays on screen while the pages change: the sidebar, and later the top bar and the footer menus. Its parts keep to the same tokens, type scale and focus recipes as the components.
+
+### Sidebar navigation
+
+`apps/web/src/components/layout/sidebar-nav.tsx` holds the administrator's navigation, and `apps/web/src/components/layout/nav-row.tsx` holds the row and the group label that the customer's sidebar will share. `apps/web/test/shell-admin-nav.test.ts` pins both.
+
+- **`SidebarNav` keeps its name and holds the nav data.** `adminNavGroups(applicationTemplatesAvailable)` returns the groups, and each entry is a key into `admin.nav` (the label comes from the texts, in both languages), an `href` and a lucide icon. Adding a page to the sidebar means adding an entry there and its label to both languages.
+- **Six groups, in this order.** Health stands alone, with no label. Then Hosting (Server, Applications, Templates, and Registry logins only where application templates are on), Traffic and security (Certificates, Firewall), Services (Email, Backups, Notifications), People and records (Users, Activity log, Logs) and Panel (Updates). All fourteen entries are kept, thirteen without the registry logins.
+- **Why Health stands alone.** It is the page an administrator opens first, and the one that tells them whether any other page needs them. Under a label it would be one entry among many, and the labels group the pages that are looked at for a reason: Health is looked at every time.
+- **The row** is the link `NavRow`: `group flex h-8.5 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-body font-medium`, plus `FOCUS_RING` (never `outline-none`). It is 34 px tall, like a control. The icon is `size-4 shrink-0` and hidden from assistive technology, and the label is a `span` with `truncate`, inside the row's `min-w-0`, so a long label ends in an ellipsis and never widens the 240 px sidebar.
+- **The current row** has `bg-accent-soft text-accent`, its icon is `text-accent`, and the link carries `aria-current="page"`. Any other row is `text-text-2` and takes `hover:bg-hover hover:text-foreground`, and its icon is `text-faint`, turning `text-text-2` when the row is hovered. A row is current when the path is its own or a page under it (`/admin/sites/s1/domains` is under `/admin/sites`), and never on a near miss: `/admin/sitesx` marks nothing. `isCurrentPath(pathname, href, exact)` decides; `exact` makes a row current on its own path only, for a row whose child pages are rows of their own.
+- **Group labels** are `NavGroupLabel`: a `p` with `px-2.5 pt-4.5 pb-1.5 text-label text-faint`, which is 18 px above, 10 px at the sides and 6 px below. The group is a `div` with `role="group"` and `aria-labelledby` the label's id, so a screen reader announces the group by its name. The rows are a list (`ul`) inside it, 2 px apart.
+- **Only the `nav`.** `SidebarNav` returns `<nav aria-label>` and nothing else: no heading row, no `aside`. Its name is "Administration" ("Amministrazione"). The `aside` (240 px wide, `border-r bg-chrome p-3`) is written by the admin layout for now, and moves into the shared frame later in step 3, so a page has one `aside` and never one inside another.
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
 
 ## Raw colours
 

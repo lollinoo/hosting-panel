@@ -568,13 +568,13 @@ describe("notification pages", () => {
 });
 
 describe("where the pages are linked", () => {
-  it("the administrator's menu lists the notifications right after the mail", () => {
+  it("the administrator's menu lists the notifications right after the backups", () => {
     for (const m of [en, itMsgs]) {
       const h = html(m, createElement(SidebarNav));
       expect(h).toContain('href="/admin/notifications"');
       expect(h).toContain(m.admin.nav.notifications);
       const hrefs = [...h.matchAll(/href="(\/admin[^"]*)"/g)].map((x) => x[1]);
-      expect(hrefs.indexOf("/admin/notifications")).toBe(hrefs.indexOf("/admin/mail") + 1);
+      expect(hrefs.indexOf("/admin/notifications")).toBe(hrefs.indexOf("/admin/backups") + 1);
     }
   });
 

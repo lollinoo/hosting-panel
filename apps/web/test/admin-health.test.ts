@@ -549,15 +549,19 @@ describe("alerts BFF route (f)", () => {
 });
 
 describe("navigation (g)", () => {
-  it("(g) Health is first, Firewall follows Backups, and Logs, Updates and the activity log come in a row, in both languages", () => {
+  it("(g) Health is first, Firewall follows Certificates, and the activity log, Logs and Updates come in a row, in both languages", () => {
     for (const m of [en, itMsgs]) {
       const h = html(m, createElement(SidebarNav));
       const hrefs = [...h.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
       expect(hrefs[0]).toBe("/admin/health");
-      expect(hrefs.indexOf("/admin/firewall")).toBe(hrefs.indexOf("/admin/backups") + 1);
+      expect(hrefs.indexOf("/admin/firewall")).toBe(hrefs.indexOf("/admin/certificates") + 1);
+      expect(hrefs.indexOf("/admin/logs")).toBe(hrefs.indexOf("/admin/audit") + 1);
       expect(hrefs.indexOf("/admin/updates")).toBe(hrefs.indexOf("/admin/logs") + 1);
-      expect(hrefs.indexOf("/admin/audit")).toBe(hrefs.indexOf("/admin/updates") + 1);
       for (const label of [m.admin.nav.health, m.admin.nav.firewall, m.admin.nav.logs, m.admin.nav.updates, m.admin.nav.audit]) expect(h).toContain(`>${label}<`);
+      // With application templates on, the registry logins follow the templates.
+      const withRegistry = [...html(m, createElement(SidebarNav, { applicationTemplatesAvailable: true })).matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
+      expect(withRegistry.indexOf("/admin/registry-logins")).toBe(withRegistry.indexOf("/admin/templates") + 1);
+      expect(hrefs).not.toContain("/admin/registry-logins");
     }
     expect(en.admin.nav.health).not.toBe(itMsgs.admin.nav.health);
   });

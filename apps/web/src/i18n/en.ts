@@ -1424,6 +1424,7 @@ export const en: Messages = {
       updates: "Updates",
       notifications: "Notifications",
       registryLogins: "Registry logins",
+      groups: { hosting: "Hosting", traffic: "Traffic and security", services: "Services", people: "People and records", panel: "Panel" },
     },
     hosts: {
       title: "Server",

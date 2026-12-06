@@ -1449,6 +1449,7 @@ export const it = {
       updates: "Aggiornamenti",
       notifications: "Notifiche",
       registryLogins: "Accessi ai registri",
+      groups: { hosting: "Hosting", traffic: "Traffico e sicurezza", services: "Servizi", people: "Persone e registri", panel: "Pannello" },
     },
     hosts: {
       title: "Server",
