@@ -357,6 +357,8 @@ describe("detail page", () => {
       expect(h, status).toContain("Admin password");
       expect(h, status).toContain(LINK.databaseName);
       expect(h, status).toContain(DOMAIN.hostname);
+      // «Check now» only reads the address (app.read, and the API refuses it in no state): it stays, as it does for a reader.
+      expect(write(en.apps.domains.check).test(h), status).toBe(true);
     }
     // A caller who may not change the application sees none either, as before.
     answer({ [UP]: ok({ ...DETAIL, can: { update: false, control: true } }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([DOMAIN]), [`${UP}/links`]: ok(LINKS) });
@@ -1779,6 +1781,14 @@ describe("web addresses", () => {
         expect(h).toContain(P.startFirst);
         expect(h).not.toContain(P.hint);
         expect(h).toContain(P.badge);
+      });
+
+      it("Check now is a read the API takes in every state: it stays on both addresses, for a caller who may not update too", () => {
+        for (const canUpdate of [true, false]) {
+          const out = callHooks(AppStackDomains, withReads({ status: "stopped", canUpdate })).out;
+          expect(own(out, MAIN, en.apps.domains.check), String(canUpdate)).toHaveLength(1);
+          expect(own(out, OTHER, en.apps.domains.check), String(canUpdate)).toHaveLength(1);
+        }
       });
 
       it("the same application running, or in any other state, is as it was: Make main, Remove on both, the old hint", () => {
