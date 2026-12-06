@@ -1247,6 +1247,143 @@ describe("admin health and alerts", () => {
       });
     });
 
+    describe("a stored unknown with no operation open (issue #413)", () => {
+      const QUIET = SITE_RESTART_QUIET_MS;
+      const GRACE = SITE_CONTAINER_DOWN_GRACE_MS;
+
+      /** An action on the application that has not ended: it holds the application's lock, as every operation on it does. */
+      async function holding(stack: Seeded, status: "queued" | "processing" | "unknown" = "processing"): Promise<string> {
+        const id = `op_dn_${randomUUID()}`;
+        await dbClient.db.insert(operations).values({
+          id, organizationId: stack.orgId, kind: "stack.start", status, resourceType: "stack", resourceId: stack.stackId,
+          lockKey: `stack:${stack.stackId}`, submittedAt: ago(MIN),
+        });
+        return id;
+      }
+
+      it("raises the alert once an essential part has not been healthy for the grace, with the status its parts give", async () => {
+        await start();
+        const blog = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE + MIN });
+        const extra = await application({ status: "unknown", health: { "object-cache": "stopped" }, changedAgo: GRACE + 2 * MIN });
+
+        const rows = (await down()).map((a) => [a.subject, a.severity, a.since, (a.details as { status: string }).status]);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            [blog.stackId, "critical", blog.changedAt.toISOString(), "failed"],
+            [extra.stackId, "warning", extra.changedAt.toISOString(), "degraded"],
+          ]),
+        );
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${blog.stackId}`);
+      });
+
+      it("waits for the grace, and an alert that is open is not over meanwhile", async () => {
+        await start();
+        const early = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE - MIN });
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).toContain(`app_stack_down:${early.stackId}`);
+      });
+
+      it("raises nothing, and is not called over, when every part is healthy for the quiet period", async () => {
+        await start();
+        const calm = await application({ status: "unknown" });
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${calm.stackId}`);
+      });
+
+      it("keeps an alert that is open, with its time, until the application has been healthy for the quiet period", async () => {
+        await start();
+        const began = ago(GRACE + 3 * MIN);
+        const healed = await application({ status: "unknown", flapped: { wordpress: { changedAt: ago(MIN), unhealthySince: began } } });
+
+        expect((await down()).map((a) => [a.subject, a.since, (a.details as { status: string }).status])).toEqual([
+          [healed.stackId, began.toISOString(), "failed"],
+        ]);
+
+        await dbClient.db
+          .update(appStackComponents)
+          .set({ updatedAt: ago(QUIET + MIN) })
+          .where(and(eq(appStackComponents.stackId, healed.stackId), eq(appStackComponents.componentKey, "wordpress")));
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${healed.stackId}`);
+      });
+
+      it("says nothing while an operation holds the application, whatever state it is in, and judges it again once the operation has ended", async () => {
+        await start();
+        const queued = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE + MIN });
+        const running = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE + MIN });
+        const waiting = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE + MIN });
+        await holding(queued, "queued");
+        const operationId = await holding(running, "processing");
+        await holding(waiting, "unknown");
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).toEqual(
+          expect.arrayContaining([`app_stack_down:${queued.stackId}`, `app_stack_down:${running.stackId}`, `app_stack_down:${waiting.stackId}`]),
+        );
+
+        // The recovery gives up, or an administrator unlocks it: the operation is closed, the application stays stored `unknown`.
+        await dbClient.db.update(operations).set({ status: "failed", completedAt: new Date() }).where(eq(operations.id, operationId));
+        expect((await down()).map((a) => a.subject)).toEqual([running.stackId]);
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${running.stackId}`);
+      });
+
+      it("is not held by an operation of another application, nor by one that held it before and has ended", async () => {
+        await start();
+        const blog = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE + MIN });
+        const other = await application({ status: "unknown", health: { wordpress: "unhealthy" }, changedAgo: GRACE + MIN });
+        await holding(other);
+        await dbClient.db.insert(operations).values({
+          id: `op_dn_${randomUUID()}`, organizationId: blog.orgId, kind: "stack.stop", status: "succeeded", resourceType: "stack", resourceId: blog.stackId,
+          lockKey: `stack:${blog.stackId}`, submittedAt: ago(HOUR), completedAt: ago(HOUR - MIN),
+        });
+
+        expect((await down()).map((a) => a.subject)).toEqual([blog.stackId]);
+      });
+
+      it("a reading older than five minutes is neither down nor over", async () => {
+        await start();
+        const old = await application({ status: "unknown", health: { wordpress: "unhealthy" }, observedAgo: 20 * MIN, changedAgo: GRACE + MIN });
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).toContain(`app_stack_down:${old.stackId}`);
+      });
+
+      it("raises nothing, and is not called over, when every part is stopped: a stop whose outcome could not be read", async () => {
+        await start();
+        const stoppedAll = { database: "stopped", wordpress: "stopped", "object-cache": "stopped" } as const;
+        const left = await application({ status: "unknown", health: stoppedAll, changedAgo: GRACE + 10 * MIN });
+        const unlocked = await application({ status: "unknown", health: stoppedAll, changedAgo: GRACE + 10 * MIN });
+        // The recovery gave up, or an administrator unlocked it: the operation that held the application has ended.
+        await dbClient.db.insert(operations).values({
+          id: `op_dn_${randomUUID()}`, organizationId: unlocked.orgId, kind: "stack.stop", status: "failed", resourceType: "stack", resourceId: unlocked.stackId,
+          lockKey: `stack:${unlocked.stackId}`, submittedAt: ago(HOUR), completedAt: ago(HOUR - MIN),
+        });
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).toEqual(expect.arrayContaining([`app_stack_down:${left.stackId}`, `app_stack_down:${unlocked.stackId}`]));
+      });
+
+      it("still judges a stopped part beside one that is not: any other mix is read as before", async () => {
+        await start();
+        const unhealthy = await application({ status: "unknown", health: { database: "stopped", wordpress: "unhealthy", "object-cache": "stopped" }, changedAgo: GRACE + MIN });
+        const lone = await application({ status: "unknown", health: { wordpress: "stopped" }, changedAgo: GRACE + 2 * MIN });
+
+        const rows = (await down()).map((a) => [a.subject, a.severity, (a.details as { status: string }).status]);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            [unhealthy.stackId, "critical", "failed"],
+            [lone.stackId, "critical", "failed"],
+          ]),
+        );
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${unhealthy.stackId}`);
+      });
+    });
+
     describe("left stopped", () => {
       it("a stop the customer asked for raises nothing", async () => {
         await start();

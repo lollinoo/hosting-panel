@@ -1339,6 +1339,7 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
+          description: The host, or the customer, does not exist or was removed; nothing is written
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: Dedicated host occupied (AC-F1-01) or shared mode gated (AC-F1-06)
@@ -3338,7 +3339,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminSetDomainTls
-      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version (server administrator only)"
+      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version (server administrator only); a `challenge` of dns-01 needs a DNS provider (VALIDATION_ERROR reason dns_provider_missing)"
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -4891,6 +4892,10 @@ paths:
       tags: [Admin Sites]
       operationId: adminChangeSiteOwner
       summary: Move a site to another customer or to platform-ops (null); site secrets are re-encrypted for the new owner (audited as admin.site.reassign)
+      description: >-
+        A replayed key answers the first operation before any check, also once the move is done or when the new
+        owner's site limit has been reached since: no second operation and no second audit row. A key already used
+        for another request of the site is refused with `409` `IDEMPOTENCY_CONFLICT`.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -8562,6 +8567,8 @@ paths:
         Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
         the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
         `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        The replay answers any operation of this site created under that key by a retry or an owner change
+        (`site.provision` or `site.reassign`), before every check; a key of another site is not a replay.
         A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
@@ -13093,7 +13100,10 @@ components:
             challenge:
               type: string
               enum: [http-01, dns-01]
-              description: How the automatic certificate is obtained once the domain returns to ACME
+              description: >-
+                How the automatic certificate is obtained once the domain returns to ACME. `dns-01` needs a DNS
+                provider (`VALIDATION_ERROR`, reason `dns_provider_missing`); if the provider is cleared before the
+                change runs, the domain keeps its current method
         - type: object
           additionalProperties: false
           required: [mode, versionId]

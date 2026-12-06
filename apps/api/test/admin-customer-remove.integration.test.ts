@@ -668,6 +668,33 @@ describe("an administrator removes a customer (issue #14)", () => {
     expect((await remove(created.body.data.organizationId, adminToken)).status).toBe(200);
   });
 
+  it("refuses to allocate a server to a removed customer, writes nothing, and the server still takes a new customer", async () => {
+    const hostId = (
+      (await dbClient.db.execute(sql.raw(`SELECT host_id FROM host_allocations WHERE organization_id = '${orgId}'`))).rows[0] as { host_id: string }
+    ).host_id;
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    const total = async (table: string): Promise<number> =>
+      ((await dbClient.db.execute(sql.raw(`SELECT count(*)::int AS n FROM ${table}`))).rows[0] as { n: number }).n;
+    const before = { allocations: await total("host_allocations"), quotas: await total("resource_quotas"), audit: (await audit()).length };
+
+    for (const hostingMode of ["dedicated", "shared"]) {
+      const res = await call("POST", `/v1/hosts/${hostId}/allocations`, adminToken, { organizationId: orgId, hostingMode });
+      expect(res.status, hostingMode).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
+    }
+    expect({ allocations: await total("host_allocations"), quotas: await total("resource_quotas"), audit: (await audit()).length }).toEqual(before);
+    expect(await removedCounts()).toEqual(Object.fromEntries(REMOVED.map((t) => [t, 0])));
+
+    // The server is not held by the removed customer: a new customer is allocated on it.
+    const created = await call("POST", "/v1/admin/customer-account", adminToken, {
+      organizationName: NAME,
+      ownerEmail: "new@hotel.it",
+      ownerName: "New",
+    });
+    expect(created.status).toBe(201);
+    expect(await count("host_allocations", created.body.data.organizationId as string)).toBe(1);
+  });
+
   // Issue #403: the address of a person of a removed customer is no longer lost.
   const createCustomer = (ownerEmail: string, ownerName = "Luigi Verdi") =>
     call("POST", "/v1/admin/customer-account", adminToken, { organizationName: "Hotel Luigi", ownerEmail, ownerName });

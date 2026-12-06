@@ -134,6 +134,16 @@ export interface TemplateVersionChange {
 const refusal = (message: string, reason: string, field?: string): ControlPlaneError =>
   new ControlPlaneError("VALIDATION_ERROR", message, { details: [{ ...(field ? { field } : {}), message, reason }] });
 
+/**
+ * The site row first, then the operation lock `site:<id>`: the order a certificate change, an address added with a
+ * certificate and an owner change use. A request that enqueues first and then updates the site row waits on them in the
+ * other order, and PostgreSQL aborts one side of the deadlock (500). In this order the second request waits on the row,
+ * then the enqueue sees the first one's operation and answers RESOURCE_LOCKED (409) (#444).
+ */
+const lockSiteRow = async (db: HostingPanelDatabase, siteId: string): Promise<void> => {
+  await db.select({ id: sites.id }).from(sites).where(eq(sites.id, siteId)).for("update");
+};
+
 /** A delete refused because something still holds the site: 409 with the reason the screens put into words. */
 const lockedDelete = (message: string, reason: "restore_settling" | "backup_running"): ControlPlaneError =>
   new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason }] });
@@ -516,6 +526,7 @@ export class ManagedSitesService {
 
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
+      await lockSiteRow(t, siteId);
       const { operationId, idempotentReplay } = await this.#enqueueProvision(t, type, {
         organizationId,
         siteId,
@@ -600,7 +611,9 @@ export class ManagedSitesService {
 
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
-      // Enqueue first: a held site lock aborts the whole transaction before any revision is written.
+      // The site row, then the enqueue, then the revision: a held site lock aborts the whole transaction before any
+      // revision is written, and a certificate or owner change that holds the row answers 409, not a deadlock (#444).
+      await lockSiteRow(t, siteId);
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId,
         kind: "service.deploy",
@@ -723,7 +736,9 @@ export class ManagedSitesService {
 
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
-      // Enqueue first: a held site lock aborts the whole transaction before any revision is written.
+      // The site row, then the enqueue, then the revision: a held site lock aborts the whole transaction before any
+      // revision is written, and a certificate or owner change that holds the row answers 409, not a deadlock (#444).
+      await lockSiteRow(t, siteId);
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId,
         kind: "service.deploy",
@@ -791,6 +806,7 @@ export class ManagedSitesService {
     await this.#assertSiteIdle(siteId, organizationId, idempotencyKey);
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
+      await lockSiteRow(t, siteId);
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId,
         kind: "site.delete",
@@ -1038,6 +1054,8 @@ export class ManagedSitesService {
     idempotencyKey?: string,
     onNew?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
+    const accepted = idempotencyKey ? await this.acceptedUnderKey(siteId, idempotencyKey, ["site.reassign"]) : null;
+    if (accepted) return accepted;
     const from = await this.ownerOf(siteId);
     let redeployOnly = false;
     if (from === toOrganizationId) {
@@ -1084,6 +1102,9 @@ export class ManagedSitesService {
   /** Admin "Try again": a failed owner change newer than the setup is re-issued; otherwise the setup is retried. */
   public async adminRetry(siteId: string, actorId: string, idempotencyKey?: string, write?: SiteOperationWrite): Promise<ManagedSiteAccepted> {
     const db = this.dbClient.db;
+    // The state below changes once the first request is accepted: a repeat is answered before it is read.
+    const accepted = idempotencyKey ? await this.acceptedUnderKey(siteId, idempotencyKey, ["site.reassign", "site.provision"]) : null;
+    if (accepted) return accepted;
     const owner = await this.ownerOf(siteId);
     const reassign = await latestSiteOperation(db, { siteId, kind: "site.reassign" });
     const provision = await latestSiteOperation(db, { siteId, kind: "site.provision" });
@@ -1212,6 +1233,25 @@ export class ManagedSitesService {
       );
     }
     return svc;
+  }
+
+  /**
+   * The operation of this site accepted under this key, if any, in whatever organization holds it now: an owner change
+   * rewrites the owner of the site's operations. A key of another kind of request is a conflict; a key of another site
+   * is not found here, so it reaches the enqueue's own conflict check. Public for the controller, which must answer a
+   * repeat before it looks the target customer up again.
+   */
+  public async acceptedUnderKey(siteId: string, idempotencyKey: string, kinds: readonly string[]): Promise<ManagedSiteAccepted | null> {
+    const [previous] = await this.dbClient.db
+      .select({ id: operations.id, kind: operations.kind })
+      .from(operations)
+      .where(and(eq(operations.resourceId, siteId), eq(operations.idempotencyKey, idempotencyKey)))
+      .limit(1);
+    if (!previous) return null;
+    if (!kinds.includes(previous.kind)) {
+      throw new ControlPlaneError("IDEMPOTENCY_CONFLICT", "This Idempotency-Key was already used for another request.");
+    }
+    return { siteId, operationId: previous.id };
   }
 
   /** The site.provision already accepted under this key, if any. */

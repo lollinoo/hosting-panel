@@ -142,6 +142,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      otherwise `delete_failed`.
 
    If the executor cannot be read, the operation stays `unknown` and the next pass tries again.
+   The audit row recovery writes for an operation it ends (`operation.recovered.succeeded`, `.failed` or `.unconfirmed`)
+   is part of the transaction that ends it, as is the `operation.ambiguous` row with the move to `unknown`: a row that
+   cannot be written leaves the operation as it was, and a later pass ends it (issue #427).
 3. **If it stays `unknown`.** Check the executor and the API, then look at their logs:
    ```bash
    systemctl status hp-docker-executor hp-api
@@ -1972,6 +1975,16 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    have not been read for 5 minutes (`unknown`), one that was never installed (no version applied) and a deleted one.
    An alert that is already open stays open through such a moment and ends when the application has been healthy for
    the quiet period (point 1).
+
+   An application stored as `unknown` is read in one of two ways. While an operation is open on it (queued, running or
+   `unknown`: the **Da verificare** line of its history), it is one of these moments. Once no operation is open (the
+   recovery gave up, an administrator unlocked it with `hp-break-glass`, or an interrupted stop was repaired at API start)
+   the page keeps showing `unknown` until the customer acts again, but the observer keeps reading its components, so the
+   alert judges it by them as it does a running one: `failed` or `degraded` after the 5 minutes, and over after the quiet
+   period (point 1). A reading older than 5 minutes leaves it as it is, and so does one whose components all read `stopped` (a stop whose
+   outcome could not be read ends like that, and the panel cannot tell it from a start that never ran): it raises
+   nothing. So an alert on an application whose page says
+   `unknown` is not a mistake: read its components (procedure 1) and ask the customer to act, **Avvia** or **Riavvia**.
 5. **`app_certificate_expiring` and `app_certificate_not_issued`.** The rules of a site's `certificate_expiring` and
    `certificate_not_issued`, over the addresses of the applications (an address being removed does not count). The
    alert names the address and the application; the message gives the cause when there is one. Check that the address

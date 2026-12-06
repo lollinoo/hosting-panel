@@ -3,6 +3,7 @@
 import {
   APP_STACK_RESOURCE_TYPE,
   OPERATION_TERMINAL_STATUSES,
+  appStackLockKey,
   type AppStackComponentHealth,
   type AppStackStatus,
   type CertProblem,
@@ -10,6 +11,7 @@ import {
 } from "@hosting-panel/contracts";
 import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import type { DatabaseExecutor } from "./client.js";
+import { ACTIVE_OPERATION_LOCK_STATUSES } from "./operations-repository.js";
 import { appStackBackups, appStackComponents, appStackDomains, appStacks, operations, organizations } from "./schema.js";
 
 /** The statuses an application that has run can be in and still be read for the alert: what the customer sees, or what is being changed. */
@@ -42,6 +44,21 @@ export async function listAppStacksWatchedForAvailability(db: DatabaseExecutor):
     .where(and(isNull(appStacks.deletedAt), isNotNull(appStacks.appliedRevisionId), inArray(appStacks.status, [...WATCHED_STATUSES])))
     .orderBy(asc(appStacks.id));
   return rows.map((row) => ({ ...row, appliedRevisionId: row.appliedRevisionId! }));
+}
+
+/**
+ * Which of these applications have an operation open on their lock key (queued, running or unknown), whoever queued it:
+ * the same holder `getAppStackLockHolder` finds, for several applications at once. The alert does not judge an
+ * application stored `unknown` while one is open (issue #413).
+ */
+export async function listAppStacksWithOpenOperation(db: DatabaseExecutor, stackIds: readonly string[]): Promise<string[]> {
+  if (stackIds.length === 0) return [];
+  const byKey = new Map(stackIds.map((id) => [appStackLockKey(id), id]));
+  const rows = await db
+    .select({ lockKey: operations.lockKey })
+    .from(operations)
+    .where(and(inArray(operations.lockKey, [...byKey.keys()]), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])));
+  return [...new Set(rows.flatMap((row) => byKey.get(row.lockKey ?? "") ?? []))];
 }
 
 export interface AppStackComponentHealthRow {

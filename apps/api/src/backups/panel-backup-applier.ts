@@ -14,6 +14,7 @@ import {
   aggregateCopyStatuses,
   and,
   appendAuditEvent,
+  confirmRecoveryFinish,
   eq,
   getPolicy,
   insertPanelBackupCopies,
@@ -24,11 +25,13 @@ import {
   renewOperationLease,
   resolveDispatchTarget,
   resolvePanelTargets,
+  runRecoveryFinish,
   settlePanelBackupCopy,
   transitionOperation,
   type DatabaseClient,
   type HostingPanelDatabase,
   type PanelCopyRow,
+  type RecoveryFinish,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -385,6 +388,7 @@ export class PanelBackupApplier {
     code: ErrorCode | null,
     message: string | null,
   ): Promise<void> {
+    let written: RecoveryFinish | null = null;
     await this.dbClient.db.transaction(async (tx) => {
       const [row] = await tx
         .select({ status: operations.status })
@@ -410,9 +414,12 @@ export class PanelBackupApplier {
           await transitionOperation(t, op.id, "reconciling", { leaseDurationMs: this.parent.leaseMs });
         }
         await transitionOperation(t, op.id, "succeeded", { errorCode: null, errorMessage: null });
+        written = await runRecoveryFinish(t, op.id);
       } else if (canTransitionOperation(row.status, "failed")) {
         await transitionOperation(t, op.id, "failed", { errorCode: code, errorMessage: message });
+        written = await runRecoveryFinish(t, op.id);
       }
     });
+    confirmRecoveryFinish(written);
   }
 }

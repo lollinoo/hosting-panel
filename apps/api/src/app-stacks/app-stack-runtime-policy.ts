@@ -677,16 +677,22 @@ export function shownComponentHealth(
   return effectiveComponentHealth(health, observedAt, now);
 }
 
-/** R12 read-time view: a stale or unobserved component of a running|degraded stack reads "unknown". */
+/**
+ * R12 read-time view: a stale or unobserved component of a running|degraded stack reads "unknown".
+ *
+ * `fromHealth` computes the status from the components whatever the stored status is: the alert judges an application stored
+ * `unknown` that no operation holds so (issue #413). Nothing that shows a customer a status passes it.
+ */
 export function appStackDisplayStatus(input: {
   readonly stack: Pick<AppStackRow, "status" | "appliedRoutesHash">;
   readonly plan: Pick<ApprovedStackPlan, "components" | "ingress"> | null;
   readonly components: readonly Pick<AppStackComponentRow, "componentKey" | "health" | "healthObservedAt">[];
   readonly domainCount: number;
   readonly now: Date;
+  readonly fromHealth?: boolean;
 }): AppStackStatus {
   const { stack, plan } = input;
-  if (!APP_STACK_STATUSES_SHOWN_FROM_HEALTH.includes(stack.status) || plan === null) return stack.status;
+  if ((!APP_STACK_STATUSES_SHOWN_FROM_HEALTH.includes(stack.status) && input.fromHealth !== true) || plan === null) return stack.status;
   const rows = new Map(input.components.map((c) => [c.componentKey, c]));
   const health = new Map<string, AppStackComponentHealth>();
   for (const c of plan.components) {

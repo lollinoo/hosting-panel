@@ -9,6 +9,7 @@ import {
 import {
   and,
   appendAuditEvent,
+  bumpTlsDesiredGeneration,
   domains,
   eq,
   holdRoutesBeforePublish,
@@ -41,6 +42,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { lockDnsProviderRow } from "./dns-provider.service.js";
 import { TLS_APPLY_STEPS } from "./tls-assignment.js";
 import {
   TlsPublishService,
@@ -437,13 +439,30 @@ export class SiteTlsApplier {
   ): Promise<void> {
     // No explicit TLS lock: domain rows are written first and the generation UPDATE last, the order a domain remove
     // (row, then bump) also uses, so the two never wait on each other.
+    //
+    // DNS-01 is only written while the DNS provider is still set up. The administrator may have cleared it after the
+    // switch was queued (a queued switch is no DNS-01 domain yet, so the clear passed): the address then keeps its
+    // method, as an address the reconciler would never order. The domain rows are locked before the provider row, as the
+    // challenge PATCH does, and the lock holds until the commit, so a clear that comes later finds the DNS-01 domain.
+    let challenge = r.challenge;
+    let challengeDropped = false;
+    const toAcme = r.changes.filter((c) => c.versionId === null).map((c) => c.domainId);
+    if (challenge === "dns-01" && toAcme.length > 0) {
+      await tx.select({ id: domains.id }).from(domains).where(inArray(domains.id, toAcme)).orderBy(domains.id).for("update");
+      if (!(await lockDnsProviderRow(tx))) {
+        challenge = null;
+        challengeDropped = true;
+      }
+    }
     const left = new Set<string>();
+    // An address removed while this run was in flight was still automatic, so its removal did not bump the generation.
+    let addressGone = false;
     for (const change of r.changes) {
       if (change.versionId !== null) {
         const version = r.versions.get(change.versionId)!;
         const [before] = await tx.select({ mode: domains.certMode, version: domains.manualCertificateVersionId }).from(domains).where(eq(domains.id, change.domainId));
         if (before?.mode === "manual" && before.version && before.version !== change.versionId) left.add(before.version);
-        await tx
+        const updated = await tx
           .update(domains)
           .set({
             certMode: "manual",
@@ -456,7 +475,9 @@ export class SiteTlsApplier {
             certTrusted: true,
             updatedAt: r.now,
           })
-          .where(eq(domains.id, change.domainId));
+          .where(eq(domains.id, change.domainId))
+          .returning({ id: domains.id });
+        if (updated.length === 0) addressGone = true;
       } else {
         const [before] = await tx.select({ mode: domains.certMode, version: domains.manualCertificateVersionId }).from(domains).where(eq(domains.id, change.domainId));
         if (before?.mode === "manual" && before.version) left.add(before.version);
@@ -471,7 +492,7 @@ export class SiteTlsApplier {
             certAttempts: 0,
             certExpiresAt: null,
             certRequestedAt: r.acmeEnabled ? r.now : null,
-            ...(r.challenge ? { certChallenge: r.challenge } : {}),
+            ...(challenge ? { certChallenge: challenge } : {}),
             updatedAt: r.now,
           })
           .where(eq(domains.id, change.domainId));
@@ -500,6 +521,9 @@ export class SiteTlsApplier {
       .update(tlsPublishState)
       .set({ confirmedGeneration: sql`greatest(${tlsPublishState.confirmedGeneration}, ${r.desired})`, updatedAt: r.now })
       .where(eq(tlsPublishState.id, "default"));
+    // The publish served the version for a name that is gone: the next converge pass republishes the database set and
+    // retires it. Without this the confirmed generation above would hide it.
+    if (addressGone) await bumpTlsDesiredGeneration(tx);
     for (const site of r.sites) {
       await appendAuditEvent(tx, {
         actorId: null,
@@ -516,6 +540,8 @@ export class SiteTlsApplier {
           removedVersionIds: [...r.removed],
           evicted: r.evicted.map((e) => ({ resolver: e.resolver, main: e.main })),
           collateralHosts: [...r.collateralHosts],
+          // The enqueue's row said `dns-01`: the provider was removed since, so the address kept its method.
+          ...(challengeDropped ? { challengeDropped: true } : {}),
         },
       });
     }
