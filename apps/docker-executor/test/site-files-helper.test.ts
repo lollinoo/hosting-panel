@@ -22,6 +22,7 @@ import {
   WORDPRESS_EXECUTOR_SITE_TYPE,
   type DockerExecTarget,
 } from "../src/index.js";
+import { SITE_FILES_START_ALLOWANCE_MS } from "../src/site-files-helper.js";
 
 function encodeDockerFrame(stream: 1 | 2, data: Buffer | string): Buffer {
   const payload = typeof data === "string" ? Buffer.from(data, "utf8") : data;
@@ -1416,5 +1417,119 @@ describe("import.* operations in the helper process", () => {
       "import.undo": "568",
       "import.finish": "568",
     });
+  });
+});
+
+describe("the start-up of a call the API waits 600 s for (#446)", () => {
+  type Call = Parameters<SiteFilesHelpers["run"]>[0];
+  const ARCHIVE: Call = { serviceInstanceId: "svc_slow", op: "archive", paths: ["a"], to: "a.zip" };
+  const LONG_CALLS: readonly Call[] = [
+    ARCHIVE,
+    { serviceInstanceId: "svc_slow", op: "extract", path: "a.zip", to: "out" },
+    { serviceInstanceId: "svc_slow", op: "import.unpack", importId: "0123456789abcdef0123456789abcdef" },
+    { serviceInstanceId: "svc_slow", op: "import.discard" },
+    { serviceInstanceId: "svc_slow", op: "import.undo", importId: "0123456789abcdef0123456789abcdef" },
+    { serviceInstanceId: "svc_slow", op: "import.finish", importId: "0123456789abcdef0123456789abcdef" },
+  ];
+  const answers: Record<string, unknown> = {
+    archive: { entries: 1 },
+    extract: { entries: 1 },
+    "import.unpack": { entries: 3, leftOut: [] },
+    "import.discard": {},
+    "import.undo": { complete: true },
+    "import.finish": {},
+  };
+
+  async function slowHelpers(startAllowanceMs: number | undefined) {
+    const { target, state } = await createFakeHelperDocker();
+    state.volumes.set("hp_vol_svc_slow_html", { name: "hp_vol_svc_slow_html", labels: { "io.hostingpanel.site_id": "site_slow" } });
+    // What the helper's program is asked to do: a call that starts shows here, the clean-up sweep is not one.
+    const asked: string[] = [];
+    state.execHandler = (payload) => {
+      asked.push(String(payload.op));
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: answers[String(payload.op)] ?? { entries: [], truncated: false } }) };
+    };
+    const helpers = new SiteFilesHelpers({
+      target,
+      programDir: "/var/lib/hosting-panel/site-files",
+      ...(startAllowanceMs === undefined ? {} : { startAllowanceMs }),
+    });
+    cleanupTasks.push(async () => helpers.stop());
+    return { helpers, state, asked };
+  }
+
+  it("leaves the start-up the rest of the API's wait: 600 s minus the 570 s budget minus the two 10 s waits of the exec handshake", () => {
+    expect(SITE_FILES_START_ALLOWANCE_MS).toBe(10_000);
+  });
+
+  it("refuses with DOCKER_ENGINE_UNAVAILABLE, before any exec of the call, a start-up that used more than the allowance", async () => {
+    for (const req of LONG_CALLS) {
+      const { helpers, state, asked } = await slowHelpers(50);
+      state.createDelayMs = 150;
+
+      await expect(helpers.run(req), req.op).rejects.toMatchObject({ name: "ExecutorCodedError", code: "DOCKER_ENGINE_UNAVAILABLE" });
+
+      // Let the clean-up sweep of the new helper reach the fake engine: it is the only exec there may be.
+      await new Promise((r) => setTimeout(r, 30));
+      expect(asked.filter((op) => op !== "sweep"), req.op).toEqual([]);
+      expect(state.calls.some((c) => c.method === "DELETE" && c.path.includes("force=true")), req.op).toBe(false);
+    }
+  });
+
+  it("starts the same call as before when the start-up used less than the allowance", async () => {
+    for (const req of LONG_CALLS) {
+      const { helpers, state, asked } = await slowHelpers(5_000);
+      state.createDelayMs = 20;
+
+      await expect(helpers.run(req), req.op).resolves.toEqual(answers[req.op]);
+      expect(asked.filter((op) => op !== "sweep"), req.op).toEqual([req.op]);
+    }
+  });
+
+  it("does not hold a call with a short budget to the allowance", async () => {
+    const { helpers, state, asked } = await slowHelpers(50);
+    state.createDelayMs = 150;
+
+    await expect(helpers.run({ serviceInstanceId: "svc_slow", op: "list", path: "" })).resolves.toEqual({ entries: [], truncated: false });
+    expect(asked).toContain("list");
+  });
+
+  it("refuses, before the second exec, a call whose second start-up after NOT_FOUND passed the allowance", async () => {
+    const { helpers, state, asked } = await slowHelpers(400);
+    // The first start-up is quick and its exec finds the container gone; the second one is the slow one.
+    let createdExecs = 0;
+    state.onExecCreate = (ref) => {
+      const c = state.containers.get(ref);
+      if (c && createdExecs === 0) {
+        createdExecs += 1;
+        state.containers.delete(c.id);
+        state.createDelayMs = 600;
+        return { statusCode: 404, body: { message: "container vanished" } };
+      }
+      return null;
+    };
+
+    await expect(helpers.run(ARCHIVE)).rejects.toMatchObject({ name: "ExecutorCodedError", code: "DOCKER_ENGINE_UNAVAILABLE" });
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(state.calls.filter((c) => c.path.startsWith("/containers/create"))).toHaveLength(2);
+    expect(asked.filter((op) => op !== "sweep")).toEqual([]);
+  });
+
+  it("still starts the call after a quick second start-up following NOT_FOUND", async () => {
+    const { helpers, state, asked } = await slowHelpers(5_000);
+    let createdExecs = 0;
+    state.onExecCreate = (ref) => {
+      const c = state.containers.get(ref);
+      if (c && createdExecs === 0) {
+        createdExecs += 1;
+        state.containers.delete(c.id);
+        return { statusCode: 404, body: { message: "container vanished" } };
+      }
+      return null;
+    };
+
+    await expect(helpers.run(ARCHIVE)).resolves.toEqual({ entries: 1 });
+    expect(asked.filter((op) => op !== "sweep")).toEqual(["archive"]);
   });
 });
