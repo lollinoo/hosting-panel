@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
-import { type AppTemplateSpec } from "@hosting-panel/contracts";
+import { ComposeImportNoteDtoSchema, type AppTemplateSpec } from "@hosting-panel/contracts";
 import { validateAppTemplateSource } from "../src/app-template-validation.js";
 import {
   COMPOSE_IMPORT_CODES,
@@ -53,6 +53,8 @@ function expectWellFormed(result: ComposeImportResult): void {
     expect(["info", "changed", "dropped", "refused"]).toContain(note.level);
     expect(typeof note.path).toBe("string");
     expect(note.path.length).toBeLessThanOrEqual(512);
+    // The answer must pass the schema of the route that returns it: its message is at most 600 characters.
+    expect(ComposeImportNoteDtoSchema.safeParse(note).success, `${note.code}: ${note.message.length} characters`).toBe(true);
     // Fixed English text and names the importer has checked: never a piece of the file as it came.
     expect(note.message).toMatch(/^[\x20-\x7e]+$/);
   }
@@ -203,6 +205,44 @@ describe("bounds", () => {
     expect(result.ok).toBe(true);
     expect(result.report).toHaveLength(COMPOSE_IMPORT_REPORT_MAX);
     expect(result.report.at(-1)).toEqual({ level: "info", path: "", code: "REPORT_TRUNCATED", message: "The report is cut to 200 notes: 103 more are not shown." });
+  });
+
+  describe("a platform URL variable with a very long name", () => {
+    // The name is read from inside a value, where only the size of the file bounds it. A note shows at most the first 64 characters.
+    const variable = `SERVICE_URL_${"A".repeat(3000)}`;
+    const shown = `${variable.slice(0, 61)}...`;
+    const longest = "a".repeat(27);
+
+    it("keeps the note of a variable that names no service inside the bound, and still gives the draft", () => {
+      const result = run(web("environment:", `  APP_URL: "\${${variable}}"`));
+      expectWellFormed(result);
+      expect(result.ok).toBe(true);
+      expect(messageOf(result, "INGRESS_SERVICE_UNKNOWN")).toContain(shown);
+      expect(messageOf(result, "INGRESS_SERVICE_UNKNOWN")).not.toContain(variable.slice(0, 62));
+    });
+
+    it("keeps the note of a variable that asks for a port the importer cannot read inside the bound", () => {
+      const result = run(file("services:", ...serviceLines(longest, 'ports: ["8000-8010"]', "environment:", `  APP_URL: "\${${variable}}"`)));
+      expectWellFormed(result);
+      expect(result.ok).toBe(false);
+      expect(refusals(result)).toEqual([`refused INGRESS_PORT_UNKNOWN services.${longest}.environment.APP_URL`]);
+      expect(messageOf(result, "INGRESS_PORT_UNKNOWN")).toContain(shown);
+    });
+
+    it("keeps the note of a service published because another service names it inside the bound, with the longest names", () => {
+      // A variable that names a service is as long as that name and a port: its note cannot pass the bound, and is clipped as the others.
+      const carrier = "b".repeat(27);
+      const result = run(
+        file(
+          "services:",
+          ...serviceLines(longest),
+          ...serviceLines(carrier, "environment:", `  APP_URL: "\${SERVICE_URL_${longest.toUpperCase()}_65535}"`),
+        ),
+      );
+      expectWellFormed(result);
+      expect(result.ok).toBe(true);
+      expect(messageOf(result, "INGRESS_FROM_VARIABLE")).toContain(`because the variable SERVICE_URL_${longest.toUpperCase()}_65535 of the service ${carrier} names it`);
+    });
   });
 
   it("keeps the refusals when it cuts a report: they decide the outcome", () => {
