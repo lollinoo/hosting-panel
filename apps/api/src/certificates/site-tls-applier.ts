@@ -9,6 +9,7 @@ import {
 import {
   and,
   appendAuditEvent,
+  bumpTlsDesiredGeneration,
   domains,
   eq,
   holdRoutesBeforePublish,
@@ -438,12 +439,14 @@ export class SiteTlsApplier {
     // No explicit TLS lock: domain rows are written first and the generation UPDATE last, the order a domain remove
     // (row, then bump) also uses, so the two never wait on each other.
     const left = new Set<string>();
+    // An address removed while this run was in flight was still automatic, so its removal did not bump the generation.
+    let addressGone = false;
     for (const change of r.changes) {
       if (change.versionId !== null) {
         const version = r.versions.get(change.versionId)!;
         const [before] = await tx.select({ mode: domains.certMode, version: domains.manualCertificateVersionId }).from(domains).where(eq(domains.id, change.domainId));
         if (before?.mode === "manual" && before.version && before.version !== change.versionId) left.add(before.version);
-        await tx
+        const updated = await tx
           .update(domains)
           .set({
             certMode: "manual",
@@ -456,7 +459,9 @@ export class SiteTlsApplier {
             certTrusted: true,
             updatedAt: r.now,
           })
-          .where(eq(domains.id, change.domainId));
+          .where(eq(domains.id, change.domainId))
+          .returning({ id: domains.id });
+        if (updated.length === 0) addressGone = true;
       } else {
         const [before] = await tx.select({ mode: domains.certMode, version: domains.manualCertificateVersionId }).from(domains).where(eq(domains.id, change.domainId));
         if (before?.mode === "manual" && before.version) left.add(before.version);
@@ -500,6 +505,9 @@ export class SiteTlsApplier {
       .update(tlsPublishState)
       .set({ confirmedGeneration: sql`greatest(${tlsPublishState.confirmedGeneration}, ${r.desired})`, updatedAt: r.now })
       .where(eq(tlsPublishState.id, "default"));
+    // The publish served the version for a name that is gone: the next converge pass republishes the database set and
+    // retires it. Without this the confirmed generation above would hide it.
+    if (addressGone) await bumpTlsDesiredGeneration(tx);
     for (const site of r.sites) {
       await appendAuditEvent(tx, {
         actorId: null,
