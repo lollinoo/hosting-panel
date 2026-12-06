@@ -31,7 +31,7 @@ import { DomainsPanel } from "@/components/customer/domains-panel";
 import { createErrorView } from "@/components/customer/new-site";
 import { sftpErrorText } from "@/components/customer/sftp-access";
 import { SiteActions } from "@/components/customer/site-actions";
-import { importErrorText, ImportFormStep, TlsImportDialog } from "@/components/customer/tls-import-dialog";
+import { importErrorText, ImportFormStep, ReviewStep, TlsImportDialog } from "@/components/customer/tls-import-dialog";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 
 type Refusal = { code: string; status: number; en: string; it: string };
@@ -717,5 +717,64 @@ describe("create administrator says where a lost password is reset (#339)", () =
     const { tree, sets } = callHooks(CreateCustomerDialog, { csrfToken: "csrf" }, m);
     await (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
     expect(has(sets, m.admin.users.administrators.invalid)).toBe(true);
+  });
+});
+
+// Issue #400: Confirm on an address of a site that is not set up yet is refused as VALIDATION_ERROR with the reason
+// domain_not_active; the wizard says so, not "check the highlighted fields" (nothing is highlighted on that step).
+describe("the certificate wizard, when Confirm is refused because the site is not set up yet (#400)", () => {
+  const DIALOG_ERROR = 4; // the slot of the dialog's error text
+  const created = {
+    certificate: { id: "cti_" + "b".repeat(32) },
+    version: {
+      id: "ctv_" + "a".repeat(32),
+      versionNumber: 1,
+      status: "pending",
+      subject: "shop.example.com",
+      issuer: "Example CA",
+      sanDns: ["shop.example.com"],
+      notBefore: "2026-05-01T00:00:00.000Z",
+      notAfter: "2026-12-01T00:00:00.000Z",
+      fingerprintSha256: "ab".repeat(32),
+      keyType: "rsa",
+      keyBits: 2048,
+    },
+  };
+  const review = { 0: "review", 6: created, 7: [{ id: "d1", hostname: "shop.example.com", checked: true }] };
+  const refuseConfirm = (reason: string | undefined) =>
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "m", requestId: "r", retryable: false, details: reason ? [{ field: "domainIds", message: "m", reason }] : [] } }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+  const dialogProps = { basePath: "/api/bff/orgs/o1/managed-sites/s1", csrfToken: "csrf", domains: [], onDone: () => {}, onClose: () => {} } as never;
+  const confirm = async (m: Messages, reason: string | undefined) => {
+    refuseConfirm(reason);
+    const { tree, sets } = callHooks(TlsImportDialog, dialogProps, m, review);
+    (els(tree).find((e) => e.type === ReviewStep)!.props.onConfirm as () => void)();
+    await vi.waitFor(() => expect(sets.some(([k, v]) => k === DIALOG_ERROR && typeof v === "string")).toBe(true));
+    const shown = sets.filter(([k, v]) => k === DIALOG_ERROR && typeof v === "string").map(([, v]) => v);
+    // The page is drawn again with that text: the review step is given it to show.
+    const again = callHooks(TlsImportDialog, dialogProps, m, { ...review, [DIALOG_ERROR]: shown[0] }).tree;
+    return { shown, reviewError: els(again).find((e) => e.type === ReviewStep)!.props.error };
+  };
+
+  it.each(locales)("%s: the review step says the site is not set up yet and to wait until it is ready", async (_name, m) => {
+    const out = await confirm(m, "domain_not_active");
+    expect(out.shown).toEqual([m.site.domains.errors.domain_not_active]);
+    expect(out.reviewError).toBe(m.site.domains.errors.domain_not_active);
+    expect(out.reviewError).not.toBe(m.errors.VALIDATION_ERROR);
+    expect(fetchMock.mock.calls[0]![0]).toMatch(/\/activate$/);
+  });
+
+  it.each(locales)("%s: another refusal of Confirm reads as it did, the shared sentence", async (_name, m) => {
+    for (const reason of [undefined, "not_in_options"]) {
+      fetchMock.mockReset();
+      const out = await confirm(m, reason);
+      expect(out.shown).toEqual([m.errors.VALIDATION_ERROR]);
+      expect(out.reviewError).toBe(m.errors.VALIDATION_ERROR);
+    }
   });
 });
