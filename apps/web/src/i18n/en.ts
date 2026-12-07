@@ -3304,7 +3304,8 @@ export const en: Messages = {
         delete_failed: "Deletion failed",
       },
       detail: {
-        enabled: "Offered to customers",
+        offer: "Offer to customers",
+        withdraw: "Stop offering",
         enabledHint: "Only the default version of a published, non-archived template can be installed.",
         versions: "Versions",
         makeDefault: "Make default",

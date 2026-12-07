@@ -53,7 +53,7 @@ import { TemplateCatalog } from "@/components/admin/template-catalog";
 import { AppTemplateDetail, appTemplateCategoryOptions } from "@/components/admin/app-template-detail";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import { FieldRowField } from "@/components/ui/field-row";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const locales = [
@@ -116,10 +116,12 @@ const raw = (m: Messages, node: ReactElement) => renderToStaticMarkup(wrap(m, no
 const html = (m: Messages, node: ReactElement) => raw(m, node).replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 
 type El = ReactElement<Record<string, unknown>>;
+// `PageHeader` and `Panel` hold their buttons in `actions`, so the walk follows those too.
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.children), ...els(props.actions)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -336,7 +338,7 @@ describe("every application state × built-in", () => {
     },
   );
 
-  it.each(cases)("the detail of a %s template, built-in %s: switch, entries and archive follow the state", (state, builtIn) => {
+  it.each(cases)("the detail of a %s template, built-in %s: offer button, entries and archive follow the state", (state, builtIn) => {
     const out = raw(en, createElement(AppTemplateDetail, { template: detail(make(state, builtIn)), usage: null, csrfToken: "csrf" }));
     const t = en.admin.appTemplates.detail;
     const archived = state === "archived";
@@ -346,9 +348,15 @@ describe("every application state × built-in", () => {
     expect(out.includes(`>${t.archive}<`)).toBe(!archived && !builtIn);
     expect(out.includes(en.admin.templates.detail.builtInNotice)).toBe(builtIn && !archived);
     expect(out.includes(en.admin.templates.detail.archivedNotice)).toBe(archived);
-    const sw = out.match(/<input[^>]*id="app-template-enabled"[^>]*>/)![0];
-    expect(/\bdisabled\b/.test(sw)).toBe(archived || state === "draft");
-    expect(/\bchecked\b/.test(sw)).toBe(state === "published");
+    // the header's button offers a template that is off and takes the offer back from one that is on; an archived one has neither
+    const button = (label: string) => out.match(new RegExp(`<button[^>]*>(?:<svg[^>]*>(?:(?!</svg>).)*</svg>)?${label}</button>`))?.[0].match(/^<button[^>]*>/)?.[0];
+    const offer = button(t.offer);
+    const withdraw = button(t.withdraw);
+    expect(offer !== undefined).toBe(state === "draft");
+    expect(withdraw !== undefined).toBe(state === "published");
+    if (offer) expect(offer).toMatch(/ disabled=""/);
+    if (withdraw) expect(withdraw).not.toMatch(/ disabled=""/);
+    expect(out).not.toContain('role="switch"');
   });
 });
 
@@ -364,12 +372,12 @@ describe("the details dialog", () => {
     const wanted: Array<[string, string, string | ((t: unknown) => boolean)]> = [
       ["app-template-name", m.admin.appTemplates.col.name, "Input"],
       ["app-template-description", m.admin.templates.detail.description, "Textarea"],
-      ["app-template-category", m.admin.appTemplates.col.category, "select"],
+      ["app-template-category", m.admin.appTemplates.col.category, "NativeSelect"],
     ];
     for (const [id, text, kind] of wanted) {
-      const labels = all.filter((e) => e.type === Label && e.props.htmlFor === id);
+      const labels = all.filter((e) => e.type === FieldRowField && e.props.htmlFor === id);
       expect(labels, id).toHaveLength(1);
-      expect(textOf(labels[0])).toBe(text);
+      expect(labels[0]!.props.label).toBe(text);
       expect(text).not.toBe("");
       const controls = all.filter((e) => e.props.id === id);
       expect(controls, id).toHaveLength(1);

@@ -3332,7 +3332,8 @@ export const it = {
         delete_failed: "Eliminazione non riuscita",
       },
       detail: {
-        enabled: "Offerto ai clienti",
+        offer: "Offri ai clienti",
+        withdraw: "Non offrire più",
         enabledHint: "Solo la versione predefinita di un modello pubblicato e non archiviato è installabile.",
         versions: "Versioni",
         makeDefault: "Rendi predefinita",
