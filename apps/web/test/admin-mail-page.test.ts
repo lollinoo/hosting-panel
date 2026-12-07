@@ -178,6 +178,30 @@ describe.each(locales)("the Email page (%s)", (_l, m) => {
     expect(failures).toMatch(/<time [^>]*class="block text-caption text-muted sm:hidden"/);
   });
 
+  it("hides the problem column on a phone and says the problem under the state pill instead", async () => {
+    const h = await page(m);
+    const failures = panel(h, t.failuresTitle);
+    expect(failures).toMatch(new RegExp(`<th class="[^"]*\\bhidden\\b[^"]*\\bsm:table-cell\\b[^"]*">${t.colProblem}</th>`));
+    const rows = failures.split("<tr").slice(2);
+    expect(rows).toHaveLength(2);
+    for (const [row, problem, detail] of [
+      [rows[0]!, t.problem.auth_failed, "535 5.7.8 rejected"],
+      [rows[1]!, t.problem.rejected, ""],
+    ] as const) {
+      const cells = row.split("<td").slice(1);
+      expect(cells).toHaveLength(4);
+      // The problem's own cell is the last one, hidden below sm.
+      expect(cells[3]).toMatch(/^ class="[^"]*\bhidden\b[^"]*\bsm:table-cell\b/);
+      expect(cells[3]).toContain(problem);
+      // Under the pill, a block that is there below sm only, with the same problem.
+      const state = cells[2]!;
+      expect(state).toMatch(/<\/span><div class="mt-1 sm:hidden">/);
+      expect(state).toContain(`<p class="text-caption text-muted">${problem}</p>`);
+      if (detail) expect(state).toContain(detail);
+      else expect(state).not.toContain("font-mono");
+    }
+  });
+
   it("says so inside the panel when there is no problem", async () => {
     const h = await page(m, { failures: [] });
     const failures = panel(h, t.failuresTitle);

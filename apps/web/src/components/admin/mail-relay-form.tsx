@@ -348,7 +348,7 @@ export function MailRelayForm({
                 <TableHead className="hidden sm:table-cell">{t.colWhen}</TableHead>
                 <TableHead>{t.colTo}</TableHead>
                 <TableHead>{t.colState}</TableHead>
-                <TableHead>{t.colProblem}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.colProblem}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -364,8 +364,13 @@ export function MailRelayForm({
                   </TableCell>
                   <TableCell>
                     <StatusPill tone={FAILURE_TONE[f.status]}>{t.state[f.status]}</StatusPill>
+                    {/* The problem stays with the state where the column of its own is hidden. */}
+                    <div className="mt-1 sm:hidden">
+                      <p className="text-caption text-muted">{problemText(f.problem)}</p>
+                      {f.detail && <p className="font-mono text-caption text-muted">{f.detail}</p>}
+                    </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     <p>{problemText(f.problem)}</p>
                     {f.detail && <p className="font-mono text-caption text-muted">{f.detail}</p>}
                   </TableCell>
