@@ -4,7 +4,7 @@
  * never reach a container through a template (platform-owned names, secrets written in the clear).
  * Problems are codes only: a message built from them must never echo the value.
  */
-import { appStackUrlCredentials, findPlaintextSecretKeys, findUnsafeDockerInputFields } from "@hosting-panel/contracts";
+import { SECRET_VALUE_PATTERNS, appStackUrlCredentials, findPlaintextSecretKeys, findUnsafeDockerInputFields } from "@hosting-panel/contracts";
 
 export const ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]{0,63}$/;
 export const ENV_MAX_ENTRIES = 64;
@@ -43,14 +43,6 @@ export function envNameProblem(name: string): EnvNameProblem | null {
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTER =/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const DOCKER_SOCKET = /docker\.sock/i;
-const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/,
-  /AKIA[0-9A-Z]{16}/,
-  /(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/,
-  /xox[abprs]-[A-Za-z0-9-]{10,}/,
-  /sk-[A-Za-z0-9]{20,}/,
-];
 
 /**
  * The closed form of a setting that may be declared plain under a name that looks like a secret (ADR-0036 §4, 6): a
@@ -63,6 +55,7 @@ export const isClosedSetting = (literal: string): boolean => CLOSED_SETTING.test
 export function envValueProblem(literal: string): EnvValueProblem | null {
   // The specific problems first: a multi-line private key is a secret, not just "a control character".
   if (DOCKER_SOCKET.test(literal) || findUnsafeDockerInputFields({ v: literal }).length > 0) return "ENV_VALUE_DOCKER_SOCKET";
+  // The shapes of a key or a token are the contracts' list, which the values a customer gives are held to as well.
   if (SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(literal))) return "ENV_VALUE_SECRET_LIKE";
   // Credentials inside a URL, scheme://user:password@host (the user may be empty or hold an "@"): the rule of the application templates.
   if (appStackUrlCredentials(literal) !== null) return "ENV_VALUE_SECRET_LIKE";

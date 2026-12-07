@@ -852,6 +852,8 @@ export class AppStacksService {
       {
         source: version.source,
         parameters: parameters ?? stored,
+        // What the application stores is not given now: a setting with the shape of a key still deploys (issue #456).
+        held: stored,
         secretVersions: secretVersionsOf(await listAppStackSecretMetadata(db, scope)),
         ids: this.#ids(stack, stack.templateVersionId),
         platform: { applicationHost: host },
@@ -906,10 +908,13 @@ export class AppStacksService {
     for (const { parameterKey } of generate) secretVersions.set(parameterKey, 1);
     for (const { key } of ask) secretVersions.set(key, 1);
     const host = await this.#applicationHost(stack);
+    const storedParameters = entriesOf(await listAppStackParameters(db, scope));
     const c = compileRevision(
       {
         source: version.source,
-        parameters: parameters ?? carryOverParameters(spec, entriesOf(await listAppStackParameters(db, scope))),
+        parameters: parameters ?? carryOverParameters(spec, storedParameters),
+        // What the application stores is not given now: a setting with the shape of a key still upgrades (issue #456).
+        held: storedParameters,
         secretVersions,
         ids: this.#ids(stack, version.id),
         platform: { applicationHost: host },

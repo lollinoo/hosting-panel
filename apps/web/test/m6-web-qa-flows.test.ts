@@ -272,7 +272,7 @@ const calls = () =>
   });
 const accepted = (status: number, stackId = "stk_new") => ({ status, body: { data: { stackId, operationId: status === 202 ? "op_1" : null }, links: {} } });
 const secretSaved = (key: string) => ({ status: 200, body: { data: { key, isSet: true, version: 1, setAt: NOW } } });
-const refusal = (status: number, code: string, details: { field?: string; reason?: string }[] = []) => ({ status, body: { error: { code, message: "x", details } } });
+const refusal = (status: number, code: string, details: { field?: string; message?: string; reason?: string }[] = []) => ({ status, body: { error: { code, message: "x", details } } });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -357,6 +357,32 @@ describe("A3: a refused customer:false value", () => {
       expect(banner, reason).not.toMatch(/PARAM_VALUE|STACK_|VALIDATION_ERROR/);
       expect(router.push).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(locales)("a key typed into a text setting is refused on that field, with the sentence that points to the private values (%s)", async (_l, m) => {
+    const typed = `sk-${"a1".repeat(12)}`;
+    // The API names the setting and says what is wrong in the message; the reason is the one of every refused setting.
+    const detail = {
+      field: "parameters.queue_name",
+      message: "PARAM_VALUE_SECRET_LIKE: The value looks like a key or a token: give it as a private value, not as a setting.",
+      reason: "STACK_PARAMETER_INVALID",
+    };
+    answer({ [BASE]: [refusal(400, "VALIDATION_ERROR", [detail])] });
+    const { tree, sets } = wizard(WORKER_APP, { 0: "review", 1: "x-app", 2: { queue_name: typed }, 3: [] as string[] }, {}, m);
+    await click(els(tree).find((e) => typeof e.props.onClick === "function" && textOf(e) === m.apps.wizard.install));
+    const sent = calls();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!.raw).parameters).toContainEqual({ key: "queue_name", value: typed });
+    const errors = sets.filter(([k]) => k === 5).at(-1)?.[1] as Record<string, string> | undefined;
+    expect(errors).toEqual({ "param:queue_name": m.apps.reasons.PARAM_VALUE_SECRET_LIKE });
+    expect(sets).toContainEqual([0, "configure"]);
+    expect(sets).toContainEqual([7, false]);
+    expect(m.apps.reasons.PARAM_VALUE_SECRET_LIKE).not.toBe(m.apps.reasons.STACK_PARAMETER_INVALID);
+    expect(router.push).not.toHaveBeenCalled();
+    // On the Configure step, next to the field, in the customer's words.
+    const out = html(wizard(WORKER_APP, { 0: "configure", 1: "x-app", 2: { queue_name: typed }, 5: errors }, {}, m).tree, m);
+    expect(out).toMatch(/id="app-param-queue_name"[^>]*aria-invalid="true"/);
+    expect(out).toContain(m.apps.reasons.PARAM_VALUE_SECRET_LIKE);
   });
 
   it("a refusal on a visible field shows the sentence on that field and keeps the other typed values", () => {

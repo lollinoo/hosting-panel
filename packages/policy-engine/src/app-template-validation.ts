@@ -398,7 +398,8 @@ function validateParameter(issues: Issues, item: unknown, path: TemplatePath, in
     default:
       parameter = { ...head, type, default: value, customer } as AppTemplateParameter;
   }
-  if (parameter.type !== "secret" && appTemplateValueProblem(parameter, parameter.default) !== null) {
+  // The shape of a key or a token in a default is envValueProblem's, with its own code, just below: the customer rule is for what a customer gives.
+  if (parameter.type !== "secret" && appTemplateValueProblem(parameter, parameter.default, { secretShape: false }) !== null) {
     issues.add("PARAM_DEFAULT_INVALID", at("default"), `The default is not a valid ${type} value for this parameter.`);
     return null;
   }
