@@ -530,7 +530,16 @@ function isRootKeyUnreadable(res: ExecResult): boolean {
   return res.exitCode === ROOT_KEY_UNREADABLE_EXIT && res.stderr.toString("utf8").trim() === ROOT_KEY_UNREADABLE_LINE;
 }
 
+/** The IPC server answers every INTERNAL_ERROR with one generic sentence, so this fixed line (no path, no key) is where the cause is read. */
 function rootKeyUnreadableError(): ExecutorCodedError {
+  console.error(
+    JSON.stringify({
+      component: "hp-docker-executor",
+      event: "database_root_key_unreadable",
+      code: "INTERNAL_ERROR",
+      timestamp: new Date().toISOString(),
+    }),
+  );
   return new ExecutorCodedError(MSG_ROOT_KEY_UNREADABLE, "INTERNAL_ERROR");
 }
 

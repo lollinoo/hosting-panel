@@ -966,6 +966,7 @@ describe("mapMariadbError and secret redaction", () => {
   const KEY_UNREADABLE = (): ExecResult => failResult("root key unreadable\n", { exitCode: 11 });
 
   it("tells an unreadable root key (exit 11 and its line) from a server that is down (#478)", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     for (const op of ["list", "createDatabase", "setUserPassword", "deleteUser", "grant", "phpMyAdminSignOn", "dropAll"] as const) {
       const err = mapMariadbError(op, KEY_UNREADABLE());
       expect(err).toBeInstanceOf(ExecutorCodedError);
@@ -991,6 +992,23 @@ describe("mapMariadbError and secret redaction", () => {
       expect(err.message).toBe("The database server refused the change");
     }
   });
+
+  it("writes one fixed line to the executor log for an unreadable root key, with no path and no key, and none for a 1045 (#478)", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mapMariadbError("list", failResult("ERROR 1045 (28000): Access denied"));
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    mapMariadbError("list", KEY_UNREADABLE());
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const text = String(errorSpy.mock.calls[0]![0]);
+    expect(JSON.parse(text)).toEqual({
+      component: "hp-docker-executor",
+      event: "database_root_key_unreadable",
+      code: "INTERNAL_ERROR",
+      timestamp: expect.any(String),
+    });
+    expect(text).not.toMatch(/secrets|mariadb-root|\.key/);
+  });
 });
 
 describe("SiteDatabasesRunner", () => {
@@ -1001,6 +1019,7 @@ describe("SiteDatabasesRunner", () => {
     ["createDatabase (state read)", { siteId: SITE_ID, op: "createDatabase", database: `${P}_shop` }, 0],
     ["createDatabase (change step)", { siteId: SITE_ID, op: "createDatabase", database: `${P}_shop` }, 1],
   ] as const)("%s: an unreadable root key ends as INTERNAL_ERROR with its own message (#478)", async (_name, req, failAt) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     let call = 0;
     const runSql = vi.fn(async () => (call++ === failAt ? failResult("root key unreadable\n", { exitCode: 11 }) : okResult()));
     const runner = new SiteDatabasesRunner({ runSql, ensurePhpMyAdmin: async () => undefined });

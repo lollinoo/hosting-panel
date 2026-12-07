@@ -1,5 +1,5 @@
 import { siteDatabasePrefix, siteDatabaseSignOnUser } from "@hosting-panel/contracts";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_UPGRADE_QUERY, planAccountUpgrade } from "../src/db-account-upgrade.js";
 import { SiteDatabasesRunner, type ExecResult } from "../src/index.js";
 
@@ -9,6 +9,10 @@ const Q = siteDatabasePrefix("site_upgrade_b");
 const hex = (s: string): string => Buffer.from(s, "utf8").toString("hex").toUpperCase();
 const user = (name: string, max: number): string => `u\t${hex(name)}\t${String(max)}`;
 const grant = (name: string, db: string): string => `d\t${hex(name)}\t${hex(db)}`;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function ok(stdout = ""): ExecResult {
   return { exitCode: 0, exitUnknown: false, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0), truncated: false };
@@ -106,6 +110,7 @@ describe("SiteDatabasesRunner.upgradeAccounts", () => {
 
   // An unreadable root key is not "the server refused the change": the pass says so, in the read and in the change (#478).
   it.each([0, 1])("tells an unreadable root key from a refused change, on step %i", async (failAt) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const answers = [ok([user(P, 0), grant(P, P)].join("\n")), ok()];
     answers[failAt] = { ...ok(), exitCode: 11, stderr: Buffer.from("root key unreadable\n") };
     const runner = new SiteDatabasesRunner({
