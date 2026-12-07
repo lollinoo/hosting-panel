@@ -66,6 +66,17 @@ export function appStackRefusalText(m: Messages, code: string, reason?: string, 
   return errorMessage(m, code);
 }
 
+/** The code a refused setting is named by: the API gives every refused setting the reason STACK_PARAMETER_INVALID and names what is wrong first in its message, as "CODE: sentence". */
+const SECRET_LIKE_MESSAGE = /^PARAM_VALUE_SECRET_LIKE: /;
+
+/**
+ * The sentence for one refused setting of an install: a key or a token typed into a text setting says to use the private
+ * values (issue #456); any other refusal reads as appStackRefusalText reads it, by its reason.
+ */
+export function appStackSettingRefusalText(m: Messages, code: string, detail: { readonly reason?: string; readonly message?: string }): string {
+  return detail.message !== undefined && SECRET_LIKE_MESSAGE.test(detail.message) ? m.apps.reasons.PARAM_VALUE_SECRET_LIKE : appStackRefusalText(m, code, detail.reason);
+}
+
 /**
  * A read the server refused because the session ended (401) or no longer allows it (403): the sentence of the code in the body,
  * or of the one the status means when there is none, so "sign in again" reaches the page. Any other answer is `null`: the

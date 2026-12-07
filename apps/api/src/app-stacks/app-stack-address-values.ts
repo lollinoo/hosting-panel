@@ -55,10 +55,13 @@ export async function addressRevision(
   if (!desired || !desiredPlan?.success) throw new ControlPlaneError("INTERNAL_ERROR", "The stored revision is damaged.");
   let compiled: ReturnType<typeof compileRevision>;
   try {
+    const stored = entriesOf(await listAppStackParameters(db, scope));
     compiled = compileRevision(
       {
         source: version.source,
-        parameters: entriesOf(await listAppStackParameters(db, scope)),
+        parameters: stored,
+        // Every entry is stored, none is given now: a setting with the shape of a key never stops the address from following (issue #456).
+        held: stored,
         secretVersions: secretVersionsOf(await listAppStackSecretMetadata(db, scope)),
         ids: {
           stackId: stack.id,
@@ -108,6 +111,8 @@ export function addressWayBack(
     {
       source: input.source,
       parameters: input.parameters,
+      // The parameters of a stored revision: none is given now (issue #456).
+      held: input.parameters,
       secretVersions,
       ids: {
         stackId: old.stackId,

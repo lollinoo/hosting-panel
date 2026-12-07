@@ -1340,7 +1340,8 @@ describe("BKP-05: the S3 branch payloads stay byte-identical to the frozen pins"
     archive: "98cf207e563e06c3c7f5032558f77405ed6255bd8914983187a68c7897802a78",
     // #260 and #261 added the `cleanup` and `drop` steps to the shared restore database script, so the undo container's Cmd grew by those cases.
     // #440 made the same script's name checks use printf instead of echo, so that Cmd changed again.
-    restore: "64333dc29fc887e5ff077469a6d63f418630c09a7274b522d069c5429c37cf3a",
+    // #453 made the same script stop with 11 on a failed query or an unreadable root key, so that Cmd changed again.
+    restore: "d52a1f519339bc518f97eb54a616b7dbd9f884c545bbd030ec65e8716b9d25b3",
     panelStart: "3dbd2228baff8ff090446f7d8cb5da8e21a505587114db4d469950d3669edbab",
   };
 

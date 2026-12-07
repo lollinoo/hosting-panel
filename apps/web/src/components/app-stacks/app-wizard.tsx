@@ -24,7 +24,7 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
-import { appStackRefusalText, appStackSecretRefusalText, formatCpu, formatMemory } from "./app-stack-view";
+import { appStackRefusalText, appStackSecretRefusalText, appStackSettingRefusalText, formatCpu, formatMemory } from "./app-stack-view";
 import { RoutePasswordSuggest } from "./route-password-suggest";
 import { WIZARD_STEPS, WizardSteps, type WizardStep } from "./wizard-steps";
 
@@ -76,21 +76,21 @@ const ADDRESS_CODES = new Set(["DOMAIN_CONFLICT", "CERTIFICATE_IN_USE"]);
 export function wizardErrorView(
   m: Messages,
   code: string,
-  details: readonly { field?: string; reason?: string }[],
+  details: readonly { field?: string; reason?: string; message?: string }[],
 ): { error: string; fieldErrors: Record<string, string>; step: WizardStep | null } {
   const fieldErrors: Record<string, string> = {};
   let step: WizardStep | null = null;
   for (const d of details) {
     const at = fieldOf(d.field);
     if (!at) continue;
-    fieldErrors[at[0]] = appStackRefusalText(m, code, d.reason);
+    fieldErrors[at[0]] = appStackSettingRefusalText(m, code, d);
     step ??= at[1];
   }
   if (step === null && ADDRESS_CODES.has(code)) step = "domains";
   return { error: appStackRefusalText(m, code, details[0]?.reason), fieldErrors, step };
 }
 
-type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; details?: { field?: string; reason?: string; limit?: string }[] } } | null;
+type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; details?: { field?: string; reason?: string; limit?: string; message?: string }[] } } | null;
 
 /** keyedSend, but a refusal keeps every detail so the form can point at each field. `known` is false when the key is kept: whether the request took effect is unknown. `settles` names the refusals that end the request for good. */
 async function post(

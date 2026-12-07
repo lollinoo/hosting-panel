@@ -4211,6 +4211,7 @@ x-hp-ingress:
       link_exists: "The application is already connected to this database.",
       database_in_use: "Applications still use this database: disconnect them first. If one is being disconnected or deleted, try again in a minute.",
       PARAM_VALUE_NOT_CUSTOMER: "The application decides this setting: it cannot be changed.",
+      PARAM_VALUE_SECRET_LIKE: "This looks like a key or an access code: don't put it in a setting, where it stays visible. Use the application's private values instead.",
       draftUnpublished: "This version can no longer be installed. Delete this draft and install the application again: a draft has no data, so nothing is lost.",
       versionAddressRemoving: "A web address that points at a component this version removes is still being removed: try again in a few minutes. If it is still not possible, press Restart (or Stop, if the application does not start), then try again.",
     },

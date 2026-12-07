@@ -144,6 +144,17 @@ export function writeSiteDownloadUnconfirmed(tx: HostingPanelDatabase, operation
   return settleSiteArchive(tx, operationId, { status: "failed", readyUntil: null, problem: "interrupted" });
 }
 
+/**
+ * The start step found a deploy of the site's service still running in the executor. It is an unknown outcome, as a lost
+ * answer is: the step stays as it is, the operation keeps its lock, and recovery reads again before it deploys anything
+ * (#459).
+ */
+class StartStillRunning extends ControlPlaneError {
+  public constructor() {
+    super("OPERATION_AMBIGUOUS", "The site's start is still running; recovery will check again.");
+  }
+}
+
 /** Executes and recovers M3b site restore and backup download archive operations. */
 export class SiteRestoreApplier {
   public constructor(
@@ -401,6 +412,7 @@ export class SiteRestoreApplier {
       try {
         await this.#finishRestore(op, succeeded, undefined, { throwOnFailure: false });
       } catch (err) {
+        if (err instanceof StartStillRunning) return this.#startStillRunning(op, reads);
         return this.#ambiguousAddressJob(op, err, succeeded, reads);
       }
       return "settled";
@@ -425,9 +437,16 @@ export class SiteRestoreApplier {
     try {
       await this.#finishRestore(op, settleRes, undefined, { throwOnFailure: false });
     } catch (err) {
+      if (err instanceof StartStillRunning) return this.#startStillRunning(op, reads);
       return this.#ambiguousPasswordJob(op, err, reads);
     }
     return "settled";
+  }
+
+  /** The executor answered that the site's deploy still runs: that read went through, and the next pass asks again. */
+  #startStillRunning(op: BackupOperationRef, reads?: RecoveryReadBound): "pending" {
+    reads?.answered(op.id);
+    return "pending";
   }
 
   /** What a restore closed for lasting past its deadline records: it was never refused anything. */
@@ -985,7 +1004,10 @@ export class SiteRestoreApplier {
     return createVolume;
   }
 
-  /** CP-01: asks again right before deploying and deploys only when nothing runs; never installs or restarts. */
+  /**
+   * CP-01: asks again right before deploying and deploys only when nothing runs; never installs or restarts. A deploy of
+   * the service that still runs in the executor counts as running, container or not (#459).
+   */
   async #runStartSite(
     op: BackupOperationRef,
     ctx: RestoreContext | undefined,
@@ -1021,6 +1043,12 @@ export class SiteRestoreApplier {
       if (svc?.desiredStatus === "stopped") {
         await this.parent.safeUpdateStep(op.id, "start_site", "skipped", START_STOPPED_MSG);
         return null;
+      }
+      // A deploy whose answer was lost may still pull and build: until it ends there is no container to see, and the
+      // question below would send the deploy again under it (#459). Read before it, so a deploy that ends in between
+      // is seen by it.
+      if ((await this.dockerExecutor.getObservedState(serviceInstanceId))?.changing === true) {
+        throw new StartStillRunning();
       }
       const state = await this.dockerExecutor.backups({
         action: "siteState",
