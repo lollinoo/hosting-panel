@@ -157,17 +157,17 @@ describe("BackupTargets (destinations tab)", () => {
     for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
       const t = m.admin.backups.targets;
       const out = html(m, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }), locale);
-      const panels = out.split("<section").slice(1);
-      expect(panels).toHaveLength(2);
-      for (const [panel, intro, more] of [
-        [panels[0], t.intro, t.introMore],
-        [panels[1], t.local.intro, t.local.introMore],
+      const [destinations = "", local = "", ...rest] = out.split("<section").slice(1);
+      expect(rest).toHaveLength(0);
+      for (const [panel, intro, more, pad] of [
+        [destinations, t.intro, t.introMore, "py"],
+        [local, t.local.intro, t.local.introMore, "pt"],
       ] as const) {
         const [head, body] = panel.split(/<\/div><div class="\[&_tr/);
         expect(intro.match(/[.!?]/g), intro).toHaveLength(1);
         expect(head, intro).toContain(`<p class="text-caption text-muted">${intro}</p>`);
         expect(head).not.toContain(more);
-        expect(body, more).toContain(`pr-5"><p class="px-5 p${panel === panels[0] ? "y" : "t"}-4 text-body text-muted">${more}</p>`);
+        expect(body, more).toContain(`pr-5"><p class="px-5 ${pad}-4 text-body text-muted">${more}</p>`);
       }
     }
   });
