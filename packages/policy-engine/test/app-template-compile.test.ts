@@ -406,6 +406,31 @@ describe("rendered values", () => {
     }
   });
 
+  // Issue #456: a value given now is held to the shape of a key or a token; a value the application already stores is not
+  // (it must still deploy, upgrade and restart, issue #135), and nor is the template's own default.
+  describe("the shape of a key or a token in a customer's text", () => {
+    const source = withEnv('      - name: TITLE\n        value: "${title}"\n', stringParameter("title", "Notes"));
+    const KEY = `sk-${"a1".repeat(12)}`;
+
+    it("refuses a value that is given", () => {
+      expect(summary(issuesOf({ source, parameters: [{ key: "title", value: KEY }] }))).toEqual([
+        { path: "parameters.title", code: "PARAM_VALUE_SECRET_LIKE", reason: "STACK_PARAMETER_INVALID" },
+      ]);
+    });
+
+    it("compiles the value the application already stores, held as it is", () => {
+      const parameters = [{ key: "title", value: KEY }];
+      expect(planOf({ source, parameters, held: parameters }).components[1]?.environment).toContainEqual({ name: "TITLE", value: KEY });
+    });
+
+    it("refuses a value that is not the one stored, though a value of that key is stored", () => {
+      const held = [{ key: "title", value: KEY }];
+      expect(summary(issuesOf({ source, parameters: [{ key: "title", value: `${KEY}x` }], held }))).toEqual([
+        { path: "parameters.title", code: "PARAM_VALUE_SECRET_LIKE", reason: "STACK_PARAMETER_INVALID" },
+      ]);
+    });
+  });
+
   it("a mark made across two entries is a stated limit (ADR-0041 §4): it needs the template's own names", () => {
     // SERVER_NAME=fooHP_TERMINAL_ then SESSION=term_x reads as ...fooHP_TERMINAL_SESSION=term_x without separators.
     const source = withEnv(

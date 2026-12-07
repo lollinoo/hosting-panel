@@ -43,11 +43,16 @@ describe("APP_TEMPLATE_ISSUE_CODES", () => {
     expect(new Set(APP_TEMPLATE_ISSUE_CODES).size).toBe(APP_TEMPLATE_ISSUE_CODES.length);
     for (const code of APP_TEMPLATE_ISSUE_CODES) expect(code).toMatch(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/);
     expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES).toHaveLength(116);
-    expect(APP_TEMPLATE_VALUE_ISSUE_CODES).toHaveLength(14);
+    expect(APP_TEMPLATE_VALUE_ISSUE_CODES).toHaveLength(15);
     expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES[0]).toBe("DOCUMENT_NOT_MAPPING");
     expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES.at(-1)).toBe("SPEC_INTERNAL");
     expect(APP_TEMPLATE_VALUE_ISSUE_CODES[0]).toBe("PARAM_VALUE_UNKNOWN");
     expect(APP_TEMPLATE_VALUE_ISSUE_CODES.at(-1)).toBe("PLAN_TOO_LARGE");
+  });
+
+  it("has the code of a key or a token given as a setting (#456), a refusal of the setting", () => {
+    expect(APP_TEMPLATE_VALUE_ISSUE_CODES).toContain("PARAM_VALUE_SECRET_LIKE");
+    expect(APP_TEMPLATE_ISSUE_REASON.PARAM_VALUE_SECRET_LIKE).toBe("STACK_PARAMETER_INVALID");
   });
 
   it("has the two codes of a declared plain value (#49), both a refusal of the template", () => {

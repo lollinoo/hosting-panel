@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { IpcSigningKey, IpcVerificationKey } from "@hosting-panel/contracts";
-import { createApprovedServiceSpec } from "@hosting-panel/executor-contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { signIpcRequest, type IpcSigningKey, type IpcVerificationKey } from "@hosting-panel/contracts";
+import { createApprovedServiceSpec, type SiteJobRequest } from "@hosting-panel/executor-contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DockerEngineSocketAdapter,
   DockerExecutorIpcServer,
@@ -18,6 +18,16 @@ const SITE = "site_inflight";
 
 /** A service that has no container yet: its deploy has to pull, then create. */
 const FRESH = { serviceInstanceId: "svc_fresh", containerName: "hp-site-fresh", host: "fresh.hosting.example" };
+
+/** A job of a site whose service is `SVC`: the one a lost answer leaves running under a setup (#459). */
+const SITE_JOB: SiteJobRequest = {
+  jobId: "job_inflight_1",
+  kind: "wordpress.set-url",
+  siteId: SITE,
+  organizationId: "org_inflight",
+  serviceInstanceId: SVC,
+  params: { phpVersion: "8.4", siteUrl: "https://hotel.it", previousUrl: "http://hotel.it" },
+};
 
 const specFor = (revision: number, own: { serviceInstanceId: string; containerName: string; host: string } = {
   serviceInstanceId: SVC,
@@ -225,6 +235,106 @@ describe("a deploy, restart or stop that still runs in the executor is reported 
     expect(await adapter.getObservedState(SVC)).not.toMatchObject({ changing: true });
   });
 
+  // #459: a site job and the purge of a site are not a service's own calls, so the service's mark does not show them.
+  // The read that names the site does: the executor cannot tell a site's services in those calls (a purge has none left).
+  it("a site job held at the daemon reports the site's services as changing until it ends (#459)", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/create/);
+
+    const job = adapter.runSiteJob(SITE_JOB);
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ observedStatus: "running", changing: true });
+    // Only a read that names the site sees it, and only its own site's.
+    expect(await adapter.getObservedState(SVC)).toMatchObject({ changing: false });
+    expect(await adapter.getObservedState(SVC, "site_other")).toMatchObject({ changing: false });
+
+    held.open();
+    await job;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a site job that throws is not changing any more (#459)", async () => {
+    const { adapter } = await setup();
+    const held = gate();
+    adapter["ensureImageAvailable"] = async () => {
+      held.reachedNow();
+      await held.opened;
+      throw new Error("the image cannot be made available");
+    };
+
+    const job = adapter.runSiteJob(SITE_JOB);
+    const refused = expect(job).rejects.toThrow("the image cannot be made available");
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+
+    held.open();
+    await refused;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a second job of the site that is refused leaves the first one marked (#459)", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/create/);
+    const job = adapter.runSiteJob(SITE_JOB);
+    await held.reached;
+
+    await expect(adapter.runSiteJob({ ...SITE_JOB, jobId: "job_inflight_2" })).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+
+    held.open();
+    await job;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  /** Holds the next purge before it removes anything, as a slow engine does. */
+  function holdPurge(adapter: DockerEngineSocketAdapter, after: () => void = () => undefined) {
+    const held = gate();
+    const runner = adapter["backupRunner"];
+    const original = runner.forgetSite.bind(runner);
+    runner.forgetSite = async (siteId: string) => {
+      held.reachedNow();
+      await held.opened;
+      after();
+      return original(siteId);
+    };
+    return held;
+  }
+
+  it("a purge held before it removes anything reports the site's services as changing until it ends (#459)", async () => {
+    const { adapter } = await setup();
+    // The API deletes the site's services first: nothing of the site is left to read but the purge.
+    await adapter.deleteService(SVC);
+    expect(await adapter.getObservedState(SVC, SITE)).toBeNull();
+    const held = holdPurge(adapter);
+
+    const purge = adapter.purgeSite(SITE);
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ observedStatus: "missing", changing: true });
+    expect(await adapter.getObservedState(SVC)).toBeNull();
+    expect(await adapter.getObservedState(SVC, "site_other")).toBeNull();
+
+    held.open();
+    await purge;
+    expect(await adapter.getObservedState(SVC, SITE)).toBeNull();
+  });
+
+  it("a purge that throws is not changing any more (#459)", async () => {
+    const { adapter } = await setup();
+    await adapter.deleteService(SVC);
+    const held = holdPurge(adapter, () => {
+      throw new Error("the restore note cannot be read");
+    });
+
+    const purge = adapter.purgeSite(SITE);
+    const refused = expect(purge).rejects.toThrow("the restore note cannot be read");
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+
+    held.open();
+    await refused;
+    expect(await adapter.getObservedState(SVC, SITE)).toBeNull();
+  });
+
   it("a service without a container that nobody is changing is not there", async () => {
     const { adapter } = await setup();
     expect(await adapter.getObservedState("svc_never_deployed")).toBeNull();
@@ -398,6 +508,58 @@ describe("the simulator marks a service the same way", () => {
     expect(await sim.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "running", changing: false });
   });
 
+  it("a site job held in flight reports the site's services as changing until it ends (#459)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    const release = gate();
+    const held = gate();
+    sim.onJob = async () => {
+      held.reachedNow();
+      await release.opened;
+    };
+
+    const job = sim.runSiteJob(SITE_JOB);
+    await held.reached;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+    expect(await sim.getObservedState(SVC)).toMatchObject({ changing: false });
+    expect(await sim.getObservedState(SVC, "site_other")).toMatchObject({ changing: false });
+
+    release.open();
+    await job;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a site job that throws is not changing any more (#459)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    sim.onJob = () => Promise.reject(new Error("the hook failed"));
+    await expect(sim.runSiteJob(SITE_JOB)).rejects.toThrow("the hook failed");
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a purge held in flight reports the site's services as changing until it ends (#459)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    const release = gate();
+    const held = gate();
+    // The purge removes what is left of the site's services: that is where a test can hold it.
+    const removeService = sim.deleteService.bind(sim);
+    sim.deleteService = async (id: string) => {
+      held.reachedNow();
+      await release.opened;
+      return removeService(id);
+    };
+
+    const purge = sim.purgeSite(SITE);
+    await held.reached;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+    expect(await sim.getObservedState(SVC)).toMatchObject({ changing: false });
+
+    release.open();
+    await purge;
+    expect(await sim.getObservedState(SVC, SITE)).toBeNull();
+  });
+
   it("a deploy of a service with no container that throws leaves it not there", async () => {
     const sim = new InMemoryDockerSimulatorAdapter();
     sim.onDeploy = () => Promise.reject(new Error("the hook failed"));
@@ -503,5 +665,64 @@ describe("the executor's answer carries the mark to the API", () => {
     release.open();
     await deploy;
     expect(await client.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "running", changing: false });
+  });
+
+  it("a signed read that names the site says changing while a job of the site is held, and not once it ends (#459)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    const socketPath = `/tmp/hp-inflight-${randomBytes(5).toString("hex")}.sock`;
+    const server = new DockerExecutorIpcServer({
+      executor: sim,
+      keyring: { "hmac-v1": verificationKey },
+      transport: "uds",
+      socketPath,
+      runtimeBackend: "local-simulator",
+    });
+    stops.push(() => server.stop());
+    await server.start();
+    const client = new SignedDockerExecutorIpcClient({ signingKey, transport: "uds", socketPath });
+    await sim.deployService(specFor(1));
+
+    const release = gate();
+    const held = gate();
+    sim.onJob = async () => {
+      held.reachedNow();
+      await release.opened;
+    };
+    const job = sim.runSiteJob(SITE_JOB);
+    await held.reached;
+    expect(await client.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+    expect(await client.getObservedState(SVC)).toMatchObject({ changing: false });
+    await expect(client.getObservedState(SVC, "bad site id")).rejects.toThrow();
+
+    release.open();
+    await job;
+    expect(await client.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a signed read that names an unsafe site is refused by the executor before the adapter is asked (#459)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    const read = vi.spyOn(sim, "getObservedState");
+    const server = new DockerExecutorIpcServer({
+      executor: sim,
+      keyring: { "hmac-v1": verificationKey },
+      transport: "loopback-test",
+      runtimeBackend: "local-simulator",
+    });
+    stops.push(() => server.stop());
+    const bound = await server.start();
+    // Signed by hand: the client's own check refuses a bad id before it sends anything, so this is the only way to reach the executor's.
+    const get = async (query: string) => {
+      const pathWithQuery = `/v1/services/${SVC}/observed-state${query}`;
+      const headers = signIpcRequest({ method: "GET", pathWithQuery, key: signingKey, nonce: randomBytes(8).toString("hex") });
+      const res = await fetch(`http://127.0.0.1:${String(bound.port)}${pathWithQuery}`, { method: "GET", headers: { ...headers } });
+      return { status: res.status, body: (await res.json()) as { error?: { code?: string } } };
+    };
+    await sim.deployService(specFor(1));
+
+    const bad = await get("?siteId=bad%20id");
+    expect([bad.status, bad.body.error?.code]).toEqual([403, "HOST_POLICY_DENIED"]);
+    expect(read).not.toHaveBeenCalled();
+    expect((await get(`?siteId=${SITE}`)).status).toBe(200);
+    expect(read).toHaveBeenCalledWith(SVC, SITE);
   });
 });

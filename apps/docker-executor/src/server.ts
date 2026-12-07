@@ -704,7 +704,11 @@ export class DockerExecutorIpcServer {
           throw new ExecutorCodedError("Malformed percent-escape in serviceInstanceId", "VALIDATION_ERROR");
         }
         assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
-        const state = await this.executor.getObservedState(serviceInstanceId);
+        // The site the API reads for, when it asks whether a job or a purge of the site runs (#459). The query is signed
+        // with the path, so it cannot be added on the way.
+        const siteId = parsedUrl.searchParams.get("siteId") ?? undefined;
+        if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
+        const state = await this.executor.getObservedState(serviceInstanceId, siteId);
         if (state === null) {
           writeJson(res, 200, { data: null });
           return;

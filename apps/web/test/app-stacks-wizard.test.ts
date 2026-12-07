@@ -278,6 +278,23 @@ describe("wizardErrorView", () => {
     expect(view.fieldErrors).toEqual({ "param:port": m.apps.reasons.PARAM_VALUE_NOT_CUSTOMER });
     expect(view.error).toBe(m.apps.reasons.PARAM_VALUE_NOT_CUSTOMER);
   });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("a key typed into a text setting reads as its own sentence on that field, and the banner stays generic (%s)", (_l, m) => {
+    const message = "PARAM_VALUE_SECRET_LIKE: The value looks like a key or a token: give it as a private value, not as a setting.";
+    const view = wizardErrorView(m, "VALIDATION_ERROR", [{ field: "parameters.greeting", message, reason: "STACK_PARAMETER_INVALID" }]);
+    expect(view.fieldErrors).toEqual({ "param:greeting": m.apps.reasons.PARAM_VALUE_SECRET_LIKE });
+    expect(view.error).toBe(m.apps.reasons.STACK_PARAMETER_INVALID);
+    expect(view.step).toBe("configure");
+    // Another refusal of a setting keeps the sentence of its reason, and so does a message that only mentions the code.
+    const other = wizardErrorView(m, "VALIDATION_ERROR", [
+      { field: "parameters.a", message: "PARAM_VALUE_BAD_TYPE: x", reason: "STACK_PARAMETER_INVALID" },
+      { field: "parameters.b", message: "Not PARAM_VALUE_SECRET_LIKE: x", reason: "STACK_PARAMETER_INVALID" },
+    ]);
+    expect(other.fieldErrors).toEqual({ "param:a": m.apps.reasons.STACK_PARAMETER_INVALID, "param:b": m.apps.reasons.STACK_PARAMETER_INVALID });
+  });
 });
 
 describe("AppWizard markup", () => {

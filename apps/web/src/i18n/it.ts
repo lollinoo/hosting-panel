@@ -4239,6 +4239,7 @@ x-hp-ingress:
       link_exists: "L'applicazione è già collegata a questo database.",
       database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o eliminando, riprova tra un minuto.",
       PARAM_VALUE_NOT_CUSTOMER: "Questa impostazione la decide l'applicazione: non si può cambiare.",
+      PARAM_VALUE_SECRET_LIKE: "Questo valore sembra una chiave o un codice di accesso: non scriverlo tra le impostazioni, dove resta visibile. Usa i valori riservati dell'applicazione.",
       draftUnpublished: "Questa versione non si può più installare. Elimina questa bozza e installa di nuovo l'applicazione: una bozza non ha dati, quindi non perdi nulla.",
       versionAddressRemoving: "Un indirizzo web che punta a un componente che questa versione toglie è ancora in rimozione: riprova tra qualche minuto. Se non è ancora possibile, premi Riavvia (o Arresta, se l'applicazione non si avvia), poi riprova.",
     },

@@ -93,7 +93,11 @@ function refineValueParameter(parameter: ValueParameter, ctx: z.RefinementCtx, r
   if (parameter.type === "integer" && parameter.min !== undefined && parameter.max !== undefined && parameter.min > parameter.max) {
     ctx.addIssue({ code: "custom", path: ["min"], message: "The minimum must not exceed the maximum" });
   }
-  const problem = reading === "whole" ? appTemplateValueProblem(parameter, parameter.default) : appTemplateStoredValueProblem(parameter, parameter.default);
+  // A default is the template's text, whose shape of a key or a token the validator reads with its own code (ENV_VALUE_SECRET_LIKE).
+  const problem =
+    reading === "whole"
+      ? appTemplateValueProblem(parameter, parameter.default, { secretShape: false })
+      : appTemplateStoredValueProblem(parameter, parameter.default);
   if (problem !== null) {
     ctx.addIssue({ code: "custom", path: ["default"], message: `The default is not a valid ${parameter.type}` });
   }
