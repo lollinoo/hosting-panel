@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { IpcSigningKey, IpcVerificationKey } from "@hosting-panel/contracts";
+import { signIpcRequest, type IpcSigningKey, type IpcVerificationKey } from "@hosting-panel/contracts";
 import { createApprovedServiceSpec, type SiteJobRequest } from "@hosting-panel/executor-contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DockerEngineSocketAdapter,
   DockerExecutorIpcServer,
@@ -697,5 +697,32 @@ describe("the executor's answer carries the mark to the API", () => {
     release.open();
     await job;
     expect(await client.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a signed read that names an unsafe site is refused by the executor before the adapter is asked (#459)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    const read = vi.spyOn(sim, "getObservedState");
+    const server = new DockerExecutorIpcServer({
+      executor: sim,
+      keyring: { "hmac-v1": verificationKey },
+      transport: "loopback-test",
+      runtimeBackend: "local-simulator",
+    });
+    stops.push(() => server.stop());
+    const bound = await server.start();
+    // Signed by hand: the client's own check refuses a bad id before it sends anything, so this is the only way to reach the executor's.
+    const get = async (query: string) => {
+      const pathWithQuery = `/v1/services/${SVC}/observed-state${query}`;
+      const headers = signIpcRequest({ method: "GET", pathWithQuery, key: signingKey, nonce: randomBytes(8).toString("hex") });
+      const res = await fetch(`http://127.0.0.1:${String(bound.port)}${pathWithQuery}`, { method: "GET", headers: { ...headers } });
+      return { status: res.status, body: (await res.json()) as { error?: { code?: string } } };
+    };
+    await sim.deployService(specFor(1));
+
+    const bad = await get("?siteId=bad%20id");
+    expect([bad.status, bad.body.error?.code]).toEqual([403, "HOST_POLICY_DENIED"]);
+    expect(read).not.toHaveBeenCalled();
+    expect((await get(`?siteId=${SITE}`)).status).toBe(200);
+    expect(read).toHaveBeenCalledWith(SVC, SITE);
   });
 });
