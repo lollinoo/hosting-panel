@@ -28,7 +28,7 @@ export function BackupConnectionTest({
 }) {
   const t = useMessages().admin.backups;
 
-  const TestIcon = ACTION_ICON.test;
+  const TestIcon = ACTION_ICON.check;
 
   return (
     <Panel

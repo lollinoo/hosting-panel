@@ -384,6 +384,7 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | | `import` | `FileUp` | Import data |
 | | `backup` | `Archive` | Make a backup |
 | | `restore` | `ArchiveRestore` | Restore a backup |
+| | `archive` | `FolderArchive` | Retire a thing that others still point at (a backup destination): it stays, nothing new goes to it. Not `Archive`, which is the sidebar's icon and means making a backup |
 | Places | `logs` | `ScrollText` | The logs |
 | | `terminal` | `SquareTerminal` | The terminal |
 | | `files` | `Folder` | The files |
@@ -401,7 +402,8 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | Lists | `search` | `Search` | Search |
 | | `filter` | `Filter` | Filter |
 | | `clear` | `X` | Clear a field or a filter |
-| | `test` | `Send` | Send a test message. A later group that checks a connection adds its own verb, `check` with `PlugZap`, and does not reuse this one |
+| | `test` | `Send` | Send a test message (the mail relay's) |
+| | `check` | `PlugZap` | Check that a connection works (a backup destination's test). `Send` is for sending a message, so the two never share a button |
 
 ## Components
 

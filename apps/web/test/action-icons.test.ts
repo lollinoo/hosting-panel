@@ -4,17 +4,17 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Archive, ArrowRight, ArrowUpRight, ExternalLink, Globe, ScrollText, Send, ShieldCheck, UserCog, UserPen } from "lucide-react";
+import { Archive, ArrowRight, ArrowUpRight, ExternalLink, FolderArchive, Globe, PlugZap, ScrollText, Send, ShieldCheck, UserCog, UserPen } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 
 /** The verbs of the map, by the group DESIGN.md lists them in. A verb added to the map is added here and in the table of DESIGN.md. */
 const VERBS = [
   "add", "edit", "delete", "unlink", "open", "external", "back", "settings",
   "start", "stop", "restart", "retry", "refresh", "apply",
-  "copy", "download", "upload", "import", "backup", "restore",
+  "copy", "download", "upload", "import", "backup", "restore", "archive",
   "logs", "terminal", "files", "database", "domain", "certificate",
   "password", "twoFactor", "disable", "enable", "owner", "limit", "block", "unblock",
-  "search", "filter", "clear", "test",
+  "search", "filter", "clear", "test", "check",
 ];
 
 describe("ACTION_ICON", () => {
@@ -41,8 +41,15 @@ describe("ACTION_ICON", () => {
     expect(ACTION_ICON.external).toBe(ExternalLink);
   });
 
-  it("keeps test for sending a test message; a check of a connection is its own verb when a page needs one", () => {
+  it("keeps test for sending a test message, and check (PlugZap) for a check of a connection", () => {
     expect(ACTION_ICON.test).toBe(Send);
+    expect(ACTION_ICON.check).toBe(PlugZap);
+    expect(ACTION_ICON.check).not.toBe(ACTION_ICON.test);
+  });
+
+  it("draws archive as FolderArchive, so it is never taken for a backup (Archive, the sidebar's icon)", () => {
+    expect(ACTION_ICON.archive).toBe(FolderArchive);
+    expect(ACTION_ICON.archive).not.toBe(ACTION_ICON.backup);
   });
 
   it("has no save: the submit of a form carries its words and has no icon", () => {
