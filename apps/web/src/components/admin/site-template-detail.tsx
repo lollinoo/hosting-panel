@@ -194,7 +194,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
           <TableHeader>
             <TableRow>
               <TableHead>{col.version}</TableHead>
-              <TableHead className="hidden sm:table-cell">{col.created}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{col.created}</TableHead>
               <TableHead className="hidden text-right sm:table-cell">{col.sites}</TableHead>
               <TableHead className="w-12 text-right">
                 <span className="sr-only">{col.actions}</span>
@@ -211,7 +211,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
                     <Link href={editHref(v.id)} className="hover:underline">{name}</Link>
                     {isDefault && <Tag className="ml-2">{t.default}</Tag>}
                   </TableCell>
-                  <TableCell className="hidden sm:table-cell">
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
                     {/* Formatted in the browser's time zone, which the server's may not match. */}
                     <time dateTime={v.createdAt} suppressHydrationWarning>{new Date(v.createdAt).toLocaleString(locale)}</time>
                   </TableCell>

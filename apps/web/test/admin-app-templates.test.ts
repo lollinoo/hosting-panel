@@ -311,8 +311,15 @@ describe("AppTemplateDetail", () => {
     // the table keeps the version and the menu on a phone; the date and the count come back from `sm`
     const cells = (row: string) => [...row.matchAll(/<t[dh]\b([^>]*)>/g)].map((c) => c[1]!);
     expect(cells(head)[0]).not.toContain("hidden");
-    expect(cells(head)[1]).toContain("hidden sm:table-cell");
+    expect(cells(head)[1]).toContain("hidden");
+    expect(cells(head)[1]).toContain("sm:table-cell");
     expect(cells(head)[2]).toContain("hidden");
+    // the date is a number-like column: right-aligned with tabular digits, head and cells
+    expect(cells(head)[1]).toContain("text-right");
+    expect(cells(head)[1]).toContain("tabular-nums");
+    expect(cells(prev)[1]).toContain("text-right tabular-nums");
+    const thead = out.match(/<thead.*?<\/thead>/)![0];
+    expect(thead).toMatch(new RegExp(`<th class="[^"]*text-right[^"]*"[^>]*>${t.createdAt}</th>`));
     expect(cells(head)[3]).toContain("w-12 text-right");
   });
 

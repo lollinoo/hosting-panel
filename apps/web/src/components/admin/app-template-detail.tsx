@@ -263,7 +263,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
           <TableHeader>
             <TableRow>
               <TableHead>{m.admin.templates.col.version}</TableHead>
-              <TableHead className="hidden sm:table-cell">{t.detail.createdAt}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{t.detail.createdAt}</TableHead>
               <TableHead className="hidden text-right sm:table-cell">{t.col.installations}</TableHead>
               <TableHead className="w-12 text-right">
                 <span className="sr-only">{m.admin.templates.col.actions}</span>
@@ -280,7 +280,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
                     <Link href={editHref(v.id)} className="hover:underline">{name}</Link>
                     {isDefault && <Tag className="ml-2">{t.detail.isDefault}</Tag>}
                   </TableCell>
-                  <TableCell className="hidden sm:table-cell">
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
                     {/* Formatted in the browser's time zone, which the server's may not match. */}
                     <time dateTime={v.createdAt} suppressHydrationWarning>{date.format(new Date(v.createdAt))}</time>
                   </TableCell>

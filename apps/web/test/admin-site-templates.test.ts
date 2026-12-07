@@ -238,10 +238,26 @@ describe("SiteTemplateDetail", () => {
     const head = out.match(/<thead.*?<\/thead>/)![0];
     const cells = [...head.matchAll(/<th class="([^"]*)"[^>]*>/g)].map((x) => x[1]);
     expect(cells[0]).not.toContain("hidden");
-    expect(cells[1]).toContain("hidden sm:table-cell");
+    expect(cells[1]).toContain("hidden");
+    expect(cells[1]).toContain("sm:table-cell");
     expect(cells[2]).toContain("hidden");
     expect(cells[2]).toContain("sm:table-cell");
     expect(cells[3]).toContain("w-12 text-right");
+  });
+
+  it("right-aligns the date column, head and cells, with tabular digits", () => {
+    const out = mount(detail(CUSTOM));
+    const created = [...out.matchAll(/<th class="([^"]*)"[^>]*>Created<\/th>/g)].map((x) => x[1]!);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toContain("text-right");
+    const dateCells = [...out.matchAll(/<td class="([^"]*)"[^>]*>\s*<time /g)].map((x) => x[1]!);
+    expect(dateCells).toHaveLength(2);
+    for (const cell of dateCells) {
+      expect(cell).toContain("text-right");
+      expect(cell).toContain("tabular-nums");
+      expect(cell).toContain("hidden");
+      expect(cell).toContain("sm:table-cell");
+    }
   });
 
   it("formats the date in the browser and says so to React, since the server's time zone may differ", () => {
