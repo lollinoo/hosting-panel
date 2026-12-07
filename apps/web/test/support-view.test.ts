@@ -185,6 +185,18 @@ describe("support banner", () => {
     }
   });
 
+  it("has the content column's box as the main has it: no side padding on the row, the padding inside the max-width box", () => {
+    const html = render(createElement(SupportBanner, { support: visit, csrfToken: "csrf" }));
+    const row = /<div role="status" class="([^"]*)">/.exec(html);
+    const rowClasses = row?.[1] ?? "";
+    expect(row).not.toBeNull();
+    expect(rowClasses.split(" ")).toEqual(expect.arrayContaining(["border-b", "py-2"]));
+    expect(rowClasses).not.toMatch(/(^| )(sm:)?p[xlr]-/);
+    const box = /<div class="([^"]*max-w-290[^"]*)">/.exec(html);
+    expect(box).not.toBeNull();
+    expect((box?.[1] ?? "").split(" ")).toEqual(expect.arrayContaining(["mx-auto", "w-full", "max-w-290", "px-4", "sm:px-8"]));
+  });
+
   it("shows the unassigned text for the holding organisation", () => {
     const html = render(createElement(SupportBanner, { support: { ...visit, organizationId: PLATFORM_OPS_ORG_ID, organizationName: "Ops" }, csrfToken: "csrf" }));
     expect(html).toContain("Support view: you are seeing the applications not assigned to any customer, until");

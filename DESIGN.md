@@ -262,7 +262,7 @@ Status: the radius and the border colour are built in step 1. The control height
 | Top bar height | 56 px: `h-14` (built in step 3) |
 | Sidebar width | 240 px: `w-60` (built in step 3) |
 | Content column | At most 1160 px: `max-w-290`, padded 28 px at the top and 32 px at the sides: `pt-7 sm:px-8` (built in step 3) |
-| Support banner | The content column's width and sides: an inner `max-w-290` with `px-4 sm:px-8`, `text-body` (built in step 3) |
+| Support banner | The content column's box, as the `main` has it: the row has no side padding and each inner box is `mx-auto w-full max-w-290 px-4 sm:px-8`, so the padding is inside the box; `text-body` (built in step 3) |
 | Between sections | 24 px |
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
@@ -750,7 +750,7 @@ The shell is what stays on screen while the pages change: the sidebar with its s
 `CustomerLayout`, in `apps/web/src/app/sites/customer-layout.tsx`, fills the slots for every customer page: the sites, the applications and the account pages. `apps/web/test/customer-nav.test.ts` pins it.
 
 - **What goes in each slot.** The `sidebar` is a `Sidebar` with the customer's switcher at the top, the customer's navigation inside and the sidebar footer at the foot. The `breadcrumb` is the customer's. The `notice` is the support banner during a support visit, and nothing otherwise. The old customer top bar and the site tabs are gone: the application's pages are rows of the sidebar and the path to the page is the breadcrumb.
-- **The notice row holds the support banner.** It sits between the top bar and the page, outside the `main`, so the page still has the only `main` and the banner is read before it. Its inner box has the content column's width and padding (see "Shape and space").
+- **The notice row holds the support banner.** It sits between the top bar and the page, outside the `main`, so the page still has the only `main` and the banner is read before it. Its inner boxes (the text row and the error line) are the `main`'s box, `mx-auto w-full max-w-290 px-4 sm:px-8`, with the padding inside the box and none on the row, so the banner text starts where the page text does at every width (see "Shape and space").
 - **When `/v1/me` fails** the frame still shows: the switcher names the product, the sidebar lists no application, and `LoadError` fills the `main` in place of the page. The account pages are the exception: they pass `pageHandlesLoadError`, so their own content fills the `main` and keeps working, because the password form and the notification settings do not depend on the customer's applications. The page answers for its own read failure.
 - **The account pages use the person's own frame.** `/account` and `/account/notifications` go through the administrator's layout for an administrator and through `CustomerLayout` for anyone else, so neither role sees the other's chrome. The notifications page sends an administrator to the server's own page.
 - **The name is read once.** The layout reads the customer's name (`orgName`, from `getCustomerContext`): the visited customer's name during a visit, otherwise the name of the person's first membership. The switcher and the footer both show it, and a customer without one shows "Hosting Panel".

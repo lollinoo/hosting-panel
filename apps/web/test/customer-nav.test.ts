@@ -413,13 +413,15 @@ describe("the account page, for a customer", () => {
     expect(mockData.getSites).toHaveBeenCalledWith(ORG);
   });
 
-  it("still shows the password card in the frame when /v1/me fails", async () => {
+  it("still shows the password card in the frame when /v1/me fails, and the layout does not put its load error in its place", async () => {
     nav.pathname = "/account";
+    // The layout's own read failed too (loadError), so the page's `pageHandlesLoadError` is what keeps the card in the main.
+    mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
     answer({});
     const h = html(await AccountPage());
     expect(h).toContain("<aside");
-    expect(h).toContain(en.account.currentPassword);
-    expect(h).toContain(en.account.loadError);
+    expect(inMain(h)).toContain(en.account.currentPassword);
+    expect(inMain(h)).toContain(en.account.loadError);
     expect(h.match(/<main/g)).toHaveLength(1);
     expect(h).not.toContain(en.shell.loadErrorTitle);
   });
@@ -438,6 +440,19 @@ describe("the notifications page, for a customer", () => {
     expect(anchor(h, "/account")).not.toContain("aria-current");
     expect(h).toContain(en.notifications.title);
     expect(h.match(/<main/g)).toHaveLength(1);
+  });
+
+  it("answers for its own failed read in the frame, and the layout does not put its load error in its place", async () => {
+    nav.pathname = "/account/notifications";
+    // The layout's own read failed too (loadError), so the page's `pageHandlesLoadError` is what keeps the page in the main.
+    mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
+    answer({});
+    const h = html(await AccountNotificationsPage());
+    expect(h).toContain("<aside");
+    expect(inMain(h)).toContain(en.notifications.title);
+    expect(inMain(h)).toContain(en.shell.loadErrorBody);
+    expect(h.match(/<main/g)).toHaveLength(1);
+    expect(h).not.toContain(en.shell.loadErrorTitle);
   });
 });
 
