@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { LogView } from "@/components/ui/log-view";
 import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
+import { StatusPill } from "@/components/ui/status-pill";
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from "@/components/ui/table";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -26,6 +27,13 @@ function Words({ word, code }: { word: React.ReactNode; code?: string | null }) 
     </>
   );
 }
+
+/** The outcome the API wrote beside a refused or failed attempt, which is written under the action's own code. Any other shape reads as none. */
+function outcomeOf(e: AuditEventDto): "denied" | "failed" | null {
+  const outcome = e.details && typeof e.details === "object" ? (e.details as Record<string, unknown>).outcome : undefined;
+  return outcome === "denied" || outcome === "failed" ? outcome : null;
+}
+const outcomeTone = (e: AuditEventDto) => (outcomeOf(e) === "denied" ? "warn" : outcomeOf(e) === "failed" ? "down" : null);
 
 export function AuditTable({ initialEvents }: AuditTableProps) {
   const m = useMessages();
@@ -47,7 +55,8 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
     </time>
   );
   const phrase = (code: string) => auditWord(t.actions, code);
-  const actor = (e: AuditEventDto) => (e.actorId ? <Words word={<span className="font-mono">{e.actorId}</span>} /> : <Words word={t.system} />);
+  const actor = (e: AuditEventDto) => <Words word={auditWord(t.actorTypes, e.actorType)} code={e.actorId} />;
+  const anyOrg = initialEvents.some((e) => e.organizationId);
 
   return (
     <>
@@ -56,7 +65,7 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
           <TableRow>
             <TableHead>{t.colAction}</TableHead>
             <TableHead className="hidden sm:table-cell">{t.colActor}</TableHead>
-            <TableHead className="hidden md:table-cell">{t.colOrg}</TableHead>
+            {anyOrg && <TableHead className="hidden md:table-cell">{t.colOrg}</TableHead>}
             <TableHead className="hidden md:table-cell">{t.colTarget}</TableHead>
             <TableHead className="hidden text-right sm:table-cell">{t.colTime}</TableHead>
             <TableHead className="w-12 text-right">
@@ -68,19 +77,29 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
           {initialEvents.map((event) => (
             <TableRow key={event.id}>
               <TableCell>
-                <Words word={<span className="font-medium">{phrase(event.action)}</span>} code={event.action} />
+                <Words
+                  word={
+                    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-medium">{phrase(event.action)}</span>
+                      {outcomeTone(event) && <StatusPill tone={outcomeTone(event)!}>{t.outcomes[outcomeOf(event)!]}</StatusPill>}
+                    </span>
+                  }
+                  code={event.action}
+                />
                 <div className="mt-1 text-caption text-muted-foreground tabular-nums sm:hidden">{when(event.timestamp)}</div>
               </TableCell>
               <TableCell className="hidden sm:table-cell">{actor(event)}</TableCell>
-              <TableCell className="hidden font-mono text-caption md:table-cell">
-                {event.organizationId || <span className="text-muted-foreground">–</span>}
-              </TableCell>
+              {anyOrg && (
+                <TableCell className="hidden md:table-cell">
+                  {event.organizationId ? <span className="break-all font-mono">{event.organizationId}</span> : <span className="text-muted-foreground">{t.noOrg}</span>}
+                </TableCell>
+              )}
               <TableCell className="hidden md:table-cell">
                 <Words word={auditWord(t.targets, event.targetType)} code={event.targetId} />
               </TableCell>
               <TableCell className="hidden whitespace-nowrap text-right tabular-nums text-muted-foreground sm:table-cell">{when(event.timestamp)}</TableCell>
               <TableCell className="w-12 text-right">
-                <RowActions label={format(t.actionsFor, { name: phrase(event.action) })}>
+                <RowActions label={format(t.actionsFor, { name: `${phrase(event.action)}, ${event.id}` })}>
                   <RowActionsItem icon={ACTION_ICON.details} onSelect={() => setOpen(event)}>
                     {t.showDetails}
                   </RowActionsItem>

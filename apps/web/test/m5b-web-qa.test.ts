@@ -209,7 +209,7 @@ describe("1. every alert reads clearly", () => {
       ...Object.values(m.admin.health.alerts),
       ...Object.values(m.admin.health.fix),
       m.admin.health.loadFailed, m.admin.health.alertsFailed, m.admin.health.noDisks,
-      m.admin.alertLine.failed, m.admin.logs.services, m.admin.logs.viewer.unavailable, m.admin.audit.loadFailed,
+      m.admin.alertLine.failed, m.admin.logs.services, m.admin.logs.viewer.unavailable, m.admin.audit.loadFailedTitle, m.admin.audit.loadFailedBody,
     ]);
     const named = new Set<string>();
     for (const s of all) {
@@ -630,7 +630,7 @@ describe("7. accessibility in the markup", () => {
     upstream({ "v1/admin/health": null, "v1/admin/alerts": null });
     const failed = render(await AdminHealthPage());
     expect(failed).toContain('role="alert"');
-    const row = { id: "aud_1", timestamp: "2026-01-01T00:00:00.000Z", actorType: "user", actorId: "u1", action: "site.create", organizationId: null, targetType: "site", targetId: "s1", details: {} } as const;
+    const row = { id: "aud_1", timestamp: "2026-01-01T00:00:00.000Z", actorType: "user", actorId: "u1", action: "site.create", organizationId: "org_1", targetType: "site", targetId: "s1", details: {} } as const;
     expect(render(createElement(AuditTable, { initialEvents: [row] }))).toMatch(/(<th[^>]*>(?:<span[^>]*>)?[^<]+(?:<\/span>)?<\/th>.*){6}/);
   });
 

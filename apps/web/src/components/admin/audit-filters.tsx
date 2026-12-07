@@ -64,7 +64,7 @@ export function AuditFilters({ initial }: { initial: Filters }) {
       <Field id="audit-to" label={t.to} className="w-full sm:w-auto">
         <Input id="audit-to" type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
       </Field>
-      <div className="flex w-full items-center gap-2 sm:w-auto">
+      <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
         <Button type="button" variant="outline" onClick={() => router.push("/admin/audit")}>
           <Clear aria-hidden />
           {t.clear}

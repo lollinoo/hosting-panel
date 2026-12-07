@@ -62,7 +62,8 @@ describe("the activity table", () => {
     expect(html).toMatch(/font-mono[^>]*>inst_local_01</);
     expect(html).not.toContain("platform_installation");
     expect(html).toMatch(/>x\.y\.z</);
-    expect(html).toContain(">system<");
+    expect(html).toMatch(/>User<[\s\S]*font-mono[^>]*>usr_infra</);
+    expect(html).toContain(">System<");
   });
 
   it("has no JSON column, and no button in a cell but the row's three dots", () => {
@@ -167,5 +168,41 @@ describe("the buttons that create an account", () => {
       expect(button).not.toContain("h-7.5");
       expect(button).toMatch(/<svg[^>]*lucide-plus/);
     }
+  });
+});
+
+describe("the outcome, the actor type and the organisation", () => {
+  const row = (action: string, details: unknown, over: Partial<AuditEventDto> = {}) =>
+    render(createElement(AuditTable, { initialEvents: [event({ action, details: details as never, ...over })] }), "it");
+
+  it("shows a denied or failed attempt beside the phrase, and nothing for any other outcome", () => {
+    const denied = row("site.create", { outcome: "denied" });
+    expect(denied).toContain("Sito creato");
+    expect(denied).toMatch(/data-tone="warn"[^>]*>(?:<span[^>]*><\/span>)?Rifiutata/);
+    expect(row("site.create", { outcome: "failed" })).toMatch(/data-tone="down"[^>]*>(?:<span[^>]*><\/span>)?Non riuscita/);
+    for (const d of [{ outcome: "succeeded" }, { outcome: "requested" }, {}, null, "denied", { outcome: { a: 1 } }]) {
+      expect(row("site.create", d)).not.toContain("data-tone");
+    }
+  });
+
+  it("names every actor type as a word with the id under it, and an unknown one as it is", () => {
+    expect(row("site.create", {}, { actorType: "service_account", actorId: "svc_1" })).toMatch(/Account di servizio<[\s\S]*>svc_1</);
+    expect(row("site.create", {}, { actorType: "system", actorId: null })).toContain(">Sistema<");
+    expect(row("site.create", {}, { actorType: "robot" as never })).toContain(">robot<");
+    expect(Object.keys(en.admin.audit.actorTypes)).toEqual(["user", "system", "service_account"]);
+  });
+
+  it("draws the organisation column only when some row has one", () => {
+    expect(row("site.create", {}, { organizationId: null })).not.toContain("Organizzazione");
+    expect(row("site.create", {})).toContain("Organizzazione");
+  });
+
+  it("names a row's menu by the phrase and the event's id, so no two buttons read alike", () => {
+    expect(row("site.create", {})).toContain("Azioni per l&#x27;evento Sito creato, aud_1");
+  });
+
+  it("says a queued operation was started, not done", () => {
+    expect(en.admin.audit.actions["admin.update.site_image"]).toBe("Site software update started");
+    expect(itMsgs.admin.audit.actions["site.wordpress.refresh"]).toBe("Aggiornamento dei dati del sito avviato");
   });
 });

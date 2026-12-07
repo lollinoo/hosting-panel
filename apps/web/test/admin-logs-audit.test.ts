@@ -493,7 +493,7 @@ describe("(h) Audit page", () => {
     expect(bad).toContain(en.admin.audit.apply); // the filters still render
     fetchServerAudit.mockResolvedValue({ ok: false, outcome: "error", status: 500 });
     const failed = decode(render(await AdminAuditPage(sp({}))));
-    expect(failed).toContain(en.admin.audit.loadFailed);
+    expect(failed).toContain(en.admin.audit.loadFailedTitle);
     expect(failed).toContain('role="alert"');
   });
 

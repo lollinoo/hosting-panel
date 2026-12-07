@@ -6,6 +6,7 @@ import { AuditTable } from "@/components/admin/audit-table";
 import { AuditFilters } from "@/components/admin/audit-filters";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
+import { ErrorState } from "@/components/ui/states";
 import { Pager } from "@/components/ui/pager";
 import { Panel } from "@/components/ui/panel";
 import { pageTitle } from "@/lib/page-title";
@@ -53,9 +54,13 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
           </>
         ) : (
           <div className="border-t p-5">
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{result.status === 400 ? t.filtersInvalid : t.loadFailed}</AlertDescription>
-            </Alert>
+            {result.status === 400 ? (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{t.filtersInvalid}</AlertDescription>
+              </Alert>
+            ) : (
+              <ErrorState title={t.loadFailedTitle} body={t.loadFailedBody} />
+            )}
           </div>
         )}
       </Panel>
