@@ -421,7 +421,7 @@ describe("BackupPolicyForm (policy tab)", () => {
   const mount = (over: Partial<Parameters<typeof BackupPolicyForm>[0]> = {}, m: Messages = en) =>
     html(m, createElement(BackupPolicyForm, { csrfToken: "csrf", siteDefault: policy(), panel, targets: [S3, LOCAL, S3_ARCHIVED], ...over }));
 
-  it("renders both cards with hour (UTC and local), retention and a destination choice of live targets only", () => {
+  it("renders both policies as panels with hour (UTC and local), retention and a destination choice of live targets only", () => {
     const out = mount();
     expect(out).toContain(en.admin.backups.policy.sites.title);
     expect(out).toContain(en.admin.backups.policy.panel.title);
@@ -434,6 +434,29 @@ describe("BackupPolicyForm (policy tab)", () => {
     expect(out).not.toContain('type="radio"');
     expect(out.match(/type="checkbox"/g)).toHaveLength(4); // 2 targets x 2 cards: up to two destinations
     expect(out.match(/type="checkbox"[^>]*checked/g)).toHaveLength(2);
+    expect(out).toContain(en.admin.backups.policy.destinationsHint);
+  });
+
+  it("is two panels with a form each: a native select for the hour, and Save as the last control of a form", () => {
+    const out = mount();
+    expect(out.match(/<section/g)).toHaveLength(2);
+    expect(out).not.toContain("rounded-xl");
+    expect(out.match(/<form/g)).toHaveLength(2);
+    const hour = out.match(/<select[^>]*id="policy-default-hour"[^>]*>/)?.[0] ?? "";
+    expect(hour).toContain("appearance-none");
+    expect(out.match(/<select/g)).toHaveLength(1);
+    // Save closes the form: nothing but its row comes after it.
+    for (const form of out.split("<form").slice(1)) {
+      const body = form.slice(0, form.indexOf("</form>"));
+      expect(body.match(/<button[^>]*type="submit"/g)).toHaveLength(1);
+      expect(body.trimEnd()).toMatch(new RegExp(`<button[^>]*type="submit"[^>]*>${en.admin.backups.policy.save}</button></div>$`));
+    }
+    expect(mount({}, itMsgs)).toContain(`>${itMsgs.admin.backups.policy.save}</button></div></form>`);
+  });
+
+  it("names the destinations with a legend that looks like a label, and keeps the hint under them", () => {
+    const out = mount();
+    expect(out).toMatch(new RegExp(`<legend[^>]*text-label[^>]*>${en.admin.backups.policy.sites.destination}</legend>`));
     expect(out).toContain(en.admin.backups.policy.destinationsHint);
   });
 
@@ -477,9 +500,11 @@ describe("BackupPolicyForm (policy tab)", () => {
     expect(mount({ siteDefault: local }, itMsgs)).toContain(SPEC_WARNING_IT);
   });
 
-  it("tells the administrator there is nothing to choose without a live destination", () => {
+  it("tells the administrator there is nothing to choose without a live destination, as an empty state with no form", () => {
     const out = mount({ targets: [S3_ARCHIVED] });
     expect(out).toContain(en.admin.backups.policy.noTargets);
+    expect(out).not.toContain("<form");
+    expect(out).not.toContain('role="status"');
   });
 
   it("marks a disabled destination the policy still uses, in its label, and leaves an enabled one as it was (#386)", () => {
@@ -546,6 +571,26 @@ describe("BackupDisasterRecovery (recovery tab)", () => {
     expect(markup).not.toContain("<button");
     expect(markup).not.toContain("<form");
     expect(markup).not.toContain("<input");
+  });
+
+  it("is one panel, with the key and each destination as a step under its own heading", () => {
+    const markup = out([S3, LOCAL, S3_ARCHIVED]);
+    expect(markup.match(/<section/g)).toHaveLength(1 + 3); // the panel, and the key, the S3 and the local step
+    expect(markup).toMatch(new RegExp(`<h2[^>]*>${en.admin.backups.recovery.title}</h2>`));
+    expect(markup.match(/<h3/g)).toHaveLength(3);
+    expect(markup).toContain(en.admin.backups.recovery.intro);
+    expect(markup).not.toContain("rounded-xl");
+    // The commands are code on the surface's second ground, and an archived destination has no step.
+    expect(markup.match(/<pre[^>]*bg-surface-2/g)).toHaveLength(2);
+    expect(markup).not.toContain(S3_ARCHIVED.id);
+  });
+
+  it("says when there is no destination of a kind, with no step for it", () => {
+    const none = out([]);
+    expect(none.match(/<h3/g)).toHaveLength(1);
+    expect(none).toContain(en.admin.backups.recovery.s3.empty);
+    expect(none).toContain(en.admin.backups.recovery.local.empty);
+    expect(none).not.toContain("<pre");
   });
 
   it("names backup.key and fills the real target ids and values into the commands", () => {
