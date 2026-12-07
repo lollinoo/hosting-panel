@@ -12,6 +12,7 @@ import { firewallErrorText } from "@/lib/admin-firewall";
 import { followRestart } from "@/lib/admin-restart";
 import { updatesErrorText } from "@/lib/admin-updates";
 import { keyedSend } from "@/lib/keyed-send";
+import { cn } from "@/lib/utils";
 
 type Phase = "running" | "succeeded" | "failed" | "unknown" | "signedOut";
 
@@ -30,6 +31,12 @@ export type ConfirmActionOptions = {
 
 export type ConfirmActionProps = ConfirmActionOptions & {
   label: string; ariaLabel?: string; disabled?: boolean;
+  /** The button's size: "sm" (the default) is for a table; a panel's header action takes "default", like every other button. */
+  size?: "default" | "sm";
+  /** An action icon (`ACTION_ICON.*`) before the label. */
+  icon?: React.ReactNode;
+  /** The wrapper's own classes, on top of `space-y-1`: where the button and its progress line sit among their siblings. */
+  className?: string;
 };
 
 /**
@@ -132,8 +139,9 @@ export function useConfirmAction(p: ConfirmActionOptions) {
 export function ConfirmAction(p: ConfirmActionProps) {
   const { start, busy, dialog, status } = useConfirmAction(p);
   return (
-    <div className="space-y-1">
-      <Button type="button" size="sm" variant={p.variant ?? "outline"} disabled={p.disabled || busy} aria-label={p.ariaLabel} onClick={start}>
+    <div className={cn("space-y-1", p.className)}>
+      <Button type="button" size={p.size ?? "sm"} variant={p.variant ?? "outline"} disabled={p.disabled || busy} aria-label={p.ariaLabel} onClick={start}>
+        {p.icon}
         {p.label}
       </Button>
       {dialog}

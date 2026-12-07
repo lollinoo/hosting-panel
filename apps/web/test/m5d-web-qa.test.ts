@@ -77,6 +77,7 @@ import * as refreshMod from "@/app/api/admin/os-packages/refresh/route";
 import * as upgradeMod from "@/app/api/admin/os-packages/upgrade/route";
 import * as logsMod from "@/app/api/admin/logs/[component]/route";
 import { ConfirmAction } from "@/components/admin/confirm-action";
+import { ConfirmRowCells } from "@/components/admin/confirm-row-cells";
 import { FirewallBlocks } from "@/components/admin/firewall-blocks";
 import { FirewallPorts, FirewallStateBadge } from "@/components/admin/firewall-ports";
 import { SiteLogs } from "@/components/customer/site-logs";
@@ -140,6 +141,17 @@ const els = (node: unknown): El[] => {
   if (!isValidElement(node)) return [];
   return [node as El, ...els((node.props as Record<string, unknown>).children)];
 };
+/**
+ * Every element of a page tree that was not rendered: what `els` finds, and the ones a Panel holds in its `actions`. The
+ * Updates page puts its buttons there, and its rows' confirmed actions are `ConfirmRowCells` (three dots with one item).
+ */
+const pageEls = (node: unknown): El[] => {
+  if (Array.isArray(node)) return node.flatMap(pageEls);
+  if (!isValidElement(node)) return [];
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...pageEls(props.actions), ...pageEls(props.children)];
+};
+const isConfirm = (e: El) => e.type === ConfirmAction || e.type === ConfirmRowCells;
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number" ? String(node)
     : Array.isArray(node) ? node.map(textOf).join("")
@@ -791,7 +803,7 @@ describe("5. every action that takes time ends in words", () => {
     expect(router.refresh).toHaveBeenCalled();
     vi.useRealTimers();
     const tree = await updatesPage(updates(), pkgs({ running: null }));
-    const reloads = els(tree).filter((e) => e.type === ConfirmAction && (e.props.follow as { reload?: boolean } | undefined)?.reload).map((e) => e.props.url);
+    const reloads = pageEls(tree).filter((e) => isConfirm(e) && (e.props.follow as { reload?: boolean } | undefined)?.reload).map((e) => e.props.url);
     expect(reloads).toEqual(["/api/admin/updates/panel/apply"]);
   });
 
@@ -801,14 +813,14 @@ describe("5. every action that takes time ends in words", () => {
     });
     for (const job of ["os_refresh", "os_upgrade"] as const) {
       const tree = await updatesPage(u, pkgs({ running: { operationId: `op_${job}`, job } }));
-      const running = Object.fromEntries(els(tree).filter((e) => e.type === ConfirmAction && e.props.runningOperationId).map((e) => [e.props.url, e.props.runningOperationId]));
+      const running = Object.fromEntries(pageEls(tree).filter((e) => isConfirm(e) && e.props.runningOperationId).map((e) => [e.props.url, e.props.runningOperationId]));
       expect(running).toEqual({
         "/api/admin/updates/panel/apply": "op_p",
         "/api/admin/updates/components/shared_database/apply": "op_c",
         [`/api/admin/os-packages/${job === "os_refresh" ? "refresh" : "upgrade"}`]: `op_${job}`,
       });
       // The other package button waits while one job runs (R200 3).
-      const other = els(tree).find((e) => e.type === ConfirmAction && e.props.url === `/api/admin/os-packages/${job === "os_refresh" ? "upgrade" : "refresh"}`);
+      const other = pageEls(tree).find((e) => isConfirm(e) && e.props.url === `/api/admin/os-packages/${job === "os_refresh" ? "upgrade" : "refresh"}`);
       expect(other?.props.disabled ?? true).toBe(true);
     }
     expect(Object.keys((UpdatesDtoSchema.shape.sites as unknown as { element: { shape: object } }).element.shape)).not.toContain("runningOperationId");
@@ -817,14 +829,14 @@ describe("5. every action that takes time ends in words", () => {
   it("Update appears only when a newer release was found; while one runs it stays, disabled and saying it runs (R200 3)", async () => {
     for (const state of PANEL_CHECK_STATES) {
       const tree = await updatesPage(updates({ check: { state, latestVersion: state === "newer" ? "1.5.0" : null, checkedAt: T } }), pkgs());
-      expect(els(tree).some((e) => e.type === ConfirmAction && e.props.url === "/api/admin/updates/panel/apply"), state).toBe(state === "newer");
+      expect(pageEls(tree).some((e) => isConfirm(e) && e.props.url === "/api/admin/updates/panel/apply"), state).toBe(state === "newer");
     }
     const tree = await updatesPage(updates({ running: { operationId: "op_p" } }), pkgs());
-    const el = els(tree).find((e) => e.type === ConfirmAction && e.props.url === "/api/admin/updates/panel/apply")!;
+    const el = pageEls(tree).find((e) => isConfirm(e) && e.props.url === "/api/admin/updates/panel/apply")!;
     const { tree: t2 } = callHooks(ConfirmAction, el.props as never);
     expect(els(t2).find((e) => e.type === Button)!.props.disabled).toBe(true);
     expect(html(en, t2)).toContain(`<p role="status" class="text-xs text-muted-foreground">${en.admin.updates.panel.running}</p>`);
-    expect(els(tree).find((e) => e.type === ConfirmAction && e.props.url === "/api/admin/updates/panel/check")!.props.disabled).toBe(true);
+    expect(pageEls(tree).find((e) => isConfirm(e) && e.props.url === "/api/admin/updates/panel/check")!.props.disabled).toBe(true);
   });
 
   it("Install security updates only when the server can install them and one security update exists, or while that job runs", async () => {
@@ -834,7 +846,7 @@ describe("5. every action that takes time ends in words", () => {
       for (const packages of [[sec, plain], [plain], []]) {
         for (const running of [null, { operationId: "op_r", job: "os_refresh" as const }, { operationId: "op_u", job: "os_upgrade" as const }]) {
           const tree = await updatesPage(updates(), pkgs({ canUpgrade, packages, running }));
-          const shown = els(tree).some((e) => e.type === ConfirmAction && e.props.url === "/api/admin/os-packages/upgrade");
+          const shown = pageEls(tree).some((e) => isConfirm(e) && e.props.url === "/api/admin/os-packages/upgrade");
           expect(shown, JSON.stringify({ canUpgrade, n: packages.length, running })).toBe((canUpgrade && packages.includes(sec)) || running?.job === "os_upgrade");
         }
       }
@@ -1034,8 +1046,10 @@ describe("7. accessibility in the markup", () => {
     const names = (tree: ReactNode, m: Messages) => {
       const out: string[] = [];
       const walk = (n: unknown) => {
-        for (const e of els(n)) {
+        for (const e of pageEls(n)) {
           if (e.type === ConfirmAction) out.push(String(e.props.ariaLabel ?? e.props.label));
+          // A row's confirmed action is an item of the row's menu: the three dots carry the name, the row's own.
+          if (e.type === ConfirmRowCells) out.push(String(e.props.menuLabel));
           if (e.type === FirewallPorts) for (const s of els(callHooks(FirewallPorts, e.props as never, m).tree).filter((x) => x.props.role === "switch")) out.push(String(s.props["aria-label"]));
           if (e.type === FirewallBlocks) {
             const b = els(callHooks(FirewallBlocks, e.props as never, m).tree);
@@ -1052,6 +1066,9 @@ describe("7. accessibility in the markup", () => {
       const f = names(await firewallPage(fw(), m), m);
       expect(f.filter((n) => n.includes("203.0.113.0/24") || n.includes("198.51.100.7") || n.includes("2001:db8::/32"))).toHaveLength(3);
       const u = names(await updatesPage(updates(), pkgs(), m), m);
+      // The header buttons and the rows' menus were all found: the panel's two, the packages' two, a menu for each row that can act.
+      for (const want of [m.admin.updates.panel.check, m.admin.updates.panel.update, m.admin.updates.packages.check, m.admin.updates.packages.install,
+        format(m.admin.updates.actionsFor, { name: m.admin.health.components.sftp }), format(m.admin.updates.actionsFor, { name: "wp-a.example.test" })]) expect(u, want).toContain(want);
       for (const list of [f, u]) {
         const dup = list.filter((n, i) => list.indexOf(n) !== i);
         expect(dup, list.join(" | ")).toEqual([]);
