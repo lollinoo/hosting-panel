@@ -88,9 +88,15 @@ Una pagina **Marchio** (`Branding`), la prima del gruppo Panel della barra later
 
 - `packages/contracts/test/branding.test.ts`: i bordi di 40 e 41 caratteri, il nome fatto di soli spazi, il nome tagliato, i caratteri rifiutati (`\u0007`, `‮`, `⁧`), una lettera accentata e un'emoji accettate, i campi in più rifiutati.
 - `packages/database/test/panel-branding-database.test.ts`: la migrazione si ripete, nessuna riga all'inizio, il salvataggio inserisce e poi sostituisce, una seconda riga e un accento sconosciuto sono impossibili, i predefiniti delle colonne, l'utente cancellato svuota il riferimento.
-- `apps/api/test/admin-branding.integration.test.ts`: l'amministratore legge i predefiniti, salva e rilegge; un cliente e un chiamante anonimo sono rifiutati; la route pubblica restituisce esattamente due chiavi, con e senza sessione; la riga di audit; l'input errato dà `400`.
+- `apps/api/test/branding.integration.test.ts`: l'amministratore legge i predefiniti, salva e rilegge; un cliente e un chiamante anonimo sono rifiutati; la route pubblica restituisce esattamente due chiavi, con e senza sessione; la riga di audit; l'input errato dà `400`.
 - `apps/api/test/admin-route-guard.integration.test.ts`, `password-change-guard.qa.test.ts`, `support-access-tenancy.integration.test.ts`, `openapi-routes.test.ts`: le route nuove negli elenchi che le fissano.
-- `apps/web/test/branding-*.test.ts*`, `theme-tokens.test.ts`, `m6-web-qa-guards.test.ts`: la lettura con ripiego, il layout, il monogramma, la pagina, l'anteprima e la voce nella barra laterale.
+- `apps/web/test/branding-read.test.ts`: la lettura con ripiego (rete, ritardo, stato, corpo non valido).
+- `apps/web/test/branding-sign-in.test.ts`: la testata comune e il titolo delle quattro pagine di accesso.
+- `apps/web/test/branding-page.test.ts`: la pagina, il modulo (campo del nome, campioni dell'accento con la tastiera, salvataggio, esiti) e l'anteprima nei due temi.
+- `apps/web/test/branding-bff.test.ts`: la route che inoltra il salvataggio e rifiuta prima dell'API ciò che l'API rifiuterebbe.
+- `apps/web/test/root-layout.test.ts`, `shell-frame.test.ts`, `shell-customer-nav.test.ts`, `theme-choice.test.ts`: `data-accent` sulla radice, il titolo `%s - <nome>`, il monogramma e il nome nelle barre laterali, il menu del tema che non toglie l'accento.
+- `apps/web/test/shell-admin-nav.test.ts`, `shell-search.test.ts`: la voce nella barra laterale e in Ctrl K.
+- `apps/web/test/theme-tokens.test.ts`, `m6-web-qa-guards.test.ts`: le regole CSS (una coppia tema e accento su un elemento, qualunque sia la pagina) e la route nuova tra quelle che controllano il corpo.
 
 ## 6. Non provato
 
