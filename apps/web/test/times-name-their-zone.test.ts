@@ -57,12 +57,19 @@ const render = (element: ReactElement, locale: "en" | "it" = "en") =>
   renderToStaticMarkup(createElement(I18nProvider, { locale, messages: locale === "it" ? itCatalog : en, children: element }));
 const textOf = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 
-/** Every element of an unrendered tree. */
-function walk(node: ReactNode, out: ReactElement[] = []): ReactElement[] {
-  if (Array.isArray(node)) node.forEach((n) => walk(n as ReactNode, out));
+/**
+ * Every element of an unrendered tree, in the order the page shows them: a component's props come first (a panel's actions,
+ * a page header's status, the values of a list of facts), then its children.
+ */
+function walk(node: unknown, out: ReactElement[] = []): ReactElement[] {
+  if (Array.isArray(node)) node.forEach((n) => walk(n, out));
   else if (isValidElement(node)) {
     out.push(node);
-    walk((node.props as { children?: ReactNode }).children, out);
+    const { children, ...rest } = node.props as Record<string, unknown>;
+    Object.values(rest).forEach((v) => walk(v, out));
+    walk(children, out);
+  } else if (node !== null && typeof node === "object" && Object.getPrototypeOf(node) === Object.prototype) {
+    Object.values(node).forEach((v) => walk(v, out));
   }
   return out;
 }

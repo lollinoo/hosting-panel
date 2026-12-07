@@ -1,31 +1,25 @@
 "use client";
 
 import * as React from "react";
-import type { OperationStatus, RuntimeBackend } from "@hosting-panel/contracts";
+import type { OperationStatus } from "@hosting-panel/contracts";
 import { OperationTimeline } from "@/components/shared/operation-timeline";
 import { Button } from "@/components/ui/button";
-import { Tag } from "@/components/ui/badge";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { Panel } from "@/components/ui/panel";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 import { useMessages } from "@/i18n/provider";
-import {
-  ShieldAlert,
-  ShieldCheck,
-  Wrench,
-  CheckCircle2,
-  AlertTriangle,
-  Loader2,
-  Ban,
-} from "lucide-react";
+import { AlertTriangle, Loader2, type LucideIcon } from "lucide-react";
+
+const Run = ACTION_ICON.start;
+const Probe = ACTION_ICON.test;
 
 export interface HostDetailActionsProps {
   hostId: string;
   csrfToken?: string;
-  /** null = the backend is unknown because its reads failed: no backend is named. */
-  runtimeBackend?: RuntimeBackend | null;
 }
 
 const MAINTENANCE_ACTIONS = [
@@ -48,10 +42,23 @@ function refusalMessage(m: Messages, error: RefusedAnswer, fallback: string): st
   return error?.message || fallback;
 }
 
+/** One action in a panel's list: what it is and does on the left, its button on the right. */
+function ActionRow({ label, code, description, children }: { label?: string; code?: string; description: string; children: React.ReactNode }) {
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3.5">
+      <div className="min-w-0 max-w-[68ch]">
+        {label ? <div className="text-body font-medium text-foreground">{label}</div> : null}
+        {code ? <div className="font-mono text-caption text-muted">{code}</div> : null}
+        <p className="text-caption text-muted">{description}</p>
+      </div>
+      {children}
+    </li>
+  );
+}
+
 export function HostDetailActions({
   hostId,
   csrfToken,
-  runtimeBackend = "disabled",
 }: HostDetailActionsProps) {
   const m = useMessages();
   const t = m.admin.actions;
@@ -67,7 +74,7 @@ export function HostDetailActions({
   } | null>(null);
 
   const [actionFeedback, setActionFeedback] = React.useState<{
-    variant: "info" | "warning" | "destructive";
+    variant: "idle" | "warn" | "down";
     code: string;
     message: string;
   } | null>(null);
@@ -160,17 +167,17 @@ export function HostDetailActions({
         setActionFeedback({
           variant:
             code === "HOST_POLICY_DENIED"
-              ? "warning"
+              ? "warn"
               : code === "NOT_SUPPORTED"
-                ? "info"
-                : "destructive",
+                ? "idle"
+                : "down",
           code,
           message: refusalMessage(m, payload.error, t.maintRejected),
         });
       }
     } catch {
       setActionFeedback({
-        variant: "destructive",
+        variant: "down",
         code: "NETWORK_ERROR",
         message: t.networkError,
       });
@@ -214,14 +221,14 @@ export function HostDetailActions({
       } else if (!res.ok) {
         const code = payload.error?.code || "ERROR";
         setActionFeedback({
-          variant: code === "NOT_SUPPORTED" ? "info" : "destructive",
+          variant: code === "NOT_SUPPORTED" ? "idle" : "down",
           code,
           message: refusalMessage(m, payload.error, t.secRejected),
         });
       }
     } catch {
       setActionFeedback({
-        variant: "destructive",
+        variant: "down",
         code: "NETWORK_ERROR",
         message: t.networkError,
       });
@@ -232,8 +239,11 @@ export function HostDetailActions({
 
   const isAnyActionBusy = loadingActionKey !== null;
 
+  /** A button that starts one action: the verb's icon, or the spinner while that action is on its way. */
+  const icon = (busy: boolean, Icon: LucideIcon) => (busy ? <Loader2 aria-hidden className="animate-spin" /> : <Icon aria-hidden />);
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {/* Live 202 Accepted Operation Timeline for Host Operations */}
       {activeOperation && (
         <OperationTimeline
@@ -248,171 +258,90 @@ export function HostDetailActions({
       {/* Action Error / Policy Rejection Feedback */}
       {actionFeedback && (
         <Alert variant={actionFeedback.variant}>
-          <CheckCircle2 aria-hidden className="h-4 w-4" />
-          <AlertTitle className="font-mono text-xs">
+          <AlertTriangle aria-hidden className="h-4 w-4" />
+          <AlertTitle className="font-mono text-caption">
             {format(t.outcome, { code: actionFeedback.code })}
           </AlertTitle>
-          <AlertDescription className="text-xs">{actionFeedback.message}</AlertDescription>
+          <AlertDescription>{actionFeedback.message}</AlertDescription>
         </Alert>
       )}
 
       {/* 1. Shared Mode Gating (AC-F1-06 & AC-F2-10) */}
-      <div className="rounded-lg border p-4 bg-surface-2/20 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h4 className="text-sm font-semibold">{t.gatingTitle}</h4>
-            </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              {t.gatingHint}
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={testSharedModeGating}
-            disabled={loadingMode}
-            className="text-xs gap-1.5 shrink-0"
-          >
-            {loadingMode ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
-            )}
-            <span>{t.gatingButton}</span>
+      <Panel
+        title={t.gatingTitle}
+        description={t.gatingHint}
+        actions={
+          <Button variant="outline" onClick={testSharedModeGating} disabled={loadingMode}>
+            {icon(loadingMode, Probe)}
+            {t.gatingButton}
           </Button>
-        </div>
-
+        }
+      >
         {modeResult && (
-          <Alert variant={modeResult.code === "SHARED_MODE_GATED" ? "warning" : "destructive"}>
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle className="font-mono text-xs">
-              {format(t.policyResponse, { code: modeResult.code ?? "" })}
-            </AlertTitle>
-            <AlertDescription className="text-xs">{modeResult.message}</AlertDescription>
-          </Alert>
+          <div className="p-5">
+            <Alert variant={modeResult.code === "SHARED_MODE_GATED" ? "warn" : "down"}>
+              <AlertTriangle aria-hidden className="h-4 w-4" />
+              <AlertTitle className="font-mono text-caption">
+                {format(t.policyResponse, { code: modeResult.code ?? "" })}
+              </AlertTitle>
+              <AlertDescription>{modeResult.message}</AlertDescription>
+            </Alert>
+          </div>
         )}
-      </div>
+      </Panel>
 
       {/* 2. Allowlisted Host Maintenance Triggers (AC-F2-04 & AC-F2-06) */}
-      <div className="rounded-lg border p-4 bg-surface-2/20 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2">
-              <h4 className="text-sm font-semibold">
-                {t.maintSectionTitle}
-              </h4>
-              {runtimeBackend !== null && (
-                <Tag className="font-mono">
-                  {format(m.admin.host.backend, { backend: runtimeBackend })}
-                </Tag>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              {t.maintSectionHint}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid gap-2.5 sm:grid-cols-3">
+      <Panel title={t.maintSectionTitle} description={t.maintSectionHint}>
+        <ul className="divide-y">
           {MAINTENANCE_ACTIONS.map((item) => {
             const text = t[item.text];
-            const busy = loadingActionKey === `maint:${item.action}`;
             return (
-              <div
-                key={item.action}
-                className="rounded-md border bg-card p-3 flex flex-col justify-between gap-2"
-              >
-                <div>
-                  <div className="text-xs font-semibold">{text.label}</div>
-                  <div className="font-mono text-[10px] text-muted-foreground">{item.action}</div>
-                  <p className="text-[11px] text-muted-foreground mt-1">{text.description}</p>
-                </div>
+              <ActionRow key={item.action} label={text.label} code={item.action} description={text.description}>
                 <Button
-                  size="sm"
                   variant="outline"
                   disabled={isAnyActionBusy}
                   onClick={() => triggerHostMaintenance(item.action, text.label)}
-                  className="w-full text-xs gap-1.5 mt-1"
                 >
-                  {busy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Wrench className="h-3.5 w-3.5 text-blue-500" />
-                  )}
-                  <span>{t.run}</span>
+                  {icon(loadingActionKey === `maint:${item.action}`, Run)}
+                  {t.run}
                 </Button>
-              </div>
+              </ActionRow>
             );
           })}
-        </div>
-
-        {/* Policy Rejection Verification Button */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed p-2.5 bg-background/60">
-          <div className="text-[11px] text-muted-foreground">
-            {t.forbiddenTest}
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={isAnyActionBusy}
-            onClick={() => triggerHostMaintenance("kernel_patch_drain", t.forbiddenLabel)}
-            className="text-xs gap-1.5 shrink-0"
-          >
-            {loadingActionKey === "maint:kernel_patch_drain" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Ban className="h-3.5 w-3.5 text-destructive" />
-            )}
-            <span>{t.forbiddenButton}</span>
-          </Button>
-        </div>
-      </div>
+          {/* Policy Rejection Verification Button */}
+          <ActionRow description={t.forbiddenTest}>
+            <Button
+              variant="outline"
+              disabled={isAnyActionBusy}
+              onClick={() => triggerHostMaintenance("kernel_patch_drain", t.forbiddenLabel)}
+            >
+              {icon(loadingActionKey === "maint:kernel_patch_drain", Probe)}
+              {t.forbiddenButton}
+            </Button>
+          </ActionRow>
+        </ul>
+      </Panel>
 
       {/* 3. Allowlisted Host Security / nftables Triggers */}
-      <div className="rounded-lg border p-4 bg-surface-2/20 space-y-3">
-        <div>
-          <h4 className="text-sm font-semibold">
-            {t.secSectionTitle}
-          </h4>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {t.secSectionHint}
-          </p>
-        </div>
-
-        <div className="grid gap-2.5 sm:grid-cols-2">
+      <Panel title={t.secSectionTitle} description={t.secSectionHint}>
+        <ul className="divide-y">
           {SECURITY_POLICIES.map((sec) => {
             const text = t[sec.text];
-            const busy = loadingActionKey === `sec:${sec.policyRef}`;
             return (
-              <div
-                key={sec.policyRef}
-                className="rounded-md border bg-card p-3 flex flex-col justify-between gap-2"
-              >
-                <div>
-                  <div className="text-xs font-semibold">{text.label}</div>
-                  <div className="font-mono text-[10px] text-muted-foreground">{sec.policyRef}</div>
-                  <p className="text-[11px] text-muted-foreground mt-1">{text.description}</p>
-                </div>
+              <ActionRow key={sec.policyRef} label={text.label} code={sec.policyRef} description={text.description}>
                 <Button
-                  size="sm"
                   variant="outline"
                   disabled={isAnyActionBusy}
                   onClick={() => (sec.asks ? setAsking({ policyRef: sec.policyRef, label: text.label }) : triggerHostSecurity(sec.policyRef, text.label))}
-                  className="w-full text-xs gap-1.5 mt-1"
                 >
-                  {busy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                  )}
-                  <span>{t.runPolicy}</span>
+                  {icon(loadingActionKey === `sec:${sec.policyRef}`, Run)}
+                  {t.runPolicy}
                 </Button>
-              </div>
+              </ActionRow>
             );
           })}
-        </div>
-      </div>
+        </ul>
+      </Panel>
 
       {/* The Firewall page's own dialog: SSH on another port is lost when the base rules load (ADR 0028 limit 25). */}
       {asking && (

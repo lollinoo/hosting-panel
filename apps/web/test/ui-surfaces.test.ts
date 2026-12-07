@@ -236,6 +236,12 @@ describe("the tabs", () => {
     expect(list).not.toContain("text-muted-foreground");
   });
 
+  it("keeps to its row and scrolls inside itself on a phone: no centring that would cut the first trigger, and no width of its own", () => {
+    const list = classesWith(markup, 'role="tablist"');
+    for (const token of ["max-w-full", "overflow-x-auto", "justify-start"]) expect(list, token).toContain(token);
+    expect(list).not.toContain("justify-center");
+  });
+
   it("has a trigger that is a transparent-edged chip, which takes the surface and a border when active", () => {
     const list = classesWith(markup, 'role="tab"');
     for (const token of [

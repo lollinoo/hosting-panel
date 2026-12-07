@@ -13,7 +13,8 @@ export interface PanelProps {
   description?: ReactNode;
   /**
    * Buttons on the right of the header, before the link: a 34 px button each, with its icon from `ACTION_ICON`. The
-   * section's status pill may sit here too, with its buttons.
+   * section's status pill may sit here too, and does not count. At most two buttons: a third goes in a `Toolbar` as the
+   * first line of the body.
    */
   actions?: ReactNode;
   /** The one link on the right of the header. */
@@ -25,6 +26,8 @@ export interface PanelProps {
 
 /**
  * A section of a page: a header (title, one-line description, actions, one link) over a body that holds a table, rows or facts.
+ * The header is a column below `sm` (the actions under the title) and a row from `sm`: the title takes the room and the actions
+ * stay on its right.
  * The body has no padding of its own, so those reach the edges. A table in it sits its first and last cell 20 px from the
  * edge, where the header's text and the facts begin, so the columns line up with them. With no children the panel is the
  * header alone, and the header takes no `border-b`, so it does not double the section's own bottom edge.
@@ -33,21 +36,21 @@ function Panel({ title, description, actions, link, children, className }: Panel
   const titleId = useId();
   const hasBody = hasContent(children);
   const linkNode = link ? (
-    <Link href={link.href} className={ACTION_LINK}>
+    <Link href={link.href} className={cn(ACTION_LINK, "sm:shrink-0")}>
       {link.label}
     </Link>
   ) : null;
   return (
     <section aria-labelledby={titleId} className={cn("rounded-lg border bg-surface", className)}>
-      <div className={cn("flex justify-between gap-4", hasBody && "border-b", "px-5 py-3.5", hasContent(actions) ? "items-center" : "items-start")}>
-        <div className="min-w-0">
+      <div className={cn("flex flex-col items-start gap-4 sm:flex-row", hasBody && "border-b", "px-5 py-3.5", hasContent(actions) && "sm:items-center")}>
+        <div className="min-w-0 sm:flex-1">
           <h2 id={titleId} className="text-section font-semibold text-foreground">
             {title}
           </h2>
           {hasContent(description) ? <p className="text-caption text-muted">{description}</p> : null}
         </div>
         {hasContent(actions) ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
             {actions}
             {linkNode}
           </div>

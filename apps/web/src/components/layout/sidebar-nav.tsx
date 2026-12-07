@@ -2,9 +2,10 @@
 
 import { useId } from "react";
 import { usePathname } from "next/navigation";
-import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound, Mail, Palette, RefreshCw, ScrollText, Server, ShieldCheck, Users, type LucideIcon } from "lucide-react";
+import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound, Mail, Palette, ScrollText, Server, ShieldCheck, Users, type LucideIcon } from "lucide-react";
 import type { Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { isCurrentPath, NavGroupLabel, NavRow } from "./nav-row";
 
 /** The entries of `admin.nav` that are a page: every key but the landmark's name and the group labels. */
@@ -65,7 +66,7 @@ export function adminNavGroups(applicationTemplatesAvailable: boolean): AdminNav
     {
       key: "panel",
       items: [
-        { key: "updates", href: "/admin/updates", icon: RefreshCw },
+        { key: "updates", href: "/admin/updates", icon: ACTION_ICON.update },
         { key: "branding", href: "/admin/branding", icon: Palette },
       ],
     },
