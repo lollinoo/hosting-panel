@@ -330,7 +330,9 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
             <TableBody>
               {usage.stacks.map((s) => (
                 <TableRow key={s.id}>
-                  <TableCell className="font-medium">{s.name}</TableCell>
+                  <TableCell className="font-medium">
+                    <Link href={`/admin/apps/${encodeURIComponent(s.id)}`} className={cn("hover:underline", FOCUS_RING)}>{s.name}</Link>
+                  </TableCell>
                   <TableCell className="hidden sm:table-cell">{s.organizationName}</TableCell>
                   <TableCell className="hidden md:table-cell">{versionName(s.versionNumber)}</TableCell>
                   <TableCell><Badge variant={APP_STACK_STATUS_TONE[s.status]}>{t.stackStatus[s.status]}</Badge></TableCell>

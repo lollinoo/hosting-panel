@@ -384,6 +384,22 @@ describe("AppTemplateDetail", () => {
     expect(out).not.toContain(t.detail.usageTruncated);
   });
 
+  it("the usage table links each stack's name to its page, with the same link classes as the other name links", () => {
+    const out = mount(detail(BOARD), USAGE);
+    for (const [id, name] of [["stk_a", "team-board"], ["stk_b", "old-board"]] as const) {
+      const link = out.match(new RegExp(`<a\\b[^>]*href="/admin/apps/${id}"[^>]*>${name}</a>`))?.[0];
+      expect(link, name).toBeDefined();
+      expect(link).toContain("hover:underline");
+      expect(link).toContain("focus-visible:outline-2");
+    }
+    // The link is in the name cell, which is the table's first column.
+    const row = out.split("<tr").find((r) => r.includes(">team-board<"))!;
+    expect(row.indexOf('href="/admin/apps/stk_a"')).toBeLessThan(row.indexOf(">Acme Srl<"));
+    // A stack id with a reserved character is encoded, so it stays one path segment.
+    const odd = mount(detail(BOARD), { ...USAGE, stacks: [{ ...USAGE.stacks[0]!, id: "stk a/1" }] });
+    expect(odd).toContain('href="/admin/apps/stk%20a%2F1"');
+  });
+
   it("usage: error, empty and truncated states", () => {
     const t = en.admin.appTemplates.detail;
     expect(mount(detail(BOARD), null)).toMatch(new RegExp(`role="alert"[^]*${t.usageError}`));
