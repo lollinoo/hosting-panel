@@ -21,7 +21,7 @@ vi.mock("next/navigation", () => ({
 import { en } from "@/i18n/en";
 import { format } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import NewAppPage from "@/app/apps/new/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
 import NewSitePage from "@/app/sites/new/page";
 import { NewSite } from "@/components/customer/new-site";
 import { SiteForm, type SiteFormBody } from "@/components/customer/site-form";

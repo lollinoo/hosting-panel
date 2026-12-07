@@ -50,9 +50,9 @@ import { format } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import AccountPage from "@/app/account/page";
-import AccountNotificationsPage from "@/app/account/notifications/page";
-import AppsLayout from "@/app/apps/layout";
+import AccountPage from "@/app/(customer)/account/page";
+import AccountNotificationsPage from "@/app/(customer)/account/notifications/page";
+import CustomerGroupLayout from "@/app/(customer)/layout";
 import SitesLayout from "@/app/sites/layout";
 import SiteLayout from "@/app/sites/[siteId]/layout";
 import { CustomerLayout } from "@/app/sites/customer-layout";
@@ -126,6 +126,8 @@ const inNav = (h: string, name: string) => {
   const from = h.indexOf(`<nav aria-label="${name}"`);
   return h.slice(from, h.indexOf("</nav>", from));
 };
+/** A page of the group in the shared layout, as the router puts it: the page's content is the layout's children. */
+const inGroup = async (page: Promise<ReactNode>) => CustomerGroupLayout({ children: await page });
 const beforeMain = (h: string) => h.slice(0, h.indexOf("<main"));
 const inMain = (h: string) => h.slice(h.indexOf("<main"));
 
@@ -407,16 +409,67 @@ describe("customer layout", () => {
     expect(h).toContain("sm:w-70");
   });
 
-  it("the sites and the apps layouts are this one layout, after the customer guards", async () => {
+  it("the sites layout and the shared layout of the apps and the account pages are this one layout, after the customer guards", async () => {
     const one = html(await CustomerLayout({ children: child }));
-    for (const layout of [SitesLayout, AppsLayout]) {
+    for (const layout of [SitesLayout, CustomerGroupLayout]) {
       mockData.getCustomerContext.mockClear();
       expect(html(await layout({ children: child }))).toBe(one);
       expect(mockData.getCustomerContext).toHaveBeenCalled();
     }
     mockData.getCustomerContext.mockRejectedValue(new Error("REDIRECT /login"));
     await expect(SitesLayout({ children: child })).rejects.toThrow("REDIRECT /login");
-    await expect(AppsLayout({ children: child })).rejects.toThrow("REDIRECT /login");
+    await expect(CustomerGroupLayout({ children: child })).rejects.toThrow("REDIRECT /login");
+  });
+
+  it("the shared layout leaves a failed read of who the person is to the page, which answers for it", async () => {
+    mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
+    const h = html(await CustomerGroupLayout({ children: child }));
+    expect(h).toContain("<aside");
+    expect(h).toContain("<p>child</p>");
+    expect(h).not.toContain(en.shell.loadErrorTitle);
+    expect(h.match(/<main/g)).toHaveLength(1);
+  });
+});
+
+describe("the account and the apps pages share one layout", () => {
+  const src = path.resolve(__dirname, "../src");
+  const exists = (rel: string) => fs.existsSync(path.join(src, rel));
+  const layoutsUnder = (dir: string): string[] =>
+    fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? layoutsUnder(`${dir}/${e.name}`) : e.name === "layout.tsx" ? [`${dir}/${e.name}`] : [],
+    );
+
+  it("has the apps pages and the account pages under one route group with one layout, and no layout of its own below it", () => {
+    expect(exists("app/(customer)/layout.tsx")).toBe(true);
+    for (const page of ["apps", "apps/new", "apps/new/[templateId]", "apps/[stackId]", "account", "account/notifications"]) {
+      expect(exists(`app/(customer)/${page}/page.tsx`), page).toBe(true);
+    }
+    // A layout between the shared one and a page would mount its own frame: the frame would remount when the person moves.
+    expect(layoutsUnder("app/(customer)")).toEqual(["app/(customer)/layout.tsx"]);
+  });
+
+  it("leaves no second copy of those pages behind, and keeps the page that has no frame where it was", () => {
+    for (const old of ["apps/layout.tsx", "apps/page.tsx", "apps/[stackId]/page.tsx", "account/page.tsx", "account/notifications/page.tsx"]) {
+      expect(exists(`app/${old}`), old).toBe(false);
+    }
+    expect(exists("app/account/change-password/page.tsx")).toBe(true);
+  });
+
+  it("the account pages are content only: they mount no frame of their own", () => {
+    for (const page of ["account/page.tsx", "account/notifications/page.tsx"]) {
+      const text = fs.readFileSync(path.join(src, "app/(customer)", page), "utf-8");
+      expect(text, page).not.toMatch(/CustomerLayout|AdminLayout|customer-layout/);
+    }
+  });
+
+  it("an account page alone renders no sidebar, no top bar and no main: the shared layout holds them", async () => {
+    answer({ "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {} }) });
+    for (const page of [AccountPage, AccountNotificationsPage]) {
+      const h = html(await page());
+      expect(h).not.toContain("<aside");
+      expect(h).not.toContain("<header");
+      expect(h).not.toContain("<main");
+    }
   });
 });
 
@@ -427,7 +480,7 @@ describe("the account page, for a customer", () => {
   it("is in the customer's frame, with the Account row current, and reads the person and the list of applications", async () => {
     nav.pathname = "/account";
     answer({ "v1/me": me(), [STACKS]: ok([stack("k1", "Notes board")]) });
-    const h = html(await AccountPage());
+    const h = html(await inGroup(AccountPage()));
     expect(h).toContain("<aside");
     expect(h).toContain(`<nav aria-label="${en.shell.breadcrumb}"`);
     expect(anchor(h, "/account")).toContain('aria-current="page"');
@@ -446,7 +499,7 @@ describe("the account page, for a customer", () => {
     // The layout's own read failed too (loadError), so the page's `pageHandlesLoadError` is what keeps the card in the main.
     mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
     answer({});
-    const h = html(await AccountPage());
+    const h = html(await inGroup(AccountPage()));
     expect(h).toContain("<aside");
     expect(inMain(h)).toContain(en.account.currentPassword);
     expect(inMain(h)).toContain(en.account.loadError);
@@ -462,7 +515,7 @@ describe("the notifications page, for a customer", () => {
       "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {} }),
       [STACKS]: ok([stack("k1", "Notes board")]),
     });
-    const h = html(await AccountNotificationsPage());
+    const h = html(await inGroup(AccountNotificationsPage()));
     expect(h).toContain("<aside");
     expect(anchor(h, "/account/notifications")).toContain('aria-current="page"');
     expect(anchor(h, "/account")).not.toContain("aria-current");
@@ -475,7 +528,7 @@ describe("the notifications page, for a customer", () => {
     // The layout's own read failed too (loadError), so the page's `pageHandlesLoadError` is what keeps the page in the main.
     mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
     answer({});
-    const h = html(await AccountNotificationsPage());
+    const h = html(await inGroup(AccountNotificationsPage()));
     expect(h).toContain("<aside");
     expect(inMain(h)).toContain(en.notifications.title);
     expect(inMain(h)).toContain(en.shell.loadErrorBody);

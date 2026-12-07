@@ -9,7 +9,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.f
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
 vi.mock("@/app/sites/data", () => mockData);
-vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
+vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf", user: { isServerAdmin: false } }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
 vi.mock("next/navigation", () => ({
@@ -28,10 +28,10 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import type { Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import AppsLayout from "@/app/apps/layout";
-import AppsNotFound from "@/app/apps/not-found";
-import AppsPage from "@/app/apps/page";
-import NewAppPage from "@/app/apps/new/page";
+import CustomerGroupLayout from "@/app/(customer)/layout";
+import AppsNotFound from "@/app/(customer)/apps/not-found";
+import AppsPage from "@/app/(customer)/apps/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
 import SitesLayout from "@/app/sites/layout";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
 import { AppCatalog, categoryLabel, filterCatalog } from "@/components/app-stacks/app-catalog";
@@ -148,7 +148,7 @@ describe("navigation entry", () => {
 
   it("the apps layout always shows «Your applications», marked on /apps; only the flag on outside a visit reads the stacks", async () => {
     answer({ [STACKS]: ok([STACK]) });
-    const on = html(await AppsLayout({ children: createElement("p", null, "child") }));
+    const on = html(await CustomerGroupLayout({ children: createElement("p", null, "child") }));
     expect(appsLink(on).text).toBe(en.shell.yourSites);
     expect(appsLink(on).tag).toContain('aria-current="page"');
     expect(on).toContain("<p>child</p>");
@@ -157,7 +157,7 @@ describe("navigation entry", () => {
     for (const over of [{ capabilities: {} }, { capabilities: null }, { capabilities: { applicationStacksAvailable: "true" } }, { support: visit }]) {
       fetchUpstream.mockClear();
       mockData.getCustomerContext.mockResolvedValue(context(over));
-      const h = html(await AppsLayout({ children: null }));
+      const h = html(await CustomerGroupLayout({ children: null }));
       // a visit is to the customer's applications, not "yours": the list reads «Applications» there
       expect(appsLink(h).text, JSON.stringify(over)).toBe("support" in over ? en.apps.nav : en.shell.yourSites);
       expect(appsLink(h).tag, JSON.stringify(over)).toContain('aria-current="page"');

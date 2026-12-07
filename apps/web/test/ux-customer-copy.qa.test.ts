@@ -45,8 +45,8 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { format, type Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import AppsPage from "@/app/apps/page";
-import NewAppPage from "@/app/apps/new/page";
+import AppsPage from "@/app/(customer)/apps/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
 import { CustomerLayout } from "@/app/sites/customer-layout";
 
 const DICT = { en, it: itMsgs } as const;
@@ -409,9 +409,9 @@ describe("no jargon in the source of the new files", () => {
   const FILES = [
     "app/sites/customer-layout.tsx",
     "app/sites/layout.tsx",
-    "app/apps/layout.tsx",
-    "app/apps/page.tsx",
-    "app/apps/new/page.tsx",
+    "app/(customer)/layout.tsx",
+    "app/(customer)/apps/page.tsx",
+    "app/(customer)/apps/new/page.tsx",
     "app/sites/new/page.tsx",
     "app/sites/page.tsx",
     "components/customer/site-type-cards.tsx",

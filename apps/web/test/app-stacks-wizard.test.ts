@@ -38,7 +38,7 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { format, type Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import AppWizardPage from "@/app/apps/new/[templateId]/page";
+import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
 import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
 import { RoutePasswordSuggest } from "@/components/app-stacks/route-password-suggest";
 import { AppWizard, buildAppParameterEntries, buildDomainEntries, missingSecretKeys, wizardErrorView } from "@/components/app-stacks/app-wizard";
@@ -1316,7 +1316,7 @@ describe("browser storage", () => {
     const src = path.resolve(__dirname, "../src");
     const files = (dir: string): string[] =>
       fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]));
-    const all = ["components/app-stacks", "app/apps"].flatMap((d) => files(path.join(src, d)));
+    const all = ["components/app-stacks", "app/(customer)/apps"].flatMap((d) => files(path.join(src, d)));
     expect(all.map((f) => path.relative(src, f))).toContain("components/app-stacks/app-wizard.tsx");
     for (const f of all) expect(fs.readFileSync(f, "utf-8"), f).not.toMatch(/localStorage|sessionStorage|document\.cookie/);
   });

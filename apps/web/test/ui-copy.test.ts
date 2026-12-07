@@ -11,7 +11,7 @@ const dirs = [
   "app/reset-password",
   "app/account",
   "app/sites",
-  "app/apps",
+  "app/(customer)",
   "components/auth",
   "components/account",
   "components/customer",

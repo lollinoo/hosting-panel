@@ -822,7 +822,7 @@ describe("backups of an application that uses databases (issue #269)", () => {
   });
 
   it("does not import the linked-database predicate from a Client Component into the server page", () => {
-    const page = readFileSync(new URL("../src/app/apps/[stackId]/page.tsx", import.meta.url), "utf8");
+    const page = readFileSync(new URL("../src/app/(customer)/apps/[stackId]/page.tsx", import.meta.url), "utf8");
     expect(page).not.toMatch(/import\s*\{[^}]*\bhasLinkedDatabases\b[^}]*\}\s*from\s*["']@\/components\/app-stacks\/app-stack-backups["']/);
   });
 

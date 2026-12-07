@@ -51,7 +51,8 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 });
 
 import AdminLayout from "@/app/admin/layout";
-import AccountPage from "@/app/account/page";
+import AccountPage from "@/app/(customer)/account/page";
+import CustomerGroupLayout from "@/app/(customer)/layout";
 import { AdminBreadcrumb, AdminSwitcher, adminCrumbs } from "@/components/layout/admin-shell";
 import { AppShell, Sidebar, isOverflowing, watchOverflow } from "@/components/layout/app-shell";
 import { Breadcrumb, type Crumb } from "@/components/layout/breadcrumb";
@@ -698,6 +699,9 @@ describe("the admin layout", () => {
   });
 });
 
+/** The account page as the router serves it: its content inside the shared layout of the customer's pages. */
+const account = async () => CustomerGroupLayout({ children: await AccountPage() });
+
 describe("an administrator who is also a member, on /account", () => {
   const admin = (over: Record<string, unknown> = {}) => ({
     accessToken: "tok",
@@ -721,7 +725,7 @@ describe("an administrator who is also a member, on /account", () => {
   });
 
   it("gets the administrator's frame, one main, and none of the customer's chrome", async () => {
-    const h = html(en, await AccountPage());
+    const h = html(en, await account());
     expect(h).toContain('<nav aria-label="Administration"');
     expect(h).toContain('<nav aria-label="Breadcrumb"');
     expect(h.split(en.account.title)).toHaveLength(2);
@@ -735,7 +739,7 @@ describe("an administrator who is also a member, on /account", () => {
 
   it("is inside the main, and the crumbs say Account", async () => {
     nav.pathname = "/account";
-    const h = html(en, await AccountPage());
+    const h = html(en, await account());
     const main = range(h, "<main", "</main>");
     expect(within(h, en.account.title, main)).toBe(true);
     expect(within(h, 'href="/"', main)).toBe(true);
@@ -747,19 +751,38 @@ describe("an administrator who is also a member, on /account", () => {
     // The customer's frame answers a stale cookie as every other customer page does (the customer context sends it out of a
     // console it has no visit in): it never shows the administrator's frame to an account that is not one.
     session.current = { ...admin({ isServerAdmin: false }), activeConsole: "admin" };
-    await expect(AccountPage()).rejects.toThrow("REDIRECT /admin/sites?support=ended");
+    await expect(account()).rejects.toThrow("REDIRECT /admin/sites?support=ended");
   });
 
   it("keeps its guards: no session goes to login, a temporary password to the change page", async () => {
     session.current = null;
-    await expect(AccountPage()).rejects.toThrow("REDIRECT /login");
+    await expect(account()).rejects.toThrow("REDIRECT /login");
     session.current = admin({ mustChangePassword: true });
-    await expect(AccountPage()).rejects.toThrow("REDIRECT /account/change-password");
+    await expect(account()).rejects.toThrow("REDIRECT /account/change-password");
+  });
+
+  it("the shared layout alone keeps the same guards, whatever page it holds", async () => {
+    session.current = null;
+    await expect(CustomerGroupLayout({ children: p("PAGE") })).rejects.toThrow("REDIRECT /login");
+    session.current = admin({ mustChangePassword: true });
+    await expect(CustomerGroupLayout({ children: p("PAGE") })).rejects.toThrow("REDIRECT /account/change-password");
+  });
+
+  it("an administrator in a support visit gets the visited customer's frame with the banner, and still the administrator's footer", async () => {
+    answer({ ...me, supportAccess: { organizationId: "org_v", organizationName: "Visited Co", expiresAt: "2026-12-07T10:00:00.000Z" } });
+    nav.pathname = "/account";
+    const h = html(en, await account());
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Visited Co"`);
+    expect(h).toContain("Support view: you are seeing the applications of Visited Co until");
+    expect(h).not.toContain('<nav aria-label="Administration"');
+    expect(h).toContain(en.shell.roleAdmin);
+    expect(h).toContain(en.account.title);
+    expect(h.match(/<main/g)).toHaveLength(1);
   });
 
   it("still shows the password form when the account could not be read", async () => {
     fetchUpstream.mockImplementation(async () => ({ ok: false, status: 500, error: {} }));
-    const h = html(en, await AccountPage());
+    const h = html(en, await account());
     expect(h).toContain(en.account.loadError);
     expect(h).toContain(en.account.title);
     expect(h.match(/<main/g)).toHaveLength(1);
@@ -776,7 +799,7 @@ describe("the request reads the account once", () => {
 describe("the old header is gone", () => {
   it("components/layout/header.tsx does not exist and nothing imports it", () => {
     expect(fs.existsSync(path.join(SRC, "components/layout/header.tsx"))).toBe(false);
-    for (const file of ["app/admin/layout.tsx", "app/account/page.tsx"]) expect(source(file)).not.toMatch(/layout\/header/);
+    for (const file of ["app/admin/layout.tsx", "app/(customer)/layout.tsx", "app/(customer)/account/page.tsx"]) expect(source(file)).not.toMatch(/layout\/header/);
   });
 });
 
@@ -798,17 +821,20 @@ describe("the frame files", () => {
     expect(text).not.toContain("dark:");
   });
 
-  it("the layout and the account page write no colour of their own", () => {
-    for (const file of ["app/admin/layout.tsx", "app/account/page.tsx"]) {
+  it("the layouts and the account page write no colour of their own", () => {
+    for (const file of ["app/admin/layout.tsx", "app/(customer)/layout.tsx", "app/(customer)/account/page.tsx"]) {
       const text = source(file);
       expect(text, file).not.toMatch(SHADOW);
       expect(text, file).not.toContain("dark:");
     }
   });
 
-  it("the account page writes no main of its own for the administrator, and imports the layout as a function", () => {
-    const text = source("app/account/page.tsx");
-    expect(text).not.toContain("<SidebarNav");
-    expect(text).toMatch(/AdminLayout\(\{/);
+  it("the account page writes no frame of its own, and the layout of the customer's pages calls the layouts as functions", () => {
+    const page = source("app/(customer)/account/page.tsx");
+    expect(page).not.toContain("<SidebarNav");
+    expect(page).not.toMatch(/AdminLayout|CustomerLayout/);
+    const layout = source("app/(customer)/layout.tsx");
+    expect(layout).toMatch(/AdminLayout\(\{/);
+    expect(layout).toMatch(/CustomerLayout\(\{/);
   });
 });
