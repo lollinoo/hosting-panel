@@ -11,12 +11,10 @@ import type {
   BackupSettingsInput,
   BackupTestResultDto,
 } from "@hosting-panel/contracts";
-import { ArchiveX } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Facts, type Fact } from "@/components/ui/facts";
 import { Panel } from "@/components/ui/panel";
 import { returnFocusToRowActions } from "@/components/ui/row-actions";
-import { EmptyState } from "@/components/ui/states";
 import { StatusPill } from "@/components/ui/status-pill";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -46,6 +44,7 @@ import {
   type BackupFormDraft,
 } from "@/components/admin/backup-settings-lib";
 import { BackupKeyNotice } from "@/components/admin/backup-key-notice";
+import { BackupNotAvailable } from "@/components/admin/backup-not-available";
 import { BackupConnectionTest } from "@/components/admin/backup-connection-test";
 import { BackupS3Form, ConfirmTargetChangeBody, RemoveBackupTargetBody } from "@/components/admin/backup-s3-form";
 import { BackupSiteStatus } from "@/components/admin/backup-site-status";
@@ -461,12 +460,12 @@ export function BackupSettings({
 
   return (
     <div className="space-y-6">
-      <BackupKeyNotice />
-
-      {!data.available && <EmptyState icon={ArchiveX} title={t.state.notAvailableTitle} body={t.state.notAvailable} />}
+      {!data.available && <BackupNotAvailable t={t} />}
 
       {data.available && (
         <>
+          <BackupKeyNotice />
+
           <Panel title={t.state.title}>
             <Facts items={[siteFact(), panelFact()].filter((x): x is Fact => x !== null)} />
           </Panel>

@@ -257,9 +257,8 @@ describe("admin backups page and component states (d, e, f)", () => {
     getRequestLocale.mockResolvedValue("en");
   });
 
-  it("(d) renders keyWarning with /etc/hosting-panel/backup.key in all 4 states including available:false", () => {
+  it("(d) renders keyWarning with /etc/hosting-panel/backup.key in every state that can make backups", () => {
     const states: BackupSettingsDto[] = [
-      makeSettings({ available: false, configured: false, endpoint: null, region: null, bucket: null, prefix: "", accessKeyId: null, secretAccessKeySet: false, lastTest: null }),
       makeSettings({ available: true, configured: false, endpoint: null, region: null, bucket: null, prefix: "", accessKeyId: null, secretAccessKeySet: false, lastTest: null }),
       makeSettings({ available: true, configured: true, lastTest: { outcome: "failed", problem: "auth_failed", at: "2026-11-14T10:00:00Z" } }),
       makeSettings({ available: true, configured: true, lastTest: null }),
@@ -280,7 +279,6 @@ describe("admin backups page and component states (d, e, f)", () => {
 
   it("(d2) the key is one notice, shown once at the top with the rest of it folded, and the page opens on no alert", () => {
     const states: BackupSettingsDto[] = [
-      makeSettings({ available: false, configured: false, lastTest: null }),
       makeSettings({ available: true, configured: false, endpoint: null, region: null, bucket: null, prefix: "", accessKeyId: null, secretAccessKeySet: false, lastTest: null }),
       makeSettings({ available: true, configured: true, lastTest: { outcome: "failed", problem: "auth_failed", at: "2026-11-14T10:00:00Z" } }),
       makeSettings({ available: true, configured: true, lastTest: null, lastPanelBackup: { at: "2026-11-14T02:30:00Z", status: "failed", problem: "panel_dump_failed" } }),
@@ -332,9 +330,13 @@ describe("admin backups page and component states (d, e, f)", () => {
       expect(html).toContain(t.state.notAvailableTitle);
       expect(html).toContain(t.state.notAvailable);
       for (const heading of [t.state.title, t.s3Title, t.sitesTitle]) expect(html).not.toContain(heading);
-      // Beside the key notice, nothing in it is an alert.
+      // Nothing but the empty state: no key notice for backups that cannot be made, and no alert.
       expect(html).not.toContain('role="alert"');
-      expect(html.split(t.keyWarning)).toHaveLength(2);
+      expect(html).not.toContain('role="note"');
+      expect(html).not.toContain(t.keyWarning);
+      expect(html).not.toContain(t.keyWarningMoreLabel);
+      expect(html).not.toContain("/etc/hosting-panel/backup.key");
+      expect(html).not.toContain("<details");
     }
 
     const neverSetUpHtml = decodeHtml(

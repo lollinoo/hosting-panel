@@ -698,8 +698,11 @@ describe("admin backups page tabs", () => {
     expect(out).toContain(en.admin.backups.policy.sites.title);
     expect(out).not.toContain(en.admin.backups.endpoint);
     const paths = fetchUpstream.mock.calls.map((c) => c[0]);
-    expect(paths).toEqual(expect.arrayContaining(["v1/admin/backup-policies/default", "v1/admin/backup-policies/panel", "v1/admin/backup-targets"]));
-    expect(paths).not.toContain("v1/admin/backups");
+    // The settings are read too, only to know whether this server can make backups at all.
+    expect(paths).toEqual(
+      expect.arrayContaining(["v1/admin/backup-policies/default", "v1/admin/backup-policies/panel", "v1/admin/backup-targets", "v1/admin/backups"]),
+    );
+    expect(paths).not.toContain("v1/admin/backups/sites");
   });
 
   it("policy tab says it could not load when a policy is missing", async () => {
@@ -712,7 +715,64 @@ describe("admin backups page tabs", () => {
     expect(out).toContain(en.admin.backups.recovery.title);
     expect(out).toContain(LOCAL.id);
     expect(out).not.toContain("<form");
-    expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual(["v1/admin/backup-targets"]);
+    expect([...fetchUpstream.mock.calls.map((c) => c[0])].sort()).toEqual(["v1/admin/backup-targets", "v1/admin/backups"]);
+  });
+
+  describe("when this server cannot make backups", () => {
+    const off = { "v1/admin/backups": envelope({ ...legacySettings(), available: false, configured: false }) };
+
+    it.each(["destinations", "policy", "recovery", undefined])(
+      "tab %s shows the header, the tabs and the one empty state, and no other part",
+      async (tab) => {
+        const out = await render(tab, off);
+        const t = en.admin.backups;
+        // What stays.
+        expect(out).toContain(t.title);
+        expect(out).toContain(`aria-label="${t.tabs.label}"`);
+        for (const name of ["destinations", "policy", "recovery"]) expect(out).toContain(`href="/admin/backups?tab=${name}"`);
+        expect(out).toContain(t.state.notAvailableTitle);
+        expect(out).toContain(t.state.notAvailable);
+        // What goes: the key notice, the destinations, the local panel, both policies, the recovery steps.
+        for (const gone of [
+          t.keyWarning,
+          t.keyWarningMoreLabel,
+          t.state.title,
+          t.endpoint,
+          t.targets.title,
+          t.targets.empty,
+          t.targets.local.title,
+          t.policy.sites.title,
+          t.policy.loadFailed,
+          t.recovery.title,
+          t.recovery.key.title,
+        ]) {
+          expect(out, gone).not.toContain(gone);
+        }
+        expect(out).not.toContain("<table");
+        expect(out).not.toContain("<form");
+        expect(out).not.toContain("<details");
+        expect(out).not.toContain('role="alert"');
+        expect(out).not.toContain("/etc/hosting-panel/backup.key");
+        expect(out.match(/<section/g) ?? []).toHaveLength(0);
+      },
+    );
+
+    it("is the same in Italian", async () => {
+      getRequestLocale.mockResolvedValue("it");
+      const out = html(itMsgs, (await route("destinations", { ...upstream, ...off })) as ReactElement);
+      expect(out).toContain(itMsgs.admin.backups.state.notAvailableTitle);
+      expect(out).not.toContain(itMsgs.admin.backups.keyWarning);
+      expect(out).not.toContain(itMsgs.admin.backups.targets.title);
+    });
+
+    it("says nothing of the kind when the settings could not be read: the tab keeps what it can show", async () => {
+      const broken = { "v1/admin/backups": { ok: false, status: 500 } };
+      expect(await render("policy", broken)).toContain(en.admin.backups.policy.sites.title);
+      expect(await render("recovery", broken)).toContain(en.admin.backups.recovery.title);
+      const destinations = await render("destinations", broken);
+      expect(destinations).toContain(en.admin.backups.targets.title);
+      expect(destinations).not.toContain(en.admin.backups.state.notAvailableTitle);
+    });
   });
 
   it("a tab array or unknown value falls back to destinations before any data is read", async () => {

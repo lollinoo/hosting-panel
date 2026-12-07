@@ -14,6 +14,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
 import { LinkTabs } from "@/components/ui/tabs";
 import { BackupDisasterRecovery } from "@/components/admin/backup-disaster-recovery";
+import { BackupNotAvailable } from "@/components/admin/backup-not-available";
 import { BackupPolicyForm } from "@/components/admin/backup-policy";
 import { BackupSettings } from "@/components/admin/backup-settings";
 import { BackupTargets } from "@/components/admin/backup-targets";
@@ -55,6 +56,10 @@ export default async function AdminBackupsPage({
     </Alert>
   );
 
+  // A server that cannot make backups says so on every tab, and shows nothing else beside the tabs. A read that
+  // failed says nothing about it, so the tab keeps what it can show.
+  const notAvailable = (settings: { available: boolean } | null) => settings?.available === false;
+
   let body;
   if (tab === "destinations") {
     const [settings, sites, targets, me] = await Promise.all([
@@ -63,7 +68,9 @@ export default async function AdminBackupsPage({
       optional(fetchServerAdminBackupTargets()),
       optional(fetchServerMe()),
     ]);
-    body = (
+    body = notAvailable(settings) ? (
+      <BackupNotAvailable t={t} />
+    ) : (
       <>
         {settings ? (
           <BackupSettings csrfToken={session.csrfToken} initial={settings} sites={sites} targets={targets?.targets ?? null} />
@@ -82,20 +89,28 @@ export default async function AdminBackupsPage({
       </>
     );
   } else if (tab === "policy") {
-    const [siteDefault, panel, targets] = await Promise.all([
+    const [siteDefault, panel, targets, settings] = await Promise.all([
       optional(fetchServerAdminBackupPolicy("default")),
       optional(fetchServerAdminBackupPolicy("panel")),
       optional(fetchServerAdminBackupTargets()),
+      optional(fetchServerAdminBackups()),
     ]);
-    body =
-      siteDefault && panel && targets ? (
-        <BackupPolicyForm csrfToken={session.csrfToken} siteDefault={siteDefault} panel={panel} targets={targets.targets} />
-      ) : (
-        failed(t.policy.loadFailed)
-      );
+    body = notAvailable(settings) ? (
+      <BackupNotAvailable t={t} />
+    ) : siteDefault && panel && targets ? (
+      <BackupPolicyForm csrfToken={session.csrfToken} siteDefault={siteDefault} panel={panel} targets={targets.targets} />
+    ) : (
+      failed(t.policy.loadFailed)
+    );
   } else {
-    const targets = await optional(fetchServerAdminBackupTargets());
-    body = targets ? <BackupDisasterRecovery m={m} targets={targets.targets} /> : failed(t.targets.loadFailed);
+    const [targets, settings] = await Promise.all([optional(fetchServerAdminBackupTargets()), optional(fetchServerAdminBackups())]);
+    body = notAvailable(settings) ? (
+      <BackupNotAvailable t={t} />
+    ) : targets ? (
+      <BackupDisasterRecovery m={m} targets={targets.targets} />
+    ) : (
+      failed(t.targets.loadFailed)
+    );
   }
 
   return (
