@@ -485,7 +485,8 @@ export function convertCommand(report: ImportReport, registry: ParameterRegistry
       written = `\${${parameter.key}}`;
     } else {
       const literal = scan.pieces.map((piece) => ("literal" in piece ? piece.literal : "")).join("");
-      const problem = index === 0 ? appStackArgvExecutableProblem(literal) : appStackArgvItemProblem(literal);
+      // An import writes a source now, so it is read with the rule of a new one (issue #457).
+      const problem = index === 0 ? appStackArgvExecutableProblem(literal, "new") : appStackArgvItemProblem(literal, "new");
       if (problem !== null) return refuse(at, "A shell or a launcher (sh, bash, env, busybox...) cannot be part of a command, and its first item names a program.");
       if (carriesSecret(registry, literal, option)) {
         return report.refused(

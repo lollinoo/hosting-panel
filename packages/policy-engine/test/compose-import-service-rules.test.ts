@@ -644,6 +644,21 @@ describe("command", () => {
     expectRefused(run(web("command: bash start")), "refused COMMAND_REFUSED services.web.command");
   });
 
+  it.each([
+    ['["bash5", "-c", "serve"]', "services.web.command[0]"],
+    ['["run", "--", "/bin/busybox.static"]', "services.web.command[2]"],
+    ['["sh.exe"]', "services.web.command[0]"],
+    ['["pwsh", "-File", "serve.ps1"]', "services.web.command[0]"],
+    ['["serve", "nu"]', "services.web.command[1]"],
+    ["xonsh start", "services.web.command"],
+  ])("refuses a versioned shell or one the old list lacked, as a source written now (issue #457): %s", (command, path) => {
+    expectRefused(run(web(`command: ${command}`)), `refused COMMAND_REFUSED ${path}`);
+  });
+
+  it("keeps a program whose name only starts with the name of a shell", () => {
+    expect(serviceOf(run(web('command: ["shasum", "nuxt", "rclone", "envoy", "python3"]'))).command).toEqual(["shasum", "nuxt", "rclone", "envoy", "python3"]);
+  });
+
   it("drops an empty command", () => {
     for (const command of ['""', "[]"]) {
       const result = run(web(`command: ${command}`));
