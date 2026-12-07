@@ -48,13 +48,10 @@ export default async function EditAppTemplatePage({
 
   return (
     <div className="space-y-6">
+      {/* The same form as the site template's edit page: saving makes a new version, so the title says so. */}
       <PageHeader
-        title={template.name}
-        subtitle={
-          <>
-            <span className="font-mono">{template.slug}</span> · {format(t.versionLabel, { n: version.versionNumber })}
-          </>
-        }
+        title={format(m.admin.templates.editor.versionTitle, { name: template.name })}
+        subtitle={format(m.admin.templates.editor.baseVersion, { version: version.versionNumber })}
       />
       {!version.valid && (
         <Alert variant="warn" role="status">

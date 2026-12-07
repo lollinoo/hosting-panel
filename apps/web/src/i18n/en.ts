@@ -2310,6 +2310,7 @@ export const en: Messages = {
         actionsFor: "Actions for {name}",
         enabledHint: "Customers see it when they create an application. Existing ones do not change.",
         editDetails: "Edit name and description",
+        editDetailsButton: "Edit details",
         name: "Name",
         description: "Description",
         save: "Save",

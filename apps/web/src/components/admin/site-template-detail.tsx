@@ -163,7 +163,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
                 onClick={() => { setName(template.name); setDescription(template.description ?? ""); setNotice(null); setEditing(true); }}
               >
                 <Edit />
-                {t.editDetails}
+                {t.editDetailsButton}
               </Button>
               {canArchive(template) && (
                 <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>

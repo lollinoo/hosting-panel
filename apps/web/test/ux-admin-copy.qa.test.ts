@@ -59,6 +59,7 @@ const NEW_KEYS: [string, string, string][] = [
   ["admin.sites.colKind", "Tipo", "Kind"],
   ["admin.sites.stacksLoadError", "Non è stato possibile caricare le applicazioni multi-servizio. Ricarica la pagina tra un minuto.", "The multi-service applications could not be loaded. Reload the page in a minute."],
   ["admin.sites.stacksTruncated", "Sono mostrate solo le prime 200 applicazioni multi-servizio.", "Only the first 200 multi-service applications are shown."],
+  ["admin.templates.detail.editDetailsButton", "Modifica dettagli", "Edit details"],
   ["admin.appTemplates.detail.editDetails", "Modifica nome, descrizione e categoria", "Edit name, description and category"],
   ["admin.appTemplates.detail.editDetailsButton", "Modifica dettagli", "Edit details"],
   ["admin.templates.editor.newSubtitle", "Dagli un nome e scrivi la definizione: creandolo salvi il modello con la sua prima versione.", "Name it and write its definition: creating it saves the template with its first version."],

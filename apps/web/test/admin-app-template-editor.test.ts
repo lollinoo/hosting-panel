@@ -1020,9 +1020,10 @@ describe("application template editor pages", () => {
   it("edit: loads the template and its default version, and seeds that source", async () => {
     const out = await render(editPage());
     expect(paths()).toEqual(["v1/me", "v1/admin/app-templates/atpl_notes", "v1/admin/app-templates/atpl_notes/versions/atv_notes_2"]);
-    expect(out).toMatch(/<h1[^>]*>Notes<\/h1>/);
-    expect(out).toContain(format(t.versionLabel, { n: 2 }));
-    expect(out).toContain(">notes<");
+    // The header is the site template's edit form: the title says saving makes a new version, the subtitle names the base.
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${format(en.admin.templates.editor.versionTitle, { name: "Notes" })}</h1>`));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(format(en.admin.templates.editor.baseVersion, { version: 2 })));
+    expect(out.indexOf(format(en.admin.templates.editor.baseVersion, { version: 2 }))).toBeLessThan(out.indexOf("# notes v2"));
     expect(out).not.toContain(t.back);
     expect(out).toContain("# notes v2");
     expect(out).toContain(t.editor.makeDefault);
@@ -1150,7 +1151,10 @@ describe("application template editor pages", () => {
   it("both pages speak Italian", async () => {
     getRequestLocale.mockResolvedValue("it");
     expect(await render(NewAppTemplatePage(), itMsgs)).toContain(itMsgs.admin.appTemplates.create);
+    expect(await render(NewAppTemplatePage(), itMsgs)).toContain(itMsgs.admin.appTemplates.editor.newSubtitle);
     const out = await render(editPage(), itMsgs);
     expect(out).toContain(itMsgs.admin.appTemplates.editor.save);
+    expect(out).toContain(format(itMsgs.admin.templates.editor.versionTitle, { name: "Notes" }));
+    expect(out).toContain(format(itMsgs.admin.templates.editor.baseVersion, { version: 2 }));
   });
 });

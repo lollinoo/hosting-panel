@@ -2335,6 +2335,7 @@ export const it = {
         actionsFor: "Azioni per {name}",
         enabledHint: "I clienti lo vedono quando creano un'applicazione. Quelle già create non cambiano.",
         editDetails: "Modifica nome e descrizione",
+        editDetailsButton: "Modifica dettagli",
         name: "Nome",
         description: "Descrizione",
         save: "Salva",

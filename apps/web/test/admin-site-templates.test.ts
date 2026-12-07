@@ -199,9 +199,9 @@ describe("SiteTemplateDetail", () => {
         [m.admin.templates.col.sites, "3"],
       ])
         expect(panel).toMatch(new RegExp(`<dt[^>]*>${label}</dt><dd[^>]*>${value}</dd>`));
-      expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.editDetails}</button>`));
+      expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.editDetailsButton}</button>`));
       expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.archive}</button>`));
-      expect(panel.indexOf(t.editDetails)).toBeLessThan(panel.indexOf(t.archive));
+      expect(panel.indexOf(t.editDetailsButton)).toBeLessThan(panel.indexOf(t.archive));
       expect(out).not.toContain(t.builtInNotice);
       expect(out).not.toContain(t.archivedNotice);
     }
@@ -301,7 +301,7 @@ describe("SiteTemplateDetail", () => {
     expect(panel.indexOf(en.admin.templates.detail.enabledHint)).toBeLessThan(panel.indexOf(en.admin.templates.detail.builtInNotice));
     expect(panel.indexOf(en.admin.templates.detail.builtInNotice)).toBeLessThan(panel.indexOf("<dl"));
     expect(out).not.toContain(`</svg>${en.admin.templates.detail.archive}</button>`);
-    expect(out).toContain(`</svg>${en.admin.templates.detail.editDetails}</button>`);
+    expect(out).toContain(`</svg>${en.admin.templates.detail.editDetailsButton}</button>`);
     expect(out).toContain(en.admin.templates.status.builtIn);
   });
 
@@ -310,7 +310,7 @@ describe("SiteTemplateDetail", () => {
       const t = m.admin.templates.detail;
       const out = mount(detail(ARCHIVED), m, locale);
       expect(out).toMatch(new RegExp(`<div role="note"[^>]*><div[^>]*>${t.archivedNotice}</div></div>`));
-      for (const label of [t.archive, t.editDetails, t.newVersion, t.enabledLabel, t.withdraw]) expect(out).not.toContain(`>${label}<`);
+      for (const label of [t.archive, t.editDetailsButton, t.newVersion, t.enabledLabel, t.withdraw]) expect(out).not.toContain(`>${label}<`);
       expect(out).not.toContain('href="/admin/templates/stpl_old/edit"');
       // The only buttons left are the three dots of a row.
       for (const button of out.match(/<button[^>]*>/g) ?? []) expect(button).toContain('aria-haspopup="menu"');
@@ -397,7 +397,7 @@ describe("SiteTemplateDetail details dialog", () => {
     expect(els(detailsDialog(ok.tree).props.children).some((e) => e.props.role === "alert")).toBe(false);
     const refused = { 1: { ok: false, text: "No" }, 2: true };
     const reopen = callHooks(SiteTemplateDetail, props(), en, refused);
-    (button(reopen.tree, t.editDetails).props.onClick as () => void)();
+    (button(reopen.tree, t.editDetailsButton).props.onClick as () => void)();
     expect(reopen.sets).toEqual(expect.arrayContaining([[1, null], [2, true]]));
     const cancel = callHooks(SiteTemplateDetail, props(), en, refused);
     (button(detailsDialog(cancel.tree), t.cancel).props.onClick as () => void)();
