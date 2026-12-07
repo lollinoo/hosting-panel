@@ -64,7 +64,7 @@ import { POST as adminTest } from "@/app/api/admin/notifications/channels/[chann
 import { GET as orgGet } from "@/app/api/bff/orgs/[orgId]/notifications/route";
 import { PUT as orgPut, DELETE as orgDelete } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/route";
 import { POST as orgTest } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/test/route";
-import AdminNotificationsPage from "@/app/admin/notifications/page";
+import AdminNotificationsPage, { generateMetadata as adminNotificationsTitle } from "@/app/admin/notifications/page";
 import AccountNotificationsPage, { generateMetadata as notificationsTitle } from "@/app/(customer)/account/notifications/page";
 import CustomerGroupLayout from "@/app/(customer)/layout";
 import { AccountMenu } from "@/components/layout/account-menu";
@@ -513,6 +513,8 @@ describe("notification settings", () => {
   });
 });
 
+const tagsOf = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>][^>]*>(.*?)</${tag}>`, "g"))].map((x) => x[1]!.replace(/<[^>]*>/g, ""));
+
 /** The customer's page as the router serves it: its content inside the shared layout of the customer's pages. */
 const customerPage = async () => CustomerGroupLayout({ children: await AccountNotificationsPage() });
 
@@ -529,6 +531,37 @@ describe("notification pages", () => {
     const broken = html(en, await AdminNotificationsPage());
     expect(broken).toContain(en.errors.generic);
     expect(broken).not.toContain(en.notifications.deliveries.title);
+  });
+
+  it("the administrator's page has the page header, with no width wrapper or heading of its own, and is titled in its tab", async () => {
+    session.activeConsole = "admin";
+    session.user = { name: "Root", isServerAdmin: true, mustChangePassword: false };
+    for (const [code, m] of [["en", en], ["it", itMsgs]] as const) {
+      locale.current = code;
+      answer({ [ADMIN]: ok(settings()) });
+      const h = html(m, await AdminNotificationsPage());
+      expect(tagsOf(h, "h1")).toEqual([m.notifications.title]);
+      expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${m.admin.notifications.intro}</p>`);
+      expect(h).toMatch(/^<div class="space-y-6"><header/);
+      expect(h).not.toContain("max-w-3xl");
+      expect(h).not.toContain("text-2xl");
+      // The channels follow the header, as the customer's page has them.
+      expect(tagsOf(h, "h2")).toEqual([m.notifications.email.title, m.notifications.webhook.title, m.notifications.telegram.title, m.notifications.deliveries.title]);
+    }
+    locale.current = "en";
+    expect(await adminNotificationsTitle()).toEqual({ title: { absolute: "Notifications - Hosting Panel" } });
+    locale.current = "it";
+    expect(await adminNotificationsTitle()).toEqual({ title: { absolute: "Notifiche - Hosting Panel" } });
+    locale.current = "en";
+  });
+
+  it("the administrator's page keeps the header when the settings cannot be read", async () => {
+    session.activeConsole = "admin";
+    session.user = { name: "Root", isServerAdmin: true, mustChangePassword: false };
+    answer({ [ADMIN]: fail(500, "INTERNAL_ERROR") });
+    const h = html(en, await AdminNotificationsPage());
+    expect(tagsOf(h, "h1")).toEqual([en.notifications.title]);
+    expect(h).toContain(en.errors.generic);
   });
 
   it("the customer's page reads the settings of the customer's own account", async () => {
