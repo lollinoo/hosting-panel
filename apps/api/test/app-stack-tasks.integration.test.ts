@@ -246,10 +246,10 @@ describe("tasks of an application (ADR-0042)", () => {
     expect(shown.raw).not.toMatch(/exitCode|exit_code/);
     expect((await list(stackId)).body.data.tasks[0].lastRun).toMatchObject({ id: runId, status: "succeeded" });
 
-    // A retry with the same key answers the same run and starts nothing.
+    // A retry with the same key answers the same run and starts nothing, and says it is the earlier request again.
     const replay = await run(stackId, "save", key);
     expect(replay.status, replay.raw).toBe(202);
-    expect(replay.body.data).toEqual({ runId, operationId, status: "succeeded" });
+    expect(replay.body.data).toEqual({ runId, operationId, status: "succeeded", idempotentReplay: true });
     await worker.processPendingOnce();
     expect(taskCalls(stackId)).toHaveLength(1);
     expectRefusal(await run(stackId, "count", key), 409, "IDEMPOTENCY_CONFLICT");

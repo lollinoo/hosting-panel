@@ -3758,6 +3758,7 @@ x-hp-ingress:
         "The database is stopped for the duration of the copy, and the applications connected to it cannot reach it. At the end it starts again by itself; if it is already stopped, it stays stopped.",
       createConfirm: "Create the backup",
       starting: "Starting…",
+      alreadyAccepted: "Your earlier request was already accepted.",
       unavailable: {
         not_available: "Backups are not available on this server. If you need them, contact your hosting provider.",
         no_destination:
@@ -3940,6 +3941,7 @@ x-hp-ingress:
         forbidden: "You are not allowed to run tasks on this application.",
       },
       accepted: "Task started.",
+      alreadyAccepted: "Your earlier request was already accepted.",
       step: "Running the task",
       saved: "Schedule saved.",
       schedule: {

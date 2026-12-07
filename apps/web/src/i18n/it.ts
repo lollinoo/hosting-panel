@@ -3786,6 +3786,7 @@ x-hp-ingress:
         "Il database viene fermato per la durata della copia e le applicazioni collegate non riescono a raggiungerlo. Alla fine riparte da solo; se è già fermo, resta fermo.",
       createConfirm: "Crea il backup",
       starting: "Avvio…",
+      alreadyAccepted: "La tua richiesta precedente era già stata accettata.",
       unavailable: {
         not_available: "Su questo server i backup non sono disponibili. Se ti servono, contatta il tuo fornitore di hosting.",
         no_destination:
@@ -3969,6 +3970,7 @@ x-hp-ingress:
         forbidden: "Non hai il permesso di eseguire le attività di questa applicazione.",
       },
       accepted: "Attività avviata.",
+      alreadyAccepted: "La tua richiesta precedente era già stata accettata.",
       step: "Esecuzione dell'attività",
       saved: "Programmazione salvata.",
       schedule: {
