@@ -77,6 +77,15 @@ export function appStackReadRefusalText(m: Messages, status: number, body: unkno
   return errorMessage(m, typeof code === "string" && code !== "" ? code : status === 401 ? "UNAUTHENTICATED" : "PERMISSION_DENIED");
 }
 
+/**
+ * Whether an accepted answer is the earlier request's own again: the API knew the Idempotency-Key, queued nothing and says so
+ * in the answer's `data` (`idempotentReplay`). Only the backup, the restore and the task run answer so (issue #460).
+ */
+export function wasReplay(answer: unknown): boolean {
+  const data = (answer as { data?: unknown } | null | undefined)?.data;
+  return typeof data === "object" && data !== null && (data as { idempotentReplay?: unknown }).idempotentReplay === true;
+}
+
 /** An install, upgrade or rollback: an address being removed holds it until the routes are refreshed or withdrawn, which a failed application needs a restart or a stop for, unlike a change of that address (issue #112). */
 export function appStackChangeRefusalText(m: Messages, code: string, reason?: string, status?: AppStackStatus): string {
   return reason === "address_removing" ? m.apps.reasons.versionAddressRemoving : appStackRefusalText(m, code, reason, status);

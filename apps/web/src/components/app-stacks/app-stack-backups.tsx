@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   APP_STACK_PRE_RESTORE_BACKUPS_KEPT,
@@ -24,7 +24,7 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
-import { appStackBackupProblemText, appStackRefusalText, appStackRestoreRefusalText } from "./app-stack-view";
+import { appStackBackupProblemText, appStackRefusalText, appStackRestoreRefusalText, wasReplay } from "./app-stack-view";
 
 export const APP_STACK_BACKUP_STATUS_TONE: Readonly<Record<AppStackBackupDto["status"], Tone>> = {
   running: "busy",
@@ -129,6 +129,15 @@ export function AppStackBackups({
   // After the state above: the hook order, and so the slots a test presets, stay as they were.
   const timeText = useTimeText(locale);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  // The earlier request was already accepted (a replay): said beside the list, where the dialog that asked is gone.
+  const [notice, setNotice] = useState<string | null>(null);
+  // The API replays a key it knows forever, so a key kept after a lost reply serves only a retry the page has not moved on
+  // from: once the status or the list shows work done (a backup that began or ended, a restore that ended), the next
+  // request is a new one and sends a new key (issue #460). The same list again, as a refresh gives it, changes nothing.
+  const progress = backups?.backups.map((b) => `${b.id}.${b.status}.${b.restore?.status ?? ""}`).join(" ") ?? "";
+  useEffect(() => {
+    keys.current = {};
+  }, [status, progress]);
 
   if (backups === null) return <p className={muted}>{m.apps.detail.sectionError}</p>;
   // Nothing to list and nothing to offer: one sentence says why.
@@ -160,6 +169,7 @@ export function AppStackBackups({
   }
 
   async function send(name: string, url: string, body: object) {
+    if (notice !== null) setNotice(null);
     setBusy(true);
     setError(null);
     const sent = await keyedSend(keys.current, csrfToken, name, "POST", url, body);
@@ -170,6 +180,7 @@ export function AppStackBackups({
     }
     setCreating(false);
     setRestoring(null);
+    if (wasReplay(sent.data)) setNotice(t.alreadyAccepted);
     router.refresh();
   }
 
@@ -217,6 +228,11 @@ export function AppStackBackups({
         {line !== null && (
           <p id="app-backup-block" className={muted}>
             {line}
+          </p>
+        )}
+        {notice !== null && (
+          <p role="status" className="text-sm">
+            {notice}
           </p>
         )}
       </div>

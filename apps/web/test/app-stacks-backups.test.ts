@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   APP_STACK_BACKUP_KINDS,
   APP_STACK_BACKUP_SKIP_REASONS,
@@ -143,10 +143,18 @@ const dateOf = (m: Messages, iso: string) =>
   }).format(new Date(iso));
 
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-/** Calls the component once with stand-in hooks; `state` presets useState slots by index: 0 creating, 1 restoring, 2 typed, 3 busy, 4 error. */
-function callHooks<P>(C: (p: P) => ReactNode, p: P, m: Messages = en, state: Record<number, unknown> = {}) {
+/** An effect as the component asked for it: what to run, and the dependencies React compares between two renders. */
+type Effect = { run: () => unknown; deps: readonly unknown[] | undefined };
+/**
+ * Calls the component once with stand-in hooks; `state` presets useState slots by index: 0 creating, 1 restoring,
+ * 2 typed, 3 busy, 4 error, 5 the time text, 6 the schedule's error, 7 the notice of a replay. `refs` keeps the
+ * useRef objects from one call to the next, as a mounted component does; `effects` lists what it asked to run.
+ */
+function callHooks<P>(C: (p: P) => ReactNode, p: P, m: Messages = en, state: Record<number, unknown> = {}, refs: Array<{ current: unknown }> = []) {
   let s = 0;
+  let r = 0;
   const sets: Array<[number, unknown]> = [];
+  const effects: Effect[] = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
   const prev = internals.H;
   internals.H = {
@@ -154,12 +162,12 @@ function callHooks<P>(C: (p: P) => ReactNode, p: P, m: Messages = en, state: Rec
       const k = s++;
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
-    useRef: (v: unknown) => ({ current: v }),
-    useEffect: () => undefined,
+    useRef: (v: unknown) => (refs[r++] ??= { current: v }),
+    useEffect: (run: () => unknown, deps?: readonly unknown[]) => void effects.push({ run, deps }),
     useContext: () => ctx,
   };
   try {
-    return { out: C(p), sets };
+    return { out: C(p), sets, effects };
   } finally {
     internals.H = prev;
   }
@@ -727,6 +735,135 @@ describe("backups of an application: restoring one", () => {
     const names = keyedSend.mock.calls.map(([, , name]) => name);
     expect(names).toEqual(["create", `restore:${GOOD.id}`, `restore:${PARTIAL.id}`]);
     expect(new Set(names).size).toBe(3);
+  });
+});
+
+describe("a request after a lost reply (issue #460)", () => {
+  afterEach(() => keyedSend.mockReset());
+  /**
+   * One mounted panel: the refs live on from render to render, and an effect runs on the first render and whenever its
+   * dependencies changed, as React does. `keyedSend` keeps a key after a lost reply and drops it after an answer, as
+   * the real one; `used` lists the key of every send.
+   */
+  function mounted() {
+    const refs: Array<{ current: unknown }> = [];
+    const used: string[] = [];
+    let reply: unknown = { ok: false, code: "" };
+    keyedSend.mockImplementation(async (keys: Record<string, string>, _csrf: string, name: string) => {
+      used.push((keys[name] ??= `key-${used.length}`));
+      if ((reply as { ok: boolean }).ok) delete keys[name];
+      return reply;
+    });
+    let shown: Array<readonly unknown[] | undefined> | null = null;
+    const render = (over: Parameters<typeof props>[0] = {}, state: Record<number, unknown> = {}) => {
+      const called = callHooks(AppStackBackups, props(over), en, state, refs);
+      called.effects.forEach((e, i) => {
+        const before = shown?.[i];
+        if (shown === null || e.deps === undefined || before === undefined || e.deps.some((d, j) => !Object.is(d, before[j]))) e.run();
+      });
+      shown = called.effects.map((e) => e.deps);
+      return called;
+    };
+    return { render, used, answer: (r: unknown) => void (reply = r) };
+  }
+  const create = (page: ReturnType<typeof mounted>, over: Parameters<typeof props>[0] = {}) => submit(forms(page.render(over, { 0: true }).out)[0]);
+  const restore = (page: ReturnType<typeof mounted>, over: Parameters<typeof props>[0] = {}) =>
+    submit(forms(page.render({ backups: list(GOOD), ...over }, { 1: GOOD.id, 2: NAME }).out)[1]);
+  const moved = [
+    ["a new backup is the newest", { backups: list(RUNNING, GOOD) }],
+    ["the newest backup is no longer running", { backups: list(backup({ ...GOOD, status: "failed", problem: "timeout" })) }],
+    ["the application has another status", { status: "stopped" as AppStackStatus }],
+    ["a restore of a backup ended", { backups: list(backup({ restore: { status: "succeeded", problem: null, at: NOW } })) }],
+  ] as const;
+
+  it("a retry right after a lost reply sends the same key, for a backup and for a restore", async () => {
+    const page = mounted();
+    await create(page);
+    await create(page);
+    expect(page.used).toHaveLength(2);
+    expect(page.used[1]).toBe(page.used[0]);
+    await restore(page);
+    await restore(page);
+    expect(page.used).toHaveLength(4);
+    expect(page.used[3]).toBe(page.used[2]);
+    expect(page.used[2]).not.toBe(page.used[0]);
+  });
+
+  it.each(moved)("a backup asked again once %s sends a key of its own, not the one the page kept", async (_what, over) => {
+    const page = mounted();
+    await create(page);
+    await create(page, over);
+    expect(page.used).toHaveLength(2);
+    expect(page.used[1]).not.toBe(page.used[0]);
+    // The key sent again is kept once more for a retry of it.
+    await create(page, over);
+    expect(page.used[2]).toBe(page.used[1]);
+  });
+
+  it.each(moved)("a restore asked again once %s sends a key of its own, not the one the page kept", async (_what, over) => {
+    const page = mounted();
+    await restore(page);
+    await restore(page, over);
+    expect(page.used).toHaveLength(2);
+    expect(page.used[1]).not.toBe(page.used[0]);
+    await restore(page, over);
+    expect(page.used[2]).toBe(page.used[1]);
+  });
+
+  it("a restore keeps one key per backup, and a refresh that changes nothing keeps them", async () => {
+    const page = mounted();
+    await restore(page, { backups: list(GOOD, PARTIAL) });
+    await submit(forms(page.render({ backups: list(GOOD, PARTIAL) }, { 1: PARTIAL.id, 2: NAME }).out)[1]);
+    await restore(page, { backups: list(GOOD, PARTIAL) });
+    expect(page.used).toHaveLength(3);
+    expect(page.used[2]).toBe(page.used[0]);
+    expect(page.used[1]).not.toBe(page.used[0]);
+  });
+
+  it.each(locales)("%s: a reply that says the earlier request was already accepted says so, and reads the page again", async (_n, m) => {
+    for (const [dialog, state] of [
+      [0, { 0: true }],
+      [1, { 1: GOOD.id, 2: NAME }],
+    ] as const) {
+      router.refresh.mockClear();
+      keyedSend.mockResolvedValue({ ok: true, data: { data: { operationId: "op_9", idempotentReplay: true } } });
+      const { out, sets } = run({}, m, state);
+      await submit(forms(out)[dialog]);
+      expect(sets, `dialog ${dialog}`).toContainEqual([7, m.apps.backups.alreadyAccepted]);
+      expect(sets.at(-1), `dialog ${dialog}`).toEqual([7, m.apps.backups.alreadyAccepted]);
+      expect(sets).not.toContainEqual([4, expect.anything()]);
+      expect(router.refresh).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("an answer that is not a replay says nothing of one", async () => {
+    for (const data of [{ data: { operationId: "op_9" } }, { data: { operationId: "op_9", idempotentReplay: false } }, {}, null, "x"]) {
+      keyedSend.mockResolvedValue({ ok: true, data });
+      const { out, sets } = run({}, en, { 0: true });
+      await submit(forms(out)[0]);
+      expect(sets.filter(([k]) => k === 7), JSON.stringify(data)).toEqual([]);
+    }
+  });
+
+  it("the sentence is shown as a status outside the dialogs, and asking again clears it", async () => {
+    const t = en.apps.backups;
+    const { out, markup } = run({}, en, { 7: t.alreadyAccepted });
+    expect(markup).toContain(t.alreadyAccepted);
+    expect(els(out).filter((e) => e.type === "p" && e.props.role === "status" && textOf(e) === t.alreadyAccepted)).toHaveLength(1);
+    expect(run({}, en).markup).not.toContain(t.alreadyAccepted);
+    keyedSend.mockResolvedValue({ ok: false, code: "" });
+    const again = run({}, en, { 0: true, 7: t.alreadyAccepted });
+    await submit(forms(again.out)[0]);
+    expect(again.sets[0]).toEqual([7, null]);
+  });
+
+  it("the sentence is in both languages, in customer words, and the English one is the agreed one", () => {
+    expect(en.apps.backups.alreadyAccepted).toBe("Your earlier request was already accepted.");
+    for (const [, m] of locales) {
+      expect(m.apps.backups.alreadyAccepted.length).toBeGreaterThan(0);
+      expect(m.apps.backups.alreadyAccepted).not.toMatch(/idempoten|\bkey\b|chiave|replay/i);
+    }
+    expect(itMsgs.apps.backups.alreadyAccepted).not.toBe(en.apps.backups.alreadyAccepted);
   });
 });
 
