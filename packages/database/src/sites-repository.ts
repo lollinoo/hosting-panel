@@ -80,7 +80,8 @@ export interface MoveSiteInput {
  * under the new AAD, all its operations including a running one) in one transaction. Refused with
  * CERTIFICATE_IN_USE (T9) while a domain uses a manual certificate or a manual certificate of another organization
  * covers one of its hostnames, and with QUOTA_EXCEEDED (SiteLimitReachedError) when the destination is at its site limit.
- * Lock order: destination organization row, then site row, then the TLS publish state, then the site's domain rows.
+ * Lock order: destination organization row, then site row, then the site's domain rows (`assertSiteMovable`), then the
+ * TLS publish state (`assertNoForeignManualCoverage`).
  */
 export async function moveSiteToOrganizationTransactional(
   db: HostingPanelDatabase,
