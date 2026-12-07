@@ -379,6 +379,42 @@ describe("rendered values", () => {
     if (!result.ok) expect(summary(result.errors)).toEqual([{ path: "parameters.mode", code: "PARAM_VALUE_ARGV_UNSAFE", reason: "STACK_PARAMETER_INVALID" }]);
   });
 
+  // The program of a command (its first item) is never a parameter: the validator refuses a placeholder there in every
+  // version, and the compiler validates the source again each time, so the name rule of a program has no customer value to
+  // judge (issue #485). Only the items after it are filled from a value, and those keep the exact names.
+  describe("a parameter as the program of a command (issue #485)", () => {
+    const programSource = edit(withParameters(stringParameter("shell", "app-run")), '"serve"', '"${shell}"');
+    const refused = [{ path: "services.app.command[0]", code: "ARGV_EXECUTABLE_PLACEHOLDER", reason: "STACK_TEMPLATE_INVALID" }];
+
+    it.each<readonly [value: string, held: string | null]>([
+      ["bash5", null],
+      ["bash-5.2", null],
+      ["pwsh", null],
+      ["app-run", null],
+      ["bash5", "bash5"],
+      ["bash6", "bash5"],
+    ])("refuses the value %j (held %j) before it is read: the program takes no placeholder", (value, held) => {
+      const change = { source: programSource, parameters: [{ key: "shell", value }], ...(held === null ? {} : { held: [{ key: "shell", value: held }] }) };
+      expect(summary(issuesOf(change))).toEqual(refused);
+    });
+
+    it("refuses the placeholder in the program with no value given, as a stored version is read", () => {
+      expect(summary(issuesOf({ source: programSource }))).toEqual(refused);
+      expect(summary(issuesOf({ source: programSource, held: [{ key: "shell", value: "app-run" }] }))).toEqual(refused);
+    });
+
+    it.each<readonly [value: string, held: string | null]>([
+      ["es", null],
+      ["env.js", null],
+      ["bash5", null],
+      ["env.js", "env.js"],
+      ["es", "bash5"],
+    ])("accepts the value %j (held %j) as an item after the program: only the exact names apply there", (value, held) => {
+      const change = { source: argvSource, parameters: [{ key: "mode", value }], ...(held === null ? {} : { held: [{ key: "mode", value: held }] }) };
+      expect(planOf(change).components[1]?.argv).toEqual(["serve", "--workers", "2", value]);
+    });
+  });
+
   it.each(["docker.sock", "169.254.169.254"])("refuses the enum option %j as a whole argument", (value) => {
     const source = edit(
       withParameters('  - key: target\n    label: Target\n    type: enum\n    options: ["local", "docker.sock", "169.254.169.254"]\n    default: local\n    customer: true\n'),
