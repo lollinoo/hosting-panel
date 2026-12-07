@@ -26,7 +26,9 @@ export function AdminSearchProvider({
   const m = useMessages();
   const items = useMemo(() => adminPageItems(m, adminNavGroups(applicationTemplatesAvailable)), [m, applicationTemplatesAvailable]);
   const loadRecords = useCallback(async (): Promise<SearchRecords> => {
-    const [stacks, lists] = await Promise.all([appStacks.catch(() => NO_STACKS), loadAdminRecords()]);
+    // `appStacks` crossed from the server layout: in the browser it is React's own chunk, not a native promise, and its
+    // `then` returns nothing, so no method of it is called here. A native promise adopts it and the rest is ordinary.
+    const [stacks, lists] = await Promise.all([Promise.resolve(appStacks).catch(() => NO_STACKS), loadAdminRecords()]);
     return { items: [...stacks.items, ...lists.items], failed: stacks.failed || lists.failed };
   }, [appStacks]);
   return (

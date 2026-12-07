@@ -993,6 +993,40 @@ describe("AdminSearchProvider", () => {
     const c = await providerOf({ applicationTemplatesAvailable: false, appStacks: stacks(), children: null }).props.loadRecords!();
     expect(c.failed).toBe(false);
   });
+
+  // In the browser a promise a server component passes down is not a native one: React's Flight client hands over its own
+  // chunk, a `Promise.prototype` object whose `then` returns nothing, so `.catch` on it gives `undefined`. Only `then` is
+  // trusted here: it settles the way a thenable does and returns nothing.
+  const flightLike = (settle: (resolve: (v: SearchRecords) => void, reject: (e: unknown) => void) => void): Promise<SearchRecords> =>
+    Object.assign(Object.create(Promise.prototype), {
+      then(resolve?: (v: SearchRecords) => void, reject?: (e: unknown) => void) {
+        // `catch` inherited from Promise.prototype calls this with no `resolve`; like the real one it skips what is not given.
+        settle(resolve ?? (() => {}), reject ?? (() => {}));
+      },
+    });
+  const listsFetch = () =>
+    vi.fn(async (url: string | URL | Request) =>
+      String(url) === "/api/admin/sites"
+        ? new Response(JSON.stringify({ data: { sites: [{ id: "s1", name: "shop", primaryDomain: null, owner: null }], customers: [] } }))
+        : new Response(JSON.stringify({ data: [] })),
+    );
+
+  it("reads the stacks from a Flight-like thenable, whose then returns nothing, and keeps the lists", async () => {
+    vi.stubGlobal("fetch", listsFetch());
+    const appStacks = flightLike((resolve) => resolve({ items: [item("app:st1", "Wiki", "applications", "Example Furniture")], failed: false }));
+    expect(appStacks.catch(() => null)).toBeUndefined();
+    const records = await providerOf({ applicationTemplatesAvailable: false, appStacks, children: null }).props.loadRecords!();
+    expect(records.failed).toBe(false);
+    expect(records.items.map((i) => i.id)).toEqual(["app:st1", "site:s1"]);
+  });
+
+  it("a Flight-like thenable that rejects is a failed stacks read, and the lists stay", async () => {
+    vi.stubGlobal("fetch", listsFetch());
+    const appStacks = flightLike((_, reject) => reject(new Error("the server read threw")));
+    const records = await providerOf({ applicationTemplatesAvailable: false, appStacks, children: null }).props.loadRecords!();
+    expect(records.failed).toBe(true);
+    expect(records.items.map((i) => i.id)).toEqual(["site:s1"]);
+  });
 });
 
 describe("CustomerSearchProvider", () => {
