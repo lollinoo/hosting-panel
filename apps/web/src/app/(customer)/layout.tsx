@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import AdminLayout from "@/app/admin/layout";
-import { CustomerLayout } from "@/app/sites/customer-layout";
-import { getCustomerContext } from "@/app/sites/data";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 import { fetchServerMe } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
 

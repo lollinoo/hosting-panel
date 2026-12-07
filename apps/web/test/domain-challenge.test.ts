@@ -128,7 +128,7 @@ describe("domain challenge UI", () => {
   });
 
   it("customer page never passes challenge", () => {
-    const src = readFileSync(resolve(__dirname, "../src/app/sites/[siteId]/domains/page.tsx"), "utf8");
+    const src = readFileSync(resolve(__dirname, "../src/app/(customer)/sites/[siteId]/domains/page.tsx"), "utf8");
     expect(src).not.toContain("challenge=");
   });
 });

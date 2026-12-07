@@ -15,7 +15,7 @@ const session = vi.hoisted(() => ({
   user: { name: "Someone", isServerAdmin: false, mustChangePassword: false },
 }));
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -53,9 +53,9 @@ import { I18nProvider } from "@/i18n/provider";
 import AccountPage from "@/app/(customer)/account/page";
 import AccountNotificationsPage from "@/app/(customer)/account/notifications/page";
 import CustomerGroupLayout from "@/app/(customer)/layout";
-import SitesLayout from "@/app/sites/layout";
-import SiteLayout from "@/app/sites/[siteId]/layout";
-import { CustomerLayout } from "@/app/sites/customer-layout";
+import SitesLayout from "@/app/(customer)/sites/layout";
+import SiteLayout from "@/app/(customer)/sites/[siteId]/layout";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 import { CustomerSwitcher } from "@/components/customer/account-switcher";
 import { CustomerSidebarNav } from "@/components/customer/customer-sidebar";
 import { unknownSiteNav } from "@/components/customer/site-nav";

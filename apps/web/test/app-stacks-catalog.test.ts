@@ -8,7 +8,7 @@ const nav = vi.hoisted(() => ({ pathname: "/apps", params: {} as Record<string, 
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf", user: { isServerAdmin: false } }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -32,7 +32,7 @@ import CustomerGroupLayout from "@/app/(customer)/layout";
 import AppsNotFound from "@/app/(customer)/apps/not-found";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
-import SitesLayout from "@/app/sites/layout";
+import SitesLayout from "@/app/(customer)/sites/layout";
 import { CustomerSearchProvider } from "@/components/customer/customer-search";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
 import { AppCatalog, categoryLabel, filterCatalog } from "@/components/app-stacks/app-catalog";

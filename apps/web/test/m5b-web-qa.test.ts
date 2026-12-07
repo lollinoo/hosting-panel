@@ -519,7 +519,7 @@ describe("5. the customer's side did not change", () => {
   const sections = [...ui.match(/const sections = \[([^\]]*)\]/)![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
 
   it("ui-copy's scan reads the M5b customer files and the site section, and its own regex catches planted words", () => {
-    for (const f of ["app/sites/[siteId]/logs/page.tsx", "components/customer/site-logs.tsx"]) {
+    for (const f of ["app/(customer)/sites/[siteId]/logs/page.tsx", "components/customer/site-logs.tsx"]) {
       expect(fs.existsSync(path.join(WEB, "src", f)), f).toBe(true);
       expect(dirs.some((d) => f.startsWith(`${d}/`)), f).toBe(true);
     }
@@ -553,7 +553,7 @@ describe("5. the customer's side did not change", () => {
     const admin = /systemctl|journalctl|sudo |hp-(api|web|docker|host|break)|hp_[a-z]|Health page|pagina Stato|Logs page|pagina Log\b|break-glass|executor|esecutore/i;
     for (const m of [en, itMsgs]) for (const s of sections) expect(JSON.stringify((m as Record<string, unknown>)[s]), s).not.toMatch(admin);
     // The viewer picks admin texts only on the admin flag; the customer page passes none.
-    expect(read("apps/web/src/app/sites/[siteId]/logs/page.tsx")).not.toMatch(/\badmin\b/);
+    expect(read("apps/web/src/app/(customer)/sites/[siteId]/logs/page.tsx")).not.toMatch(/\badmin\b/);
   });
 
   it("the two replaced tooMany sentences: no forbidden word, no organisation, no count of other sites' actions", () => {

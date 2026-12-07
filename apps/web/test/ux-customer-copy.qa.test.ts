@@ -13,7 +13,7 @@ const lang = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => lang.current }));
@@ -47,7 +47,7 @@ import { format, type Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
-import { CustomerLayout } from "@/app/sites/customer-layout";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 
 const DICT = { en, it: itMsgs } as const;
 const LOCALES = ["it", "en"] as const;
@@ -408,13 +408,13 @@ describe("rendered screens use one name, in both languages", () => {
 describe("no jargon in the source of the new files", () => {
   const src = path.resolve(__dirname, "../src");
   const FILES = [
-    "app/sites/customer-layout.tsx",
-    "app/sites/layout.tsx",
+    "app/(customer)/sites/customer-layout.tsx",
+    "app/(customer)/sites/layout.tsx",
     "app/(customer)/layout.tsx",
     "app/(customer)/apps/page.tsx",
     "app/(customer)/apps/new/page.tsx",
-    "app/sites/new/page.tsx",
-    "app/sites/page.tsx",
+    "app/(customer)/sites/new/page.tsx",
+    "app/(customer)/sites/page.tsx",
     "components/customer/site-type-cards.tsx",
     "components/customer/site-pages.ts",
     "components/customer/site-nav.ts",
@@ -446,7 +446,7 @@ describe("no jargon in the source of the new files", () => {
   });
 
   it("the removed files are gone", () => {
-    for (const f of ["app/sites/landing.ts", "components/customer/empty-sites.tsx", "components/customer/top-bar.tsx", "components/customer/site-tabs.tsx"]) {
+    for (const f of ["app/(customer)/sites/landing.ts", "components/customer/empty-sites.tsx", "components/customer/top-bar.tsx", "components/customer/site-tabs.tsx"]) {
       expect(fs.existsSync(path.join(src, f)), f).toBe(false);
     }
   });

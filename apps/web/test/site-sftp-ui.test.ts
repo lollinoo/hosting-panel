@@ -21,7 +21,7 @@ const fetchUpstream = vi.fn();
 const getServerSession = vi.fn();
 const redirect = vi.fn();
 
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: (...args: unknown[]) => getCustomerContext(...args),
   getSite: (...args: unknown[]) => getSite(...args),
 }));
@@ -41,7 +41,7 @@ vi.mock("next/navigation", () => ({
   redirect: (...args: unknown[]) => redirect(...args),
 }));
 
-import SiteSftpPage from "@/app/sites/[siteId]/files/sftp/page";
+import SiteSftpPage from "@/app/(customer)/sites/[siteId]/files/sftp/page";
 import { TempPasswordBody } from "@/components/admin/create-customer-dialog";
 import {
   AddSftpUserForm,

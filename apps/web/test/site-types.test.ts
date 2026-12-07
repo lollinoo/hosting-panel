@@ -7,7 +7,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSite: vi.fn
 const mockApi = vi.hoisted(() => ({ serverGet: vi.fn(), fetchServerSiteDomains: vi.fn(), fetchServerOrgOperations: vi.fn() }));
 
 vi.mock("@/lib/server-session", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-api", () => mockApi);
 vi.mock("@/i18n/server", () => ({ getRequestLocale: vi.fn(async () => "en") }));
 vi.mock("next/navigation", () => ({
@@ -20,8 +20,8 @@ vi.mock("next/navigation", () => ({
 
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
-import SiteLayout from "@/app/sites/[siteId]/layout";
-import SiteOverviewPage from "@/app/sites/[siteId]/page";
+import SiteLayout from "@/app/(customer)/sites/[siteId]/layout";
+import SiteOverviewPage from "@/app/(customer)/sites/[siteId]/page";
 import { sitePagesFor } from "@/components/customer/site-nav";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { WEB_SITE_TYPES, findWebSiteType } from "@/site-types";

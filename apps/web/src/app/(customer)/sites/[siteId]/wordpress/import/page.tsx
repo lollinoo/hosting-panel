@@ -1,6 +1,6 @@
 import { isWordpressSite } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { WordpressImport } from "@/components/customer/wordpress-import";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";

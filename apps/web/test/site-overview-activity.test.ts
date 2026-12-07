@@ -11,7 +11,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSite: vi.fn
 const mockApi = vi.hoisted(() => ({ serverGet: vi.fn(), fetchServerSiteDomains: vi.fn(), fetchServerOrgOperations: vi.fn() }));
 
 vi.mock("@/lib/server-session", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-api", () => mockApi);
 vi.mock("@/i18n/server", () => ({ getRequestLocale: vi.fn(async () => "en") }));
 vi.mock("next/navigation", () => ({
@@ -25,7 +25,7 @@ vi.mock("next/navigation", () => ({
 import { en } from "@/i18n/en";
 import { format } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import SiteOverviewPage from "@/app/sites/[siteId]/page";
+import SiteOverviewPage from "@/app/(customer)/sites/[siteId]/page";
 
 const render = (element: ReactElement) => renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: element }));
 

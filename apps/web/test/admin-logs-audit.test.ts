@@ -18,7 +18,7 @@ vi.mock("@/lib/server-api", () => ({
   fetchServerAdminSites: () => fetchServerAdminSites(),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
-vi.mock("@/app/sites/data", () => customer);
+vi.mock("@/app/(customer)/sites/data", () => customer);
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }), usePathname: () => "/x" }));
 // A tiny hook store so SiteLogs' state and effect survive between server renders.
 const hooks = vi.hoisted(() => ({ on: false, slots: [] as unknown[], i: 0, effects: [] as (() => void)[] }));
@@ -40,7 +40,7 @@ import { GET as panelLogs } from "@/app/api/admin/logs/[component]/route";
 import { GET as siteLogs } from "@/app/api/admin/sites/[siteId]/logs/route";
 import AdminLogsPage from "@/app/admin/logs/page";
 import AdminAuditPage from "@/app/admin/audit/page";
-import SiteLogsPage from "@/app/sites/[siteId]/logs/page";
+import SiteLogsPage from "@/app/(customer)/sites/[siteId]/logs/page";
 import { SiteLogs } from "@/components/customer/site-logs";
 import { AuditFilters } from "@/components/admin/audit-filters";
 import { I18nProvider } from "@/i18n/provider";

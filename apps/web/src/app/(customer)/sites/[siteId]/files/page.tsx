@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { FilesNotReady, FilesPanel } from "@/components/customer/files-panel";
 import { LoadError } from "@/components/shared/load-error";
 import { getMessages } from "@/i18n";

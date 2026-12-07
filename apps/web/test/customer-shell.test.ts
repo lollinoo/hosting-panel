@@ -19,7 +19,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import HomePage from "@/app/page";
-import SitesPage from "@/app/sites/page";
+import SitesPage from "@/app/(customer)/sites/page";
 
 describe("customer shell", () => {
   it("toSiteStatusView maps every SiteStatus to a known label key", () => {

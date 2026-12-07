@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getAppStacks, getSiteAddresses } from "@/lib/customer-reads";
-import { getCustomerContext, getSites } from "@/app/sites/data";
+import { getCustomerContext, getSites } from "@/app/(customer)/sites/data";
 
 export default async function AppsPage() {
   const ctx = await getCustomerContext();

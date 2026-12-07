@@ -33,13 +33,13 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
   usePathname: () => "/",
 }));
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: async () => ({ orgId: "org_1", session: { csrfToken: "csrf" } }),
   getSite: async () => ({ ok: true, data: { id: "site_1", name: "shop" } }),
 }));
 
 import AdminBackupsPage from "@/app/admin/backups/page";
-import SiteBackupsPage from "@/app/sites/[siteId]/backups/page";
+import SiteBackupsPage from "@/app/(customer)/sites/[siteId]/backups/page";
 import { RestoreBackupForm, canConfirmRestore } from "@/components/customer/restore-backup-dialog";
 import { Dialog } from "@/components/ui/dialog";
 import { statusView } from "@/lib/backup-copies";

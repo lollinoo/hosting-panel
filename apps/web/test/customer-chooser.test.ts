@@ -7,7 +7,7 @@ import type { CustomerAppTemplateSummaryDto, CustomerSiteTypeDto } from "@hostin
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -22,7 +22,7 @@ import { en } from "@/i18n/en";
 import { format } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 import NewAppPage from "@/app/(customer)/apps/new/page";
-import NewSitePage from "@/app/sites/new/page";
+import NewSitePage from "@/app/(customer)/sites/new/page";
 import { NewSite } from "@/components/customer/new-site";
 import { SiteForm, type SiteFormBody } from "@/components/customer/site-form";
 import { SiteTypeCards } from "@/components/customer/site-type-cards";

@@ -8,7 +8,7 @@ import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { optional, siteLimitOf } from "@/lib/customer-reads";
 import { fetchServerCustomerSiteTypes, fetchServerOrg, fetchServerOrgAppTemplates } from "@/lib/server-api";
-import { getCustomerContext } from "@/app/sites/data";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 
 export default async function NewAppPage() {
   const ctx = await getCustomerContext();

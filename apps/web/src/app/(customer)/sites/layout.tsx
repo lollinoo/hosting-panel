@@ -1,5 +1,5 @@
-import { getCustomerContext } from "@/app/sites/data";
-import { CustomerLayout } from "@/app/sites/customer-layout";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 
 export const dynamic = "force-dynamic";
 

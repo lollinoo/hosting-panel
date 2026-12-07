@@ -596,7 +596,7 @@ describe("7. every sentence is understood by somebody who has never seen a serve
 
   it("the customer's sentence holds no forbidden word and no admin text of M5c is in a customer section", () => {
     for (const m of [en, itMsgs]) expect(m.site.manage.phpStopped).not.toMatch(/docker|container|image|immagine|network|rete|volume|revision|revisione/i);
-    const customer = [...walk("src/components/customer"), ...walk("src/app/sites"), ...walk("src/app/account"), ...walk("src/app/(customer)/account")];
+    const customer = [...walk("src/components/customer"), ...walk("src/app/(customer)/sites"), ...walk("src/app/account"), ...walk("src/app/(customer)/account")];
     expect(customer.length).toBeGreaterThan(5);
     for (const f of customer) expect(read(f), f).not.toMatch(/admin\.terminal|health\.restart|\/api\/admin\/(terminal|panel-containers|operations)|\/api\/admin\/sites\/[^`"]*\/(terminal|restart)|RestartButton|RestartForm|TerminalConsole/);
   });
@@ -770,7 +770,7 @@ describe("10. the customer's side did not change, except Change version", () => 
     });
 
     it("the site page hands the list of the answer to the component", () => {
-      expect(read("src/app/sites/[siteId]/page.tsx")).toMatch(/<SiteActions[^>]*phpVersions=\{site\.phpVersions\}/);
+      expect(read("src/app/(customer)/sites/[siteId]/page.tsx")).toMatch(/<SiteActions[^>]*phpVersions=\{site\.phpVersions\}/);
     });
 
     const refused = async (m: Messages, status: number, body: unknown) => {

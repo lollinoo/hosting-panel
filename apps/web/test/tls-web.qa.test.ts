@@ -29,12 +29,12 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
   usePathname: () => "/",
 }));
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: async () => ({ orgId: "o1", session: { csrfToken: "csrf" }, capabilities: { manualTlsCertificatesAvailable: true } }),
   getSite: async () => ({ ok: true, data: { id: "s1" } }),
 }));
 
-import SiteDomainsPage from "@/app/sites/[siteId]/domains/page";
+import SiteDomainsPage from "@/app/(customer)/sites/[siteId]/domains/page";
 import AdminSiteDomainsPage from "@/app/admin/sites/[siteId]/domains/page";
 import AdminCertificatesPage from "@/app/admin/certificates/page";
 import { CertificatePill } from "@/components/customer/certificate-pill";

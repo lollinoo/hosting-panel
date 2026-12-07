@@ -34,8 +34,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/sites",
 }));
 
-import { getCustomerContext, getSite } from "@/app/sites/data";
-import SitesLayout from "@/app/sites/layout";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
+import SitesLayout from "@/app/(customer)/sites/layout";
 import AdminSitesPage from "@/app/admin/sites/page";
 import { POST as openSupport } from "@/app/api/admin/sites/[siteId]/support-access/route";
 import { DELETE as leaveSupport } from "@/app/api/admin/support-access/route";
@@ -155,7 +155,7 @@ describe("sites layout", () => {
 
 describe("sites not-found page", () => {
   it("renders inside the sites layout: the banner stays during a visit, and only then", async () => {
-    const { default: SitesNotFound } = await import("@/app/sites/not-found");
+    const { default: SitesNotFound } = await import("@/app/(customer)/sites/not-found");
     getServerSession.mockResolvedValue(session({ isServerAdmin: true }));
     fetchServerMe.mockResolvedValue(me({ supportAccess: visit }));
     const html = render(await SitesLayout({ children: await SitesNotFound() }));

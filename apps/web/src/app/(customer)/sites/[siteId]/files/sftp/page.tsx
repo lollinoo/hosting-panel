@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { SiteSftpDto } from "@hosting-panel/contracts";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SftpAccess } from "@/components/customer/sftp-access";
 import { LoadError } from "@/components/shared/load-error";
 import { getMessages } from "@/i18n";

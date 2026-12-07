@@ -24,7 +24,7 @@ vi.mock("@/lib/upstream", () => ({
 vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: (...args: unknown[]) => getSessionFromRequest(...args),
 }));
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: (...args: unknown[]) => getCustomerContext(...args),
   getSite: (...args: unknown[]) => getSite(...args),
 }));
@@ -72,7 +72,7 @@ import {
 import { UploadList, type UploadItem } from "@/components/customer/file-uploads";
 import { FilesNotReady, FilesPanel } from "@/components/customer/files-panel";
 import { Dialog } from "@/components/ui/dialog";
-import SiteFilesPage from "@/app/sites/[siteId]/files/page";
+import SiteFilesPage from "@/app/(customer)/sites/[siteId]/files/page";
 
 const BASE_UPSTREAM = "v1/organizations/org-1/managed-sites/s1";
 const JARGON_RE =

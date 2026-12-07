@@ -10,7 +10,7 @@ const dirs = [
   "app/forgot-password",
   "app/reset-password",
   "app/account",
-  "app/sites",
+  "app/(customer)/sites",
   "app/(customer)",
   "components/auth",
   "components/account",
@@ -62,7 +62,7 @@ describe("ui copy", () => {
   it("scans the import wizard's files and catalog group, and its regex catches a planted word", () => {
     const scanned = dirs.flatMap(files).map((f) => path.relative(src, f));
     for (const f of [
-      "app/sites/[siteId]/wordpress/import/page.tsx",
+      "app/(customer)/sites/[siteId]/wordpress/import/page.tsx",
       "components/customer/wordpress-import.tsx",
       "components/customer/wordpress-import-card.tsx",
     ])

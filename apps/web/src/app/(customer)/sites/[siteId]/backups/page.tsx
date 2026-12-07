@@ -1,6 +1,6 @@
 import type { SiteBackupPolicyDto, SiteBackupsDto } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";

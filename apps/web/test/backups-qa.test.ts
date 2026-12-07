@@ -29,7 +29,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: mockSession.getServerSession,
 }));
 
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: mockCustomerData.getCustomerContext,
   getSite: mockCustomerData.getSite,
 }));
@@ -50,7 +50,7 @@ import {
   GET as customerGet,
   POST as customerPost,
 } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/backups/route";
-import SiteBackupsPage from "@/app/sites/[siteId]/backups/page";
+import SiteBackupsPage from "@/app/(customer)/sites/[siteId]/backups/page";
 import { startBackupSitesPolling } from "@/components/admin/backup-settings";
 import {
   BACKUP_POLL_INTERVAL_MS,

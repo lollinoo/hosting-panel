@@ -5,7 +5,7 @@ import { LoadError } from "@/components/shared/load-error";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerOrgAppTemplate } from "@/lib/server-api";
-import { getCustomerContext } from "@/app/sites/data";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 
 export default async function AppWizardPage({ params }: { params: Promise<{ templateId: string }> }) {
   const ctx = await getCustomerContext();
