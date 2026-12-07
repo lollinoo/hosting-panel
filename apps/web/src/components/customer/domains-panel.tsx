@@ -1,13 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminSetDomainTlsRequest, SiteDomainDto, SiteDomainsDto, TlsCertificateDto } from "@hosting-panel/contracts";
 import { SiteDomainsDtoSchema, suggestWwwPair, wwwPartner } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { CopyValue } from "@/components/app-stacks/copy-value";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -81,7 +87,6 @@ export function DomainsPanel({
   const [removing, setRemoving] = useState<SiteDomainDto | null>(null);
   const [hostname, setHostname] = useState("");
   const [www, setWww] = useState<boolean | null>(null); // null = follow the suggestion
-  const [copied, setCopied] = useState<string | null>(null);
   const router = useRouter();
   // Each accepted change starts its own follow of POLL_LIMIT_MS: the counter is in the effect's dependencies, so the
   // timer is made again, whatever the page has been doing before (issue #327). `followStopped` is the limit being reached.
@@ -184,15 +189,6 @@ export function DomainsPanel({
     return false;
   }
 
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(text);
-    } catch {
-      // the value is on screen to select by hand
-    }
-  };
-
   // Moving the main address is only offered to a name with working HTTPS, or while no name has it yet.
   const onHttp = !data.domains.some((d) => d.certificate.status === "active");
   const when = (iso: string | null) =>
@@ -273,6 +269,82 @@ export function DomainsPanel({
     void refreshCertificates();
   };
 
+  /** What sits under a row: its hint, the certificate's progress and the controls that change how it is secured. */
+  const notes = (d: SiteDomainDto, hint: string | null, offer: ReturnType<typeof evictionOffer>) => (
+    <>
+            {hint && <p className="text-caption">{hint}</p>}
+            {manualOn && d.tls.state === "applying" && (
+              <p role="status" className="text-caption">
+                {t.tls.applying}
+              </p>
+            )}
+            {manualOn && d.tls.state === "failed" && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>
+                  {t.tls.failed} {(d.tls.problem && Object.hasOwn(t.tls.problem, d.tls.problem) ? (t.tls.problem as Record<string, string>)[d.tls.problem] : t.tls.problem.other)}
+                </AlertDescription>
+              </Alert>
+            )}
+            {offer && (
+              <Alert variant="warning" role="alert">
+                <AlertDescription className="space-y-2">
+                  <p>{format(m.admin.sites.tlsEvict.offer, { host: d.hostname, name: offer.certificate.name })}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setTyped("");
+                      setPending({ domain: d, mode: "manual", certificate: offer.certificate, versionId: offer.versionId, evict: true });
+                    }}
+                  >
+                    {m.admin.sites.tlsEvict.open}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {manualOn && (
+              <TlsSource
+                d={d}
+                certificates={certificates}
+                choosing={choosing.has(d.id)}
+                disabled={busy !== null}
+                when={now}
+                onAcme={() => {
+                  if (d.tls.mode === "manual") setPending({ domain: d, mode: "acme" });
+                  else setChoosing((c) => (c.delete(d.id), new Set(c)));
+                }}
+                onManual={() => setChoosing((c) => new Set(c).add(d.id))}
+                onPick={(c) => {
+                  const v = usableVersion(c);
+                  if (v && c.id !== d.tls.certificateId) setPending({ domain: d, mode: "manual", certificate: c, versionId: v.id });
+                }}
+                onImport={(c) => setImporting({ domain: d, certificate: c })}
+              />
+            )}
+            {manualOn && d.tls.mode === "manual" ? null : challenge ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Label htmlFor={`challenge-${d.id}`}>{m.admin.sites.challenge.label}</Label>
+                <NativeSelect
+                  id={`challenge-${d.id}`}
+                  wrapperClassName="w-56"
+                  value={d.challenge}
+                  disabled={busy !== null}
+                  onChange={(e) => send(`challenge:${d.id}`, "PATCH", `${basePath}/${d.id}`, { challenge: e.target.value }, adminError)}
+                >
+                  <option value="http-01">{m.admin.sites.challenge["http-01"]}</option>
+                  <option value="dns-01" disabled={!challenge.dnsAvailable && d.challenge !== "dns-01"}>
+                    {m.admin.sites.challenge["dns-01"]}
+                  </option>
+                </NativeSelect>
+              </div>
+            ) : (
+              <p className="text-caption">{t.challenge[d.challenge]}</p>
+            )}
+    </>
+  );
+
+  const External = ACTION_ICON.external;
   return (
     <div className="space-y-6">
       {error && (
@@ -280,37 +352,6 @@ export function DomainsPanel({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.recordsTitle}</CardTitle>
-          <p className="text-sm text-muted-foreground">{t.recordsIntro}</p>
-        </CardHeader>
-        <CardContent>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-muted-foreground">
-                <th className="py-1 pr-4 font-medium">{t.type}</th>
-                <th className="py-1 pr-4 font-medium">{t.name}</th>
-                <th className="py-1 font-medium">{t.value}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.domains.map((d) => (
-                <tr key={d.id} className="border-t">
-                  <td className="py-2 pr-4">A</td>
-                  <td className="py-2 pr-4 font-mono">{d.hostname}</td>
-                  <td className="py-2">
-                    <span className="font-mono">{data.serverIpv4}</span>{" "}
-                    <Button type="button" variant="outline" size="sm" aria-label={format(t.copyFor, { host: d.hostname })} onClick={() => copy(data.serverIpv4)}>
-                      {copied === data.serverIpv4 ? t.copied : t.copy}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
 
       {followStopped && polling && (
         <Alert role="status">
@@ -330,128 +371,8 @@ export function DomainsPanel({
         </Alert>
       )}
 
-      <Card>
-        <CardContent className="divide-y p-0">
-          {data.domains.map((d) => {
-            const v = views.get(d.id)!;
-            const hint = hintText(d);
-            const canMakeMain = !d.isPrimary && (v.label === "secure" || onHttp);
-            return (
-              <div key={d.id} className="space-y-2 p-4">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-medium">{d.hostname}</span>
-                  <Badge variant={DOMAIN_TONE[v.tone]}>{t.state[v.label]}</Badge>
-                  <span className="text-sm text-muted-foreground">
-                    {d.isPrimary ? t.mainAddress : format(t.redirectsTo, { host: primary!.hostname })}
-                  </span>
-                </div>
-                {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
-                {manualOn && d.tls.state === "applying" && (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    {t.tls.applying}
-                  </p>
-                )}
-                {manualOn && d.tls.state === "failed" && (
-                  <Alert variant="destructive" role="alert">
-                    <AlertDescription>
-                      {t.tls.failed} {(d.tls.problem && Object.hasOwn(t.tls.problem, d.tls.problem) ? (t.tls.problem as Record<string, string>)[d.tls.problem] : t.tls.problem.other)}
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {challenge && manualOn && (() => {
-                  const offer = evictionOffer(d, certificates);
-                  return offer ? (
-                    <Alert variant="warning" role="alert">
-                      <AlertDescription className="space-y-2">
-                        <p>{format(m.admin.sites.tlsEvict.offer, { host: d.hostname, name: offer.certificate.name })}</p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={busy !== null}
-                          onClick={() => {
-                            setTyped("");
-                            setPending({ domain: d, mode: "manual", certificate: offer.certificate, versionId: offer.versionId, evict: true });
-                          }}
-                        >
-                          {m.admin.sites.tlsEvict.open}
-                        </Button>
-                      </AlertDescription>
-                    </Alert>
-                  ) : null;
-                })()}
-                {manualOn && (
-                  <TlsSource
-                    d={d}
-                    certificates={certificates}
-                    choosing={choosing.has(d.id)}
-                    disabled={busy !== null}
-                    when={now}
-                    onAcme={() => {
-                      if (d.tls.mode === "manual") setPending({ domain: d, mode: "acme" });
-                      else setChoosing((c) => (c.delete(d.id), new Set(c)));
-                    }}
-                    onManual={() => setChoosing((c) => new Set(c).add(d.id))}
-                    onPick={(c) => {
-                      const v = usableVersion(c);
-                      if (v && c.id !== d.tls.certificateId) setPending({ domain: d, mode: "manual", certificate: c, versionId: v.id });
-                    }}
-                    onImport={(c) => setImporting({ domain: d, certificate: c })}
-                  />
-                )}
-                {manualOn && d.tls.mode === "manual" ? null : challenge ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Label htmlFor={`challenge-${d.id}`}>{m.admin.sites.challenge.label}</Label>
-                    <select
-                      id={`challenge-${d.id}`}
-                      className="flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
-                      value={d.challenge}
-                      disabled={busy !== null}
-                      onChange={(e) => send(`challenge:${d.id}`, "PATCH", `${basePath}/${d.id}`, { challenge: e.target.value }, adminError)}
-                    >
-                      <option value="http-01">{m.admin.sites.challenge["http-01"]}</option>
-                      <option value="dns-01" disabled={!challenge.dnsAvailable && d.challenge !== "dns-01"}>
-                        {m.admin.sites.challenge["dns-01"]}
-                      </option>
-                    </select>
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">{t.challenge[d.challenge]}</p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  {canMakeMain && (
-                    <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => send(`primary:${d.id}`, "POST", `${basePath}/${d.id}/primary`)}>
-                      {t.makeMain}
-                    </Button>
-                  )}
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => send(`check:${d.id}`, "POST", `${basePath}/${d.id}/check`)}>
-                    {busy === `check:${d.id}` ? t.checking : t.checkNow}
-                  </Button>
-                  {!d.isPrimary && (
-                    <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => setRemoving(d)}>
-                      {t.remove}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </CardContent>
-      </Card>
-
-      <Alert role="note">
-        <AlertDescription>
-          {data.mail.configured && data.mail.fromAddress
-            ? format(t.mail.configured, { from: data.mail.fromAddress })
-            : t.mail.notConfigured}
-        </AlertDescription>
-      </Alert>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.addTitle}</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <Panel title={t.title}>
+        <div className="space-y-3 border-b px-5 py-4">
           <form
             className="space-y-3"
             onSubmit={async (e) => {
@@ -467,33 +388,136 @@ export function DomainsPanel({
               }
             }}
           >
-            <div className="space-y-2">
-              <Label htmlFor="domain-hostname">{t.hostname}</Label>
-              <Input id="domain-hostname" value={hostname} onChange={(e) => setHostname(e.target.value)} autoComplete="off" required />
-              <p className="text-xs text-muted-foreground">{t.hostnameHint}</p>
-            </div>
-            <label className="flex items-center gap-2 text-sm">
+            <FieldRow>
+              <FieldRowField label={t.hostname} htmlFor="domain-hostname" help={t.hostnameHint}>
+                <Input id="domain-hostname" value={hostname} onChange={(e) => setHostname(e.target.value)} autoComplete="off" required />
+              </FieldRowField>
+              <FieldRowActions>
+                <Button type="submit" disabled={busy !== null}>
+                  {busy === "add" ? t.adding : t.add}
+                </Button>
+              </FieldRowActions>
+            </FieldRow>
+            <label className="flex items-center gap-2 text-body">
               <input type="checkbox" checked={includeWww} onChange={(e) => setWww(e.target.checked)} />
               {t.alsoWww}
             </label>
-            <Button type="submit" disabled={busy !== null}>
-              {busy === "add" ? t.adding : t.add}
-            </Button>
           </form>
           {offers.length > 0 && (
-            <div className="mt-4 space-y-2">
-              <p className="text-sm">{t.tls.addCovered}</p>
+            <div className="space-y-2">
+              <p className="text-body">{t.tls.addCovered}</p>
               <div className="flex flex-wrap gap-2">
                 {offers.map(({ certificate, version }) => (
-                  <Button key={certificate.id} type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => addWithCertificate(version.id)}>
+                  <Button key={certificate.id} type="button" variant="outline" disabled={busy !== null} onClick={() => addWithCertificate(version.id)}>
                     {format(t.tls.addWith, { name: certificate.name, date: day(version.notAfter) })}
                   </Button>
                 ))}
               </div>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t.hostname}</TableHead>
+              <TableHead>{t.colState}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t.colUse}</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.actions}</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.domains.map((d) => {
+              const v = views.get(d.id)!;
+              const hint = hintText(d);
+              const canMakeMain = !d.isPrimary && (v.label === "secure" || onHttp);
+              const offer = challenge && manualOn ? evictionOffer(d, certificates) : null;
+              return (
+                <Fragment key={d.id}>
+                  <TableRow className="border-b-0">
+                    <TableCell className="font-medium">
+                      <a
+                        href={`${v.label === "secure" ? "https" : "http"}://${d.hostname}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 hover:underline"
+                      >
+                        {d.hostname}
+                        <External aria-hidden className="size-3.5 text-muted-2" />
+                        <span className="sr-only"> {m.site.opensNewTab}</span>
+                      </a>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={DOMAIN_TONE[v.tone]}>{t.state[v.label]}</Badge>
+                    </TableCell>
+                    <TableCell className="hidden text-muted sm:table-cell">
+                      {d.isPrimary ? <Tag>{t.mainAddress}</Tag> : format(t.redirectsTo, { host: primary!.hostname })}
+                    </TableCell>
+                    <TableCell className="w-12 text-right">
+                      <RowActions label={format(t.actionsFor, { host: d.hostname })}>
+                        {canMakeMain && (
+                          <RowActionsItem icon={ACTION_ICON.apply} disabled={busy !== null} onSelect={() => send(`primary:${d.id}`, "POST", `${basePath}/${d.id}/primary`)}>
+                            {t.makeMain}
+                          </RowActionsItem>
+                        )}
+                        <RowActionsItem icon={ACTION_ICON.refresh} disabled={busy !== null} onSelect={() => send(`check:${d.id}`, "POST", `${basePath}/${d.id}/check`)}>
+                          {busy === `check:${d.id}` ? t.checking : t.checkNow}
+                        </RowActionsItem>
+                        {!d.isPrimary && <RowActionsSeparator />}
+                        {!d.isPrimary && (
+                          <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" disabled={busy !== null} onSelect={() => setRemoving(d)}>
+                            {t.remove}
+                          </RowActionsItem>
+                        )}
+                      </RowActions>
+                    </TableCell>
+                  </TableRow>
+                  <TableRow>
+                    <TableCell colSpan={4} className="space-y-2 pt-0 text-muted">
+                      {notes(d, hint, offer)}
+                    </TableCell>
+                  </TableRow>
+                </Fragment>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Panel>
+
+      <Panel title={t.recordsTitle} description={t.recordsIntro}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t.type}</TableHead>
+              <TableHead>{t.name}</TableHead>
+              <TableHead>{t.value}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.domains.map((d) => (
+              <TableRow key={d.id}>
+                <TableCell>A</TableCell>
+                <TableCell className="font-mono">{d.hostname}</TableCell>
+                <TableCell>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">{data.serverIpv4}</span>
+                    <CopyValue value={data.serverIpv4} label={format(t.valueFor, { host: d.hostname })} />
+                  </span>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Panel>
+
+      <Alert role="note">
+        <AlertDescription>
+          {data.mail.configured && data.mail.fromAddress
+            ? format(t.mail.configured, { from: data.mail.fromAddress })
+            : t.mail.notConfigured}
+        </AlertDescription>
+      </Alert>
 
       <Dialog open={pending !== null} onOpenChange={(o) => !o && busy === null && setPending(null)}>
         <DialogContent>
@@ -545,7 +569,7 @@ export function DomainsPanel({
       )}
 
       <Dialog open={removing !== null} onOpenChange={(o) => !o && setRemoving(null)}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <DialogHeader>
             <DialogTitle>{format(t.removeTitle, { host: removing?.hostname ?? "" })}</DialogTitle>
             <DialogDescription>{format(t.removeConfirm, { host: removing?.hostname ?? "" })}</DialogDescription>
@@ -605,8 +629,8 @@ function TlsSource({
   const day = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(iso));
   return (
     <fieldset className="space-y-2" disabled={disabled}>
-      <legend className="text-sm font-medium">{t.sourceLegend}</legend>
-      <div className="flex flex-wrap gap-4 text-sm">
+      <legend className="text-body font-medium text-foreground">{t.sourceLegend}</legend>
+      <div className="flex flex-wrap gap-4 text-body">
         <label className="flex items-center gap-2" htmlFor={`tls-mode-${d.id}-acme`}>
           <input type="radio" id={`tls-mode-${d.id}-acme`} name={`tls-mode-${d.id}`} checked={!manualChecked} onChange={onAcme} />
           {t.acme}
@@ -619,13 +643,13 @@ function TlsSource({
       {manualChecked && (
         <div className="space-y-2">
           {covering.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.noCovering}</p>
+            <p className="text-caption">{t.noCovering}</p>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <Label htmlFor={`tls-cert-${d.id}`}>{format(t.selectCertificate, { host: d.hostname })}</Label>
-              <select
+              <NativeSelect
                 id={`tls-cert-${d.id}`}
-                className="flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
+                wrapperClassName="w-72 max-w-full"
                 value={covering.some((c) => c.id === d.tls.certificateId) ? d.tls.certificateId! : ""}
                 onChange={(e) => {
                   const c = covering.find((x) => x.id === e.target.value);
@@ -643,20 +667,20 @@ function TlsSource({
                     </option>
                   );
                 })}
-              </select>
+              </NativeSelect>
             </div>
           )}
           {current && isManual && (
-            <p className="text-sm text-muted-foreground">
+            <p className="text-caption">
               {current.name} · {expiryText(m, current.versions.find((v) => v.id === d.tls.versionId)?.notAfter ?? current.versions.at(-1)!.notAfter, when, locale)}
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => onImport()}>
+            <Button type="button" variant="outline" onClick={() => onImport()}>
               {t.importNew}
             </Button>
             {isManual && current && (
-              <Button type="button" variant="outline" size="sm" onClick={() => onImport(current)}>
+              <Button type="button" variant="outline" onClick={() => onImport(current)}>
                 {t.replace}
               </Button>
             )}

@@ -576,8 +576,8 @@ describe("customer domains panel", () => {
       expect(html).not.toContain('id="challenge-');
       expect(html).not.toContain(m.admin.sites.challenge.noProvider);
       expect(html).not.toContain(`>${m.admin.sites.challenge.label}</label>`);
-      expect(html).toContain(`<p class="text-sm text-muted-foreground">${m.site.domains.challenge["http-01"]}</p>`);
-      expect(html).toContain(`<p class="text-sm text-muted-foreground">${m.site.domains.challenge["dns-01"]}</p>`);
+      expect(html).toContain(`<p class="text-caption">${m.site.domains.challenge["http-01"]}</p>`);
+      expect(html).toContain(`<p class="text-caption">${m.site.domains.challenge["dns-01"]}</p>`);
     }
   });
 

@@ -113,7 +113,7 @@ describe("DomainsPanel without the manual feature", () => {
   it("keeps the admin challenge select and the customer read-only text", () => {
     const d = data(dom());
     const admin = render(panel(d, { certificates: [cert()], manualAvailable: false }, { dnsAvailable: true }));
-    expect(admin).toContain('<select id="challenge-d1"');
+    expect(admin).toMatch(/<select[^>]*id="challenge-d1"/);
     expect(admin).toContain(en.admin.sites.challenge["dns-01"]);
     expect(render(panel(d))).toContain(en.site.domains.challenge["http-01"]);
   });
@@ -312,20 +312,20 @@ describe("domains pages pass tls", () => {
     fetchCerts.mockResolvedValue([cert()]);
     const el = await SiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
     expect(fetchCerts).toHaveBeenCalledWith("o1", "s1");
-    expect(props(el).tls).toEqual({ certificates: [cert()], manualAvailable: true });
+    expect(find(el)?.tls).toEqual({ certificates: [cert()], manualAvailable: true });
   });
 
   it("customer page: capability missing or false disables; a failed load is false and null", async () => {
     getContext.mockResolvedValue({ orgId: "o1", session: { csrfToken: "csrf" }, capabilities: null });
     fetchCerts.mockResolvedValue(null);
     const el = await SiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
-    expect(props(el).tls).toEqual({ certificates: null, manualAvailable: false });
+    expect(find(el)?.tls).toEqual({ certificates: null, manualAvailable: false });
   });
 
   it("customer page: the certificate list failing disables the feature even when the flag is on", async () => {
     fetchCerts.mockResolvedValue(null);
     const el = await SiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
-    expect(props(el).tls).toEqual({ certificates: null, manualAvailable: false });
+    expect(find(el)?.tls).toEqual({ certificates: null, manualAvailable: false });
   });
 
   it("admin page: uses the admin fetchers and the capability from /v1/me", async () => {

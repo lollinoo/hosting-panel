@@ -17,6 +17,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { TotpCard } from "@/components/account/totp-card";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 import { AppStackTasks } from "@/components/app-stacks/app-stack-tasks";
@@ -124,6 +125,8 @@ const textOf = (node: unknown): string =>
     : Array.isArray(node) ? node.map(textOf).join("")
     : isValidElement(node) ? textOf((node.props as Record<string, unknown>).children) : "";
 const button = (tree: ReactNode, name: string) => els(tree).find((e) => e.type === Button && (e.props["aria-label"] === name || textOf(e) === name));
+/** An item of a row's menu: the choice runs `onSelect`. */
+const menuItem = (tree: ReactNode, name: string) => els(tree).find((e) => e.type === RowActionsItem && textOf(e) === name);
 const destructive = (tree: ReactNode) => els(tree).find((e) => e.type === Button && e.props.variant === "destructive");
 const press = (b: El | undefined) => (b!.props.onClick as () => Promise<void>)();
 const ev = { preventDefault() {} };
@@ -192,7 +195,7 @@ describe("the addresses page says why a change was refused", () => {
     expect(add.sets, "add").toContainEqual([ERROR, sentence(r, m)]);
 
     const check = panel(m);
-    await press(button(check.tree, m.site.domains.checkNow));
+    await (menuItem(check.tree, m.site.domains.checkNow)!.props.onSelect as () => Promise<void>)();
     expect(check.sets, "check").toContainEqual([ERROR, sentence(r, m)]);
 
     const remove = panel(m, { 3: initial.domains[0] });

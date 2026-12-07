@@ -1,7 +1,8 @@
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageTitle } from "@/lib/page-title";
 import { DomainsPanel } from "@/components/customer/domains-panel";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -9,6 +10,8 @@ import { fetchServerAdminDnsProvider, fetchServerAdminSiteDomainsResult, fetchSe
 import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.site.domains.title);
 
 /** The imported-certificate extras never block the page: any failure reads as "feature off". */
 const optional = <T,>(load: () => Promise<T | null>): Promise<T | null> => Promise.resolve().then(load).catch(() => null);
@@ -32,12 +35,7 @@ export default async function AdminSiteDomainsPage({ params }: { params: Promise
   const initial = domainsRead.data;
   return (
     <div className="space-y-6">
-      <div>
-        <Link href="/admin/sites" className="text-sm text-muted-foreground hover:underline">
-          {m.admin.sites.domainsBack}
-        </Link>
-        <h1 className="text-2xl font-bold tracking-tight">{format(m.admin.sites.domainsTitle, { site: initial.domains[0]?.hostname ?? "" })}</h1>
-      </div>
+      <PageHeader title={format(m.admin.sites.domainsTitle, { site: initial.domains[0]?.hostname ?? "" })} />
       {/* null = the provider read failed, not "no provider": keep dns-01 open, the API refuses it if none is set. */}
       {!dns && (
         <Alert variant="destructive" role="alert">
