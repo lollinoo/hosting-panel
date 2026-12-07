@@ -120,7 +120,7 @@ const switcher = (apps: readonly AppLink[] = [], customerName: string | null = n
   html(createElement(CustomerSwitcher, { customerName, apps, support: null, csrfToken: "csrf" }));
 const sidebar = () => html(createElement(CustomerSidebarNav, { apps: [], siteNav: {}, unknownSite: unknownSiteNav(null) }));
 // The part of the frame that is the sidebar's foot, and what comes before the page: the notice row.
-const footerOf = (h: string) => h.slice(h.indexOf('<div class="border-t p-3">'), h.indexOf("</aside>"));
+const footerOf = (h: string) => h.slice(h.indexOf('<div class="border-t p-3'), h.indexOf("</aside>"));
 /** The `nav` of the markup that is named `name`, up to its end. */
 const inNav = (h: string, name: string) => {
   const from = h.indexOf(`<nav aria-label="${name}"`);

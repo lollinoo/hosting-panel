@@ -53,10 +53,11 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 import AdminLayout from "@/app/admin/layout";
 import AccountPage from "@/app/account/page";
 import { AdminBreadcrumb, AdminSwitcher, adminCrumbs } from "@/components/layout/admin-shell";
-import { AppShell, Sidebar } from "@/components/layout/app-shell";
+import { AppShell, Sidebar, isOverflowing, watchOverflow } from "@/components/layout/app-shell";
 import { Breadcrumb, type Crumb } from "@/components/layout/breadcrumb";
 import { adminNavGroups, pathOfNavRow } from "@/components/layout/sidebar-nav";
 import { getServerAddress, serverAddress } from "@/lib/server-address";
+import { els, mountWithHooks } from "./hook-runtime";
 
 const SRC = path.resolve(__dirname, "../src");
 const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
@@ -225,15 +226,16 @@ describe("Sidebar", () => {
     inOrder(side(), ["SWITCH", "FIND", "NAV", "FOOT"]);
   });
 
-  it("scrolls only the navigation, and the footer has an edge above it", () => {
+  it("scrolls only the navigation, and the footer holds the place of an edge above it", () => {
     const h = side();
     const box = (text: string) => {
-      const found = new RegExp(`<div class="([^"]*)"><p>${text}</p>`).exec(h);
+      const found = new RegExp(`<div class="([^"]*)">(?:<div>)?<p>${text}</p>`).exec(h);
       expect(found, text).not.toBeNull();
       return found![1]!.split(/\s+/);
     };
     for (const c of ["min-h-0", "flex-1", "overflow-y-auto"]) expect(box("NAV")).toContain(c);
-    expect(box("FOOT")).toContain("border-t");
+    // The edge is there but not painted until the navigation overflows, so it never moves the footer.
+    for (const c of ["border-t", "border-transparent"]) expect(box("FOOT")).toContain(c);
     for (const c of ["flex", "h-full", "min-h-0", "flex-col"]) expect(classesOf(h, "<div")).toContain(c);
   });
 
@@ -244,6 +246,88 @@ describe("Sidebar", () => {
     expect(without).not.toContain("pb-2");
     expect(without).not.toContain("FIND");
     inOrder(without, ["SWITCH", "NAV", "FOOT"]);
+  });
+});
+
+describe("The sidebar's overflow cue", () => {
+  type Box = { scrollHeight: number; clientHeight: number; children: unknown[] };
+  const aBox = (scrollHeight: number, clientHeight: number): Box => ({ scrollHeight, clientHeight, children: [{ name: "content" }] });
+  const asElement = (box: Box) => box as unknown as HTMLElement;
+
+  class FakeObserver {
+    static made: FakeObserver[] = [];
+    observed: unknown[] = [];
+    stopped = false;
+    constructor(readonly onResize: () => void) {
+      FakeObserver.made.push(this);
+    }
+    observe(el: unknown) {
+      this.observed.push(el);
+    }
+    disconnect() {
+      this.stopped = true;
+    }
+  }
+  beforeEach(() => {
+    FakeObserver.made = [];
+  });
+
+  it("a box overflows only when its content is taller than it", () => {
+    expect(isOverflowing(aBox(500, 400))).toBe(true);
+    expect(isOverflowing(aBox(400, 400))).toBe(false);
+    expect(isOverflowing(aBox(300, 400))).toBe(false);
+  });
+
+  it("is told now, and at each change of size of the box or of what it holds, and stops when told to", () => {
+    const box = aBox(300, 400);
+    const told: boolean[] = [];
+    const stop = watchOverflow(asElement(box), (overflowing) => told.push(overflowing), FakeObserver);
+    expect(told).toEqual([false]);
+    const [observer] = FakeObserver.made;
+    expect(observer!.observed).toEqual([box, ...box.children]);
+    box.scrollHeight = 500;
+    observer!.onResize();
+    box.clientHeight = 600;
+    observer!.onResize();
+    expect(told).toEqual([false, true, false]);
+    stop();
+    expect(observer!.stopped).toBe(true);
+  });
+
+  it("paints the edge above the footer only while the navigation overflows, and none when it fits", () => {
+    vi.stubGlobal("ResizeObserver", FakeObserver);
+    try {
+      const mounted = mountWithHooks(Sidebar, { switcher: p("SWITCH"), footer: p("FOOT"), children: p("NAV") }, en);
+      const footer = () => {
+        const found = /<div class="([^"]*)"><p>FOOT<\/p>/.exec(renderToStaticMarkup(mounted.tree));
+        expect(found).not.toBeNull();
+        return found![1]!.split(/\s+/);
+      };
+      // Before anything is measured, and while the navigation fits: no edge.
+      expect(footer()).toContain("border-transparent");
+      const box = aBox(300, 400);
+      const navBox = els(mounted.tree).find((e) => String(e.props.className).includes("overflow-y-auto"));
+      expect(navBox).toBeDefined();
+      (navBox!.props.ref as (el: unknown) => void)(box);
+      mounted.render();
+      expect(footer()).toContain("border-transparent");
+      expect(FakeObserver.made).toHaveLength(1);
+      // The navigation grows past the box (a longer list, a shorter window): the edge shows.
+      box.scrollHeight = 500;
+      FakeObserver.made[0]!.onResize();
+      mounted.render();
+      expect(footer()).toContain("border-t");
+      expect(footer()).not.toContain("border-transparent");
+      // It fits again: the edge is gone.
+      box.scrollHeight = 380;
+      FakeObserver.made[0]!.onResize();
+      mounted.render();
+      expect(footer()).toContain("border-transparent");
+      mounted.unmount();
+      expect(FakeObserver.made[0]!.stopped).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

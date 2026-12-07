@@ -124,9 +124,32 @@ export function AppShell({
   );
 }
 
+/** Whether a scrolling box holds more than it shows. */
+export function isOverflowing(box: Pick<HTMLElement, "scrollHeight" | "clientHeight">): boolean {
+  return box.scrollHeight > box.clientHeight;
+}
+
+/** The part of `ResizeObserver` that `watchOverflow` uses. */
+type SizeObserver = new (onResize: () => void) => Pick<ResizeObserver, "observe" | "disconnect">;
+
+/**
+ * Tells `onChange` whether the box overflows, now and each time the box or something it holds changes size (a longer list, a
+ * shorter window), and returns the function that stops watching. The box's own children are watched because the box keeps its
+ * size when its content grows: only the content changes.
+ */
+export function watchOverflow(box: HTMLElement, onChange: (overflowing: boolean) => void, Observer: SizeObserver = ResizeObserver): () => void {
+  const check = () => onChange(isOverflowing(box));
+  const observer = new Observer(check);
+  observer.observe(box);
+  for (const child of Array.from(box.children)) observer.observe(child);
+  check();
+  return () => observer.disconnect();
+}
+
 /**
  * What goes in the shell's `aside`: the switcher at the top, an optional search, the navigation that scrolls on its own when
- * it is taller than the room it has, and the footer, always in view at the bottom.
+ * it is taller than the room it has, and the footer, always in view at the bottom. The footer's top edge is painted only while
+ * the navigation overflows: it tells the person there is more above it, and it is not there when the whole list fits.
  */
 export function Sidebar({
   switcher,
@@ -139,12 +162,19 @@ export function Sidebar({
   footer: ReactNode;
   children: ReactNode;
 }) {
+  // The box is kept in state, not in a ref, so that watching starts once the element exists and ends with it.
+  const [nav, setNav] = useState<HTMLDivElement | null>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  useEffect(() => (nav ? watchOverflow(nav, setOverflowing) : undefined), [nav]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="p-3">{switcher}</div>
       {search ? <div className="px-3 pb-2">{search}</div> : null}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">{children}</div>
-      <div className="border-t p-3">{footer}</div>
+      <div ref={setNav} className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+        <div>{children}</div>
+      </div>
+      {/* The edge is always there and transparent while the list fits, so it does not move the footer when it shows. */}
+      <div className={cn("border-t p-3", !overflowing && "border-transparent")}>{footer}</div>
     </div>
   );
 }
