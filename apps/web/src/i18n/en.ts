@@ -3184,7 +3184,8 @@ export const en: Messages = {
       imageForm: {
         title: "New template from an image",
         intro:
-          "Fill in the fields: the panel writes the template of a one-component application and opens it in the editor, where you check it and save it. Nothing is saved from here.",
+          "Fill in the fields: the panel writes the template of a one-component application and opens it in the editor, where you check it and save it.",
+        introNote: "Nothing is saved from here.",
         section: { about: "Presentation", software: "Software", network: "Network", settings: "Settings", resources: "Data and resources" },
         name: "Name of the application",
         category: "Category",

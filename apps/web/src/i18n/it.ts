@@ -3212,7 +3212,8 @@ export const it = {
       imageForm: {
         title: "Nuovo modello da un'immagine",
         intro:
-          "Compila i campi: il pannello scrive il modello di un'applicazione con un solo componente e lo apre nell'editor, dove lo controlli e lo salvi. Qui non viene salvato nulla.",
+          "Compila i campi: il pannello scrive il modello di un'applicazione con un solo componente e lo apre nell'editor, dove lo controlli e lo salvi.",
+        introNote: "Qui non viene salvato nulla.",
         section: { about: "Presentazione", software: "Software", network: "Rete", settings: "Impostazioni", resources: "Dati e risorse" },
         name: "Nome dell'applicazione",
         category: "Categoria",

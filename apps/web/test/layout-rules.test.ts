@@ -34,7 +34,6 @@ const HAND_MADE_SELECT: string[] = [
   "components/admin/app-stack-files.tsx",
   "components/admin/app-template-compose-import.tsx",
   "components/admin/app-template-detail.tsx",
-  "components/admin/app-template-image-form.tsx",
   "components/admin/backup-policy.tsx",
   "components/admin/backup-settings.tsx",
   "components/admin/certificate-inventory.tsx",
