@@ -3,7 +3,7 @@ import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AdminSiteDto, AdminSiteTemplateDetailDto, AdminSiteTemplateSummaryDto, CustomerSiteTypeDto } from "@hosting-panel/contracts";
-import { SITE_ADMIN_USER_MAX, SITE_ADMIN_USER_MIN, SITE_TITLE_MAX } from "@hosting-panel/contracts";
+import { SITE_ADMIN_USER_MAX, SITE_ADMIN_USER_MIN, SITE_TEMPLATE_MODULES, SITE_TITLE_MAX } from "@hosting-panel/contracts";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -364,6 +364,17 @@ describe("the editor shows validation issues without a position or path as plain
   it("a message that looks like a placeholder or a replacement pattern stays literal", () => {
     const issue = { line: 1, column: 2, path: "p", code: "X", message: "{line} {column} $& $1" } as never;
     expect(validationErrorText(en.admin.templates, issue)).toBe(`${format2(en.admin.templates.editor.errorAt, 1, 2)} · p · {line} {column} $& $1`);
+  });
+
+  it("the list names the volume of the module the editor chose, in the console's language", () => {
+    const errors = [{ line: 3, column: 1, path: "services.app.volumes", code: "VOLUME_REQUIRED_MISSING", message: "An English message with no volume." }];
+    for (const m of [en, itMsgs]) {
+      const [li] = lis({ valid: false, errors, parameters: [], preview: null }, m);
+      const text = String(li!.props.children);
+      expect(text).toContain(SITE_TEMPLATE_MODULES.wordpress.requiredMount.name);
+      expect(text).toContain(SITE_TEMPLATE_MODULES.wordpress.requiredMount.target);
+      expect(text).not.toContain("An English message");
+    }
   });
 
   it("a valid answer shows the preview as one string child, whatever it holds", () => {

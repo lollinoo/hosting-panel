@@ -3,7 +3,9 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   BUILT_IN_WORDPRESS_SOURCE,
+  PHP_SETTING_KEYS,
   SITE_TEMPLATE_ISSUE_CODES,
+  SITE_TEMPLATE_MODULES,
   TEMPLATE_SOURCE_MAX_BYTES,
   type AdminSiteTemplateDetailDto,
   type AdminSiteTemplateVersionDto,
@@ -169,6 +171,35 @@ describe("the check's problems in the console's language (#458)", () => {
       { line: 3, message: PHP_IT },
       { line: 4, message: "A newer message." },
     ]);
+  });
+
+  it("names the volume, the path and the versions of the module the editor chose, from the contracts, never from the message", () => {
+    const wordpress = SITE_TEMPLATE_MODULES.wordpress;
+    const wanted = {
+      VOLUME_REQUIRED_MISSING: [wordpress.requiredMount.name, wordpress.requiredMount.target],
+      VOLUME_EXTRA_NOT_ALLOWED: [wordpress.requiredMount.name, wordpress.requiredMount.target],
+      PHP_VERSION_UNSUPPORTED: [...wordpress.phpVersions],
+      PHP_KEY_UNKNOWN: [...PHP_SETTING_KEYS],
+    } as const;
+    for (const m of [itMsgs, en]) {
+      for (const [code, values] of Object.entries(wanted)) {
+        const one = issue({ line: 2, column: 3, path: "p", code, message: "an English message with no value" });
+        const text = validationErrorText(m.admin.templates, one, "wordpress");
+        for (const value of values) expect(text, `${code}: ${value}`).toContain(value);
+        expect(text).not.toContain("an English message");
+        expect(validationMarkers(m.admin.templates, [one], "wordpress")[0]?.message).toContain(values[0]);
+      }
+    }
+  });
+
+  it("says the API's message for a site sentence whose value the chosen module cannot give", () => {
+    for (const code of ["VOLUME_REQUIRED_MISSING", "VOLUME_EXTRA_NOT_ALLOWED", "PHP_VERSION_UNSUPPORTED"]) {
+      const one = issue({ line: 2, code, message: "Mount the 'files' volume at /x: this site type needs it." });
+      for (const module of [undefined, "not-a-module"]) {
+        expect(validationErrorText(itMsgs.admin.templates, one, module), `${code} with ${String(module)}`).toBe("Riga 2, colonna 1 · Mount the 'files' volume at /x: this site type needs it.");
+        expect(validationMarkers(en.admin.templates, [one], module)).toEqual([{ line: 2, message: one.message }]);
+      }
+    }
   });
 
   it("says a syntax error of the editor's own parser in the console's language too", () => {

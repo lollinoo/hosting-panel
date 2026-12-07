@@ -32,10 +32,11 @@ type ValidationIssue = SiteTemplateValidationDto["errors"][number];
 
 /**
  * What a problem says: the console's sentence for its code, in the console's language; the API's English `message` only
- * for a code the console does not know (a newer API, or a failure the check does not list).
+ * for a code the console does not know (a newer API, or a failure the check does not list), or for a sentence whose value
+ * (the volume to mount, the PHP versions) the editor's chosen `module` cannot give.
  */
-function issueMessage(t: TemplatesMessages, issue: { code: string; message: string }): string {
-  return siteIssueSentence(t, issue.code) ?? issue.message;
+function issueMessage(t: TemplatesMessages, issue: { code: string; message: string }, module?: string): string {
+  return siteIssueSentence(t, issue.code, module) ?? issue.message;
 }
 
 const markersOf = (t: TemplatesMessages, parsed: ReturnType<typeof parseTemplateYaml>): CodeEditorMarker[] =>
@@ -52,14 +53,14 @@ export function sourceTooLarge(source: string): boolean {
 }
 
 /** The server's errors that have a line become markers; the others only appear in the list. */
-export function validationMarkers(t: TemplatesMessages, errors: readonly ValidationIssue[]): CodeEditorMarker[] {
-  return errors.flatMap((e) => (typeof e.line === "number" ? [{ line: e.line, message: issueMessage(t, e) }] : []));
+export function validationMarkers(t: TemplatesMessages, errors: readonly ValidationIssue[], module?: string): CodeEditorMarker[] {
+  return errors.flatMap((e) => (typeof e.line === "number" ? [{ line: e.line, message: issueMessage(t, e, module) }] : []));
 }
 
 /** "Riga 3, colonna 5 · services.app.ports · …": the position, the path and the sentence, whichever exist. */
-export function validationErrorText(t: TemplatesMessages, e: ValidationIssue): string {
+export function validationErrorText(t: TemplatesMessages, e: ValidationIssue, module?: string): string {
   const at = typeof e.line === "number" ? format(t.editor.errorAt, { line: e.line, column: e.column ?? 1 }) : null;
-  return [at, e.path, issueMessage(t, e)].filter(Boolean).join(" · ");
+  return [at, e.path, issueMessage(t, e, module)].filter(Boolean).join(" · ");
 }
 
 export function canSave(s: {
@@ -185,7 +186,7 @@ export function SiteTemplateEditor({
     setBusy(null);
   }
 
-  const markers = [...syntax, ...(result ? validationMarkers(t, result.errors) : [])];
+  const markers = [...syntax, ...(result ? validationMarkers(t, result.errors, chosen) : [])];
   const syntaxError = parsed.ok ? null : parsed.errors[0];
 
   return (
@@ -304,7 +305,7 @@ export function SiteTemplateEditor({
               <p>{e.invalid}</p>
               <ul className="mt-2 list-disc space-y-1 pl-5">
                 {result.errors.map((issue, i) => (
-                  <li key={i}>{validationErrorText(t, issue)}</li>
+                  <li key={i}>{validationErrorText(t, issue, chosen)}</li>
                 ))}
               </ul>
             </AlertDescription>

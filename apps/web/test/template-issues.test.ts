@@ -4,7 +4,9 @@ import {
   APP_TEMPLATE_LIMITS,
   APP_TEMPLATE_SPEC_VERSION,
   APP_TEMPLATE_SPEC_VERSION_2,
+  PHP_SETTING_KEYS,
   SITE_TEMPLATE_ISSUE_CODES,
+  SITE_TEMPLATE_MODULES,
   TEMPLATE_SOURCE_MAX_BYTES,
   YAML_MAX_DEPTH,
   YAML_MAX_KEY_LENGTH,
@@ -14,6 +16,7 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import {
   APP_ISSUE_NUMBERS,
+  SITE_ISSUE_FACT_NAMES,
   SITE_ISSUE_NUMBERS,
   appIssueSentence,
   siteIssueSentence,
@@ -23,19 +26,22 @@ const placeholders = (sentence: string): string[] => [...sentence.matchAll(/\{(\
 /** What is left of a sentence once its placeholders are named: a brace here is a typo, not a placeholder. */
 const strayBrace = (sentence: string): boolean => /[{}]/.test(sentence.replace(/\{(\w+)\}/g, ""));
 
+/** `facts`: the names a sentence may fill from the chosen module's contracts, besides the numbers of its limits. */
 const catalogues = [
-  { what: "application", codes: APP_TEMPLATE_ISSUE_CODES, numbers: APP_ISSUE_NUMBERS, of: (m: typeof en) => m.admin.appTemplates.issues as Record<string, string> },
-  { what: "site", codes: SITE_TEMPLATE_ISSUE_CODES, numbers: SITE_ISSUE_NUMBERS, of: (m: typeof en) => m.admin.templates.issues as Record<string, string> },
+  { what: "application", codes: APP_TEMPLATE_ISSUE_CODES, numbers: APP_ISSUE_NUMBERS, facts: [] as readonly string[], of: (m: typeof en) => m.admin.appTemplates.issues as Record<string, string> },
+  { what: "site", codes: SITE_TEMPLATE_ISSUE_CODES, numbers: SITE_ISSUE_NUMBERS, facts: SITE_ISSUE_FACT_NAMES as readonly string[], of: (m: typeof en) => m.admin.templates.issues as Record<string, string> },
 ] as const;
 
-describe.each(catalogues)("the $what template check's sentences", ({ codes, numbers, of }) => {
+describe.each(catalogues)("the $what template check's sentences", ({ codes, numbers, facts, of }) => {
   it("name only placeholders that have a number, and the same ones in both languages", () => {
     for (const code of codes) {
       const italian = of(itMsgs)[code] ?? "";
       const english = of(en)[code] ?? "";
       expect(italian, `${code} in Italian`).not.toBe("");
       expect(placeholders(italian), `${code}: Italian against English`).toEqual(placeholders(english));
-      for (const name of placeholders(italian)) expect(Object.hasOwn(numbers, name), `${code} names {${name}}`).toBe(true);
+      for (const name of placeholders(italian)) {
+        expect(Object.hasOwn(numbers, name) || facts.includes(name), `${code} names {${name}}`).toBe(true);
+      }
     }
   });
 
@@ -44,9 +50,9 @@ describe.each(catalogues)("the $what template check's sentences", ({ codes, numb
     expect(stray).toEqual([]);
   });
 
-  it("use every number they are given, so a number nobody uses is not kept", () => {
+  it("use every number and fact they are given, so a value nobody uses is not kept", () => {
     const used = new Set(codes.flatMap((code) => [...placeholders(of(itMsgs)[code] ?? ""), ...placeholders(of(en)[code] ?? "")]));
-    expect(Object.keys(numbers).filter((name) => !used.has(name))).toEqual([]);
+    expect([...Object.keys(numbers), ...facts].filter((name) => !used.has(name))).toEqual([]);
   });
 });
 
@@ -88,6 +94,47 @@ describe("appIssueSentence and siteIssueSentence", () => {
       expect(appIssueSentence(itMsgs.admin.appTemplates, name)).toBeNull();
       expect(siteIssueSentence(itMsgs.admin.templates, name)).toBeNull();
     }
+  });
+});
+
+describe("a sentence that names what the administrator must write (#458)", () => {
+  const wordpress = SITE_TEMPLATE_MODULES.wordpress;
+  const mount = [wordpress.requiredMount.name, wordpress.requiredMount.target];
+  const wanted = [
+    ["VOLUME_REQUIRED_MISSING", mount],
+    ["VOLUME_EXTRA_NOT_ALLOWED", mount],
+    ["PHP_VERSION_UNSUPPORTED", [...wordpress.phpVersions]],
+    ["PHP_KEY_UNKNOWN", [...PHP_SETTING_KEYS]],
+  ] as const;
+
+  it("names its values as placeholders in both languages, so they come from the contracts", () => {
+    const names = { VOLUME_REQUIRED_MISSING: ["target", "volume"], VOLUME_EXTRA_NOT_ALLOWED: ["target", "volume"], PHP_VERSION_UNSUPPORTED: ["versions"], PHP_KEY_UNKNOWN: ["phpKeys"] } as const;
+    for (const [code, expected] of Object.entries(names)) {
+      expect(placeholders((itMsgs.admin.templates.issues as Record<string, string>)[code] ?? ""), `${code} in Italian`).toEqual(expected);
+      expect(placeholders((en.admin.templates.issues as Record<string, string>)[code] ?? ""), `${code} in English`).toEqual(expected);
+    }
+  });
+
+  it.each(wanted)("%s carries its values from the chosen module, in both languages", (code, values) => {
+    for (const m of [itMsgs, en]) {
+      const text = siteIssueSentence(m.admin.templates, code, "wordpress");
+      for (const value of values) expect(text, `${code}: ${value}`).toContain(value);
+      expect(text).not.toMatch(/[{}]/);
+    }
+  });
+
+  it("answers null, so the API's message shows, when no module is chosen or the module has no such fact", () => {
+    for (const code of ["VOLUME_REQUIRED_MISSING", "VOLUME_EXTRA_NOT_ALLOWED", "PHP_VERSION_UNSUPPORTED"]) {
+      for (const module of [undefined, null, "", "not-a-module", "constructor", "__proto__"]) {
+        expect(siteIssueSentence(itMsgs.admin.templates, code, module), `${code} with ${String(module)}`).toBeNull();
+        expect(siteIssueSentence(en.admin.templates, code, module), `${code} with ${String(module)}`).toBeNull();
+      }
+    }
+  });
+
+  it("keeps every other sentence the same whatever the module", () => {
+    expect(siteIssueSentence(en.admin.templates, "TOO_DEEP")).toBe(siteIssueSentence(en.admin.templates, "TOO_DEEP", "wordpress"));
+    expect(siteIssueSentence(en.admin.templates, "TOO_DEEP", "not-a-module")).toContain(String(YAML_MAX_DEPTH));
   });
 });
 
