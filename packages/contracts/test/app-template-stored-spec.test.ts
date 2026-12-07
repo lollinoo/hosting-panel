@@ -77,6 +77,17 @@ describe("StoredAppTemplateSpecSchema (ADR-0036 section 8.4)", () => {
       expect(StoredAppTemplateSpecSchema.parse(spec).tasks?.[0]?.command).toEqual(["valkey-cli", "-u", ADDRESS, "PING"]);
     });
 
+    it.each(["bash5", "/bin/busybox.static", "sh.exe", "pwsh"])(
+      "reads a task command whose program is %j in both readings: the wider name rule is the validator's, for a source written now (issue #457)",
+      (program) => {
+        const spec = build([], [task([program, "tidy"])]);
+        expect(issues(AppTemplateSpecSchema, spec)).toEqual([]);
+        expect(StoredAppTemplateSpecSchema.parse(spec).tasks?.[0]?.command).toEqual([program, "tidy"]);
+        expect(appStackTaskArgvProblem([program, "tidy"])).toBeNull();
+        expect(appStackStoredTaskArgvProblem([program, "tidy"])).toBeNull();
+      },
+    );
+
     it("still refuses what the rule refused before: a password whose user holds no '@'", () => {
       const parameters = [stringParameter("alert", OLD_ADDRESS)];
       const tasks = [task(["valkey-cli", "-u", OLD_ADDRESS])];
