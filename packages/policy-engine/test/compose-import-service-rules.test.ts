@@ -441,6 +441,11 @@ describe("healthcheck by a command (ADR-0036 section 2.12)", () => {
     expect(notes(result).filter((note) => note.includes("HEALTHCHECK"))).toEqual(["changed HEALTHCHECK_KEPT services.web.healthcheck"]);
   });
 
+  it("keeps a command whose later items only begin like a shell: only the program is read with the wider rule (issue #457)", () => {
+    const result = check(["CMD", "probe-it", "env.js", "--lang", "es"]);
+    expect(serviceOf(result).healthcheck).toMatchObject({ kind: "exec", command: ["probe-it", "env.js", "--lang", "es"] });
+  });
+
   it("reads a number in the list as the text of that number", () => {
     const result = run(web("healthcheck:", '  test: ["CMD", "probe-it", 5]'));
     expect(serviceOf(result).healthcheck).toMatchObject({ kind: "exec", command: ["probe-it", "5"] });
@@ -456,6 +461,8 @@ describe("healthcheck by a command (ADR-0036 section 2.12)", () => {
     ["a shell form", "CMD-SHELL", ["probe-it"]],
     ["a shell as the program", "CMD", ["sh", "-c", "probe-it"]],
     ["a shell as an argument", "CMD", ["probe-it", "bash"]],
+    ["a versioned shell as the program (issue #457)", "CMD", ["bash5", "-c", "probe-it"]],
+    ["a shell the old list lacked, as the program (issue #457)", "CMD", ["pwsh", "-File", "h.ps1"]],
     ["a launcher", "CMD", ["env", "probe-it"]],
     ["a dollar sign", "CMD", ["mysqladmin", "ping", "-p$$MYSQL_ROOT_PASSWORD"]],
     ["a variable", "CMD", ["probe-it", "${TARGET}"]],
@@ -646,17 +653,27 @@ describe("command", () => {
 
   it.each([
     ['["bash5", "-c", "serve"]', "services.web.command[0]"],
-    ['["run", "--", "/bin/busybox.static"]', "services.web.command[2]"],
+    ['["/bin/busybox.static", "httpd"]', "services.web.command[0]"],
     ['["sh.exe"]', "services.web.command[0]"],
     ['["pwsh", "-File", "serve.ps1"]', "services.web.command[0]"],
-    ['["serve", "nu"]', "services.web.command[1]"],
+    ['["nu"]', "services.web.command[0]"],
     ["xonsh start", "services.web.command"],
-  ])("refuses a versioned shell or one the old list lacked, as a source written now (issue #457): %s", (command, path) => {
+  ])("refuses a versioned shell or one the old list lacked as the program, as a source written now (issue #457): %s", (command, path) => {
     expectRefused(run(web(`command: ${command}`)), `refused COMMAND_REFUSED ${path}`);
   });
 
   it("keeps a program whose name only starts with the name of a shell", () => {
     expect(serviceOf(run(web('command: ["shasum", "nuxt", "rclone", "envoy", "python3"]'))).command).toEqual(["shasum", "nuxt", "rclone", "envoy", "python3"]);
+  });
+
+  it.each([
+    ['["node", "env.js"]', ["node", "env.js"]],
+    ['["app", "--lang", "es"]', ["app", "--lang", "es"]],
+    ['["cp", "/etc/rc.local", "/data/rc.local"]', ["cp", "/etc/rc.local", "/data/rc.local"]],
+    ['["app", "--require=./env.js", "es2020", "nu.json"]', ["app", "--require=./env.js", "es2020", "nu.json"]],
+    ['["timeout", "5", "bash5"]', ["timeout", "5", "bash5"]],
+  ])("keeps an item after the program that begins like a shell: only the program is read with the wider rule: %s", (command, items) => {
+    expect(serviceOf(run(web(`command: ${command}`))).command).toEqual(items);
   });
 
   it("drops an empty command", () => {

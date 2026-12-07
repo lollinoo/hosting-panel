@@ -4,7 +4,13 @@
  * is kept as that command; any other check of the file is read for what it says about a port.
  * Pure, synchronous and never throws; a note states the values the draft uses, never a value of the file.
  */
-import { APP_TEMPLATE_LIMITS as LIMITS, appStackHealthPathProblem, appStackTaskArgvProblem, type TemplatePath } from "@hosting-panel/contracts";
+import {
+  APP_TEMPLATE_LIMITS as LIMITS,
+  appStackArgvExecutableProblem,
+  appStackHealthPathProblem,
+  appStackTaskArgvProblem,
+  type TemplatePath,
+} from "@hosting-panel/contracts";
 import { isMapping, isPort, isSafeInt, own, type Mapping } from "./compose-import-document.js";
 import { checkComposeKeys, type ComposeImportKeyLevel } from "./compose-import-keys.js";
 import type { ParameterRegistry } from "./compose-import-parameters.js";
@@ -80,6 +86,8 @@ function execCommand(registry: ParameterRegistry, test: unknown, words: readonly
   if (!Array.isArray(test) || test[0] !== "CMD" || words.some((word) => HTTP_CLIENT.test(word))) return null;
   const argv = test.slice(1).map(String);
   if (argv.length === 0 || argv.some((item) => item.includes("$")) || appStackTaskArgvProblem(argv) !== null) return null;
+  // The draft is a source written now, which the validator reads with the wider rule on the program (issue #457).
+  if (appStackArgvExecutableProblem(argv[0] ?? "", "new") !== null) return null;
   return commandCarriesNoSecret(registry, argv) ? argv : null;
 }
 
