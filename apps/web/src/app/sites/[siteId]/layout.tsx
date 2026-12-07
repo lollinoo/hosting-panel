@@ -2,7 +2,6 @@ import { notFound } from "next/navigation";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { StatusPill } from "@/components/customer/status-pill";
-import { SiteTabs } from "@/components/customer/site-tabs";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { fetchServerSiteDomains } from "@/lib/server-api";
 import { siteHeaderView } from "@/lib/domain-view";
@@ -18,7 +17,7 @@ export default async function SiteLayout({
   params: Promise<{ siteId: string }>;
 }) {
   const { siteId } = await params;
-  const { orgId, loadError, capabilities } = await getCustomerContext();
+  const { orgId, loadError } = await getCustomerContext();
   if (loadError) return null; // the sites layout already shows the load error
   const result = await getSite(orgId, siteId);
   const m = getMessages(await getRequestLocale());
@@ -68,7 +67,6 @@ export default async function SiteLayout({
           </a>
         )}
       </div>
-      <SiteTabs siteId={site.id} typeTabs={type?.available(capabilities) ? type.tabs : []} managed={type !== null} />
       {children}
     </div>
   );

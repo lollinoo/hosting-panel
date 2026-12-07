@@ -262,6 +262,7 @@ Status: the radius and the border colour are built in step 1. The control height
 | Top bar height | 56 px: `h-14` (built in step 3) |
 | Sidebar width | 240 px: `w-60` (built in step 3) |
 | Content column | At most 1160 px: `max-w-290`, padded 28 px at the top and 32 px at the sides: `pt-7 sm:px-8` (built in step 3) |
+| Support banner | The content column's width and sides: an inner `max-w-290` with `px-4 sm:px-8`, `text-body` (built in step 3) |
 | Between sections | 24 px |
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
@@ -730,7 +731,7 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 
 ## The shell
 
-Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, the administrator's switcher, and the customer's sidebar, switcher and breadcrumb. The customer's parts are built and pinned, but the customer's pages still use the old top bar and site tabs until the layouts mount them. The drawer for a phone and the search are planned for the rest of step 3.
+Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, the administrator's switcher, and the customer's sidebar, switcher and breadcrumb, which the customer's layout now mounts in the same frame (the old customer top bar and the site tabs are gone). The drawer for a phone and the search are planned for the rest of step 3.
 
 The shell is what stays on screen while the pages change: the sidebar with its switcher at the top and the menus in its footer, and the top bar with the path to the page. Its parts keep to the same tokens, type scale and focus recipes as the components.
 
@@ -738,11 +739,22 @@ The shell is what stays on screen while the pages change: the sidebar with its s
 
 `apps/web/src/components/layout/app-shell.tsx` holds `AppShell`, the frame every shell page sits in, and `Sidebar`, what goes inside its `aside`. `apps/web/test/shell-frame.test.ts` pins them.
 
-- **Slots.** `AppShell` takes `sidebar` (the content of the `aside`), `breadcrumb` (the left of the top bar), `search` (optional, the right of the top bar, before the actions), `notice` (optional, a row between the top bar and the page) and the page as `children`. A page never writes a frame of its own: the admin layout fills the slots, and the account page of an administrator goes through the admin layout.
+- **Slots.** `AppShell` takes `sidebar` (the content of the `aside`), `breadcrumb` (the left of the top bar), `search` (optional, the right of the top bar, before the actions), `notice` (optional, a row between the top bar and the page) and the page as `children`. A page never writes a frame of its own: the admin layout and the customer layout (see "Customer frame") fill the slots, and an account page goes through the layout of the person's own console.
 - **Order in the markup.** The skip link, then the `aside`, then the top bar, the notice and the `main`. The skip link is an `a` to `#main`, hidden until the keyboard reaches it (`sr-only focus:not-sr-only`, with `FOCUS_RING`), so the first stop of the keyboard is the way past the navigation. The `main` has `id="main"` and `tabIndex={-1}`, so the link moves focus into it, and it carries `outline-hidden` because it is a landing place, not a control.
 - **One `main`, one `aside`.** The frame writes the page's only `main` and only `aside`. A page or a layout that is given to the frame writes neither, and the `SidebarNav` inside the aside returns only its `nav`.
 - **Who scrolls.** The window scrolls the page. The `aside` is `sticky top-0 h-dvh`, so it stays in view, and `Sidebar` lets its navigation scroll on its own (`min-h-0 flex-1 overflow-y-auto`) when it is taller than the room it has, with the switcher above and the footer below it always in view.
 - **Measures.** The `aside` is 240 px wide (`w-60 shrink-0`) with `border-r bg-chrome`. The top bar is 56 px tall (`h-14`) with `border-b bg-chrome` and `px-4 lg:px-8`. The page is `mx-auto w-full max-w-290 flex-1` (1160 px) with `px-4 pt-7 pb-10 sm:px-8`. The column is `min-w-0 flex-1`, so wide content in a page never widens the frame.
+
+### Customer frame
+
+`CustomerLayout`, in `apps/web/src/app/sites/customer-layout.tsx`, fills the slots for every customer page: the sites, the applications and the account pages. `apps/web/test/customer-nav.test.ts` pins it.
+
+- **What goes in each slot.** The `sidebar` is a `Sidebar` with the customer's switcher at the top, the customer's navigation inside and the sidebar footer at the foot. The `breadcrumb` is the customer's. The `notice` is the support banner during a support visit, and nothing otherwise. The old customer top bar and the site tabs are gone: the application's pages are rows of the sidebar and the path to the page is the breadcrumb.
+- **The notice row holds the support banner.** It sits between the top bar and the page, outside the `main`, so the page still has the only `main` and the banner is read before it. Its inner box has the content column's width and padding (see "Shape and space").
+- **When `/v1/me` fails** the frame still shows: the switcher names the product, the sidebar lists no application, and `LoadError` fills the `main` in place of the page. The account pages are the exception: they pass `pageHandlesLoadError`, so their own content fills the `main` and keeps working, because the password form and the notification settings do not depend on the customer's applications. The page answers for its own read failure.
+- **The account pages use the person's own frame.** `/account` and `/account/notifications` go through the administrator's layout for an administrator and through `CustomerLayout` for anyone else, so neither role sees the other's chrome. The notifications page sends an administrator to the server's own page.
+- **The name is read once.** The layout reads the customer's name (`orgName`, from `getCustomerContext`): the visited customer's name during a visit, otherwise the name of the person's first membership. The switcher and the footer both show it, and a customer without one shows "Hosting Panel".
+- **The footer is the same part as the administrator's.** `SidebarFooter` takes `who`: "customer" for a customer, "admin" for an administrator in a support visit (see "Sidebar footer").
 
 ### Top bar
 
@@ -777,7 +789,7 @@ The block at the top of a sidebar is a different part for each role. The adminis
 - **The menu** opens under the trigger (`align="start"`, `w-64`) and uses the menu recipe.
   - It holds the label "Your applications", a separator, a row for each application, a separator and "New application" with a plus. A row is the application's name (`flex-1 truncate`, with the full name as `title`), its kind in `text-caption text-muted-2`, and a check on the one the person is in, which also carries `aria-current="page"`.
   - With no application the label and the rows are left out, and the menu holds "New application" alone.
-  - `AppMenuItems` writes these items. The customer's old top bar uses it too, until the layouts drop that bar.
+  - `AppMenuItems` writes these items.
 - **End visit.** During a support visit the menu ends with a separator and "Back to Administration" ("Torna all'amministrazione") with a log-out icon. It sends the request of the banner's Leave: `useLeaveVisit`, in `support-banner.tsx`, runs `DELETE /api/admin/support-access` with the CSRF header and then goes to `/admin/sites`. The item is off while the request runs. A refusal shows under the trigger as `<p role="alert">` in `px-1.5 pt-1 text-caption text-destructive`, with the reload sentence for a stale CSRF token.
 
 ### Customer sidebar
@@ -789,7 +801,7 @@ The block at the top of a sidebar is a different part for each role. The adminis
   - The card is `rounded-lg border bg-surface px-2.5 py-2`, a border and no shadow. The name is `block truncate text-body font-semibold` with the full name as its `title`; the kind (WordPress and so on) is `block truncate text-caption text-muted-2`. An application the list does not hold has no card.
   - The pages are a list named "Application sections" ("Sezioni dell'applicazione"), rows of the same recipe. A site has Overview, then the pages of its type that this server can serve (WordPress), then Web addresses, Files, Database, Backups and Logs. A site with no known type is not managed and has Overview alone. An application of another kind has Overview alone until its pages are built.
   - Overview is current on its own address only. Every other page is current on its address and on any address under it, so `/sites/<id>/files/sftp` marks Files.
-- **Where the pages come from.** `site-pages.ts` holds the one list of a site's pages (`SITE_TABS`, `sitePages`), shared by the sidebar, the breadcrumb and the site tabs that the layouts still use. The browser cannot read the site types, because their cards read the API with the session, so a server layout works out each listed site's pages with `siteNavKind`, in `site-nav.ts`, and hands them to the sidebar as plain data. For a site the list does not hold it hands `unknownSiteNav`: the pages of every type this server can serve.
+- **Where the pages come from.** `site-pages.ts` holds the one list of a site's pages (`SITE_TABS`, `sitePages`), shared by the sidebar and the breadcrumb. The browser cannot read the site types, because their cards read the API with the session, so a server layout works out each listed site's pages with `siteNavKind`, in `site-nav.ts`, and hands them to the sidebar as plain data. For a site the list does not hold it hands `unknownSiteNav`: the pages of every type this server can serve.
 - **The Account group** is the label "Account" and two rows, Notifications (`Bell`) and Account (`UserCog`). Each is current on its own address only. The sidebar footer (see "Sidebar footer") sits under the navigation.
 - **Page icons** are `LayoutDashboard` for Overview, `Wrench` for WordPress, `Globe` for Web addresses, `Folder` for Files, `Database` for Database, `Archive` for Backups and `ScrollText` for Logs, one for each key of `site.tabs`.
 - **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
@@ -809,7 +821,7 @@ The block at the top of a sidebar is a different part for each role. The adminis
 
 ### Sidebar footer
 
-`apps/web/src/components/layout/sidebar-footer.tsx` is the foot of a sidebar, the same for both roles. `apps/web/src/components/layout/account-menu.tsx` holds the person block and its menu, and `LanguageMenu` lives in `apps/web/src/components/shared/language-switch.tsx`. `apps/web/test/shell-footer.test.ts` pins them. The shared frame mounts the footer under the navigation of the administrator's sidebar. The customer's sidebar takes it later in step 3.
+`apps/web/src/components/layout/sidebar-footer.tsx` is the foot of a sidebar, the same for both roles. `apps/web/src/components/layout/account-menu.tsx` holds the person block and its menu, and `LanguageMenu` lives in `apps/web/src/components/shared/language-switch.tsx`. `apps/web/test/shell-footer.test.ts` pins them. The shared frame mounts the footer under the navigation of both sidebars: the administrator's and the customer's. An administrator in a support visit sees the customer's pages with the administrator's footer: the role line says "Administrator" and the menu has no Notifications, which are the customer's own.
 
 - **One row, three controls, in this order:** the person, the theme button, the language button (`flex items-center gap-1`). The avatar and the two buttons are 32 px (`size-8`, `h-8`), so they sit on one centre line.
 - **The person block is the account menu's trigger.** It is a `button` that takes the width the two buttons leave (`min-w-0 flex-1`), with `rounded-md p-1.5`, `hover:bg-hover` and `FOCUS_RING` (never `outline-none`). It is named "Account menu: <name>" ("Menu account: <name>"), and it is off while the sign-out request is running.

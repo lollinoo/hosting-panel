@@ -140,6 +140,12 @@ describe("sites layout", () => {
     const html = render(await SitesLayout({ children: null }));
     expect(html).toContain("Support view: you are seeing the applications of Customer A until");
     expect(fetchServerOrgSites).toHaveBeenCalledWith(ORG_A);
+    // the banner sits in the frame's notice row, before and outside the page's `main`; the switcher names the visited customer
+    expect(html.match(/<main/g)).toHaveLength(1);
+    expect(html.indexOf("Support view")).toBeLessThan(html.indexOf("<main"));
+    expect(html.slice(html.indexOf("<main"))).not.toContain("Support view");
+    expect(html).toContain(`aria-label="${en.shell.switchSite}: Customer A"`);
+    expect(html).toContain(en.shell.support.leave);
 
     getServerSession.mockResolvedValue(session());
     fetchServerMe.mockResolvedValue(me({ memberships: [membership(ORG_B)], supportAccess: visit }));
@@ -156,6 +162,7 @@ describe("sites not-found page", () => {
     expect(html).toContain("Support view: you are seeing the applications of Customer A until");
     expect(html).toContain(en.shell.support.leave);
     expect(html).toContain(en.notFound.title);
+    expect(html.indexOf("Support view")).toBeLessThan(html.indexOf("<main"));
     expect([...render(await SitesNotFound()).matchAll(/href="([^"]*)"/g)].map((x) => x[1])).toEqual(["/apps"]);
     expect(html).not.toContain('href="/"');
     expect(html.match(/<main/g)).toHaveLength(1);

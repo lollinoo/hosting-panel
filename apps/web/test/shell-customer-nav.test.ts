@@ -547,7 +547,7 @@ describe("the files", () => {
 
   it("the files a browser file imports hold no server code: the site types stay out of the client", () => {
     // `@/site-types` reaches the API with the session (next/headers), so only types may come from it, and `site-nav` is for server files.
-    for (const file of ["components/customer/site-pages.ts", "components/customer/site-tabs.tsx", "components/customer/customer-sidebar.tsx", "components/customer/customer-breadcrumb.tsx", "components/customer/account-switcher.tsx"]) {
+    for (const file of ["components/customer/site-pages.ts", "components/customer/customer-sidebar.tsx", "components/customer/customer-breadcrumb.tsx", "components/customer/account-switcher.tsx"]) {
       const text = read(file);
       expect(text, file).not.toMatch(/^import (?!type\b)[^;]*from "@\/site-types"/m);
       expect(text, file).not.toMatch(/from "\.\/site-nav"|customer\/site-nav"/);

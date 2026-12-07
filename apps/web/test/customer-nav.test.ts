@@ -1,10 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppStackSummaryDto, OrganizationDetailDto, SiteSummaryDto } from "@hosting-panel/contracts";
+import type { AppStackSummaryDto, OrganizationDetailDto, SiteDetailDto, SiteSummaryDto } from "@hosting-panel/contracts";
 
 const nav = vi.hoisted(() => ({ pathname: "/apps", params: {} as Record<string, string> }));
-const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn() }));
+const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn(), getSite: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 const session = vi.hoisted(() => ({
   accessToken: "tok",
@@ -20,6 +22,9 @@ vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
+  },
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
   },
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
   useParams: () => nav.params,
@@ -41,14 +46,19 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
   };
 });
 
+import { format } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import AccountPage from "@/app/account/page";
+import AccountNotificationsPage from "@/app/account/notifications/page";
 import AppsLayout from "@/app/apps/layout";
 import SitesLayout from "@/app/sites/layout";
+import SiteLayout from "@/app/sites/[siteId]/layout";
 import { CustomerLayout } from "@/app/sites/customer-layout";
-import { CustomerTopBar } from "@/components/customer/top-bar";
+import { CustomerSwitcher } from "@/components/customer/account-switcher";
+import { CustomerSidebarNav } from "@/components/customer/customer-sidebar";
+import { unknownSiteNav } from "@/components/customer/site-nav";
 import { appEntries, appHref, appKindLabel, appLinks, type AppLink } from "@/components/app-stacks/app-stack-view";
 import { getSiteAddresses, optional, siteLimitOf } from "@/lib/customer-reads";
 
@@ -87,11 +97,32 @@ const answer = (byPath: Record<string, unknown>) =>
   fetchUpstream.mockImplementation(async (path: string) => byPath[path] ?? fail(404, "NOT_FOUND"));
 const reads = () => fetchUpstream.mock.calls.map(([p]) => String(p));
 const anchor = (h: string, href: string) => h.match(new RegExp(`<a[^>]*href="${href.replace(/[/?]/g, "\\$&")}"[^>]*>`))?.[0];
-// The bar's menus in page order: the switcher (when there is one), the theme menu, the account menu.
+// The menus in the markup of the part rendered: the switcher's alone, or the whole frame's (switcher, footer's three).
 const menus = (h: string) => h.split("data-menu").slice(1);
-const entry = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>([^<]*)<\/a>/);
-const LOGO = /<a[^>]*href="\/apps"[^>]*><span[^>]*>HP<\/span>/;
-const bar = (apps?: readonly AppLink[]) => html(createElement(CustomerTopBar, { apps, userName: "Someone", csrfToken: "csrf" }));
+// The first link to the list of applications: the sidebar's row ("Your applications", or the way back from inside an
+// application), with its opening tag and its text without the tags.
+const entry = (h: string) => {
+  const hit = h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0];
+  return hit ? { tag: hit.match(/^<a[^>]*>/)![0], text: hit.replace(/<[^>]*>/g, "") } : null;
+};
+// What the old logo pinned, as two facts. The switcher's mark is hidden from assistive technology and is not inside a link; the
+// way to the list is the first link to /apps (a whole page has both, the switcher alone has the first).
+const expectMark = (h: string, mark = "HP") => {
+  const markup = new RegExp(`<span aria-hidden="true"[^>]*>${mark}</span>`);
+  expect(h).toMatch(markup);
+  expect(h.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, "")).toMatch(markup);
+};
+const expectHome = (h: string, mark = "HP") => {
+  expect(entry(h)?.text).toBe(en.shell.yourSites);
+  expectMark(h, mark);
+};
+const switcher = (apps: readonly AppLink[] = [], customerName: string | null = null) =>
+  html(createElement(CustomerSwitcher, { customerName, apps, support: null, csrfToken: "csrf" }));
+const sidebar = () => html(createElement(CustomerSidebarNav, { apps: [], siteNav: {}, unknownSite: unknownSiteNav(null) }));
+// The part of the frame that is the sidebar's foot, and what comes before the page: the notice row.
+const footerOf = (h: string) => h.slice(h.indexOf('<div class="border-t p-3">'), h.indexOf("</aside>"));
+const beforeMain = (h: string) => h.slice(0, h.indexOf("<main"));
+const inMain = (h: string) => h.slice(h.indexOf("<main"));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -170,22 +201,34 @@ describe("customer reads", () => {
   });
 });
 
-describe("top bar", () => {
-  it("logo and «Applications» lead to /apps; the entry is there even with no application", () => {
-    const h = bar();
-    expect(h).toMatch(LOGO);
-    expect(entry(h)?.[1]).toBe(en.apps.nav);
-    expect(h).not.toContain(en.shell.switchSite);
+describe("customer shell", () => {
+  it("the way to the list is the first /apps link, and the switcher's mark is a mark, not a link; the entry is there even with no application", () => {
+    const h = sidebar();
+    expect(entry(h)?.text).toBe(en.shell.yourSites);
     expect(h).not.toContain('href="/sites');
+    const s = switcher();
+    expectMark(s);
+    expect(s).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.productName}"`);
   });
 
-  it("marks the entry on every page of either kind, and nowhere else", () => {
-    for (const p of ["/apps", "/apps/new", "/apps/k1", "/sites/s1", "/sites/new"]) {
+  it("marks the entry on the list pages, and on the pages of an application it is the way back and is not current", () => {
+    for (const p of ["/apps", "/apps/new", "/sites/new"]) {
       nav.pathname = p;
-      expect(entry(bar())?.[0], p).toContain('aria-current="page"');
+      expect(entry(sidebar())?.tag, p).toContain('aria-current="page"');
+    }
+    for (const [p, params] of [
+      ["/sites/s1", { siteId: "s1" }],
+      ["/apps/k1", { stackId: "k1" }],
+    ] as const) {
+      nav.pathname = p;
+      nav.params = { ...params };
+      const back = entry(sidebar());
+      expect(back?.text, p).toBe(en.shell.yourSites);
+      expect(back?.tag, p).not.toContain("aria-current");
     }
     nav.pathname = "/account";
-    expect(entry(bar())?.[0]).not.toContain("aria-current");
+    nav.params = {};
+    expect(entry(sidebar())?.tag).not.toContain("aria-current");
   });
 
   it("the switcher lists both kinds with their kind word and ends with «New application» → /apps/new", () => {
@@ -194,9 +237,10 @@ describe("top bar", () => {
       { kind: "stack", id: "k1", name: "Notes board", label: "Notes" },
       { kind: "site", id: "s2", name: "Legacy", label: null },
     ];
-    const h = bar(apps);
-    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.yourSites}"`);
-    const menu = menus(h)[0]!; // the switcher's menu, before the theme and account menus
+    const h = switcher(apps);
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.productName}"`);
+    expect(h).toContain(format(en.shell.switcher.countMany, { count: 3 }));
+    const menu = menus(h)[0]!;
     expect(menu).toMatch(/href="\/sites\/s1"[^>]*><span[^>]*>Blog<\/span><span[^>]*>WordPress<\/span><\/a>/);
     expect(menu).toMatch(/href="\/apps\/k1"[^>]*><span[^>]*>Notes board<\/span><span[^>]*>Notes<\/span><\/a>/);
     expect(menu).toMatch(/href="\/sites\/s2"[^>]*><span[^>]*>Legacy<\/span><\/a>/);
@@ -206,28 +250,30 @@ describe("top bar", () => {
     expect(menu).toMatch(new RegExp(`href="/apps/new"[^>]*>(<svg.*?</svg>)?${en.shell.newSite}</a>`));
   });
 
-  it("marks the current site and the current stack", () => {
+  it("names the customer, not the application, and marks the current site and the current stack", () => {
     const apps: AppLink[] = [
       { kind: "site", id: "x1", name: "Blog", label: "WordPress" },
       { kind: "stack", id: "x1", name: "Notes board", label: "Notes" },
     ];
     nav.params = { siteId: "x1" };
-    let h = bar(apps);
-    expect(h).toContain(`aria-label="${en.shell.switchSite}: Blog"`);
+    let h = switcher(apps, "Example Furniture");
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Example Furniture"`);
     expect(anchor(h, "/sites/x1")).toContain('aria-current="page"');
     expect(anchor(h, "/apps/x1")).not.toContain("aria-current");
 
     nav.params = { stackId: "x1" };
-    h = bar(apps);
-    expect(h).toContain(`aria-label="${en.shell.switchSite}: Notes board"`);
+    h = switcher(apps, "Example Furniture");
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Example Furniture"`);
     expect(anchor(h, "/apps/x1")).toContain('aria-current="page"');
     expect(anchor(h, "/sites/x1")).not.toContain("aria-current");
   });
 
-  it("hides the switcher when there is no application", () => {
-    const h = bar([]);
-    expect(h).not.toContain(en.shell.switchSite);
-    expect(menus(h)).toHaveLength(2); // the theme menu and the account menu, no switcher
+  it("shows the switcher with «No applications» when there is none: its only link is «New application»", () => {
+    const h = switcher([]);
+    expect(h).toContain(en.shell.switchSite);
+    expect(h).toContain(en.shell.switcher.countNone);
+    expect(menus(h)).toHaveLength(1);
+    expect([...menus(h)[0]!.matchAll(/href="([^"]+)"/g)].map((x) => x[1])).toEqual(["/apps/new"]);
   });
 });
 
@@ -272,15 +318,63 @@ describe("customer layout", () => {
     expect(h).not.toContain(en.shell.loadErrorTitle);
   });
 
-  it("who-am-I failing shows the load error, reads nothing more, and keeps the top bar", async () => {
+  it("who-am-I failing keeps the frame, shows the load error in the main, and reads nothing more", async () => {
     mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
     const h = html(await CustomerLayout({ children: child }));
-    expect(h).toContain(en.shell.loadErrorTitle);
+    expect(h).toContain("<aside");
+    expect(inMain(h)).toContain(en.shell.loadErrorTitle);
+    expect(beforeMain(h)).not.toContain(en.shell.loadErrorTitle);
     expect(h).not.toContain("<p>child</p>");
-    expect(h).toMatch(LOGO);
-    expect(entry(h)?.[1]).toBe(en.apps.nav);
+    expectHome(h);
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.productName}"`);
     expect(mockData.getSites).not.toHaveBeenCalled();
     expect(fetchUpstream).not.toHaveBeenCalled();
+
+    // A page that answers for a failed read itself (the account pages) gets to render.
+    const own = html(await CustomerLayout({ children: child, pageHandlesLoadError: true }));
+    expect(own).toContain("<p>child</p>");
+    expect(own).not.toContain(en.shell.loadErrorTitle);
+    expect(own.match(/<main/g)).toHaveLength(1);
+    expect(mockData.getSites).not.toHaveBeenCalled();
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("is the shared frame: one main that holds the page, the sidebar with the customer's switcher, the breadcrumb and the footer", async () => {
+    mockData.getCustomerContext.mockResolvedValue(context({ orgName: "Example Furniture" }));
+    const h = html(await CustomerLayout({ children: child }));
+    expect(h.match(/<main/g)).toHaveLength(1);
+    expect(h).toMatch(/<main id="main"[^>]*>.*<p>child<\/p>.*<\/main>/s);
+    expect(h).toContain("<aside");
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Example Furniture"`);
+    expect(h).toContain(format(en.shell.switcher.countMany, { count: 2 }));
+    expect(h).toContain(`<nav aria-label="${en.shell.breadcrumb}"`);
+    expect(h).toContain(`<nav aria-label="${en.shell.navigation}"`);
+    const footer = footerOf(h);
+    expect(footer).toContain(`aria-label="${en.shell.accountMenu}: Someone"`);
+    expect(footer).toContain(">Example Furniture</span>");
+    expect(footer).toContain('href="/account/notifications"');
+    expect(footer).not.toContain(en.shell.roleAdmin);
+    expect(beforeMain(h)).not.toContain("role=\"status\"");
+    expect(reads()).toEqual([STACKS]);
+    expect(mockData.getSites).toHaveBeenCalledWith(ORG);
+  });
+
+  it("a support visit: the banner is before the main and not in it, the switcher names the visited customer, the footer is the administrator's", async () => {
+    mockData.getCustomerContext.mockResolvedValue(
+      context({ orgName: "Visited Co", support: { organizationId: ORG, organizationName: "Visited Co", expiresAt: NOW } }),
+    );
+    const h = html(await CustomerLayout({ children: child }));
+    const banner = "Support view: you are seeing the applications of Visited Co until";
+    expect(beforeMain(h)).toContain(banner);
+    expect(inMain(h)).not.toContain(banner);
+    expect(beforeMain(h)).toContain(`>${en.shell.support.leave}<`);
+    expect(h.match(/<main/g)).toHaveLength(1);
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Visited Co"`);
+    expect(menus(h)[0]).toContain(en.shell.switcher.endVisit);
+    const footer = footerOf(h);
+    expect(footer).toContain(en.shell.roleAdmin);
+    expect(footer).not.toContain("/account/notifications");
+    expect(reads(), "a visit reads no stack").toEqual([]);
   });
 
   it("the sites and the apps layouts are this one layout, after the customer guards", async () => {
@@ -296,15 +390,82 @@ describe("customer layout", () => {
   });
 });
 
-describe("account page", () => {
-  it("shows the «Applications» entry without a switcher and reads no site", async () => {
+describe("the account page, for a customer", () => {
+  const me = (over: Record<string, unknown> = {}) =>
+    ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {}, ...over });
+
+  it("is in the customer's frame, with the Account row current, and reads the person and the list of applications", async () => {
+    nav.pathname = "/account";
+    answer({ "v1/me": me(), [STACKS]: ok([stack("k1", "Notes board")]) });
+    const h = html(await AccountPage());
+    expect(h).toContain("<aside");
+    expect(h).toContain(`<nav aria-label="${en.shell.breadcrumb}"`);
+    expect(anchor(h, "/account")).toContain('aria-current="page"');
+    expect(anchor(h, "/account/notifications")).not.toContain("aria-current");
+    expectHome(h);
+    expect(entry(h)?.tag).not.toContain("aria-current");
+    expect(h).toContain(en.account.currentPassword);
+    expect(h.match(/<main/g)).toHaveLength(1);
+    // The layout reads the context and the lists, the page reads the person: Vitest does not cache, so the paths are a set.
+    expect(new Set(reads())).toEqual(new Set(["v1/me", STACKS]));
+    expect(mockData.getSites).toHaveBeenCalledWith(ORG);
+  });
+
+  it("still shows the password card in the frame when /v1/me fails", async () => {
+    nav.pathname = "/account";
+    answer({});
+    const h = html(await AccountPage());
+    expect(h).toContain("<aside");
+    expect(h).toContain(en.account.currentPassword);
+    expect(h).toContain(en.account.loadError);
+    expect(h.match(/<main/g)).toHaveLength(1);
+    expect(h).not.toContain(en.shell.loadErrorTitle);
+  });
+});
+
+describe("the notifications page, for a customer", () => {
+  it("is in the customer's frame, with Notifications current and one main", async () => {
+    nav.pathname = "/account/notifications";
     answer({
       "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {} }),
+      [STACKS]: ok([stack("k1", "Notes board")]),
     });
-    const h = html(await AccountPage());
-    expect(h).toMatch(LOGO);
-    expect(entry(h)?.[1]).toBe(en.apps.nav);
-    expect(h).not.toContain(en.shell.switchSite);
-    expect(reads()).toEqual(["v1/me"]);
+    const h = html(await AccountNotificationsPage());
+    expect(h).toContain("<aside");
+    expect(anchor(h, "/account/notifications")).toContain('aria-current="page"');
+    expect(anchor(h, "/account")).not.toContain("aria-current");
+    expect(h).toContain(en.notifications.title);
+    expect(h.match(/<main/g)).toHaveLength(1);
+  });
+});
+
+describe("the site layout", () => {
+  it("keeps its header and drops the tabs: the sidebar owns the list of pages now", async () => {
+    mockData.getSite.mockResolvedValue({
+      ok: true,
+      data: {
+        id: "s1",
+        organizationId: ORG,
+        name: "Blog",
+        slug: "blog",
+        status: "ready",
+        siteType: "wordpress",
+        domains: [],
+        driftSummary: { totalServices: 0, inSyncCount: 0, driftedCount: 0, unknownCount: 0, overallDriftStatus: "in_sync" },
+      } as unknown as SiteDetailDto,
+    });
+    const h = html((await SiteLayout({ children: createElement("p", null, "child"), params: Promise.resolve({ siteId: "s1" }) })) as ReactNode);
+    expect(h).toMatch(/<h1[^>]*>Blog<\/h1>/);
+    expect(h).toContain("<p>child</p>");
+    expect(h).not.toContain(`aria-label="${en.site.tabsLabel}"`);
+    expect(h).not.toContain('href="/sites/s1/domains"');
+  });
+});
+
+describe("the old parts", () => {
+  it("the customer's top bar and the site tabs are gone", () => {
+    for (const file of ["components/customer/top-bar.tsx", "components/customer/site-tabs.tsx"]) {
+      expect(fs.existsSync(path.resolve(__dirname, "../src", file)), file).toBe(false);
+    }
   });
 });

@@ -6,7 +6,7 @@ import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe } from "@/lib/server-api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import AdminLayout from "@/app/admin/layout";
-import { CustomerTopBar } from "@/components/customer/top-bar";
+import { CustomerLayout } from "@/app/sites/customer-layout";
 import { AccountPasswordCard } from "@/components/account/password-form";
 import { TotpCard } from "@/components/account/totp-card";
 import { LanguageSwitch } from "@/components/shared/language-switch";
@@ -63,11 +63,7 @@ export default async function AccountPage() {
   // customer's session does not give it. The layout is called as a function, so its guards and its reads run here too.
   if (session.user.isServerAdmin) return AdminLayout({ children: content });
 
-  // The customer's own frame takes the place of this top bar later in the shell's build.
-  return (
-    <div className="flex min-h-screen flex-col bg-surface-2/30">
-      <CustomerTopBar userName={session.user.name} csrfToken={session.csrfToken} />
-      <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8">{content}</main>
-    </div>
-  );
+  // A customer's account is the customer's frame. The account does not depend on the customer's applications, so the page keeps
+  // rendering, and answers for its own failed read of /v1/me, when the layout's read failed.
+  return CustomerLayout({ children: content, pageHandlesLoadError: true });
 }

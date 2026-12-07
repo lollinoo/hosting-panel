@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_STACK_COMPONENT_HEALTH, APP_STACK_STATUSES, type AppStackSummaryDto, type CustomerAppTemplateSummaryDto } from "@hosting-panel/contracts";
 
-const nav = vi.hoisted(() => ({ pathname: "/apps" }));
+const nav = vi.hoisted(() => ({ pathname: "/apps", params: {} as Record<string, string> }));
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
@@ -20,7 +20,7 @@ vi.mock("next/navigation", () => ({
     throw new Error("NEXT_NOT_FOUND");
   },
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
-  useParams: () => ({}),
+  useParams: () => nav.params,
   usePathname: () => nav.pathname,
 }));
 
@@ -133,19 +133,24 @@ const els = (node: unknown): El[] => {
 beforeEach(() => {
   vi.clearAllMocks();
   nav.pathname = "/apps";
+  nav.params = {};
   mockData.getSites.mockResolvedValue([]);
   mockData.getCustomerContext.mockResolvedValue(context());
 });
 
 describe("navigation entry", () => {
-  const appsLink = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>([^<]*)<\/a>/);
+  /** The first link to the list of applications, whole: the sidebar's row, or its way back inside an application. */
+  const appsLink = (h: string) => {
+    const a = h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0];
+    return { tag: a?.match(/^<a[^>]*>/)?.[0], text: a?.replace(/<[^>]*>/g, "") };
+  };
   const STACKS = `v1/organizations/${ORG}/app-stacks?limit=100`;
 
-  it("the apps layout always shows «Applications», marked on /apps; only the flag on outside a visit reads the stacks", async () => {
+  it("the apps layout always shows «Your applications», marked on /apps; only the flag on outside a visit reads the stacks", async () => {
     answer({ [STACKS]: ok([STACK]) });
     const on = html(await AppsLayout({ children: createElement("p", null, "child") }));
-    expect(appsLink(on)?.[1]).toBe(en.apps.nav);
-    expect(appsLink(on)?.[0]).toContain('aria-current="page"');
+    expect(appsLink(on).text).toBe(en.shell.yourSites);
+    expect(appsLink(on).tag).toContain('aria-current="page"');
     expect(on).toContain("<p>child</p>");
     expect(appReads()).toEqual([STACKS]);
 
@@ -153,24 +158,27 @@ describe("navigation entry", () => {
       fetchUpstream.mockClear();
       mockData.getCustomerContext.mockResolvedValue(context(over));
       const h = html(await AppsLayout({ children: null }));
-      expect(appsLink(h)?.[1], JSON.stringify(over)).toBe(en.apps.nav);
-      expect(appsLink(h)?.[0], JSON.stringify(over)).toContain('aria-current="page"');
+      expect(appsLink(h).text, JSON.stringify(over)).toBe(en.shell.yourSites);
+      expect(appsLink(h).tag, JSON.stringify(over)).toContain('aria-current="page"');
       expect(appReads(), JSON.stringify(over)).toEqual([]);
     }
   });
 
-  it("the sites layout marks the same entry on a site page; with the flag off it still shows it and reads nothing", async () => {
+  it("the sites layout leads back to the list from a site's page (the way back, not marked); with the flag off it still shows it, reads nothing and the switcher's mark is no link", async () => {
     nav.pathname = "/sites/s1";
+    nav.params = { siteId: "s1" };
     answer({ [STACKS]: ok([STACK]) });
     const on = html(await SitesLayout({ children: null }));
-    expect(appsLink(on)?.[1]).toBe(en.apps.nav);
-    expect(appsLink(on)?.[0]).toContain('aria-current="page"');
+    expect(appsLink(on).text).toBe(en.shell.yourSites);
+    expect(appsLink(on).tag).not.toContain("aria-current");
 
     fetchUpstream.mockClear();
     mockData.getCustomerContext.mockResolvedValue(context({ capabilities: {} }));
     const off = html(await SitesLayout({ children: null }));
-    expect(appsLink(off)?.[1]).toBe(en.apps.nav);
-    expect(off).toMatch(/<a[^>]*href="\/apps"[^>]*><span[^>]*>HP<\/span>/);
+    expect(appsLink(off).text).toBe(en.shell.yourSites);
+    // the switcher's mark (the name falls back to the product's): hidden from assistive technology, and not inside a link
+    expect(off).toMatch(/<span aria-hidden="true"[^>]*>HP<\/span>/);
+    expect(off.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, "")).toMatch(/<span aria-hidden="true"[^>]*>HP<\/span>/);
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 });

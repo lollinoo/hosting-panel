@@ -9,6 +9,11 @@ export function viewOrgId(me: MeDto, isAdmin: boolean): string | null {
   return isAdmin ? (me.supportAccess?.organizationId ?? null) : (me.memberships[0]?.organizationId ?? null);
 }
 
+/** The name of that organisation, to show: the visit's for an administrator, memberships[0] for a customer. */
+export function viewOrgName(me: MeDto, isAdmin: boolean): string | null {
+  return isAdmin ? (me.supportAccess?.organizationName ?? null) : (me.memberships[0]?.organizationName ?? null);
+}
+
 /**
  * Guard plus the organization of the view; cached per request. A customer gets memberships[0];
  * a server administrator gets the support visit's organization from /v1/me, or goes back to /admin/sites.
@@ -25,6 +30,7 @@ export const getCustomerContext = cache(async () => {
   return {
     session,
     orgId: me ? viewOrgId(me, isAdmin) : null,
+    orgName: me ? viewOrgName(me, isAdmin) : null,
     loadError: me === null,
     capabilities: me?.platformCapabilities ?? null,
     support: isAdmin ? (me?.supportAccess ?? null) : null,

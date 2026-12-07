@@ -100,6 +100,9 @@ const visible = (h: string) =>
     ...[...h.matchAll(/\b(?:aria-label|title|alt|placeholder)="([^"]*)"/g)].map((x) => x[1]!),
   ].join(" ").replace(/\s+/g, " ");
 
+/** The words of the first link to the list of applications: the sidebar's row, without the tags around them. */
+const firstAppsLinkText = (h: string) => h.match(/<a [^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0]?.replace(/<[^>]*>/g, "");
+
 const SITE_WORD = /\bsit[oi]\b|\bsites?\b/i;
 const jargon = /\b(container|docker|image|volume|network|service|template|mariadb|job|organization|revision|drift|allocation|outbox|relay|smtp|postfix|spf|dkim|schema|contenitore|contenitori|immagine|immagini|volumi|servizio|servizi|rete|reti|revisione|revisioni|organizzazione|organizzazioni)\b|HCP-SPEC|AC-F|ADR-/i;
 
@@ -303,7 +306,8 @@ const SCREENS: Screen[] = [
       answer({ [STACKS]: ok([BOARD]) });
       return html(await CustomerLayout({ children: createElement("p", null, "child") }));
     },
-    mustSay: (m) => [m.apps.nav, m.shell.yourSites, `${m.shell.switchSite}: ${m.shell.yourSites}`, m.shell.newSite, m.apps.list.wordpress, "Notes board", "Blog"],
+    // The test's context names no customer, so the switcher says the product's name.
+    mustSay: (m) => [m.shell.yourSites, `${m.shell.switchSite}: ${m.shell.productName}`, m.shell.newSite, m.apps.list.wordpress, "Notes board", "Blog"],
   },
   {
     name: "the shell of a support visit",
@@ -311,7 +315,7 @@ const SCREENS: Screen[] = [
       mockData.getCustomerContext.mockResolvedValue(context({ support: supportOf(ORG) }));
       return html(await CustomerLayout({ children: createElement("p", null, "child") }));
     },
-    mustSay: (m) => [m.apps.nav, m.shell.yourSites, m.shell.newSite, m.shell.support.leave],
+    mustSay: (m) => [m.shell.yourSites, m.shell.newSite, m.shell.support.leave],
   },
 ];
 
@@ -339,10 +343,9 @@ describe("rendered screens use one name, in both languages", () => {
     lang.current = "it";
     answer({ [STACKS]: ok([BOARD]) });
     const shell = html(await CustomerLayout({ children: null }));
-    expect(shell).toMatch(/<a [^>]*href="\/apps"[^>]*>Applicazioni<\/a>/);
-    expect(shell).toContain("Le tue applicazioni");
+    expect(firstAppsLinkText(shell)).toBe("Le tue applicazioni");
     expect(shell).toContain("Nuova applicazione");
-    expect(shell).toContain('aria-label="Cambia applicazione: Le tue applicazioni"');
+    expect(shell).toContain('aria-label="Cambia applicazione: Hosting Panel"');
 
     const list = html(await AppsPage());
     expect(list).toMatch(/<h1[^>]*>Le tue applicazioni<\/h1>/);
@@ -354,8 +357,7 @@ describe("rendered screens use one name, in both languages", () => {
   it("in English the same four are «Applications», «New application», «Your applications», «Type»", async () => {
     answer({ [STACKS]: ok([BOARD]) });
     const shell = html(await CustomerLayout({ children: null }));
-    expect(shell).toMatch(/<a [^>]*href="\/apps"[^>]*>Applications<\/a>/);
-    expect(shell).toContain("Your applications");
+    expect(firstAppsLinkText(shell)).toBe("Your applications");
     expect(shell).toContain("New application");
     const list = html(await AppsPage());
     expect(list).toMatch(/<h1[^>]*>Your applications<\/h1>/);
@@ -413,7 +415,6 @@ describe("no jargon in the source of the new files", () => {
     "app/sites/new/page.tsx",
     "app/sites/page.tsx",
     "components/customer/site-type-cards.tsx",
-    "components/customer/top-bar.tsx",
     "components/customer/site-pages.ts",
     "components/customer/site-nav.ts",
     "components/customer/customer-sidebar.tsx",
@@ -443,7 +444,7 @@ describe("no jargon in the source of the new files", () => {
   });
 
   it("the removed files are gone", () => {
-    for (const f of ["app/sites/landing.ts", "components/customer/empty-sites.tsx"]) {
+    for (const f of ["app/sites/landing.ts", "components/customer/empty-sites.tsx", "components/customer/top-bar.tsx", "components/customer/site-tabs.tsx"]) {
       expect(fs.existsSync(path.join(src, f)), f).toBe(false);
     }
   });

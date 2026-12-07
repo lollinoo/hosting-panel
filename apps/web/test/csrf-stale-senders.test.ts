@@ -23,7 +23,6 @@ const EXCEPTIONS: Record<string, string> = {
   "lib/bff-guard.ts": "the guard itself: `X-CSRF-Token` is the field name of its refusal",
   "lib/keyed-send.ts": "maps the refusal for every caller that goes through it",
   "components/layout/account-menu.tsx": "only signs out, and the sign-out route checks the Origin only",
-  "components/customer/top-bar.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/auth/change-password-form.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/admin/terminal-console.tsx": "its texts come from `terminalErrorText` in lib/terminal-session.ts",
   "components/customer/file-editor.tsx": "its texts come from `mutationErrorFromResponse` in lib/file-browser.ts",

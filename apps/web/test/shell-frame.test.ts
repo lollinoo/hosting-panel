@@ -567,10 +567,10 @@ describe("an administrator who is also a member, on /account", () => {
   });
 
   it("is the administrator's by the account alone: a stale admin cookie does not make a customer one", async () => {
+    // The customer's frame answers a stale cookie as every other customer page does (the customer context sends it out of a
+    // console it has no visit in): it never shows the administrator's frame to an account that is not one.
     session.current = { ...admin({ isServerAdmin: false }), activeConsole: "admin" };
-    const h = html(en, await AccountPage());
-    expect(h).not.toContain('<nav aria-label="Administration"');
-    expect(h).not.toContain(en.shell.roleAdmin);
+    await expect(AccountPage()).rejects.toThrow("REDIRECT /admin/sites?support=ended");
   });
 
   it("keeps its guards: no session goes to login, a temporary password to the change page", async () => {

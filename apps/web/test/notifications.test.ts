@@ -65,7 +65,7 @@ import { PUT as orgPut, DELETE as orgDelete } from "@/app/api/bff/orgs/[orgId]/n
 import { POST as orgTest } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/test/route";
 import AdminNotificationsPage from "@/app/admin/notifications/page";
 import AccountNotificationsPage from "@/app/account/notifications/page";
-import { CustomerTopBar } from "@/components/customer/top-bar";
+import { AccountMenu } from "@/components/layout/account-menu";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 import { NOTIFICATION_FIELDS, notificationChannelInput, notificationInputErrors, type NotificationFormValues } from "@/lib/notification-form";
@@ -528,7 +528,9 @@ describe("notification pages", () => {
   it("the customer's page reads the settings of the customer's own account", async () => {
     answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: ok(ofCustomer()) });
     const h = html(en, await AccountNotificationsPage());
-    expect(reads()).toEqual(["v1/me", OF_ORG]);
+    // The page sits in the customer's frame, which reads the person and the applications beside the settings.
+    expect(new Set(reads())).toEqual(new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/sites?limit=100`]));
+    expect(h.match(/<main/g)).toHaveLength(1);
     for (const text of [en.notifications.intro, en.notifications.back, 'href="/account"', en.notifications.email.intro.customer]) {
       expect(h, text).toContain(text);
     }
@@ -551,7 +553,7 @@ describe("notification pages", () => {
     const h = html(en, await AccountNotificationsPage());
     expect(h).toContain(en.shell.loadErrorBody);
     expect(h).not.toContain(en.notifications.notAllowed);
-    expect(reads()).toEqual(["v1/me"]);
+    expect(new Set(reads())).toEqual(new Set(["v1/me"]));
   });
 
   it("a server administrator is sent to the server's page, a temporary password to its change first", async () => {
@@ -580,7 +582,7 @@ describe("where the pages are linked", () => {
 
   it("the customer's account menu lists them after the account", () => {
     for (const m of [en, itMsgs]) {
-      const h = html(m, createElement(CustomerTopBar, { userName: "Someone", csrfToken: "csrf" }));
+      const h = html(m, createElement(AccountMenu, { name: "Someone", role: null, csrfToken: "csrf", notifications: true }));
       const menu = h.slice(h.lastIndexOf("data-menu"));
       const link = menu.match(/<a[^>]*href="\/account\/notifications"[^>]*>.*?<\/a>/)?.[0];
       expect(link).toContain(m.shell.notifications);
