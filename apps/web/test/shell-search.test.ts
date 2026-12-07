@@ -98,6 +98,18 @@ describe("rankItems", () => {
     expect(rankItems([shop, ...pages, furniture], "   ")).toEqual(pages);
   });
 
+  it("gives the groups it is told to for a blank query, pages first as they were given, and still never a customer or a user", () => {
+    const [p1, p2] = [item("p1", "Home", "pages"), item("p2", "Account", "pages")];
+    const [a1, a2] = [item("a1", "Blog", "applications"), item("a2", "Shop", "applications")];
+    const rest = [item("c1", "Furniture", "customers"), item("u1", "Maria", "users")];
+    expect(rankItems([p1, p2, a1, a2, ...rest], "", 30, ["pages", "applications"])).toEqual([p1, p2, a1, a2]);
+    expect(rankItems([p1, p2, a1, a2, ...rest], "  ", 30, ["pages", "applications"])).toEqual([p1, p2, a1, a2]);
+    // The cut applies to them as to the pages, and a typed query is not changed by the groups a blank one lists.
+    expect(rankItems([p1, p2, a1, a2], "", 3, ["pages", "applications"])).toEqual([p1, p2, a1]);
+    expect(rankItems([p1, a1, a2], "shop", 30, ["pages", "applications"])).toEqual([a2]);
+    expect(rankItems([p1, p2, a1, a2], "")).toEqual([p1, p2]);
+  });
+
   it("caps the result at the limit, and the pages of a blank query too", () => {
     const many = Array.from({ length: 40 }, (_, i) => item(`a${i}`, `Shop ${i}`, "applications"));
     expect(rankItems(many, "shop")).toHaveLength(30);
@@ -1001,6 +1013,19 @@ describe("SearchProvider", () => {
     expect(m.panel().loading).toBe(false);
   });
 
+  it("lists the groups it is given for a blank query, and again once the query is cleared", () => {
+    const own = [item("a1", "Blog", "applications", "WordPress"), item("a2", "Notes", "applications")];
+    const m = mount({ items: [...PAGES, ...own], blankGroups: ["pages", "applications"] });
+    m.open();
+    expect(m.panel().items).toEqual([...PAGES, ...own]);
+    m.panel().onQuery("blo");
+    m.rerender();
+    expect(m.panel().items).toEqual([own[0]]);
+    m.panel().onQuery("");
+    m.rerender();
+    expect(m.panel().items).toEqual([...PAGES, ...own]);
+  });
+
   it("shows only the pages for a blank query, and ranks pages and records for a typed one, grouped", async () => {
     const m = mount({ loadRecords: async () => ({ items: RECORDS, failed: false }) });
     m.open();
@@ -1331,6 +1356,14 @@ describe("CustomerSearchProvider", () => {
     expect(tree.type).toBe(SearchProvider);
     expect(tree.props.items).toEqual(customerSearchItems(en, apps));
     expect(tree.props.loadRecords).toBeUndefined();
+  });
+
+  it("lists its pages and its own applications for a blank query, where the administrator's lists the pages only", () => {
+    const m = mountWithHooks(CustomerSearchProvider as (p: { apps: AppLink[]; children: ReactNode }) => ReactNode, { apps, children: null }, en);
+    const tree = m.tree as unknown as { props: Parameters<typeof SearchProvider>[0] };
+    expect(tree.props.blankGroups).toEqual(["pages", "applications"]);
+    const admin = mountWithHooks(AdminSearchProvider as (p: Parameters<typeof AdminSearchProvider>[0]) => ReactNode, { applicationTemplatesAvailable: false, appStacks: Promise.resolve({ items: [], failed: false }), children: null }, en);
+    expect((admin.tree as unknown as { props: Parameters<typeof SearchProvider>[0] }).props.blankGroups).toBeUndefined();
   });
 
   it("leaves the notifications page out of a support visit", () => {

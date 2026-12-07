@@ -44,13 +44,16 @@ function scoreOf(item: SearchItem, query: string): number | null {
   return null;
 }
 
+/** What an empty query lists: the pages and nothing else, so the dialog has something to show before anyone types. */
+export const BLANK_GROUPS: readonly SearchGroup[] = ["pages"];
+
 /**
- * The rows that answer a query, best first. An empty query lists the pages and nothing else, so the dialog has something
- * to show before anyone types. Rows of equal rank keep the order they were given in.
+ * The rows that answer a query, best first. An empty query lists the groups in `blank` (the pages, unless a shell asks for
+ * more), in the order they were given. Rows of equal rank keep the order they were given in.
  */
-export function rankItems(items: readonly SearchItem[], query: string, limit = RESULT_LIMIT): SearchItem[] {
+export function rankItems(items: readonly SearchItem[], query: string, limit = RESULT_LIMIT, blank: readonly SearchGroup[] = BLANK_GROUPS): SearchItem[] {
   const q = normalise(query).trim();
-  if (q === "") return items.filter((i) => i.group === "pages").slice(0, limit);
+  if (q === "") return items.filter((i) => blank.includes(i.group)).slice(0, limit);
   const scored: { item: SearchItem; score: number }[] = [];
   for (const item of items) {
     const score = scoreOf(item, q);

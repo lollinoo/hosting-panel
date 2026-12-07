@@ -8,7 +8,7 @@ import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { Kbd } from "@/components/ui/kbd";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
-import { byGroup, isSearchShortcut, nextActive, rankItems, type SearchItem, type SearchRecords } from "./search-index";
+import { BLANK_GROUPS, byGroup, isSearchShortcut, nextActive, rankItems, type SearchGroup, type SearchItem, type SearchRecords } from "./search-index";
 
 /** The id of a row of the list: the input names the active one by it. */
 export const optionId = (listId: string, index: number): string => `${listId}-option-${index}`;
@@ -169,9 +169,20 @@ type LoadRecords = () => Promise<SearchRecords>;
  * at a later open after a failure (unless the read says another one would fail the same, see `SearchRecords`), and again at
  * the open after it is given another function, which is how a refresh of the layout says that the records may have changed.
  * The rows of an earlier read stay in the list while the next one runs. The customer's has none: the pages and the
- * applications its layout read are all it needs.
+ * applications its layout read are all it needs. `blankGroups` are the groups an empty query lists: the pages, unless the shell
+ * asks for more (the customer's lists their own applications too).
  */
-export function SearchProvider({ items, loadRecords, children }: { items: readonly SearchItem[]; loadRecords?: LoadRecords; children: ReactNode }) {
+export function SearchProvider({
+  items,
+  loadRecords,
+  blankGroups = BLANK_GROUPS,
+  children,
+}: {
+  items: readonly SearchItem[];
+  loadRecords?: LoadRecords;
+  blankGroups?: readonly SearchGroup[];
+  children: ReactNode;
+}) {
   const m = useMessages();
   const router = useRouter();
   const listId = useId();
@@ -227,7 +238,7 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
     return () => window.removeEventListener("keydown", handler);
   }, [show]);
 
-  const shown = useMemo(() => byGroup(rankItems([...items, ...(records?.items ?? [])], query)), [items, records, query]);
+  const shown = useMemo(() => byGroup(rankItems([...items, ...(records?.items ?? [])], query, undefined, blankGroups)), [items, records, query, blankGroups]);
   const row = shown.length === 0 ? -1 : Math.min(active, shown.length - 1);
 
   const pick = (item: SearchItem) => {
