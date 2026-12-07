@@ -155,6 +155,51 @@ describe("resolveAppTemplateParameters: the A3 matrix", () => {
   });
 });
 
+describe("resolveAppTemplateParameters: a key or a token given as a value (issue #456)", () => {
+  const KEY = `sk-${"a1".repeat(12)}`;
+
+  it("refuses it on the field, with the reason of a setting and a fixed text that does not echo it", () => {
+    const issues = issuesOf(resolve(["title", KEY]));
+    expect(issues).toEqual([
+      {
+        path: "parameters.title",
+        code: "PARAM_VALUE_SECRET_LIKE",
+        reason: "STACK_PARAMETER_INVALID",
+        message: expect.stringContaining("private"),
+      },
+    ]);
+    expect(AppTemplateIssueSchema.parse(issues[0])).toEqual(issues[0]);
+    expect(JSON.stringify(issues)).not.toContain(KEY);
+  });
+
+  it("keeps a value the application already stores, as it was read before the rule", () => {
+    expect(valuesOf(resolveAppTemplateParameters(SPEC, entries(["title", KEY]), { held: entries(["title", KEY], ["offset", 3]) })).title).toBe(KEY);
+  });
+
+  it("holds a value that differs from the stored one to the rule, and so a value of another key", () => {
+    expect(codesOf(resolveAppTemplateParameters(SPEC, entries(["title", KEY]), { held: entries(["title", "Notes"]) }))).toEqual([
+      ["parameters.title", "PARAM_VALUE_SECRET_LIKE"],
+    ]);
+    expect(codesOf(resolveAppTemplateParameters(SPEC, entries(["title", KEY]), { held: entries(["mode", KEY]) }))).toEqual([
+      ["parameters.title", "PARAM_VALUE_SECRET_LIKE"],
+    ]);
+  });
+
+  it("lets a person change one setting while a stored one that has the shape is sent again", () => {
+    const values = valuesOf(
+      resolveAppTemplateParameters(SPEC, entries(["title", KEY], ["offset", 5]), { held: entries(["title", KEY], ["offset", 3]) }),
+    );
+    expect(values).toMatchObject({ title: KEY, offset: 5 });
+  });
+
+  it("does not let the stored value excuse any other refusal", () => {
+    const stored = `a\n${KEY}`;
+    expect(codesOf(resolveAppTemplateParameters(SPEC, entries(["title", stored]), { held: entries(["title", stored]) }))).toEqual([
+      ["parameters.title", "PARAM_VALUE_INVALID_CHARACTERS"],
+    ]);
+  });
+});
+
 describe("resolveAppTemplateParameters: safety", () => {
   it("treats Object.prototype names as unknown keys and pollutes nothing", () => {
     const result = resolve(["constructor", 1], ["__proto__", "polluted"], ["toString", 1], ["hasOwnProperty", 1]);
@@ -210,9 +255,54 @@ describe("resolveAppTemplateParameters: safety", () => {
   });
 });
 
+/** Text of the shape of a key or a token, built from parts. Issue #456: the customer's own value is held to it as a template's text is. */
+const SECRET_SHAPED: [string, string][] = [
+  ["a private key block", "-----BEGIN RSA PRIVATE KEY-----"],
+  ["an AWS access key", "AKIAIOSFODNN7EXAMPLE"],
+  ["a GitHub token", `ghp_${"a1B2".repeat(8)}`],
+  ["a secret key of a model provider", `sk-${"a1".repeat(12)}`],
+  ["a bearer token", "Bearer abcdefghijklmnop12"],
+  ["a basic credential", "Basic dXNlcjpwYXNzd29yZDEyMzQ="],
+  ["a token inside a sentence", `my key is Bearer ${"Ab3".repeat(8)} ok`],
+];
+const ORDINARY_TEXT: [string, string][] = [
+  ["a task name with a long slug", `task-${"abc123".repeat(5)}`],
+  ["a sentence that starts with Basic and holds a long hyphenated word", "Basic well-known-hyphenated-compound-word."],
+  ["a long word after Basic", "Basic responsibilities"],
+  ["Bearer and a short word", "Bearer short"],
+  ["a long id after a word that ends in sk", `disk-${"a1".repeat(12)}`],
+];
+const TITLE: AppTemplateParameter = { key: "title", label: "Title", type: "string", default: "Notes", customer: true };
+
 describe("appTemplateValueProblem", () => {
   it("refuses any inline value for a secret", () => {
     expect(appTemplateValueProblem(FIXTURE.parameters[1] as AppTemplateParameter, "x")).toBe("PARAM_VALUE_SECRET");
+  });
+
+  it.each(SECRET_SHAPED)("refuses %s given as a string with PARAM_VALUE_SECRET_LIKE", (_name, value) => {
+    expect(appTemplateValueProblem(TITLE, value)).toBe("PARAM_VALUE_SECRET_LIKE");
+  });
+
+  it.each(ORDINARY_TEXT)("accepts %s", (_name, value) => {
+    expect(appTemplateValueProblem(TITLE, value)).toBeNull();
+  });
+
+  it("reads the shape only when it is asked to: a stored value and a default keep today's rule", () => {
+    for (const [, value] of SECRET_SHAPED) expect(appTemplateValueProblem(TITLE, value, { secretShape: false }), value).toBeNull();
+  });
+
+  it("names a key pasted over several lines, or past the length limit, a key and not bad characters or a long text", () => {
+    expect(appTemplateValueProblem(TITLE, "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----")).toBe("PARAM_VALUE_SECRET_LIKE");
+    expect(appTemplateValueProblem(TITLE, `sk-${"a".repeat(300)}`)).toBe("PARAM_VALUE_SECRET_LIKE");
+    const unchecked = { secretShape: false };
+    expect(appTemplateValueProblem(TITLE, "-----BEGIN PRIVATE KEY-----\nMIIE", unchecked)).toBe("PARAM_VALUE_INVALID_CHARACTERS");
+    expect(appTemplateValueProblem(TITLE, `sk-${"a".repeat(300)}`, unchecked)).toBe("PARAM_VALUE_TOO_LONG");
+  });
+
+  it("does not read the shape of a value that is not a string", () => {
+    const size: AppTemplateParameter = { key: "upload", label: "Upload", type: "size", default: "64M", customer: true };
+    expect(appTemplateValueProblem(size, "64M")).toBeNull();
+    expect(appTemplateValueProblem(size, "AKIAIOSFODNN7EXAMPLE")).toBe("PARAM_VALUE_INVALID_TYPE");
   });
 
   it("accepts integer bounds of exactly ±1e9", () => {

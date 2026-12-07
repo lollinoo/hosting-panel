@@ -3,7 +3,7 @@ import { siteTemplateValueProblem, type SiteTemplateValueProblem } from "../site
 import { APP_TEMPLATE_ISSUE_REASON, sortAppTemplateIssues, type AppTemplateIssue, type AppTemplateIssueCode } from "./issues.js";
 import { APP_TEMPLATE_LIMITS, AppTemplateParameterKeySchema } from "./limits.js";
 import type { AppTemplateParameter, AppTemplateSpec } from "./spec.js";
-import { appStackStoredTextProblem, appStackTextProblem, type AppStackTextProblem } from "./text.js";
+import { appStackSecretLikeText, appStackStoredTextProblem, appStackTextProblem, type AppStackTextProblem } from "./text.js";
 
 export const AppTemplateParameterValueSchema = z.union([z.string().max(APP_TEMPLATE_LIMITS.stringValue), z.number().int(), z.boolean()]);
 export type AppTemplateParameterValue = z.infer<typeof AppTemplateParameterValueSchema>;
@@ -30,6 +30,7 @@ export type AppTemplateValueProblem =
   | "PARAM_VALUE_TOO_LONG"
   | "PARAM_VALUE_INVALID_CHARACTERS"
   | "PARAM_VALUE_FORBIDDEN_CONTENT"
+  | "PARAM_VALUE_SECRET_LIKE"
   | "PARAM_VALUE_SECRET";
 
 const SITE_PROBLEM_CODES: Record<SiteTemplateValueProblem, AppTemplateValueProblem> = {
@@ -40,9 +41,27 @@ const SITE_PROBLEM_CODES: Record<SiteTemplateValueProblem, AppTemplateValueProbl
   invalid_characters: "PARAM_VALUE_INVALID_CHARACTERS",
 };
 
-/** The one value rule: defaults in the validator, given values here. A secret has no inline value. */
-export function appTemplateValueProblem(parameter: AppTemplateParameter, value: unknown): AppTemplateValueProblem | null {
-  return valueProblem(parameter, value, appStackTextProblem);
+export interface AppTemplateValueOptions {
+  /**
+   * Whether a string is held to the shape of a key or a token (SECRET_VALUE_PATTERNS). True, the default, for a value a
+   * customer gives now. False for what is read and not given: a default (a template's text has its own check, with its own
+   * code) and a value the application already stores, which must still deploy, upgrade and restart (issue #135, #456).
+   */
+  readonly secretShape?: boolean;
+}
+
+/**
+ * The one value rule for a given value: the customer's value here, a default in the validator (which reads it with
+ * `secretShape: false`). A secret has no inline value. A string that has the shape of a key or a token is refused before
+ * any other problem of a string, so that a private key pasted over several lines is named a key and not "characters that
+ * are not allowed".
+ */
+export function appTemplateValueProblem(
+  parameter: AppTemplateParameter,
+  value: unknown,
+  options: AppTemplateValueOptions = {},
+): AppTemplateValueProblem | null {
+  return valueProblem(parameter, value, appStackTextProblem, options.secretShape !== false);
 }
 
 /**
@@ -50,15 +69,17 @@ export function appTemplateValueProblem(parameter: AppTemplateParameter, value: 
  * parameter of a template version stored before the address rule grew. It shows such a version and decides nothing.
  */
 export function appTemplateStoredValueProblem(parameter: AppTemplateParameter, value: unknown): AppTemplateValueProblem | null {
-  return valueProblem(parameter, value, appStackStoredTextProblem);
+  return valueProblem(parameter, value, appStackStoredTextProblem, false);
 }
 
 function valueProblem(
   parameter: AppTemplateParameter,
   value: unknown,
   textProblemOf: (text: string) => AppStackTextProblem | null,
+  secretShape: boolean,
 ): AppTemplateValueProblem | null {
   if (parameter.type === "secret") return "PARAM_VALUE_SECRET";
+  if (secretShape && parameter.type === "string" && typeof value === "string" && appStackSecretLikeText(value)) return "PARAM_VALUE_SECRET_LIKE";
   const problem = siteTemplateValueProblem(parameter, value);
   if (problem !== null) return SITE_PROBLEM_CODES[problem];
   if (parameter.type === "integer" && Math.abs(value as number) > APP_TEMPLATE_LIMITS.integerBound) return "PARAM_VALUE_OUT_OF_RANGE";
@@ -86,7 +107,17 @@ const MESSAGES = {
   PARAM_VALUE_TOO_LONG: "The value is too long.",
   PARAM_VALUE_INVALID_CHARACTERS: "The value contains characters that are not allowed.",
   PARAM_VALUE_FORBIDDEN_CONTENT: "The value contains content that is not allowed.",
+  PARAM_VALUE_SECRET_LIKE: "The value looks like a key or a token: give it as a private value, not as a setting.",
 } as const satisfies Partial<Record<AppTemplateIssueCode, string>>;
+
+export interface AppTemplateResolveOptions {
+  /**
+   * The entries the application already stores. A value equal to the one stored under its key is not given now: it is read
+   * as before the shape of a key or a token was refused (issue #456), so that a stack that holds such a value still
+   * deploys, upgrades and restarts, and a person who changes one setting sends the others again. Any other value is given.
+   */
+  readonly held?: readonly AppTemplateParameterEntry[];
+}
 
 /**
  * Customer input only: a customer:false parameter always takes its default. Per entry, in the given order, the first
@@ -96,8 +127,10 @@ const MESSAGES = {
 export function resolveAppTemplateParameters(
   spec: AppTemplateSpec,
   entries: readonly AppTemplateParameterEntry[],
+  options: AppTemplateResolveOptions = {},
 ): AppTemplateParameterResolution {
   const issues: AppTemplateIssue[] = [];
+  const held = new Map((options.held ?? []).map(({ key, value }) => [key, value]));
   const declared = new Map(spec.parameters.map((parameter) => [parameter.key, parameter]));
   const given = new Map<string, AppTemplateParameterValue>();
   const seen = new Set<string>();
@@ -109,7 +142,7 @@ export function resolveAppTemplateParameters(
     else if (seen.has(key)) code = "PARAM_VALUE_DUPLICATE";
     else if (parameter.type === "secret") code = "PARAM_VALUE_SECRET";
     else if (!parameter.customer) code = "PARAM_VALUE_NOT_CUSTOMER";
-    else code = appTemplateValueProblem(parameter, value);
+    else code = appTemplateValueProblem(parameter, value, { secretShape: !held.has(key) || held.get(key) !== value });
     seen.add(key);
     if (code === null) given.set(key, value);
     else issues.push({ path: `parameters.${key}`, code, reason: APP_TEMPLATE_ISSUE_REASON[code], message: MESSAGES[code] });

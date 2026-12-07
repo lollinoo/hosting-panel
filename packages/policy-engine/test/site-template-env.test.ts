@@ -99,6 +99,13 @@ describe("envValueProblem", () => {
     }
   });
 
+  // Issue #456: the key and token shapes are one list in the contracts, held to text that only looks like one.
+  it("accepts text that holds a key or token shape only in part of a word or a sentence", () => {
+    for (const value of [`task-${"abc123".repeat(5)}`, `disk-${"a1".repeat(12)}`, "Basic well-known-hyphenated-compound-word.", "Basic responsibilities", "Bearer short"]) {
+      expect(envValueProblem(value), value).toBeNull();
+    }
+  });
+
   it("refuses control characters and line breaks", () => {
     for (const value of ["a\nb", "a\rb", "a\u0000b", "a\tb", "a\u001bb", "a\u007fb", "a\u0085b", "a\u2028b", "a\u2029b"]) {
       expect(envValueProblem(value), JSON.stringify(value)).toBe("ENV_VALUE_INVALID");

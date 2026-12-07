@@ -29,6 +29,29 @@ export const APP_STACK_PROCESS_MARKS = ["HP_TERMINAL_SESSION", "HP_TASK_RUN"] as
 export const APP_STACK_PROCESS_MARK_PATTERN = new RegExp(APP_STACK_PROCESS_MARKS.map((mark) => `${mark}=`).join("|"));
 
 /**
+ * The shapes of a key or a token: a private key block, an AWS access key, a GitHub, a Slack or a model provider key, the
+ * value of an authorization header. A template's text and defaults are held to them (ENV_VALUE_SECRET_LIKE), and so is a
+ * value a customer gives to a setting (PARAM_VALUE_SECRET_LIKE, issue #456): a setting is kept and shown in the clear,
+ * a key belongs in a private value. Two shapes are bounded so that ordinary text passes: "sk-" begins a word (it is not
+ * the end of "task-<slug>"), and Bearer or Basic is followed by a run that can be a token, 16 or more characters with a
+ * digit or one of _ ~ + = in them (base64, hex, a JWT), never a hyphenated phrase. A list of expressions with no
+ * nested quantifier, so linear on any input.
+ */
+export const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /(?:Bearer|Basic)\s+(?=[A-Za-z0-9._~+/=-]*[0-9_~+=])[A-Za-z0-9._~+/=-]{16,}/,
+  /AKIA[0-9A-Z]{16}/,
+  /(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/,
+  /xox[abprs]-[A-Za-z0-9-]{10,}/,
+  /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9]{20,}/,
+];
+
+/** Whether the text holds the shape of a key or a token. Never echoes the text. */
+export function appStackSecretLikeText(text: string): boolean {
+  return SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
  * First matching rule in the order of AppStackTextProblem, else null. The address rule is the scanner of
  * url-credentials.ts (ADR-0036 §8.4): scheme://user:password@host, the user may be empty or hold an "@".
  */

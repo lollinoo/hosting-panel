@@ -43,7 +43,8 @@ interface Entry {
 
 const STRING_PARAMETER: AppTemplateParameter = { key: "p", label: "p", type: "string", default: "", customer: false };
 /** The validator's rule for the default of a string parameter. */
-const isStringDefault = (text: string): boolean => appTemplateValueProblem(STRING_PARAMETER, text) === null && envValueProblem(text) === null;
+const isStringDefault = (text: string): boolean =>
+  appTemplateValueProblem(STRING_PARAMETER, text, { secretShape: false }) === null && envValueProblem(text) === null;
 
 export const describeGenerate = (generate: AppSecretGenerate): string =>
   generate.kind === "base64" ? `base64 of ${generate.length} random bytes` : `${generate.kind} of ${generate.length} characters`;
