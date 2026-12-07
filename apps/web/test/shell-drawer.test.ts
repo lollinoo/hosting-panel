@@ -158,7 +158,7 @@ describe("the shell below lg", () => {
   const header = between(h, "<header", "</header>");
 
   it("starts the top bar with the menu button, before the crumbs", () => {
-    expect(header).toMatch(/^<header[^>]*><div data-sheet="closed"><button /);
+    expect(header).toMatch(/^<header[^>]*><div class="[^"]*"><div data-sheet="closed"><button /);
     expect(header.indexOf("<button")).toBeLessThan(header.indexOf("CRUMBS"));
     const tag = tagAt(header, header.indexOf("<button"));
     expect(tag).toContain(`aria-label="${en.shell.openMenu}"`);

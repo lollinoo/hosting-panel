@@ -114,6 +114,10 @@ describe("the frame's order and its one main", () => {
     const tag = tagAt(h, 0);
     const classes = classesOf(h, "<a ");
     for (const c of ["sr-only", "focus:not-sr-only", ...FOCUS_RING.split(/\s+/)]) expect(classes, tag).toContain(c);
+    // `not-sr-only` sets the padding to 0, so the link asks for its own again when it is shown.
+    for (const c of ["focus:px-3", "focus:py-2", "focus:fixed", "focus:z-50", "bg-surface"]) expect(classes, tag).toContain(c);
+    expect(classes, tag).not.toContain("px-3");
+    expect(classes, tag).not.toContain("py-2");
     expect(h.slice(tag.length, h.indexOf("</a>"))).toBe(en.shell.skipToContent);
     expect(html(itMsgs, createElement(AppShell, { sidebar: null, breadcrumb: null, children: null }))).toContain(`>${itMsgs.shell.skipToContent}</a>`);
   });
@@ -153,10 +157,46 @@ describe("the frame's measures", () => {
     for (const c of ["w-60", "shrink-0", "border-r", "bg-chrome", "sticky", "top-0", "h-dvh"]) expect(classes).toContain(c);
   });
 
-  it("the top bar is 56 px, on the chrome ground, with an edge, and the actions region is empty and last", () => {
+  it("the top bar is 56 px, full width, on the chrome ground, with an edge, and the actions region is empty and last", () => {
     const classes = classesOf(h, "<header");
-    for (const c of ["h-14", "border-b", "bg-chrome", "lg:px-8"]) expect(classes).toContain(c);
-    expect(h).toMatch(/<div data-slot="top-bar-actions"[^>]*><\/div><\/div><\/header>/);
+    for (const c of ["h-14", "border-b", "bg-chrome", "shrink-0"]) expect(classes).toContain(c);
+    // The padding is in the row inside, which has the page's box: the bar itself has none, so its ground and edge reach both sides.
+    for (const c of ["px-4", "lg:px-8", "sm:px-8", "max-w-290", "mx-auto"]) expect(classes).not.toContain(c);
+    expect(h).toMatch(/<div data-slot="top-bar-actions"[^>]*><\/div><\/div><\/div><\/header>/);
+  });
+
+  it("the top bar stays in reach: sticky at the top of the column, over the page and under the overlays", () => {
+    const classes = classesOf(h, "<header");
+    for (const c of ["sticky", "top-0", "z-30", "bg-chrome"]) expect(classes).toContain(c);
+    // The bar is opaque, so the page does not show through it; an overlay (dialog, menu, drawer) is z-50.
+    expect(classes.some((c) => /^bg-chrome\//.test(c))).toBe(false);
+    expect(classes).not.toContain("z-50");
+    expect(classesOf(h, "<aside")).not.toContain("z-30");
+  });
+
+  it("the top bar's row is in the box of the page, so the crumb starts where the title does and the search ends where the content does", () => {
+    const row = classesOf(h, '<div class="mx-auto flex h-full');
+    for (const c of ["mx-auto", "flex", "h-full", "w-full", "max-w-290", "items-center", "gap-3", "px-4", "sm:px-8"]) expect(row).toContain(c);
+    expect(row).not.toContain("lg:px-8");
+    const main = classesOf(h, "<main");
+    for (const c of ["mx-auto", "w-full", "max-w-290", "px-4", "sm:px-8"]) expect(main).toContain(c);
+    // The menu button, the crumbs, the search and the actions are all inside that row, in that order.
+    const header = range(h, "<header", "</header>");
+    const rowAt = h.indexOf('<div class="mx-auto flex h-full');
+    expect(rowAt).toBeGreaterThan(header[0]);
+    for (const part of [`aria-label="${en.shell.openMenu}"`, "CRUMBS", "FIND", 'data-slot="top-bar-actions"']) expect(h.indexOf(part), part).toBeGreaterThan(rowAt);
+  });
+
+  it("the actions region takes no room while it is empty", () => {
+    const classes = classesOf(h, '<div data-slot="top-bar-actions"');
+    expect(classes).toContain("empty:hidden");
+  });
+
+  it("a link to a place on the page lands below the bar: the page keeps the bar's 56 px as its scroll padding", () => {
+    const css = fs.readFileSync(path.join(SRC, "app/globals.css"), "utf-8");
+    const rule = /(?:^|\s)html\s*\{([^}]*)\}/m.exec(css);
+    expect(rule, "an html rule in globals.css").not.toBeNull();
+    expect(rule![1]).toMatch(/scroll-padding-top:\s*3\.5rem\s*;/);
   });
 
   it("the main is at most 1160 px, padded 28 px at the top, and has no outline of its own", () => {

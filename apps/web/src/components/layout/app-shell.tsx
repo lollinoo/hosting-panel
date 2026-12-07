@@ -73,29 +73,32 @@ export function AppShell({
     <>
       <a
         href="#main"
-        className={cn("sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 rounded-md bg-surface px-3 py-2 text-body", FOCUS_RING)}
+        className={cn("sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:px-3 focus:py-2 rounded-md bg-surface text-body", FOCUS_RING)}
       >
         {m.shell.skipToContent}
       </a>
       <div className="flex min-h-dvh bg-background">
         <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r bg-chrome lg:flex">{sidebar}</aside>
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-chrome px-4 lg:px-8">
-            <Sheet open={open} onOpenChange={setOpen}>
-              <SheetTrigger asChild>
-                <Button variant="ghost" size="icon" className="lg:hidden" aria-label={m.shell.openMenu}>
-                  <Menu aria-hidden />
-                </Button>
-              </SheetTrigger>
-              <SheetContent>
-                <SheetTitle className="sr-only">{m.shell.navigation}</SheetTitle>
-                {sidebar}
-              </SheetContent>
-            </Sheet>
-            {breadcrumb}
-            <div className="ml-auto flex shrink-0 items-center gap-2">
-              {search}
-              <div data-slot="top-bar-actions" className="flex items-center gap-2" />
+          {/* The bar is the column's full width, so its ground and its edge reach both sides; the row inside has the page's box. */}
+          <header className="sticky top-0 z-30 h-14 shrink-0 border-b bg-chrome">
+            <div className="mx-auto flex h-full w-full max-w-290 items-center gap-3 px-4 sm:px-8">
+              <Sheet open={open} onOpenChange={setOpen}>
+                <SheetTrigger asChild>
+                  <Button variant="ghost" size="icon" className="lg:hidden" aria-label={m.shell.openMenu}>
+                    <Menu aria-hidden />
+                  </Button>
+                </SheetTrigger>
+                <SheetContent>
+                  <SheetTitle className="sr-only">{m.shell.navigation}</SheetTitle>
+                  {sidebar}
+                </SheetContent>
+              </Sheet>
+              {breadcrumb}
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {search}
+                <div data-slot="top-bar-actions" className="flex items-center gap-2 empty:hidden" />
+              </div>
             </div>
           </header>
           {notice}
