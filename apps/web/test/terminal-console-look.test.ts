@@ -214,6 +214,16 @@ describe("the screen", () => {
     expect(page).toContain("whitespace-pre-wrap break-all");
   });
 
+  it("stands 1 px in from the frame's edge, so the frame's own ground shows beside it and the focus ring stays 2 px wide", () => {
+    // The screen is `relative`, so the browser paints it after the frame's focus outline; its ground would cover the ring's inner pixel.
+    const screenClass = /<div tabindex="0" role="region" aria-label="Output" class="([^"]+)"/.exec(screen())![1]!.split(" ");
+    expect(screenClass).toContain("relative");
+    expect(screenClass).toContain("mx-px");
+    // The gap shows the terminal's ground only because the frame is on it.
+    const frameClass = /<section [^>]*class="([^"]+)"/.exec(site(en, { 0: "open", 3: SESSION }))![1]!.split(" ");
+    expect(frameClass).toContain("bg-term-ground");
+  });
+
   it.each(locales)("tells that output was dropped, under the screen (%s)", (_l, m) => {
     const page = site(m, { 0: "open", 3: SESSION, 4: { ...emptyText(), dropped: true } });
     expect(page).toContain(m.admin.terminal.dropped);

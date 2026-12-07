@@ -95,7 +95,7 @@ export function TerminalOutput({
         atEnd.current = b.scrollHeight - b.scrollTop - b.clientHeight < 20;
       }}
       onClick={onActivate}
-      className="relative h-[24em] max-h-[70vh] overflow-auto bg-term-ground p-3 whitespace-pre-wrap break-all text-term-text focus-visible:outline-none lg:h-[36em]"
+      className="relative mx-px h-[24em] max-h-[70vh] overflow-auto bg-term-ground p-3 whitespace-pre-wrap break-all text-term-text focus-visible:outline-none lg:h-[36em]"
     >
       <div role="log" aria-live="polite" aria-relevant="additions" aria-label={label}>
         {head && <div className="text-term-dim">{head}</div>}
