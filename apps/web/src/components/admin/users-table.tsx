@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import type { AdminUserDto } from "@hosting-panel/contracts";
 import { targetRow, useTargetId } from "@/components/layout/target-row";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
@@ -70,15 +72,17 @@ export function UsersTable({
     }
   }
 
-  const statusButton = (u: AdminUserDto) =>
+  const isOtherAdmin = (u: AdminUserDto) => u.role !== "customer" && u.id !== currentUserId;
+
+  const statusItem = (u: AdminUserDto) =>
     u.status === "active" ? (
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => setPending({ user: u, kind: "disable" })}>
+      <RowActionsItem icon={ACTION_ICON.disable} tone="destructive" disabled={busy} onSelect={() => setPending({ user: u, kind: "disable" })}>
         {t.disable}
-      </Button>
+      </RowActionsItem>
     ) : (
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(u, "enable")}>
+      <RowActionsItem icon={ACTION_ICON.enable} disabled={busy} onSelect={() => run(u, "enable")}>
         {t.enable}
-      </Button>
+      </RowActionsItem>
     );
 
   const confirmText = pending
@@ -98,10 +102,12 @@ export function UsersTable({
         <TableHeader>
           <TableRow>
             <TableHead>{t.colName}</TableHead>
-            <TableHead>{t.colRole}</TableHead>
+            <TableHead className="hidden sm:table-cell">{t.colRole}</TableHead>
             <TableHead>{t.colStatus}</TableHead>
-            <TableHead>{t.col2fa}</TableHead>
-            <TableHead className="text-right">{t.colActions}</TableHead>
+            <TableHead className="hidden md:table-cell">{t.col2fa}</TableHead>
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -115,14 +121,13 @@ export function UsersTable({
             users.map((u) => {
               const locked = u.lockedUntil && new Date(u.lockedUntil) > new Date();
               const isCustomer = u.role === "customer";
-              const isOtherAdmin = !isCustomer && u.id !== currentUserId;
               return (
                 <TableRow key={u.id} {...targetRow(target, `user-${u.id}`)}>
                   <TableCell>
                     <div className="font-medium">{u.name}</div>
                     <div className="text-xs text-muted-foreground">{u.email}</div>
                   </TableCell>
-                  <TableCell>{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
                       <Badge variant={u.status === "active" ? "ok" : "idle"}>
@@ -136,29 +141,23 @@ export function UsersTable({
                       {u.mustChangePassword && <Tag>{t.mustChange}</Tag>}
                     </div>
                   </TableCell>
-                  <TableCell>{u.totpEnabled ? t.twoFaOn : t.twoFaOff}</TableCell>
-                  <TableCell>
+                  <TableCell className="hidden md:table-cell">{u.totpEnabled ? t.twoFaOn : t.twoFaOff}</TableCell>
+                  <TableCell className="w-12 text-right">
                     {isCustomer && (
-                      <div role="group" aria-label={format(t.actionsFor, { name: u.name })} className="flex flex-wrap justify-end gap-2">
-                        <Button size="sm" variant="outline" disabled={busy} onClick={() => setPending({ user: u, kind: "resetPassword" })}>
+                      <RowActions label={format(t.actionsFor, { name: u.name })}>
+                        <RowActionsItem icon={ACTION_ICON.password} disabled={busy} onSelect={() => setPending({ user: u, kind: "resetPassword" })}>
                           {t.resetPassword}
-                        </Button>
+                        </RowActionsItem>
                         {u.totpEnabled && (
-                          <Button size="sm" variant="outline" disabled={busy} onClick={() => setPending({ user: u, kind: "resetTotp" })}>
+                          <RowActionsItem icon={ACTION_ICON.twoFactor} disabled={busy} onSelect={() => setPending({ user: u, kind: "resetTotp" })}>
                             {t.resetTotp}
-                          </Button>
+                          </RowActionsItem>
                         )}
-                        {statusButton(u)}
-                      </div>
+                        <RowActionsSeparator />
+                        {statusItem(u)}
+                      </RowActions>
                     )}
-                    {isOtherAdmin && (
-                      <>
-                        <div role="group" aria-label={format(t.actionsFor, { name: u.name })} className="flex justify-end">
-                          {statusButton(u)}
-                        </div>
-                        <p className="mt-2 text-right text-xs text-muted-foreground">{t.administrators.sshRepair}</p>
-                      </>
-                    )}
+                    {isOtherAdmin(u) && <RowActions label={format(t.actionsFor, { name: u.name })}>{statusItem(u)}</RowActions>}
                   </TableCell>
                 </TableRow>
               );
@@ -166,6 +165,10 @@ export function UsersTable({
           )}
         </TableBody>
       </Table>
+      {/* Why an administrator's row has no reset: said once under the table, not in every row. */}
+      {users.some(isOtherAdmin) && (
+        <p className="mt-3 text-caption text-muted">{t.administrators.sshRepair}</p>
+      )}
       {error && !pending && (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {error}
@@ -173,7 +176,7 @@ export function UsersTable({
       )}
 
       <Dialog open={pending !== null} onOpenChange={(o) => !o && !busy && (setPending(null), setError(null))}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <DialogHeader>
             <DialogTitle>{pending ? t[pending.kind] : ""}</DialogTitle>
             <DialogDescription>{confirmText}</DialogDescription>
@@ -195,7 +198,7 @@ export function UsersTable({
       </Dialog>
 
       <Dialog open={temp !== null} onOpenChange={(o) => !o && setTemp(null)}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <DialogHeader>
             <DialogTitle>{t.tempTitle}</DialogTitle>
             <DialogDescription>{t.tempOnce}</DialogDescription>

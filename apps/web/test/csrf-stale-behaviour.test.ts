@@ -15,6 +15,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { SupportBanner } from "@/components/customer/support-banner";
 import { createErrorView } from "@/components/customer/new-site";
 import { databaseErrorText, postDatabaseName } from "@/components/customer/site-databases";
@@ -62,6 +63,13 @@ const buttonWith = (tree: unknown, text: string) => {
   if (!found) throw new Error(`no button "${text}"`);
   return found;
 };
+/** A choice in a row's menu, as the tree holds it before the menu opens: chosen, it runs `onSelect`. */
+const itemWith = (tree: unknown, text: string) => {
+  const found = els(tree).find((e) => e.type === RowActionsItem && textOf(e) === text);
+  if (!found) throw new Error(`no menu item "${text}"`);
+  return found;
+};
+const choose = async (el: El) => void (await (el.props.onSelect as () => unknown)());
 const form = (tree: unknown) => {
   const found = els(tree).find((e) => e.type === "form");
   if (!found) throw new Error("no form");
@@ -159,7 +167,7 @@ describe("an administrator page (#256)", () => {
     for (const [, body, want, other] of cases(m, m.errors.PERMISSION_DENIED)) {
       answers(body);
       const { tree, sets } = callHooks(UsersTable, { users: [user], csrfToken: "t", currentUserId: "usr_0" }, m);
-      await click(buttonWith(tree, m.admin.users.enable));
+      await choose(itemWith(tree, m.admin.users.enable));
       expect(sets).toContain(want);
       expect(sets).not.toContain(other);
     }

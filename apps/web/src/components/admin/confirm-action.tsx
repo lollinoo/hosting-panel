@@ -6,6 +6,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { guardDialogClose } from "@/components/customer/file-dialogs";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { useMessages } from "@/i18n/provider";
 import { firewallErrorText } from "@/lib/admin-firewall";
 import { followRestart } from "@/lib/admin-restart";
@@ -14,16 +15,30 @@ import { keyedSend } from "@/lib/keyed-send";
 
 type Phase = "running" | "succeeded" | "failed" | "unknown" | "signedOut";
 
-/** A button that sends one admin action, optionally after a dialog, and follows the operation it starts to its end. */
-export function ConfirmAction(p: {
+/** What sends the action and follows it; the look of the control that starts it is the caller's. */
+// A type alias, not an interface: a test hands the props to a function that takes a Record, which an interface does not fit.
+export type ConfirmActionOptions = {
   csrfToken: string; name: string; url: string; method?: "POST" | "DELETE"; body?: Record<string, unknown>;
-  label: string; ariaLabel?: string; variant?: "default" | "outline" | "destructive"; disabled?: boolean;
+  /** Only "destructive" is read here: it makes the dialog's confirm button destructive. */
+  variant?: "default" | "outline" | "destructive";
   dialog?: { title: string; body: string; confirm: string };
   /** Which sentences explain a refusal; "firewall-base" is the apply button, whose NOT_FOUND is the host row. */
   errors: "firewall" | "firewall-base" | "updates";
   follow?: { ms: number; reload?: boolean; running: string; done: string; failed: string; unknown: string };
   runningOperationId?: string | null;
-}) {
+};
+
+export type ConfirmActionProps = ConfirmActionOptions & {
+  label: string; ariaLabel?: string; disabled?: boolean;
+};
+
+/**
+ * The logic of `ConfirmAction` without its button, so a menu item of a table row (`RowActionsItem`) can start the same
+ * action. `start` opens the dialog, or sends at once when there is none; `busy` is true while it sends or while the operation
+ * it started is followed; `dialog` is the controlled confirmation (put it after the menu, outside it); `status` is the
+ * progress and error line (put it in the row's state cell).
+ */
+export function useConfirmAction(p: ConfirmActionOptions) {
   const m = useMessages();
   const router = useRouter();
   const keys = React.useRef<Record<string, string>>({});
@@ -74,44 +89,55 @@ export function ConfirmAction(p: {
     : phase === "unknown" ? follow?.unknown
     : phase === "signedOut" ? errorText("UNAUTHENTICATED")
     : null;
-  const blocked = p.disabled || busy || phase === "running";
-  const button = (
-    <Button type="button" size="sm" variant={p.variant ?? "outline"} disabled={blocked} aria-label={p.ariaLabel}
-      onClick={() => {
-        setError(null);
-        if (p.dialog) setOpen(true);
-        else void send();
-      }}>
-      {p.label}
-    </Button>
-  );
 
-  return (
-    <div className="space-y-1">
-      {button}
-      {p.dialog && (
-        <Dialog open={open} onOpenChange={guardDialogClose(() => busyRef.current, setOpen)}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>{p.dialog.title}</DialogTitle>
-              <DialogDescription>{p.dialog.body}</DialogDescription>
-            </DialogHeader>
-            {error && (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>{m.common.cancel}</Button>
-              <Button type="button" variant={p.variant === "destructive" ? "destructive" : "default"} disabled={busy} onClick={() => void send()}>
-                {p.dialog.confirm}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+  function start() {
+    setError(null);
+    if (p.dialog) setOpen(true);
+    else void send();
+  }
+
+  const dialog = p.dialog ? (
+    <Dialog open={open} onOpenChange={guardDialogClose(() => busyRef.current, setOpen)}>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
+        <DialogHeader>
+          <DialogTitle>{p.dialog.title}</DialogTitle>
+          <DialogDescription>{p.dialog.body}</DialogDescription>
+        </DialogHeader>
+        {error && (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>{m.common.cancel}</Button>
+          <Button type="button" variant={p.variant === "destructive" ? "destructive" : "default"} disabled={busy} onClick={() => void send()}>
+            {p.dialog.confirm}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  ) : null;
+
+  const statusLine = (
+    <>
       {error && !open && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <p role="status" className="text-xs text-muted-foreground">{status}</p>
+    </>
+  );
+
+  return { start, busy: busy || phase === "running", dialog, status: statusLine };
+}
+
+/** A button that sends one admin action, optionally after a dialog, and follows the operation it starts to its end. */
+export function ConfirmAction(p: ConfirmActionProps) {
+  const { start, busy, dialog, status } = useConfirmAction(p);
+  return (
+    <div className="space-y-1">
+      <Button type="button" size="sm" variant={p.variant ?? "outline"} disabled={p.disabled || busy} aria-label={p.ariaLabel} onClick={start}>
+        {p.label}
+      </Button>
+      {dialog}
+      {status}
     </div>
   );
 }

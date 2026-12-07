@@ -1,0 +1,65 @@
+// ACTION_ICON (DESIGN.md, "Icons"): one icon per verb, so every page draws the same action the same way.
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Archive, ArrowRight, ArrowUpRight, ExternalLink, Globe, ScrollText, Send, ShieldCheck, UserCog, UserPen } from "lucide-react";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+
+/** The verbs of the map, by the group DESIGN.md lists them in. A verb added to the map is added here and in the table of DESIGN.md. */
+const VERBS = [
+  "add", "edit", "delete", "unlink", "open", "external", "back", "settings",
+  "start", "stop", "restart", "retry", "refresh", "apply",
+  "copy", "download", "upload", "import", "backup", "restore",
+  "logs", "terminal", "files", "database", "domain", "certificate",
+  "password", "twoFactor", "disable", "enable", "owner", "limit", "block", "unblock",
+  "search", "filter", "clear", "test",
+];
+
+describe("ACTION_ICON", () => {
+  it("has the verbs DESIGN.md lists and no other", () => {
+    expect(Object.keys(ACTION_ICON).sort()).toEqual([...VERBS].sort());
+  });
+
+  it.each(VERBS)("draws %s as an icon: a component that renders an svg", (verb) => {
+    const Icon = ACTION_ICON[verb as keyof typeof ACTION_ICON] as ComponentType<object>;
+    expect(Icon, verb).toBeDefined();
+    expect(renderToStaticMarkup(createElement(Icon))).toMatch(/^<svg\b/);
+  });
+
+  it("gives each verb an icon of its own, so one picture never means two actions", () => {
+    expect(new Set(Object.values(ACTION_ICON)).size).toBe(VERBS.length);
+  });
+
+  it("draws the owner as UserPen and a page of the panel as ArrowRight, so neither is taken for another thing", () => {
+    // UserCog is the Account page's icon in the sidebar; ArrowUpRight is what an external link looks like.
+    expect(ACTION_ICON.owner).toBe(UserPen);
+    expect(ACTION_ICON.owner).not.toBe(UserCog);
+    expect(ACTION_ICON.open).toBe(ArrowRight);
+    expect(ACTION_ICON.open).not.toBe(ArrowUpRight);
+    expect(ACTION_ICON.external).toBe(ExternalLink);
+  });
+
+  it("keeps test for sending a test message; a check of a connection is its own verb when a page needs one", () => {
+    expect(ACTION_ICON.test).toBe(Send);
+  });
+
+  it("has no save: the submit of a form carries its words and has no icon", () => {
+    expect(Object.keys(ACTION_ICON)).not.toContain("save");
+  });
+
+  it("reuses the icon the sidebar gives the same thing", () => {
+    expect(ACTION_ICON.logs).toBe(ScrollText);
+    expect(ACTION_ICON.backup).toBe(Archive);
+    expect(ACTION_ICON.certificate).toBe(ShieldCheck);
+    expect(ACTION_ICON.domain).toBe(Globe);
+    const sidebar = fs.readFileSync(path.resolve(__dirname, "../src/components/layout/sidebar-nav.tsx"), "utf-8");
+    for (const name of ["ScrollText", "Archive", "ShieldCheck", "Globe"]) expect(sidebar, name).toMatch(new RegExp(`\\b${name}\\b`));
+  });
+
+  it("is checked by the compiler to hold icons only, and keeps its verbs as literal keys", () => {
+    const source = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/action-icons.ts"), "utf-8");
+    expect(source).toContain("as const satisfies Record<string, LucideIcon>");
+  });
+});

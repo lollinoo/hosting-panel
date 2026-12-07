@@ -83,7 +83,7 @@ import { SiteLogs } from "@/components/customer/site-logs";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { firewallErrorText } from "@/lib/admin-firewall";
 import { followRestart, RESTART_POLL_MS } from "@/lib/admin-restart";
 import { JOB_FOLLOW_MS, updatesErrorText } from "@/lib/admin-updates";
@@ -988,7 +988,25 @@ describe("7. accessibility in the markup", () => {
     const tree = els(callHooks(FirewallBlocks, { blocks: [], csrfToken: "c", disabled: false }).tree);
     const ids = tree.filter((e) => e.type === Input).map((e) => e.props.id);
     expect(ids).toEqual(["firewall-block-address", "firewall-block-note"]);
-    expect(tree.filter((e) => e.type === Label).map((e) => e.props.htmlFor)).toEqual(ids);
+    // The label is the FieldRowField's: it points at the id the control carries.
+    expect(tree.filter((e) => e.type === FieldRowField).map((e) => e.props.htmlFor)).toEqual(ids);
+  });
+
+  it("the block form is a FieldRow: the two fields and the button on one line, the note's hint keeping its id", () => {
+    for (const [, m] of LANGS) {
+      const t = m.admin.firewall.blocks;
+      const tree = els(callHooks(FirewallBlocks, { blocks: [], csrfToken: "c", disabled: false }, m).tree);
+      const row = tree.find((e) => e.type === FieldRow)!;
+      expect(row, "a FieldRow").toBeDefined();
+      expect(els(row.props.children).filter((e) => e.type === FieldRowField || e.type === FieldRowActions).map((e) => e.type)).toEqual([FieldRowField, FieldRowField, FieldRowActions]);
+      const note = tree.filter((e) => e.type === FieldRowField)[1]!;
+      expect(note.props.helpId).toBe("firewall-block-note-hint");
+      expect(textOf(note.props.help)).toBe(t.noteHint);
+      expect(tree.find((e) => e.type === Input && e.props.id === "firewall-block-note")!.props["aria-describedby"]).toBe("firewall-block-note-hint");
+      const send = els(tree.find((e) => e.type === FieldRowActions)!.props.children).find((e) => e.type === Button)!;
+      expect(send.props.type).toBe("submit");
+      expect(textOf(send)).toBe(t.add);
+    }
   });
 
   it("a refusal is role=alert and the follow of an action is role=status", () => {

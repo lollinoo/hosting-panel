@@ -15,7 +15,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { TONES, type Tone } from "@/components/ui/status-pill";
 import { TaskTile } from "@/components/ui/task-tile";
-import { attrOf, classesOf, classesOfText, unescape } from "./markup-helpers";
+import { Toolbar } from "@/components/ui/toolbar";
+import { attrOf, classesOf, classesOfText, openingTag, unescape } from "./markup-helpers";
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
 const source = (file: string) => fs.readFileSync(path.join(UI_DIR, file), "utf-8");
@@ -139,6 +140,41 @@ describe("Panel", () => {
     const bare = panel();
     expect(bare).not.toContain("<a");
     expect(bare).not.toContain("text-caption");
+  });
+
+  describe("with actions", () => {
+    const button = h("button", { type: "button" }, "Add site");
+    const withActions = panel({ description: "Everything that is online", actions: button });
+
+    it("puts the actions on the right of the header, in a row 8 px apart", () => {
+      const markup = withActions.slice(withActions.indexOf("<button") - 80);
+      const wrapper = /<div[^>]*>(?=<button)/.exec(markup)?.[0] ?? "";
+      expect(wrapper).not.toBe("");
+      const list = classesOf(wrapper, "div");
+      for (const token of ["flex", "items-center", "gap-2"]) expect(list, token).toContain(token);
+      expect(withActions).toContain('<button type="button">Add site</button>');
+    });
+
+    it("centres the header on the line, so a 34 px button sits beside a one-line title", () => {
+      const header = classesOf(withActions.slice(withActions.indexOf("<div")), "div");
+      expect(header).toContain("items-center");
+      expect(header).not.toContain("items-start");
+      for (const token of ["flex", "justify-between", "gap-4", "border-b", "px-5", "py-3.5"]) expect(header, token).toContain(token);
+    });
+
+    it("draws the actions before the link when there are both", () => {
+      const both = panel({ actions: button, link: { href: "/sites", label: "All sites" } });
+      expect(both.indexOf("Add site")).toBeGreaterThan(-1);
+      expect(both.indexOf("Add site")).toBeLessThan(both.indexOf("All sites"));
+    });
+
+    it("draws neither a wrapper nor the centring without actions, or with actions that hold nothing", () => {
+      for (const empty of [undefined, null, false, ""]) {
+        const markup = panel({ actions: empty });
+        expect(classesOf(markup.slice(markup.indexOf("<div")), "div")).toContain("items-start");
+        expect(markup).not.toContain("gap-2");
+      }
+    });
   });
 
   it("leaves the body unpadded, so a table or facts reach the edges", () => {
@@ -458,5 +494,29 @@ describe("the page part files", () => {
 
   it.each(FILES)("%s is a server component: no client directive", (file) => {
     expect(source(file)).not.toMatch(/^\s*["']use client["']/m);
+  });
+});
+
+describe("Toolbar", () => {
+  const bar = (props: object = {}) => render(h(Toolbar, props, h("input", { "aria-label": "Search" }), h("button", null, "Filter")));
+
+  it("is a div that wraps its controls on one line, centred, 8 px apart", () => {
+    const list = classesOf(bar(), "div");
+    for (const token of ["flex", "flex-wrap", "items-center", "gap-2"]) expect(list, token).toContain(token);
+  });
+
+  it("has no role: a toolbar role would promise arrow-key moves between the controls, which it does not give", () => {
+    expect(openingTag(bar(), "div")).not.toContain("role=");
+  });
+
+  it("holds the controls as the caller wrote them, with a caller's class after its own", () => {
+    const markup = bar({ className: "mb-4" });
+    expect(markup).toContain('<button>Filter</button>');
+    expect(classesOf(markup, "div")).toContain("mb-4");
+    expect(classesOf(markup, "div")).toContain("flex-wrap");
+  });
+
+  it("sets no height of its own: the 34 px belongs to the controls", () => {
+    expect(source("toolbar.tsx")).not.toMatch(/(?<![\w-])(?:min-|max-)?h-/);
   });
 });

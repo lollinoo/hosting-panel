@@ -41,7 +41,9 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AdminUpdatesPage from "@/app/admin/updates/page";
-import { ConfirmAction } from "@/components/admin/confirm-action";
+import { ConfirmAction, useConfirmAction } from "@/components/admin/confirm-action";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Button } from "@/components/ui/button";
 import { JOB_FOLLOW_MS, canUpdatePanel, packageGroups, updatesErrorText } from "@/lib/admin-updates";
 import { POST as check } from "@/app/api/admin/updates/panel/check/route";
@@ -342,6 +344,68 @@ describe("ConfirmAction", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(ok).toHaveBeenCalledWith("/api/admin/operations/op3", { cache: "no-store" });
     expect(second.sets.map(([, v]) => v)).toContain("failed");
+  });
+});
+
+describe("useConfirmAction", () => {
+  // The part of ConfirmAction a menu item needs: it starts the action, and hands back the dialog and the status line to draw.
+  const dialog = { title: "Apply", body: "Apply the update?", confirm: "Apply" };
+  const base = { csrfToken: "csrf", name: "n", url: "/api/admin/os-packages/refresh", errors: "updates" as const };
+  const follow = { ms: JOB_FOLLOW_MS, running: "R", done: "D", failed: "F", unknown: "U" };
+  type Hook = ReturnType<typeof useConfirmAction>;
+  /** Calls the hook as a row's component would, and keeps what it returned. */
+  function probe(props: Parameters<typeof useConfirmAction>[0]) {
+    let out: Hook | undefined;
+    const run = withHooks((p: typeof props) => {
+      out = useConfirmAction(p);
+      return null;
+    }, props);
+    return { hook: out!, sets: run.sets };
+  }
+
+  it("start opens the dialog and clears an old error, and sends nothing yet", () => {
+    const fetchFn = vi.fn();
+    vi.stubGlobal("fetch", fetchFn);
+    const { hook, sets } = probe({ ...base, dialog });
+    hook.start();
+    // The first state is `open`, the third the error: the order ConfirmAction has always had.
+    expect(sets).toContainEqual([0, true]);
+    expect(sets).toContainEqual([2, null]);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("start sends at once when there is no dialog, and opens none", async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchFn);
+    const { hook, sets } = probe({ ...base });
+    expect(hook.dialog).toBeNull();
+    hook.start();
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    expect((fetchFn.mock.calls[0] as unknown as [string])[0]).toBe(base.url);
+    expect(sets).not.toContainEqual([0, true]);
+  });
+
+  it("hands back a controlled dialog whose content returns focus to the row's three dots", () => {
+    const { hook } = probe({ ...base, dialog });
+    const nodes = els(hook.dialog);
+    expect(nodes.find((e) => e.type === Dialog)!.props.open).toBe(false);
+    expect(nodes.find((e) => e.type === DialogContent)!.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
+  });
+
+  it("is busy while the operation it started is followed, and says so in its status line", () => {
+    const idle = probe({ ...base, dialog, follow });
+    expect(idle.hook.busy).toBe(false);
+    const running = probe({ ...base, dialog, follow, runningOperationId: "op9" });
+    expect(running.hook.busy).toBe(true);
+    expect(els(running.hook.status).find((e) => e.props.role === "status")!.props.children).toBe("R");
+  });
+
+  it("is the whole of ConfirmAction but its button: the same dialog and the same status line sit in its tree", () => {
+    const props = { ...base, dialog, follow, label: "Go", runningOperationId: "op9" };
+    const { tree } = withHooks(ConfirmAction, props);
+    expect(els(tree).find((e) => e.type === DialogContent)!.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
+    expect(els(tree).find((e) => e.props.role === "status")!.props.children).toBe("R");
+    expect(els(tree).find((e) => e.type === Button)!.props.disabled).toBe(true);
   });
 });
 

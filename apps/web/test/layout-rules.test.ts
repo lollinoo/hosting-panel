@@ -1,0 +1,184 @@
+// Two layout rules of the redesign, kept by a scan of the sources the way raw-colours.test.ts keeps the colours
+// (DESIGN.md, "Rows and alignment", "Dropdown menu"). Each allowlist holds the files that still break its rule and may only
+// shrink: a page group's PR removes its files, and the test that follows each list fails when a file on it is already clean.
+//
+//   1. A native `<select>` is made by `NativeSelect`, which gives it the height, the border, the arrow and the focus of a
+//      field. A hand-made one is a field that looks different from the ones beside it.
+//   2. A button in a table cell is made by `RowActions`: one three-dot menu per row, so a row with actions is as tall as
+//      one without and the columns line up. A `Button`, a `buttonVariants(` or a `ConfirmAction` (which draws a `Button`) in a
+//      `TableCell` is a button beside the data. A `ConfirmAction` in a row moves into `RowActions` as an item that starts
+//      `useConfirmAction` (DESIGN.md, "Table").
+//
+// What the scan sees is source text, so it has limits:
+//   - It reads each file, with its comments removed, and does not follow imports. A `TableCell` that a helper component
+//     returns is judged where the helper is written; a button a helper puts in a cell is not seen.
+//   - A cell is the text from `<TableCell …>` to the first `</TableCell>`. `TableCell`s are not nested, so that is the cell.
+//     A self-closing `<TableCell />` has no content and starts no span.
+//   - The opening tag ends at its first `>` that is not the end of a self-closing tag. A `=>` in an attribute ends it early,
+//     which only moves the start of the span later inside the tag, so the content is still the one scanned.
+//   - A button reached through another name (`const Action = Button`) or a plain `<button>` is not seen: the rule is about
+//     the panel's own `Button`.
+//   - `<select` is matched in lower case only, so the Radix `Select` and its parts do not count.
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const SRC = path.resolve(__dirname, "../src");
+// The components that make the controls the rules ask for may use the elements the rules forbid elsewhere.
+const SKIPPED_DIR = path.join(SRC, "components", "ui");
+
+/** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
+const HAND_MADE_SELECT: string[] = [
+  "app/admin/logs/page.tsx",
+  "components/admin/app-stack-backup-destinations.tsx",
+  "components/admin/app-stack-files.tsx",
+  "components/admin/app-template-compose-import.tsx",
+  "components/admin/app-template-detail.tsx",
+  "components/admin/app-template-image-form.tsx",
+  "components/admin/backup-policy.tsx",
+  "components/admin/backup-settings.tsx",
+  "components/admin/certificate-inventory.tsx",
+  "components/admin/change-owner-dialog.tsx",
+  "components/admin/dns-provider-form.tsx",
+  "components/admin/mail-relay-form.tsx",
+  "components/admin/site-template-editor.tsx",
+  "components/app-stacks/admin-app-stack-backups.tsx",
+  "components/app-stacks/app-stack-domain-options.tsx",
+  "components/app-stacks/app-stack-domains.tsx",
+  "components/app-stacks/app-stack-links.tsx",
+  "components/app-stacks/app-stack-logs.tsx",
+  "components/app-stacks/app-stack-tasks.tsx",
+  "components/app-stacks/app-wizard.tsx",
+  "components/customer/domains-panel.tsx",
+  "components/customer/site-actions.tsx",
+  "components/customer/site-backups.tsx",
+  "components/customer/site-form.tsx",
+];
+
+/**
+ * Files with a `Button`, `buttonVariants(` or `ConfirmAction` in a `TableCell`; each step that moves a table to `RowActions`
+ * removes its own. The firewall's blocks table and the Updates page hold `ConfirmAction`s, which their page groups move into
+ * `RowActions` with `useConfirmAction`.
+ */
+const BUTTON_IN_TABLE_CELL: string[] = [
+  "app/admin/apps/[stackId]/page.tsx",
+  "app/admin/hosts/page.tsx",
+  "app/admin/updates/page.tsx",
+  "components/admin/app-template-detail.tsx",
+  "components/admin/backup-settings.tsx",
+  "components/admin/backup-targets.tsx",
+  "components/admin/customer-site-limits.tsx",
+  "components/admin/firewall-blocks.tsx",
+  "components/admin/registry-logins.tsx",
+  "components/admin/site-template-detail.tsx",
+  "components/admin/sites-table.tsx",
+  "components/app-stacks/admin-app-stack-backups.tsx",
+  "components/customer/sftp-access.tsx",
+  "components/customer/site-backups.tsx",
+  "components/customer/site-databases.tsx",
+  "components/customer/site-wordpress.tsx",
+];
+
+// Comments are prose: a rule's own name can be written there. `//` is a comment in TS but can be part of a URL.
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+const HAND_MADE = /<select(?=[\s>])/;
+const CELL = /<TableCell(?:\s[^>]*?)?(?<!\/)>[\s\S]*?<\/TableCell>/g;
+const BUTTON = /<Button(?=[\s/>])|\bbuttonVariants\(|<ConfirmAction(?=[\s/>])/;
+
+/** True when the source has a hand-made `<select>`. */
+const handMadeSelect = (src: string): boolean => HAND_MADE.test(stripComments(src));
+
+/** True when a `TableCell` of the source holds a `Button`, a `buttonVariants(` call or a `ConfirmAction`. */
+const buttonInTableCell = (src: string): boolean => (stripComments(src).match(CELL) ?? []).some((cell) => BUTTON.test(cell));
+
+function sources(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return full === SKIPPED_DIR ? [] : sources(full);
+    return entry.name.endsWith(".tsx") ? [full] : [];
+  });
+}
+
+/** The files under apps/web/src, relative to it with "/", whose source the rule finds a break in. */
+function offenders(breaks: (src: string) => boolean): string[] {
+  return sources(SRC)
+    .filter((file) => breaks(fs.readFileSync(file, "utf-8")))
+    .map((file) => path.relative(SRC, file).split(path.sep).join("/"))
+    .sort();
+}
+
+const selects = offenders(handMadeSelect);
+const cells = offenders(buttonInTableCell);
+
+describe("a native select is a NativeSelect", () => {
+  it("finds no hand-made <select> outside the allowlist", () => {
+    expect(
+      selects.filter((f) => !HAND_MADE_SELECT.includes(f)),
+      "use NativeSelect from components/ui/native-select; see DESIGN.md, 'NativeSelect'",
+    ).toEqual([]);
+  });
+  it("keeps no allowlist entry whose file is now clean, so the list only shrinks", () => {
+    expect(HAND_MADE_SELECT.filter((f) => !selects.includes(f))).toEqual([]);
+  });
+  it("lists each file once, in order", () => {
+    expect(HAND_MADE_SELECT).toEqual([...new Set(HAND_MADE_SELECT)].sort());
+  });
+  it.each(['<select value={a} onChange={b}>', "<select>", "<select\n  id=\"x\"\n>"])("catches %s", (src) => {
+    expect(handMadeSelect(src)).toBe(true);
+  });
+  it.each([
+    "<Select value={a}><SelectTrigger /></Select>",
+    "<NativeSelect value={a} />",
+    "// a <select> in a comment",
+    "/** the <select> is NativeSelect */",
+    'const t = { selected: "x", selector: 1 };',
+  ])("lets %s through", (src) => {
+    expect(handMadeSelect(src)).toBe(false);
+  });
+});
+
+describe("a table cell holds no button", () => {
+  it("finds no Button in a TableCell outside the allowlist", () => {
+    expect(
+      cells.filter((f) => !BUTTON_IN_TABLE_CELL.includes(f)),
+      "put the row's actions in one RowActions from components/ui/row-actions; see DESIGN.md, 'Table'",
+    ).toEqual([]);
+  });
+  it("keeps no allowlist entry whose file is now clean, so the list only shrinks", () => {
+    expect(BUTTON_IN_TABLE_CELL.filter((f) => !cells.includes(f))).toEqual([]);
+  });
+  it("lists each file once, in order", () => {
+    expect(BUTTON_IN_TABLE_CELL).toEqual([...new Set(BUTTON_IN_TABLE_CELL)].sort());
+  });
+  it("no longer lists the users table, whose row actions are a RowActions", () => {
+    expect(BUTTON_IN_TABLE_CELL).not.toContain("components/admin/users-table.tsx");
+    expect(cells).not.toContain("components/admin/users-table.tsx");
+  });
+  it.each([
+    '<TableCell><Button size="sm">Disable</Button></TableCell>',
+    '<TableCell className="text-right">\n  <Button\n    variant="outline">x</Button>\n</TableCell>',
+    '<TableCell><Link className={buttonVariants({ variant: "outline" })}>x</Link></TableCell>',
+    '<TableCell onClick={() => go()}><Button>x</Button></TableCell>',
+    "<TableCell>a</TableCell><TableCell><Button/></TableCell>",
+    "<TableCell><ConfirmAction label={l} /></TableCell>",
+    "<TableCell><ConfirmAction\n  label={l}\n/></TableCell>",
+  ])("catches %s", (src) => {
+    expect(buttonInTableCell(src)).toBe(true);
+  });
+  it.each([
+    "<TableCell>{name}</TableCell>",
+    "<TableCell><RowActions label={l}><RowActionsItem>x</RowActionsItem></RowActions></TableCell>",
+    "<TableCell />\n<Button>Outside</Button>",
+    '<TableCell className="a" />\n<div><Button>Outside</Button></div>\n<TableCell>b</TableCell>',
+    "<TableCell>{name}</TableCell>\n<Button>After</Button>",
+    "<TableCell>{n}</TableCell>\n// <TableCell><Button>x</Button></TableCell>",
+    "<TableCell><ButtonLike /></TableCell>",
+    "<TableCell><ConfirmActionView /></TableCell>",
+    "<TableCell>{useConfirmAction(p).status}</TableCell>",
+  ])("lets %s through", (src) => {
+    expect(buttonInTableCell(src)).toBe(false);
+  });
+});
