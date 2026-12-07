@@ -3853,6 +3853,7 @@ x-hp-ingress:
   },
   apps: {
     nav: "Applicazioni",
+    pages: { overview: "Panoramica", logs: "Log", domains: "Indirizzi web", data: "Dati e backup", tasks: "Attività", settings: "Impostazioni" },
     unavailable: {
       title: "Pagina non disponibile",
       off: "Questo tipo di applicazione non è ancora attivo su questo server.",

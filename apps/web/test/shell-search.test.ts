@@ -366,11 +366,27 @@ describe("customerSearchItems", () => {
       { id: "page:/account/notifications", label: en.shell.notifications, detail: null, href: "/account/notifications", group: "pages" },
       { id: "page:/account", label: en.shell.account, detail: null, href: "/account", group: "pages" },
     ]);
-    expect(items.slice(4)).toEqual([
+    expect(items.slice(4, 7)).toEqual([
       { id: "app:site:s1", label: "Blog", detail: "WordPress", href: "/sites/s1", group: "applications" },
       { id: "app:stack:k 1", label: "Notes board", detail: "Notes", href: "/apps/k%201", group: "applications" },
       { id: "app:site:s2", label: "Old", detail: null, href: "/sites/s2", group: "applications" },
     ]);
+  });
+
+  it("finds each page of an application that is a stack by its name, under the application, and not on an empty query", () => {
+    const pages = items.slice(7);
+    expect(pages.map((i) => [i.label, i.detail, i.href])).toEqual([
+      ["Logs", "Notes board", "/apps/k%201/logs"],
+      ["Web addresses", "Notes board", "/apps/k%201/domains"],
+      ["Data and backups", "Notes board", "/apps/k%201/data"],
+      ["Tasks", "Notes board", "/apps/k%201/tasks"],
+      ["Settings", "Notes board", "/apps/k%201/settings"],
+    ]);
+    expect(rankItems(items, "backups").map((i) => i.href)).toEqual(["/apps/k%201/data"]);
+    expect(rankItems(items, "notes board").map((i) => i.href)).toContain("/apps/k%201/logs");
+    expect(rankItems(items, "", 30, ["pages", "applications"]).map((i) => i.href)).toEqual(
+      ["/apps", "/apps/new", "/account/notifications", "/account", "/sites/s1", "/apps/k%201", "/sites/s2"],
+    );
   });
 
   it("finds nothing of an administrator's, and no page or word the customer's own sidebar does not have", () => {

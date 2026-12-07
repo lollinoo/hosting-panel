@@ -2,8 +2,9 @@
 
 import { useId } from "react";
 import { useParams, usePathname } from "next/navigation";
-import { Archive, ArrowLeft, Bell, Database, Folder, Globe, LayoutDashboard, LayoutGrid, ScrollText, UserCog, Wrench, type LucideIcon } from "lucide-react";
-import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
+import { Archive, ArrowLeft, Bell, Database, Folder, Globe, LayoutDashboard, LayoutGrid, ListChecks, ScrollText, Settings, UserCog, Wrench, type LucideIcon } from "lucide-react";
+import { appPages, type AppPage } from "@/components/app-stacks/app-pages";
+import type { AppLink } from "@/components/app-stacks/app-stack-view";
 import { isCurrentPath, NavGroupLabel, NavRow } from "@/components/layout/nav-row";
 import type { Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -18,6 +19,16 @@ const PAGE_ICONS: Record<keyof Messages["site"]["tabs"], LucideIcon> = {
   database: Database,
   backups: Archive,
   logs: ScrollText,
+};
+
+/** The icon of each page of an application stack, from the same family as the site's. */
+const APP_PAGE_ICONS: Record<keyof Messages["apps"]["pages"], LucideIcon> = {
+  overview: LayoutDashboard,
+  logs: ScrollText,
+  domains: Globe,
+  data: Database,
+  tasks: ListChecks,
+  settings: Settings,
 };
 
 /**
@@ -56,12 +67,11 @@ export function CustomerSidebarNav({
       : stackId !== undefined
         ? apps.find((a) => a.kind === "stack" && a.id === stackId)
         : undefined;
-  // An application that is a stack has its overview alone until it has pages of its own.
-  const pages: SitePage[] | null =
+  const pages: ((SitePage | AppPage) & { label: string; icon: LucideIcon })[] | null =
     siteId !== undefined
-      ? sitePages(siteId, (app && siteNav[app.id]) || unknownSite)
+      ? sitePages(siteId, (app && siteNav[app.id]) || unknownSite).map((p) => ({ ...p, label: m.site.tabs[p.key], icon: PAGE_ICONS[p.key] }))
       : stackId !== undefined
-        ? [{ key: "overview", href: appHref("stack", stackId) }]
+        ? appPages(stackId).map((p) => ({ ...p, label: m.apps.pages[p.key], icon: APP_PAGE_ICONS[p.key] }))
         : null;
 
   return (
@@ -87,8 +97,8 @@ export function CustomerSidebarNav({
                 {/* The overview stands for its own address only: the other pages are addresses under it. */}
                 <NavRow
                   href={page.href}
-                  icon={PAGE_ICONS[page.key]}
-                  label={m.site.tabs[page.key]}
+                  icon={page.icon}
+                  label={page.label}
                   current={isCurrentPath(pathname, page.href, page.key === "overview")}
                 />
               </li>

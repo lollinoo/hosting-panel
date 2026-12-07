@@ -3821,6 +3821,7 @@ x-hp-ingress:
   },
   apps: {
     nav: "Applications",
+    pages: { overview: "Overview", logs: "Logs", domains: "Web addresses", data: "Data and backups", tasks: "Tasks", settings: "Settings" },
     unavailable: {
       title: "This page is not available",
       off: "This kind of application is not enabled on this server yet.",
