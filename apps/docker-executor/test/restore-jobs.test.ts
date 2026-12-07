@@ -571,6 +571,8 @@ describe("restore-jobs database script: a failed query is not an empty answer", 
   it("reads no query inside a test or a printf argument, where its exit status is lost", () => {
     // `[ -n "$(q …)" ]`, `[ -z "$(q …)" ]` and `[ "$(q …)" = … ]` all give the status of `[`.
     expect(RESTORE_DB_SCRIPT).not.toMatch(/"\$\(q\b/);
+    // The same for any command substitution inside `[ … ]`, quoted or not, through any helper (`$((…))` is arithmetic).
+    expect(RESTORE_DB_SCRIPT).not.toMatch(/\[ [^\]]*\$\([^(]/);
     expect(RESTORE_DB_SCRIPT).not.toMatch(/printf[^\n]*\$\(/);
   });
 });
