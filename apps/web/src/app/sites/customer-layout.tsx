@@ -2,10 +2,12 @@ import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { appEntries, appLinks } from "@/components/app-stacks/app-stack-view";
 import { CustomerSwitcher } from "@/components/customer/account-switcher";
 import { CustomerBreadcrumb } from "@/components/customer/customer-breadcrumb";
+import { CustomerSearchProvider } from "@/components/customer/customer-search";
 import { CustomerSidebarNav } from "@/components/customer/customer-sidebar";
 import { siteNavKind, unknownSiteNav } from "@/components/customer/site-nav";
 import { SupportBanner } from "@/components/customer/support-banner";
 import { AppShell, Sidebar } from "@/components/layout/app-shell";
+import { SearchTrigger } from "@/components/layout/search";
 import { SidebarFooter } from "@/components/layout/sidebar-footer";
 import { LoadError } from "@/components/shared/load-error";
 import { getMessages } from "@/i18n";
@@ -32,27 +34,30 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
   const { csrfToken, user } = ctx.session;
 
   return (
-    <AppShell
-      sidebar={
-        <Sidebar
-          switcher={<CustomerSwitcher customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />}
-          footer={
-            <SidebarFooter
-              who={ctx.support ? "admin" : "customer"}
-              customerName={ctx.orgName}
-              name={user.name}
-              email={user.email}
-              csrfToken={csrfToken}
-            />
-          }
-        >
-          <CustomerSidebarNav apps={apps} siteNav={siteNav} unknownSite={unknownSiteNav(ctx.capabilities)} notifications={!ctx.support} />
-        </Sidebar>
-      }
-      breadcrumb={<CustomerBreadcrumb apps={apps} />}
-      notice={ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
-    >
-      {ctx.loadError && !pageHandlesLoadError ? <LoadError m={m} /> : children}
-    </AppShell>
+    <CustomerSearchProvider apps={apps} notifications={!ctx.support}>
+      <AppShell
+        sidebar={
+          <Sidebar
+            switcher={<CustomerSwitcher customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />}
+            footer={
+              <SidebarFooter
+                who={ctx.support ? "admin" : "customer"}
+                customerName={ctx.orgName}
+                name={user.name}
+                email={user.email}
+                csrfToken={csrfToken}
+              />
+            }
+          >
+            <CustomerSidebarNav apps={apps} siteNav={siteNav} unknownSite={unknownSiteNav(ctx.capabilities)} notifications={!ctx.support} />
+          </Sidebar>
+        }
+        breadcrumb={<CustomerBreadcrumb apps={apps} />}
+        search={<SearchTrigger variant="compact" />}
+        notice={ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
+      >
+        {ctx.loadError && !pageHandlesLoadError ? <LoadError m={m} /> : children}
+      </AppShell>
+    </CustomerSearchProvider>
   );
 }

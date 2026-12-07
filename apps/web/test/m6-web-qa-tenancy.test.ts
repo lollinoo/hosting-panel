@@ -491,11 +491,42 @@ describe("the admin layout keeps customers out before any application-template r
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it("a server administrator gets the shell and the children", async () => {
+  it("a server administrator gets the shell and the children, and the search's applications are read once, after who they are", async () => {
     session.current = sessionOf({ isServerAdmin: true, activeConsole: "admin" });
+    upstream(meOf(), {
+      "v1/admin/app-stacks": ok({
+        stacks: [{ id: "stk_a1", name: "Notes", organizationName: "Customer A", templateId: "atpl_notes", templateName: "Notes", versionNumber: 1, status: "running", primaryHostname: "notes.example.com", olderSettings: false }],
+        truncated: false,
+      }),
+    });
     const tree = await AdminLayout({ children: child });
     expect(find(tree, (e) => e.props.id === "child")).not.toBeNull();
+    // The read starts without being awaited by the layout: it is the search provider that holds the promise.
+    const provider = find(tree, (e) => "appStacks" in e.props);
+    expect(provider).not.toBeNull();
+    expect(await (provider!.props.appStacks as Promise<unknown>)).toEqual({
+      items: [{ id: "app:stk_a1", label: "Notes", detail: "Customer A", href: "/admin/apps/stk_a1", group: "applications" }],
+      failed: false,
+    });
+    expect(paths()).toEqual(["v1/me", "v1/admin/app-stacks"]);
+  });
+
+  it("a server without application stacks reads none for the search, and the search is not marked as failed", async () => {
+    session.current = sessionOf({ isServerAdmin: true, activeConsole: "admin" });
+    upstream(meOf({ platformCapabilities: {} }));
+    const tree = await AdminLayout({ children: child });
+    const provider = find(tree, (e) => "appStacks" in e.props);
+    expect(await (provider!.props.appStacks as Promise<unknown>)).toEqual({ items: [], failed: false });
     expect(paths()).toEqual(["v1/me"]);
+  });
+
+  it("a failed read of the applications is a failed search record, not a failed page", async () => {
+    session.current = sessionOf({ isServerAdmin: true, activeConsole: "admin" });
+    upstream(meOf(), { "v1/admin/app-stacks": fail(500, "INTERNAL") });
+    const tree = await AdminLayout({ children: child });
+    expect(find(tree, (e) => e.props.id === "child")).not.toBeNull();
+    const provider = find(tree, (e) => "appStacks" in e.props);
+    expect(await (provider!.props.appStacks as Promise<unknown>)).toEqual({ items: [], failed: true });
   });
 
   it("the layout's redirect happens before the children are produced: no application-template path is ever asked", async () => {

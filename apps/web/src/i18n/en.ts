@@ -93,6 +93,15 @@ export const en: Messages = {
     breadcrumb: "Breadcrumb",
     navigation: "Navigation",
     openMenu: "Open the menu",
+    search: {
+      label: "Search",
+      placeholder: "Search...",
+      shortcut: "Ctrl K",
+      empty: "Nothing found",
+      loading: "Loading...",
+      recordsError: "Applications, customers and users could not be loaded. Pages can still be found.",
+      groups: { pages: "Pages", applications: "Applications", customers: "Customers", users: "Users" },
+    },
     switcher: {
       server: "Server",
       countNone: "No applications",

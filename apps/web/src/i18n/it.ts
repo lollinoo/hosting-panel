@@ -94,6 +94,15 @@ export const it = {
     breadcrumb: "Percorso",
     navigation: "Navigazione",
     openMenu: "Apri il menu",
+    search: {
+      label: "Cerca",
+      placeholder: "Cerca...",
+      shortcut: "Ctrl K",
+      empty: "Nessun risultato",
+      loading: "Caricamento...",
+      recordsError: "Non è stato possibile caricare applicazioni, clienti e utenti. Le pagine si trovano comunque.",
+      groups: { pages: "Pagine", applications: "Applicazioni", customers: "Clienti", users: "Utenti" },
+    },
     switcher: {
       server: "Server",
       countNone: "Nessuna applicazione",

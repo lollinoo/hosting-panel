@@ -489,6 +489,15 @@ describe("the admin layout", () => {
     expect(within(h, "PAGE", aside)).toBe(false);
   });
 
+  it("puts the search trigger in the sidebar under the switcher and above the navigation, and not in the top bar", async () => {
+    const h = html(en, await AdminLayout({ children: p("PAGE") }));
+    expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(1);
+    expect(within(h, "aria-keyshortcuts=", range(h, "<aside", "</aside>"))).toBe(true);
+    expect(within(h, "aria-keyshortcuts=", range(h, "<header", "</header>"))).toBe(false);
+    expect(h.indexOf("aria-keyshortcuts=")).toBeGreaterThan(h.indexOf("203.0.113.10"));
+    expect(h.indexOf("aria-keyshortcuts=")).toBeLessThan(h.indexOf('<nav aria-label="Administration"'));
+  });
+
   it("a header that is not a host name never reaches the markup", async () => {
     request.headers = { "x-forwarded-host": "<img src=x>" };
     const h = html(en, await AdminLayout({ children: p("PAGE") }));

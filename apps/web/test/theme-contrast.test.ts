@@ -36,6 +36,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     for (const g of PAGE_GROUNDS) pairs.push([`${theme}: meter ${fill} fill on idle-bg track over ${g}`, p[fill], composite(p["idle-bg"], p[g]), 3]);
   }
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: control-border on ${g}`, p["control-border"], p[g], 3]);
+  // The search triggers (the administrator's in the sidebar, the customer's in the top bar) have their edge on `chrome`.
+  pairs.push([`${theme}: control-border on chrome`, p["control-border"], p.chrome, 3]);
   for (const key of ACCENT_KEYS) {
     const { accent, onAccent } = accents[key][theme];
     // The hex that tokens.css declares, rounded as the generator rounds it, not the unrounded blend.

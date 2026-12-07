@@ -379,6 +379,22 @@ describe("customer layout", () => {
     expect(reads(), "a visit reads no stack").toEqual([]);
   });
 
+  it("puts the search trigger in the top bar after the breadcrumb and before the actions, and not in the sidebar", async () => {
+    const h = html(await CustomerLayout({ children: child }));
+    const at = h.indexOf("aria-keyshortcuts=");
+    expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(1);
+    const header = [h.indexOf("<header"), h.indexOf("</header>")];
+    const aside = [h.indexOf("<aside"), h.indexOf("</aside>")];
+    expect(at).toBeGreaterThan(header[0]!);
+    expect(at).toBeLessThan(header[1]!);
+    expect(at > aside[0]! && at < aside[1]!).toBe(false);
+    expect(at).toBeGreaterThan(h.indexOf('<nav aria-label="Breadcrumb"'));
+    expect(at).toBeLessThan(h.indexOf('data-slot="top-bar-actions"'));
+    // The compact trigger: its name is the label, and the placeholder shows from sm up.
+    expect(h).toContain(`aria-label="${en.shell.search.label}"`);
+    expect(h).toContain("sm:w-70");
+  });
+
   it("the sites and the apps layouts are this one layout, after the customer guards", async () => {
     const one = html(await CustomerLayout({ children: child }));
     for (const layout of [SitesLayout, AppsLayout]) {

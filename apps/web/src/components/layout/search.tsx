@@ -1,0 +1,266 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { Search } from "lucide-react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
+import { Kbd } from "@/components/ui/kbd";
+import { useMessages } from "@/i18n/provider";
+import { byGroup, isSearchShortcut, nextActive, rankItems, type SearchItem, type SearchRecords } from "./search-index";
+
+/** The id of a row of the list: the input names the active one by it. */
+export const optionId = (listId: string, index: number): string => `${listId}-option-${index}`;
+
+/** The key handler of the window: Ctrl K or Cmd K opens the search, and the browser keeps the key (it would go to its own bar). */
+export function searchShortcutHandler(open: () => void): (e: KeyboardEvent) => void {
+  return (e) => {
+    if (!isSearchShortcut(e)) return;
+    e.preventDefault();
+    open();
+  };
+}
+
+interface SearchContextValue {
+  openSearch: () => void;
+}
+
+// Outside a provider a trigger is a button that does nothing, so a page rendered alone (a test, a story) does not fail.
+const SearchContext = createContext<SearchContextValue>({ openSearch: () => {} });
+
+/** What a trigger calls to open the search. */
+export function useSearch(): SearchContextValue {
+  return useContext(SearchContext);
+}
+
+const TRIGGER_BASE = `rounded-md border border-input bg-surface-2 text-muted-2 transition-colors hover:text-foreground ${FOCUS_RING}`;
+const TRIGGER_VARIANT = {
+  field: "flex h-8.5 w-full items-center gap-2 px-2.5 text-body",
+  compact: "inline-flex size-8.5 shrink-0 items-center justify-center sm:w-70 sm:justify-start sm:gap-2 sm:px-2.5 text-body",
+} as const;
+
+/**
+ * The button that opens the search. `field` is the administrator's, a full-width field in the sidebar; `compact` is the
+ * customer's, an icon button that becomes a 280 px field from `sm`, with its word and its shortcut only there.
+ */
+export function SearchTrigger({ variant = "field" }: { variant?: "field" | "compact" }) {
+  const m = useMessages();
+  const { openSearch } = useSearch();
+  const compact = variant === "compact";
+  return (
+    <button
+      type="button"
+      aria-label={m.shell.search.label}
+      aria-keyshortcuts="Control+K Meta+K"
+      onClick={() => openSearch()}
+      className={`${TRIGGER_VARIANT[variant]} ${TRIGGER_BASE}`}
+    >
+      <Search aria-hidden="true" className="size-4 shrink-0" />
+      <span className={compact ? "hidden truncate sm:inline" : "truncate"}>{m.shell.search.placeholder}</span>
+      <span aria-hidden="true" className={compact ? "ml-auto hidden sm:inline-flex" : "ml-auto inline-flex"}>
+        <Kbd>{m.shell.search.shortcut}</Kbd>
+      </span>
+    </button>
+  );
+}
+
+interface SearchPanelProps {
+  items: readonly SearchItem[];
+  query: string;
+  active: number;
+  loading: boolean;
+  failed: boolean;
+  listId: string;
+  onQuery: (query: string) => void;
+  onKey: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
+  onPick: (item: SearchItem) => void;
+  onHover: (index: number) => void;
+}
+
+/** The inside of the dialog: the field, what is loading or failed, and the rows under their group. */
+export function SearchPanel({ items, query, active, loading, failed, listId, onQuery, onKey, onPick, onHover }: SearchPanelProps) {
+  const m = useMessages();
+  const t = m.shell.search;
+  const current = items[active];
+  // The rows come in the order of their groups, so a group is a run of rows with the same one.
+  const runs: { group: SearchItem["group"]; rows: { item: SearchItem; index: number }[] }[] = [];
+  items.forEach((item, index) => {
+    const last = runs.at(-1);
+    if (last && last.group === item.group) last.rows.push({ item, index });
+    else runs.push({ group: item.group, rows: [{ item, index }] });
+  });
+
+  return (
+    <div>
+      <input
+        role="combobox"
+        aria-expanded="true"
+        aria-autocomplete="list"
+        aria-controls={listId}
+        aria-activedescendant={current ? optionId(listId, active) : undefined}
+        aria-label={t.label}
+        placeholder={t.placeholder}
+        autoComplete="off"
+        spellCheck={false}
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        onKeyDown={onKey}
+        className={`${FIELD_FOCUS} h-11 w-full border-b bg-transparent pl-4 pr-12 text-body`}
+      />
+      {loading ? (
+        <div role="status" className="px-4 py-2 text-body text-muted-2">
+          {t.loading}
+        </div>
+      ) : null}
+      {failed ? (
+        <div role="alert" className="px-4 py-2 text-body text-down">
+          {t.recordsError}
+        </div>
+      ) : null}
+      <div id={listId} role="listbox" aria-label={t.label} className="max-h-80 overflow-y-auto p-2">
+        {runs.map((run) => (
+          <div key={run.group} role="group" aria-label={t.groups[run.group]}>
+            <div aria-hidden="true" className="px-3 pb-1 pt-2 text-label text-muted-2">
+              {t.groups[run.group]}
+            </div>
+            {run.rows.map(({ item, index }) => (
+              <div
+                key={item.id}
+                id={optionId(listId, index)}
+                role="option"
+                aria-selected={index === active}
+                onClick={() => onPick(item)}
+                onMouseMove={() => onHover(index)}
+                className="flex h-9 cursor-pointer items-center gap-3 rounded-md px-3 text-body aria-selected:bg-hover"
+              >
+                <span className="truncate">{item.label}</span>
+                {item.detail !== null ? <span className="ml-auto text-caption text-muted-2 truncate">{item.detail}</span> : null}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {!loading && items.length === 0 ? (
+        <div role="status" className="px-4 py-6 text-center text-body text-muted-2">
+          {t.empty}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * One search for a shell. It holds the dialog, the shortcut and the rows; the triggers below it only ask it to open.
+ * `loadRecords` reads what is not a page (the administrator's applications, customers and people): once, at the first
+ * open, and again at a later open only after it failed. The customer's has none: the pages and the applications its
+ * layout read are all it needs.
+ */
+export function SearchProvider({ items, loadRecords, children }: { items: readonly SearchItem[]; loadRecords?: () => Promise<SearchRecords>; children: ReactNode }) {
+  const m = useMessages();
+  const router = useRouter();
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const [records, setRecords] = useState<SearchRecords | null>(null);
+  const [loading, setLoading] = useState(false);
+  // Read in the key handler and in the read's answer, which may belong to an earlier render: a ref, not state.
+  const reading = useRef<"idle" | "loading" | "done">("idle");
+  const returnFocus = useRef<HTMLElement | null>(null);
+
+  const load = useCallback(() => {
+    if (!loadRecords || reading.current !== "idle") return;
+    reading.current = "loading";
+    setLoading(true);
+    loadRecords()
+      .catch((): SearchRecords => ({ items: [], failed: true }))
+      .then((result) => {
+        reading.current = result.failed ? "idle" : "done";
+        setRecords(result);
+        setLoading(false);
+      });
+  }, [loadRecords]);
+
+  const show = useCallback(() => {
+    // What had the focus before the search gets it back when the dialog closes: the dialog has no trigger of its own.
+    if (returnFocus.current === null && typeof document !== "undefined") returnFocus.current = document.activeElement as HTMLElement | null;
+    setOpen(true);
+    load();
+  }, [load]);
+
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+    setActive(0);
+  };
+
+  useEffect(() => {
+    const handler = searchShortcutHandler(show);
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [show]);
+
+  const shown = useMemo(() => byGroup(rankItems([...items, ...(records?.items ?? [])], query)), [items, records, query]);
+  const row = shown.length === 0 ? -1 : Math.min(active, shown.length - 1);
+
+  const pick = (item: SearchItem) => {
+    router.push(item.href);
+    close();
+  };
+
+  const scrollTo = (index: number) => {
+    if (typeof document === "undefined") return;
+    document.getElementById(optionId(listId, index))?.scrollIntoView({ block: "nearest" });
+  };
+
+  const onKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter") {
+      const target = shown[row];
+      if (!target) return;
+      e.preventDefault();
+      pick(target);
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    e.preventDefault();
+    const next = nextActive(row, e.key, shown.length);
+    setActive(next);
+    if (next >= 0) scrollTo(next);
+  };
+
+  function restoreFocus(e: Event) {
+    e.preventDefault();
+    const target = returnFocus.current;
+    returnFocus.current = null;
+    target?.focus();
+  }
+
+  const value = useMemo(() => ({ openSearch: show }), [show]);
+
+  return (
+    <SearchContext.Provider value={value}>
+      {children}
+      <Dialog open={open} onOpenChange={(next) => (next ? show() : close())}>
+        <DialogContent className="top-[12vh] w-[calc(100%-2rem)] max-w-xl translate-y-0 gap-0 overflow-hidden p-0" aria-describedby={undefined} onCloseAutoFocus={restoreFocus}>
+          <DialogTitle className="sr-only">{m.shell.search.label}</DialogTitle>
+          <SearchPanel
+            items={shown}
+            query={query}
+            active={row}
+            loading={loading}
+            failed={!loading && (records?.failed ?? false)}
+            listId={listId}
+            onQuery={(next) => {
+              setQuery(next);
+              setActive(0);
+            }}
+            onKey={onKey}
+            onPick={pick}
+            onHover={setActive}
+          />
+        </DialogContent>
+      </Dialog>
+    </SearchContext.Provider>
+  );
+}

@@ -190,6 +190,7 @@ const NEW_FILES = [
   "components/customer/customer-sidebar.tsx",
   "components/customer/account-switcher.tsx",
   "components/customer/customer-breadcrumb.tsx",
+  "components/customer/customer-search.tsx",
   "components/app-stacks/app-stack-list.tsx",
   "components/app-stacks/app-stack-view.ts",
 ];
