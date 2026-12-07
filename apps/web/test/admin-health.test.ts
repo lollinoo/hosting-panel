@@ -5,8 +5,8 @@ import {
   ALERT_KINDS,
   AdminAlertDtoSchema,
   AdminHealthDtoSchema,
+  HOST_SERVICES,
   PANEL_COMPONENTS,
-  PANEL_CONTAINERS,
   type AdminAlertDto,
   type AdminHealthDto,
   type AlertKind,
@@ -40,14 +40,16 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "203.0.113.10:3000" }) }));
 
-import AdminHealthPage from "@/app/admin/health/page";
+import AdminHealthPage, { generateMetadata } from "@/app/admin/health/page";
 import AdminLayout from "@/app/admin/layout";
 import { GET as getAlerts } from "@/app/api/admin/alerts/route";
 import { AlertLine, AlertLineView, loadAlerts } from "@/components/admin/alert-line";
+import { HealthTopBar } from "@/components/admin/health-top-bar";
 import { AppShell } from "@/components/layout/app-shell";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
-import { alertLink, alertText, formatZonedDate, worstSeverity } from "@/lib/admin-alerts";
+import { alertLink, alertText, formatZonedDate, formatZonedTime, worstSeverity } from "@/lib/admin-alerts";
 import { formatSize } from "@/lib/file-browser";
+import { AlertRow } from "@/components/ui/alert-row";
 import { Progress } from "@/components/ui/progress";
 
 const wrap = (m: Messages, child: ReactElement) =>
@@ -408,42 +410,62 @@ describe("alert line (d, h)", () => {
 });
 
 describe("Health page (e)", () => {
-  it("(e) alerts first, then 11 parts with worded badges, site containers and disks; markup is text", async () => {
+  /** Every element of a rendered tree (the page's own elements, not what its parts draw), depth first. */
+  const walk = (n: ReactNode): ReactElement<Record<string, unknown>>[] =>
+    Array.isArray(n)
+      ? n.flatMap(walk)
+      : isValidElement(n)
+        ? [n as ReactElement<Record<string, unknown>>, ...walk((n.props as { children?: ReactNode }).children)]
+        : [];
+  /** The opening tags of `tag` whose attributes hold `needle`. */
+  const tagsWith = (h: string, tag: string, needle: string) => (h.match(new RegExp(`<${tag}[^>]*>`, "g")) ?? []).filter((x) => x.includes(needle));
+
+  it("(e) the three tasks, then alerts beside disks, then the parts and the sites; worded pills; markup is text", async () => {
     upstream({ "v1/admin/health": makeHealth(), "v1/admin/alerts": [A.site_container_down, { ...A.backup_failed, details: { ...site, siteName: XSS, failedAt: T } }] });
     const h = html(en, await AdminHealthPage());
     const t = en.admin.health;
 
     expect(fetchUpstream.mock.calls.map(([p]) => p).sort()).toEqual(["v1/admin/alerts", "v1/admin/health"]);
-    expect(h).toContain(t.title);
+    expect(h).toContain(`>${t.title}<`);
+    expect(h).toContain(t.subtitle);
     // The headings themselves: an alert sentence may name a section ("Sites' containers").
     const at = (title: string) => h.indexOf(`>${title}<`);
     expect(at(t.alertsTitle)).toBeGreaterThan(-1);
-    expect(at(t.alertsTitle)).toBeLessThan(at(t.partsTitle));
+    expect(at(t.alertsTitle)).toBeLessThan(at(t.disksTitle));
+    expect(at(t.disksTitle)).toBeLessThan(at(t.partsTitle));
     expect(at(t.partsTitle)).toBeLessThan(at(t.sitesTitle));
-    expect(at(t.sitesTitle)).toBeLessThan(at(t.disksTitle));
     expect(h).toContain(alertText(en, A.site_container_down));
-    expect(h).toContain('href="/admin/logs?source=site:s1"');
+    expect(h).toContain(`href="/admin/logs?source=site:s1"`);
     expect(h).toContain('href="/admin/backups"');
+    expect(h).toContain(`>${t.openLog}<`);
+    expect(h).toContain(`>${t.openBackups}<`);
+
+    // An alert is a row with a word for its severity, and the tone follows it.
+    const pillOf = (word: string) => new RegExp(`<span[^>]*data-tone="(\\w+)"[^>]*>(?:<span[^>]*></span>)?${word}</span>`).exec(h)?.[1];
+    expect(pillOf(t.severity.critical)).toBe("down");
+    expect(pillOf(t.severity.warning)).toBe("warn");
 
     for (const c of PANEL_COMPONENTS) expect(h).toContain(t.components[c]);
     for (const s of Object.values(t.states)) expect(h).toContain(`>${s}<`);
-    for (const c of PANEL_CONTAINERS) expect(h).toContain(`href="/admin/logs?source=${c}"`);
     expect(h).toContain(t.reasons.stopped);
     expect(h).toContain(t.never);
-    expect((h.match(/<th[ >]/g) ?? []).length).toBeGreaterThanOrEqual(4 + 8 + 2);
+    // Parts: Part, State, Why, Last seen, Actions. Sites: Site, Customer, Should be, Is, Difference, Restarts, Last seen, Actions.
+    expect((h.match(/<th[ >]/g) ?? []).length).toBe(5 + 8);
 
     expect(h).toContain(t.unassigned);
     expect(h).toContain("Example Org");
     expect(h).toContain(t.stale);
     expect(h).toContain(t.drift.status_mismatch);
     expect(h).toContain(t.noDrift);
-    expect(h).toContain(`aria-label="${"Open the log of wp-b.example.test"}"`);
+    // The links of a row are in its menu, which is not on the page until it is opened: no link and no button named for a row's log.
+    expect(h).not.toContain("Open the log of");
+    expect(h).not.toContain('aria-label="Restart ');
 
     expect(h).toContain(`${t.disks.docker_data}, ${t.disks.root}`);
     expect(h).toContain(`${formatSize(5368709120, "en-GB")} used of ${formatSize(10737418240, "en-GB")}`);
     // R186 2.2: the disk bar is a level, so a meter named by its disk, and it carries its row's value for a screen reader
     const names = `${t.disks.docker_data}, ${t.disks.root}`;
-    const bar = h.match(/<div[^>]*>/g)?.find((tag) => tag.includes(`aria-label="${names}"`)) ?? "";
+    const bar = tagsWith(h, "div", `aria-label="${names}"`)[0] ?? "";
     expect(bar).toContain('role="meter"');
     expect(bar).toContain('aria-valuenow="50"');
     expect(bar).toContain('aria-valuetext="50%"');
@@ -452,13 +474,10 @@ describe("Health page (e)", () => {
     expect(h).not.toContain("50% used");
     expect(h).not.toContain('role="progressbar"');
 
-    // M4: the disk cell has a width, so the meter is a bar and not a sliver, and its caption stays on one line in the caption style
-    const cell = h.match(/<td[^>]*>(?:(?!<\/td>).)*role="meter"/s)?.[0] ?? "";
-    expect(cell, "the disk cell").not.toBe("");
-    const cellClass = /^<td[^>]*class="([^"]*)"/.exec(cell)?.[1] ?? "";
-    expect(cellClass.split(/\s+/)).toContain("w-56");
-    const captionClass = /<p class="([^"]*)">[^<]*used of/.exec(h)?.[1] ?? "";
-    for (const token of ["whitespace-nowrap", "text-caption", "text-muted"]) expect(captionClass.split(/\s+/), token).toContain(token);
+    // The disks are a list of rows in the panel, not a table with a column wide enough for a bar; the caption stays on one line.
+    expect(h).not.toContain("w-56");
+    const captionClass = /<span class="([^"]*)">[^<]*used of/.exec(h)?.[1] ?? "";
+    for (const token of ["whitespace-nowrap", "text-caption", "text-muted", "tabular-nums"]) expect(captionClass.split(/\s+/), token).toContain(token);
     expect(captionClass).not.toMatch(/text-xs|muted-foreground/);
 
     // m29: the percent is written by the meter, so the page has no text for it
@@ -467,6 +486,45 @@ describe("Health page (e)", () => {
 
     expect(h).not.toContain("<img");
     expect(h).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("the page has a header with a sentence, three task tiles to what an administrator does next, and no time of check in the page", async () => {
+    for (const m of [en, itMsgs]) {
+      getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
+      const t = m.admin.health;
+      upstream({ "v1/admin/health": makeHealth(), "v1/admin/alerts": [] });
+      const h = html(m, await AdminHealthPage());
+      expect(h).toMatch(new RegExp(`<h1[^>]*>${t.title}</h1>`));
+      expect(h).toContain(t.subtitle);
+      const tiles = (h.match(/<a [^>]*>/g) ?? []).filter((tag) => tag.includes("rounded-lg")).map((tag) => /href="([^"]*)"/.exec(tag)?.[1]);
+      expect(tiles).toEqual(["/admin/sites", "/admin/users", "/admin/certificates"]);
+      for (const k of ["newApp", "users", "certificates"] as const) {
+        expect(h).toContain(t.tasks[k].title);
+        expect(h).toContain(t.tasks[k].description);
+      }
+      // A phone has the tiles in one column, a tablet in three; the alerts and the disks go side by side from `lg`.
+      const grids = [...h.matchAll(/<div class="([^"]*\bgrid\b[^"]*)"/g)].map((x) => x[1]!);
+      expect(grids).toEqual(["grid gap-3 md:grid-cols-3", "grid gap-5 lg:grid-cols-3"]);
+      expect(h).toContain("lg:col-span-2");
+      // The time of the check and the button to check again are the top bar's (nothing of them is drawn on the server).
+      expect(h).not.toContain(format(t.checkedAt, { time: "" }).trim());
+      expect(h).not.toContain(t.checkAgain);
+    }
+  });
+
+  it("the tab title is the page's name with the panel's, in the language in force", async () => {
+    upstream({ "v1/branding": { name: "Studio Rossi", accent: "blue" } });
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${en.admin.health.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.health.title} - Studio Rossi` } });
+  });
+
+  it("hands the top bar the time of the check, and no time when the server's state could not be loaded", async () => {
+    upstream({ "v1/admin/health": makeHealth(), "v1/admin/alerts": [] });
+    expect(walk(await AdminHealthPage()).find((e) => e.type === HealthTopBar)!.props).toEqual({ checkedAt: T });
+    // The button to check again stays, so a failed load can be tried again.
+    upstream({ "v1/admin/health": null, "v1/admin/alerts": [] });
+    expect(walk(await AdminHealthPage()).find((e) => e.type === HealthTopBar)!.props).toEqual({ checkedAt: null });
   });
 
   it("R189 1.5: every date on Health and in the alert sentences carries its time zone", async () => {
@@ -482,9 +540,11 @@ describe("Health page (e)", () => {
           upstream({ "v1/admin/health": makeHealth(), "v1/admin/alerts": [A.backup_failed] });
           const text = html(m, await AdminHealthPage()).replace(/<[^>]+>/g, " ");
           const times = text.match(/\b\d{1,2}:\d{2}\b[^\s,.]*\s*\S+/g) ?? [];
-          expect(times.length, `${zone} ${L}`).toBeGreaterThanOrEqual(4); // checked at, a part, a site, the alert (disks show no date)
+          expect(times.length, `${zone} ${L}`).toBeGreaterThanOrEqual(3); // a part, a site, the alert (disks show no date; the top bar draws its time after mount)
           for (const x of times) expect(x, `${zone} ${L}`).toContain(tz);
           expect(alertText(m, A.backup_failed), `${zone} ${L}`).toContain(tz);
+          // The time of the check, which the top bar writes, is a time of day and carries the zone too.
+          expect(formatZonedTime(T, L), `${zone} ${L}`).toContain(tz);
         }
       }
       expect(zones.size).toBe(2); // the zone really changed between the two passes
@@ -494,22 +554,28 @@ describe("Health page (e)", () => {
     }
   });
 
-  it("(e) empty lists, health failure and alerts failure", async () => {
+  it("(e) empty lists, health failure and alerts failure: each says what is missing, and what to do when it failed", async () => {
     const t = en.admin.health;
-    upstream({ "v1/admin/health": makeHealth({ siteContainers: [], disks: [] }), "v1/admin/alerts": [] });
+    const services = HOST_SERVICES.map((service) => ({ service, active: true, activeState: "active", since: T, restarts: 0 }));
+    upstream({ "v1/admin/health": makeHealth({ siteContainers: [], disks: [], hostServices: services }), "v1/admin/alerts": [] });
     const empty = html(en, await AdminHealthPage());
-    for (const s of [t.noAlerts, t.noSites, t.noDisks]) expect(empty).toContain(s);
+    for (const s of [t.noAlerts, t.noSites, t.noDisks, t.noDisksBody]) expect(empty).toContain(s);
     expect(empty).not.toContain('role="alert"');
+    expect(empty).toContain("border-dashed");
 
     upstream({ "v1/admin/health": null, "v1/admin/alerts": [A.disk_high] });
     const noHealth = html(en, await AdminHealthPage());
     expect(noHealth).toContain(t.loadFailed);
+    expect(noHealth).toContain(t.loadFailedBody);
     expect(noHealth).toContain('role="alert"');
+    // The header and the tasks stay: the administrator can still go where the page leads.
+    for (const s of [t.title, t.tasks.users.title]) expect(noHealth).toContain(s);
     for (const s of [t.alertsTitle, t.partsTitle, t.components.api, alertText(en, A.disk_high)]) expect(noHealth).not.toContain(s);
 
     upstream({ "v1/admin/health": makeHealth(), "v1/admin/alerts": null });
     const noAlerts = html(en, await AdminHealthPage());
     expect(noAlerts).toContain(t.alertsFailed);
+    expect(noAlerts).toContain(t.alertsFailedBody);
     expect(noAlerts).toContain('role="alert"');
     expect(noAlerts).not.toContain(t.noAlerts);
     expect(noAlerts).toContain(t.components.api);
@@ -520,6 +586,18 @@ describe("Health page (e)", () => {
     const itHtml = html(itMsgs, await AdminHealthPage());
     expect(itHtml).toContain(itMsgs.admin.health.partsTitle);
     expect(itHtml).toContain(alertText(itMsgs, A.disk_high));
+  });
+
+  it("an alert of a kind with no link shows no link; one with a link shows the one the sentence names", async () => {
+    upstream({ "v1/admin/health": makeHealth(), "v1/admin/alerts": [A.panel_backup_without_target, A.disk_high] });
+    const tree = await AdminHealthPage();
+    const rows = walk(tree).filter((e) => e.type === AlertRow);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const alert = row.props.status === en.admin.health.severity.critical ? A.disk_high : A.panel_backup_without_target;
+      const link = alertLink(alert);
+      expect(row.props.action, String(row.props.status)).toEqual(link ? { href: link.href, label: en.admin.health[link.label] } : undefined);
+    }
   });
 });
 
