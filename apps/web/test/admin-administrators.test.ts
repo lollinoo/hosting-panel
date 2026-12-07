@@ -17,6 +17,10 @@ import { UsersTable } from "@/components/admin/users-table";
 import { CreateAdministratorDialog, AdministratorCreatedBody } from "@/components/admin/create-administrator-dialog";
 import { TotpKey } from "@/components/account/totp-card";
 import { I18nProvider } from "@/i18n/provider";
+import { DialogContent } from "@/components/ui/dialog";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import type { Messages } from "@/i18n";
+import { callHooks, els, textOf } from "./hook-runtime";
 
 const req = (headers: Record<string, string> = {}, body: unknown = {}) =>
   new Request("http://localhost:3000/x", {
@@ -84,8 +88,21 @@ const user = (over: Partial<AdminUserDto>): AdminUserDto => ({
   ...over,
 });
 
-const groups = (html: string) =>
-  [...html.matchAll(/role="group" aria-label="([^"]+)"[^>]*>(.*?)<\/div>/g)].map((x) => ({ who: x[1], html: x[2]! }));
+/** What each row's menu holds, in order: the label of the menu, then the items by their words, "!" after a destructive one, "--" for a separator. */
+const menus = (users: AdminUserDto[], m: Messages) => {
+  const { tree } = callHooks(UsersTable as (p: object) => never, { users, csrfToken: "csrf", currentUserId: "usr_me" }, m);
+  return els(tree)
+    .filter((e) => e.type === RowActions)
+    .map((menu) => ({
+      who: menu.props.label as string,
+      entries: els(menu.props.children).flatMap((e) =>
+        e.type === RowActionsSeparator ? ["--"] : e.type === RowActionsItem ? [`${textOf(e)}${e.props.tone === "destructive" ? "!" : ""}`] : [],
+      ),
+    }));
+};
+
+/** The `<tr>` of a row, from its opening to its closing, so what follows the table is not read as part of the last row. */
+const rowsOf = (html: string) => html.split("<tr").slice(2).map((r) => r.slice(0, r.indexOf("</tr>")));
 
 describe("users table rows", () => {
   for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
@@ -96,38 +113,66 @@ describe("users table rows", () => {
       user({ id: "usr_me", name: "Me Admin", email: "admin@example.test", role: "server_admin" }),
     ];
     const html = render(createElement(UsersTable, { users, csrfToken: "csrf", currentUserId: "usr_me" }), locale);
-    const rows = html.split("<tr").slice(2);
+    const rows = rowsOf(html);
+    const who = (name: string) => t.actionsFor.replace("{name}", name);
 
-    it(`${locale}: a customer row keeps its three actions`, () => {
+    it(`${locale}: a customer row keeps its three actions, in one menu, the destructive one last after a separator`, () => {
       const [cust] = rows;
-      for (const s of [t.resetPassword, t.resetTotp, t.disable]) expect(cust).toContain(`>${s}</button>`);
+      const menu = menus(users, m).find((x) => x.who === who("Customer One"))!;
+      expect(menu.entries).toEqual([t.resetPassword, t.resetTotp, "--", `${t.disable}!`]);
+      // The row shows the three dots and nothing else to click: the menu's items are not in the markup until it opens.
+      expect(cust!.match(/<button/g)).toHaveLength(1);
+      expect(cust).toContain(`aria-label="${who("Customer One")}"`);
       expect(cust).not.toContain(t.administrators.sshRepair);
     });
 
-    it(`${locale}: another administrator's row has only disable and the command-line note`, () => {
-      const other = rows[1]!;
-      expect(other).toContain(`>${t.disable}</button>`);
-      expect(other.match(/<button/g)).toHaveLength(1);
-      expect(other).toContain(t.administrators.sshRepair);
-      const disabled = render(
-        createElement(UsersTable, { users: [user({ id: "usr_d", role: "server_admin", status: "disabled" })], csrfToken: "c", currentUserId: "usr_me" }),
-        locale,
+    it(`${locale}: a customer without a second factor has no reset of it, and a disabled one is enabled, not destructive`, () => {
+      const [off, disabled] = menus(
+        [user({ id: "usr_a", name: "A", totpEnabled: false }), user({ id: "usr_b", name: "B", status: "disabled" })],
+        m,
       );
-      expect(disabled).toContain(`>${t.enable}</button>`);
+      expect(off!.entries).toEqual([t.resetPassword, "--", `${t.disable}!`]);
+      expect(disabled!.entries).toEqual([t.resetPassword, t.resetTotp, "--", t.enable]);
+    });
+
+    it(`${locale}: another administrator's row has only disable, and the command-line note is said once under the table`, () => {
+      const other = rows[1]!;
+      expect(menus(users, m).find((x) => x.who === who("Other Admin"))!.entries).toEqual([`${t.disable}!`]);
+      expect(other.match(/<button/g)).toHaveLength(1);
+      expect(html.split(t.administrators.sshRepair)).toHaveLength(2);
+      expect(html.indexOf(t.administrators.sshRepair)).toBeGreaterThan(html.indexOf("</table>"));
+      const gone = [user({ id: "usr_d", name: "D", role: "server_admin", status: "disabled" })];
+      expect(menus(gone, m)[0]!.entries).toEqual([t.enable]);
+      const disabled = render(createElement(UsersTable, { users: gone, csrfToken: "c", currentUserId: "usr_me" }), locale);
       expect(disabled.match(/<button/g)).toHaveLength(1);
     });
 
-    it(`${locale}: the own row has no action`, () => {
+    it(`${locale}: the own row has no action, and the note is not said when no other administrator is listed`, () => {
       const me = rows[2]!;
       expect(me).toContain("admin@example.test");
       expect(me).not.toContain("<button");
-      expect(me).not.toContain(t.administrators.sshRepair);
-      expect(groups(html).map((g) => g.who)).toEqual([
-        t.actionsFor.replace("{name}", "Customer One"),
-        t.actionsFor.replace("{name}", "Other Admin"),
-      ]);
+      expect(menus(users, m).map((g) => g.who)).toEqual([who("Customer One"), who("Other Admin")]);
+      for (const alone of [[users[0]!], [users[2]!], [users[0]!, users[2]!], []]) {
+        expect(render(createElement(UsersTable, { users: alone, csrfToken: "c", currentUserId: "usr_me" }), locale)).not.toContain(t.administrators.sshRepair);
+      }
+    });
+
+    it(`${locale}: the actions column is narrow and right-aligned, and its head is for a screen reader only`, () => {
+      const head = html.slice(html.indexOf("<thead"), html.indexOf("</thead>"));
+      const last = head.slice(head.lastIndexOf("<th"));
+      expect(last).toMatch(/^<th [^>]*class="[^"]*\bw-12\b[^"]*\btext-right\b/);
+      expect(last).toContain(`<span class="sr-only">${t.colActions}</span>`);
     });
   }
+});
+
+describe("the dialogs a row's menu opens", () => {
+  it("give focus back to the three dots of the row when they close: the confirmation, and the temporary password after it", () => {
+    const { tree } = callHooks(UsersTable as (p: object) => never, { users: [user({})], csrfToken: "csrf", currentUserId: "usr_me" }, en);
+    const dialogs = els(tree).filter((e) => e.type === DialogContent);
+    expect(dialogs).toHaveLength(2);
+    for (const dialog of dialogs) expect(dialog.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
+  });
 });
 
 describe("the row the search opens", () => {
