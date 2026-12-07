@@ -484,12 +484,15 @@ describe("the top bar of Health", () => {
     expect(els(tree(en))[0]!.type).toBe(TopBarActions);
   });
 
-  it("says when the server was checked, with the zone, and hides it from the eye below sm without taking it from a screen reader", () => {
+  it("says when the server was checked, with the zone, and hides it from the eye below lg without taking it from a screen reader", () => {
     for (const m of [en, itMsgs]) {
       const time = els(tree(m)).find((e) => e.type === "span")!;
       expect(textOf(time)).toBe(m.admin.health.checkedAt.replace("{time}", formatZonedTime(T, m.common.dateLocale)));
       expect(textOf(time)).toMatch(/\d{2}[:.]\d{2}\s+\S+/);
-      expect(String(time.props.className).split(/\s+/)).toEqual(expect.arrayContaining(["sr-only", "sm:not-sr-only", "tabular-nums"]));
+      // From lg and not from sm: the customer's search is 280 px wide from sm, and the crumb needs the room that is left.
+      const classes = String(time.props.className).split(/\s+/);
+      expect(classes).toEqual(expect.arrayContaining(["sr-only", "lg:not-sr-only", "tabular-nums"]));
+      expect(classes).not.toContain("sm:not-sr-only");
     }
   });
 
