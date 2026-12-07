@@ -39,7 +39,9 @@ vi.mock("react", async (orig) => {
 import { GET as panelLogs } from "@/app/api/admin/logs/[component]/route";
 import { GET as siteLogs } from "@/app/api/admin/sites/[siteId]/logs/route";
 import AdminLogsPage from "@/app/admin/logs/page";
-import AdminAuditPage from "@/app/admin/audit/page";
+import AdminAuditPage, { generateMetadata as auditTitle } from "@/app/admin/audit/page";
+import { generateMetadata as logsTitle } from "@/app/admin/logs/page";
+import { generateMetadata as usersTitle } from "@/app/admin/users/page";
 import SiteLogsPage from "@/app/(customer)/sites/[siteId]/logs/page";
 import { SiteLogs } from "@/components/customer/site-logs";
 import { AuditFilters } from "@/components/admin/audit-filters";
@@ -441,7 +443,7 @@ describe("(h) Audit page", () => {
     const withOrg = await AdminAuditPage(sp({ organizationId: "org_x", action: "site.create" }));
     const none = await AdminAuditPage(sp({}));
     expect(decode(render(withOrg))).toContain('value="org_x"');
-    const box = decode(render(none)).match(new RegExp(`<input[^>]*aria-label="${en.admin.audit.filterOrg}"[^>]*>`))?.[0];
+    const box = decode(render(none)).match(/<input[^>]*id="audit-org"[^>]*>/)?.[0];
     expect(box).toBeDefined();
     expect(box).not.toMatch(/value="[^"]/);
     const [a, b] = [filters(withOrg), filters(none)];
@@ -498,9 +500,41 @@ describe("(h) Audit page", () => {
   it("the range fields and the other filters have labels", async () => {
     page(false);
     const html = render(await AdminAuditPage(sp({ from: "2026-01-01T00:00:00.000Z" })));
-    for (const id of ["audit-from", "audit-to"]) expect(html).toMatch(new RegExp(`<label[^>]*for="${id}"`));
+    for (const id of ["audit-org", "audit-action", "audit-from", "audit-to"]) expect(html).toMatch(new RegExp(`<label[^>]*for="${id}"`));
     expect(html).toContain('type="datetime-local"');
-    expect(html).toContain(`aria-label="${en.admin.audit.filterOrg}"`);
-    expect(html).toContain(`aria-label="${en.admin.audit.filterAction}"`);
+    expect(html).toContain(`placeholder="${en.admin.audit.filterOrg}"`);
+    expect(html).toContain(`placeholder="${en.admin.audit.filterAction}"`);
+  });
+});
+
+describe("the Logs panel", () => {
+  it("holds the source, the line count and Show on one line of 34 px, labels above, and the explanation in the panel", async () => {
+    const html = decode(render(await AdminLogsPage(sp({ source: "sftp" }))));
+    const selects = html.match(/<select[^>]*>/g)!;
+    expect(selects).toHaveLength(2);
+    for (const select of selects) expect(select).toContain("h-8.5");
+    expect(html).not.toMatch(/<select[^>]*class="[^"]*\bh-9\b/);
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*h-8\.5|<button[^>]*h-8\.5[^>]*type="submit"/);
+    expect(html).not.toContain("h-7.5");
+    const form = html.slice(html.indexOf("<form"), html.indexOf("</form>"));
+    expect(form.indexOf("log-source")).toBeLessThan(form.indexOf("log-tail"));
+    expect(form.indexOf("log-tail")).toBeLessThan(form.indexOf(en.admin.logs.show));
+    // The sentences moved into the panel they explain; the output comes after the controls.
+    const panel = html.slice(html.indexOf("<section"));
+    expect(panel).toContain(en.admin.logs.services);
+    expect(panel).toContain(en.admin.logs.siteNote);
+    expect(panel).toMatch(/<a [^>]*href="\/admin\/audit"[^>]*>Activity log<\/a>/);
+    expect(panel.indexOf("</form>")).toBeLessThan(panel.indexOf(en.admin.logs.viewer.visits));
+    expect(html.indexOf("<h1")).toBeLessThan(html.indexOf("<section"));
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+});
+
+describe("the tab titles of the three pages", () => {
+  it("name the page, then the panel, in both languages", async () => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } });
+    expect(await usersTitle()).toEqual({ title: { absolute: "Users - Studio Rossi" } });
+    expect(await auditTitle()).toEqual({ title: { absolute: "Activity log - Studio Rossi" } });
+    expect(await logsTitle()).toEqual({ title: { absolute: "Logs - Studio Rossi" } });
   });
 });

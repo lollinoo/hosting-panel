@@ -29,7 +29,6 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "app/admin/logs/page.tsx",
   "components/admin/app-stack-backup-destinations.tsx",
   "components/admin/app-stack-files.tsx",
   "components/admin/app-template-compose-import.tsx",

@@ -630,7 +630,8 @@ describe("7. accessibility in the markup", () => {
     upstream({ "v1/admin/health": null, "v1/admin/alerts": null });
     const failed = render(await AdminHealthPage());
     expect(failed).toContain('role="alert"');
-    expect(render(createElement(AuditTable, { initialEvents: [] }))).toMatch(/(<th[^>]*>[^<]+<\/th>.*){6}/);
+    const row = { id: "aud_1", timestamp: "2026-01-01T00:00:00.000Z", actorType: "user", actorId: "u1", action: "site.create", organizationId: null, targetType: "site", targetId: "s1", details: {} } as const;
+    expect(render(createElement(AuditTable, { initialEvents: [row] }))).toMatch(/(<th[^>]*>(?:<span[^>]*>)?[^<]+(?:<\/span>)?<\/th>.*){6}/);
   });
 
   it("Logs page: the source and line pickers have labels", async () => {
@@ -652,8 +653,8 @@ describe("7. accessibility in the markup", () => {
     expect(only).toContain(`<nav aria-label="${en.admin.audit.pages}"`);
     upstream({ "v1/admin/audit": auditPageMid });
     const mid = decode(render(await AdminAuditPage(sp({ trail: "c1" }))));
-    expect(mid).toMatch(new RegExp(`<a[^>]*href="[^"]*"[^>]*>${en.admin.audit.previous}</a>`));
-    expect(mid).toMatch(new RegExp(`<a[^>]*href="[^"]*trail=c1%2Cc2[^"]*"[^>]*>${en.admin.audit.next}</a>`));
+    expect(mid).toMatch(new RegExp(`<a[^>]*href="[^"]*"[^>]*>(?:<svg[^>]*>.*?</svg>)?${en.admin.audit.previous}</a>`));
+    expect(mid).toMatch(new RegExp(`<a[^>]*href="[^"]*trail=c1%2Cc2[^"]*"[^>]*>${en.admin.audit.next}<svg[^>]*>.*?</svg></a>`));
   });
 });
 const auditPageMid = { data: [], page: { nextCursor: "c2", hasMore: true } };
