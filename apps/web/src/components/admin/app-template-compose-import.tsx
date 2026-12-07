@@ -41,6 +41,9 @@ export function composeReportGroups(report: readonly ComposeImportNoteDto[]): { 
   return LEVEL_ORDER.map((level) => ({ level, notes: report.filter((note) => note.level === level) })).filter((group) => group.notes.length > 0);
 }
 
+/** The limit in the unit the sentences give it, read from the contracts so the copy never holds the number. */
+const SOURCE_KIB = APP_TEMPLATE_LIMITS.sourceBytes / 1024;
+
 /** The API's bound on the file, counted the way the API counts it. */
 export function composeTooLarge(compose: string): boolean {
   return new TextEncoder().encode(compose).length > APP_TEMPLATE_LIMITS.sourceBytes;
@@ -360,7 +363,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
       <div className="space-y-2">
         <Label htmlFor="compose-import-file">{i.compose}</Label>
         <p id="compose-import-file-hint" className="text-sm text-muted-foreground">
-          {i.composeHint}
+          {format(i.composeHint, { sourceKiB: SOURCE_KIB })}
         </p>
         <CodeEditor
           id="compose-import-file"
@@ -374,7 +377,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
         />
         {tooLarge && (
           <p id="compose-import-file-error" role="alert" className="text-sm text-destructive">
-            {i.tooLarge}
+            {format(i.tooLarge, { sourceKiB: SOURCE_KIB })}
           </p>
         )}
       </div>

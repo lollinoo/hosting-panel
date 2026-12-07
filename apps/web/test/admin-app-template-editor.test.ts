@@ -351,7 +351,7 @@ describe("AppTemplateEditor", () => {
     expect(out).toMatch(/<label[^>]*for="app-template-source"/);
     expect(out).toContain('id="app-template-source"');
     expect(out).toContain('aria-describedby="app-template-source-hint app-template-source-status"');
-    expect(out).toContain(t.editor.sourceHint);
+    expect(out).toContain(format(t.editor.sourceHint, { sourceKiB: APP_TEMPLATE_LIMITS.sourceBytes / 1024 }));
     expect(out).toMatch(/id="app-template-source-status" role="status"[^>]*>Syntax OK\./);
     expect(out).not.toContain(t.editor.makeDefault);
     expect(out).toMatch(disabledButton(t.editor.saveCreate));

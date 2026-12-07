@@ -47,6 +47,9 @@ export function syntaxMarkers(t: TemplatesMessages, source: string): CodeEditorM
   return markersOf(t, parseTemplateYaml(source));
 }
 
+/** The limit in the unit the sentences give it, read from the contracts so the copy never holds the number. */
+const SOURCE_KIB = TEMPLATE_SOURCE_MAX_BYTES / 1024;
+
 /** The schema's bound on the source, counted the way the schema counts it: UTF-8 bytes, not characters. */
 export function sourceTooLarge(source: string): boolean {
   return new TextEncoder().encode(source).length > TEMPLATE_SOURCE_MAX_BYTES;
@@ -105,8 +108,9 @@ export function SiteTemplateEditor({
 
   const parsed = parseTemplateYaml(source);
   const tooLarge = sourceTooLarge(source);
+  const tooLargeText = format(e.tooLarge, { sourceKiB: SOURCE_KIB });
   // The parser refuses a source over the bound too, in English: the editor says it in the reader's language.
-  const syntax = tooLarge ? [{ line: 1, message: e.tooLarge }] : markersOf(t, parsed);
+  const syntax = tooLarge ? [{ line: 1, message: tooLargeText }] : markersOf(t, parsed);
   const syntaxOk = parsed.ok;
   const archived = target.kind === "version" && target.archived;
 
@@ -121,7 +125,7 @@ export function SiteTemplateEditor({
   async function check() {
     // The schema refuses it, so sending it only brings back a sentence that does not say why.
     if (tooLarge) {
-      setError(e.tooLarge);
+      setError(tooLargeText);
       return null;
     }
     try {
@@ -241,7 +245,7 @@ export function SiteTemplateEditor({
         />
         <p id="template-source-status" role="status" className="text-sm text-muted-foreground">
           {tooLarge
-            ? e.tooLarge
+            ? tooLargeText
             : syntaxError
               ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: issueMessage(t, syntaxError) })
               : e.syntaxOk}
