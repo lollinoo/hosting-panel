@@ -159,7 +159,20 @@ describe("CodeEditor render", () => {
     expect(html).toContain('title="bad indent\nagain"');
     expect(html).toContain('title="past the end"');
     expect(html).toContain('aria-invalid="true"');
-    expect(rows(html).filter((r) => r.includes("text-destructive"))).toHaveLength(2);
+    expect(rows(html).filter((r) => r.includes("text-down"))).toHaveLength(2);
+  });
+
+  it("the frame is a field's: the input's edge and ground, and its focus ring when the text area has focus", () => {
+    const html = render({ markers: [{ line: 1, message: "bad" }] });
+    const frame = html.match(/^<div class="([^"]*)"/)?.[1] ?? "";
+    for (const token of ["border-input", "bg-surface", "focus-within:border-ring", "focus-within:ring-1", "focus-within:ring-ring"]) {
+      expect(frame).toContain(token);
+    }
+    // The ring is the frame's, so the text area draws none of its own.
+    expect(html.match(/<textarea[^>]*class="([^"]*)"/)?.[1]).not.toContain("ring");
+    // Only tokens: no shadcn colour name survives, and a marked row is the down tone.
+    expect(html).not.toMatch(/destructive|muted-foreground/);
+    expect(rows(html).filter((r) => r.includes("bg-down-bg"))).toHaveLength(1);
   });
 
   it("without markers: no error row, no aria-invalid, no title", () => {

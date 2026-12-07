@@ -52,8 +52,10 @@ import Link from "next/link";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "@/components/ui/dialog";
+import { FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 
 const NOW = "2026-11-21T10:00:00.000Z";
 const locales = [
@@ -155,10 +157,12 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, init: Recor
   }
 }
 type El = ReactElement<Record<string, unknown>>;
+// `PageHeader` and `Panel` hold their buttons in `actions`, so the walk follows those too.
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.children), ...els(props.actions)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -168,6 +172,30 @@ const textOf = (node: unknown): string =>
       : isValidElement(node)
         ? textOf((node.props as Record<string, unknown>).children)
         : "";
+
+/** The header's button that offers the template to customers or takes the offer back. */
+const offerButton = (tree: unknown) =>
+  els(tree).find(
+    (e) => e.type === Button && [en, itMsgs].some((m) => [m.admin.appTemplates.detail.offer, m.admin.appTemplates.detail.withdraw].includes(textOf(e))),
+  )!;
+/** The items of each version row's menu, by the row's label (a closed menu draws only its trigger, so the tree is read). */
+const rowItems = (tree: unknown) =>
+  Object.fromEntries(
+    els(tree)
+      .filter((e) => e.type === RowActions)
+      .map((row) => [
+        row.props.label as string,
+        els(row.props.children)
+          .filter((e) => e.type === RowActionsItem)
+          .map((i) => ({ label: textOf(i), href: i.props.href as string | undefined, onSelect: i.props.onSelect as (() => void) | undefined })),
+      ]),
+  );
+/** The field of the details dialog that the label points at, with the help and the error it carries. */
+const fieldOf = (tree: unknown, htmlFor: string) => els(tree).find((e) => e.type === FieldRowField && e.props.htmlFor === htmlFor);
+/** A button's tag in static markup, found by the label it holds after its icon. */
+const buttonTag = (out: string, label: string) =>
+  out.match(new RegExp(`<button[^>]*>(?:<svg[^>]*>(?:(?!</svg>).)*</svg>)?${label}</button>`))?.[0].match(/^<button[^>]*>/)?.[0];
+const isOff = (tag: string) => / disabled=""/.test(tag);
 
 const envelope = (data: unknown, page?: unknown) => ({ ok: true, status: 200, data: { data, ...(page ? { page } : {}) } });
 const failure = (status: number, code?: string) => ({ ok: false, status, data: null, error: code ? { error: { code } } : null });
@@ -222,32 +250,52 @@ describe("canArchiveAppTemplate", () => {
 describe("AppTemplateDetail", () => {
   const mount = (template: AdminAppTemplateDetailDto, usage: AdminAppTemplateUsageDto | null = USAGE, m: Messages = en) =>
     html(m, createElement(AppTemplateDetail, { template, usage, csrfToken: "csrf" }));
-  const switchTag = (out: string) => out.match(/<input[^>]*role="switch"[^>]*>/)![0];
-
-  it.each(locales)("a labelled, described switch, checked for a published template (%s)", (_l, m) => {
+  it.each(locales)("the header offers the template to customers, or takes the offer back, with a labelled button (%s)", (_l, m) => {
     const t = m.admin.appTemplates.detail;
+    const live = mount(detail(BOARD), USAGE, m);
+    expect(isOff(buttonTag(live, t.withdraw)!)).toBe(false);
+    expect(live).not.toContain(`>${t.offer}<`);
+    expect(live).not.toContain('role="switch"');
+    expect(live).toContain(t.enabledHint);
+    const withheld = mount(detail(summary({ id: "atpl_board", name: "Board", enabled: false })), USAGE, m);
+    expect(isOff(buttonTag(withheld, t.offer)!)).toBe(false);
+    expect(withheld).not.toContain(`>${t.withdraw}<`);
+  });
+
+  it("the offer button is off without a default version, and absent when archived", () => {
+    const t = en.admin.appTemplates.detail;
+    expect(isOff(buttonTag(mount(detail(DRAFT)), t.offer)!)).toBe(true);
+    const archived = mount(detail(ARCHIVED));
+    expect(archived).not.toContain(`>${t.offer}<`);
+    expect(archived).not.toContain(`>${t.withdraw}<`);
+  });
+
+  it.each(locales)("opens with the page header: the name as the one h1, its state beside it, the description under it (%s)", (_l, m) => {
     const out = mount(detail(BOARD), USAGE, m);
-    const tag = switchTag(out);
-    expect(tag).toContain('id="app-template-enabled"');
-    expect(tag).toContain('type="checkbox"');
-    expect(tag).toContain('aria-describedby="app-template-enabled-hint"');
-    expect(tag).toContain("checked");
-    expect(tag).not.toContain("disabled");
-    expect(out).toMatch(new RegExp(`<label[^>]*for="app-template-enabled"[^>]*>${t.enabled}<`));
-    expect(out).toMatch(new RegExp(`id="app-template-enabled-hint"[^>]*>${t.enabledHint}<`));
+    expect(out.match(/<h1/g)).toHaveLength(1);
+    expect(out).toMatch(/^<div class="space-y-6"><header /);
+    expect(out).toMatch(/<h1[^>]*>Board<\/h1>/);
+    expect(out.indexOf(m.admin.appTemplates.state.published)).toBeGreaterThan(out.indexOf("</h1>"));
+    expect(out.indexOf("A team board")).toBeGreaterThan(out.indexOf(m.admin.appTemplates.state.published));
+    expect(out).not.toContain(m.admin.appTemplates.back);
+    expect(out).not.toContain('href="/admin/templates"');
+    expect(mount(detail(BUILT_IN), USAGE, m).split("</header>")[0]).toContain(`>${m.admin.appTemplates.builtIn}<`);
   });
 
-  it("the switch is disabled when archived or without a default version", () => {
-    expect(switchTag(mount(detail(ARCHIVED)))).toContain("disabled");
-    expect(switchTag(mount(detail(DRAFT)))).toContain("disabled");
-    expect(switchTag(mount(detail(DRAFT)))).not.toContain("checked");
+  it.each(locales)("puts the edit content link last in the header, as the primary action (%s)", (_l, m) => {
+    const t = m.admin.appTemplates.detail;
+    const header = mount(detail(BOARD), USAGE, m).split("</header>")[0]!;
+    expect(header).toMatch(new RegExp(`<a[^>]*href="/admin/templates/apps/atpl_board/edit"[^>]*><svg[^>]*>.*?</svg>${t.editContent}</a>`));
+    expect(header.indexOf(t.withdraw)).toBeLessThan(header.indexOf(t.editContent));
+    expect(mount(detail(ARCHIVED), USAGE, m).split("</header>")[0]).not.toContain("<button");
   });
 
-  it("lists the versions with the default badge, a <time>, installations, make-default and new-from links", () => {
+  it("lists the versions in a panel: a link to each version, the default mark, a <time> and the installations", () => {
     const t = en.admin.appTemplates.detail;
     const out = mount(detail(BOARD));
     expect(out).toContain(`>${t.versions}<`);
     expect(out).toContain(`>${t.createdAt}<`);
+    expect(out).toContain(t.editContentHint);
     expect(out.match(new RegExp(`>${t.isDefault}<`, "g"))).toHaveLength(1);
     expect(out).toContain(`<time dateTime="${NOW}">`);
     expect(out).toContain(
@@ -256,21 +304,72 @@ describe("AppTemplateDetail", () => {
     const rows = out.split("<tr");
     const head = rows.find((r) => r.includes("edit?version=atv_board_2"))!;
     const prev = rows.find((r) => r.includes("edit?version=atv_prev_1"))!;
-    expect(head).toContain(">v2<");
-    expect(head).not.toContain(t.makeDefault);
-    expect(prev).toContain(">v1<");
-    expect(prev).toContain(`>${t.makeDefault}<`);
-    expect(prev).toContain(`href="/admin/templates/apps/atpl_board/edit?version=atv_prev_1"`);
-    expect(prev).toContain(`>${t.newFrom}<`);
+    expect(head).toMatch(/<a[^>]*href="\/admin\/templates\/apps\/atpl_board\/edit\?version=atv_board_2"[^>]*>v2<\/a>/);
+    expect(head).toContain(`>${t.isDefault}<`);
+    expect(prev).toMatch(/<a[^>]*href="\/admin\/templates\/apps\/atpl_board\/edit\?version=atv_prev_1"[^>]*>v1<\/a>/);
+    expect(prev).not.toContain(`>${t.isDefault}<`);
+    // the table keeps the version and the menu on a phone; the date and the count come back from `sm`
+    const cells = (row: string) => [...row.matchAll(/<t[dh]\b([^>]*)>/g)].map((c) => c[1]!);
+    expect(cells(head)[0]).not.toContain("hidden");
+    expect(cells(head)[1]).toContain("hidden");
+    expect(cells(head)[1]).toContain("sm:table-cell");
+    expect(cells(head)[2]).toContain("hidden");
+    // the date is a number-like column: right-aligned with tabular digits, head and cells
+    expect(cells(head)[1]).toContain("text-right");
+    expect(cells(head)[1]).toContain("tabular-nums");
+    expect(cells(prev)[1]).toContain("text-right tabular-nums");
+    const thead = out.match(/<thead.*?<\/thead>/)![0];
+    expect(thead).toMatch(new RegExp(`<th class="[^"]*text-right[^"]*"[^>]*>${t.createdAt}</th>`));
+    expect(cells(head)[3]).toContain("w-12 text-right");
+  });
+
+  it("gives a version's link the focus ring beside the underline", () => {
+    const out = mount(detail(BOARD));
+    const links = [...out.matchAll(/<a\b[^>]*href="\/admin\/templates\/apps\/atpl_board\/edit\?version=[^"]*"[^>]*>v\d<\/a>/g)].map((x) => x[0]);
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link).toContain("hover:underline");
+      expect(link).toContain("focus-visible:outline-2");
+      expect(link).not.toContain("outline-none");
+    }
+  });
+
+  it("formats the date in the browser and says so to React, since the server's time zone may differ", () => {
+    const { tree } = callHooks(AppTemplateDetail, { template: detail(BOARD), usage: USAGE, csrfToken: "csrf" }, en);
+    const times = els(tree).filter((e) => e.type === "time");
+    expect(times).toHaveLength(2);
+    for (const time of times) {
+      expect(time.props.suppressHydrationWarning).toBe(true);
+      expect(typeof time.props.dateTime).toBe("string");
+    }
+    const italian = els(callHooks(AppTemplateDetail, { template: detail(BOARD), usage: USAGE, csrfToken: "csrf" }, itMsgs).tree).filter((e) => e.type === "time");
+    expect(textOf(italian[0])).toBe(new Intl.DateTimeFormat("it", { dateStyle: "medium", timeStyle: "short" }).format(new Date(NOW)));
+  });
+
+  it.each(locales)("gives each version's menu its actions: new version from it, make default only if it is not; none destructive (%s)", (_l, m) => {
+    const t = m.admin.appTemplates.detail;
+    const rows = rowItems(callHooks(AppTemplateDetail, { template: detail(BOARD), usage: USAGE, csrfToken: "csrf" }, m).tree);
+    expect(Object.keys(rows)).toEqual([`${m.admin.templates.detail.actionsFor.replace("{name}", "v2")}`, `${m.admin.templates.detail.actionsFor.replace("{name}", "v1")}`]);
+    const [head, prev] = Object.values(rows);
+    expect(head!.map((i) => i.label)).toEqual([t.newFrom]);
+    expect(prev!.map((i) => i.label)).toEqual([t.newFrom, t.makeDefault]);
+    expect(prev![0]!.href).toBe("/admin/templates/apps/atpl_board/edit?version=atv_prev_1");
+    expect(prev![1]!.onSelect).toBeTypeOf("function");
+    // an archived template keeps no make-default
+    const archived = rowItems(callHooks(AppTemplateDetail, { template: detail(ARCHIVED), usage: USAGE, csrfToken: "csrf" }, m).tree);
+    expect(Object.values(archived).flat().map((i) => i.label)).not.toContain(t.makeDefault);
   });
 
   it("archive is offered for a custom template and absent for a built-in or archived one", () => {
     const t = en.admin.appTemplates.detail;
     expect(mount(detail(BOARD))).toContain(`>${t.archive}<`);
+    // Archive is the `archive` verb (FolderArchive): the template stays, nothing new uses it. It is not `delete`.
+    const board = mount(detail(BOARD));
+    expect(board).toMatch(new RegExp(`<button[^>]*><svg[^>]*lucide-folder-archive[^>]*>.*?</svg>${t.archive}</button>`));
+    expect(board).not.toContain("lucide-trash");
     expect(mount(detail(BUILT_IN))).not.toContain(`>${t.archive}<`);
     const archived = mount(detail(ARCHIVED));
     expect(archived).not.toContain(`>${t.archive}<`);
-    expect(archived).not.toContain(`>${t.makeDefault}<`);
   });
 
   it.each(locales)("the usage table names each stack, its customer, version and status in words (%s)", (_l, m) => {
@@ -289,6 +388,22 @@ describe("AppTemplateDetail", () => {
     expect(out).not.toContain(t.detail.usageTruncated);
   });
 
+  it("the usage table links each stack's name to its page, with the same link classes as the other name links", () => {
+    const out = mount(detail(BOARD), USAGE);
+    for (const [id, name] of [["stk_a", "team-board"], ["stk_b", "old-board"]] as const) {
+      const link = out.match(new RegExp(`<a\\b[^>]*href="/admin/apps/${id}"[^>]*>${name}</a>`))?.[0];
+      expect(link, name).toBeDefined();
+      expect(link).toContain("hover:underline");
+      expect(link).toContain("focus-visible:outline-2");
+    }
+    // The link is in the name cell, which is the table's first column.
+    const row = out.split("<tr").find((r) => r.includes(">team-board<"))!;
+    expect(row.indexOf('href="/admin/apps/stk_a"')).toBeLessThan(row.indexOf(">Acme Srl<"));
+    // A stack id with a reserved character is encoded, so it stays one path segment.
+    const odd = mount(detail(BOARD), { ...USAGE, stacks: [{ ...USAGE.stacks[0]!, id: "stk a/1" }] });
+    expect(odd).toContain('href="/admin/apps/stk%20a%2F1"');
+  });
+
   it("usage: error, empty and truncated states", () => {
     const t = en.admin.appTemplates.detail;
     expect(mount(detail(BOARD), null)).toMatch(new RegExp(`role="alert"[^]*${t.usageError}`));
@@ -302,11 +417,10 @@ describe("AppTemplateDetail", () => {
     const props = (template = detail(BOARD)) => ({ template, usage: USAGE, csrfToken: "csrf" });
     const send = (url: string, method: string, body: unknown) => [expect.any(Object), "csrf", expect.any(String), method, url, body];
 
-    it("the switch PATCHes enabled, then refreshes and says so", async () => {
+    it("the withdraw button PATCHes enabled, then refreshes and says so", async () => {
       keyedSend.mockResolvedValue({ ok: true, data: {} });
       const { tree, sets } = callHooks(AppTemplateDetail, props(), en);
-      const input = els(tree).find((e) => e.props.id === "app-template-enabled")!;
-      await (input.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: false } });
+      await (offerButton(tree).props.onClick as () => Promise<void>)();
       await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
       expect(keyedSend).toHaveBeenCalledWith(...send("/api/admin/app-templates/atpl_board", "PATCH", { enabled: false }));
       expect(sets).toContainEqual([1, { ok: true, text: en.admin.appTemplates.detail.saved }]);
@@ -315,8 +429,8 @@ describe("AppTemplateDetail", () => {
     it("make default PATCHes the version id", async () => {
       keyedSend.mockResolvedValue({ ok: true, data: {} });
       const { tree } = callHooks(AppTemplateDetail, props(), en);
-      const button = els(tree).find((e) => e.type === Button && textOf(e) === en.admin.appTemplates.detail.makeDefault)!;
-      await (button.props.onClick as () => Promise<void>)();
+      const item = els(tree).find((e) => e.type === RowActionsItem && textOf(e) === en.admin.appTemplates.detail.makeDefault)!;
+      await (item.props.onSelect as () => Promise<void>)();
       await vi.waitFor(() => expect(keyedSend).toHaveBeenCalledTimes(1));
       expect(keyedSend).toHaveBeenCalledWith(...send("/api/admin/app-templates/atpl_board", "PATCH", { defaultVersionId: "atv_prev_1" }));
     });
@@ -342,8 +456,7 @@ describe("AppTemplateDetail", () => {
     it.each(locales)("a refusal becomes the reason's sentence in an alert and nothing is refreshed (%s)", async (_l, m) => {
       keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "template_archived" });
       const { tree, sets } = callHooks(AppTemplateDetail, props(), m);
-      const input = els(tree).find((e) => e.props.id === "app-template-enabled")!;
-      await (input.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: false } });
+      await (offerButton(tree).props.onClick as () => Promise<void>)();
       await vi.waitFor(() => expect(sets).toContainEqual([1, { ok: false, text: m.admin.appTemplates.reasons.template_archived }]));
       expect(refresh).not.toHaveBeenCalled();
     });
@@ -360,13 +473,13 @@ describe("AppTemplateDetail", () => {
         text: format(m.admin.appTemplates.detail.versionInvalid, { n }),
         link: { href: editHref(versionId), text: format(m.admin.appTemplates.detail.versionInvalidOpen, { n }) },
       });
-      const offer = async (tree: ReactNode, checked = true) => {
-        const input = els(tree).find((e) => e.props.id === "app-template-enabled")!;
-        await (input.props.onChange as (e: unknown) => Promise<void>)({ target: { checked } });
+      // The header's button offers a template that is off, and takes the offer back from one that is on.
+      const offer = async (tree: ReactNode) => {
+        await (offerButton(tree).props.onClick as () => Promise<void>)();
       };
       const makeDefault = async (tree: ReactNode, m: Messages) => {
-        const button = els(tree).find((e) => e.type === Button && textOf(e) === m.admin.appTemplates.detail.makeDefault)!;
-        await (button.props.onClick as () => Promise<void>)();
+        const item = els(tree).find((e) => e.type === RowActionsItem && textOf(e) === m.admin.appTemplates.detail.makeDefault)!;
+        await (item.props.onSelect as () => Promise<void>)();
       };
 
       // The API checks the default stored in the database, which another tab or administrator may have changed since
@@ -449,7 +562,7 @@ describe("AppTemplateDetail", () => {
       it("unoffering is never this case: it checks nothing", async () => {
         keyedSend.mockResolvedValue(REFUSED);
         const { tree, sets } = callHooks(AppTemplateDetail, props(), en);
-        await offer(tree, false);
+        await offer(tree);
         expect(sets).toContainEqual([1, { ok: false, text: en.admin.appTemplates.reasons.STACK_IMAGE_NOT_ALLOWED }]);
         // Only the notice slot: the busy slot holds a string, and a string has a legacy `.link` method.
         expect(sets.filter(([k]) => k === 1).some(([, v]) => v !== null && typeof v === "object" && "link" in v)).toBe(false);
@@ -476,17 +589,17 @@ describe("AppTemplateDetail", () => {
 describe("detail page", () => {
   const page = (templateId = "atpl_board") => AdminAppTemplatePage({ params: Promise.resolve({ templateId }) });
 
-  it.each(locales)("reads the template and its usage, shows back link, name, slug, state and the detail (%s)", async (locale, m) => {
+  it.each(locales)("reads the template and its usage, shows name, slug, state and the detail (%s)", async (locale, m) => {
     getRequestLocale.mockResolvedValue(locale);
     const t = m.admin.appTemplates;
     const out = html(m, await page());
     expect(paths()).toEqual(["v1/admin/app-templates/atpl_board", "v1/admin/app-templates/atpl_board/usage"]);
     expect(out).toMatch(/<h1[^>]*>Board</);
-    expect(out).toMatch(/class="[^"]*font-mono[^"]*">board</);
     expect(out).toContain(`>${t.state.published}<`);
     expect(out).toContain("A team board");
-    expect(out).toMatch(new RegExp(`href="/admin/templates"[^>]*>[^]*?${t.back}<`));
-    expect(out).toContain('id="app-template-enabled"');
+    expect(out).not.toContain(t.back);
+    expect(out).toContain(`>${t.detail.withdraw}<`);
+    expect(out).toMatch(/class="[^"]*font-mono[^"]*">board</);
     expect(out).toContain(">team-board<");
   });
 
@@ -505,13 +618,18 @@ describe("detail page", () => {
     const out = html(en, await page());
     expect(notFound).not.toHaveBeenCalled();
     expect(out).toContain(en.shell.loadErrorTitle);
-    expect(out).not.toContain('id="app-template-enabled"');
+    // the header still names the section, and the page draws none of the template's controls
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.appTemplates.title}</h1>`));
+    expect(out).not.toContain(en.admin.appTemplates.detail.withdraw);
   });
 
-  it("a 422 NOT_SUPPORTED says the feature is off and offers no controls", async () => {
+  it("a 422 NOT_SUPPORTED says the feature is off, under the page's header, and offers no controls", async () => {
     route({ "v1/admin/app-templates/atpl_board": failure(422, "NOT_SUPPORTED") });
     const out = html(en, await page());
     expect(out).toContain(en.admin.appTemplates.notAvailable);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.appTemplates.title}</h1>`));
+    expect(out.indexOf(en.admin.appTemplates.notAvailable)).toBeGreaterThan(out.indexOf("</header>"));
+    expect(out).toMatch(/role="status"/);
     expect(out).not.toContain("<input");
     expect(out).not.toContain("<button");
   });
@@ -519,7 +637,7 @@ describe("detail page", () => {
   it("a failed usage read still renders the template with the usage error", async () => {
     route({ "v1/admin/app-templates/atpl_board/usage": failure(500) });
     const out = html(en, await page());
-    expect(out).toContain('id="app-template-enabled"');
+    expect(out).toContain(`>${en.admin.appTemplates.detail.withdraw}<`);
     expect(out).toContain(en.admin.appTemplates.detail.usageError);
   });
 });
@@ -540,10 +658,11 @@ describe("editing the details", () => {
   it.each(locales)("a custom template offers both entries and says that saving content makes a new version (%s)", (_l, m) => {
     const t = m.admin.appTemplates.detail;
     const out = mount(detail(BOARD), m);
-    expect(out).toMatch(new RegExp(`<button[^>]*>${t.editDetails}</button>`));
-    expect(out).toMatch(new RegExp(`<a[^>]*href="/admin/templates/apps/atpl_board/edit"[^>]*>${t.editContent}</a>`));
+    expect(buttonTag(out, t.editDetailsButton)).toBeDefined();
+    expect(out).toMatch(new RegExp(`<a[^>]*href="/admin/templates/apps/atpl_board/edit"[^>]*><svg[^>]*>.*?</svg>${t.editContent}</a>`));
     expect(out).toContain(t.editContentHint);
     expect(out).toContain(`>${t.archive}<`);
+    expect(buttonTag(out, t.archive)).toContain("bg-down");
     expect(out).not.toContain(m.admin.templates.detail.builtInNotice);
     expect(out).not.toContain('role="note"');
   });
@@ -551,8 +670,14 @@ describe("editing the details", () => {
   it.each(locales)("a built-in template has its note and both entries, but no archive (%s)", (_l, m) => {
     const t = m.admin.appTemplates.detail;
     const out = mount(detail(BUILT_IN), m);
+    // the offer's hint is the panel's description; the note is a second sentence, so it is the body's first line, above the facts
+    const panel = out.split("<section").find((x) => x.includes(`>${m.admin.templates.detail.detailsTitle}</h2>`))!;
+    expect(panel).toContain(`<p class="text-caption text-muted">${t.enabledHint}</p>`);
+    expect(panel).toContain(`<p class="px-5 py-4 text-body text-muted">${m.admin.templates.detail.builtInNotice}</p>`);
+    expect(panel.indexOf(t.enabledHint)).toBeLessThan(panel.indexOf(m.admin.templates.detail.builtInNotice));
+    expect(panel.indexOf(m.admin.templates.detail.builtInNotice)).toBeLessThan(panel.indexOf("<dl"));
     expect(out).toContain(m.admin.templates.detail.builtInNotice);
-    expect(out).toContain(`>${t.editDetails}<`);
+    expect(out).toContain(`>${t.editDetailsButton}<`);
     expect(out).toContain('href="/admin/templates/apps/atpl_http_cache/edit"');
     expect(out).not.toContain(`>${t.archive}<`);
   });
@@ -561,7 +686,7 @@ describe("editing the details", () => {
     const t = m.admin.appTemplates.detail;
     const out = mount(detail(ARCHIVED), m);
     expect(out).toMatch(new RegExp(`role="note"[^]*?${m.admin.templates.detail.archivedNotice}`));
-    expect(out).not.toContain(t.editDetails);
+    expect(out).not.toContain(t.editDetailsButton);
     expect(out).not.toContain(t.editContent);
     expect(out).not.toContain('href="/admin/templates/apps/atpl_old/edit"');
   });
@@ -569,7 +694,7 @@ describe("editing the details", () => {
   it("the button opens the dialog with bounded fields and the 9 categories", () => {
     const t = en.admin.appTemplates.detail;
     const { tree, sets } = callHooks(AppTemplateDetail, props(), en);
-    (button(tree, t.editDetails).props.onClick as () => void)();
+    (button(tree, t.editDetailsButton).props.onClick as () => void)();
     expect(sets).toContainEqual([3, true]);
     expect(sets).toEqual(expect.arrayContaining([[4, "Board"], [5, "A team board"], [6, "collaboration"]]));
     const all = els(tree);
@@ -577,7 +702,7 @@ describe("editing the details", () => {
     expect(all.find((e) => e.props.id === "app-template-name")!.props.maxLength).toBe(80);
     expect(all.find((e) => e.props.id === "app-template-description")!.props.maxLength).toBe(500);
     const select = all.find((e) => e.props.id === "app-template-category")!;
-    expect(select.type).toBe("select");
+    expect(select.type).toBe(NativeSelect);
     expect(select.props.value).toBe("collaboration");
     expect(els(select.props.children).filter((e) => e.type === "option")).toHaveLength(9);
   });
@@ -641,7 +766,7 @@ describe("editing the details", () => {
     expect(els(detailsDialog(ok.tree).props.children).some((e) => e.props.role === "alert")).toBe(false);
     const refused = { 1: { ok: false, text: "No" }, 3: true };
     const reopen = callHooks(AppTemplateDetail, props(), en, refused);
-    (button(reopen.tree, t.editDetails).props.onClick as () => void)();
+    (button(reopen.tree, t.editDetailsButton).props.onClick as () => void)();
     expect(reopen.sets).toContainEqual([1, null]);
     const cancel = callHooks(AppTemplateDetail, props(), en, refused);
     (button(cancel.tree, en.common.cancel).props.onClick as () => void)();
@@ -679,10 +804,13 @@ describe("editing the details", () => {
       expect(field.type).toBe(Input);
       expect(field.props.value).toBe("board");
       expect(field.props.maxLength).toBe(48);
-      expect(els(tree).some((e) => e.type === Label && e.props.htmlFor === "app-template-slug" && textOf(e) === t.slug)).toBe(true);
-      expect(els(tree).some((e) => e.props.id === "app-template-slug-hint" && textOf(e) === t.slugHint)).toBe(true);
+      const row = fieldOf(tree, "app-template-slug")!;
+      expect(row.props.label).toBe(t.slug);
+      expect(row.props.help).toBe(t.slugHint);
+      expect(row.props.helpId).toBe("app-template-slug-hint");
+      expect(row.props.error).toBeUndefined();
       expect(field.props["aria-describedby"]).toBe("app-template-slug-hint");
-      (button(tree, t.editDetails).props.onClick as () => void)();
+      (button(tree, t.editDetailsButton).props.onClick as () => void)();
       expect(sets).toContainEqual([7, "board"]);
     });
 
@@ -690,6 +818,7 @@ describe("editing the details", () => {
       keyedSend.mockResolvedValue({ ok: true, data: {} });
       const { tree } = callHooks(AppTemplateDetail, props(detail(BUILT_IN)), m, { 7: "http-cache-two" });
       expect(slugField(tree)).toBeUndefined();
+      expect(fieldOf(tree, "app-template-slug")).toBeUndefined();
       expect(els(tree).some((e) => e.props.htmlFor === "app-template-slug" || e.props.id === "app-template-slug-hint")).toBe(false);
       await (button(tree, m.admin.templates.detail.save).props.onClick as () => Promise<void>)();
       expect(keyedSend.mock.calls[0]![5]).toEqual({ name: "Http cache", description: null, category: "web" });
@@ -720,13 +849,22 @@ describe("editing the details", () => {
         const reserved = save(slug);
         expect(reserved.disabled, slug).toBe(true);
         expect(reserved.field.props["aria-invalid"], slug).toBe(true);
-        expect(els(reserved.tree).some((e) => e.props.role === "alert" && textOf(e) === m.admin.appTemplates.reasons.slug_taken), slug).toBe(true);
+        // the reserved slug's sentence takes the help's place, as a live region, and the field points at it alone
+        const row = fieldOf(reserved.tree, "app-template-slug")!;
+        const error = row.props.error as ReactElement<Record<string, unknown>>;
+        expect(textOf(error), slug).toBe(m.admin.appTemplates.reasons.slug_taken);
+        expect(error.props.role, slug).toBe("alert");
+        expect(reserved.field.props["aria-describedby"], slug).toBe("app-template-slug-error");
+        expect(row.props.errorId, slug).toBe("app-template-slug-error");
       }
       for (const slug of ["", "B", "Board", "1board", "board_two", "a"]) {
         const invalid = save(slug);
         expect(invalid.disabled, slug).toBe(true);
         expect(invalid.field.props["aria-invalid"], slug).toBe(true);
+        // a pattern the slug breaks repeats the rule in the error colour, in the help's place, with no alert
+        expect(fieldOf(invalid.tree, "app-template-slug")!.props.error, slug).toBe(m.admin.appTemplates.detail.slugHint);
       }
+      expect(fieldOf(save("board-two").tree, "app-template-slug")!.props.error).toBeUndefined();
       expect(els(save("board-two").tree).some((e) => e.props.role === "alert")).toBe(false);
     });
 
@@ -750,7 +888,7 @@ describe("editing the details", () => {
       const t = m.admin.appTemplates.detail;
       const out = mount(detail(ARCHIVED), m);
       expect(out).toContain(`>${t.editSlug}<`);
-      expect(out).not.toContain(t.editDetails);
+      expect(out).not.toContain(t.editDetailsButton);
       expect(out).not.toContain(t.editContent);
       expect(out).not.toContain('href="/admin/templates/apps/atpl_old/edit"');
       expect(out).not.toContain(`>${t.archive}<`);
@@ -788,7 +926,7 @@ describe("editing the details", () => {
       expect(saveDisabled("old-two")).toBe(false);
       for (const slug of ["old", "valkey", "postgresql", "", "Old", "o", "old_two"]) expect(saveDisabled(slug), slug).toBe(true);
       const { tree } = callHooks(AppTemplateDetail, archived(), m, { 3: true, 7: "mariadb" });
-      expect(els(slugDialog(tree).props.children).some((e) => e.props.role === "alert" && textOf(e) === m.admin.appTemplates.reasons.slug_taken)).toBe(true);
+      expect(textOf(fieldOf(slugDialog(tree).props.children, "app-template-slug")!.props.error)).toBe(m.admin.appTemplates.reasons.slug_taken);
     });
 
     it("a refusal of the slug shows its sentence in the dialog and keeps it open", async () => {
@@ -808,13 +946,25 @@ describe("editing the details", () => {
     });
   });
 
-  it.each(locales)("the detail page shows the category in the header, an unknown one raw (%s)", async (locale, m) => {
+  it.each(locales)("the details panel lists the slug, the category (an unknown one raw), the default version and the installations (%s)", async (locale, m) => {
     getRequestLocale.mockResolvedValue(locale);
-    const head = async () =>
-      html(m, await AdminAppTemplatePage({ params: Promise.resolve({ templateId: "atpl_board" }) })).split('id="app-template-enabled"')[0]!;
-    expect(await head()).toContain(`>${m.admin.appTemplates.category.collaboration}<`);
-    route({ "v1/admin/app-templates/atpl_board": envelope(detail({ ...BOARD, category: "mystery" })) });
-    expect(await head()).toContain(">mystery<");
+    const t = m.admin.appTemplates;
+    const facts = async () => {
+      const out = html(m, await AdminAppTemplatePage({ params: Promise.resolve({ templateId: "atpl_board" }) }));
+      return out.split(`>${m.admin.templates.detail.detailsTitle}<`)[1]!.split("</section>")[0]!;
+    };
+    const known = await facts();
+    expect(known).toContain(`>${t.col.category}<`);
+    expect(known).toContain(`>${t.category.collaboration}<`);
+    expect(known).toContain(`>${t.detail.slug}<`);
+    expect(known).toMatch(/class="[^"]*font-mono[^"]*">board</);
+    expect(known).toContain(`>${t.col.version}<`);
+    expect(known).toContain(">v2<");
+    expect(known).toContain(`>${t.col.installations}<`);
+    route({ "v1/admin/app-templates/atpl_board": envelope(detail({ ...BOARD, category: "mystery", defaultVersionId: null, defaultVersionNumber: null })) });
+    const unknown = await facts();
+    expect(unknown).toContain(">mystery<");
+    expect(unknown).toContain(`>${t.noVersion}<`);
   });
 });
 

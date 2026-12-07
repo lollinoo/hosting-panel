@@ -1,12 +1,16 @@
 import { redirect } from "next/navigation";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminMailRelay } from "@/lib/server-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { MailRelayForm } from "@/components/admin/mail-relay-form";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.admin.mail.title);
 
 export default async function AdminMailPage() {
   const session = await getServerSession();
@@ -16,10 +20,7 @@ export default async function AdminMailPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-        <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-      </div>
+      <PageHeader title={t.title} subtitle={t.subtitle} />
       {settings ? (
         <MailRelayForm csrfToken={session.csrfToken} initial={settings} adminEmail={session.user.email} />
       ) : (

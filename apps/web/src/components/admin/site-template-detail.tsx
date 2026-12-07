@@ -4,19 +4,26 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { AdminSiteTemplateDetailDto } from "@hosting-panel/contracts";
+import { TemplateStatusLabel, templateStatusKeys } from "@/components/admin/site-template-list";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Facts } from "@/components/ui/facts";
+import { FieldRow, FieldRowField } from "@/components/ui/field-row";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { PageHeader } from "@/components/ui/page-header";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { siteChangeErrorMessage } from "@/lib/site-delete";
+import { cn } from "@/lib/utils";
 
 const BASE = "/api/admin/site-templates";
 
@@ -34,7 +41,7 @@ export function templateRefusalText(m: Messages, sent: { code: string; reason?: 
   return siteChangeErrorMessage(m, sent.code, sent.reason);
 }
 
-/** One template: whether customers are offered it, its name, its versions (open, duplicate, make default) and archiving. */
+/** One template: its header (name, states, offer and new version), its details and archiving, and its versions (open, duplicate, make default). */
 export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSiteTemplateDetailDto; csrfToken: string }) {
   const m = useMessages();
   const locale = useLocale();
@@ -85,107 +92,153 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
     setArchiving(false);
   }
 
+  const Edit = ACTION_ICON.edit;
+  const Add = ACTION_ICON.add;
+  const Copy = ACTION_ICON.copy;
+  const ArchiveIcon = ACTION_ICON.archive;
+  const OfferIcon = template.enabled ? ACTION_ICON.disable : ACTION_ICON.enable;
+  const moduleName = (m.admin.templates.modules as Record<string, string>)[template.module] ?? template.module;
+  const versionName = (number: number) => format(m.admin.templates.versionLabel, { version: number });
+  const editHref = (versionId?: string) => `/admin/templates/${template.id}/edit${versionId ? `?version=${versionId}` : ""}`;
+  const duplicateHref = (versionId?: string) => `/admin/templates/new?from=${template.id}${versionId ? `&version=${versionId}` : ""}`;
+
   return (
     <div className="space-y-6">
+      <PageHeader
+        title={template.name}
+        subtitle={template.description}
+        status={templateStatusKeys(template).map((key) => (
+          <TemplateStatusLabel key={key} statusKey={key}>{m.admin.templates.status[key]}</TemplateStatusLabel>
+        ))}
+        actions={
+          <>
+            {!archived && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() => void run(`enabled:${!template.enabled}`, "PATCH", { enabled: !template.enabled }, t.saved)}
+              >
+                <OfferIcon />
+                {template.enabled ? t.withdraw : t.enabledLabel}
+              </Button>
+            )}
+            <Button asChild variant="outline">
+              <Link href={duplicateHref()}>
+                <Copy />
+                {t.duplicate}
+              </Link>
+            </Button>
+            {!archived && (
+              <Button asChild>
+                <Link href={editHref()}>
+                  <Add />
+                  {t.newVersion}
+                </Link>
+              </Button>
+            )}
+          </>
+        }
+      />
+
       {notice && (
-        <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
+        <Alert variant={notice.ok ? "ok" : "down"} role={notice.ok ? "status" : "alert"}>
           <AlertDescription>{notice.text}</AlertDescription>
         </Alert>
       )}
+      {archived && (
+        <Alert role="note">
+          <AlertDescription>{t.archivedNotice}</AlertDescription>
+        </Alert>
+      )}
 
-      <Card>
-        <CardContent className="space-y-4 pt-6">
-          {archived && (
-            <Alert role="note">
-              <AlertDescription>{t.archivedNotice}</AlertDescription>
-            </Alert>
-          )}
-          {template.builtIn && <p className="text-sm text-muted-foreground">{t.builtInNotice}</p>}
-          <label htmlFor="template-enabled" className="flex items-start gap-2 text-sm">
-            <input
-              id="template-enabled"
-              type="checkbox"
-              role="switch"
-              className="mt-0.5"
-              checked={template.enabled}
-              disabled={archived || busy !== null}
-              onChange={(e) => void run(`enabled:${e.target.checked}`, "PATCH", { enabled: e.target.checked }, t.saved)}
-            />
-            <span>
-              <span className="block font-medium">{t.enabledLabel}</span>
-              <span className="block text-muted-foreground">{t.enabledHint}</span>
-            </span>
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {!archived && (
-              <>
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setName(template.name); setDescription(template.description ?? ""); setNotice(null); setEditing(true); }}>
-                  {t.editDetails}
-                </Button>
-                <Button asChild variant="outline">
-                  <Link href={`/admin/templates/${template.id}/edit`}>{t.newVersion}</Link>
-                </Button>
-              </>
-            )}
-            <Button asChild variant="outline">
-              <Link href={`/admin/templates/new?from=${template.id}`}>{t.duplicate}</Link>
-            </Button>
-            {canArchive(template) && (
-              <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>
-                {t.archive}
+      <Panel
+        title={t.detailsTitle}
+        description={archived ? undefined : t.enabledHint}
+        actions={
+          archived ? undefined : (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() => { setName(template.name); setDescription(template.description ?? ""); setNotice(null); setEditing(true); }}
+              >
+                <Edit />
+                {t.editDetailsButton}
               </Button>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+              {canArchive(template) && (
+                <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>
+                  <ArchiveIcon />
+                  {t.archive}
+                </Button>
+              )}
+            </>
+          )
+        }
+      >
+        {/* A built-in template says so too: the notice is a second sentence, so it is the body's first line (DESIGN.md, "Panel"). */}
+        {template.builtIn && <p className="px-5 py-4 text-body text-muted">{t.builtInNotice}</p>}
+        <div className={template.builtIn ? "border-t" : undefined}>
+          <Facts
+            items={[
+              { label: m.admin.templates.editor.module, value: moduleName },
+              { label: col.defaultVersion, value: versionName(template.defaultVersionNumber) },
+              { label: col.versions, value: template.versionCount },
+              { label: col.sites, value: template.siteCount },
+            ]}
+          />
+        </div>
+      </Panel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t.versionsTitle}</CardTitle>
-          <p className="text-sm text-muted-foreground">{format(t.sitesTotal, { count: template.siteCount })}</p>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{col.version}</TableHead>
-                <TableHead>{col.created}</TableHead>
-                <TableHead>{col.sites}</TableHead>
-                <TableHead>{col.actions}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {template.versions.map((v) => {
-                const isDefault = v.id === template.defaultVersionId;
-                return (
-                  <TableRow key={v.id}>
-                    <TableCell className="font-medium">
-                      {format(m.admin.templates.versionLabel, { version: v.versionNumber })}
-                      {isDefault && <Badge variant="success" className="ml-2">{t.default}</Badge>}
-                    </TableCell>
-                    <TableCell>{new Date(v.createdAt).toLocaleString(locale)}</TableCell>
-                    <TableCell>{v.siteCount}</TableCell>
-                    <TableCell className="space-x-2">
-                      <Button asChild size="sm" variant="outline">
-                        <Link href={`/admin/templates/${template.id}/edit?version=${v.id}`}>{t.open}</Link>
-                      </Button>
-                      <Button asChild size="sm" variant="outline">
-                        <Link href={`/admin/templates/new?from=${template.id}&version=${v.id}`}>{t.duplicate}</Link>
-                      </Button>
+      <Panel title={t.versionsTitle} description={format(t.sitesTotal, { count: template.siteCount })}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{col.version}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{col.created}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{col.sites}</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{col.actions}</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {template.versions.map((v) => {
+              const isDefault = v.id === template.defaultVersionId;
+              const name = versionName(v.versionNumber);
+              return (
+                <TableRow key={v.id}>
+                  <TableCell className="font-medium">
+                    <Link href={editHref(v.id)} className={cn("hover:underline", FOCUS_RING)}>{name}</Link>
+                    {isDefault && <Tag className="ml-2">{t.default}</Tag>}
+                  </TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
+                    {/* Formatted in the browser's time zone, which the server's may not match. */}
+                    <time dateTime={v.createdAt} suppressHydrationWarning>{new Date(v.createdAt).toLocaleString(locale)}</time>
+                  </TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">{v.siteCount}</TableCell>
+                  <TableCell className="w-12 text-right">
+                    <RowActions label={format(t.actionsFor, { name })}>
+                      <RowActionsItem icon={Edit} href={editHref(v.id)}>{t.open}</RowActionsItem>
                       {!isDefault && !archived && (
-                        <Button type="button" size="sm" variant="outline" disabled={busy !== null}
-                          onClick={() => void run(`default:${v.id}`, "PATCH", { defaultVersionId: v.id }, t.saved)}>
+                        <RowActionsItem
+                          icon={ACTION_ICON.apply}
+                          disabled={busy !== null}
+                          onSelect={() => void run(`default:${v.id}`, "PATCH", { defaultVersionId: v.id }, t.saved)}
+                        >
                           {t.makeDefault}
-                        </Button>
+                        </RowActionsItem>
                       )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                      <RowActionsItem icon={Copy} href={duplicateHref(v.id)}>{t.duplicate}</RowActionsItem>
+                    </RowActions>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Panel>
 
       <Dialog open={editing} onOpenChange={(open) => { if (!open) closeDetails(); }}>
         <DialogContent aria-describedby={undefined}>
@@ -193,18 +246,20 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
             <DialogTitle>{t.editDetails}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="template-name">{t.name}</Label>
-              <Input id="template-name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="template-description">{t.description}</Label>
-              <Textarea id="template-description" rows={3} value={description} maxLength={500} onChange={(e) => setDescription(e.target.value)} />
-            </div>
+            <FieldRow>
+              <FieldRowField label={t.name} htmlFor="template-name">
+                <Input id="template-name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
+              </FieldRowField>
+            </FieldRow>
+            <FieldRow>
+              <FieldRowField label={t.description} htmlFor="template-description">
+                <Textarea id="template-description" rows={3} value={description} maxLength={500} onChange={(e) => setDescription(e.target.value)} />
+              </FieldRowField>
+            </FieldRow>
           </div>
           {/* The page notice is behind the modal: a refused save is shown and announced here. */}
           {notice && !notice.ok && (
-            <Alert variant="destructive" role="alert">
+            <Alert variant="down" role="alert">
               <AlertDescription>{notice.text}</AlertDescription>
             </Alert>
           )}
