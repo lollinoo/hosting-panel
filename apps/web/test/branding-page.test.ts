@@ -155,8 +155,8 @@ afterEach(() => {
 describe("the page", () => {
   it("renders the form for an administrator, with the brief's words in both languages", async () => {
     const words = {
-      en: ["Branding", "Panel name", "Shown in the sidebar, the browser tab and the sign-in pages. Up to 40 characters.", "Accent colour", "Blue (default)", "Teal", "Violet", "Rose", "Light", "Dark", "Save"],
-      it: ["Marchio", "Nome del pannello", "Compare nella barra laterale, nella scheda del browser e nelle pagine di accesso. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
+      en: ["Branding", "Panel name", "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.", "Accent colour", "Blue (default)", "Teal", "Violet", "Rose", "Light", "Dark", "Save"],
+      it: ["Marchio", "Nome del pannello", "Compare nella scheda del browser e nelle pagine di accesso; le sue iniziali segnano la barra laterale. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
     };
     for (const [code, m] of locales) {
       locale.current = code;
@@ -591,6 +591,17 @@ describe("the copy", () => {
 
   it("says in the help text the limit that the field and the API hold", () => {
     for (const m of [en, itMsgs]) expect(m.admin.branding.nameHelp).toContain(String(BRANDING_NAME_MAX));
+  });
+
+  // The name is in the tab and on the sign-in pages; the sidebar shows only its initials, and the name itself is for a
+  // screen reader, so the help must not say the sidebar shows the name.
+  it("says in the help text where the name shows, and that only its initials mark the sidebar", () => {
+    expect(en.admin.branding.nameHelp).toBe(
+      "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.",
+    );
+    expect(itMsgs.admin.branding.nameHelp).toBe(
+      "Compare nella scheda del browser e nelle pagine di accesso; le sue iniziali segnano la barra laterale. Fino a 40 caratteri.",
+    );
   });
 
   it("names the page in the navigation in both languages", () => {

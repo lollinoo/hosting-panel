@@ -1486,7 +1486,7 @@ export const en: Messages = {
       subtitle: "Name the panel and choose its accent colour. Both show on every page, the sign-in pages included.",
       settingsTitle: "Name and colour",
       nameLabel: "Panel name",
-      nameHelp: "Shown in the sidebar, the browser tab and the sign-in pages. Up to 40 characters.",
+      nameHelp: "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.",
       nameErrors: {
         required: "Enter a name for the panel.",
         tooLong: "The name can have up to {max} characters.",
