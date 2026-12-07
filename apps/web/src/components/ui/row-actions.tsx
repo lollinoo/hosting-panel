@@ -28,6 +28,11 @@ let opener: HTMLElement | null = null;
 /** An open dialog of Radix, whichever of its two roles it has (a confirmation is an alert dialog). */
 const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 
+/** Whether a dialog is open now. Always false without a document (on the server). */
+function dialogIsOpen() {
+  return typeof document !== "undefined" && document.querySelector(OPEN_DIALOG) !== null;
+}
+
 /**
  * Clears the record of `trigger` two animation frames after its item ran, unless a dialog is open by then: the first frame
  * lets React commit what the handler set, the second lets Radix mount the dialog, so a dialog that the item opened is found
@@ -38,7 +43,7 @@ function forgetIfNoDialog(trigger: HTMLElement) {
   if (typeof requestAnimationFrame !== "function" || typeof document === "undefined") return;
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (opener === trigger && !document.querySelector(OPEN_DIALOG)) opener = null;
+      if (opener === trigger && !dialogIsOpen()) opener = null;
     }),
   );
 }
@@ -49,12 +54,20 @@ function forgetIfNoDialog(trigger: HTMLElement) {
  * so Radix's own return runs (to the `DialogTrigger` of a dialog that a header button opened, for one). That is what makes it
  * safe on a dialog that other triggers also open, including when a row's item that acts at once was chosen before: it does not
  * leave a record (`forgetIfNoDialog`).
+ *
+ * A dialog that closes while another is already open (a confirmation that is followed by a temporary password) stops Radix's
+ * return and keeps the record: the open dialog's trap holds focus, and the record is for the close of the last one. The one
+ * that closing leaves open is `data-state="open"`; the one that is closing is already `closed`.
  */
 export function returnFocusToRowActions(event: Event) {
   const trigger = opener;
-  opener = null;
-  if (!trigger?.isConnected) return;
+  if (!trigger?.isConnected) {
+    opener = null;
+    return;
+  }
   event.preventDefault();
+  if (dialogIsOpen()) return;
+  opener = null;
   trigger.focus();
 }
 

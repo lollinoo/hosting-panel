@@ -314,7 +314,7 @@ describe("the menu and the dialog an item opens", () => {
     expect(a.focus).not.toHaveBeenCalled();
   });
 
-  it("clears the record after one return, and does not prevent the default when none is set", () => {
+  it("clears the record when it returns focus and no other dialog is open, and does not prevent the default when none is set", () => {
     const a = row();
     a.choose();
     close();
@@ -385,6 +385,8 @@ describe("the menu and the dialog an item opens", () => {
       flush();
       flush();
       expect(querySelector).toHaveBeenCalledWith(OPEN_DIALOG);
+      // The person closes it: it is `data-state="closed"` by the time its close handler runs, so none is open.
+      dialogOpen = false;
       expect(close().preventDefault).toHaveBeenCalledTimes(1);
       expect(a.focus).toHaveBeenCalledTimes(1);
       expect(close().preventDefault).not.toHaveBeenCalled();
@@ -407,6 +409,64 @@ describe("the menu and the dialog an item opens", () => {
       a.choose({ href: "/admin/sites/site_1", onSelect: vi.fn() });
       a.choose({ onSelect: undefined });
       expect(queue).toHaveLength(0);
+    });
+  });
+
+  describe("a dialog that closes while another is open", () => {
+    // The dialog that is closing is `data-state="closed"` when its handler runs, so `dialogOpen` is about the other one.
+    const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+    let dialogOpen = false;
+    beforeEach(() => {
+      dialogOpen = false;
+      vi.stubGlobal("document", { querySelector: (selector: string) => (dialogOpen && selector === OPEN_DIALOG ? {} : null) });
+    });
+    afterEach(() => void vi.unstubAllGlobals());
+
+    it("stops Radix's return and keeps the record, so a confirmation that is followed by a temporary password does not use it up", () => {
+      const a = row();
+      a.choose();
+      // The confirmation closes while the temporary password has opened: its trap holds focus, and the dots wait.
+      dialogOpen = true;
+      const first = close();
+      expect(first.preventDefault).toHaveBeenCalledTimes(1);
+      expect(a.focus).not.toHaveBeenCalled();
+      // The temporary password closes and nothing else is open: focus goes to the row's dots, once.
+      dialogOpen = false;
+      const second = close();
+      expect(second.preventDefault).toHaveBeenCalledTimes(1);
+      expect(a.focus).toHaveBeenCalledTimes(1);
+      expect(close().preventDefault).not.toHaveBeenCalled();
+      expect(a.focus).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the record through a longer chain and returns on the last close only", () => {
+      const a = row();
+      a.choose();
+      dialogOpen = true;
+      close();
+      close();
+      expect(a.focus).not.toHaveBeenCalled();
+      dialogOpen = false;
+      close();
+      expect(a.focus).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a close with no record to Radix even while another dialog is open", () => {
+      dialogOpen = true;
+      expect(close().preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("clears the record of a row that is gone, whether or not another dialog is open", () => {
+      const a = row();
+      a.choose();
+      a.gone();
+      dialogOpen = true;
+      const event = close();
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(a.focus).not.toHaveBeenCalled();
+      // Nothing is kept for a later dialog.
+      dialogOpen = false;
+      expect(close().preventDefault).not.toHaveBeenCalled();
     });
   });
 });
