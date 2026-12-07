@@ -13,6 +13,7 @@ import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import { BrandingProvider } from "@/branding/provider";
 import { CSRF_STALE_CODE } from "@/lib/csrf-stale";
+import { brandMark } from "@/lib/initials";
 import { FOCUS_RING } from "@/components/ui/focus";
 
 let pathname = "/apps";
@@ -403,6 +404,23 @@ describe("the switcher", () => {
     );
     expect(named).toContain('aria-label="Switch application: Example Furniture"');
     expect(named).not.toContain("Studio Rossi");
+  });
+
+  it("draws the panel's own mark for a customer without a name, the same as the sidebar and the sign-in pages", () => {
+    const withPanel = (customerName: string | null) =>
+      html(
+        en,
+        createElement(BrandingProvider, {
+          branding: { name: "Studio Rossi Web", accent: "rose" },
+          children: createElement(CustomerSwitcher, { ...switcherProps, customerName }),
+        }),
+      );
+    // The first letters of the first two words, not of the first and the last.
+    expect(withPanel(null)).toContain(`>${brandMark("Studio Rossi Web")}</span>`);
+    expect(withPanel(null)).toContain(">SR</span>");
+    expect(withPanel(null)).not.toContain(">SW</span>");
+    // A customer's name keeps the person's mark: first and last word.
+    expect(withPanel("Maria Anna Rossi")).toContain(">MR</span>");
   });
 
   it("speaks Italian", () => {
