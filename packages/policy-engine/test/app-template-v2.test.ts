@@ -369,26 +369,52 @@ describe("the shell name rule of a new version (issue #457)", () => {
   };
   const shellAt = (path: string) => expect.objectContaining({ path, code: "ARGV_SHELL_REFUSED", reason: APP_TEMPLATE_ISSUE_REASON.ARGV_SHELL_REFUSED });
 
+  // The wider rule judges the program a command starts (its first item), in a source written now.
   it.each<readonly [name: string, edit: Edit, path: string]>([
     ["a versioned shell", [web("command"), ["bash5", "-c", "id"]], "services.web.command[0]"],
+    ["a dotted version of a shell", [web("command"), ["bash-5.2", "-c", "id"]], "services.web.command[0]"],
     ["a static build of busybox", [web("command"), ["/bin/busybox.static", "httpd"]], "services.web.command[0]"],
+    ["a static build of sh", [web("command"), ["sh.static"]], "services.web.command[0]"],
     ["a shell with an extension", [web("command"), ["sh.exe"]], "services.web.command[0]"],
     ["a shell the old list lacks", [web("command"), ["pwsh", "-File", "x"]], "services.web.command[0]"],
     ["a short shell name", [web("command"), ["nu"]], "services.web.command[0]"],
-    ["a versioned shell as a later item", [web("command"), ["timeout", "5", "/bin/ksh93"]], "services.web.command[2]"],
-    ["a build of a launcher as a later item", [web("command"), ["serve", "env-static"]], "services.web.command[1]"],
-    ["the command of a health check", exec(["zsh-5.9", "-c", "x"]), "services.web.healthcheck.command[0]"],
-    ["the command of a task", task(["xonsh", "tidy.xsh"]), "x-hp-tasks[0].command[0]"],
-  ])("refuses %s in a new version only", (_name, change, path) => {
+    ["the program of a health check", exec(["zsh-5.9", "-c", "x"]), "services.web.healthcheck.command[0]"],
+    ["the program of a task", task(["xonsh", "tidy.xsh"]), "x-hp-tasks[0].command[0]"],
+  ])("refuses %s as the program in a new version only", (_name, change, path) => {
     const document = build(change);
     expect(validateAppTemplate(document).ok).toBe(true);
     expect(refusedNow(document)).toContainEqual(shellAt(path));
   });
 
-  it("still refuses a listed name in every version", () => {
-    const document = build([web("command"), ["/bin/sh", "-c", "id"]]);
-    expect(errorsOf(document)).toContainEqual(shellAt("services.web.command[0]"));
-    expect(refusedNow(document)).toContainEqual(shellAt("services.web.command[0]"));
+  it("still refuses a listed name in every version, as the program and as a later item", () => {
+    for (const [items, path] of [
+      [["/bin/sh", "-c", "id"], "services.web.command[0]"],
+      [["timeout", "5", "bash"], "services.web.command[2]"],
+    ] as const) {
+      const document = build([web("command"), items]);
+      expect(errorsOf(document)).toContainEqual(shellAt(path));
+      expect(refusedNow(document)).toContainEqual(shellAt(path));
+    }
+  });
+
+  // Every later item keeps the exact names: a file, an option value or a language code that begins like a shell is not one,
+  // and a shell after a launcher is left to the run profile, like `python -c` (ADR-0036, section 4).
+  it.each([
+    [["node", "env.js"]],
+    [["app", "--lang", "es"]],
+    [["app", "--lang=es_ES", "es2020"]],
+    [["cp", "/etc/rc.local", "/data/rc.local"]],
+    [["app", "--require=./env.js", "/var/lib/es-data", "nu.json", "es.yml", "dash_app.py"]],
+    [["timeout", "5", "bash5"]],
+    [["serve", "env-static", "/bin/busybox.static"]],
+  ])("accepts %j in a new version: only the program is read with the wider rule", (items) => {
+    expect(validateAppTemplate(build([web("command"), items]), undefined, { newVersion: true }).ok).toBe(true);
+  });
+
+  it("accepts a later item of a health check or a task command that begins like a shell", () => {
+    for (const change of [exec(["probe-it", "env.js", "--lang", "es"]), task(["tidy", "--require=./env.js", "rc.local"])]) {
+      expect(validateAppTemplate(build(change), undefined, { newVersion: true }).ok).toBe(true);
+    }
   });
 
   it.each([
