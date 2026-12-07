@@ -349,14 +349,15 @@ describe("the menu and the dialog an item opens", () => {
     const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
     let queue: Array<() => void> = [];
     let dialogOpen = false;
-    const querySelector = vi.fn((selector: string) => (dialogOpen && selector === OPEN_DIALOG ? {} : null));
+    // The one dialog that is open holds no trigger of a row (it is the dialog an item opened).
+    const querySelectorAll = vi.fn((selector: string) => (dialogOpen && selector === OPEN_DIALOG ? [{ contains: () => false }] : []));
     const flush = () => queue.splice(0).forEach((frame) => frame());
     beforeEach(() => {
       queue = [];
       dialogOpen = false;
-      querySelector.mockClear();
+      querySelectorAll.mockClear();
       vi.stubGlobal("requestAnimationFrame", (frame: () => void) => queue.push(frame));
-      vi.stubGlobal("document", { querySelector });
+      vi.stubGlobal("document", { querySelectorAll });
     });
     afterEach(() => void vi.unstubAllGlobals());
 
@@ -365,7 +366,7 @@ describe("the menu and the dialog an item opens", () => {
       a.choose();
       flush();
       flush();
-      expect(querySelector).toHaveBeenCalledWith(OPEN_DIALOG);
+      expect(querySelectorAll).toHaveBeenCalledWith(OPEN_DIALOG);
       expect(close().preventDefault).not.toHaveBeenCalled();
       expect(a.focus).not.toHaveBeenCalled();
     });
@@ -374,7 +375,7 @@ describe("the menu and the dialog an item opens", () => {
       const a = row();
       a.choose();
       flush();
-      expect(querySelector).not.toHaveBeenCalled();
+      expect(querySelectorAll).not.toHaveBeenCalled();
       expect(close().preventDefault).toHaveBeenCalledTimes(1);
       expect(a.focus).toHaveBeenCalledTimes(1);
     });
@@ -384,7 +385,7 @@ describe("the menu and the dialog an item opens", () => {
       a.choose({ onSelect: () => (dialogOpen = true) });
       flush();
       flush();
-      expect(querySelector).toHaveBeenCalledWith(OPEN_DIALOG);
+      expect(querySelectorAll).toHaveBeenCalledWith(OPEN_DIALOG);
       // The person closes it: it is `data-state="closed"` by the time its close handler runs, so none is open.
       dialogOpen = false;
       expect(close().preventDefault).toHaveBeenCalledTimes(1);
@@ -418,7 +419,7 @@ describe("the menu and the dialog an item opens", () => {
     let dialogOpen = false;
     beforeEach(() => {
       dialogOpen = false;
-      vi.stubGlobal("document", { querySelector: (selector: string) => (dialogOpen && selector === OPEN_DIALOG ? {} : null) });
+      vi.stubGlobal("document", { querySelectorAll: (selector: string) => (dialogOpen && selector === OPEN_DIALOG ? [{ contains: () => false }] : []) });
     });
     afterEach(() => void vi.unstubAllGlobals());
 
@@ -467,6 +468,65 @@ describe("the menu and the dialog an item opens", () => {
       // Nothing is kept for a later dialog.
       dialogOpen = false;
       expect(close().preventDefault).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a row inside a dialog", () => {
+    // The dialog that holds the row's trigger is open the whole time, and it is not the one an item opens: it must not count.
+    const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+    let queue: Array<() => void> = [];
+    let secondOpen = false;
+    const flush = () => queue.splice(0).forEach((frame) => frame());
+    /** The row, with the dialog that holds its trigger open around it. */
+    function rowInDialog() {
+      const a = row();
+      const trigger = (a.ref as { current: unknown }).current;
+      const holder = { contains: (node: unknown) => node === trigger };
+      const second = { contains: () => false };
+      vi.stubGlobal("document", {
+        querySelectorAll: (selector: string) => (selector === OPEN_DIALOG ? (secondOpen ? [holder, second] : [holder]) : []),
+      });
+      return a;
+    }
+    beforeEach(() => {
+      queue = [];
+      secondOpen = false;
+      vi.stubGlobal("requestAnimationFrame", (frame: () => void) => queue.push(frame));
+    });
+    afterEach(() => void vi.unstubAllGlobals());
+
+    it("returns focus to the trigger when the second dialog that an item opened closes, and clears the record", () => {
+      const a = rowInDialog();
+      a.choose({ onSelect: () => (secondOpen = true) });
+      flush();
+      flush();
+      // The second dialog closes: the dialog that holds the row is still open, and it is not another one.
+      secondOpen = false;
+      const event = close();
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(a.focus).toHaveBeenCalledTimes(1);
+      expect(close().preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("keeps the record while the second dialog is still open when another one closes, as a chain does", () => {
+      const a = rowInDialog();
+      a.choose({ onSelect: () => (secondOpen = true) });
+      flush();
+      flush();
+      expect(close().preventDefault).toHaveBeenCalledTimes(1);
+      expect(a.focus).not.toHaveBeenCalled();
+      secondOpen = false;
+      close();
+      expect(a.focus).toHaveBeenCalledTimes(1);
+    });
+
+    it("clears the record of an item that acts at once, which the dialog that holds the row does not keep alive", () => {
+      const a = rowInDialog();
+      a.choose();
+      flush();
+      flush();
+      expect(close().preventDefault).not.toHaveBeenCalled();
+      expect(a.focus).not.toHaveBeenCalled();
     });
   });
 });

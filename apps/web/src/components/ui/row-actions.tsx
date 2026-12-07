@@ -28,13 +28,18 @@ let opener: HTMLElement | null = null;
 /** An open dialog of Radix, whichever of its two roles it has (a confirmation is an alert dialog). */
 const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 
-/** Whether a dialog is open now. Always false without a document (on the server). */
-function dialogIsOpen() {
-  return typeof document !== "undefined" && document.querySelector(OPEN_DIALOG) !== null;
+/**
+ * Whether a dialog other than the one that holds `trigger` is open now. A `RowActions` inside a dialog has that dialog open
+ * all the time, and it is not the one an item of the row opened, so it is not counted. Always false without a document (on the
+ * server).
+ */
+function otherDialogIsOpen(trigger: HTMLElement) {
+  if (typeof document === "undefined") return false;
+  return Array.from(document.querySelectorAll(OPEN_DIALOG)).some((dialog) => !dialog.contains(trigger));
 }
 
 /**
- * Clears the record of `trigger` two animation frames after its item ran, unless a dialog is open by then: the first frame
+ * Clears the record of `trigger` two animation frames after its item ran, unless another dialog is open by then: the first frame
  * lets React commit what the handler set, the second lets Radix mount the dialog, so a dialog that the item opened is found
  * and keeps the record until `returnFocusToRowActions` uses it. It clears only a record that is still `trigger`'s, so a row
  * chosen in the meantime keeps its own. Without frames or a document (on the server) there is nothing to wait for.
@@ -43,7 +48,7 @@ function forgetIfNoDialog(trigger: HTMLElement) {
   if (typeof requestAnimationFrame !== "function" || typeof document === "undefined") return;
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (opener === trigger && !dialogIsOpen()) opener = null;
+      if (opener === trigger && !otherDialogIsOpen(trigger)) opener = null;
     }),
   );
 }
@@ -57,7 +62,8 @@ function forgetIfNoDialog(trigger: HTMLElement) {
  *
  * A dialog that closes while another is already open (a confirmation that is followed by a temporary password) stops Radix's
  * return and keeps the record: the open dialog's trap holds focus, and the record is for the close of the last one. The one
- * that closing leaves open is `data-state="open"`; the one that is closing is already `closed`.
+ * that closing leaves open is `data-state="open"`; the one that is closing is already `closed`. The dialog that holds the
+ * trigger (a row in a dialog) does not count as one that is open: the close of a second dialog still returns to the dots.
  */
 export function returnFocusToRowActions(event: Event) {
   const trigger = opener;
@@ -66,7 +72,7 @@ export function returnFocusToRowActions(event: Event) {
     return;
   }
   event.preventDefault();
-  if (dialogIsOpen()) return;
+  if (otherDialogIsOpen(trigger)) return;
   opener = null;
   trigger.focus();
 }
