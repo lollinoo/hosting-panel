@@ -689,6 +689,16 @@ describe("the notification settings, restyled", () => {
     expect(h).not.toMatch(/text-(muted-foreground|destructive)/);
   });
 
+  it("the polite status region of each channel stays in the accessibility tree while it is empty", () => {
+    const h = withSaved(en);
+    const regions = [...h.matchAll(/<div role="status" class="([^"]*)"/g)].map((x) => x[1]!.split(/\s+/));
+    expect(regions).toHaveLength(3);
+    for (const classes of regions) {
+      expect(classes).toContain("empty:sr-only");
+      expect(classes).not.toContain("empty:hidden");
+    }
+  });
+
   it("each help line sits under its own field, before the next field", () => {
     const h = withSaved(en);
     const hint = (field: string) => new RegExp(`id="notify-${field}"[^>]*><(?:p|div) id="notify-${field}-hint" class="text-caption text-muted"`);

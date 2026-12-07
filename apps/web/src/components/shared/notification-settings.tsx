@@ -338,7 +338,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
               </Button>
             </div>
           </div>
-          <div role="status" className="space-y-1 text-body empty:hidden">
+          <div role="status" className="space-y-1 text-body empty:sr-only">
             {notice && <p>{notice}</p>}
             {tested && (
               <>
