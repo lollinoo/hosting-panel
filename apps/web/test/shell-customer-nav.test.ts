@@ -205,6 +205,13 @@ describe("the sidebar on the list pages", () => {
     expect(links(sidebar(en, { notifications: true })).map((l) => l.href)).toContain("/account/notifications");
   });
 
+  it("calls the list Applications during a support visit, in both languages, and keeps the address", () => {
+    expect(links(sidebar(en, { visit: true }))[0]).toMatchObject({ href: "/apps", text: "Applications", current: true });
+    expect(links(sidebar(itMsgs, { visit: true }))[0]).toMatchObject({ href: "/apps", text: "Applicazioni", current: true });
+    expect(links(sidebar(en, { visit: false }))[0]).toMatchObject({ text: "Your applications" });
+    expect(sidebar(en, { visit: true })).not.toContain("Your applications");
+  });
+
   it("marks Notifications on its own, and Account on its own", () => {
     pathname = "/account/notifications";
     expect(links(sidebar(en)).filter((l) => l.current).map((l) => l.href)).toEqual(["/account/notifications"]);
@@ -227,6 +234,12 @@ describe("the sidebar inside a site", () => {
   it("opens with a back link to the list, never the current page", () => {
     const back = links(sidebar(en))[0]!;
     expect(back).toMatchObject({ href: "/apps", text: "Your applications", current: false });
+  });
+
+  it("calls its way back Applications during a support visit", () => {
+    expect(links(sidebar(en, { visit: true }))[0]).toMatchObject({ href: "/apps", text: "Applications", current: false });
+    expect(links(sidebar(itMsgs, { visit: true }))[0]).toMatchObject({ href: "/apps", text: "Applicazioni", current: false });
+    expect(sidebar(en, { visit: true })).not.toContain("Your applications");
   });
 
   it("shows a card with the name, cut when it is long, and the kind", () => {
@@ -500,6 +513,18 @@ describe("customerCrumbs", () => {
     }
   });
 
+  it("calls the root Applications during a support visit, whichever page it leads to", () => {
+    const visitCrumbs = (m: Messages, p: string, ids: { siteId?: string; stackId?: string } = {}) => customerCrumbs(m, p, ids, apps, true);
+    expect(visitCrumbs(en, "/apps")).toEqual([{ label: "Applications", href: null }]);
+    expect(visitCrumbs(en, "/apps/st1", { stackId: "st1" })[0]).toEqual({ label: "Applications", href: "/apps" });
+    expect(visitCrumbs(en, "/apps/new")[0]).toEqual({ label: "Applications", href: "/apps" });
+    expect(visitCrumbs(en, "/sites/s1/domains", { siteId: "s1" }).map((c) => c.label)).toEqual(["Applications", "shop.example.com", "Web addresses"]);
+    expect(visitCrumbs(itMsgs, "/apps").map((c) => c.label)).toEqual(["Applicazioni"]);
+    // The account pages have their own root, which the visit does not rename.
+    expect(visitCrumbs(en, "/account")).toEqual([{ label: "Account", href: null }]);
+    expect(customerCrumbs(en, "/apps", {}, apps, false)).toEqual([list(null)]);
+  });
+
   it("speaks Italian", () => {
     expect(customerCrumbs(itMsgs, "/sites/s1/domains", { siteId: "s1" }, apps).map((c) => c.label)).toEqual([
       itMsgs.shell.yourSites,
@@ -515,6 +540,14 @@ describe("customerCrumbs", () => {
     expect(markup).toContain('aria-label="Breadcrumb"');
     expect(links(markup).map((l) => l.href)).toEqual(["/apps", "/sites/s1"]);
     expect(markup).toMatch(/<span aria-current="page"[^>]*>Web addresses<\/span>/);
+  });
+
+  it("the component says Applications when told it is a support visit", () => {
+    pathname = "/apps/st1";
+    params = { stackId: "st1" };
+    const markup = html(en, createElement(CustomerBreadcrumb, { apps, visit: true }));
+    expect(links(markup).map((l) => l.text)).toEqual(["Applications"]);
+    expect(markup).not.toContain("Your applications");
   });
 });
 

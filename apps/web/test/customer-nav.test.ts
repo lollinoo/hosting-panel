@@ -121,6 +121,11 @@ const switcher = (apps: readonly AppLink[] = [], customerName: string | null = n
 const sidebar = () => html(createElement(CustomerSidebarNav, { apps: [], siteNav: {}, unknownSite: unknownSiteNav(null) }));
 // The part of the frame that is the sidebar's foot, and what comes before the page: the notice row.
 const footerOf = (h: string) => h.slice(h.indexOf('<div class="border-t p-3">'), h.indexOf("</aside>"));
+/** The `nav` of the markup that is named `name`, up to its end. */
+const inNav = (h: string, name: string) => {
+  const from = h.indexOf(`<nav aria-label="${name}"`);
+  return h.slice(from, h.indexOf("</nav>", from));
+};
 const beforeMain = (h: string) => h.slice(0, h.indexOf("<main"));
 const inMain = (h: string) => h.slice(h.indexOf("<main"));
 
@@ -357,6 +362,8 @@ describe("customer layout", () => {
     expect(beforeMain(h)).not.toContain("role=\"status\"");
     expect(reads()).toEqual([STACKS]);
     expect(mockData.getSites).toHaveBeenCalledWith(ORG);
+    expect(inNav(h, en.shell.breadcrumb)).toContain(en.shell.yourSites);
+    expect(inNav(h, en.shell.navigation)).toContain(en.shell.yourSites);
   });
 
   it("a support visit: the banner is before the main and not in it, the switcher names the visited customer, the footer is the administrator's", async () => {
@@ -376,6 +383,11 @@ describe("customer layout", () => {
     expect(footer).not.toContain("/account/notifications");
     expect(h, "the sidebar leaves it out too: it would take the administrator out of the visit").not.toContain('href="/account/notifications"');
     expect(h).toContain('href="/account"');
+    // The list is the customer's, not the administrator's own: the crumb and the sidebar's row both say so.
+    expect(inNav(h, en.shell.breadcrumb)).toContain(">Applications<");
+    expect(inNav(h, en.shell.navigation)).toContain(">Applications<");
+    expect(inNav(h, en.shell.breadcrumb)).not.toContain(en.shell.yourSites);
+    expect(inNav(h, en.shell.navigation)).not.toContain(en.shell.yourSites);
     expect(reads(), "a visit reads no stack").toEqual([]);
   });
 
