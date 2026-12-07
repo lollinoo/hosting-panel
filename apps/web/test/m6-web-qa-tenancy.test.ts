@@ -10,6 +10,7 @@ import type { MeDto } from "@hosting-panel/contracts";
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => session.current,
   getSessionFromRequest: async () => session.current,
@@ -44,7 +45,7 @@ import AppsNotFound from "@/app/(customer)/apps/not-found";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
 import * as stacksRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/route";
 import * as stackRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/route";
 import * as actionRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/[action]/route";

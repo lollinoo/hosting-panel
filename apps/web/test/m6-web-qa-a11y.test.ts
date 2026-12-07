@@ -32,6 +32,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -66,7 +67,7 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
 import { AppTemplateDetail } from "@/components/admin/app-template-detail";
 import { AppTemplateEditor, type AppEditorTarget } from "@/components/admin/app-template-editor";
 import { TemplateCatalog } from "@/components/admin/template-catalog";
@@ -1117,7 +1118,7 @@ describe("words, not colours", () => {
     expectAccessible(h, "detail page");
     expect(inner(h, "h1")).toEqual(["team-notes"].map((n) => n));
     expect(inner(h, "h2")).toEqual(
-      ["components", "logs", "settings", "links", "domains", "data", "backups", "resources", "history", "danger"].map((k) => (m.apps.detail.section as Record<string, string>)[k]),
+      ["components", "links", "resources", "logs", "domains", "data", "backups", "history", "settings", "danger"].map((k) => (m.apps.detail.section as Record<string, string>)[k]),
     );
     // every section is a region named by its own heading
     const sections = tagsOf(h).filter((t) => t.name === "section");

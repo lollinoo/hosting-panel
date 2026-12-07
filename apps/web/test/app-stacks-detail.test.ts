@@ -26,6 +26,7 @@ const fetchUpstream = vi.hoisted(() => vi.fn());
 const keyedSend = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -60,7 +61,14 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
+import AppStackLayout from "@/app/(customer)/apps/[stackId]/layout";
+import AppStackOverviewPage, { generateMetadata as overviewTitle } from "@/app/(customer)/apps/[stackId]/page";
+import AppStackLogsPage, { generateMetadata as logsTitle } from "@/app/(customer)/apps/[stackId]/logs/page";
+import AppStackDomainsPage, { generateMetadata as domainsTitle } from "@/app/(customer)/apps/[stackId]/domains/page";
+import AppStackDataPage, { generateMetadata as dataTitle } from "@/app/(customer)/apps/[stackId]/data/page";
+import AppStackTasksPage, { generateMetadata as tasksTitle } from "@/app/(customer)/apps/[stackId]/tasks/page";
+import AppStackSettingsPage, { generateMetadata as settingsTitle } from "@/app/(customer)/apps/[stackId]/settings/page";
 import {
   AppStackComponents,
   AppStackData,
@@ -536,13 +544,14 @@ describe("detail page", () => {
 
   it("reads the application, its history, its addresses, its backups and its databases and renders every section in order", async () => {
     const h = await page();
-    expect(reads()).toEqual([UP, `${UP}/deployments?limit=20`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/tasks`]);
+    // The application once for every page; the links for the overview and the data page, which both show them.
+    expect(reads()).toEqual([UP, `${UP}/links`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/deployments?limit=20`, `${UP}/tasks`]);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
     expect(h).toContain(en.apps.status.degraded);
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
     expect(h).toContain(format(en.apps.detail.releaseLine, { n: 3 }));
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.logs, s.settings, s.links, s.domains, s.data, s.backups, s.resources, s.history, s.danger]);
+    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.logs, s.domains, s.data, s.backups, s.history, s.settings, s.danger]);
     expect(h).toContain("orders-db");
     for (const id of [...h.matchAll(/aria-labelledby="([^"]+)"/g)].map((x) => x[1])) expect(h).toContain(`id="${id}"`);
     // the backups section: its explanation once, the button, one row with a restore button, no address of a route
@@ -2611,8 +2620,8 @@ describe("databases", () => {
       answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok({ ...LINKS, links: [] }) });
       expect(await page(), m.apps.detail.section.backups).not.toContain(NOTE[l]);
     }
-    // The links were read already for their own section: the page asks nothing more for this.
-    expect(reads().filter((p) => p.endsWith("/links"))).toHaveLength(reads().filter((p) => p === UP).length);
+    // The links are read for their own section (the overview) and for this one (the data page): a page asks nothing more.
+    expect(reads().filter((p) => p.endsWith("/links"))).toHaveLength(2 * reads().filter((p) => p === UP).length);
   });
 
   it("the private values and the backups are told what the application is, even when its links could not be read (#179, #192)", async () => {
@@ -3309,11 +3318,11 @@ describe("scheduled tasks", () => {
     return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(d);
   };
 
-  it("the page shows the section after the logs only when the installed version has tasks", async () => {
+  it("the tasks page shows its section before the history only when the installed version has tasks", async () => {
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
     const h = await page();
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.logs, s.tasks, s.settings, s.links, s.domains, s.data, s.backups, s.resources, s.history, s.danger]);
+    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.logs, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
     expect(h).toContain(en.apps.tasks.runNow);
@@ -3971,6 +3980,67 @@ describe("scheduled tasks", () => {
       expect(html(callHooks(AppStackProgress, { orgId: ORG, operationId: "op_9" }, m, { 0: other, 1: "done" }).out, m)).toContain(
         m.apps.progress[usual],
       );
+    }
+  });
+});
+
+describe("an application's pages", () => {
+  const params = { params: Promise.resolve({ stackId: "stk_a1" }) };
+  const on = async (render: (p: typeof params) => Promise<ReactNode>) => html(await render(params), loc.value === "en" ? en : itMsgs);
+  const s = en.apps.detail.section;
+  const TASK: AppStackTaskDto = { key: "count", label: "Count the notes", description: "", componentKey: "web", schedule: { frequency: "never" }, nextRunAt: null, skipped: null, lastRun: null };
+
+  it("each page holds its own sections, and no other", async () => {
+    answer({
+      [UP]: ok(DETAIL),
+      [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
+      [`${UP}/domains`]: ok([DOMAIN]),
+      [`${UP}/backups`]: ok(BACKUPS),
+      [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: null, canChange: true }),
+      [`${UP}/links`]: ok(LINKS),
+      [`${UP}/tasks`]: ok({ tasks: [TASK], run: { allowed: true, reason: null } }),
+    });
+    expect(h2s(await on(AppStackOverviewPage))).toEqual([s.components, s.links, s.resources]);
+    expect(h2s(await on(AppStackLogsPage))).toEqual([s.logs]);
+    expect(h2s(await on(AppStackDomainsPage))).toEqual([s.domains]);
+    expect(h2s(await on(AppStackDataPage))).toEqual([s.data, s.backups]);
+    expect(h2s(await on(AppStackTasksPage))).toEqual([s.tasks, s.history]);
+    expect(h2s(await on(AppStackSettingsPage))).toEqual([s.settings, s.danger]);
+  });
+
+  it("a page reads only what it shows", async () => {
+    await on(AppStackLogsPage);
+    expect(reads()).toEqual([UP]);
+    fetchUpstream.mockClear();
+    await on(AppStackSettingsPage);
+    expect(reads()).toEqual([UP]);
+    fetchUpstream.mockClear();
+    await on(AppStackDomainsPage);
+    expect(reads()).toEqual([UP, `${UP}/domains`]);
+  });
+
+  it("the layout names the application and its status on every page, and answers for a missing or unavailable one", async () => {
+    const framed = html(await AppStackLayout({ ...params, children: createElement("p", null, "inside") }));
+    expect(framed).toMatch(/<h1[^>]*>team-notes<\/h1>/);
+    expect(framed).toContain(en.apps.status.degraded);
+    expect(framed).toContain("inside");
+    await expect(AppStackLayout({ params: Promise.resolve({ stackId: "stk_zzz" }), children: null })).rejects.toThrow("NEXT_NOT_FOUND");
+    mockData.getCustomerContext.mockResolvedValue(context({ capabilities: {} }));
+    const off = html(await AppStackLayout({ ...params, children: createElement("p", null, "inside") }));
+    expect(off).toContain(en.apps.unavailable.off);
+    expect(off).not.toContain("inside");
+    expect(await AppStackLogsPage(params)).toBeNull();
+  });
+
+  it("each page's tab is titled with the page's own name, in the language in force", async () => {
+    const titles = [overviewTitle, logsTitle, domainsTitle, dataTitle, tasksTitle, settingsTitle];
+    const keys = ["overview", "logs", "domains", "data", "tasks", "settings"] as const;
+    for (const [l, m] of [["en", en], ["it", itMsgs]] as const) {
+      loc.value = l;
+      for (const [i, title] of titles.entries()) {
+        const t = (await title()).title as { absolute: string };
+        expect(t.absolute.startsWith(`${m.apps.pages[keys[i]!]} - `), keys[i]).toBe(true);
+      }
     }
   });
 });
