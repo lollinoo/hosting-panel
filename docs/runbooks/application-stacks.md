@@ -1655,7 +1655,7 @@ slug is free.
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, slug, name, built_in, archived_at from app_templates where slug = '<slug>'"
    ```
-2. **Rename it.** Press **Modifica nome, descrizione e categoria**, change the **Slug** to a free one and save. Nothing
+2. **Rename it.** Press **Modifica dettagli** (it opens «Modifica nome, descrizione e categoria»), change the **Slug** to a free one and save. Nothing
    else refers to the slug (applications, links and installations use the template's id), so installed applications
    and the template's versions are not touched; the audit row `admin.app_template.update` names the old and the new
    slug. A slug of another template, or of a built-in, is refused with «Esiste già un modello con questo slug».

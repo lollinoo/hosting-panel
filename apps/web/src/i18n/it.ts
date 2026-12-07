@@ -3389,6 +3389,7 @@ export const it = {
         saved: "Modifica salvata.",
         working: "Salvataggio…",
         editDetails: "Modifica nome, descrizione e categoria",
+        editDetailsButton: "Modifica dettagli",
         detailsHint: "I clienti vedono questo nome, questa descrizione e questa categoria. Le nuove versioni non li cambiano: si modificano solo qui.",
         editContent: "Modifica contenuto",
         editContentHint: "Si apre la versione predefinita. Salvando crei una nuova versione: quelle esistenti e le applicazioni già installate non cambiano.",

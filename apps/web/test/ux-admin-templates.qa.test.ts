@@ -342,7 +342,7 @@ describe("every application state × built-in", () => {
     const out = raw(en, createElement(AppTemplateDetail, { template: detail(make(state, builtIn)), usage: null, csrfToken: "csrf" }));
     const t = en.admin.appTemplates.detail;
     const archived = state === "archived";
-    expect(out.includes(`>${t.editDetails}<`)).toBe(!archived);
+    expect(out.includes(`>${t.editDetailsButton}<`)).toBe(!archived);
     expect(out.includes(`>${t.editContent}<`)).toBe(!archived);
     expect(out.includes(t.editContentHint)).toBe(!archived);
     expect(out.includes(`>${t.archive}<`)).toBe(!archived && !builtIn);
@@ -482,7 +482,7 @@ describe("the details dialog", () => {
   it("opening the dialog again shows the stored values, not an abandoned draft", () => {
     const tpl = detail(app({ id: "atpl_r", name: "Stored", description: "Desc", category: "web" }));
     const { tree, sets } = callHooks(AppTemplateDetail, props(tpl), en, { 4: "typed but cancelled", 5: "x", 6: "content" });
-    const open = els(tree).find((e) => e.type === Button && textOf(e) === en.admin.appTemplates.detail.editDetails)!;
+    const open = els(tree).find((e) => e.type === Button && textOf(e) === en.admin.appTemplates.detail.editDetailsButton)!;
     (open.props.onClick as () => void)();
     expect(sets).toEqual(expect.arrayContaining([[4, "Stored"], [5, "Desc"], [6, "web"], [3, true]]));
   });

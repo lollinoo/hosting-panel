@@ -3361,6 +3361,8 @@ export const en: Messages = {
         saved: "Change saved.",
         working: "Saving…",
         editDetails: "Edit name, description and category",
+        // The button is short, so it fits a phone's panel header; the dialog it opens keeps the long title.
+        editDetailsButton: "Edit details",
         detailsHint: "Customers see this name, description and category. New versions do not change them: you change them only here.",
         editContent: "Edit content",
         editContentHint: "The default version opens. Saving creates a new version: existing versions and installed applications do not change.",

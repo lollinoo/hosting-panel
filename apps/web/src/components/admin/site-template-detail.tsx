@@ -152,7 +152,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
 
       <Panel
         title={t.detailsTitle}
-        description={template.builtIn ? t.builtInNotice : archived ? undefined : t.enabledHint}
+        description={archived ? undefined : t.enabledHint}
         actions={
           archived ? undefined : (
             <>
@@ -175,14 +175,18 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
           )
         }
       >
-        <Facts
-          items={[
-            { label: m.admin.templates.editor.module, value: moduleName },
-            { label: col.defaultVersion, value: versionName(template.defaultVersionNumber) },
-            { label: col.versions, value: template.versionCount },
-            { label: col.sites, value: template.siteCount },
-          ]}
-        />
+        {/* A built-in template says so too: the notice is a second sentence, so it is the body's first line (DESIGN.md, "Panel"). */}
+        {template.builtIn && <p className="px-5 py-4 text-body text-muted">{t.builtInNotice}</p>}
+        <div className={template.builtIn ? "border-t" : undefined}>
+          <Facts
+            items={[
+              { label: m.admin.templates.editor.module, value: moduleName },
+              { label: col.defaultVersion, value: versionName(template.defaultVersionNumber) },
+              { label: col.versions, value: template.versionCount },
+              { label: col.sites, value: template.siteCount },
+            ]}
+          />
+        </div>
       </Panel>
 
       <Panel title={t.versionsTitle} description={format(t.sitesTotal, { count: template.siteCount })}>

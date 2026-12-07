@@ -60,6 +60,7 @@ const NEW_KEYS: [string, string, string][] = [
   ["admin.sites.stacksLoadError", "Non è stato possibile caricare le applicazioni multi-servizio. Ricarica la pagina tra un minuto.", "The multi-service applications could not be loaded. Reload the page in a minute."],
   ["admin.sites.stacksTruncated", "Sono mostrate solo le prime 200 applicazioni multi-servizio.", "Only the first 200 multi-service applications are shown."],
   ["admin.appTemplates.detail.editDetails", "Modifica nome, descrizione e categoria", "Edit name, description and category"],
+  ["admin.appTemplates.detail.editDetailsButton", "Modifica dettagli", "Edit details"],
   ["admin.appTemplates.detail.detailsHint", "I clienti vedono questo nome, questa descrizione e questa categoria. Le nuove versioni non li cambiano: si modificano solo qui.", "Customers see this name, description and category. New versions do not change them: you change them only here."],
   ["admin.appTemplates.detail.editContent", "Modifica contenuto", "Edit content"],
   ["admin.appTemplates.detail.editContentHint", "Si apre la versione predefinita. Salvando crei una nuova versione: quelle esistenti e le applicazioni già installate non cambiano.", "The default version opens. Saving creates a new version: existing versions and installed applications do not change."],

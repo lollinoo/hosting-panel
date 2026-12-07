@@ -620,7 +620,7 @@ describe("editing the details", () => {
   it.each(locales)("a custom template offers both entries and says that saving content makes a new version (%s)", (_l, m) => {
     const t = m.admin.appTemplates.detail;
     const out = mount(detail(BOARD), m);
-    expect(buttonTag(out, t.editDetails)).toBeDefined();
+    expect(buttonTag(out, t.editDetailsButton)).toBeDefined();
     expect(out).toMatch(new RegExp(`<a[^>]*href="/admin/templates/apps/atpl_board/edit"[^>]*><svg[^>]*>.*?</svg>${t.editContent}</a>`));
     expect(out).toContain(t.editContentHint);
     expect(out).toContain(`>${t.archive}<`);
@@ -632,8 +632,14 @@ describe("editing the details", () => {
   it.each(locales)("a built-in template has its note and both entries, but no archive (%s)", (_l, m) => {
     const t = m.admin.appTemplates.detail;
     const out = mount(detail(BUILT_IN), m);
+    // the offer's hint is the panel's description; the note is a second sentence, so it is the body's first line, above the facts
+    const panel = out.split("<section").find((x) => x.includes(`>${m.admin.templates.detail.detailsTitle}</h2>`))!;
+    expect(panel).toContain(`<p class="text-caption text-muted">${t.enabledHint}</p>`);
+    expect(panel).toContain(`<p class="px-5 py-4 text-body text-muted">${m.admin.templates.detail.builtInNotice}</p>`);
+    expect(panel.indexOf(t.enabledHint)).toBeLessThan(panel.indexOf(m.admin.templates.detail.builtInNotice));
+    expect(panel.indexOf(m.admin.templates.detail.builtInNotice)).toBeLessThan(panel.indexOf("<dl"));
     expect(out).toContain(m.admin.templates.detail.builtInNotice);
-    expect(out).toContain(`>${t.editDetails}<`);
+    expect(out).toContain(`>${t.editDetailsButton}<`);
     expect(out).toContain('href="/admin/templates/apps/atpl_http_cache/edit"');
     expect(out).not.toContain(`>${t.archive}<`);
   });
@@ -642,7 +648,7 @@ describe("editing the details", () => {
     const t = m.admin.appTemplates.detail;
     const out = mount(detail(ARCHIVED), m);
     expect(out).toMatch(new RegExp(`role="note"[^]*?${m.admin.templates.detail.archivedNotice}`));
-    expect(out).not.toContain(t.editDetails);
+    expect(out).not.toContain(t.editDetailsButton);
     expect(out).not.toContain(t.editContent);
     expect(out).not.toContain('href="/admin/templates/apps/atpl_old/edit"');
   });
@@ -650,7 +656,7 @@ describe("editing the details", () => {
   it("the button opens the dialog with bounded fields and the 9 categories", () => {
     const t = en.admin.appTemplates.detail;
     const { tree, sets } = callHooks(AppTemplateDetail, props(), en);
-    (button(tree, t.editDetails).props.onClick as () => void)();
+    (button(tree, t.editDetailsButton).props.onClick as () => void)();
     expect(sets).toContainEqual([3, true]);
     expect(sets).toEqual(expect.arrayContaining([[4, "Board"], [5, "A team board"], [6, "collaboration"]]));
     const all = els(tree);
@@ -722,7 +728,7 @@ describe("editing the details", () => {
     expect(els(detailsDialog(ok.tree).props.children).some((e) => e.props.role === "alert")).toBe(false);
     const refused = { 1: { ok: false, text: "No" }, 3: true };
     const reopen = callHooks(AppTemplateDetail, props(), en, refused);
-    (button(reopen.tree, t.editDetails).props.onClick as () => void)();
+    (button(reopen.tree, t.editDetailsButton).props.onClick as () => void)();
     expect(reopen.sets).toContainEqual([1, null]);
     const cancel = callHooks(AppTemplateDetail, props(), en, refused);
     (button(cancel.tree, en.common.cancel).props.onClick as () => void)();
@@ -766,7 +772,7 @@ describe("editing the details", () => {
       expect(row.props.helpId).toBe("app-template-slug-hint");
       expect(row.props.error).toBeUndefined();
       expect(field.props["aria-describedby"]).toBe("app-template-slug-hint");
-      (button(tree, t.editDetails).props.onClick as () => void)();
+      (button(tree, t.editDetailsButton).props.onClick as () => void)();
       expect(sets).toContainEqual([7, "board"]);
     });
 
@@ -844,7 +850,7 @@ describe("editing the details", () => {
       const t = m.admin.appTemplates.detail;
       const out = mount(detail(ARCHIVED), m);
       expect(out).toContain(`>${t.editSlug}<`);
-      expect(out).not.toContain(t.editDetails);
+      expect(out).not.toContain(t.editDetailsButton);
       expect(out).not.toContain(t.editContent);
       expect(out).not.toContain('href="/admin/templates/apps/atpl_old/edit"');
       expect(out).not.toContain(`>${t.archive}<`);

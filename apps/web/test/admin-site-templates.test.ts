@@ -276,11 +276,14 @@ describe("SiteTemplateDetail", () => {
     expect(keyedSend).toHaveBeenCalledWith(expect.anything(), "csrf", "default:stv_prev_1", "PATCH", "/api/admin/site-templates/stpl_custom", { defaultVersionId: "stv_prev_1" });
   });
 
-  it("a built-in template says what it allows under the title of its details, and has no archive button", () => {
+  it("a built-in template says what it allows as the first line of its details, under the offer's hint, and has no archive button", () => {
     const out = mount(detail(BUILT_IN));
     const panel = out.split("<section").find((x) => x.includes(`>${en.admin.templates.detail.detailsTitle}</h2>`))!;
-    expect(panel).toContain(en.admin.templates.detail.builtInNotice);
-    expect(panel).not.toContain(en.admin.templates.detail.enabledHint);
+    // the hint is the panel's description (one sentence under the title); the notice is a second sentence, so it is the body's first line
+    expect(panel).toContain(`<p class="text-caption text-muted">${en.admin.templates.detail.enabledHint}</p>`);
+    expect(panel).toContain(`<p class="px-5 py-4 text-body text-muted">${en.admin.templates.detail.builtInNotice}</p>`);
+    expect(panel.indexOf(en.admin.templates.detail.enabledHint)).toBeLessThan(panel.indexOf(en.admin.templates.detail.builtInNotice));
+    expect(panel.indexOf(en.admin.templates.detail.builtInNotice)).toBeLessThan(panel.indexOf("<dl"));
     expect(out).not.toContain(`</svg>${en.admin.templates.detail.archive}</button>`);
     expect(out).toContain(`</svg>${en.admin.templates.detail.editDetails}</button>`);
     expect(out).toContain(en.admin.templates.status.builtIn);

@@ -70,6 +70,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   const slugReserved = slugChanged && isBuiltInAppTemplateSlug(slug);
   const slugInvalid = slugReserved || (slugChanged && !APP_TEMPLATE_SLUG_PATTERN.test(slug));
   const archived = template.archivedAt !== null;
+  const showBuiltIn = template.builtIn && !archived;
   // An archived template keeps everything but its slug (the server refuses the rest): the dialog offers that field alone, to free the slug a built-in needs.
   const slugOnly = archived && slugEditable;
   const heldDefault = template.versions.find((v) => v.id === template.defaultVersionId);
@@ -218,7 +219,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
 
       <Panel
         title={m.admin.templates.detail.detailsTitle}
-        description={archived ? undefined : template.builtIn ? m.admin.templates.detail.builtInNotice : t.detail.enabledHint}
+        description={archived ? undefined : t.detail.enabledHint}
         actions={
           archived ? (
             slugOnly ? (
@@ -231,7 +232,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
             <>
               <Button type="button" variant="outline" disabled={busy !== null} onClick={openDetails}>
                 <Edit />
-                {t.detail.editDetails}
+                {t.detail.editDetailsButton}
               </Button>
               {canArchiveAppTemplate(template) && (
                 <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>
@@ -243,14 +244,18 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
           )
         }
       >
-        <Facts
-          items={[
-            { label: t.detail.slug, value: <span className="font-mono">{template.slug}</span> },
-            { label: t.col.category, value: Object.hasOwn(categories, template.category) ? categories[template.category] : template.category },
-            { label: t.col.version, value: template.defaultVersionNumber === null ? t.noVersion : versionName(template.defaultVersionNumber) },
-            { label: t.col.installations, value: template.installations },
-          ]}
-        />
+        {/* A built-in template says so too: the notice is a second sentence, so it is the body's first line (DESIGN.md, "Panel"). */}
+        {showBuiltIn && <p className="px-5 py-4 text-body text-muted">{m.admin.templates.detail.builtInNotice}</p>}
+        <div className={showBuiltIn ? "border-t" : undefined}>
+          <Facts
+            items={[
+              { label: t.detail.slug, value: <span className="font-mono">{template.slug}</span> },
+              { label: t.col.category, value: Object.hasOwn(categories, template.category) ? categories[template.category] : template.category },
+              { label: t.col.version, value: template.defaultVersionNumber === null ? t.noVersion : versionName(template.defaultVersionNumber) },
+              { label: t.col.installations, value: template.installations },
+            ]}
+          />
+        </div>
       </Panel>
 
       <Panel title={t.detail.versions} description={archived ? undefined : t.detail.editContentHint}>
