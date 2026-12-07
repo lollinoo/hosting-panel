@@ -63,6 +63,7 @@ export function BrandingForm({ csrfToken, initial }: { csrfToken: string; initia
   const errorId = useId();
   const accentLabelId = useId();
   const swatches = useRef<(HTMLButtonElement | null)[]>([]);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   const [saved, setSaved] = useState<BrandingDto>(initial); // what the server holds, which "nothing changed" is told against
   const [name, setName] = useState(initial.name);
@@ -93,7 +94,12 @@ export function BrandingForm({ csrfToken, initial }: { csrfToken: string; initia
     setNotice(null);
     const found = nameProblem(name);
     setProblem(found);
-    if (found) return;
+    if (found) {
+      // Focus would stay on Save, and a reader would say nothing of the error. On the field it announces the field as
+      // invalid, with its error as the description (the attributes are in place by the time the page is painted).
+      nameInput.current?.focus();
+      return;
+    }
     const input = { name: trimmed, accent };
     setBusy(true);
     try {
@@ -131,6 +137,7 @@ export function BrandingForm({ csrfToken, initial }: { csrfToken: string; initia
             <Label htmlFor={nameId}>{t.nameLabel}</Label>
             <Input
               id={nameId}
+              ref={nameInput}
               value={name}
               maxLength={BRANDING_NAME_MAX}
               autoComplete="off"

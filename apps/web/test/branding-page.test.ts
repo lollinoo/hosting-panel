@@ -250,6 +250,33 @@ describe("the name field", () => {
     }
   });
 
+  // Focus stays on the Save button otherwise, and a screen reader says nothing of the new error (WCAG 4.1.3). Moving it to
+  // the field makes the reader announce the field with "invalid" and its error as the description.
+  it("moves the focus to the name field when Save refuses the name, every time it does", async () => {
+    const f = form();
+    const focus = vi.fn();
+    (f.input().props.ref as { current: unknown }).current = { focus };
+    f.type("");
+    await f.submit();
+    expect(focus).toHaveBeenCalledTimes(1);
+    await f.submit();
+    expect(focus).toHaveBeenCalledTimes(2);
+    f.type("a".repeat(41));
+    await f.submit();
+    expect(focus).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves the focus where it is when the name is fine, and when nothing was typed yet", async () => {
+    const f = form();
+    const focus = vi.fn();
+    (f.input().props.ref as { current: unknown }).current = { focus };
+    fetchMock.mockResolvedValue(respond(200, { data: { name: "Studio Rossi", accent: "blue" } }));
+    f.type("Studio Rossi");
+    expect(focus).not.toHaveBeenCalled();
+    await f.submit();
+    expect(focus).not.toHaveBeenCalled();
+  });
+
   it("takes the error away once the name is typed again", async () => {
     const f = form();
     f.type("");
