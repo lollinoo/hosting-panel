@@ -4,7 +4,8 @@ case "$HP_H" in *[!0-9a-f]*) exit 81;; esac
 [ "${#HP_H}" -eq 32 ] || exit 81
 case "$HP_LOCK_S" in ""|*[!0-9]*) exit 81;; esac
 wait_db() {
-  printf '[client]\nuser=root\nhost=hp-mariadb\npassword=%s\n' "$(cat "$MARIADB_ROOT_FILE")" > /tmp/c.cnf
+  rk=$(cat "$MARIADB_ROOT_FILE" 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\n' >&2; exit 11; }
+  printf '[client]\nuser=root\nhost=hp-mariadb\npassword=%s\n' "$rk" > /tmp/c.cnf
   n=0
   until mariadb --defaults-extra-file=/tmp/c.cnf --default-character-set=utf8mb4 --init-command="SET SESSION lock_wait_timeout=$HP_LOCK_S" -N -B -e 'SELECT 1' >/dev/null 2>&1; do
     n=$((n+1)); [ "$n" -ge 30 ] && exit 11; sleep 2
@@ -117,7 +118,8 @@ SQL
   sync "$out.tmp"; mv -Tf "$out.tmp" "$out"; sync "$S"
 }
 has_tables() {
-  [ -n "$(q "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA='$1' AND TABLE_TYPE='BASE TABLE' LIMIT 1")" ]
+  hit=$(q "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA='$1' AND TABLE_TYPE='BASE TABLE' LIMIT 1") || exit 11
+  [ -n "$hit" ]
 }
 append_renames() {
   {
@@ -157,7 +159,7 @@ DELIMITER ;
 SQL
   } | run_m
 }
-exists() { [ -n "$(q "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$1'")" ]; }
+exists() { hit=$(q "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$1'") || exit 11; [ -n "$hit" ]; }
 record_gate() {
   if [ ! -f "$S/gate_recorded" ]; then
     rm -rf "$S/gate_kept" "$S/gate_kept.tmp"
@@ -198,7 +200,8 @@ prepare)
   [ -f "$S/dbs" ] && [ ! -L "$S/dbs" ] || exit 81
   validate_dbs_file
   wait_db
-  [ "$(q 'SELECT @@global.event_scheduler')" = OFF ] || exit 80
+  scheduler=$(q 'SELECT @@global.event_scheduler') || exit 11
+  [ "$scheduler" = OFF ] || exit 80
   i=0
   while IFS= read -r db || [ -n "$db" ]; do
     [ -z "$db" ] && continue
@@ -298,7 +301,8 @@ undo)
       i=$((i + 1))
     done < "$S/dbs"
   fi
-  [ -z "$(q "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA LIKE 'hp|_ro|_${HP_H}|_%' ESCAPE '|' AND TABLE_TYPE='BASE TABLE' LIMIT 1")" ] || exit 92
+  left=$(q "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA LIKE 'hp|_ro|_${HP_H}|_%' ESCAPE '|' AND TABLE_TYPE='BASE TABLE' LIMIT 1") || exit 11
+  [ -z "$left" ] || exit 92
   drop_temp_schemas ;;
 finish)
   gate_off
