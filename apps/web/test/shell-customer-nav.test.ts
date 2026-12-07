@@ -193,6 +193,18 @@ describe("the sidebar on the list pages", () => {
     }
   });
 
+  it("leaves the Notifications row out when told so (a support visit), and keeps Account", () => {
+    for (const where of [{}, { siteId: "s1" }, { stackId: "st1" }] as Record<string, string>[]) {
+      params = where;
+      const markup = sidebar(en, { notifications: false });
+      expect(markup).not.toContain("/account/notifications");
+      expect(markup).not.toContain(en.shell.notifications);
+      expect(links(markup).map((l) => l.href)).toContain("/account");
+      expect(markup).toContain(`>${en.shell.account}</p>`);
+    }
+    expect(links(sidebar(en, { notifications: true })).map((l) => l.href)).toContain("/account/notifications");
+  });
+
   it("marks Notifications on its own, and Account on its own", () => {
     pathname = "/account/notifications";
     expect(links(sidebar(en)).filter((l) => l.current).map((l) => l.href)).toEqual(["/account/notifications"]);

@@ -27,15 +27,19 @@ const PAGE_ICONS: Record<keyof Messages["site"]["tabs"], LucideIcon> = {
  *
  * `siteNav` is what each listed site's pages depend on, worked out by the server layout, because the site types may not be read
  * in the browser. `unknownSite` is the answer for a site the list does not hold: no card, and every available type's pages.
+ * `notifications` is false in a support visit: the notifications page sends an administrator out of the visit, so its row is not
+ * offered (the footer's account menu leaves the item out for the same reason).
  */
 export function CustomerSidebarNav({
   apps,
   siteNav,
   unknownSite,
+  notifications = true,
 }: {
   apps: readonly AppLink[];
   siteNav: Readonly<Record<string, SiteNavKind>>;
   unknownSite: SiteNavKind;
+  notifications?: boolean;
 }) {
   const m = useMessages();
   const pathname = usePathname();
@@ -102,9 +106,11 @@ export function CustomerSidebarNav({
       <div role="group" aria-labelledby={accountLabelId}>
         <NavGroupLabel id={accountLabelId}>{m.shell.account}</NavGroupLabel>
         <ul className="space-y-0.5">
-          <li>
-            <NavRow href="/account/notifications" icon={Bell} label={m.shell.notifications} current={isCurrentPath(pathname, "/account/notifications", true)} />
-          </li>
+          {notifications ? (
+            <li>
+              <NavRow href="/account/notifications" icon={Bell} label={m.shell.notifications} current={isCurrentPath(pathname, "/account/notifications", true)} />
+            </li>
+          ) : null}
           <li>
             <NavRow href="/account" icon={UserCog} label={m.shell.account} current={isCurrentPath(pathname, "/account", true)} />
           </li>

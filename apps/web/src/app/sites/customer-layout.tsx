@@ -46,7 +46,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
             />
           }
         >
-          <CustomerSidebarNav apps={apps} siteNav={siteNav} unknownSite={unknownSiteNav(ctx.capabilities)} />
+          <CustomerSidebarNav apps={apps} siteNav={siteNav} unknownSite={unknownSiteNav(ctx.capabilities)} notifications={!ctx.support} />
         </Sidebar>
       }
       breadcrumb={<CustomerBreadcrumb apps={apps} />}

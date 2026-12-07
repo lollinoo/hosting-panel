@@ -374,6 +374,8 @@ describe("customer layout", () => {
     const footer = footerOf(h);
     expect(footer).toContain(en.shell.roleAdmin);
     expect(footer).not.toContain("/account/notifications");
+    expect(h, "the sidebar leaves it out too: it would take the administrator out of the visit").not.toContain('href="/account/notifications"');
+    expect(h).toContain('href="/account"');
     expect(reads(), "a visit reads no stack").toEqual([]);
   });
 
