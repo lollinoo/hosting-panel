@@ -159,3 +159,39 @@ describe("the site target sentence says what the check refuses (#458)", () => {
     expect(siteIssueSentence(en.admin.templates, "VOLUME_TARGET_INVALID")).toContain("system folders");
   });
 });
+
+describe("the size sentences of the template editors and the Compose importer (#487)", () => {
+  /** Every sentence of the template editors' and the importer's copy, by its path in the catalogue. */
+  const sentences = (m: typeof en): [string, string][] => {
+    const walk = (node: unknown, path: string): [string, string][] =>
+      typeof node === "string"
+        ? [[path, node]]
+        : typeof node === "object" && node !== null
+          ? Object.entries(node).flatMap(([key, child]) => walk(child, `${path}.${key}`))
+          : [];
+    return [...walk(m.admin.templates, "templates"), ...walk(m.admin.appTemplates, "appTemplates")];
+  };
+  /** The five sentences that name the source's limit outside the check's own, each with the place it is shown. */
+  const named = (m: typeof en): [string, string][] => [
+    ["the site editor's too-large sentence", m.admin.templates.editor.tooLarge],
+    ["the application editor's too-large sentence", m.admin.appTemplates.editor.tooLarge],
+    ["the application source hint", m.admin.appTemplates.editor.sourceHint],
+    ["the importer's file hint", m.admin.appTemplates.importer.composeHint],
+    ["the importer's too-large sentence", m.admin.appTemplates.importer.tooLarge],
+  ];
+
+  it.each([["en", en], ["it", itMsgs]] as const)("%s: say KiB, the unit of the limit, and never KB", (_locale, m) => {
+    expect(sentences(m).filter(([, text]) => /\bKB\b/.test(text))).toEqual([]);
+  });
+
+  it.each([["en", en], ["it", itMsgs]] as const)("%s: never type the number of a size in the copy, it is filled from the limit", (_locale, m) => {
+    expect(sentences(m).filter(([, text]) => /\d[\d.,]*\s*KiB/.test(text))).toEqual([]);
+  });
+
+  it.each([["en", en], ["it", itMsgs]] as const)("%s: each of the five sentences names {sourceKiB} and nothing else", (_locale, m) => {
+    for (const [what, text] of named(m)) {
+      expect(placeholders(text), what).toEqual(["sourceKiB"]);
+      expect(text, what).toContain("{sourceKiB} KiB");
+    }
+  });
+});
