@@ -1,6 +1,6 @@
 import { chmod, lstat, mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -581,7 +581,7 @@ describe("restore-jobs database script: a failed query is not an empty answer", 
 function runWaitDb(
   key: (dir: string) => string,
   databaseDown = false,
-): { status: number | null; stdout: string; stderr: string; slept: number; connected: number; password: string | null } {
+): { status: number | null; stdout: string; stderr: string; slept: number; connected: number; password: string | null; mode: number | null } {
   const dir = createTempDir();
   const bin = path.join(dir, "bin");
   mkdirSync(bin);
@@ -593,7 +593,8 @@ function runWaitDb(
     { mode: 0o755 },
   );
   writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\necho x >> "${log("slept")}"\n`, { mode: 0o755 });
-  const body = ["set -eu", dbScriptFn("wait_db").replaceAll("/tmp/c.cnf", log("c.cnf")), "wait_db", "printf 'reached\\n'"].join("\n");
+  // umask 022 is the default of a job container: the mode of the option file must not depend on the umask of the test run.
+  const body = ["set -eu", "umask 022", dbScriptFn("wait_db").replaceAll("/tmp/c.cnf", log("c.cnf")), "wait_db", "printf 'reached\\n'"].join("\n");
   const r = spawnSync("sh", ["-c", body], {
     encoding: "utf8",
     env: { PATH: `${bin}:/usr/bin:/bin`, MARIADB_ROOT_FILE: key(dir), HP_LOCK_S: "5", DB_DOWN: databaseDown ? "1" : "" },
@@ -606,12 +607,14 @@ function runWaitDb(
     }
   };
   let password: string | null = null;
+  let mode: number | null = null;
   try {
     password = /^password=(.*)$/m.exec(readFileSync(log("c.cnf"), "utf8"))![1]!;
+    mode = statSync(log("c.cnf")).mode & 0o777;
   } catch {
     // No option file: wait_db never got as far as writing it.
   }
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr, slept: count("slept"), connected: count("connected"), password };
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, slept: count("slept"), connected: count("connected"), password, mode };
 }
 
 describe("restore-jobs database script: a root key that cannot be read stops the step at once", () => {
@@ -639,6 +642,10 @@ describe("restore-jobs database script: a root key that cannot be read stops the
 
   it("reads the key it is given into the option file and connects without waiting", () => {
     expect(runWaitDb(withKey(`${KEY}\n`))).toMatchObject({ status: 0, stdout: "reached\n", stderr: "", slept: 0, connected: 1, password: KEY });
+  });
+
+  it("creates the option file with the root key readable by its owner only, under the default umask of a job container", () => {
+    expect(runWaitDb(withKey(`${KEY}\n`)).mode).toBe(0o600);
   });
 
   it("still waits for a database that does not answer, and then reports it unreachable", () => {
