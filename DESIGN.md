@@ -316,6 +316,10 @@ Status: the radius and the border colour are built in step 1. The control height
 | Between sections | 24 px |
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
+| Label to its field | 6 px: `mb-1.5` on the label in a `FieldRow`, and the help or the error under a field is 6 px too (`mt-1.5`) |
+| Fields across a `FieldRow` | 12 px: `gap-x-3` |
+| Controls in a `Toolbar` | 8 px: `gap-2` |
+| Fields stacked in a form | 16 px: `space-y-4`, what the panel's stacked forms use |
 
 - `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) is kept for `Kbd`, a key chip that is a little tighter than a control on purpose, and for the focus outline of a few text links in pages that are not restyled yet. No other ui component uses it.
 - **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft` (a table row, built in step 2). A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
