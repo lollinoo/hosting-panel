@@ -5,7 +5,9 @@
 //   1. A native `<select>` is made by `NativeSelect`, which gives it the height, the border, the arrow and the focus of a
 //      field. A hand-made one is a field that looks different from the ones beside it.
 //   2. A button in a table cell is made by `RowActions`: one three-dot menu per row, so a row with actions is as tall as
-//      one without and the columns line up. A `Button` or a `buttonVariants(` in a `TableCell` is a button beside the data.
+//      one without and the columns line up. A `Button`, a `buttonVariants(` or a `ConfirmAction` (which draws a `Button`) in a
+//      `TableCell` is a button beside the data. A `ConfirmAction` in a row moves into `RowActions` as an item that starts
+//      `useConfirmAction` (DESIGN.md, "Table").
 //
 // What the scan sees is source text, so it has limits:
 //   - It reads each file, with its comments removed, and does not follow imports. A `TableCell` that a helper component
@@ -53,14 +55,20 @@ const HAND_MADE_SELECT: string[] = [
   "components/customer/site-form.tsx",
 ];
 
-/** Files with a `Button` or `buttonVariants(` in a `TableCell`; each step that moves a table to `RowActions` removes its own. */
+/**
+ * Files with a `Button`, `buttonVariants(` or `ConfirmAction` in a `TableCell`; each step that moves a table to `RowActions`
+ * removes its own. The firewall's blocks table and the Updates page hold `ConfirmAction`s, which their page groups move into
+ * `RowActions` with `useConfirmAction`.
+ */
 const BUTTON_IN_TABLE_CELL: string[] = [
   "app/admin/apps/[stackId]/page.tsx",
   "app/admin/hosts/page.tsx",
+  "app/admin/updates/page.tsx",
   "components/admin/app-template-detail.tsx",
   "components/admin/backup-settings.tsx",
   "components/admin/backup-targets.tsx",
   "components/admin/customer-site-limits.tsx",
+  "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",
   "components/admin/site-template-detail.tsx",
   "components/admin/sites-table.tsx",
@@ -78,12 +86,12 @@ function stripComments(src: string): string {
 
 const HAND_MADE = /<select(?=[\s>])/;
 const CELL = /<TableCell(?:\s[^>]*?)?(?<!\/)>[\s\S]*?<\/TableCell>/g;
-const BUTTON = /<Button(?=[\s/>])|\bbuttonVariants\(/;
+const BUTTON = /<Button(?=[\s/>])|\bbuttonVariants\(|<ConfirmAction(?=[\s/>])/;
 
 /** True when the source has a hand-made `<select>`. */
 const handMadeSelect = (src: string): boolean => HAND_MADE.test(stripComments(src));
 
-/** True when a `TableCell` of the source holds a `Button` or a `buttonVariants(` call. */
+/** True when a `TableCell` of the source holds a `Button`, a `buttonVariants(` call or a `ConfirmAction`. */
 const buttonInTableCell = (src: string): boolean => (stripComments(src).match(CELL) ?? []).some((cell) => BUTTON.test(cell));
 
 function sources(dir: string): string[] {
@@ -155,18 +163,21 @@ describe("a table cell holds no button", () => {
     '<TableCell><Link className={buttonVariants({ variant: "outline" })}>x</Link></TableCell>',
     '<TableCell onClick={() => go()}><Button>x</Button></TableCell>',
     "<TableCell>a</TableCell><TableCell><Button/></TableCell>",
+    "<TableCell><ConfirmAction label={l} /></TableCell>",
+    "<TableCell><ConfirmAction\n  label={l}\n/></TableCell>",
   ])("catches %s", (src) => {
     expect(buttonInTableCell(src)).toBe(true);
   });
   it.each([
     "<TableCell>{name}</TableCell>",
     "<TableCell><RowActions label={l}><RowActionsItem>x</RowActionsItem></RowActions></TableCell>",
-    "<TableCell><ConfirmAction label={l} /></TableCell>",
     "<TableCell />\n<Button>Outside</Button>",
     '<TableCell className="a" />\n<div><Button>Outside</Button></div>\n<TableCell>b</TableCell>',
     "<TableCell>{name}</TableCell>\n<Button>After</Button>",
     "<TableCell>{n}</TableCell>\n// <TableCell><Button>x</Button></TableCell>",
     "<TableCell><ButtonLike /></TableCell>",
+    "<TableCell><ConfirmActionView /></TableCell>",
+    "<TableCell>{useConfirmAction(p).status}</TableCell>",
   ])("lets %s through", (src) => {
     expect(buttonInTableCell(src)).toBe(false);
   });
