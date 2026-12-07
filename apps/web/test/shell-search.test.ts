@@ -11,7 +11,7 @@ import type { AppLink } from "@/components/app-stacks/app-stack-view";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { keyToInput } from "@/lib/terminal-session";
-import type { Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -33,6 +33,8 @@ import {
   nextActive,
   normalise,
   rankItems,
+  rankResult,
+  RESULT_LIMIT,
   type SearchItem,
   type SearchRecords,
 } from "@/components/layout/search-index";
@@ -128,6 +130,30 @@ describe("rankItems", () => {
   it("finds nothing for text it does not contain, and takes a null detail as no text", () => {
     expect(rankItems(all, "zzz")).toEqual([]);
     expect(rankItems([backups], "null")).toEqual([]);
+  });
+});
+
+describe("rankResult", () => {
+  const apps = (n: number) => Array.from({ length: n }, (_, i) => item(`a${i}`, `Shop ${i}`, "applications"));
+
+  it("says the list was cut only when more rows matched than the limit allows, and the limit is 30", () => {
+    expect(RESULT_LIMIT).toBe(30);
+    expect(rankResult(apps(31), "shop")).toMatchObject({ cut: true });
+    expect(rankResult(apps(31), "shop").items).toHaveLength(30);
+    expect(rankResult(apps(30), "shop")).toMatchObject({ cut: false });
+    expect(rankResult(apps(3), "shop")).toMatchObject({ cut: false });
+    expect(rankResult(apps(40), "zzz")).toEqual({ items: [], cut: false });
+    expect(rankResult(apps(8), "shop", 5)).toMatchObject({ cut: true });
+  });
+
+  it("says it for a blank query too, where the groups it lists are more than the limit, and gives the same rows as rankItems", () => {
+    const pages = Array.from({ length: 31 }, (_, i) => item(`p${i}`, `Page ${i}`, "pages"));
+    expect(rankResult(pages, "")).toMatchObject({ cut: true });
+    expect(rankResult([...pages.slice(0, 5), ...apps(26)], "", 30, ["pages", "applications"])).toMatchObject({ cut: true });
+    expect(rankResult([...pages.slice(0, 5), ...apps(25)], "", 30, ["pages", "applications"])).toMatchObject({ cut: false });
+    // Applications are not what a blank administrator query lists, so they do not make it cut.
+    expect(rankResult([...pages.slice(0, 5), ...apps(60)], "")).toMatchObject({ cut: false });
+    expect(rankResult(apps(40), "shop").items).toEqual(rankItems(apps(40), "shop"));
   });
 });
 
@@ -607,6 +633,55 @@ describe("SearchPanel", () => {
     expect(statusOf(panel({ failed: true })).text).toBe("");
   });
 
+  // The last line of the list when it was cut at 30 rows: it says so and asks for more typing. It is text under the listbox, not
+  // a row of it, so the arrow keys and a screen reader's option count never meet it; the live region says it once.
+  it("ends a cut list with a muted line that says only the first 30 are shown, and is not an option", () => {
+    const h = panel({ cut: true });
+    const note = format(en.shell.search.capNote, { count: 30 });
+    expect(note).toContain("30");
+    // The status region (sr-only) holds the same words first; the visible line is the last one.
+    const at = h.lastIndexOf(`>${note}</div>`);
+    expect(at, "the visible line").toBeGreaterThan(h.indexOf(`>${note}</div>`));
+    const open = h.lastIndexOf("<div ", at);
+    const attrs = attrsOf(h.slice(open, at + 1));
+    expect(attrs["aria-hidden"]).toBe("true");
+    expect(attrs.role).toBeUndefined();
+    expect(attrs.class!.split(/\s+/)).toEqual(expect.arrayContaining(["text-caption", "text-muted-2"]));
+    expect(h.match(/role="option"/g)).toHaveLength(3);
+    // It follows the whole list, so it is the last line, and it is not inside the listbox.
+    expect(open).toBeGreaterThan(h.lastIndexOf('role="option"'));
+    expect(h.endsWith(`>${note}</div></div>`)).toBe(true);
+    const listbox = h.indexOf('role="listbox"');
+    const before = h.slice(listbox, open);
+    expect(before.match(/<\/div>/g)!.length, "the listbox is closed before the note").toBe(before.match(/<div/g)!.length + 1);
+  });
+
+  it("says the cut once to a screen reader: in its one status region, with the visible line hidden from it", () => {
+    const h = panel({ cut: true });
+    const note = format(en.shell.search.capNote, { count: 30 });
+    expect(statusOf(h).text).toBe(note);
+    expect(h.split(note)).toHaveLength(3);
+    expect(h.match(/role="status"/g)).toHaveLength(1);
+    expect(h.match(/role="alert"/g)).toBeNull();
+    expect(statusOf(panel({ cut: true, loading: true })).text).toBe(en.shell.search.loading);
+    expect(panel({ cut: true, loading: true })).not.toContain(note);
+  });
+
+  it("says nothing of a cut for a list that was not, and has no note for no rows", () => {
+    expect(panel()).not.toContain(en.shell.search.capNote.slice(0, 12));
+    expect(panel({ cut: false })).toBe(panel());
+    expect(statusOf(panel({ cut: true, items: [], active: -1 })).text).toBe(en.shell.search.empty);
+    expect(panel({ cut: true, items: [], active: -1 })).not.toContain(format(en.shell.search.capNote, { count: 30 }));
+  });
+
+  it("writes the note in Italian, with the same count", () => {
+    const h = panel({ cut: true }, itMsgs);
+    const note = format(itMsgs.shell.search.capNote, { count: 30 });
+    expect(note).toContain("30");
+    expect(note).not.toBe(format(en.shell.search.capNote, { count: 30 }));
+    expect(statusOf(h).text).toBe(note);
+  });
+
   it("says what could not be loaded, as an alert, and still lists the pages", () => {
     const h = panel({ failed: true });
     expect(h).toMatch(new RegExp(`<div [^>]*role="alert"[^>]*>${en.shell.search.recordsError}</div>`));
@@ -1026,6 +1101,25 @@ describe("SearchProvider", () => {
     expect(m.panel().items).toEqual([...PAGES, ...own]);
   });
 
+  it("tells the panel the list was cut only when more than 30 rows matched", () => {
+    const many = Array.from({ length: 31 }, (_, i) => item(`a${i}`, `Shop ${i}`, "applications"));
+    const m = mount({ items: [...PAGES, ...many] });
+    m.open();
+    expect(m.panel().cut).toBe(false);
+    m.panel().onQuery("shop");
+    m.rerender();
+    expect(m.panel().items).toHaveLength(30);
+    expect(m.panel().cut).toBe(true);
+    m.panel().onQuery("shop 3");
+    m.rerender();
+    expect(m.panel().items.length).toBeLessThan(30);
+    expect(m.panel().cut).toBe(false);
+    const few = mount({ items: [...PAGES, ...many.slice(0, 30 - PAGES.length)], blankGroups: ["pages", "applications"] });
+    few.open();
+    expect(few.panel().items).toHaveLength(30);
+    expect(few.panel().cut).toBe(false);
+  });
+
   it("shows only the pages for a blank query, and ranks pages and records for a typed one, grouped", async () => {
     const m = mount({ loadRecords: async () => ({ items: RECORDS, failed: false }) });
     m.open();
@@ -1422,10 +1516,12 @@ describe("the search's files", () => {
 describe("the words", () => {
   it("are the same keys in both languages, with the groups named", () => {
     for (const m of [en, itMsgs]) {
-      expect(Object.keys(m.shell.search).sort()).toEqual(["empty", "groups", "label", "loading", "placeholder", "recordsError", "shortcut"]);
+      expect(Object.keys(m.shell.search).sort()).toEqual(["capNote", "empty", "groups", "label", "loading", "placeholder", "recordsError", "shortcut"]);
       expect(Object.keys(m.shell.search.groups)).toEqual(["pages", "applications", "customers", "users"]);
     }
     expect(en.shell.search).toMatchObject({ label: "Search", placeholder: "Search...", shortcut: "Ctrl K", empty: "Nothing found", loading: "Loading..." });
     expect(itMsgs.shell.search).toMatchObject({ label: "Cerca", placeholder: "Cerca...", shortcut: "Ctrl K", empty: "Nessun risultato", loading: "Caricamento..." });
+    // The count is the limit, written by the panel: both languages leave its place in the sentence.
+    for (const m of [en, itMsgs]) expect(m.shell.search.capNote).toContain("{count}");
   });
 });

@@ -6,9 +6,10 @@ import { Search } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { Kbd } from "@/components/ui/kbd";
+import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
-import { BLANK_GROUPS, byGroup, isSearchShortcut, nextActive, rankItems, type SearchGroup, type SearchItem, type SearchRecords } from "./search-index";
+import { BLANK_GROUPS, byGroup, isSearchShortcut, nextActive, rankResult, RESULT_LIMIT, type SearchGroup, type SearchItem, type SearchRecords } from "./search-index";
 
 /** The id of a row of the list: the input names the active one by it. */
 export const optionId = (listId: string, index: number): string => `${listId}-option-${index}`;
@@ -78,6 +79,8 @@ interface SearchPanelProps {
   active: number;
   loading: boolean;
   failed: boolean;
+  /** The list was cut at the limit: more rows matched than it holds. */
+  cut?: boolean;
   listId: string;
   onQuery: (query: string) => void;
   onKey: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
@@ -86,9 +89,11 @@ interface SearchPanelProps {
 }
 
 /** The inside of the dialog: the field, what is loading or failed, and the rows under their group. */
-export function SearchPanel({ items, query, active, loading, failed, listId, onQuery, onKey, onPick, onHover }: SearchPanelProps) {
+export function SearchPanel({ items, query, active, loading, failed, cut = false, listId, onQuery, onKey, onPick, onHover }: SearchPanelProps) {
   const m = useMessages();
   const t = m.shell.search;
+  // The last line of a list that was cut: it says so and asks for more typing. It is the live region's text and a plain line, not a row.
+  const capNote = !loading && cut && items.length !== 0 ? format(t.capNote, { count: RESULT_LIMIT }) : "";
   const current = items[active];
   // The rows come in the order of their groups, so a group is a run of rows with the same one.
   const runs: { group: SearchItem["group"]; rows: { item: SearchItem; index: number }[] }[] = [];
@@ -117,7 +122,7 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
       />
       {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. */}
       <div role="status" className="sr-only">
-        {loading ? t.loading : items.length === 0 ? t.empty : ""}
+        {loading ? t.loading : items.length === 0 ? t.empty : capNote}
       </div>
       {loading ? (
         <div aria-hidden="true" className="px-4 py-2 text-body text-muted-2">
@@ -155,6 +160,11 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
       {!loading && items.length === 0 ? (
         <div aria-hidden="true" className="px-4 py-6 text-center text-body text-muted-2">
           {t.empty}
+        </div>
+      ) : null}
+      {capNote !== "" ? (
+        <div aria-hidden="true" className="border-t px-4 py-2 text-caption text-muted-2">
+          {capNote}
         </div>
       ) : null}
     </div>
@@ -238,7 +248,8 @@ export function SearchProvider({
     return () => window.removeEventListener("keydown", handler);
   }, [show]);
 
-  const shown = useMemo(() => byGroup(rankItems([...items, ...(records?.items ?? [])], query, undefined, blankGroups)), [items, records, query, blankGroups]);
+  const ranked = useMemo(() => rankResult([...items, ...(records?.items ?? [])], query, RESULT_LIMIT, blankGroups), [items, records, query, blankGroups]);
+  const shown = useMemo(() => byGroup(ranked.items), [ranked]);
   const row = shown.length === 0 ? -1 : Math.min(active, shown.length - 1);
 
   const pick = (item: SearchItem) => {
@@ -296,6 +307,7 @@ export function SearchProvider({
             active={row}
             loading={loading}
             failed={!loading && (records?.failed ?? false)}
+            cut={ranked.cut}
             listId={listId}
             onQuery={(next) => {
               setQuery(next);
