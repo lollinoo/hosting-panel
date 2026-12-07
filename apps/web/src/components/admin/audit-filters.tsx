@@ -2,12 +2,15 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Search, Filter } from "lucide-react";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useMessages } from "@/i18n/provider";
 import { auditHref, isoToLocalInput, type AuditFilters as Filters } from "@/lib/admin-address";
+
+const Apply = ACTION_ICON.filter;
+const Clear = ACTION_ICON.clear;
 
 // datetime-local → ISO in the browser's own zone; a value the browser cannot read goes as is, the API refuses it.
 const toIso = (v: string) => {
@@ -15,7 +18,20 @@ const toIso = (v: string) => {
   return v && !Number.isNaN(d.getTime()) ? d.toISOString() : v;
 };
 
-/** Audit filters; Apply and Clear start again from the first page. */
+/** One field of the row: its label above, then its control. The row aligns them on the bottom, so the controls share a line. */
+function Field({ id, label, className, children }: { id: string; label: string; className?: string; children: React.ReactNode }) {
+  return (
+    <div className={`flex min-w-0 flex-col gap-1.5 ${className ?? ""}`}>
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Audit filters; Apply and Clear start again from the first page. Every field has its label above, so all the controls sit on
+ * one line, 34 px each; the row wraps on a narrow screen and the labels stay above their fields.
+ */
 export function AuditFilters({ initial }: { initial: Filters }) {
   const t = useMessages().admin.audit;
   const router = useRouter();
@@ -35,29 +51,27 @@ export function AuditFilters({ initial }: { initial: Filters }) {
   };
 
   return (
-    <form onSubmit={apply} className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-end">
-      <div className="relative flex-1">
-        <Search aria-hidden className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-        <Input aria-label={t.filterOrg} placeholder={t.filterOrg} value={org} onChange={(e) => setOrg(e.target.value)} className="pl-8 text-xs" />
-      </div>
-      <div className="relative flex-1">
-        <Filter aria-hidden className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-        <Input aria-label={t.filterAction} placeholder={t.filterAction} value={action} onChange={(e) => setAction(e.target.value)} className="pl-8 text-xs" />
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="audit-from">{t.from}</Label>
-        <Input id="audit-from" type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} className="text-xs" />
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="audit-to">{t.to}</Label>
-        <Input id="audit-to" type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} className="text-xs" />
-      </div>
-      <div className="flex gap-2">
-        <Button type="submit" size="sm">
-          {t.apply}
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => router.push("/admin/audit")}>
+    <form onSubmit={apply} className="flex flex-wrap items-end gap-3">
+      <Field id="audit-org" label={t.orgLabel} className="w-full min-w-48 sm:w-auto sm:flex-1">
+        <Input id="audit-org" placeholder={t.filterOrg} value={org} onChange={(e) => setOrg(e.target.value)} />
+      </Field>
+      <Field id="audit-action" label={t.actionLabel} className="w-full min-w-48 sm:w-auto sm:flex-1">
+        <Input id="audit-action" placeholder={t.filterAction} value={action} onChange={(e) => setAction(e.target.value)} />
+      </Field>
+      <Field id="audit-from" label={t.from} className="w-full sm:w-auto">
+        <Input id="audit-from" type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />
+      </Field>
+      <Field id="audit-to" label={t.to} className="w-full sm:w-auto">
+        <Input id="audit-to" type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
+      </Field>
+      <div className="flex w-full items-center gap-2 sm:w-auto">
+        <Button type="button" variant="outline" onClick={() => router.push("/admin/audit")}>
+          <Clear aria-hidden />
           {t.clear}
+        </Button>
+        <Button type="submit">
+          <Apply aria-hidden />
+          {t.apply}
         </Button>
       </div>
     </form>

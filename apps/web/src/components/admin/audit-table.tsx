@@ -1,76 +1,110 @@
 "use client";
 
-import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableHead,
-  TableRow,
-  TableCell,
-} from "@/components/ui/table";
-import { Tag } from "@/components/ui/badge";
+import * as React from "react";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { LogView } from "@/components/ui/log-view";
+import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
+import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from "@/components/ui/table";
+import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { auditWord } from "@/lib/audit-text";
 import type { AuditEventDto } from "@hosting-panel/contracts";
 
 export interface AuditTableProps {
   initialEvents: AuditEventDto[];
 }
 
+/** A word first and the code or id under it, in the secondary type: the pattern of every record column (DESIGN.md "Record column"). */
+function Words({ word, code }: { word: React.ReactNode; code?: string | null }) {
+  return (
+    <>
+      <div className="text-foreground">{word}</div>
+      {code ? <div className="break-all font-mono text-caption text-muted-foreground">{code}</div> : null}
+    </>
+  );
+}
+
 export function AuditTable({ initialEvents }: AuditTableProps) {
   const m = useMessages();
   const t = m.admin.audit;
+  const [open, setOpen] = React.useState<AuditEventDto | null>(null);
+
+  if (initialEvents.length === 0) {
+    return (
+      <div className="p-5">
+        <EmptyState title={t.empty} />
+      </div>
+    );
+  }
+
+  // A date is written in the browser's zone and the server's differs: the text is the one thing allowed to differ at hydration.
+  const when = (iso: string) => (
+    <time dateTime={iso} suppressHydrationWarning>
+      {new Date(iso).toLocaleString(m.common.dateLocale)}
+    </time>
+  );
+  const phrase = (code: string) => auditWord(t.actions, code);
+  const actor = (e: AuditEventDto) => (e.actorId ? <Words word={<span className="font-mono">{e.actorId}</span>} /> : <Words word={t.system} />);
 
   return (
-    <div className="rounded-lg border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t.colTime}</TableHead>
-              <TableHead>{t.colActor}</TableHead>
-              <TableHead>{t.colAction}</TableHead>
-              <TableHead>{t.colOrg}</TableHead>
-              <TableHead>{t.colTarget}</TableHead>
-              <TableHead>{t.colDetails}</TableHead>
+    <>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t.colAction}</TableHead>
+            <TableHead className="hidden sm:table-cell">{t.colActor}</TableHead>
+            <TableHead className="hidden md:table-cell">{t.colOrg}</TableHead>
+            <TableHead className="hidden md:table-cell">{t.colTarget}</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">{t.colTime}</TableHead>
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {initialEvents.map((event) => (
+            <TableRow key={event.id}>
+              <TableCell>
+                <Words word={<span className="font-medium">{phrase(event.action)}</span>} code={event.action} />
+                <div className="mt-1 text-caption text-muted-foreground tabular-nums sm:hidden">{when(event.timestamp)}</div>
+              </TableCell>
+              <TableCell className="hidden sm:table-cell">{actor(event)}</TableCell>
+              <TableCell className="hidden font-mono text-caption md:table-cell">
+                {event.organizationId || <span className="text-muted-foreground">–</span>}
+              </TableCell>
+              <TableCell className="hidden md:table-cell">
+                <Words word={auditWord(t.targets, event.targetType)} code={event.targetId} />
+              </TableCell>
+              <TableCell className="hidden whitespace-nowrap text-right tabular-nums text-muted-foreground sm:table-cell">{when(event.timestamp)}</TableCell>
+              <TableCell className="w-12 text-right">
+                <RowActions label={format(t.actionsFor, { name: phrase(event.action) })}>
+                  <RowActionsItem icon={ACTION_ICON.details} onSelect={() => setOpen(event)}>
+                    {t.showDetails}
+                  </RowActionsItem>
+                </RowActions>
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {initialEvents.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={6} className="text-center py-6 text-muted-foreground text-xs">
-                  {t.empty}
-                </TableCell>
-              </TableRow>
-            ) : (
-              initialEvents.map((event) => (
-                <TableRow key={event.id}>
-                  <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
-                    {new Date(event.timestamp).toLocaleString(m.common.dateLocale)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    <div className="font-medium">{event.actorId || t.system}</div>
-                    <Tag>
-                      {event.actorType}
-                    </Tag>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs font-semibold">
-                    <Tag>
-                      {event.action}
-                    </Tag>
-                  </TableCell>
-                  <TableCell className="text-xs font-mono">
-                    {event.organizationId || "-"}
-                  </TableCell>
-                  <TableCell className="text-xs font-mono text-muted-foreground">
-                    {event.targetType}: {event.targetId || "-"}
-                  </TableCell>
-                  <TableCell className="text-xs font-mono max-w-xs truncate text-muted-foreground">
-                    {JSON.stringify(event.details)}
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-    </div>
+          ))}
+        </TableBody>
+      </Table>
+
+      <Dialog open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
+        <DialogContent className="sm:max-w-2xl" onCloseAutoFocus={returnFocusToRowActions}>
+          <DialogHeader>
+            <DialogTitle>{open ? phrase(open.action) : ""}</DialogTitle>
+            <DialogDescription>{open ? open.action : ""}</DialogDescription>
+          </DialogHeader>
+          {open && <LogView label={t.detailsLabel} lines={JSON.stringify(open.details, null, 2).split("\n")} />}
+          <DialogFooter>
+            <Button type="button" onClick={() => setOpen(null)}>
+              {t.close}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

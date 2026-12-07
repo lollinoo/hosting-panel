@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerAudit } from "@/lib/server-api";
@@ -6,17 +5,13 @@ import { AUDIT_TRAIL_MAX, auditHref, parseTrail, type AuditFilters as Filters } 
 import { AuditTable } from "@/components/admin/audit-table";
 import { AuditFilters } from "@/components/admin/audit-filters";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-} from "@/components/ui/card";
-import { ShieldCheck } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { Pager } from "@/components/ui/pager";
+import { Panel } from "@/components/ui/panel";
+import { pageTitle } from "@/lib/page-title";
 
 export const dynamic = "force-dynamic";
+export const generateMetadata = () => pageTitle((m) => m.admin.audit.title);
 
 type Search = Record<string, string | string[] | undefined>;
 const one = (v: string | string[] | undefined) => (typeof v === "string" && v ? v : undefined);
@@ -38,50 +33,32 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-        </div>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-2">
-            <ShieldCheck aria-hidden className="h-4 w-4 text-emerald-600" />
-            <CardTitle className="text-base">{t.cardTitle}</CardTitle>
-          </div>
-          <CardDescription className="text-xs">{t.cardHint}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+      <PageHeader title={t.title} subtitle={t.subtitle} />
+      <Panel title={t.cardTitle} description={t.cardHint}>
+        <div className="p-5">
           <AuditFilters key={JSON.stringify(filters)} initial={filters} />
-          {result.ok ? (
-            <>
+        </div>
+        {result.ok ? (
+          <>
+            <div className="border-t">
               <AuditTable initialEvents={result.data} />
-              <nav aria-label={t.pages} className="flex items-center justify-between gap-3 text-xs">
-                <span>{format(t.pageOf, { n: trail.length + 1 })}</span>
-                <div className="flex gap-2">
-                  {trail.length > 0 && (
-                    <Button asChild size="sm" variant="outline">
-                      <Link href={auditHref(filters, trail.slice(0, -1))}>{t.previous}</Link>
-                    </Button>
-                  )}
-                  {next && !atLimit && (
-                    <Button asChild size="sm" variant="outline">
-                      <Link href={auditHref(filters, [...trail, next])}>{t.next}</Link>
-                    </Button>
-                  )}
-                </div>
-              </nav>
-              {next && atLimit && <p className="text-xs text-muted-foreground">{t.narrow}</p>}
-            </>
-          ) : (
+            </div>
+            <Pager
+              label={t.pages}
+              page={format(t.pageOf, { n: trail.length + 1 })}
+              previous={trail.length > 0 ? { href: auditHref(filters, trail.slice(0, -1)), label: t.previous } : undefined}
+              next={next && !atLimit ? { href: auditHref(filters, [...trail, next]), label: t.next } : undefined}
+            />
+            {next && atLimit && <p className="px-5 pb-4 text-caption text-muted-foreground">{t.narrow}</p>}
+          </>
+        ) : (
+          <div className="border-t p-5">
             <Alert variant="destructive" role="alert">
               <AlertDescription>{result.status === 400 ? t.filtersInvalid : t.loadFailed}</AlertDescription>
             </Alert>
-          )}
-        </CardContent>
-      </Card>
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }
