@@ -56,9 +56,9 @@ vi.mock("@/components/admin/create-customer-dialog", async () => {
 import { DELETE as removeRoute } from "@/app/api/admin/customer-account/[organizationId]/route";
 import AdminUsersPage from "@/app/admin/users/page";
 import { CustomerSiteLimits, type SiteLimitCustomer } from "@/components/admin/customer-site-limits";
-import { Button } from "@/components/ui/button";
+import { callHooks as menuHooks, menusOf } from "./menu-helpers";
 import { Dialog } from "@/components/ui/dialog";
-import { RemoveCustomerButton, RemoveCustomerForm } from "@/components/admin/remove-customer-dialog";
+import { RemoveCustomerDialog, RemoveCustomerForm } from "@/components/admin/remove-customer-dialog";
 import { customerNameMatches, removeCustomerErrorMessage } from "@/lib/customer-removal";
 
 const locales = [
@@ -152,9 +152,9 @@ describe("CustomerSiteLimits", () => {
   it("offers to remove each customer, naming it, in both languages", () => {
     for (const [locale, m] of locales) {
       const t = m.admin.customerRemoval;
-      const out = html(m, createElement(CustomerSiteLimits, { customers: [HOTEL], csrfToken: "csrf" }), locale);
-      expect(out).toContain(`aria-label="${format(t.actionAria, { name: NAME })}"`);
-      expect(out).toContain(`>${t.action}</button>`);
+      const menu = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [HOTEL], csrfToken: "csrf" }, m).tree)[0]!;
+      expect(menu.label).toBe(format(m.admin.sites.customers.actionsFor, { name: NAME }));
+      expect(menu.items.map((i) => i.label)).toContain(t.action);
     }
   });
 });
@@ -188,10 +188,10 @@ const els = (node: unknown): El[] => {
   return [node as El, ...els((node.props as Record<string, unknown>).children)];
 };
 
-describe("RemoveCustomerButton", () => {
-  const OPEN = 0;
+describe("RemoveCustomerDialog", () => {
+  const onOpenChange = vi.fn();
   const confirmOf = (m: Messages, state: Record<number, unknown>) => {
-    const { tree, sets } = callHooks(RemoveCustomerButton, { customer: HOTEL, csrfToken: "csrf" }, m, state);
+    const { tree, sets } = callHooks(RemoveCustomerDialog, { customer: HOTEL, csrfToken: "csrf", open: true, onOpenChange }, m, state);
     const form = els(tree).find((e) => e.type === RemoveCustomerForm);
     return { sets, onConfirm: form?.props.onConfirm as ((name: string) => Promise<string | null>) | undefined };
   };
@@ -199,45 +199,50 @@ describe("RemoveCustomerButton", () => {
   beforeEach(() => {
     keyedSend.mockReset();
     refresh.mockClear();
+    onOpenChange.mockClear();
   });
 
   it("sends the typed name to the customer's route, then closes and refreshes the page", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    const { sets, onConfirm } = confirmOf(en, { [OPEN]: true });
+    const { sets, onConfirm } = confirmOf(en, {});
     expect(await onConfirm!(NAME)).toBeNull();
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", `remove-customer:org_hotel:${NAME}`, "DELETE", "/api/admin/customer-account/org_hotel", {
       confirmName: NAME,
     });
-    expect(sets).toContainEqual([OPEN, false]);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("answers a refusal with the sentence of its reason, in the language of the page, and stays open", async () => {
     for (const [, m] of locales) {
       keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "has_sites" });
-      const { sets, onConfirm } = confirmOf(m, { [OPEN]: true });
+      const { sets, onConfirm } = confirmOf(m, {});
       expect(await onConfirm!(NAME)).toBe(m.admin.customerRemoval.blocked.has_sites);
-      expect(sets).not.toContainEqual([OPEN, false]);
+      expect(onOpenChange).not.toHaveBeenCalled();
       expect(refresh).not.toHaveBeenCalled();
     }
   });
 
   it("a customer that is already gone, or a refusal without a reason, gets the sentence of its code", async () => {
     keyedSend.mockResolvedValueOnce({ ok: false, code: "NOT_FOUND" });
-    expect(await confirmOf(en, { [OPEN]: true }).onConfirm!(NAME)).toBe(en.admin.customerRemoval.gone);
+    expect(await confirmOf(en, {}).onConfirm!(NAME)).toBe(en.admin.customerRemoval.gone);
     keyedSend.mockResolvedValueOnce({ ok: false, code: "" });
-    expect(await confirmOf(itMsgs, { [OPEN]: true }).onConfirm!(NAME)).toBe(itMsgs.errors.generic);
+    expect(await confirmOf(itMsgs, {}).onConfirm!(NAME)).toBe(itMsgs.errors.generic);
   });
 
-  it("the button opens the dialog, which starts closed", async () => {
-    const { tree, sets } = callHooks(RemoveCustomerButton, { customer: HOTEL, csrfToken: "csrf" }, en);
-    const nodes = els(tree);
-    expect(nodes.find((e) => e.type === Dialog)!.props.open).toBe(false);
-    const button = nodes.find((e) => e.type === Button)!;
-    expect(button.props["aria-label"]).toBe(format(en.admin.customerRemoval.actionAria, { name: NAME }));
-    (button.props.onClick as () => void)();
-    expect(sets).toContainEqual([OPEN, true]);
+  it("is closed while the caller says so, and the removal is an item of the customer's menu that opens it", () => {
+    const closed = callHooks(RemoveCustomerDialog, { customer: HOTEL, csrfToken: "csrf", open: false, onOpenChange }, en);
+    expect(els(closed.tree).find((e) => e.type === Dialog)!.props.open).toBe(false);
+    for (const [, m] of locales) {
+      const { tree, sets } = menuHooks(CustomerSiteLimits as never, { customers: [HOTEL], csrfToken: "csrf" }, m);
+      const menu = menusOf(tree)[0]!;
+      const item = menu.items.filter((i) => !i.separator).at(-1)!;
+      expect(item.label).toBe(m.admin.customerRemoval.action);
+      expect(item.tone).toBe("destructive");
+      item.onSelect!();
+      expect(sets).toContainEqual([8, HOTEL]);
+    }
     expect(keyedSend).not.toHaveBeenCalled();
   });
 });
