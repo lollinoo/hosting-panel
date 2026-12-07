@@ -354,6 +354,32 @@ describe("rendered values", () => {
     ]);
   });
 
+  /** The fixture with its images on a public registry, so that a new source passes the registry rule. */
+  const publicSource = (mode: string): string =>
+    edit(withParameters(stringParameter("mode", mode)), '"${worker_count}"]', '"${worker_count}", "${mode}"]').replaceAll("registry.example.invalid/", "ghcr.io/");
+  const publicOptions = {
+    allowlist: ALLOWLIST.map((entry) => ({ ...entry, repository: entry.repository.replace("registry.example.invalid/", "ghcr.io/") })),
+  };
+
+  it.each(["bash5", "/bin/busybox.static", "sh.exe", "pwsh", "nu"])(
+    "refuses the default %j (a versioned or a missing shell) of a source written now, and keeps the stored rule for a stored one",
+    (value) => {
+      const source = publicSource(value);
+      expect(previewAppTemplateSource(source, publicOptions).ok).toBe(true);
+      const result = previewAppTemplateSource(source, { ...publicOptions, newVersion: true });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(summary(result.errors)).toEqual([{ path: "parameters.mode", code: "PARAM_VALUE_ARGV_UNSAFE", reason: "STACK_PARAMETER_INVALID" }]);
+    },
+  );
+
+  it("renders the customer value of a stored version that names a versioned shell, as before (issue #457)", () => {
+    expect(planOf({ source: argvSource, parameters: [{ key: "mode", value: "bash5" }] }).components[1]?.argv).toEqual(["serve", "--workers", "2", "bash5"]);
+  });
+
+  it.each(["shasum", "bashful-tool", "envoy", "nuxt", "rclone", "python3"])("accepts the default %j of a source written now", (value) => {
+    expect(previewAppTemplateSource(publicSource(value), { ...publicOptions, newVersion: true }).ok).toBe(true);
+  });
+
   it.each(["docker.sock", "169.254.169.254"])("refuses the enum option %j as a whole argument", (value) => {
     const source = edit(
       withParameters('  - key: target\n    label: Target\n    type: enum\n    options: ["local", "docker.sock", "169.254.169.254"]\n    default: local\n    customer: true\n'),
