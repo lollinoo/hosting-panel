@@ -25,7 +25,6 @@ const ALLOWLIST = [
   "components/admin/customer-app-limit.tsx",
   "components/admin/customer-resource-limits.tsx",
   "components/admin/customer-site-limits.tsx",
-  "components/app-stacks/app-stack-list.tsx",
   "components/customer/site-databases.tsx",
   "components/customer/site-progress.tsx",
 ];

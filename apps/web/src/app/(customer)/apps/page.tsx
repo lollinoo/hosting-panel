@@ -2,12 +2,19 @@ import Link from "next/link";
 import { AppStackList } from "@/components/app-stacks/app-stack-list";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { LoadError } from "@/components/shared/load-error";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getAppStacks, getSiteAddresses } from "@/lib/customer-reads";
 import { getCustomerContext, getSites } from "@/app/(customer)/sites/data";
+
+const Add = ACTION_ICON.add;
+
+export const generateMetadata = () => pageTitle((m) => m.apps.nav);
 
 export default async function AppsPage() {
   const ctx = await getCustomerContext();
@@ -25,12 +32,17 @@ export default async function AppsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold tracking-tight">{ctx.support ? m.apps.nav : m.apps.list.title}</h1>
-        <Button asChild>
-          <Link href="/apps/new">{m.apps.list.create}</Link>
-        </Button>
-      </div>
+      <PageHeader
+        title={ctx.support ? m.apps.nav : m.apps.list.title}
+        actions={
+          <Button asChild>
+            <Link href="/apps/new">
+              <Add aria-hidden="true" />
+              {m.apps.list.create}
+            </Link>
+          </Button>
+        }
+      />
       {partial && (
         <Alert variant="warning" role="alert">
           <AlertDescription>{m.apps.list.partial}</AlertDescription>
