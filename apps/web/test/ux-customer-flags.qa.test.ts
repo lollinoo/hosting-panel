@@ -128,7 +128,8 @@ const hrefs = (h: string) => [...h.matchAll(/<a[^>]*href="([^"]*)"[^>]*>/g)].map
 const content = (h: string) => hrefs(h).filter((x) => x !== "#main" && x !== "/apps" && x !== "/account" && x !== "/account/notifications");
 /** The first link to the list of applications: the sidebar's row (or its way back), whole. */
 const firstApps = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0];
-const entry = (h: string, labels = en) => firstApps(h)?.replace(/<[^>]*>/g, "") === labels.shell.yourSites;
+/** Whether the entry reads as it should: «Your applications», and «Applications» during a support visit (the list is the customer's, not the person's). */
+const entry = (h: string, labels = en, inVisit = false) => firstApps(h)?.replace(/<[^>]*>/g, "") === (inVisit ? labels.apps.nav : labels.shell.yourSites);
 /** What the switcher says: the visited customer in a visit, else the first membership's customer, else the product's name. */
 const nameIn = (cell: Cell) => (cell === customer ? meOf().memberships[0]?.organizationName : visit.organizationName) || en.shell.productName;
 /** The switcher's mark is hidden from assistive technology and is not inside a link (it was the logo, a link home, before). */
@@ -232,7 +233,7 @@ describe.each([
     expect(h).toContain("<p>child-page</p>");
     expect(h).not.toContain(en.shell.loadErrorTitle);
     expect(markIsNotALink(h, nameIn(cell))).toBe(true);
-    expect(entry(h)).toBe(true);
+    expect(entry(h, en, inVisit)).toBe(true);
     // the breadcrumb's last crumb is current too: the row is checked on its own opening tag
     expect(firstApps(h)!.match(/^<a[^>]*>/)![0]).toContain('aria-current="page"');
     // the switcher: the one WordPress site, then «New application»; no stack link, no other address
@@ -279,11 +280,11 @@ describe.each([
 });
 
 describe("the layout in Italian, flag off and in a visit", () => {
-  it.each(cells.filter(([, x]) => x.caps === undefined || x.caps.applicationStacksAvailable !== true))("%s → «Le tue applicazioni», no notice text", async (_label, { cell, caps }) => {
+  it.each(cells.filter(([, x]) => x.caps === undefined || x.caps.applicationStacksAvailable !== true))("%s → «Le tue applicazioni» («Applicazioni» in a visit), no notice text", async (_label, { cell, caps }) => {
     nav.lang = "it";
     cell.setup(caps);
     const h = html(await CustomerLayout({ children: null }), "it");
-    expect(entry(h, itMsgs)).toBe(true);
+    expect(entry(h, itMsgs, cell !== customer)).toBe(true);
     for (const t of noticeTexts(itMsgs)) expect(h).not.toContain(t);
     expect(h).toContain(itMsgs.shell.newSite);
     expect(appReads()).toEqual([]);

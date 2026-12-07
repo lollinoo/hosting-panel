@@ -158,7 +158,8 @@ describe("navigation entry", () => {
       fetchUpstream.mockClear();
       mockData.getCustomerContext.mockResolvedValue(context(over));
       const h = html(await AppsLayout({ children: null }));
-      expect(appsLink(h).text, JSON.stringify(over)).toBe(en.shell.yourSites);
+      // a visit is to the customer's applications, not "yours": the list reads «Applications» there
+      expect(appsLink(h).text, JSON.stringify(over)).toBe("support" in over ? en.apps.nav : en.shell.yourSites);
       expect(appsLink(h).tag, JSON.stringify(over)).toContain('aria-current="page"');
       expect(appReads(), JSON.stringify(over)).toEqual([]);
     }
