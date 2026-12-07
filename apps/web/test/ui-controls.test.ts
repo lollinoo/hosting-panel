@@ -207,6 +207,16 @@ describe("the select", () => {
     expect(trigger).not.toContain("ring-offset");
   });
 
+  it("draws its chevron in the muted-2 token, the colour NativeSelect's chevron has, with no opacity of its own", () => {
+    // Two selects side by side showed two greys: `opacity-50` on the foreground against `muted-2`. One token for both.
+    const icon = source.slice(source.indexOf("<SelectPrimitive.Icon"), source.indexOf("</SelectPrimitive.Icon>"));
+    expect(icon).toContain("<ChevronDown");
+    expect(icon).toContain("text-muted-2");
+    expect(icon).not.toContain("opacity-50");
+    const native = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/native-select.tsx"), "utf-8");
+    expect(native.slice(native.indexOf("<ChevronDown"))).toContain("text-muted-2");
+  });
+
   it("has content that is the menu recipe: a bordered surface with the one shadow a menu may carry", () => {
     const content = part("<SelectPrimitive.Content");
     for (const token of ["rounded-lg", "border", "bg-surface", "text-foreground", "shadow-md"]) expect(content, token).toContain(token);
