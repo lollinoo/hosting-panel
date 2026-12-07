@@ -122,9 +122,29 @@ describe("the frame and its title bar", () => {
     expect(open).toMatch(/<span class="flex flex-wrap gap-1\.5">/);
   });
 
+  it.each(locales)("draws the frame dark in both themes, in the mockup's type, and the footer as a bar like the title bar (%s)", (_l, m) => {
+    const page = site(m, { 0: "open", 3: SESSION });
+    const frame = /<section [^>]*class="([^"]+)"/.exec(page)![1]!.split(" ");
+    // color-scheme dark, so the scrollbars are dark under a light page too.
+    expect(frame).toContain("scheme-dark");
+    expect(frame).toContain("text-[13.5px]");
+    expect(frame).toContain("leading-[1.55]");
+    // The footer is the last block of the frame and has the title bar's ground.
+    const footer = /<div class="([^"]*)"><p id="terminal-input-hint">/.exec(page)![1]!.split(" ");
+    expect(footer).toEqual(expect.arrayContaining(["border-t", "border-term-border", "bg-term-chrome", "text-xs", "text-term-dim"]));
+    const title = /<div class="([^"]*bg-term-chrome[^"]*)"><span class="inline-flex/.exec(page)![1]!.split(" ");
+    expect(title).toContain("bg-term-chrome");
+    // The sentence that says why a session ended is in that bar too, as the alert.
+    const ended = site(m, { 0: "ended", 3: SESSION, 2: m.admin.terminal.ended.closed });
+    expect(ended).toMatch(new RegExp(`<div class="[^"]*bg-term-chrome[^"]*"><p role="alert" class="text-term-1">${m.admin.terminal.ended.closed}</p></div></section>$`));
+  });
+
   it("gives a focus outline to the frame when anything inside it has focus, and to each control", () => {
     expect(SOURCE).toContain("focus-within:outline-2");
     expect(SOURCE).toContain("focus-within:outline-term-4");
+    // Inside the frame's edge, so it lies on the chrome and the ground in both themes and never on the page (1.93:1 in the light theme).
+    expect(SOURCE).toContain("focus-within:-outline-offset-2");
+    expect(SOURCE).not.toMatch(/(?<!-)focus-within:outline-offset/);
     const buttons = SOURCE.match(/const BUTTON = "([^"]+)"/)![1]!;
     expect(buttons).toContain("focus-visible:outline-2");
     // The code field and its button have a visible focus too.

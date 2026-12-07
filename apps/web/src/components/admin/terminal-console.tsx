@@ -287,7 +287,7 @@ export function TerminalConsole({ siteId, component, csrfToken, subject }: Termi
   return (
     <section
       aria-label={format(t.frameLabel, { place: subject.place })}
-      className="overflow-hidden rounded-lg border border-term-border bg-term-ground font-mono text-[13px] leading-[1.5] text-term-text focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-term-4"
+      className="scheme-dark overflow-hidden rounded-lg border border-term-border bg-term-ground font-mono text-[13.5px] leading-[1.55] text-term-text focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-term-4"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-term-border bg-term-chrome px-3 py-2 text-[12.5px]">
         <span className="inline-flex items-center gap-1.5">
@@ -388,7 +388,7 @@ export function TerminalConsole({ siteId, component, csrfToken, subject }: Termi
           </form>
         </div>
       )}
-      <div className="border-t border-term-border px-3 py-2 text-xs text-term-dim">
+      <div className="border-t border-term-border bg-term-chrome px-3 py-2 text-xs text-term-dim">
         {problem === null ? (
           <p id="terminal-input-hint">
             {t.hintKeys} {t.hintLine}
