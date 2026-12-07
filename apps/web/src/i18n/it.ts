@@ -2288,6 +2288,7 @@ export const it = {
         builtIn: "Di sistema",
       },
       detail: {
+        detailsTitle: "Dettagli",
         versionsTitle: "Versioni",
         sitesTotal: "{count} applicazioni usano questo modello",
         default: "Predefinita",
@@ -2296,6 +2297,8 @@ export const it = {
         newVersion: "Nuova versione",
         duplicate: "Duplica",
         enabledLabel: "Offri ai clienti",
+        withdraw: "Non offrire più",
+        actionsFor: "Azioni per {name}",
         enabledHint: "I clienti lo vedono quando creano un'applicazione. Quelle già create non cambiano.",
         editDetails: "Modifica nome e descrizione",
         name: "Nome",

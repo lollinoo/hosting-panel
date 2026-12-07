@@ -22,6 +22,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...args: unknown[]) => getRequestLocale(...args) }));
+vi.mock("@/lib/branding", () => ({ getBranding: async () => ({ name: "Studio Rossi", accent: "blue" }) }));
 vi.mock("@/lib/keyed-send", () => ({ keyedSend: (...a: unknown[]) => keyedSend(...a) }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
@@ -36,12 +37,13 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AdminTemplatesPage from "@/app/admin/templates/page";
-import AdminTemplatePage from "@/app/admin/templates/[templateId]/page";
+import AdminTemplatePage, { generateMetadata } from "@/app/admin/templates/[templateId]/page";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { groupByModule, templateStatusKeys } from "@/components/admin/site-template-list";
 import { SiteTemplateDetail, canArchive } from "@/components/admin/site-template-detail";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 
 const NOW = "2026-11-21T10:00:00.000Z";
 
@@ -127,70 +129,182 @@ describe("canArchive", () => {
 describe("SiteTemplateDetail", () => {
   const mount = (template: AdminSiteTemplateDetailDto, m: Messages = en, locale: "en" | "it" = "en") =>
     html(m, createElement(SiteTemplateDetail, { template, csrfToken: "csrf" }), locale);
+  const tree = (template: AdminSiteTemplateDetailDto, m: Messages = en) => callHooks(SiteTemplateDetail, { template, csrfToken: "csrf" }, m).tree;
+  /** The items of the three-dot menu of each version's row, by the row's label, as [label, href, onSelect]. */
+  const rowItems = (template: AdminSiteTemplateDetailDto, m: Messages = en) =>
+    Object.fromEntries(
+      els(tree(template, m))
+        .filter((e) => e.type === RowActions)
+        .map((row) => [
+          row.props.label as string,
+          els(row.props.children)
+            .filter((e) => e.type === RowActionsItem)
+            .map((i) => ({ label: textOf(i), href: i.props.href as string | undefined, onSelect: i.props.onSelect as (() => void) | undefined })),
+        ]),
+    );
 
-  it("shows the switch, the total of sites and the actions of a custom template", () => {
+  it("opens with the page header: the name as the one h1, its states beside it, the description under it", () => {
+    for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
+      const out = mount(detail(CUSTOM), m, locale);
+      expect(out.match(/<h1/g)).toHaveLength(1);
+      expect(out).toMatch(/^<div class="space-y-6"><header /);
+      expect(out).toMatch(/<h1[^>]*>Blog<\/h1>/);
+      expect(out.indexOf(m.admin.templates.status.enabled)).toBeGreaterThan(out.indexOf("</h1>"));
+      expect(out.indexOf("A tuned blog")).toBeGreaterThan(out.indexOf(m.admin.templates.status.enabled));
+      expect(out).not.toContain(m.admin.templates.back);
+      expect(out).not.toContain('href="/admin/templates"');
+    }
+  });
+
+  it("puts the page's actions in the header: withdraw the offer, duplicate, and the new version last as the primary", () => {
+    for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
+      const t = m.admin.templates.detail;
+      const header = mount(detail(CUSTOM), m, locale).split("</header>")[0]!;
+      expect(header).toContain(t.withdraw);
+      expect(header).not.toContain(`>${t.enabledLabel}<`);
+      expect(header).not.toContain("switch");
+      expect(header).toContain('href="/admin/templates/new?from=stpl_custom"');
+      expect(header).toContain('href="/admin/templates/stpl_custom/edit"');
+      expect(header.indexOf(t.withdraw)).toBeLessThan(header.indexOf(t.duplicate));
+      expect(header.indexOf(t.duplicate)).toBeLessThan(header.indexOf(t.newVersion));
+      expect(header).toMatch(new RegExp(`<a[^>]*href="/admin/templates/stpl_custom/edit"[^>]*><svg[^>]*>.*?</svg>${t.newVersion}</a>`));
+    }
+  });
+
+  it("offers to customers a template that is switched off, and the offer sends the change", async () => {
+    keyedSend.mockReset();
+    keyedSend.mockResolvedValue({ ok: true });
+    const t = en.admin.templates.detail;
+    const header = mount(detail(DISABLED)).split("</header>")[0]!;
+    expect(header).toContain(`${t.enabledLabel}</button>`);
+    expect(header).not.toContain(t.withdraw);
+    const { tree: node } = callHooks(SiteTemplateDetail, { template: detail(DISABLED), csrfToken: "csrf" }, en);
+    const offer = els(node).find((e) => e.type === Button && textOf(e) === t.enabledLabel)!;
+    await (offer.props.onClick as () => Promise<void>)();
+    expect(keyedSend).toHaveBeenCalledWith(expect.anything(), "csrf", "enabled:true", "PATCH", "/api/admin/site-templates/stpl_off", { enabled: true });
+  });
+
+  it("puts the details in a panel: the facts, the hint under its title, and the edit and archive buttons", () => {
     for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
       const t = m.admin.templates.detail;
       const out = mount(detail(CUSTOM), m, locale);
-      expect(out).toContain(t.enabledLabel);
-      expect(out).toMatch(/role="switch"[^>]*checked/);
-      expect(out).not.toMatch(/role="switch"[^>]*disabled/);
-      expect(out).toContain(t.enabledHint);
-      expect(out).toContain(format(t.sitesTotal, { count: 3 }));
-      expect(out).toContain(t.editDetails);
-      expect(out).toContain(t.archive);
-      expect(out).toContain('href="/admin/templates/stpl_custom/edit"');
-      expect(out).toContain('href="/admin/templates/new?from=stpl_custom"');
+      const panel = out.split("<section").find((x) => x.includes(`>${t.detailsTitle}</h2>`))!;
+      expect(panel).toContain(t.enabledHint);
+      expect(panel).not.toContain(t.builtInNotice);
+      expect(panel).toContain("<dl");
+      for (const [label, value] of [
+        [m.admin.templates.editor.module, m.admin.templates.modules.wordpress],
+        [m.admin.templates.col.defaultVersion, "v2"],
+        [m.admin.templates.col.versions, "2"],
+        [m.admin.templates.col.sites, "3"],
+      ])
+        expect(panel).toMatch(new RegExp(`<dt[^>]*>${label}</dt><dd[^>]*>${value}</dd>`));
+      expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.editDetails}</button>`));
+      expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.archive}</button>`));
+      expect(panel.indexOf(t.editDetails)).toBeLessThan(panel.indexOf(t.archive));
       expect(out).not.toContain(t.builtInNotice);
       expect(out).not.toContain(t.archivedNotice);
     }
   });
 
-  it("lists the versions with the default badge, a date, the site count and open/duplicate links", () => {
+  it("keeps the dialogs out of the page until they are asked for", () => {
+    const out = mount(detail(CUSTOM));
+    expect(out).not.toContain('id="template-name"');
+    expect(out).not.toContain(format(en.admin.templates.detail.archiveTitle, { name: "Blog" }));
+  });
+
+  it("lists the versions in a panel: the version links to its page, the default is a tag, the date is a time element, one menu a row", () => {
     const t = en.admin.templates.detail;
     const out = mount(detail(CUSTOM));
-    expect(out).toContain(t.versionsTitle);
-    for (const col of [en.admin.templates.col.version, en.admin.templates.col.created, en.admin.templates.col.sites, en.admin.templates.col.actions])
-      expect(out).toContain(`>${col}<`);
-    expect(out).toContain(format(en.admin.templates.versionLabel, { version: 2 }));
-    expect(out).toContain(format(en.admin.templates.versionLabel, { version: 1 }));
-    expect(out).toContain(new Date("2026-11-01T09:30:00.000Z").toLocaleString("en"));
-    expect(out.match(new RegExp(`>${t.default}<`, "g"))).toHaveLength(1);
-    expect(out).toContain('href="/admin/templates/stpl_custom/edit?version=stv_custom_2"');
-    expect(out).toContain('href="/admin/templates/stpl_custom/edit?version=stv_prev_1"');
-    expect(out).toContain('href="/admin/templates/new?from=stpl_custom&version=stv_custom_2"');
-    expect(out).toContain('href="/admin/templates/new?from=stpl_custom&version=stv_prev_1"');
+    const panel = out.split("<section").find((x) => x.includes(`>${t.versionsTitle}</h2>`))!;
+    expect(panel).toContain(format(t.sitesTotal, { count: 3 }));
+    for (const col of [en.admin.templates.col.version, en.admin.templates.col.created, en.admin.templates.col.sites])
+      expect(panel).toContain(`>${col}<`);
+    expect(panel).toMatch(new RegExp(`<th[^>]*><span class="sr-only">${en.admin.templates.col.actions}</span></th>`));
+    expect(panel).toMatch(/<a[^>]*href="\/admin\/templates\/stpl_custom\/edit\?version=stv_custom_2"[^>]*>v2<\/a>/);
+    expect(panel).toMatch(/<a[^>]*href="\/admin\/templates\/stpl_custom\/edit\?version=stv_prev_1"[^>]*>v1<\/a>/);
+    expect(panel).toContain(new Date("2026-11-01T09:30:00.000Z").toLocaleString("en"));
+    // The default is a kind of version, so a tag and not a status pill: no dot, no tone.
+    expect(panel.match(new RegExp(`<span class="[^"]*rounded-md border border-border[^"]*">${t.default}</span>`, "g"))).toHaveLength(1);
+    expect(panel.match(new RegExp(`>${t.default}<`, "g"))).toHaveLength(1);
+    expect(panel).toContain('aria-label="Actions for v2"');
+    expect(panel).toContain('aria-label="Actions for v1"');
+    // No button of a row's own: the menu is the row's only control besides the link.
+    for (const button of panel.match(/<button[^>]*>/g) ?? []) expect(button).toContain('aria-haspopup="menu"');
   });
 
-  it("offers 'make default' only on a non-default version", () => {
+  it("keeps the phone's columns to the version and its menu: the date and the count wait for sm", () => {
     const out = mount(detail(CUSTOM));
-    expect(out.match(new RegExp(`>${en.admin.templates.detail.makeDefault}<`, "g"))).toHaveLength(1);
-    const prevRow = out.split("<tr").find((r) => r.includes("stv_prev_1")) ?? "";
-    const defaultRow = out.split("<tr").find((r) => r.includes("stv_custom_2")) ?? "";
-    expect(prevRow).toContain(en.admin.templates.detail.makeDefault);
-    expect(defaultRow).not.toContain(en.admin.templates.detail.makeDefault);
+    const head = out.match(/<thead.*?<\/thead>/)![0];
+    const cells = [...head.matchAll(/<th class="([^"]*)"[^>]*>/g)].map((x) => x[1]);
+    expect(cells[0]).not.toContain("hidden");
+    expect(cells[1]).toContain("hidden sm:table-cell");
+    expect(cells[2]).toContain("hidden");
+    expect(cells[2]).toContain("sm:table-cell");
+    expect(cells[3]).toContain("w-12 text-right");
   });
 
-  it("a built-in template shows its notice and has no archive button", () => {
+  it("formats the date in the browser and says so to React, since the server's time zone may differ", () => {
+    const times = els(tree(detail(CUSTOM))).filter((e) => e.type === "time");
+    expect(times).toHaveLength(2);
+    for (const time of times) {
+      expect(time.props.suppressHydrationWarning).toBe(true);
+      expect(typeof time.props.dateTime).toBe("string");
+      expect(textOf(time)).toBe(new Date(time.props.dateTime as string).toLocaleString("en"));
+    }
+    const italian = els(tree(detail(CUSTOM), itMsgs)).filter((e) => e.type === "time");
+    expect(textOf(italian[0])).toBe(new Date(NOW).toLocaleString("it"));
+  });
+
+  it("gives each version's menu its actions: open in the editor, make default only if it is not, duplicate; none destructive", () => {
+    const t = en.admin.templates.detail;
+    const rows = rowItems(detail(CUSTOM));
+    expect(Object.keys(rows)).toEqual(["Actions for v2", "Actions for v1"]);
+    expect(rows["Actions for v2"]!.map((i) => i.label)).toEqual([t.open, t.duplicate]);
+    expect(rows["Actions for v1"]!.map((i) => i.label)).toEqual([t.open, t.makeDefault, t.duplicate]);
+    expect(rows["Actions for v1"]![0]!.href).toBe("/admin/templates/stpl_custom/edit?version=stv_prev_1");
+    expect(rows["Actions for v1"]![2]!.href).toBe("/admin/templates/new?from=stpl_custom&version=stv_prev_1");
+    expect(rows["Actions for v2"]![1]!.href).toBe("/admin/templates/new?from=stpl_custom&version=stv_custom_2");
+  });
+
+  it("makes a version the default through the menu, with the keyed request the page used before", async () => {
+    keyedSend.mockReset();
+    keyedSend.mockResolvedValue({ ok: true });
+    const item = rowItems(detail(CUSTOM))["Actions for v1"]!.find((i) => i.label === en.admin.templates.detail.makeDefault)!;
+    item.onSelect!();
+    await vi.waitFor(() => expect(keyedSend).toHaveBeenCalled());
+    expect(keyedSend).toHaveBeenCalledWith(expect.anything(), "csrf", "default:stv_prev_1", "PATCH", "/api/admin/site-templates/stpl_custom", { defaultVersionId: "stv_prev_1" });
+  });
+
+  it("a built-in template says what it allows under the title of its details, and has no archive button", () => {
     const out = mount(detail(BUILT_IN));
-    expect(out).toContain(en.admin.templates.detail.builtInNotice);
-    expect(out).not.toContain(`>${en.admin.templates.detail.archive}<`);
+    const panel = out.split("<section").find((x) => x.includes(`>${en.admin.templates.detail.detailsTitle}</h2>`))!;
+    expect(panel).toContain(en.admin.templates.detail.builtInNotice);
+    expect(panel).not.toContain(en.admin.templates.detail.enabledHint);
+    expect(out).not.toContain(`</svg>${en.admin.templates.detail.archive}</button>`);
+    expect(out).toContain(`</svg>${en.admin.templates.detail.editDetails}</button>`);
+    expect(out).toContain(en.admin.templates.status.builtIn);
   });
 
-  it("an archived template is read-only: notice, disabled switch, no mutation buttons, links to consult remain", () => {
+  it("an archived template is read-only: a note, no offer, no new version, no edit or archive, no default; consulting remains", () => {
     for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
       const t = m.admin.templates.detail;
       const out = mount(detail(ARCHIVED), m, locale);
-      expect(out).toContain(t.archivedNotice);
-      expect(out).toMatch(/role="switch"[^>]*disabled/);
-      for (const label of [t.archive, t.editDetails, t.newVersion, t.makeDefault]) expect(out).not.toContain(`>${label}<`);
-      expect(out).not.toContain("<button");
-      expect(out).toContain(`>${t.open}<`);
+      expect(out).toMatch(new RegExp(`<div role="note"[^>]*><div[^>]*>${t.archivedNotice}</div></div>`));
+      for (const label of [t.archive, t.editDetails, t.newVersion, t.enabledLabel, t.withdraw]) expect(out).not.toContain(`>${label}<`);
+      expect(out).not.toContain('href="/admin/templates/stpl_old/edit"');
+      // The only buttons left are the three dots of a row.
+      for (const button of out.match(/<button[^>]*>/g) ?? []) expect(button).toContain('aria-haspopup="menu"');
+      expect(out).toContain('href="/admin/templates/new?from=stpl_old"');
+      const rows = rowItems(detail(ARCHIVED), m);
+      for (const items of Object.values(rows)) expect(items.map((i) => i.label)).toEqual([t.open, t.duplicate]);
     }
   });
 
-  it("a template that is switched off has an unticked switch", () => {
-    expect(mount(detail(DISABLED))).not.toMatch(/role="switch"[^>]*checked/);
+  it("a template that is switched off is offered by its button, and the header says it is not offered", () => {
+    const out = mount(detail(DISABLED));
+    expect(out).toContain(en.admin.templates.status.disabled);
+    expect(out).toContain(`</svg>${en.admin.templates.detail.enabledLabel}</button>`);
   });
 });
 
@@ -220,7 +334,9 @@ type El = ReactElement<Record<string, unknown>>;
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  // The page header and the panels hold their buttons in `actions`, which is a prop of its own.
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.children), ...els(props.actions)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -327,15 +443,24 @@ describe("admin template pages", () => {
     expect(out).toContain(itMsgs.admin.templates.create);
   });
 
-  it("detail page loads the template, shows the back link, the name with its badges, the description and the detail", async () => {
+  it("detail page loads the template and opens with its header: no back link, the name, its states and description, then the detail", async () => {
     const out = await render(AdminTemplatePage({ params: Promise.resolve({ templateId: "stpl_custom" }) }));
     expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual(["v1/admin/site-templates/stpl_custom"]);
-    expect(out).toMatch(/<h1[^>]*>[^<]*Blog/);
-    expect(out).toContain('href="/admin/templates"');
-    expect(out).toContain(en.admin.templates.back);
+    expect(out.match(/<h1/g)).toHaveLength(1);
+    expect(out).toMatch(/<h1[^>]*>Blog<\/h1>/);
+    expect(out).not.toContain('href="/admin/templates"');
+    expect(out).not.toContain(en.admin.templates.back);
     expect(out).toContain("A tuned blog");
     expect(out).toContain(en.admin.templates.status.enabled);
     expect(out).toContain(format(en.admin.templates.detail.sitesTotal, { count: 3 }));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(en.admin.templates.detail.versionsTitle));
+  });
+
+  it("titles the tab by the section's name, the same for every template, then the panel's name", async () => {
+    getRequestLocale.mockResolvedValue("en");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${en.admin.templates.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.templates.title} - Studio Rossi` } });
   });
 
   it("detail page encodes the id it sends upstream", async () => {
@@ -353,6 +478,9 @@ describe("admin template pages", () => {
     const out = await render(AdminTemplatePage({ params: Promise.resolve({ templateId: "stpl_custom" }) }));
     expect(notFound).not.toHaveBeenCalled();
     expect(out).toContain(en.shell.loadErrorTitle);
+    // The page is still named: the section's header comes first.
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.templates.title}</h1>`));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(en.shell.loadErrorTitle));
   });
 });
 

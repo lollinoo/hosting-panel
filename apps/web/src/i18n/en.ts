@@ -2263,6 +2263,7 @@ export const en: Messages = {
         builtIn: "Built-in",
       },
       detail: {
+        detailsTitle: "Details",
         versionsTitle: "Versions",
         sitesTotal: "{count} applications use this template",
         default: "Default",
@@ -2271,6 +2272,8 @@ export const en: Messages = {
         newVersion: "New version",
         duplicate: "Duplicate",
         enabledLabel: "Offer to customers",
+        withdraw: "Stop offering",
+        actionsFor: "Actions for {name}",
         enabledHint: "Customers see it when they create an application. Existing ones do not change.",
         editDetails: "Edit name and description",
         name: "Name",

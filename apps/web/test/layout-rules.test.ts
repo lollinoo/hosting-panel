@@ -67,7 +67,6 @@ const BUTTON_IN_TABLE_CELL: string[] = [
   "components/admin/customer-site-limits.tsx",
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",
-  "components/admin/site-template-detail.tsx",
   "components/admin/sites-table.tsx",
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/customer/sftp-access.tsx",
