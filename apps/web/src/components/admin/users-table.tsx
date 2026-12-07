@@ -102,9 +102,9 @@ export function UsersTable({
         <TableHeader>
           <TableRow>
             <TableHead>{t.colName}</TableHead>
-            <TableHead>{t.colRole}</TableHead>
+            <TableHead className="hidden sm:table-cell">{t.colRole}</TableHead>
             <TableHead>{t.colStatus}</TableHead>
-            <TableHead>{t.col2fa}</TableHead>
+            <TableHead className="hidden md:table-cell">{t.col2fa}</TableHead>
             <TableHead className="w-12 text-right">
               <span className="sr-only">{t.colActions}</span>
             </TableHead>
@@ -127,7 +127,7 @@ export function UsersTable({
                     <div className="font-medium">{u.name}</div>
                     <div className="text-xs text-muted-foreground">{u.email}</div>
                   </TableCell>
-                  <TableCell>{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
                       <Badge variant={u.status === "active" ? "ok" : "idle"}>
@@ -141,8 +141,8 @@ export function UsersTable({
                       {u.mustChangePassword && <Tag>{t.mustChange}</Tag>}
                     </div>
                   </TableCell>
-                  <TableCell>{u.totpEnabled ? t.twoFaOn : t.twoFaOff}</TableCell>
-                  <TableCell>
+                  <TableCell className="hidden md:table-cell">{u.totpEnabled ? t.twoFaOn : t.twoFaOff}</TableCell>
+                  <TableCell className="w-12 text-right">
                     {isCustomer && (
                       <RowActions label={format(t.actionsFor, { name: u.name })}>
                         <RowActionsItem icon={ACTION_ICON.password} disabled={busy} onSelect={() => setPending({ user: u, kind: "resetPassword" })}>

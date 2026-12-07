@@ -157,6 +157,31 @@ describe("users table rows", () => {
       }
     });
 
+    it(`${locale}: on a phone the table keeps the name, the status and the three dots: the role hides below sm and the second factor below md`, () => {
+      // DESIGN.md, "Table": below `sm` a table keeps its name column, at most one state column and the actions column, so the
+      // three dots are in view at 360 px without scrolling sideways. A column that hides does it on its head and on every cell.
+      const classes = (markup: string, tag: "th" | "td") =>
+        [...markup.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, "g"))].map((m) => (/class="([^"]*)"/.exec(m[1]!)?.[1] ?? "").split(/\s+/));
+      const hides = (list: string[]) => list.filter((token) => /(?:^|:)hidden$/.test(token) || /:table-cell$/.test(token));
+      const head = classes(html.slice(html.indexOf("<thead"), html.indexOf("</thead>")), "th");
+      expect(head).toHaveLength(5);
+      const shape = (list: string[][]) => list.map(hides);
+      const expected = [[], ["hidden", "sm:table-cell"], [], ["hidden", "md:table-cell"], []];
+      expect(shape(head)).toEqual(expected);
+      for (const row of rows) {
+        const cells = classes(row, "td");
+        expect(cells, row).toHaveLength(5);
+        expect(shape(cells)).toEqual(expected);
+      }
+    });
+
+    it(`${locale}: the actions column has the same width in the head and in every cell, so it does not change between tables`, () => {
+      const classes = (markup: string, tag: "th" | "td") =>
+        [...markup.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, "g"))].map((m) => (/class="([^"]*)"/.exec(m[1]!)?.[1] ?? "").split(/\s+/));
+      expect(classes(html.slice(html.indexOf("<thead"), html.indexOf("</thead>")), "th").at(-1)).toContain("w-12");
+      for (const row of rows) expect(classes(row, "td").at(-1), row).toContain("w-12");
+    });
+
     it(`${locale}: the actions column is narrow and right-aligned, and its head is for a screen reader only`, () => {
       const head = html.slice(html.indexOf("<thead"), html.indexOf("</thead>"));
       const last = head.slice(head.lastIndexOf("<th"));
