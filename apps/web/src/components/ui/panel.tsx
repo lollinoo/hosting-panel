@@ -11,21 +11,27 @@ export interface PanelProps {
   title: ReactNode;
   /** One line under the title. */
   description?: ReactNode;
-  /** Buttons on the right of the header, before the link: a 34 px button each, with its icon from `ACTION_ICON`. */
+  /**
+   * Buttons on the right of the header, before the link: a 34 px button each, with its icon from `ACTION_ICON`. The
+   * section's status pill may sit here too, with its buttons.
+   */
   actions?: ReactNode;
   /** The one link on the right of the header. */
   link?: { href: string; label: string };
-  children: ReactNode;
+  /** The body. A panel with none is its header alone: no body, and no rule under the header. */
+  children?: ReactNode;
   className?: string;
 }
 
 /**
  * A section of a page: a header (title, one-line description, actions, one link) over a body that holds a table, rows or facts.
  * The body has no padding of its own, so those reach the edges. A table in it sits its first and last cell 20 px from the
- * edge, where the header's text and the facts begin, so the columns line up with them.
+ * edge, where the header's text and the facts begin, so the columns line up with them. With no children the panel is the
+ * header alone, and the header takes no `border-b`, so it does not double the section's own bottom edge.
  */
 function Panel({ title, description, actions, link, children, className }: PanelProps) {
   const titleId = useId();
+  const hasBody = hasContent(children);
   const linkNode = link ? (
     <Link href={link.href} className={ACTION_LINK}>
       {link.label}
@@ -33,7 +39,7 @@ function Panel({ title, description, actions, link, children, className }: Panel
   ) : null;
   return (
     <section aria-labelledby={titleId} className={cn("rounded-lg border bg-surface", className)}>
-      <div className={cn("flex justify-between gap-4 border-b px-5 py-3.5", hasContent(actions) ? "items-center" : "items-start")}>
+      <div className={cn("flex justify-between gap-4", hasBody && "border-b", "px-5 py-3.5", hasContent(actions) ? "items-center" : "items-start")}>
         <div className="min-w-0">
           <h2 id={titleId} className="text-section font-semibold text-foreground">
             {title}
@@ -49,7 +55,7 @@ function Panel({ title, description, actions, link, children, className }: Panel
           linkNode
         )}
       </div>
-      <div className="[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5">{children}</div>
+      {hasBody ? <div className="[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5">{children}</div> : null}
     </section>
   );
 }
