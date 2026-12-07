@@ -684,9 +684,9 @@ describe("5. hostile values are text", () => {
 describe("6. the jargon scan sees the new screen", () => {
   it("the new files and catalog group are under the scanned folders and section, and a jargon word in a copy of a sentence is caught", () => {
     const src = path.resolve(__dirname, "../src");
-    const scanned = ["app/sites", "components/customer"];
+    const scanned = ["app/(customer)/sites", "components/customer"];
     for (const f of [
-      "app/sites/[siteId]/wordpress/import/page.tsx",
+      "app/(customer)/sites/[siteId]/wordpress/import/page.tsx",
       "components/customer/wordpress-import.tsx",
       "components/customer/wordpress-import-card.tsx",
     ]) {

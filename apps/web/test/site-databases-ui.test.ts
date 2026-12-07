@@ -606,7 +606,7 @@ describe("site databases UI", () => {
       throw new Error("NEXT_NOT_FOUND");
     });
 
-    vi.doMock("@/app/sites/data", () => ({
+    vi.doMock("@/app/(customer)/sites/data", () => ({
       getCustomerContext: vi.fn(async () => ({
         session: { csrfToken: "csrf-srv", user: { locale: "en" } },
         orgId: "org-1",
@@ -624,7 +624,7 @@ describe("site databases UI", () => {
       notFound: notFoundMock,
     }));
 
-    const { SiteDatabasePage } = await import("@/app/sites/[siteId]/database/page");
+    const { SiteDatabasePage } = await import("@/app/(customer)/sites/[siteId]/database/page");
     const params = Promise.resolve({ siteId: "site-1" });
 
     // 200 success calls serverGet with 20s timeout

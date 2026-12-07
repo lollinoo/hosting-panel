@@ -26,7 +26,7 @@ vi.mock("@/lib/upstream", () => ({
 vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: (...args: unknown[]) => getSessionFromRequest(...args),
 }));
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: (...args: unknown[]) => getCustomerContext(...args),
   getSite: (...args: unknown[]) => getSite(...args),
 }));
@@ -47,8 +47,8 @@ import { GET as getSftp } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId
 import { POST as createSftpUser } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/route";
 import { DELETE as deleteSftpUser } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/[userId]/route";
 import { POST as resetSftpPassword } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/[userId]/reset-password/route";
-import SiteFilesPage from "@/app/sites/[siteId]/files/page";
-import SiteSftpPage from "@/app/sites/[siteId]/files/sftp/page";
+import SiteFilesPage from "@/app/(customer)/sites/[siteId]/files/page";
+import SiteSftpPage from "@/app/(customer)/sites/[siteId]/files/sftp/page";
 import { TempPasswordBody } from "@/components/admin/create-customer-dialog";
 import { FilesPanel } from "@/components/customer/files-panel";
 import {

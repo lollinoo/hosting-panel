@@ -15,7 +15,7 @@ const session = vi.hoisted(() => ({
   user: { name: "Someone", isServerAdmin: false, mustChangePassword: false },
 }));
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -53,9 +53,9 @@ import { I18nProvider } from "@/i18n/provider";
 import AccountPage from "@/app/(customer)/account/page";
 import AccountNotificationsPage from "@/app/(customer)/account/notifications/page";
 import CustomerGroupLayout from "@/app/(customer)/layout";
-import SitesLayout from "@/app/sites/layout";
-import SiteLayout from "@/app/sites/[siteId]/layout";
-import { CustomerLayout } from "@/app/sites/customer-layout";
+import SitesLayout from "@/app/(customer)/sites/layout";
+import SiteLayout from "@/app/(customer)/sites/[siteId]/layout";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 import { CustomerSwitcher } from "@/components/customer/account-switcher";
 import { CustomerSidebarNav } from "@/components/customer/customer-sidebar";
 import { unknownSiteNav } from "@/components/customer/site-nav";
@@ -409,13 +409,14 @@ describe("customer layout", () => {
     expect(h).toContain("sm:w-70");
   });
 
-  it("the sites layout and the shared layout of the apps and the account pages are this one layout, after the customer guards", async () => {
+  it("the shared layout is the one frame of the apps, the sites and the account pages, and the sites layout adds only its guards", async () => {
     const one = html(await CustomerLayout({ children: child }));
-    for (const layout of [SitesLayout, CustomerGroupLayout]) {
-      mockData.getCustomerContext.mockClear();
-      expect(html(await layout({ children: child }))).toBe(one);
-      expect(mockData.getCustomerContext).toHaveBeenCalled();
-    }
+    mockData.getCustomerContext.mockClear();
+    expect(html(await SitesLayout({ children: child }))).toBe(html(child));
+    expect(mockData.getCustomerContext).toHaveBeenCalled();
+    mockData.getCustomerContext.mockClear();
+    expect(html(await CustomerGroupLayout({ children: await SitesLayout({ children: child }) }))).toBe(one);
+    expect(mockData.getCustomerContext).toHaveBeenCalled();
     mockData.getCustomerContext.mockRejectedValue(new Error("REDIRECT /login"));
     await expect(SitesLayout({ children: child })).rejects.toThrow("REDIRECT /login");
     await expect(CustomerGroupLayout({ children: child })).rejects.toThrow("REDIRECT /login");
@@ -431,25 +432,108 @@ describe("customer layout", () => {
   });
 });
 
-describe("the account and the apps pages share one layout", () => {
+describe("the sites layout", () => {
+  const child = createElement("p", null, "child");
+
+  it("only awaits the customer guards: it returns the page, with no sidebar, no top bar, no main and no read of its own", async () => {
+    expect(html(await SitesLayout({ children: child }))).toBe("<p>child</p>");
+    expect(mockData.getCustomerContext).toHaveBeenCalledTimes(1);
+    expect(mockData.getSites).not.toHaveBeenCalled();
+    expect(reads()).toEqual([]);
+  });
+
+  it("runs the guards before it returns the page: an administrator outside a visit is sent away, whatever frame the shared layout chose", async () => {
+    for (const to of ["/login", "/account/change-password", "/admin/sites?support=ended"]) {
+      mockData.getCustomerContext.mockRejectedValue(new Error(`REDIRECT ${to}`));
+      await expect(SitesLayout({ children: child }), to).rejects.toThrow(`REDIRECT ${to}`);
+    }
+  });
+
+  it("puts the load error in place of the site's pages when who the person is could not be read, inside the one frame", async () => {
+    mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
+    const alone = html(await SitesLayout({ children: child }));
+    expect(alone).toContain(en.shell.loadErrorTitle);
+    expect(alone).not.toContain("<p>child</p>");
+    expect(alone).not.toMatch(/<aside|<header|<main/);
+    const h = html(await CustomerGroupLayout({ children: await SitesLayout({ children: child }) }));
+    expect(h).toContain("<aside");
+    expect(h.match(/<main/g)).toHaveLength(1);
+    expect(inMain(h)).toContain(en.shell.loadErrorTitle);
+    expect(h.split(en.shell.loadErrorTitle)).toHaveLength(2);
+    expect(h).not.toContain("<p>child</p>");
+  });
+
+  it("awaits getCustomerContext and mounts no frame in its code", () => {
+    const text = fs.readFileSync(path.resolve(__dirname, "../src/app/(customer)/sites/layout.tsx"), "utf-8");
+    expect(text).toMatch(/await getCustomerContext\(\)/);
+    expect(text).not.toMatch(/CustomerLayout|AdminLayout|AppShell|customer-layout/);
+  });
+});
+
+describe("the apps, the sites and the account pages share one layout", () => {
   const src = path.resolve(__dirname, "../src");
   const exists = (rel: string) => fs.existsSync(path.join(src, rel));
   const layoutsUnder = (dir: string): string[] =>
     fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? layoutsUnder(`${dir}/${e.name}`) : e.name === "layout.tsx" ? [`${dir}/${e.name}`] : [],
     );
+  /** The layouts a page's address goes through, outermost first: each folder from `app` down to the page that holds a layout. */
+  const layoutChain = (pageFile: string): string[] => {
+    const folders = pageFile.split("/").slice(0, -1);
+    return folders.map((_, i) => `${folders.slice(0, i + 1).join("/")}/layout.tsx`).filter(exists);
+  };
+  const appPages = ["apps", "apps/new", "apps/new/[templateId]", "apps/[stackId]"];
+  const accountPages = ["account", "account/notifications"];
+  const sitePages = [
+    "sites",
+    "sites/new",
+    "sites/[siteId]",
+    "sites/[siteId]/backups",
+    "sites/[siteId]/database",
+    "sites/[siteId]/domains",
+    "sites/[siteId]/files",
+    "sites/[siteId]/files/sftp",
+    "sites/[siteId]/logs",
+    "sites/[siteId]/wordpress",
+    "sites/[siteId]/wordpress/import",
+  ];
+  const frame = /CustomerLayout|AdminLayout|AppShell|customer-layout/;
 
-  it("has the apps pages and the account pages under one route group with one layout, and no layout of its own below it", () => {
+  it("has the apps, the sites and the account pages under one route group, each reaching the shared layout straight after the root layout", () => {
     expect(exists("app/(customer)/layout.tsx")).toBe(true);
-    for (const page of ["apps", "apps/new", "apps/new/[templateId]", "apps/[stackId]", "account", "account/notifications"]) {
-      expect(exists(`app/(customer)/${page}/page.tsx`), page).toBe(true);
+    for (const page of [...appPages, ...accountPages, ...sitePages]) {
+      const file = `app/(customer)/${page}/page.tsx`;
+      expect(exists(file), page).toBe(true);
+      expect(layoutChain(file).slice(0, 2), page).toEqual(["app/layout.tsx", "app/(customer)/layout.tsx"]);
     }
-    // A layout between the shared one and a page would mount its own frame: the frame would remount when the person moves.
-    expect(layoutsUnder("app/(customer)")).toEqual(["app/(customer)/layout.tsx"]);
+    // The site pages also go through the sites layout, which holds the guards.
+    expect(layoutChain("app/(customer)/sites/[siteId]/files/sftp/page.tsx")).toEqual([
+      "app/layout.tsx",
+      "app/(customer)/layout.tsx",
+      "app/(customer)/sites/layout.tsx",
+      "app/(customer)/sites/[siteId]/layout.tsx",
+    ]);
+  });
+
+  it("has no layout below the shared one that mounts a frame: it would mount its own when the person moves between pages", () => {
+    const below = layoutsUnder("app/(customer)").filter((l) => l !== "app/(customer)/layout.tsx");
+    expect(below).toContain("app/(customer)/sites/layout.tsx");
+    for (const layout of below) expect(fs.readFileSync(path.join(src, layout), "utf-8"), layout).not.toMatch(frame);
+  });
+
+  it("the pages of the sites are content only: they mount no frame of their own", () => {
+    const files = (dir: string): string[] =>
+      fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? files(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) && e.name !== "customer-layout.tsx" ? [`${dir}/${e.name}`] : [],
+      );
+    const pages = files("app/(customer)/sites");
+    expect(pages.length).toBeGreaterThan(10);
+    for (const file of pages) expect(fs.readFileSync(path.join(src, file), "utf-8"), file).not.toMatch(frame);
   });
 
   it("leaves no second copy of those pages behind, and keeps the page that has no frame where it was", () => {
-    for (const old of ["apps/layout.tsx", "apps/page.tsx", "apps/[stackId]/page.tsx", "account/page.tsx", "account/notifications/page.tsx"]) {
+    expect(exists("app/sites")).toBe(false);
+    for (const old of ["apps/layout.tsx", "apps/page.tsx", "apps/[stackId]/page.tsx", "account/page.tsx", "account/notifications/page.tsx", "sites/layout.tsx", "sites/page.tsx", "sites/[siteId]/page.tsx"]) {
       expect(exists(`app/${old}`), old).toBe(false);
     }
     expect(exists("app/account/change-password/page.tsx")).toBe(true);

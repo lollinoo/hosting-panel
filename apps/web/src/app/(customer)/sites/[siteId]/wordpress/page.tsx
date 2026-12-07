@@ -1,6 +1,6 @@
 import { isWordpressSite, SiteWordpressImportDtoSchema, type SiteWordpressDto } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteWordpress } from "@/components/customer/site-wordpress";
 import { WordpressImportCard } from "@/components/customer/wordpress-import-card";
 import { LoadError } from "@/components/shared/load-error";

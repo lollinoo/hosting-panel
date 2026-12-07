@@ -42,7 +42,7 @@ vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: mockSession.getSessionFromRequest,
 }));
 
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: mockCustomerData.getCustomerContext,
   getSite: mockCustomerData.getSite,
 }));
@@ -71,7 +71,7 @@ import {
   GET as backupDownloadGet,
   POST as backupDownloadPost,
 } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/backups/[backupId]/download/route";
-import SiteBackupsPage from "@/app/sites/[siteId]/backups/page";
+import SiteBackupsPage from "@/app/(customer)/sites/[siteId]/backups/page";
 import {
   RestoreBackupForm,
   canConfirmRestore,

@@ -25,7 +25,7 @@ vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpst
 vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: async () => ({ accessToken: "tok", csrfToken: "csrf" }),
 }));
-vi.mock("@/app/sites/data", () => ({ getCustomerContext: (...a: unknown[]) => getCustomerContext(...a) }));
+vi.mock("@/app/(customer)/sites/data", () => ({ getCustomerContext: (...a: unknown[]) => getCustomerContext(...a) }));
 vi.mock("@/lib/server-api", () => ({
   fetchServerOrg: (...a: unknown[]) => fetchServerOrg(...a),
   fetchServerCustomerSiteTypes: (...a: unknown[]) => fetchServerCustomerSiteTypes(...a),
@@ -41,7 +41,7 @@ import { POST as createSite } from "@/app/api/bff/orgs/[orgId]/managed-sites/rou
 import { POST as siteAction } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/actions/route";
 import { NewSite, createErrorView, isLimitFull } from "@/components/customer/new-site";
 import { SiteForm, buildParameterValues } from "@/components/customer/site-form";
-import NewSitePage from "@/app/sites/new/page";
+import NewSitePage from "@/app/(customer)/sites/new/page";
 
 // What the form sends: the BFF checks the body with the API's schema before it forwards it (#259).
 const newSiteBody = {

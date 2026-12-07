@@ -37,7 +37,7 @@ import { keyedSend } from "@/lib/keyed-send";
 import ChangePasswordPage from "@/app/account/change-password/page";
 import HomePage from "@/app/page";
 import AdminLayout from "@/app/admin/layout";
-import { getCustomerContext } from "@/app/sites/data";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 
 const session = (mustChangePassword: boolean, over: Partial<SessionData["user"]> = {}): SessionData => ({
   accessToken: "flagged-token",

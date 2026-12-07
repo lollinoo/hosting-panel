@@ -48,7 +48,7 @@ const mockApi = vi.hoisted(() => ({ serverGet: vi.fn(), fetchServerSiteDomains: 
 
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: mockUpstream.fetchUpstream }));
 vi.mock("@/lib/server-session", () => mockSession);
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-api", () => mockApi);
 vi.mock("@/i18n/server", () => ({ getRequestLocale: vi.fn(async () => "en") }));
 vi.mock("next/navigation", () => ({
@@ -71,8 +71,8 @@ import { sitePagesFor } from "@/components/customer/site-nav";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { SiteWordpress, WordpressLastUpdate, wordpressErrorText } from "@/components/customer/site-wordpress";
 import { ResetConfirmView, UpdateConfirmView, WordpressResetDialog, WordpressUpdateDialog } from "@/components/customer/wordpress-dialogs";
-import SiteOverviewPage from "@/app/sites/[siteId]/page";
-import SiteWordpressPage from "@/app/sites/[siteId]/wordpress/page";
+import SiteOverviewPage from "@/app/(customer)/sites/[siteId]/page";
+import SiteWordpressPage from "@/app/(customer)/sites/[siteId]/wordpress/page";
 import { GET as getWordpress } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/wordpress/route";
 import { POST as postRefresh } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/wordpress/refresh/route";
 import { POST as postUpdates } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/wordpress/updates/route";
@@ -175,7 +175,7 @@ describe("B1. the catalogs", () => {
       for (const m of src.matchAll(re)) refs.push([file, `${prefix}${m[1]}`]);
     };
     scan("components/customer/site-wordpress.tsx", /\bt\.([a-zA-Z]+(?:\.[a-zA-Z]+)*)/g, "site.wordpress.");
-    scan("app/sites/[siteId]/wordpress/page.tsx", /\bt\.([a-zA-Z]+(?:\.[a-zA-Z]+)*)/g, "site.wordpress.");
+    scan("app/(customer)/sites/[siteId]/wordpress/page.tsx", /\bt\.([a-zA-Z]+(?:\.[a-zA-Z]+)*)/g, "site.wordpress.");
     scan("site-types/wordpress-overview-card.tsx", /m\.site\.overview\.(wordpress[a-zA-Z]*)/g, "site.overview.");
     scan("components/customer/wordpress-dialogs.tsx", /useMessages\(\)\.site\.wordpress\.(update|reset)\b/g, "site.wordpress.");
     const dialogs = fs.readFileSync(path.join(SRC, "components/customer/wordpress-dialogs.tsx"), "utf-8");
@@ -281,10 +281,10 @@ describe("B2. untrusted text renders escaped", () => {
       "components/customer/wordpress-dialogs.tsx",
       "components/admin/create-customer-dialog.tsx",
       "lib/site-wordpress.ts",
-      "app/sites/[siteId]/wordpress/page.tsx",
-      "app/sites/[siteId]/page.tsx",
+      "app/(customer)/sites/[siteId]/wordpress/page.tsx",
+      "app/(customer)/sites/[siteId]/page.tsx",
       "site-types/wordpress-overview-card.tsx",
-      "app/sites/[siteId]/layout.tsx",
+      "app/(customer)/sites/[siteId]/layout.tsx",
       "components/customer/site-pages.ts",
       "components/customer/site-nav.ts",
     ];

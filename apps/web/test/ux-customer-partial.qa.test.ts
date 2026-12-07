@@ -7,7 +7,7 @@ import type { AppStackSummaryDto, CustomerAppTemplateSummaryDto, CustomerSiteTyp
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -40,7 +40,7 @@ import { format } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
-import { CustomerLayout } from "@/app/sites/customer-layout";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG = "org_a1";

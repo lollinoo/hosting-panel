@@ -26,7 +26,7 @@ import {
   fetchServerOrgAppStackLinks,
   fetchServerOrgAppStackTasks,
 } from "@/lib/server-api";
-import { getCustomerContext } from "@/app/sites/data";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
   return (

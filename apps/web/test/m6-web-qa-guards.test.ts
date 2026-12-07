@@ -664,6 +664,6 @@ describe("M6 web guards: the copy scan covers the new folders", () => {
   });
 
   it("the old dirs are still scanned (the edit only added)", () => {
-    for (const d of ["app/sites", "components/customer", "components/shared"]) expect(dirsBlock).toContain(`"${d}"`);
+    for (const d of ["app/(customer)/sites", "components/customer", "components/shared"]) expect(dirsBlock).toContain(`"${d}"`);
   });
 });

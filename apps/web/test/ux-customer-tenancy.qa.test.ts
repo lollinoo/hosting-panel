@@ -65,11 +65,11 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
-import { CustomerLayout } from "@/app/sites/customer-layout";
-import { viewOrgName } from "@/app/sites/data";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
+import { viewOrgName } from "@/app/(customer)/sites/data";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
-import NewSitePage from "@/app/sites/new/page";
+import NewSitePage from "@/app/(customer)/sites/new/page";
 import { NewSite } from "@/components/customer/new-site";
 import { SiteForm, type SiteFormBody } from "@/components/customer/site-form";
 import { SiteTypeCards } from "@/components/customer/site-type-cards";
@@ -177,12 +177,12 @@ const code = (rel: string) =>
     .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 const ORG_FROM_URL = /params\b[^\n;]*\b(orgId|organizationId|orgSlug)\b|\b(orgId|organizationId|orgSlug)\b[^\n;]*=\s*await\s+(params|searchParams)/i;
 const NEW_FILES = [
-  "app/sites/customer-layout.tsx",
-  "app/sites/layout.tsx",
+  "app/(customer)/sites/customer-layout.tsx",
+  "app/(customer)/sites/layout.tsx",
   "app/(customer)/layout.tsx",
   "app/(customer)/apps/page.tsx",
   "app/(customer)/apps/new/page.tsx",
-  "app/sites/new/page.tsx",
+  "app/(customer)/sites/new/page.tsx",
   "lib/customer-reads.ts",
   "components/customer/site-type-cards.tsx",
   "components/customer/site-pages.ts",
@@ -201,20 +201,20 @@ describe("the new and edited customer files take no organisation from the addres
     expect(c).not.toMatch(ORG_FROM_URL);
     expect(c).not.toMatch(/cookies\s*\(|headers\s*\(|next\/headers|document\.cookie|useSearchParams|location\.(pathname|search|href)/);
     // only the one page that offers `?type=` may even mention searchParams
-    if (rel !== "app/sites/new/page.tsx") expect(c).not.toMatch(/searchParams/);
+    if (rel !== "app/(customer)/sites/new/page.tsx") expect(c).not.toMatch(/searchParams/);
     // a file that has an organisation id gets it from the customer context (or from a caller that did), never from `params`
     if (/\borgId\b/.test(c) && rel.startsWith("app/")) expect(c).toMatch(/getCustomerContext\(\)/);
   });
 
   it("/sites/new reads one query field, `type`, and nothing else from the query", () => {
-    const c = code("app/sites/new/page.tsx");
+    const c = code("app/(customer)/sites/new/page.tsx");
     const fields = [...c.matchAll(/\(await searchParams\)\??\.(\w+)/g)].map((m) => m[1]);
     expect(fields).toEqual(["type"]);
     expect(c).toMatch(/=\s*await getCustomerContext\(\)/);
   });
 
   it("the three organisation-reading pages build every path from the context's orgId (no literal organisation, no params)", () => {
-    for (const rel of ["app/(customer)/apps/page.tsx", "app/(customer)/apps/new/page.tsx", "app/sites/new/page.tsx", "app/sites/customer-layout.tsx"]) {
+    for (const rel of ["app/(customer)/apps/page.tsx", "app/(customer)/apps/new/page.tsx", "app/(customer)/sites/new/page.tsx", "app/(customer)/sites/customer-layout.tsx"]) {
       const c = code(rel);
       expect(c, rel).not.toMatch(/v1\/organizations\//);
       expect(c, rel).not.toMatch(/\bparams\b/);

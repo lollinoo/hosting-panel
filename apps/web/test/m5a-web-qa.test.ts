@@ -85,7 +85,7 @@ import { ResetPasswordView, confirmReset } from "@/components/auth/reset-passwor
 import { CreateAdministratorDialog, AdministratorCreatedBody } from "@/components/admin/create-administrator-dialog";
 import { UsersTable } from "@/components/admin/users-table";
 import { SupportBanner } from "@/components/customer/support-banner";
-import { getCustomerContext } from "@/app/sites/data";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 import { I18nProvider } from "@/i18n/provider";
 
 const root = path.resolve(__dirname, "../../..");
@@ -405,7 +405,7 @@ describe("5. the support view cannot be reached sideways", () => {
   it("no customer page takes an organisation from the URL, a query parameter or a cookie", () => {
     const files = (dir: string): string[] =>
       fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]));
-    const pages = files(path.join(web, "app/sites")).filter((f) => /\.tsx?$/.test(f));
+    const pages = files(path.join(web, "app/(customer)/sites")).filter((f) => /\.tsx?$/.test(f));
     expect(pages.length).toBeGreaterThan(10);
     for (const f of pages) {
       const code = fs.readFileSync(f, "utf-8");
@@ -491,7 +491,7 @@ const M5A_WEB_FILES = [
   "apps/web/src/app/reset-password/page.tsx",
   "apps/web/src/app/admin/users/page.tsx",
   "apps/web/src/app/admin/sites/page.tsx",
-  "apps/web/src/app/sites/layout.tsx",
+  "apps/web/src/app/(customer)/sites/layout.tsx",
 ];
 const M5A_ROUTE_FILES = [
   "apps/web/src/app/api/admin/administrators/route.ts",

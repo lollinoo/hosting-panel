@@ -245,7 +245,7 @@ Il motivo: questi file girano prima di tutto il resto, oppure decidono a quale d
 
 ### 2.12 La procedura guidata
 
-Una pagina propria (nel progetto: `apps/web/src/app/sites/[siteId]/wordpress/import/`) e una card nella scheda WordPress. Mentre un'importazione gira, la scheda mostra solo la card.
+Una pagina propria (nel progetto: `apps/web/src/app/(customer)/sites/[siteId]/wordpress/import/`) e una card nella scheda WordPress. Mentre un'importazione gira, la scheda mostra solo la card.
 
 La pagina ha cinque sezioni:
 1. **Prima di iniziare:** cosa cambia e cosa resta; se ci sarà una copia.

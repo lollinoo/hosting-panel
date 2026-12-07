@@ -28,16 +28,16 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/sites/site_1",
 }));
 
-import SiteBackupsPage from "@/app/sites/[siteId]/backups/page";
-import SiteDatabasePage from "@/app/sites/[siteId]/database/page";
-import SiteDomainsPage from "@/app/sites/[siteId]/domains/page";
-import SiteFilesPage from "@/app/sites/[siteId]/files/page";
-import SiteSftpPage from "@/app/sites/[siteId]/files/sftp/page";
-import SiteLogsPage from "@/app/sites/[siteId]/logs/page";
-import SiteOverviewPage from "@/app/sites/[siteId]/page";
-import SiteWordpressPage from "@/app/sites/[siteId]/wordpress/page";
-import SiteWordpressImportPage from "@/app/sites/[siteId]/wordpress/import/page";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import SiteBackupsPage from "@/app/(customer)/sites/[siteId]/backups/page";
+import SiteDatabasePage from "@/app/(customer)/sites/[siteId]/database/page";
+import SiteDomainsPage from "@/app/(customer)/sites/[siteId]/domains/page";
+import SiteFilesPage from "@/app/(customer)/sites/[siteId]/files/page";
+import SiteSftpPage from "@/app/(customer)/sites/[siteId]/files/sftp/page";
+import SiteLogsPage from "@/app/(customer)/sites/[siteId]/logs/page";
+import SiteOverviewPage from "@/app/(customer)/sites/[siteId]/page";
+import SiteWordpressPage from "@/app/(customer)/sites/[siteId]/wordpress/page";
+import SiteWordpressImportPage from "@/app/(customer)/sites/[siteId]/wordpress/import/page";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 
 const ORG = "org_1";
 const ME = {

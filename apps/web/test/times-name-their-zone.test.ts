@@ -24,7 +24,7 @@ const mockApi = vi.hoisted(() => ({
 const mockLocale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 
 vi.mock("@/lib/server-session", () => ({ getServerSession: vi.fn(async () => null) }));
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-api", () => mockApi);
 vi.mock("@/i18n/server", () => ({ getRequestLocale: vi.fn(async () => mockLocale.current) }));
 vi.mock("next/navigation", () => ({
@@ -41,7 +41,7 @@ import { I18nProvider } from "@/i18n/provider";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { LocalTime, formatTime } from "@/components/shared/local-time";
 import { format } from "@/i18n";
-import SiteOverviewPage from "@/app/sites/[siteId]/page";
+import SiteOverviewPage from "@/app/(customer)/sites/[siteId]/page";
 import AdminHostDetailPage from "@/app/admin/hosts/[hostId]/page";
 
 // Issue #318. 2026-11-22 10:00 UTC is 11:00 in Rome (CET, UTC+1). The pages are server components: the server does not

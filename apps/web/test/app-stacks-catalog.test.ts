@@ -8,7 +8,7 @@ const nav = vi.hoisted(() => ({ pathname: "/apps", params: {} as Record<string, 
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
-vi.mock("@/app/sites/data", () => mockData);
+vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf", user: { isServerAdmin: false } }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -32,7 +32,7 @@ import CustomerGroupLayout from "@/app/(customer)/layout";
 import AppsNotFound from "@/app/(customer)/apps/not-found";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
-import SitesLayout from "@/app/sites/layout";
+import SitesLayout from "@/app/(customer)/sites/layout";
 import { CustomerSearchProvider } from "@/components/customer/customer-search";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
 import { AppCatalog, categoryLabel, filterCatalog } from "@/components/app-stacks/app-catalog";
@@ -176,17 +176,17 @@ describe("navigation entry", () => {
     }
   });
 
-  it("the sites layout leads back to the list from a site's page (the way back, not marked); with the flag off it still shows it, reads nothing and the switcher's mark is no link", async () => {
+  it("the frame around a site's page (the shared layout, past the sites layout) leads back to the list (the way back, not marked); with the flag off it still shows it, reads nothing and the switcher's mark is no link", async () => {
     nav.pathname = "/sites/s1";
     nav.params = { siteId: "s1" };
     answer({ [STACKS]: ok([STACK]) });
-    const on = html(await SitesLayout({ children: null }));
+    const on = html(await CustomerGroupLayout({ children: await SitesLayout({ children: null }) }));
     expect(appsLink(on).text).toBe(en.shell.yourSites);
     expect(appsLink(on).tag).not.toContain("aria-current");
 
     fetchUpstream.mockClear();
     mockData.getCustomerContext.mockResolvedValue(context({ capabilities: {} }));
-    const off = html(await SitesLayout({ children: null }));
+    const off = html(await CustomerGroupLayout({ children: await SitesLayout({ children: null }) }));
     expect(appsLink(off).text).toBe(en.shell.yourSites);
     // the switcher's mark (the name falls back to the product's): hidden from assistive technology, and not inside a link
     expect(off).toMatch(/<span aria-hidden="true"[^>]*>HP<\/span>/);

@@ -25,13 +25,13 @@ vi.mock("@/lib/server-api", async () => ({
   fetchServerAdminDnsProvider: async () => ({ provider: null }),
   fetchServerMe: () => fetchMe(),
 }));
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: () => getContext(),
   getSite: async () => ({ ok: true, data: { id: "s1" } }),
 }));
 
 import { DomainsPanel, evictionOffer, needsPoll, postTlsSwitch, tlsSwitchBody } from "@/components/customer/domains-panel";
-import SiteDomainsPage from "@/app/sites/[siteId]/domains/page";
+import SiteDomainsPage from "@/app/(customer)/sites/[siteId]/domains/page";
 import AdminSiteDomainsPage from "@/app/admin/sites/[siteId]/domains/page";
 
 const NOW = Date.now();

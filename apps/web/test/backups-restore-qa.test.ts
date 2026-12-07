@@ -45,7 +45,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: mockSession.getServerSession,
 }));
 
-vi.mock("@/app/sites/data", () => ({
+vi.mock("@/app/(customer)/sites/data", () => ({
   getCustomerContext: mockCustomerData.getCustomerContext,
   getSite: mockCustomerData.getSite,
 }));

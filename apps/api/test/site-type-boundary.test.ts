@@ -52,7 +52,7 @@ const UPDATE_BLOCK_FILES: readonly string[] = ["apps/api/src/host/host-jobs.ts"]
 // Web pages and BFF routes of the five subsystems: every .ts/.tsx below each folder is general.
 const BFF = "apps/web/src/app/api/bff/orgs/[orgId]/managed-sites/[siteId]";
 const SUBSYSTEM_DIRS: readonly string[] = [
-  "apps/web/src/app/sites/[siteId]/files", "apps/web/src/app/sites/[siteId]/database", "apps/web/src/app/sites/[siteId]/backups",
+  "apps/web/src/app/(customer)/sites/[siteId]/files", "apps/web/src/app/(customer)/sites/[siteId]/database", "apps/web/src/app/(customer)/sites/[siteId]/backups",
   "apps/web/src/app/admin/backups", "apps/web/src/app/admin/sites/[siteId]/terminal",
   "apps/web/src/app/api/admin/backups", "apps/web/src/app/api/admin/terminal", "apps/web/src/app/api/admin/sites/[siteId]/terminal",
   `${BFF}/files`, `${BFF}/sftp`, `${BFF}/databases`, `${BFF}/database-users`, `${BFF}/backups`,

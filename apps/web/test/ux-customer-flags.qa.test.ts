@@ -54,8 +54,8 @@ import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import { initials } from "@/lib/initials";
 import CustomerGroupLayout from "@/app/(customer)/layout";
-import SitesLayout from "@/app/sites/layout";
-import { CustomerLayout } from "@/app/sites/customer-layout";
+import SitesLayout from "@/app/(customer)/sites/layout";
+import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
@@ -216,7 +216,7 @@ describe("the harness can see a read (controls: flag on, customer)", () => {
 
 describe.each([
   ["CustomerLayout", (children: ReactNode) => CustomerLayout({ children })],
-  ["SitesLayout", (children: ReactNode) => SitesLayout({ children })],
+  ["SitesLayout in the CustomerGroupLayout", async (children: ReactNode) => CustomerGroupLayout({ children: await SitesLayout({ children }) })],
   ["CustomerGroupLayout", (children: ReactNode) => CustomerGroupLayout({ children })],
 ])("%s with the flag off or in a support visit", (_name, layout) => {
   it.each(cells)("%s → no application read, no notice, the entry leads to /apps and the switcher's mark is no link, the switcher lists WordPress only", async (_label, { cell, caps }) => {

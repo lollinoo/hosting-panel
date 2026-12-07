@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import type { SiteDatabasesDto } from "@hosting-panel/contracts";
-import { getCustomerContext, getSite } from "@/app/sites/data";
+import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteDatabases } from "@/components/customer/site-databases";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
