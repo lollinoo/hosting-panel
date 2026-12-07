@@ -60,7 +60,7 @@ import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { SiteActions } from "@/components/customer/site-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { emptyText, feed, TERMINAL_LINE_MAX, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
+import { emptyText, feed, lineText, TERMINAL_LINE_MAX, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
 import { runReadLoop, terminalErrorText } from "@/lib/terminal-session";
 
 const ROOT = path.join(__dirname, "..");
@@ -163,8 +163,8 @@ describe("1. the text rule on what a real shell printed", () => {
 
   it("the lines are what the administrator saw, with no control character", () => {
     const s = feed(emptyText(), whole);
-    const L = s.lines;
-    expect(feed(emptyText(), outs[0]!).current).toBe("/var/www/html $ ");
+    const L = s.lines.map(lineText);
+    expect(lineText(feed(emptyText(), outs[0]!).current)).toBe("/var/www/html $ ");
     expect(L).toContain("uid=33(www-data) gid=33(www-data) groups=33(www-data)");
     expect(L).toContain("/bin/sh: 2: nosuchcmd_xyz: not found");
     expect(L).toContain("a".repeat(120));
@@ -177,7 +177,7 @@ describe("1. the text rule on what a real shell printed", () => {
     expect(L).toContain("città €");
     expect(L).toContain("^C");
     expect(L.at(-1)).toBe("/var/www/html $ ");
-    expect(s.current).toBe("");
+    expect(s.current).toEqual([]);
     for (const l of L) expect(l, JSON.stringify(l)).not.toMatch(CONTROL);
     // ls columns: every row's second and third names start at the same column once tabs are spaces.
     const rows = L.slice(L.indexOf("/var/www/html $ ls") + 1, L.indexOf("/var/www/html $ ls --color=auto -d /tmp wp-admin"));
@@ -210,8 +210,8 @@ describe("2. hostile output is text", () => {
     const big = `${"x".repeat(100_000)}\r\n${Array.from({ length: 5000 }, (_, i) => `line ${i}`).join("\r\n")}\r\n`;
     for (const s of [feed(emptyText(), big), Array.from({ length: 50 }, (_, i) => big.slice(i * Math.ceil(big.length / 50), (i + 1) * Math.ceil(big.length / 50))).reduce((t, c) => feed(t, c), emptyText())]) {
       expect(s.lines.length).toBe(TERMINAL_LINES_KEPT);
-      expect(s.lines.every((l) => l.length <= TERMINAL_LINE_MAX)).toBe(true);
-      expect(s.lines.at(-1)).toBe("line 4999");
+      expect(s.lines.every((l) => lineText(l).length <= TERMINAL_LINE_MAX)).toBe(true);
+      expect(lineText(s.lines.at(-1)!)).toBe("line 4999");
       expect(s.base + s.lines.length).toBe(100 + 5000);
       expect(s.dropped).toBe(true);
     }

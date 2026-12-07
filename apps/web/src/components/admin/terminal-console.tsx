@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { emptyText, feed, type TerminalText } from "@/lib/terminal-text";
+import { emptyText, feed, lineText, type TerminalText } from "@/lib/terminal-text";
 import { endText, inputFits, keyToInput, runReadLoop, terminalErrorText } from "@/lib/terminal-session";
 
 /** The output as text nodes only: finished lines in a polite log, the line in progress outside it. */
@@ -32,10 +32,10 @@ export function TerminalOutput({ text, label }: { text: TerminalText; label: str
     >
       <div role="log" aria-live="polite" aria-relevant="additions" aria-label={label}>
         {text.lines.map((l, i) => (
-          <div key={text.base + i}>{l || " "}</div>
+          <div key={text.base + i}>{lineText(l) || " "}</div>
         ))}
       </div>
-      <div>{text.current}</div>
+      <div>{lineText(text.current)}</div>
     </div>
   );
 }
@@ -177,7 +177,7 @@ export function TerminalConsole({ siteId, component, csrfToken }: TerminalConsol
     end(endText(m, "closed", kind));
   }
 
-  const showOutput = text.lines.length > 0 || text.current !== "" || phase === "open";
+  const showOutput = text.lines.length > 0 || text.current.length > 0 || phase === "open";
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">{about.intro}</p>
