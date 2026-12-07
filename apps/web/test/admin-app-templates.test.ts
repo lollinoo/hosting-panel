@@ -363,6 +363,10 @@ describe("AppTemplateDetail", () => {
   it("archive is offered for a custom template and absent for a built-in or archived one", () => {
     const t = en.admin.appTemplates.detail;
     expect(mount(detail(BOARD))).toContain(`>${t.archive}<`);
+    // Archive is the `archive` verb (FolderArchive): the template stays, nothing new uses it. It is not `delete`.
+    const board = mount(detail(BOARD));
+    expect(board).toMatch(new RegExp(`<button[^>]*><svg[^>]*lucide-folder-archive[^>]*>.*?</svg>${t.archive}</button>`));
+    expect(board).not.toContain("lucide-trash");
     expect(mount(detail(BUILT_IN))).not.toContain(`>${t.archive}<`);
     const archived = mount(detail(ARCHIVED));
     expect(archived).not.toContain(`>${t.archive}<`);

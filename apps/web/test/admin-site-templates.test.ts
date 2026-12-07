@@ -201,6 +201,9 @@ describe("SiteTemplateDetail", () => {
         expect(panel).toMatch(new RegExp(`<dt[^>]*>${label}</dt><dd[^>]*>${value}</dd>`));
       expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.editDetailsButton}</button>`));
       expect(panel).toMatch(new RegExp(`<button[^>]*>.*?</svg>${t.archive}</button>`));
+      // Archive is the `archive` verb (FolderArchive): the template stays, nothing new uses it. It is not `delete`.
+      expect(panel).toMatch(new RegExp(`<button[^>]*><svg[^>]*lucide-folder-archive[^>]*>.*?</svg>${t.archive}</button>`));
+      expect(panel).not.toContain("lucide-trash");
       expect(panel.indexOf(t.editDetailsButton)).toBeLessThan(panel.indexOf(t.archive));
       expect(out).not.toContain(t.builtInNotice);
       expect(out).not.toContain(t.archivedNotice);

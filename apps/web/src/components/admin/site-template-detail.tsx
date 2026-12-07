@@ -95,7 +95,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
   const Edit = ACTION_ICON.edit;
   const Add = ACTION_ICON.add;
   const Copy = ACTION_ICON.copy;
-  const Remove = ACTION_ICON.delete;
+  const ArchiveIcon = ACTION_ICON.archive;
   const OfferIcon = template.enabled ? ACTION_ICON.disable : ACTION_ICON.enable;
   const moduleName = (m.admin.templates.modules as Record<string, string>)[template.module] ?? template.module;
   const versionName = (number: number) => format(m.admin.templates.versionLabel, { version: number });
@@ -169,7 +169,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
               </Button>
               {canArchive(template) && (
                 <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>
-                  <Remove />
+                  <ArchiveIcon />
                   {t.archive}
                 </Button>
               )}

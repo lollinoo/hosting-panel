@@ -154,7 +154,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   }
 
   const Edit = ACTION_ICON.edit;
-  const Remove = ACTION_ICON.delete;
+  const ArchiveIcon = ACTION_ICON.archive;
   const OfferIcon = template.enabled ? ACTION_ICON.disable : ACTION_ICON.enable;
   const categories: Record<string, string> = t.category;
   const versionName = (n: number) => format(t.versionLabel, { n });
@@ -238,7 +238,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
               </Button>
               {canArchiveAppTemplate(template) && (
                 <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>
-                  <Remove />
+                  <ArchiveIcon />
                   {t.detail.archive}
                 </Button>
               )}
