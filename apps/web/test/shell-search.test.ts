@@ -787,6 +787,152 @@ describe("SearchProvider", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it("reads again at the next open once it was given another loadRecords, and keeps the rows it has while it does", async () => {
+    const first = vi.fn(async () => ({ items: [RECORDS[0]!], failed: false }));
+    const second = vi.fn(async () => ({ items: RECORDS, failed: false }));
+    const m = mount({ loadRecords: first });
+    m.open();
+    await settle();
+    m.rerender();
+    m.dialog().onOpenChange(false);
+    m.rerender();
+    // A refresh of the server layout gives the provider a new function: the records may have changed.
+    m.setProps({ items: PAGES, children: createElement("p", null, "CHILD"), loadRecords: second });
+    m.rerender();
+    expect(second).not.toHaveBeenCalled();
+    m.open();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).toHaveBeenCalledTimes(1);
+    // The rows of the first read stay in the list while the second runs.
+    expect(m.panel().loading).toBe(true);
+    m.panel().onQuery("shop");
+    m.rerender();
+    expect(m.panel().items.map((i) => i.id)).toEqual(["a1"]);
+    await settle();
+    m.rerender();
+    expect(m.panel().loading).toBe(false);
+    m.panel().onQuery("example");
+    m.rerender();
+    expect(m.panel().items.map((i) => i.id)).toEqual(["a1", "a2", "c1"]);
+    m.dialog().onOpenChange(false);
+    m.rerender();
+    m.open();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read again for the same loadRecords, whatever else the parent passes anew", async () => {
+    const load = vi.fn(async () => ({ items: RECORDS, failed: false }));
+    const m = mount({ loadRecords: load });
+    m.open();
+    await settle();
+    m.rerender();
+    m.dialog().onOpenChange(false);
+    m.rerender();
+    m.setProps({ items: [...PAGES], children: createElement("p", null, "CHILD"), loadRecords: load });
+    m.rerender();
+    m.open();
+    m.dialog().onOpenChange(false);
+    m.rerender();
+    m.open();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read again after a failure that another read cannot clear, until it is given another loadRecords", async () => {
+    const final = { items: [RECORDS[0]!], failed: true, retry: false };
+    const load = vi.fn(async (): Promise<SearchRecords> => final);
+    const next = vi.fn(async (): Promise<SearchRecords> => ({ items: RECORDS, failed: false }));
+    const m = mount({ loadRecords: load });
+    m.open();
+    await settle();
+    m.rerender();
+    expect(m.panel().failed).toBe(true);
+    m.dialog().onOpenChange(false);
+    m.rerender();
+    m.open();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(m.panel().loading).toBe(false);
+    expect(m.panel().failed).toBe(true);
+    m.dialog().onOpenChange(false);
+    m.rerender();
+    m.setProps({ items: PAGES, children: createElement("p", null, "CHILD"), loadRecords: next });
+    m.rerender();
+    m.open();
+    expect(next).toHaveBeenCalledTimes(1);
+    await settle();
+    m.rerender();
+    expect(m.panel().failed).toBe(false);
+  });
+
+  describe("with the administrator's records", () => {
+    const listsOk = (url: string | URL | Request) =>
+      String(url) === "/api/admin/sites" ? new Response(JSON.stringify({ data: { sites: [], customers: [] } })) : new Response(JSON.stringify({ data: [] }));
+    const adminLoad = (appStacks: Promise<SearchRecords>) =>
+      mountWithHooks(AdminSearchProvider as (p: Parameters<typeof AdminSearchProvider>[0]) => ReactNode, { applicationTemplatesAvailable: false, appStacks, children: null }, en)
+        .tree as unknown as { props: Props };
+    // The answers of a fetch come from the body stream, which takes turns of the event loop and not only of the microtasks.
+    const settleFetch = async () => {
+      for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const reopen = (m: ReturnType<typeof mount>) => {
+      m.dialog().onOpenChange(false);
+      m.rerender();
+      m.open();
+    };
+
+    it("does not fetch the two lists again when only the stacks failed: that stands until the stacks are read anew", async () => {
+      const f = vi.fn(async (url: string | URL | Request) => listsOk(url));
+      vi.stubGlobal("fetch", f);
+      const m = mount({ loadRecords: adminLoad(Promise.resolve({ items: [], failed: true })).props.loadRecords });
+      m.open();
+      await settleFetch();
+      m.rerender();
+      expect(f).toHaveBeenCalledTimes(2);
+      expect(m.panel().failed).toBe(true);
+      reopen(m);
+      await settleFetch();
+      m.rerender();
+      expect(f).toHaveBeenCalledTimes(2);
+      expect(m.panel().failed).toBe(true);
+      expect(m.panel().loading).toBe(false);
+    });
+
+    it("fetches the two lists again at the next open when they failed, with the stacks as they were", async () => {
+      let reads = 0;
+      const f = vi.fn(async (url: string | URL | Request) => (++reads <= 2 ? new Response("{}", { status: 500 }) : listsOk(url)));
+      vi.stubGlobal("fetch", f);
+      const m = mount({ loadRecords: adminLoad(Promise.resolve({ items: [item("app:st1", "Wiki", "applications")], failed: false })).props.loadRecords });
+      m.open();
+      await settleFetch();
+      m.rerender();
+      expect(m.panel().failed).toBe(true);
+      reopen(m);
+      await settleFetch();
+      m.rerender();
+      expect(f).toHaveBeenCalledTimes(4);
+      expect(m.panel().failed).toBe(false);
+      reopen(m);
+      expect(f).toHaveBeenCalledTimes(4);
+    });
+
+    it("reads everything again after a refresh of the layout, which hands the provider new stacks", async () => {
+      const f = vi.fn(async (url: string | URL | Request) => listsOk(url));
+      vi.stubGlobal("fetch", f);
+      const stacks = () => Promise.resolve({ items: [item("app:st1", "Wiki", "applications")], failed: false });
+      const m = mount({ loadRecords: adminLoad(stacks()).props.loadRecords });
+      m.open();
+      await settleFetch();
+      m.rerender();
+      expect(f).toHaveBeenCalledTimes(2);
+      m.dialog().onOpenChange(false);
+      m.rerender();
+      m.setProps({ items: PAGES, children: null, loadRecords: adminLoad(stacks()).props.loadRecords });
+      m.rerender();
+      m.open();
+      await settleFetch();
+      expect(f).toHaveBeenCalledTimes(4);
+    });
+  });
+
   it("takes a read that throws as a failure, with the pages still there", async () => {
     const load = vi.fn(async () => {
       throw new Error("down");
@@ -981,7 +1127,7 @@ describe("AdminSearchProvider", () => {
   it("is failed when the stacks read failed or the lists did, and keeps what it has", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
     const a = await providerOf({ applicationTemplatesAvailable: false, appStacks: stacks([], true), children: null }).props.loadRecords!();
-    expect(a).toEqual({ items: [], failed: true });
+    expect(a).toEqual({ items: [], failed: true, retry: true });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string | URL | Request) =>
@@ -990,6 +1136,9 @@ describe("AdminSearchProvider", () => {
     );
     const b = await providerOf({ applicationTemplatesAvailable: false, appStacks: stacks([], true), children: null }).props.loadRecords!();
     expect(b.failed).toBe(true);
+    // Only the lists can be read again: the stacks are the layout's, fixed until the layout renders anew.
+    expect(b.retry).toBe(false);
+    expect(a.retry).toBe(true);
     const c = await providerOf({ applicationTemplatesAvailable: false, appStacks: stacks(), children: null }).props.loadRecords!();
     expect(c.failed).toBe(false);
   });

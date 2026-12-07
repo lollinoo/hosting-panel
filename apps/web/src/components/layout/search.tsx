@@ -149,13 +149,17 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
   );
 }
 
+type LoadRecords = () => Promise<SearchRecords>;
+
 /**
  * One search for a shell. It holds the dialog, the shortcut and the rows; the triggers below it only ask it to open.
- * `loadRecords` reads what is not a page (the administrator's applications, customers and people): once, at the first
- * open, and again at a later open only after it failed. The customer's has none: the pages and the applications its
- * layout read are all it needs.
+ * `loadRecords` reads what is not a page (the administrator's applications, customers and people): at the first open, again
+ * at a later open after a failure (unless the read says another one would fail the same, see `SearchRecords`), and again at
+ * the open after it is given another function, which is how a refresh of the layout says that the records may have changed.
+ * The rows of an earlier read stay in the list while the next one runs. The customer's has none: the pages and the
+ * applications its layout read are all it needs.
  */
-export function SearchProvider({ items, loadRecords, children }: { items: readonly SearchItem[]; loadRecords?: () => Promise<SearchRecords>; children: ReactNode }) {
+export function SearchProvider({ items, loadRecords, children }: { items: readonly SearchItem[]; loadRecords?: LoadRecords; children: ReactNode }) {
   const m = useMessages();
   const router = useRouter();
   const listId = useId();
@@ -164,18 +168,21 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
   const [active, setActive] = useState(0);
   const [records, setRecords] = useState<SearchRecords | null>(null);
   const [loading, setLoading] = useState(false);
-  // Read in the key handler and in the read's answer, which may belong to an earlier render: a ref, not state.
-  const reading = useRef<"idle" | "loading" | "done">("idle");
+  // Read in the key handler and in the read's answer, which may belong to an earlier render: refs, not state.
+  const reading = useRef(false);
+  // The function whose read settled the records: another function, a later one, is read at the next open.
+  const doneFor = useRef<LoadRecords | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
 
   const load = useCallback(() => {
-    if (!loadRecords || reading.current !== "idle") return;
-    reading.current = "loading";
+    if (!loadRecords || reading.current || doneFor.current === loadRecords) return;
+    reading.current = true;
     setLoading(true);
     loadRecords()
       .catch((): SearchRecords => ({ items: [], failed: true }))
       .then((result) => {
-        reading.current = result.failed ? "idle" : "done";
+        reading.current = false;
+        doneFor.current = result.failed && result.retry !== false ? null : loadRecords;
         setRecords(result);
         setLoading(false);
       });

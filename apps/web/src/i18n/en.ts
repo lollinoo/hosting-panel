@@ -99,7 +99,7 @@ export const en: Messages = {
       shortcut: "Ctrl K",
       empty: "Nothing found",
       loading: "Loading...",
-      recordsError: "Applications, customers and users could not be loaded. Pages can still be found.",
+      recordsError: "Some records could not be loaded.",
       groups: { pages: "Pages", applications: "Applications", customers: "Customers", users: "Users" },
     },
     switcher: {

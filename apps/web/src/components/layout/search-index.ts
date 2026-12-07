@@ -19,10 +19,14 @@ export interface SearchItem {
   group: SearchGroup;
 }
 
-/** What a read of the records came to: the rows it could make, and whether any part of it failed. */
+/**
+ * What a read of the records came to: the rows it could make, and whether any part of it failed. `retry` says whether the
+ * next open reads again; left out, it follows `failed`. A failure that another read cannot clear says `false`.
+ */
 export interface SearchRecords {
   items: SearchItem[];
   failed: boolean;
+  retry?: boolean;
 }
 
 /** The most rows the dialog lists. */

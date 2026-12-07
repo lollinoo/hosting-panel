@@ -100,7 +100,7 @@ export const it = {
       shortcut: "Ctrl K",
       empty: "Nessun risultato",
       loading: "Caricamento...",
-      recordsError: "Non è stato possibile caricare applicazioni, clienti e utenti. Le pagine si trovano comunque.",
+      recordsError: "Alcuni dati non sono stati caricati.",
       groups: { pages: "Pagine", applications: "Applicazioni", customers: "Clienti", users: "Utenti" },
     },
     switcher: {
