@@ -103,4 +103,18 @@ describe("SiteDatabasesRunner.upgradeAccounts", () => {
     expect((err as Error).message).not.toContain(P);
     expect((err as { code?: string }).code).toBe("INTERNAL_ERROR");
   });
+
+  // An unreadable root key is not "the server refused the change": the pass says so, in the read and in the change (#478).
+  it.each([0, 1])("tells an unreadable root key from a refused change, on step %i", async (failAt) => {
+    const answers = [ok([user(P, 0), grant(P, P)].join("\n")), ok()];
+    answers[failAt] = { ...ok(), exitCode: 11, stderr: Buffer.from("root key unreadable\n") };
+    const runner = new SiteDatabasesRunner({
+      runSql: () => Promise.resolve(answers.shift()!),
+      ensurePhpMyAdmin: () => Promise.resolve(),
+    });
+    await expect(runner.upgradeAccounts()).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+      message: "The database server's access key cannot be read",
+    });
+  });
 });

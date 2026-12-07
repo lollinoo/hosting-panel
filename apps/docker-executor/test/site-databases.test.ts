@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -47,8 +48,12 @@ const EXPECTED_PRIVS =
 const EXPECTED_CMD = [
   "sh",
   "-c",
-  'MYSQL_PWD="$(cat /run/secrets/mariadb-root)" exec mariadb --user=root --batch --skip-column-names --raw',
+  [
+    "rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n \"$rk\" ] || { printf 'root key unreadable\\n' >&2; exit 11; }",
+    'MYSQL_PWD="$rk" exec mariadb --user=root --batch --skip-column-names --raw',
+  ].join("\n"),
 ];
+const MSG_ROOT_KEY_UNREADABLE = "The database server's access key cannot be read";
 
 const cleanupTasks: Array<() => Promise<void>> = [];
 
@@ -278,6 +283,72 @@ describe("mariadbRootExec", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]!.timeoutMs).toBe(15_000);
     expect(calls[1]!.timeoutMs).toBe(45_000);
+  });
+});
+
+// Runs the shell line the executor sends into the database container, with the key path moved into a temp dir and a stand-in
+// for mariadb on PATH that records what it was given. `key`: the key file's text, null for no file, "dir" for a directory.
+async function runRootExecLine(key: string | null, sql: string) {
+  const fake = await startFakeExecDocker();
+  await mariadbRootExec(fake.target, "hp_mariadb_test")("SELECT 1;");
+  const cmd = fake.createBodies[0]!.body.Cmd as string[];
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hp-site-db-rootkey-"));
+  cleanupTasks.push(() => rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, "bin");
+  const keyFile = path.join(dir, "mariadb-root");
+  await mkdir(bin);
+  if (key === "dir") await mkdir(keyFile);
+  else if (key !== null) await writeFile(keyFile, key);
+  await writeFile(
+    path.join(bin, "mariadb"),
+    `#!/bin/sh\nprintf '%s' "$MYSQL_PWD" > "${dir}/pwd"\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`,
+    { mode: 0o755 },
+  );
+  const run = spawnSync(cmd[0]!, ["-c", cmd[2]!.replaceAll("/run/secrets/mariadb-root", keyFile)], {
+    input: sql,
+    encoding: "utf8",
+    env: { PATH: `${bin}:/usr/bin:/bin` },
+  });
+  const seen = (name: string) => readFile(path.join(dir, name), "utf8").catch(() => null);
+  return {
+    status: run.status,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    password: await seen("pwd"),
+    args: await seen("args"),
+    stdin: await seen("stdin"),
+  };
+}
+
+describe("the root exec command run under sh (#478)", () => {
+  const KEY = "k".repeat(64);
+
+  // Not a server that refuses a login: mariadb must not run at all, and the message holds no path and no key.
+  it.each([
+    ["is missing", null],
+    ["is empty", ""],
+    ["holds only a newline", "\n"],
+    ["cannot be read as a file", "dir"],
+  ] as const)("a root key that %s: exit 11 at once, one line with no path, mariadb never runs", async (_what, key) => {
+    expect(await runRootExecLine(key, "SELECT 1;")).toEqual({
+      status: 11,
+      stdout: "",
+      stderr: "root key unreadable\n",
+      password: null,
+      args: null,
+      stdin: null,
+    });
+  });
+
+  it("runs mariadb with the key in MYSQL_PWD only, and hands it the sql on stdin", async () => {
+    expect(await runRootExecLine(`${KEY}\n`, "SELECT 1;")).toEqual({
+      status: 0,
+      stdout: "",
+      stderr: "",
+      password: KEY,
+      args: "--user=root\n--batch\n--skip-column-names\n--raw\n",
+      stdin: "SELECT 1;",
+    });
   });
 });
 
@@ -890,9 +961,54 @@ describe("mapMariadbError and secret redaction", () => {
       expect(err.message).not.toContain("ERROR ");
     }
   });
+
+  // The server is up and the key cannot be read: no "retry in a few minutes", a code that is not the engine being down.
+  const KEY_UNREADABLE = (): ExecResult => failResult("root key unreadable\n", { exitCode: 11 });
+
+  it("tells an unreadable root key (exit 11 and its line) from a server that is down (#478)", () => {
+    for (const op of ["list", "createDatabase", "setUserPassword", "deleteUser", "grant", "phpMyAdminSignOn", "dropAll"] as const) {
+      const err = mapMariadbError(op, KEY_UNREADABLE());
+      expect(err).toBeInstanceOf(ExecutorCodedError);
+      expect(err.code).toBe("INTERNAL_ERROR");
+      expect(err.message).toBe(MSG_ROOT_KEY_UNREADABLE);
+    }
+    expect(MSG_ROOT_KEY_UNREADABLE).not.toMatch(/root|retry|\//i);
+  });
+
+  it("keeps a real 1045 from a running server as the server being unavailable (#478)", () => {
+    const err = mapMariadbError(
+      "list",
+      failResult("ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: NO)"),
+    );
+    expect(err.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
+    expect(err.message).toBe("The database server is not available. Retry in a few minutes");
+  });
+
+  it("reads neither exit 11 alone nor the line alone as an unreadable root key (#478)", () => {
+    for (const res of [failResult("boom", { exitCode: 11 }), failResult("root key unreadable\n", { exitCode: 1 })]) {
+      const err = mapMariadbError("list", res);
+      expect(err.code).toBe("INTERNAL_ERROR");
+      expect(err.message).toBe("The database server refused the change");
+    }
+  });
 });
 
 describe("SiteDatabasesRunner", () => {
+  // The same answer on the state read (list, phpMyAdmin sign-on, every change) and on the change step (#478).
+  it.each([
+    ["list", { siteId: SITE_ID, op: "list" }, 0],
+    ["phpMyAdminSignOn", { siteId: SITE_ID, op: "phpMyAdminSignOn", passwordHash: HASH }, 0],
+    ["createDatabase (state read)", { siteId: SITE_ID, op: "createDatabase", database: `${P}_shop` }, 0],
+    ["createDatabase (change step)", { siteId: SITE_ID, op: "createDatabase", database: `${P}_shop` }, 1],
+  ] as const)("%s: an unreadable root key ends as INTERNAL_ERROR with its own message (#478)", async (_name, req, failAt) => {
+    let call = 0;
+    const runSql = vi.fn(async () => (call++ === failAt ? failResult("root key unreadable\n", { exitCode: 11 }) : okResult()));
+    const runner = new SiteDatabasesRunner({ runSql, ensurePhpMyAdmin: async () => undefined });
+
+    await expect(runner.run(req)).rejects.toMatchObject({ code: "INTERNAL_ERROR", message: MSG_ROOT_KEY_UNREADABLE });
+    expect(runSql).toHaveBeenCalledTimes(failAt + 1);
+  });
+
   it("runs missing-same-site deleteDatabase state-only (1 SQL call) and returns NOT_FOUND", async () => {
     const runSql = vi.fn(async () => okResult(`D\t${P}\t0\nU\t${P}\t\n`));
     const runner = new SiteDatabasesRunner({

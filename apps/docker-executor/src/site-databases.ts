@@ -15,6 +15,7 @@ import {
 import type { SiteDatabasesRequest, SiteDatabasesResult } from "@hosting-panel/executor-contracts";
 import { ACCOUNT_UPGRADE_QUERY, planAccountUpgrade } from "./db-account-upgrade.js";
 import { runDockerExec, type DockerExecTarget } from "./docker-exec.js";
+import { ROOT_KEY_READ, ROOT_KEY_UNREADABLE_EXIT, ROOT_KEY_UNREADABLE_LINE } from "./site-jobs.js";
 import { ExecutorCodedError, assertSafeIdentifier } from "./traefik-config.js";
 
 type ExecResult = Awaited<ReturnType<typeof runDockerExec>>;
@@ -42,10 +43,12 @@ export const MARIADB_SIGNON_MAX_USER_CONNECTIONS = 10;
 /** A phpMyAdmin query ends after 300 s, so it cannot hold a shared worker for ever. */
 const MARIADB_SIGNON_MAX_STATEMENT_TIME_S = 300;
 
+// The key is read as its own step: in `MYSQL_PWD="$(cat …)" exec mariadb` the status of the cat is lost, mariadb would run
+// with an empty password and be refused (1045), which reads as the server being down.
 const MARIADB_ROOT_EXEC_CMD = [
   "sh",
   "-c",
-  'MYSQL_PWD="$(cat /run/secrets/mariadb-root)" exec mariadb --user=root --batch --skip-column-names --raw',
+  `${ROOT_KEY_READ}\nMYSQL_PWD="$rk" exec mariadb --user=root --batch --skip-column-names --raw`,
 ] as const;
 
 // Equal to ALL PRIVILEGES at database level on MariaDB 12.3.3, explicitly omitting GRANT OPTION.
@@ -62,6 +65,7 @@ const MSG_RESOURCE_LOCKED = "The database is in use. Retry in a minute";
 const MSG_SERVER_UNAVAILABLE = "The database server is not available. Retry in a few minutes";
 const MSG_SERVER_TIMEOUT = "The database server did not answer in time";
 const MSG_SERVER_REFUSED = "The database server refused the change";
+const MSG_ROOT_KEY_UNREADABLE = "The database server's access key cannot be read";
 const MSG_PMA_UNAVAILABLE = "phpMyAdmin is not available. Retry in a few minutes";
 
 const ENGINE_UNAVAILABLE_ERRNOS = new Set(["1040", "1045", "1053", "2002", "2003", "2006", "2013", "2026"]);
@@ -521,12 +525,24 @@ export function buildSiteDatabasesBatch(
   }
 }
 
+/** The root exec stopped at its key guard: the server was never asked, so it is not the server being down. */
+function isRootKeyUnreadable(res: ExecResult): boolean {
+  return res.exitCode === ROOT_KEY_UNREADABLE_EXIT && res.stderr.toString("utf8").trim() === ROOT_KEY_UNREADABLE_LINE;
+}
+
+function rootKeyUnreadableError(): ExecutorCodedError {
+  return new ExecutorCodedError(MSG_ROOT_KEY_UNREADABLE, "INTERNAL_ERROR");
+}
+
 export function mapMariadbError(op: SiteDatabasesOp, res: ExecResult): ExecutorCodedError {
   if (res.exitCode === null || res.exitUnknown) {
     return new ExecutorCodedError(MSG_SERVER_TIMEOUT, "DOCKER_ENGINE_UNAVAILABLE");
   }
   if (res.truncated) {
     return new ExecutorCodedError(MSG_SERVER_REFUSED, "INTERNAL_ERROR");
+  }
+  if (isRootKeyUnreadable(res)) {
+    return rootKeyUnreadableError();
   }
 
   const stderrText = res.stderr.toString("utf8");
@@ -573,13 +589,13 @@ export class SiteDatabasesRunner {
   public async upgradeAccounts(): Promise<{ capped: number; regranted: number }> {
     const read = await this.execSql(ACCOUNT_UPGRADE_QUERY, MARIADB_STATE_TIMEOUT_MS);
     if (read.exitCode !== 0 || read.exitUnknown || read.truncated) {
-      throw new ExecutorCodedError(MSG_SERVER_REFUSED, "INTERNAL_ERROR");
+      throw isRootKeyUnreadable(read) ? rootKeyUnreadableError() : new ExecutorCodedError(MSG_SERVER_REFUSED, "INTERNAL_ERROR");
     }
     const plan = planAccountUpgrade(read.stdout.toString("utf8"));
     if (plan.sql !== null) {
       const res = await this.execSql(plan.sql, MARIADB_BATCH_TIMEOUT_MS);
       if (res.exitCode !== 0 || res.exitUnknown || res.truncated) {
-        throw new ExecutorCodedError(MSG_SERVER_REFUSED, "INTERNAL_ERROR");
+        throw isRootKeyUnreadable(res) ? rootKeyUnreadableError() : new ExecutorCodedError(MSG_SERVER_REFUSED, "INTERNAL_ERROR");
       }
     }
     return { capped: plan.capped, regranted: plan.regranted };
