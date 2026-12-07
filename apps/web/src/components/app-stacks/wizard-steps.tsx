@@ -27,7 +27,12 @@ export function WizardSteps({ current, steps = WIZARD_STEPS }: { current: Wizard
           </span>
           <span>
             {m.apps.wizard.step[step]}
-            {i < at && <span className="sr-only"> {m.apps.wizard.done}</span>}
+            {i < at && (
+              <>
+                {" "}
+                <span className="sr-only">{m.apps.wizard.done}</span>
+              </>
+            )}
           </span>
         </li>
       ))}

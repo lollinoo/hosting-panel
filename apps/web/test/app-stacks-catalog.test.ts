@@ -207,7 +207,7 @@ describe("gate", () => {
     for (const over of [{ capabilities: {} }, { capabilities: null }, { support: visit }]) {
       mockData.getCustomerContext.mockResolvedValue(context(over));
       const h = await render(AppsPage);
-      expect(h).not.toContain(en.apps.unavailable.title);
+      expect(h).not.toContain(en.apps.unavailable.off);
       // a visit is to the customer's applications, not "yours": the title reads «Applications» there, as the sidebar does
       const title = "support" in over ? en.apps.nav : en.apps.list.title;
       expect(h, JSON.stringify(over)).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
@@ -240,7 +240,7 @@ describe("gate", () => {
     const broken = await render(AppsPage);
     expect(broken).toContain(en.apps.list.partial);
     expect(broken).not.toContain(en.shell.loadErrorTitle);
-    expect(broken).not.toContain(en.apps.unavailable.title);
+    expect(broken).not.toContain(en.apps.unavailable.off);
   });
 
   it("/apps/new: no organisation → load error; 422 NOT_SUPPORTED → the WordPress form; 500 → the partial warning and WordPress", async () => {
@@ -256,7 +256,7 @@ describe("gate", () => {
     expect(broken).toContain(en.apps.list.partial);
     expect([...broken.matchAll(/<a[^>]*href="([^"]*)"/g)].map((a) => a[1])).toEqual(["/sites/new"]);
     expect(broken).not.toContain(en.shell.loadErrorTitle);
-    expect(broken).not.toContain(en.apps.unavailable.title);
+    expect(broken).not.toContain(en.apps.unavailable.off);
   });
 
   it.each([
@@ -266,15 +266,14 @@ describe("gate", () => {
     mockData.getCustomerContext.mockResolvedValue(context({ loadError: true, orgId: null, capabilities: null }));
     const h = await render(Page);
     expect(h).toContain(en.shell.loadErrorTitle);
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     expect(appReads()).toEqual([]);
   });
 
   it("the notice reads in Italian too", () => {
     const h = html(createElement(AppsUnavailable, { m: itMsgs, reason: "support" }), itMsgs);
-    expect(h).toContain(itMsgs.apps.unavailable.title);
+    expect(h).toContain(itMsgs.apps.nav);
     expect(h).toContain(itMsgs.apps.unavailable.support);
-    expect(h).toContain(itMsgs.apps.unavailable.back);
   });
 });
 

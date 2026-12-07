@@ -198,7 +198,7 @@ describe("/apps — the page", () => {
       expect(reads(), JSON.stringify(over)).toEqual([ADDRESSES]);
       expect(rows(h).map((c) => text(c[2]!))).toEqual([en.apps.list.wordpress, en.apps.list.wordpress]);
       expect(text(rows(h)[0]![3]!)).toBe("blog.example.test");
-      expect(h).not.toContain(en.apps.unavailable.title);
+      expect(h).not.toContain(en.apps.unavailable.off);
       expect(h).not.toContain(en.apps.list.partial);
       expect(h).toContain('href="/apps/new"');
     }
@@ -209,7 +209,7 @@ describe("/apps — the page", () => {
     const h = await page();
     expect(rows(h)).toHaveLength(2);
     expect(h).not.toContain(en.apps.list.partial);
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
   });
 
   it("one kind failing shows the other with a warning", async () => {

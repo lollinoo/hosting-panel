@@ -1254,12 +1254,12 @@ describe("admin pages", () => {
 });
 
 describe("gates", () => {
-  it.each(LOCALES)("%s · the unavailable notice is a status with a way back, and names why", (_l, m) => {
+  it.each(LOCALES)("%s · the unavailable notice is a status under the page's heading, and names why", (_l, m) => {
     for (const reason of ["off", "support"] as const) {
       const h = html(createElement(AppsUnavailable, { m, reason }), m);
       expect(withRole(h, "status").join(" ")).toContain(m.apps.unavailable[reason]);
-      expect(tagsOf(h).filter((t) => t.name === "a").map((t) => t.attrs.href)).toEqual(["/apps"]);
-      expect(inner(h, "a")).toEqual([m.apps.unavailable.back]);
+      expect(inner(h, "h1")).toEqual([m.apps.nav]);
+      expect(tagsOf(h).filter((t) => t.name === "a")).toEqual([]);
     }
     expect(m.apps.unavailable.off).not.toBe(m.apps.unavailable.support);
   });

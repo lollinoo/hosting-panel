@@ -1315,7 +1315,7 @@ describe("wizard page", () => {
     mockData.getCustomerContext.mockResolvedValue({ session: { csrfToken: "csrf" }, orgId: null, loadError: true, capabilities: null, support: null });
     const h = html(await page());
     expect(h).toContain(en.shell.loadErrorTitle);
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     mockData.getCustomerContext.mockResolvedValue({ session: { csrfToken: "csrf" }, orgId: ORG, loadError: false, capabilities: { applicationStacksAvailable: true }, support: null });
     for (const templateId of ["..", ".", "a/b"])
       await expect(AppWizardPage({ params: Promise.resolve({ templateId }) }), templateId).rejects.toThrow("NEXT_NOT_FOUND");

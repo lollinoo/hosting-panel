@@ -139,7 +139,7 @@ const markIsNotALink = (h: string, name: string) => {
 };
 /** The links of the switcher's menu: the first menu of the page, up to the sidebar's navigation that follows it. */
 const switcherLinks = (h: string) => [...(h.split("data-menu")[1]?.split("<nav")[0] ?? "").matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
-const noticeTexts = (m: typeof en | typeof itMsgs) => [m.apps.unavailable.title, m.apps.unavailable.off, m.apps.unavailable.support, m.apps.unavailable.back];
+const noticeTexts = (m: typeof en | typeof itMsgs) => [m.apps.unavailable.off, m.apps.unavailable.support];
 
 // The flag values of m6-web-qa-tenancy.test.ts (absent, false, "true", 1, {}) plus the other shapes that are not `true`.
 const OFF_FLAGS: readonly (readonly [string, Record<string, unknown> | undefined])[] = [
@@ -303,8 +303,9 @@ describe("/apps with the flag off or in a support visit", () => {
     expect(h).not.toContain(en.shell.loadErrorTitle);
     // a visit is to the customer's applications, not "yours": the title reads «Applications» there, as the sidebar does
     expect(h).toContain(`>${cell === customer ? en.apps.list.title : en.apps.nav}</h1>`);
-    expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.list.create}</a>`));
-    expect(content(h)).toEqual(["/apps/new", "/sites/s1"]);
+    expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>(<svg.*?</svg>)?${en.apps.list.create}</a>`));
+    // the site's address is an external link, opened in a new tab
+    expect(content(h)).toEqual(["/apps/new", "/sites/s1", "https://blog.example.test"]);
     expect(h).toContain("blog.example.test");
     expect(h).toContain(en.apps.list.wordpress);
   });
@@ -378,16 +379,15 @@ describe.each([
   ["/apps/new/[templateId]", () => AppWizardPage({ params: Promise.resolve({ templateId: "atpl_notes" }) })],
   ["/apps/new/[templateId] (an id built to escape)", () => AppWizardPage({ params: Promise.resolve({ templateId: "../x?y=1" }) })],
 ])("%s keeps its gate", (_name, run) => {
-  it.each(cells)("%s → the notice for the reason of the cell, a link back to /apps and not to /sites, nothing read", async (_label, { cell, caps }) => {
+  it.each(cells)("%s → the page's header and the notice for the reason of the cell, no link and nothing read", async (_label, { cell, caps }) => {
     cell.setup(caps);
     const h = html(await run());
     const other = cell.reason === "off" ? "support" : "off";
-    expect(h).toContain(en.apps.unavailable.title);
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
     expect(h).toContain(en.apps.unavailable[cell.reason]);
     expect(h).not.toContain(en.apps.unavailable[other]);
     expect(h).toContain('role="status"');
-    expect(hrefs(h)).toEqual(["/apps"]);
-    expect(h).toContain(`>${en.apps.unavailable.back}</a>`);
+    expect(hrefs(h)).toEqual([]);
     expect(h).not.toContain(BAIT_STACK);
     expect(h).not.toContain(BAIT_TEMPLATE);
     expect(appReads()).toEqual([]);
