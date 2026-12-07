@@ -52,11 +52,11 @@ export function SiteLogs({ url, admin = false, journal = false, heading }: { url
 
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
   // Newest first. A line is plain text; one with a time puts it in the terminal's dim colour in front.
-  const panel = (stream: SiteLogLineDto["stream"], title: string, bar = true) => {
+  const panel = (stream: SiteLogLineDto["stream"], title: string, bar = true, label = title) => {
     const own = (lines ?? []).filter((l) => l.stream === stream).reverse();
     return (
       <LogView
-        label={title}
+        label={label}
         title={bar ? title : undefined}
         lines={own.map((l) =>
           l.at ? (
@@ -98,7 +98,7 @@ export function SiteLogs({ url, admin = false, journal = false, heading }: { url
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {!error && journal && panel("stdout", m.admin.logs.viewer.journal, !heading)}
+      {!error && journal && panel("stdout", m.admin.logs.viewer.journal, !heading, heading)}
       {!error && !journal && (
         <div className="grid gap-5 lg:grid-cols-2">
           {panel("stdout", t.visits)}

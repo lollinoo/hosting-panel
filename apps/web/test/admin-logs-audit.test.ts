@@ -328,11 +328,13 @@ describe("(e) SiteLogs", () => {
     it("with one stream, leaves the frame no title bar: the heading is its title", async () => {
       for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
         const out = await html({ admin: true, journal: true }, locale);
-        expect(out.match(/Latest lines/g)).toHaveLength(1);
+        // Said once as text; the screen carries it as its name.
+        expect(out.match(/>Latest lines</g)).toHaveLength(1);
         expect(out).not.toContain("bg-term-chrome");
         expect(out).not.toContain(`>${m.admin.logs.viewer.journal}<`);
-        // The screen keeps its name for a screen reader.
-        expect(out).toContain(`role="region" aria-label="${m.admin.logs.viewer.journal}"`);
+        // The screen is named by the heading a reader sees, not by a word shown nowhere.
+        expect(out).toContain('role="region" aria-label="Latest lines"');
+        expect(out).not.toContain(`aria-label="${m.admin.logs.viewer.journal}"`);
         expect(out).toContain("Started job");
       }
     });
@@ -342,6 +344,9 @@ describe("(e) SiteLogs", () => {
       const t = en.admin.logs.viewer;
       for (const title of [t.visits, t.errors]) expect(out).toContain(`<span class="min-w-0 break-all">${title}</span>`);
       expect(out.match(/<div class="[^"]*bg-term-chrome/g)).toHaveLength(2);
+      // With several frames the heading is the block's, so each screen keeps its stream's name.
+      for (const title of [t.visits, t.errors]) expect(out).toContain(`role="region" aria-label="${title}"`);
+      expect(out).not.toContain('aria-label="Latest lines"');
       expect(out.match(/<h3/g)).toHaveLength(1);
       expect(ROW.exec(out)![1]).toMatch(/^<h3 [^>]*>Latest lines<\/h3><button/);
       // The two frames are side by side at the recipe's grid gap, 20 px.
@@ -354,6 +359,7 @@ describe("(e) SiteLogs", () => {
       expect(out).toContain('<div class="flex justify-end"><button');
       expect(out).not.toContain("<h3");
       expect(out).toContain(`<span class="min-w-0 break-all">${en.admin.logs.viewer.journal}</span>`);
+      expect(out).toContain(`role="region" aria-label="${en.admin.logs.viewer.journal}"`);
       expect(out).not.toContain("justify-between");
     });
   });

@@ -252,7 +252,7 @@ describe("the panel's own panel", () => {
     const last = out.indexOf(t.panel.results.failed.split("{")[0]!);
     expect(last).toBeGreaterThan(out.indexOf("</dl>"));
     expect(out.indexOf(`>${t.panel.linesTitle}</h3>`)).toBeGreaterThan(last);
-    expect(out.indexOf(`aria-label="${en.admin.logs.viewer.journal}"`)).toBeGreaterThan(out.indexOf(t.panel.linesTitle));
+    expect(out.indexOf(`aria-label="${t.panel.linesTitle}"`)).toBeGreaterThan(out.indexOf(`>${t.panel.linesTitle}</h3>`));
     expect(out.match(/<h3/g)).toHaveLength(1);
   });
 
@@ -267,6 +267,9 @@ describe("the panel's own panel", () => {
       expect(row).toContain(m.admin.logs.viewer.loading);
       expect(out).not.toContain(`>${m.admin.logs.viewer.journal}</span>`);
       expect(out).not.toContain("bg-term-chrome");
+      // The screen is named by the heading above it.
+      expect(out).toContain(`role="region" aria-label="${x.panel.linesTitle}"`);
+      expect(out).not.toContain(`aria-label="${m.admin.logs.viewer.journal}"`);
     }
   });
 
@@ -437,6 +440,7 @@ describe("the packages' panels", () => {
       expect(bar, "a toolbar as the first line of the body").not.toBeNull();
       const [refresh, install] = buttons(bar![1]!);
       expect(refresh!.text).toBe(x.packages.check);
+      expect(refresh!.inner).toContain("lucide-refresh-cw");
       expect(install!.text).toBe(x.packages.install);
       for (const b of [refresh!, install!]) {
         expect(b.classes).toContain("h-8.5");
@@ -453,6 +457,18 @@ describe("the packages' panels", () => {
       expect(at(x.packages.check)).toBeLessThan(at(x.packages.logLink));
       expect(at(x.packages.logLink)).toBeLessThan(at(x.packages.install));
       expect(body.indexOf(x.packages.install)).toBeLessThan(body.indexOf(x.packages.listsAt.split("{")[0]!));
+    }
+  });
+
+  it("words the list's button as a reload, so \"Refresh\" / \"Aggiorna\" stays the word of the updates alone", async () => {
+    expect(en.admin.updates.packages.check).toBe("Reload the package list");
+    expect(itMsgs.admin.updates.packages.check).toBe("Ricarica l'elenco dei pacchetti");
+    for (const [, m] of LOCALES) {
+      const x = m.admin.updates;
+      // The sentence that points at the button names it the same way.
+      expect(x.packages.listsNever).not.toMatch(/\b(?:refresh|aggiorn\w*)\b/i);
+      const out = section(await page(updates(), pkgs({ packages: [], listsReadAt: null }), m), x.packages.title);
+      expect(out).not.toMatch(/>\s*(?:Refresh|Aggiorna)\b[^<]*</);
     }
   });
 
