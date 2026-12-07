@@ -1,9 +1,12 @@
 import { createApprovedServiceSpec } from "@hosting-panel/executor-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryDockerSimulatorAdapter } from "../src/index.js";
+import { renderTerminalPrompt } from "../src/terminal-prompt.js";
 
 const ID = (n: number) => `term_${String(n).padStart(32, "0")}`;
-const PROMPT = "/var/www/html $ ";
+const NAME = "shop.example.com";
+// ADR-0046: the coloured prompt of a site, user@name in green and the folder in blue.
+const PROMPT = "\x1b[32mwww-data@shop.example.com\x1b[0m:\x1b[34m/var/www/html\x1b[0m$ ";
 
 function spec(n: number) {
   return createApprovedServiceSpec({
@@ -22,7 +25,7 @@ async function setup(n = 1, options?: ConstructorParameters<typeof InMemoryDocke
 }
 
 const open = (sim: InMemoryDockerSimulatorAdapter, n = 1, site = `site_${n}`, svc = `svc_${n}`) =>
-  sim.openTerminal({ sessionId: ID(n), siteId: site, serviceInstanceId: svc });
+  sim.openTerminal({ sessionId: ID(n), siteId: site, serviceInstanceId: svc, promptName: NAME });
 
 /** Types input and returns what the shell printed since the cursor. */
 async function type(sim: InMemoryDockerSimulatorAdapter, cursor: number, input: string, n = 1) {
@@ -31,6 +34,18 @@ async function type(sim: InMemoryDockerSimulatorAdapter, cursor: number, input: 
 }
 
 const code = (p: Promise<unknown>) => p.then(() => "resolved", (e: { code?: string }) => e.code);
+
+describe("simulator terminal prompt", () => {
+  it("is the prompt the real shell prints, in the site's folder, and is built before anything is held", async () => {
+    expect(PROMPT).toBe(renderTerminalPrompt("www-data", NAME, "/var/www/html"));
+    const sim = await setup();
+    await expect(sim.openTerminal({ sessionId: ID(1), siteId: "site_1", serviceInstanceId: "svc_1", promptName: "$(id)" })).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+    });
+    await expect(sim.listTerminals()).resolves.toEqual([]);
+    await expect(open(sim)).resolves.toMatchObject({ containerName: "hp_svc_svc_1" });
+  });
+});
 
 describe("simulator terminal shell", () => {
   it("prints the prompt, echoes with CR LF, and knows id, echo and unknown commands", async () => {

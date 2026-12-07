@@ -69,7 +69,7 @@ const SFTP_USER = {
   siteId: "site_1",
   serviceInstanceId: SVC,
 };
-const TERMINAL_OPEN = { sessionId: `term_${"d".repeat(32)}`, siteId: "site_1", serviceInstanceId: SVC };
+const TERMINAL_OPEN = { sessionId: `term_${"d".repeat(32)}`, siteId: "site_1", serviceInstanceId: SVC, promptName: "shop.example.com" };
 
 function checkKey(schema: z.ZodType, request: Record<string, unknown>, wrap = (r: Record<string, unknown>): unknown => r): void {
   // Each sample is already canonical, so today's parse returns it unchanged.

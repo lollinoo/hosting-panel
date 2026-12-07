@@ -1,5 +1,6 @@
 import { type DockerExecResult, type DockerExecTarget, runDockerExec, startDockerExec } from "./docker-exec.js";
 import type { ExecutorSiteType } from "./site-types/types.js";
+import { terminalPrompt } from "./terminal-prompt.js";
 import type { TerminalShell, TerminalShellSink } from "./terminal-sessions.js";
 import { ExecutorCodedError } from "./traefik-config.js";
 
@@ -46,6 +47,8 @@ type KillOutcome = "done" | "own_mark" | "failed";
 interface ShellKind {
   /** A site names the owner of its files and their folder; a component names neither (ADR-0041). */
   readonly as: { readonly user?: string; readonly workingDir?: string };
+  /** The user name the prompt shows (ADR-0046): a site's file owner is a number, so the type names it; a component has none. */
+  readonly promptUser: string | null;
   readonly notRunning: string;
   readonly inspectFailed: string;
   /** Runs the clean-up script ("done": nothing the session started is left); rejects as runDockerExec does. */
@@ -106,6 +109,7 @@ function logOwnMark(count: number): void {
 
 const siteKind = (target: DockerExecTarget, t: ExecutorSiteType): ShellKind => ({
   as: { user: t.def.files.owner, workingDir: t.def.files.mountPath },
+  promptUser: t.promptUser ?? null,
   notRunning: "The site container is not running",
   inspectFailed: "Failed to inspect the site container",
   kill: (containerId, sessionId) => runKillScript(target, containerId, sessionId, t).then((done) => (done.exitCode === 0 ? "done" : "failed")),
@@ -113,6 +117,7 @@ const siteKind = (target: DockerExecTarget, t: ExecutorSiteType): ShellKind => (
 
 const appStackKind = (target: DockerExecTarget): ShellKind => ({
   as: {},
+  promptUser: null,
   notRunning: "The component is not running",
   inspectFailed: "Failed to inspect the component's container",
   kill: (containerId, sessionId) =>
@@ -129,7 +134,9 @@ async function startShell(
   sessionId: string,
   sink: TerminalShellSink,
   kind: ShellKind,
+  promptName: string,
 ): Promise<{ readonly shell: TerminalShell; readonly containerName: string }> {
+  const prompt = terminalPrompt(kind.promptUser, promptName); // before anything reaches the engine
   const seen = await inspect(target, containerId, kind.inspectFailed);
   if (seen?.State?.Running !== true) throw new ExecutorCodedError(kind.notRunning, "NOT_FOUND");
   const startedAt = seen.State.StartedAt;
@@ -137,7 +144,7 @@ async function startShell(
     container: containerId,
     cmd: ["/bin/sh"],
     ...kind.as,
-    env: ["TERM=dumb", "PS1=$PWD $ ", `HP_TERMINAL_SESSION=${sessionId}`],
+    env: ["TERM=xterm", `PS1=${prompt}`, `HP_TERMINAL_SESSION=${sessionId}`],
     tty: true,
     consoleSize: TERMINAL_CONSOLE_SIZE,
   });
@@ -189,15 +196,19 @@ async function startShell(
   };
 }
 
-/** Opens /bin/sh as the type's file owner in its files with a TTY; NOT_FOUND when the container is missing or stopped. */
+/**
+ * Opens /bin/sh as the type's file owner in its files with a TTY; NOT_FOUND when the container is missing or stopped.
+ * promptName is what the prompt prints before the folder; VALIDATION_ERROR when it is outside TERMINAL_PROMPT_NAME_PATTERN.
+ */
 export function startDockerTerminal(
   target: DockerExecTarget,
   containerId: string,
   sessionId: string,
   sink: TerminalShellSink,
   t: ExecutorSiteType,
+  promptName: string,
 ): Promise<{ readonly shell: TerminalShell; readonly containerName: string }> {
-  return startShell(target, containerId, sessionId, sink, siteKind(target, t));
+  return startShell(target, containerId, sessionId, sink, siteKind(target, t), promptName);
 }
 
 /**
@@ -210,8 +221,9 @@ export function startAppStackTerminal(
   containerId: string,
   sessionId: string,
   sink: TerminalShellSink,
+  promptName: string,
 ): Promise<{ readonly shell: TerminalShell; readonly containerName: string }> {
-  return startShell(target, containerId, sessionId, sink, appStackKind(target));
+  return startShell(target, containerId, sessionId, sink, appStackKind(target), promptName);
 }
 
 /** Kills every marked process in the running containers with that label that still have an exec. */

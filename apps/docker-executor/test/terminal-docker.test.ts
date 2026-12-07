@@ -6,11 +6,13 @@ import {
   type DockerExecTarget, DockerEngineSocketAdapter, MANAGED_DOCKER_LABELS, TERMINAL_END_SETTLE_MS, TERMINAL_KILL_SCRIPT, reapTerminalShells, startDockerTerminal,
   WORDPRESS_EXECUTOR_SITE_TYPE,
 } from "../src/index.js";
+import { terminalPrompt } from "../src/terminal-prompt.js";
 import { TERMINAL_ENDED_KEPT_MS } from "../src/terminal-sessions.js";
 import { type MockDockerContainerRecord, type MockDockerDaemon, startMockDockerDaemon } from "./mock-docker-daemon.js";
 
 const SID = `term_${"a1".repeat(16)}`;
 const STARTED = "2026-11-17T01:00:00.000000001Z";
+const NAME = "shop.example.com";
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -47,7 +49,7 @@ async function setup(execExitCode?: number) {
 }
 
 const open = (adapter: DockerEngineSocketAdapter, siteId = "site_a", serviceInstanceId = "svc_site_a") =>
-  adapter.openTerminal({ sessionId: SID, siteId, serviceInstanceId });
+  adapter.openTerminal({ sessionId: SID, siteId, serviceInstanceId, promptName: NAME });
 
 const killCalls = (d: MockDockerDaemon) => d.execBodies.filter((b) => (b.Cmd as string[])[2] === TERMINAL_KILL_SCRIPT);
 /** Every exec the executor asked the engine to create in the site's container, whether or not the engine accepted it. */
@@ -71,7 +73,7 @@ describe("openTerminal on the Docker Engine", () => {
       Cmd: ["/bin/sh"],
       User: "33:33",
       WorkingDir: "/var/www/html",
-      Env: ["TERM=dumb", "PS1=$PWD $ ", `HP_TERMINAL_SESSION=${SID}`],
+      Env: ["TERM=xterm", `PS1=${terminalPrompt("www-data", NAME)}`, `HP_TERMINAL_SESSION=${SID}`],
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
@@ -84,6 +86,31 @@ describe("openTerminal on the Docker Engine", () => {
     await expect(typed).resolves.toBe("id\n");
     stream.write("uid=33(www-data)\r\n");
     await expect(adapter.readTerminal({ sessionId: SID, cursor: 0 })).resolves.toMatchObject({ output: "uid=33(www-data)\r\n", ended: null });
+  });
+
+  it("starts the shell with the prompt of ADR-0046: user@name in green, the folder in blue, and TERM=xterm", async () => {
+    const { adapter, mockDaemon } = await setup();
+    await open(adapter);
+    const env = mockDaemon.execBodies[0]!.Env as string[];
+    expect(env[0]).toBe("TERM=xterm");
+    expect(env[1]).toBe(
+      "PS1=${BB_ASH_VERSION:+\\[}\x1b[32m${BB_ASH_VERSION:+\\]}www-data@shop.example.com${BB_ASH_VERSION:+\\[}\x1b[0m${BB_ASH_VERSION:+\\]}" +
+        ":${BB_ASH_VERSION:+\\[}\x1b[34m${BB_ASH_VERSION:+\\]}$PWD${BB_ASH_VERSION:+\\[}\x1b[0m${BB_ASH_VERSION:+\\]}$ ",
+    );
+    expect(env.some((e) => e.includes("dumb"))).toBe(false);
+  });
+
+  it("refuses a prompt name the shell would expand with VALIDATION_ERROR, before the engine is asked and with no slot held", async () => {
+    const { adapter, mockDaemon } = await setup();
+    for (const promptName of ["$(id)", "a b", "`id`", "a;b", "a\nb", "", "a".repeat(254)]) {
+      await expect(adapter.openTerminal({ sessionId: SID, siteId: "site_a", serviceInstanceId: "svc_site_a", promptName }), promptName).rejects.toMatchObject({
+        code: "VALIDATION_ERROR",
+      });
+    }
+    expect(mockDaemon.execCalls).toEqual([]);
+    expect(mockDaemon.requestedPaths.filter((p) => p.includes("/containers/hp_site_a_id"))).toEqual([]);
+    await expect(adapter.listTerminals()).resolves.toEqual([]);
+    await expect(open(adapter)).resolves.toMatchObject({ containerName: "hp_site_a" });
   });
 
   it("refuses with NOT_FOUND a container that is missing, stopped or another site's, before any exec", async () => {
@@ -111,7 +138,7 @@ describe("the kill says whether it worked", () => {
   const shellOf = async (execExitCode?: number) => {
     const { adapter, mockDaemon } = await setup(execExitCode);
     const target = (adapter as unknown as { execTarget: DockerExecTarget }).execTarget;
-    const { shell } = await startDockerTerminal(target, "hp_site_a_id", SID, { data: () => undefined, exit: () => undefined }, WORDPRESS_EXECUTOR_SITE_TYPE);
+    const { shell } = await startDockerTerminal(target, "hp_site_a_id", SID, { data: () => undefined, exit: () => undefined }, WORDPRESS_EXECUTOR_SITE_TYPE, NAME);
     return { shell, mockDaemon };
   };
   it("true when the kill exec exits 0", async () => {

@@ -33,7 +33,12 @@ export default async function AdminAppStackTerminalPage({ params }: { params: Pr
           {format(t.title, { component: componentKey, name: stack.name, customer: stack.organizationName })}
         </h1>
       </div>
-      <TerminalConsole component={{ stackId: stack.id, componentKey }} csrfToken={session.csrfToken} />
+      <p className="max-w-3xl text-sm text-muted-foreground">{t.intro}</p>
+      <TerminalConsole
+        component={{ stackId: stack.id, componentKey }}
+        csrfToken={session.csrfToken}
+        subject={{ user: null, place: format(t.place, { component: componentKey, name: stack.name }) }}
+      />
     </div>
   );
 }

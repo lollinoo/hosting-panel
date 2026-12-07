@@ -3,6 +3,8 @@ import type { SiteTypeDefinition } from "@hosting-panel/contracts";
 /** What the executor needs of a site type beyond the shared definition. */
 export interface ExecutorSiteType {
   readonly def: SiteTypeDefinition;
+  /** The name of the shell's user in its prompt (ADR-0046); absent: the prompt starts at the site's name. */
+  readonly promptUser?: string;
   readonly files: {
     readonly programFile: string; // wordpress: "hp-files.php" (exec Cmd unchanged)
     readonly programFunctions: string; // top-level PHP appended to the core

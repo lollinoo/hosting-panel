@@ -374,6 +374,17 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     for (const action of OWN_AUDITS) expect(await audits(action), action).toHaveLength(0);
   });
 
+  it("names the place in the prompt: the component's key and the application's name as a slug (ADR-0046)", async () => {
+    const spy = vi.spyOn(sim, "openAppStackTerminal");
+    const res = await open(cacheId, "web");
+    expect(res.status, res.raw).toBe(201);
+    expect(spy.mock.calls[0]![0]).toEqual(expect.objectContaining({ stackId: cacheId, componentKey: "web", promptName: "web.shop-cache" }));
+    // A component has no user the shell can name: the prompt starts at the name, with the folder in blue.
+    const prompt = await readUntil(res.body.data.sessionId as string, "$ ");
+    expect(prompt.text).toBe("\x1b[32mweb.shop-cache\x1b[0m:\x1b[34m/\x1b[0m$ ");
+    expect(Object.keys(res.body.data as Json).sort()).toEqual(["componentKey", "containerName", "expiresAt", "openedAt", "sessionId", "stackId"]);
+  });
+
   it("opens in a component with a fresh code, runs a command, and closes twice with one close row", async () => {
     const res = await open(cacheId, "web");
     expect(res.status, res.raw).toBe(201);
@@ -629,6 +640,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
             stackId: cacheId,
             organizationId: h.a.orgId,
             componentKey: "web",
+            promptName: "web.other",
           });
         },
         status: 409,

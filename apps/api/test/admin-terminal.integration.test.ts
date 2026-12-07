@@ -5,6 +5,7 @@ import {
   adminTerminalSessions,
   auditEvents,
   createDatabaseClient,
+  domains,
   eq,
   operations,
   operationSteps,
@@ -209,6 +210,25 @@ describe("administrator terminal routes", () => {
     vi.restoreAllMocks();
     await app.close();
     await dbClient.close();
+  });
+
+  it("names the place in the prompt: the site's primary address, else its name as a slug (ADR-0046)", async () => {
+    const spy = vi.spyOn(sim, "openTerminal");
+    const first = await open();
+    expect(first.status).toBe(201);
+    expect(spy.mock.calls[0]![0]).toEqual(expect.objectContaining({ siteId, promptName: SITE.domain }));
+    // The simulator's shell prints that prompt: user and name in green, the folder in blue.
+    const prompt = await readUntil(first.body.data.sessionId as string, "$ ");
+    expect(prompt.text).toBe(`\x1b[32mwww-data@${SITE.domain}\x1b[0m:\x1b[34m/var/www/html\x1b[0m$ `);
+    expect((await close(first.body.data.sessionId as string)).status).toBe(204);
+
+    // A site without a primary address is named after itself.
+    await dbClient.db.update(domains).set({ isPrimary: false }).where(eq(domains.siteId, siteId));
+    const second = await open();
+    expect(second.status).toBe(201);
+    expect(spy.mock.calls[1]![0]).toEqual(expect.objectContaining({ siteId, promptName: "site-a" }));
+    // Nothing of it is in the answer: the name is the shell's, not the API's.
+    expect(Object.keys(second.body.data as Json).sort()).toEqual(["containerName", "expiresAt", "openedAt", "sessionId", "siteId"]);
   });
 
   it("opens with a fresh code, runs a command read by cursor, and closes twice with one close row", async () => {
@@ -419,7 +439,7 @@ describe("administrator terminal routes", () => {
       {
         arrange: async () => {
           await sim.restartService(svc.id);
-          await sim.openTerminal({ sessionId: `term_${randomBytes(16).toString("hex")}`, siteId, serviceInstanceId: svc.id });
+          await sim.openTerminal({ sessionId: `term_${randomBytes(16).toString("hex")}`, siteId, serviceInstanceId: svc.id, promptName: "other" });
         },
         status: 409,
         reason: "site_busy",

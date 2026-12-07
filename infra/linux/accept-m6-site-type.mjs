@@ -45,11 +45,22 @@ const { DEFAULT_PHP_VERSION, RESTIC_IMAGE, SFTP_IMAGE, resolveWordpressImage } =
   "packages/contracts/dist/index.js",
 );
 const { sha512Crypt } = await load("apps/api/dist/sites/sha512-crypt.js");
+const { renderTerminalPrompt } = await load("apps/docker-executor/dist/terminal-prompt.js");
 
 const SOCKET_PATH = "/var/run/docker.sock";
 const RUSTFS_IMAGE =
   "rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74";
 const WP_IMAGE = resolveWordpressImage(DEFAULT_PHP_VERSION);
+/** What the page sends as `promptName` for a site: its primary address. */
+const PROMPT_NAME = "shop.example.com";
+/** The text of a stream without its escape sequences and without the \x01 and \x02 BusyBox's shell prints around a colour. */
+// eslint-disable-next-line no-control-regex -- the escape sequences are what the helper strips
+const stripped = (out) => out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x01\x02]/g, "");
+/** The prompt's colours are there: a green part, then a blue one (the check is on these codes, not on every byte). */
+const coloured = (out) => {
+  const green = out.lastIndexOf("\x1b[32m");
+  return green !== -1 && out.indexOf("\x1b[34m", green) !== -1;
+};
 const FORBIDDEN_HOST_PORTS = new Set([22, 80, 443, 2222, 3000, 4000, 5432]);
 const HARD = ["--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true"];
 
@@ -612,7 +623,7 @@ async function main() {
     // 5. Terminal
     await step("terminal-shell-as-owner", async () => {
       const sessionId = `term_${randomBytes(16).toString("hex")}`;
-      const opened = await testAdapter.openTerminal({ sessionId, siteId, serviceInstanceId: svc });
+      const opened = await testAdapter.openTerminal({ sessionId, siteId, serviceInstanceId: svc, promptName: PROMPT_NAME });
       assert(opened.containerName === siteName, "terminal opens in the site container", opened);
       let out = "";
       let cursor = 0;
@@ -626,7 +637,9 @@ async function main() {
         }
         throw new StepAssertionError("expected output in time", JSON.stringify(out.slice(-200)));
       };
-      await readUntil((o) => o.includes("/srv/public $ "));
+      // The test type names no user, so the prompt starts at the name (ADR-0046): the name in green, the folder in blue.
+      const prompt = stripped(renderTerminalPrompt(null, PROMPT_NAME, "/srv/public"));
+      await readUntil((o) => stripped(o).includes(prompt) && coloured(o));
       await testAdapter.writeTerminal({ sessionId, input: "echo ID=$(id -u):$(id -g) PWD=$(pwd)\n" });
       await readUntil((o) => /ID=\d+:\d+ PWD=\S+/.test(o)); // the echoed command shows "ID=$(id", which never matches
       const m = /ID=(\d+:\d+) PWD=(\S+)/.exec(out);

@@ -37,6 +37,15 @@
   --text-label: 0.75rem;
   --text-label--line-height: 1rem;
   --text-label--font-weight: 500;
+
+  /* The terminal's cursor: it is on for half the time and off for the other half, with no fade (DESIGN.md "Terminal"). */
+  --animate-term-blink: term-blink 1.1s steps(1) infinite;
+
+  @keyframes term-blink {
+    50% {
+      opacity: 0;
+    }
+  }
 }
 
 :root {

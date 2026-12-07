@@ -20,6 +20,7 @@ import {
   startAppStackTerminal,
 } from "../src/index.js";
 import { TERMINAL_ENDED_KEPT_MS, TerminalSessions, type TerminalShell, type TerminalShellSink } from "../src/terminal-sessions.js";
+import { terminalPrompt } from "../src/terminal-prompt.js";
 import { ExecutorCodedError } from "../src/traefik-config.js";
 import { type MockDockerContainerRecord, type MockDockerDaemon, startMockDockerDaemon } from "./mock-docker-daemon.js";
 import { TEST_ALLOWLIST, appStackTestPlan } from "./support/app-stack-plans.js";
@@ -33,7 +34,10 @@ const STACK = "stk_0123456789abcdef";
 const ORG = "org_acme";
 const STARTED = "2026-11-23T01:00:00.000000001Z";
 const WEB = appStackContainerName(STACK, "web");
-const REQ: AppStackTerminalOpenIpcRequest = { sessionId: SID, stackId: STACK, organizationId: ORG, componentKey: "web" };
+const NAME = "web.shop";
+const REQ: AppStackTerminalOpenIpcRequest = { sessionId: SID, stackId: STACK, organizationId: ORG, componentKey: "web", promptName: NAME };
+// ADR-0046: TERM=xterm and a prompt that starts at the name, since a component has no user the shell can say.
+const PROMPT_ENV = ["TERM=xterm", `PS1=${terminalPrompt(null, NAME)}`, `HP_TERMINAL_SESSION=${SID}`];
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -107,7 +111,7 @@ describe("openAppStackTerminal on the Docker Engine", () => {
     const body = mockDaemon.execBodies[0]!;
     expect(body).toEqual({
       Cmd: ["/bin/sh"],
-      Env: ["TERM=dumb", "PS1=$PWD $ ", `HP_TERMINAL_SESSION=${SID}`],
+      Env: PROMPT_ENV,
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
@@ -132,6 +136,17 @@ describe("openAppStackTerminal on the Docker Engine", () => {
       { sessionId: SID, stackId: STACK, organizationId: ORG, componentKey: "web", containerName: WEB, openedAt: expect.any(String), ended: null },
     ]);
     expect(JSON.stringify(listed)).not.toContain(`${WEB}_id`);
+  });
+
+  it("refuses a prompt name the shell would expand with VALIDATION_ERROR, before the engine is asked and with no slot held", async () => {
+    const { adapter, mockDaemon } = await setup();
+    for (const promptName of ["$(id)", "a b", "`id`", "a;b", "", "a".repeat(254)]) {
+      await expect(adapter.openAppStackTerminal({ ...REQ, promptName }), promptName).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+    expect(mockDaemon.execCalls).toEqual([]);
+    expect(paths(mockDaemon).filter((p) => p.endsWith("/exec"))).toEqual([]);
+    await expect(adapter.listTerminals()).resolves.toEqual([]);
+    await expect(adapter.openAppStackTerminal(REQ)).resolves.toMatchObject({ containerName: WEB });
   });
 
   it("refuses a missing or stopped component with NOT_FOUND, before any exec", async () => {
@@ -282,7 +297,7 @@ describe("openAppStackTerminal on the Docker Engine", () => {
   it("the kill says whether it worked", async () => {
     const { adapter, mockDaemon } = await setup();
     const target = (adapter as unknown as { execTarget: DockerExecTarget }).execTarget;
-    const { shell, containerName } = await startAppStackTerminal(target, `${WEB}_id`, SID, { data: () => undefined, exit: () => undefined });
+    const { shell, containerName } = await startAppStackTerminal(target, `${WEB}_id`, SID, { data: () => undefined, exit: () => undefined }, NAME);
     expect(containerName).toBe(WEB);
     mockDaemon.failExecStarts.remaining = 1;
     await expect(shell.kill()).resolves.toBe(false);
@@ -643,7 +658,7 @@ describe("application terminal IPC route", () => {
     return new SignedDockerExecutorIpcClient({ signingKey: HMAC_KEY as IpcSigningKey, transport: "loopback-test", port: bound.port });
   }
 
-  it("the client's call reaches the port with the four names and returns the parsed answer", async () => {
+  it("the client's call reaches the port with the five names and returns the parsed answer", async () => {
     const { port, calls } = recordingPort();
     const client = await ipc(port);
     expect(isAppStackTerminalExecutor(client)).toBe(true);
@@ -665,6 +680,11 @@ describe("application terminal IPC route", () => {
       { ...REQ, organizationId: "" },
       { ...REQ, sessionId: "term_NOT_A_SESSION" },
       { sessionId: SID, siteId: "site_1", serviceInstanceId: "svc_1" },
+      { sessionId: SID, stackId: STACK, organizationId: ORG, componentKey: "web" },
+      { ...REQ, promptName: "$(id)" },
+      { ...REQ, promptName: "a b" },
+      { ...REQ, promptName: "" },
+      { ...REQ, promptName: `${"a".repeat(254)}` },
     ];
     for (const req of bad) {
       await expect(client.openAppStackTerminal(req as AppStackTerminalOpenIpcRequest), JSON.stringify(req)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
@@ -741,9 +761,11 @@ describe("simulator: a terminal in a component", () => {
     expect(isAppStackTerminalExecutor(sim)).toBe(true);
     await expect(sim.openAppStackTerminal(REQ)).resolves.toMatchObject({ containerName: WEB });
     const first = await sim.readTerminal({ sessionId: SID, cursor: 0 });
-    expect(first.output).toBe("/ $ ");
+    // The simulator's shell shows the same coloured prompt, in a fixed folder.
+    const prompt = "\x1b[32mweb.shop\x1b[0m:\x1b[34m/\x1b[0m$ ";
+    expect(first.output).toBe(prompt);
     const id = await type(sim, first.cursor, "id\r");
-    expect(id.output).toBe("id\r\nuid=65534 gid=65534\r\n/ $ ");
+    expect(id.output).toBe(`id\r\nuid=65534 gid=65534\r\n${prompt}`);
     expect(await sim.listTerminals()).toEqual([
       { sessionId: SID, stackId: STACK, organizationId: ORG, componentKey: "web", containerName: WEB, openedAt: expect.any(String), ended: null },
     ]);

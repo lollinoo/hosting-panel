@@ -21,6 +21,7 @@ export interface SimulatorSiteType {
   readonly def: SiteTypeDefinition;
   readonly protectedPaths: readonly string[];
   readonly shellId: string; // what `id` prints in the terminal
+  readonly promptUser?: string; // the user in the terminal's prompt; absent: the prompt starts at the name
   seed(): SimDir;
   readonly ops: readonly string[]; // ops beyond the core; anything else is refused
   readonly createOps: (() => SimulatorSiteOps) | null;

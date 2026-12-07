@@ -23,6 +23,7 @@ import {
   and,
   appStacks,
   closeTerminalSession,
+  domains,
   eq,
   findTerminalSession,
   inArray,
@@ -52,6 +53,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { componentPromptName, sitePromptName } from "./terminal-prompt-name.js";
 
 export const TERMINAL_SWEEP_INTERVAL_MS = 30_000;
 export const TERMINAL_OPEN_GRACE_MS = 60_000;
@@ -124,6 +126,13 @@ export class AdminTerminalService {
       .where(and(eq(serviceInstances.siteId, site.id), eq(serviceInstances.organizationId, site.organizationId)))
       .limit(1);
     if (!svc) throw notFound();
+    // What the prompt calls the site: its primary address, as the site's own page shows it (ADR-0046).
+    const [primary] = await db
+      .select({ hostname: domains.hostname })
+      .from(domains)
+      .where(and(eq(domains.siteId, site.id), eq(domains.isPrimary, true)))
+      .limit(1);
+    const promptName = sitePromptName(primary?.hostname ?? null, site.name);
 
     // Refusals that spend no code.
     if (!this.executor.isRuntimeAvailable) throw unavailable();
@@ -153,7 +162,7 @@ export class AdminTerminalService {
     });
     if (result !== "opened") throw refused(result);
     const { openedAt } = await this.#start(sessionId, requestId, REFUSAL_MESSAGES, () =>
-      this.executor.openTerminal({ sessionId, siteId, serviceInstanceId: svc.id, siteType }),
+      this.executor.openTerminal({ sessionId, siteId, serviceInstanceId: svc.id, siteType, promptName }),
     );
     return { sessionId, siteId, containerName, openedAt, expiresAt: new Date(Date.parse(openedAt) + TERMINAL_SESSION_MAX_MS).toISOString() };
   }
@@ -212,7 +221,7 @@ export class AdminTerminalService {
     });
     if (result !== "opened") throw refused(result, APP_REFUSAL_MESSAGES);
     const { openedAt } = await this.#start(sessionId, requestId, APP_REFUSAL_MESSAGES, () =>
-      executor.openAppStackTerminal({ sessionId, stackId, organizationId, componentKey }),
+      executor.openAppStackTerminal({ sessionId, stackId, organizationId, componentKey, promptName: componentPromptName(componentKey, stack.name) }),
     );
     return {
       sessionId,

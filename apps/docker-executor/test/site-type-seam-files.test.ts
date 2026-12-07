@@ -133,7 +133,7 @@ describe("site type seam: files, SFTP and terminal of the test type", () => {
       return method === "GET" ? running : { statusCode: 500 };
     });
     const sink = { data: () => undefined, exit: () => undefined };
-    await startDockerTerminal(target, "ctr_seam_site", `term_${"5e".repeat(16)}`, sink, T).catch(() => undefined);
+    await startDockerTerminal(target, "ctr_seam_site", `term_${"5e".repeat(16)}`, sink, T, "seam").catch(() => undefined);
     await reapTerminalShells(target, T).catch(() => undefined);
     const execs = calls.filter((c) => c.path.endsWith("/exec")).map((c) => c.body as { User: string; WorkingDir?: string });
     expect(execs).toHaveLength(2);
@@ -161,7 +161,7 @@ describe("site type seam: files, SFTP and terminal of the test type", () => {
     });
     const sessionId = `term_${"b2".repeat(16)}`;
     cleanup.push(() => adapter.closeTerminal({ sessionId }).catch(() => undefined));
-    await adapter.openTerminal({ sessionId, siteId: "site_seam_a", serviceInstanceId: "svc_seam_a" });
+    await adapter.openTerminal({ sessionId, siteId: "site_seam_a", serviceInstanceId: "svc_seam_a", promptName: "seam" });
     expect(daemon.execBodies[0]).toMatchObject({ User: "1000:1000", WorkingDir: "/srv/public" });
   });
 });

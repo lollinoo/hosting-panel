@@ -11,6 +11,8 @@ import {
   dark,
   light,
   SHADCN_ALIASES,
+  terminal,
+  TERMINAL_PARTS,
   TOKEN_NAMES,
   type AccentKey,
 } from "@/theme/tokens";
@@ -144,6 +146,25 @@ describe("the generated token CSS", () => {
       expect(rule('[data-theme="dark"]').decls[`--hp-${n}`]).toBe(dark[n]);
       expect(rule('[data-theme="system"]', "(prefers-color-scheme: dark)").decls[`--hp-${n}`]).toBe(dark[n]);
     }
+  });
+
+  describe("the terminal palette (ADR-0046 C5)", () => {
+    const names = [...TERMINAL_PARTS, ...terminal.colours.map((_, n) => String(n))];
+    const value = (name: string): string => (name in terminal ? terminal[name as (typeof TERMINAL_PARTS)[number]] : terminal.colours[Number(name)]!);
+
+    it("is declared on :root, with the values of tokens.ts", () => {
+      expect(names).toHaveLength(5 + 16);
+      for (const n of names) expect(rule(":root").decls[`--hp-term-${n}`], n).toBe(value(n));
+    });
+
+    it("has no dark value and no accent value: no other rule declares it", () => {
+      const others = tokenRules().filter((r) => !(r.selector === ":root" && r.media === undefined));
+      expect(others.filter((r) => Object.keys(r.decls).some((k) => k.startsWith("--hp-term-")))).toEqual([]);
+    });
+
+    it.each(names)("term-%s is a Tailwind colour", (n) => {
+      expect(tokenCss()).toContain(`--color-term-${n}: var(--hp-term-${n});`);
+    });
   });
 
   it("follows the OS only inside the media query, with no script", () => {

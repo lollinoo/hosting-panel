@@ -94,6 +94,41 @@ export const dark: Palette = {
   overlay: "rgba(5, 7, 10, 0.7)",
 };
 
+/**
+ * The terminal's palette: one in both themes and under every accent, because a terminal looks like a terminal whatever the
+ * panel around it is set to (DESIGN.md "The terminal palette", ADR-0046 C5). It is not a token of a theme: it has no light and
+ * no dark value. `colours[n]` is the basic colour of SGR number 30 + n for n up to 7, and of 90 + (n - 8) above that.
+ * `test/theme-contrast.test.ts` holds each of them to WCAG AA on the ground.
+ */
+export const terminal = {
+  ground: "#0A0D12",
+  chrome: "#12161D",
+  border: "#232A36",
+  text: "#D7DEE8",
+  dim: "#7D8798",
+  colours: [
+    "#8A93A3",
+    "#FF8A8A",
+    "#5BE0A4",
+    "#F4BC5B",
+    "#8AB4FF",
+    "#E0A1F7",
+    "#6FD8E8",
+    "#D7DEE8",
+    "#A3ACBB",
+    "#FFB3B3",
+    "#8EF0C4",
+    "#FFD88A",
+    "#B3CEFF",
+    "#F0C4FF",
+    "#A6EEF7",
+    "#F5F8FC",
+  ],
+} as const;
+
+/** The named parts of the terminal palette, as `term-<part>` (`--hp-term-<part>`); the 16 colours are `term-0` to `term-15`. */
+export const TERMINAL_PARTS = ["ground", "chrome", "border", "text", "dim"] as const;
+
 export const ACCENT_KEYS = ["blue", "teal", "violet", "rose"] as const;
 
 export type AccentKey = (typeof ACCENT_KEYS)[number];

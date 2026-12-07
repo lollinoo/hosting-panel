@@ -60,7 +60,7 @@ import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { SiteActions } from "@/components/customer/site-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { emptyText, feed, TERMINAL_LINE_MAX, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
+import { emptyText, feed, lineText, TERMINAL_LINE_MAX, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
 import { runReadLoop, terminalErrorText } from "@/lib/terminal-session";
 
 const ROOT = path.join(__dirname, "..");
@@ -116,7 +116,8 @@ const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number" ? String(node)
     : Array.isArray(node) ? node.map(textOf).join("")
     : isValidElement(node) ? textOf((node.props as Record<string, unknown>).children) : "";
-const button = (tree: ReactNode, name: string) => els(tree).find((e) => e.type === Button && (e.props["aria-label"] === name || textOf(e) === name));
+const button = (tree: ReactNode, name: string) => els(tree).find((e) => (e.type === Button || e.type === "button") && (e.props["aria-label"] === name || textOf(e) === name));
+const SUBJECT = { user: "www-data", place: "wp-a.example.test" };
 const ev = { preventDefault() {} };
 
 const fetchMock = vi.fn();
@@ -163,8 +164,8 @@ describe("1. the text rule on what a real shell printed", () => {
 
   it("the lines are what the administrator saw, with no control character", () => {
     const s = feed(emptyText(), whole);
-    const L = s.lines;
-    expect(feed(emptyText(), outs[0]!).current).toBe("/var/www/html $ ");
+    const L = s.lines.map(lineText);
+    expect(lineText(feed(emptyText(), outs[0]!).current)).toBe("/var/www/html $ ");
     expect(L).toContain("uid=33(www-data) gid=33(www-data) groups=33(www-data)");
     expect(L).toContain("/bin/sh: 2: nosuchcmd_xyz: not found");
     expect(L).toContain("a".repeat(120));
@@ -177,7 +178,7 @@ describe("1. the text rule on what a real shell printed", () => {
     expect(L).toContain("città €");
     expect(L).toContain("^C");
     expect(L.at(-1)).toBe("/var/www/html $ ");
-    expect(s.current).toBe("");
+    expect(s.current).toEqual([]);
     for (const l of L) expect(l, JSON.stringify(l)).not.toMatch(CONTROL);
     // ls columns: every row's second and third names start at the same column once tabs are spaces.
     const rows = L.slice(L.indexOf("/var/www/html $ ls") + 1, L.indexOf("/var/www/html $ ls --color=auto -d /tmp wp-admin"));
@@ -210,13 +211,13 @@ describe("2. hostile output is text", () => {
     const big = `${"x".repeat(100_000)}\r\n${Array.from({ length: 5000 }, (_, i) => `line ${i}`).join("\r\n")}\r\n`;
     for (const s of [feed(emptyText(), big), Array.from({ length: 50 }, (_, i) => big.slice(i * Math.ceil(big.length / 50), (i + 1) * Math.ceil(big.length / 50))).reduce((t, c) => feed(t, c), emptyText())]) {
       expect(s.lines.length).toBe(TERMINAL_LINES_KEPT);
-      expect(s.lines.every((l) => l.length <= TERMINAL_LINE_MAX)).toBe(true);
-      expect(s.lines.at(-1)).toBe("line 4999");
+      expect(s.lines.every((l) => lineText(l).length <= TERMINAL_LINE_MAX)).toBe(true);
+      expect(lineText(s.lines.at(-1)!)).toBe("line 4999");
       expect(s.base + s.lines.length).toBe(100 + 5000);
       expect(s.dropped).toBe(true);
     }
     for (const m of [en, itMsgs]) {
-      const { tree } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, m, { 0: "open", 4: feed(emptyText(), big) });
+      const { tree } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, m, { 0: "open", 4: feed(emptyText(), big) });
       expect(html(m, tree)).toContain(m.admin.terminal.dropped);
     }
   });
@@ -262,7 +263,7 @@ describe("3. what is typed and printed stays on the page", () => {
           : answer(status === 201
             ? { status, body: { data: { sessionId: SID, siteId: "s1", containerName: "hp_site_s1", openedAt: "2026-11-17T10:00:00Z", expiresAt: "2026-11-17T10:30:00Z" } } }
             : { status, body: err("TOTP_INVALID") }));
-      const { tree, sets } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, en, { 1: "975310" });
+      const { tree, sets } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, en, { 1: "975310" });
       const form = els(tree).find((e) => e.type === "form")!;
       await (form.props.onSubmit as (e: unknown) => Promise<void>)(ev);
       const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -274,7 +275,7 @@ describe("3. what is typed and printed stays on the page", () => {
       if (status === 401) expect(sets).toContainEqual([2, en.admin.terminal.errors.TOTP_INVALID]);
       else expect(sets).toContainEqual([2, en.admin.terminal.ended.shell_exited]);
     }
-    const codeField = els(callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, en).tree).find((e) => e.props.id === "terminal-code")!;
+    const codeField = els(callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, en).tree).find((e) => e.props.id === "terminal-code")!;
     expect(codeField.props.type ?? "text").not.toBe("password");
     expect(codeField.props.autoComplete).toBe("one-time-code");
   });
@@ -282,7 +283,7 @@ describe("3. what is typed and printed stays on the page", () => {
   it("each input travels in the body of a POST to the session's write route, in order", async () => {
     fetchMock.mockImplementation(async () => answer({ status: 204 }));
     const live = { current: { id: SID, abort: new AbortController() } };
-    const { tree } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, en, { 0: "open", 5: `echo ${SENTINEL}` }, { 2: live });
+    const { tree } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, en, { 0: "open", 5: `echo ${SENTINEL}` }, { 2: live });
     const forms = els(tree).filter((e) => e.type === "form");
     (forms.at(-1)!.props.onSubmit as (e: unknown) => void)(ev);
     (button(tree, en.admin.terminal.ctrlCLabel)!.props.onClick as () => void)();
@@ -399,10 +400,11 @@ describe("5. the time limits of the read loop", () => {
     expect(seen).toEqual({ reason: "lost" });
   });
 
-  it("the console shows reconnecting as a status while it retries", () => {
+  it("the console shows reconnecting as a status, in yellow, while it retries, and connected in green otherwise", () => {
     for (const m of [en, itMsgs]) {
-      const { tree } = callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, m, { 0: "open", 7: true });
-      expect(html(m, tree)).toContain(`<p role="status" class="text-sm">${m.admin.terminal.reconnecting}</p>`);
+      const props = { siteId: "s1", csrfToken: "csrf", subject: SUBJECT };
+      expect(html(m, callHooks(TerminalConsole, props, m, { 0: "open", 7: true }).tree)).toContain(`<span role="status" class="text-term-3">${m.admin.terminal.state.reconnecting}</span>`);
+      expect(html(m, callHooks(TerminalConsole, props, m, { 0: "open" }).tree)).toContain(`<span role="status" class="text-term-2">${m.admin.terminal.state.connected}</span>`);
     }
   });
 });
@@ -549,7 +551,8 @@ const m5cTexts = (m: Messages): Leaf[] => [
   ["admin.health.alerts.site_container_down", m.admin.health.alerts.site_container_down],
   ["site.manage.phpStopped", m.site.manage.phpStopped],
 ];
-const fill = (s: string) => s.replace(/\{(\w+)\}/g, (_x, k: string) => ({ name: "wp-a.example.test", site: "wp-a.example.test", time: "10:30", observed: "exited" })[k] ?? `{${k}}`);
+const fill = (s: string) =>
+  s.replace(/\{(\w+)\}/g, (_x, k: string) => ({ name: "wp-a.example.test", site: "wp-a.example.test", place: "wp-a.example.test", user: "www-data", time: "10:30", start: "10:00", end: "10:30", observed: "exited" })[k] ?? `{${k}}`);
 const nextStep = [
   "admin.terminal.errors.", "admin.terminal.ended.", "admin.terminal.tooLong", "admin.terminal.writeFailed",
   "admin.health.restart.failed", "admin.health.restart.unknown", "admin.health.restart.reasonRequired", "admin.health.restart.absent",
@@ -612,7 +615,7 @@ describe("8. accessibility in the markup", () => {
   it("the code field and the command line have a label and their hint tied; errors are alerts; every button has a name", () => {
     for (const m of [en, itMsgs]) {
       const t = m.admin.terminal;
-      const code = html(m, callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, m, { 2: t.errors.TOTP_INVALID }).tree);
+      const code = html(m, callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, m, { 2: t.errors.TOTP_INVALID }).tree);
       expect(code).toContain(`<label data-slot="label" class=`.slice(0, 6));
       expect(code).toMatch(/<label[^>]*for="terminal-code"/);
       expect(code).toMatch(/<input[^>]*id="terminal-code"[^>]*aria-describedby="terminal-code-hint"|<input[^>]*aria-describedby="terminal-code-hint"[^>]*id="terminal-code"/);
@@ -620,13 +623,17 @@ describe("8. accessibility in the markup", () => {
       expect(code).toMatch(new RegExp(`role="alert"[\\s\\S]*${t.errors.TOTP_INVALID.slice(0, 20)}`));
       expect(code).toMatch(new RegExp(`<button[^>]*type="submit"[^>]*>${t.open}</button>`));
 
-      const open = html(m, callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, m, { 0: "open", 3: sess, 6: t.writeFailed }).tree);
+      const open = html(m, callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, m, { 0: "open", 3: sess }).tree);
       expect(open).toMatch(/<label[^>]*for="terminal-input"/);
       expect(open).toMatch(/<input[^>]*aria-describedby="terminal-input-hint"/);
-      expect(open).toContain(`id="terminal-input-hint" class="text-sm text-muted-foreground">${t.inputHint}</p>`);
-      expect(open).toMatch(new RegExp(`role="alert"[\\s\\S]*${t.writeFailed}`));
+      expect(open).toContain(`<p id="terminal-input-hint">${t.hintKeys} ${t.hintLine}</p>`);
       expect(open).toMatch(/<div role="log" aria-live="polite" aria-relevant="additions"/);
-      expect(open).toMatch(new RegExp(`<button[^>]*>${t.send}</button>`));
+      // Enter sends the line: there is no Send button.
+      expect(open).not.toContain('type="submit"');
+      // A refusal takes the place of the hints, as an alert, and the input is no longer described by them.
+      const failed = html(m, callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }, m, { 0: "open", 3: sess, 6: t.writeFailed }).tree);
+      expect(failed).toMatch(new RegExp(`role="alert"[^>]*>${t.writeFailed}</p>`));
+      expect(failed).not.toContain("terminal-input-hint");
       expect(open).toMatch(new RegExp(`<button[^>]*aria-label="${t.ctrlCLabel}"[^>]*>${t.ctrlC}</button>`));
       expect(open).toMatch(new RegExp(`<button[^>]*aria-label="${t.ctrlDLabel}"[^>]*>${t.ctrlD}</button>`));
       expect(open).toMatch(new RegExp(`<button[^>]*>${t.close}</button>`));

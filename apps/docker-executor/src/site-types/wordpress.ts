@@ -17,6 +17,7 @@ const ALLOWED_WORDPRESS_IMAGES: ReadonlySet<string> = new Set(SUPPORTED_PHP_VERS
 /** The WordPress site type as the executor ships it today. */
 export const WORDPRESS_EXECUTOR_SITE_TYPE: ExecutorSiteType = {
   def: WORDPRESS_SITE_TYPE,
+  promptUser: "www-data", // uid 33 of the image
   files: {
     programFile: "hp-files.php",
     programFunctions: WORDPRESS_FILES_PROGRAM_FUNCTIONS,

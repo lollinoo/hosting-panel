@@ -739,8 +739,10 @@ describe("the terminal page of one component", () => {
     expect(out).toContain(`href="/admin/apps/${STACK}"`);
     expect(out).toContain(format(m.admin.appStack.terminal.back, { name: "notes" }));
     expect(out).toContain(m.admin.appStack.terminal.intro);
+    expect(out.indexOf(m.admin.appStack.terminal.intro)).toBeLessThan(out.indexOf("<section"));
     expect(out).toContain(m.admin.appStack.terminal.limits);
     expect(out).not.toContain(m.admin.terminal.intro);
+    expect(out).toContain(`<section aria-label="${format(m.admin.terminal.frameLabel, { place: "cache in notes" })}"`);
     expect(out).toContain('id="terminal-code"');
     expect(out).toContain(m.admin.terminal.codeOnce);
   });
@@ -765,6 +767,7 @@ describe("the terminal page of one component", () => {
 // ---------------------------------------------------------------------------------------------
 describe("the console in a component", () => {
   const component = { stackId: STACK, componentKey: "web" };
+  const subject = { user: null, place: "web in notes" };
   const session = { sessionId: SID, stackId: STACK, componentKey: "web", containerName: `hp_app_${STACK}_web`, openedAt: "2026-11-23T10:00:00Z", expiresAt: "2026-11-23T10:30:00Z" };
   const ended = (reason: string) => ({ data: { output: "", cursor: 0, dropped: false, ended: { reason, at: "2026-11-23T10:01:00Z" } } });
   const submit = async (props: Parameters<typeof TerminalConsole>[0], m: Messages = en) => {
@@ -776,7 +779,7 @@ describe("the console in a component", () => {
 
   it("opens through the component's own address with the code in the body, then reads the session as a site's one is read", async () => {
     fetchMock.mockImplementation(async (url: string) => (url.endsWith("/read") ? answer(200, ended("shell_exited")) : answer(201, { data: session })));
-    const sets = await submit({ component, csrfToken: "csrf" });
+    const sets = await submit({ component, csrfToken: "csrf", subject });
     const calls = fetchMock.mock.calls as Array<[string, RequestInit]>;
     expect(calls[0]![0]).toBe(`/api/admin/app-stacks/${STACK}/components/web/terminal`);
     expect(calls[0]![1].method).toBe("POST");
@@ -791,7 +794,7 @@ describe("the console in a component", () => {
 
   it("a site still opens through the site's address", async () => {
     fetchMock.mockImplementation(async () => answer(401, err("TOTP_INVALID")));
-    await submit({ siteId: "s1", csrfToken: "csrf" });
+    await submit({ siteId: "s1", csrfToken: "csrf", subject: { user: "www-data", place: "s1.example.test" } });
     expect((fetchMock.mock.calls[0] as [string])[0]).toBe("/api/admin/sites/s1/terminal");
   });
 
@@ -800,7 +803,7 @@ describe("the console in a component", () => {
     for (const data of [{ ...rest, siteId: "s1" }, { ...session, containerId: "abc" }]) {
       fetchMock.mockReset();
       fetchMock.mockImplementation(async () => answer(201, { data }));
-      const sets = await submit({ component, csrfToken: "csrf" });
+      const sets = await submit({ component, csrfToken: "csrf", subject });
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(sets).not.toContainEqual([0, "open"]);
       expect(sets).toContainEqual([2, en.admin.terminal.errors.generic]);
@@ -809,21 +812,29 @@ describe("the console in a component", () => {
 
   it.each(locales)("a refusal and an end speak of the component, not of a site (%s)", async (_l, m) => {
     fetchMock.mockImplementation(async () => answer(409, err("RESOURCE_LOCKED", [{ reason: "container_down" }])));
-    expect(await submit({ component, csrfToken: "csrf" }, m)).toContainEqual([2, m.admin.appStack.terminal.errors.container_down]);
+    expect(await submit({ component, csrfToken: "csrf", subject }, m)).toContainEqual([2, m.admin.appStack.terminal.errors.container_down]);
     fetchMock.mockReset();
     fetchMock.mockImplementation(async (url: string) => (url.endsWith("/read") ? answer(200, ended("container_gone")) : answer(201, { data: session })));
-    expect(await submit({ component, csrfToken: "csrf" }, m)).toContainEqual([2, m.admin.appStack.terminal.ended.container_gone]);
+    expect(await submit({ component, csrfToken: "csrf", subject }, m)).toContainEqual([2, m.admin.appStack.terminal.ended.container_gone]);
   });
 
-  it.each(locales)("says where the shell runs and what a component's limits are (%s)", (_l, m) => {
-    const inComponent = textOf(callHooks(TerminalConsole, { component, csrfToken: "csrf" }, m).tree);
-    expect(inComponent).toContain(m.admin.appStack.terminal.intro);
+  it.each(locales)("says what a component's limits are, and neither says where the shell runs: the page does (%s)", (_l, m) => {
+    const inComponent = textOf(callHooks(TerminalConsole, { component, csrfToken: "csrf", subject }, m).tree);
     expect(inComponent).toContain(m.admin.appStack.terminal.limits);
-    expect(inComponent).not.toContain(m.admin.terminal.intro);
-    const inSite = textOf(callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }, m).tree);
-    expect(inSite).toContain(m.admin.terminal.intro);
+    expect(inComponent).not.toContain(m.admin.appStack.terminal.intro);
+    expect(inComponent).not.toContain(m.admin.terminal.limits);
+    const inSite = textOf(callHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: { user: "www-data", place: "s1.example.test" } }, m).tree);
     expect(inSite).toContain(m.admin.terminal.limits);
-    expect(inSite).not.toContain(m.admin.appStack.terminal.intro);
+    expect(inSite).not.toContain(m.admin.terminal.intro);
+    expect(inSite).not.toContain(m.admin.appStack.terminal.limits);
+  });
+
+  it.each(locales)("names the frame after the component and the application, and no user: the shell has none to name (%s)", (_l, m) => {
+    const out = html(m, callHooks(TerminalConsole, { component, csrfToken: "csrf", subject }, m).tree);
+    expect(out).toContain(`<section aria-label="${format(m.admin.terminal.frameLabel, { place: "web in notes" })}"`);
+    // The title bar holds the place alone, with no "{user} in" in front of it.
+    expect(out).toContain(">web in notes</span>");
+    expect(out).not.toContain(format(m.admin.terminal.subject, { user: "www-data", place: "web in notes" }));
   });
 });
 

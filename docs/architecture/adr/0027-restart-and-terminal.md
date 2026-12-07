@@ -57,6 +57,7 @@ Questo documento descrive il codice come è stato costruito. Dove il codice fa u
 
 ### 2.4 Il terminale
 
+- **Emendato da `ADR-0046`:** la regola «solo testo, `TERM=dumb`» qui sotto non vale più per il tipo di terminale, il prompt e i colori; il resto resta.
 - **Cos'è:** una shell `/bin/sh` dentro il container del sito, come utente `33:33` (l'utente del web server, `www-data`), **mai root**, nella cartella `/var/www/html`. È di **solo testo**: `TERM=dumb`, dimensione fissa 24×80, nessun emulatore di terminale e **nessuna dipendenza nuova**. La pagina mostra l'output come testo (`role="log"`): un ritorno carrello (`\r`) riporta all'inizio della riga e la riscrive, mentre colori e altre sequenze di controllo sono tolti. Sono tolti anche i caratteri che cambiano la direzione del testo (U+202A–202E, U+2066–2069, U+200E, U+200F, U+061C): potrebbero far sembrare un comando o un nome di file diverso da quello che è. È la stessa regola dei titoli WordPress (ADR 0023); l'arabo e l'ebraico restano (R195 3.1). Si scrive riga per riga (al massimo 4096 byte, quanto tiene il buffer del terminale); ci sono i pulsanti **Ctrl-C**, **Ctrl-D** e **Chiudi la sessione**.
 - **Le route** (`v1/admin`, tutte dietro `requireServerAdmin`):
   - `POST /sites/{siteId}/terminal` apre (`201`, con `sessionId`, `containerName`, `openedAt`, `expiresAt`);

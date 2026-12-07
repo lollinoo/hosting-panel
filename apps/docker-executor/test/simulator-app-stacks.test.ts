@@ -895,7 +895,7 @@ describe("SimulatedAppStacks: a check's first run, a looping component and the r
     const sim = simulator();
     await deploy(sim);
     const open = (componentKey: string, n: number) =>
-      sim.openAppStackTerminal({ sessionId: `term_${String(n).padStart(32, "0")}`, ...ref, componentKey });
+      sim.openAppStackTerminal({ sessionId: `term_${String(n).padStart(32, "0")}`, ...ref, componentKey, promptName: `${componentKey}.shop` });
     sim.appStacks.loopAppStackComponent(ID, "worker");
     expect(await open("worker", 1)).toMatchObject({ containerName: `hp_app_${ID}_worker` });
     expect(await open("web", 2)).toMatchObject({ containerName: `hp_app_${ID}_web` });

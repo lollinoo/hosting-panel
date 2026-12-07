@@ -115,7 +115,8 @@ export interface DockerExecutorPort {
 
 export type TerminalExecutorEndReason = "closed" | "shell_exited" | "idle" | "time_limit" | "container_gone";
 export interface TerminalEnded { readonly reason: TerminalExecutorEndReason; readonly at: string }
-export interface TerminalOpenRequest { readonly sessionId: string; readonly siteId: string; readonly serviceInstanceId: string; readonly siteType?: SiteTypeKey }
+/** promptName is what the shell prints before the path; it matches TERMINAL_PROMPT_NAME_PATTERN (ADR-0046). */
+export interface TerminalOpenRequest { readonly sessionId: string; readonly siteId: string; readonly serviceInstanceId: string; readonly siteType?: SiteTypeKey; readonly promptName: string }
 export interface TerminalOpenResult { readonly containerName: string; readonly openedAt: string }
 export interface TerminalReadResult { readonly output: string; readonly cursor: number; readonly dropped: boolean; readonly ended: TerminalEnded | null }
 export interface SiteTerminalSessionRecord {
