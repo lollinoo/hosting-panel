@@ -7,7 +7,6 @@ import {
   HEALTH_REASONS,
   HEALTH_STATES,
   HOST_SERVICES,
-  HOST_SERVICE_UNIT,
   PANEL_COMPONENTS,
   PANEL_CONTAINERS,
   SITE_CONTAINER_STATES,
@@ -44,10 +43,12 @@ import AdminHealthPage from "@/app/admin/health/page";
 import { POST as restartSite } from "@/app/api/admin/sites/[siteId]/restart/route";
 import { POST as restartPart } from "@/app/api/admin/panel-containers/[component]/restart/route";
 import { GET as readOperation } from "@/app/api/admin/operations/[operationId]/route";
-import { RestartButton, RestartForm } from "@/components/admin/restart-dialog";
-import { Button } from "@/components/ui/button";
+import { HealthTopBar } from "@/components/admin/health-top-bar";
+import { PartsTable, ServicesTable, SitesTable } from "@/components/admin/health-tables";
+import { RestartForm, useRestart } from "@/components/admin/restart-dialog";
 import { SiteActions } from "@/components/customer/site-actions";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import {
   RESTART_FOLLOW_MS,
   RESTART_POLL_MS,
@@ -72,7 +73,7 @@ const html = (m: Messages, child: ReactElement) =>
 
 // Calls a client component once with stand-in hooks; refs live in `refs` across calls, state setters are recorded.
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-function withHooks<P>(C: (p: P) => ReactNode, props: P, state: Record<number, unknown> = {}, refs: Record<number, { current: unknown }> = {}) {
+function withHooks<P>(C: (p: P) => ReactNode, props: P, state: Record<number, unknown> = {}, refs: Record<number, { current: unknown }> = {}, m: Messages = en) {
   let s = 0;
   let r = 0;
   const sets: Array<[number, unknown]> = [];
@@ -83,7 +84,7 @@ function withHooks<P>(C: (p: P) => ReactNode, props: P, state: Record<number, un
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
     useRef: (v: unknown) => (refs[r++] ??= { current: v }),
-    useContext: () => ({ locale: "en", messages: en }),
+    useContext: () => ({ locale: m === en ? "en" : "it", messages: m }),
   };
   try {
     return { tree: C(props), sets };
@@ -363,82 +364,51 @@ describe("Health page actions and the dialog", () => {
   const upstream = (h: AdminHealthDto) =>
     fetchUpstream.mockImplementation(async (path: string) => ({ ok: true, status: 200, data: { data: path === "v1/admin/health" ? h : [] } }));
 
-  it("Restart on panel rows that can restart and on every site row; Terminal only on running or degraded", async () => {
-    upstream(health());
-    const h = html(en, await AdminHealthPage());
-    const t = en.admin.health;
-    expect(h.match(new RegExp(`>${t.colActions}<`, "g"))).toHaveLength(2);
-    for (const c of ["ingress_proxy", "shared_database", "sftp"] as const)
-      expect(h).toContain(`aria-label="Restart ${t.components[c]}"`);
-    for (const c of ["phpmyadmin", "mail_relay", "api", "web", "database", "executor", "host_agent", "docker_engine"] as const)
-      expect(h).not.toContain(`aria-label="Restart ${t.components[c]}"`);
-    for (let i = 0; i < 5; i++) expect(h).toContain(`aria-label="Restart wp-${i}.example.test"`);
-    expect(h).toContain('href="/admin/sites/s0/terminal"');
-    expect(h).toContain('href="/admin/sites/s2/terminal"');
-    for (const i of [1, 3, 4]) expect(h).not.toContain(`href="/admin/sites/s${i}/terminal"`);
-    expect(h).toContain('aria-label="Open the terminal of wp-0.example.test"');
+  it("hands each table its rows and the session's token; the time of the check is in the top bar, not in the page", async () => {
+    const h = health();
+    upstream(h);
+    const tree = await AdminHealthPage();
+    const nodes = els(tree);
+    const on = (type: unknown) => nodes.filter((e) => e.type === type);
+    expect(on(PartsTable).map((e) => e.props)).toEqual([{ parts: h.components, csrfToken: "csrf" }]);
+    expect(on(SitesTable).map((e) => e.props)).toEqual([{ sites: h.siteContainers, csrfToken: "csrf" }]);
+    expect(on(ServicesTable)).toEqual([]);
+    expect(nodes.find((e) => e.type === HealthTopBar)!.props).toEqual({ checkedAt: T });
+    const page = html(en, tree as ReactElement);
+    // The menus are the tables' (admin-health-tables.test.ts); here each row is there and has its own, empty or not, Actions column.
+    expect(page.match(/<span class="sr-only">Actions<\/span>/g)).toHaveLength(2);
+    for (let i = 0; i < 5; i++) expect(page).toContain(`wp-${i}.example.test`);
+    expect(page).not.toContain("Checked at");
+    expect(page).not.toContain("aria-label=\"Restart ");
   });
 
-  it("the services card: one sentence when they cannot be read; otherwise state, since, restarts, journal and Restart", async () => {
+  it("the services card: a sentence and what to check when they cannot be read; otherwise the table, with state, since and restarts", async () => {
     for (const m of [en, itMsgs]) {
       getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
       const t = m.admin.health;
       upstream(health());
-      const none = html(m, await AdminHealthPage());
+      const noneTree = await AdminHealthPage();
+      const none = html(m, noneTree);
       expect(none).toContain(t.services.title);
       expect(none).toContain(t.services.unreadable);
-      for (const s of HOST_SERVICES) expect(none).not.toContain(`source=${HOST_SERVICE_UNIT[s]}`);
+      expect(none).toContain(t.services.unreadableBody);
+      expect(els(noneTree).some((e) => e.type === ServicesTable)).toBe(false);
 
-      const filled = { ...health(), hostServices: HOST_SERVICES.map((s, i) => ({
+      const services = HOST_SERVICES.map((s, i) => ({
         service: s, active: s !== "executor", activeState: s === "executor" ? "failed" : "active", since: i ? T : null, restarts: i + 7,
-      })) };
-      upstream(filled);
-      const page = html(m, await AdminHealthPage());
+      }));
+      upstream({ ...health(), hostServices: services });
+      const tree = await AdminHealthPage();
+      const page = html(m, tree);
       const h = page.slice(page.indexOf(t.services.title), page.indexOf(t.sitesTitle));
+      expect(els(tree).filter((e) => e.type === ServicesTable).map((e) => e.props)).toEqual([{ services, csrfToken: "csrf" }]);
       expect(page.indexOf(t.partsTitle)).toBeLessThan(page.indexOf(t.services.title));
       expect(h).not.toContain(t.services.unreadable);
       expect(h.split(`>${t.services.running}<`)).toHaveLength(4);
       expect(h).toContain(`>${t.services.stopped.replace("{state}", "failed")}<`);
       expect(h).toContain(`>${t.services.colSince}<`);
-      for (const [i, s] of HOST_SERVICES.entries()) {
-        expect(h).toContain(`href="/admin/logs?source=${HOST_SERVICE_UNIT[s]}"`);
-        expect(h).toContain(`aria-label="${t.restart.buttonLabel.replace("{name}", t.components[s])}"`);
-        expect(h).toContain(`>${i + 7}<`);
-      }
+      for (const [i] of HOST_SERVICES.entries()) expect(h).toContain(`>${i + 7}<`);
     }
-  });
-
-  it("after 202 the trigger keeps focus but opens nothing; idle it opens the dialog", () => {
-    const trigger = (phase: string | null) => els(withHooks(RestartButton, { target: part("sftp"), csrfToken: "csrf" }, { 1: phase }).tree).find((e) => e.type === Button)!;
-    const accepted = trigger("accepted");
-    expect(accepted.props.disabled).toBeUndefined();
-    expect(accepted.props["aria-disabled"]).toBe(true);
-    const click = { preventDefault: vi.fn() };
-    (accepted.props.onClick as (e: unknown) => void)(click);
-    expect(click.preventDefault).toHaveBeenCalled();
-    for (const phase of [null, "succeeded", "failed", "unknown"]) {
-      const idle = trigger(phase);
-      const c = { preventDefault: vi.fn() };
-      (idle.props.onClick as (e: unknown) => void)(c);
-      expect(c.preventDefault, String(phase)).not.toHaveBeenCalled();
-      expect(idle.props["aria-disabled"]).toBe(false);
-    }
-  });
-
-  it("the dialog cannot be closed while the restart is being sent, and can after a refusal", async () => {
-    let answer!: (r: Response) => void;
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((res) => (answer = res))));
-    const refs = {};
-    const { tree, sets } = withHooks(RestartButton, { target: part("sftp"), csrfToken: "csrf" }, {}, refs);
-    const dialog = els(tree).find((e) => e.type === Dialog)!;
-    const onOpenChange = dialog.props.onOpenChange as (o: boolean) => void;
-    const sent = (els(tree).find((e) => e.type === RestartForm)!.props.onConfirm as (r: string) => Promise<string | null>)("disk full");
-    onOpenChange(false);
-    expect(sets).toEqual([]);
-    answer(new Response(JSON.stringify({ error: { code: "RESOURCE_LOCKED", message: "m", requestId: "r", retryable: false, details: [] } }), { status: 409 }));
-    expect(await sent).toContain(en.admin.health.components.sftp);
-    onOpenChange(false);
-    expect(sets).toEqual([[0, false]]);
   });
 
   it("the form: title, warning as description, a required reason of at most 500 with its hint tied", () => {
@@ -452,9 +422,109 @@ describe("Health page actions and the dialog", () => {
       const hintId = /<textarea[^>]*aria-describedby="([^"]+)"/.exec(h)![1]!;
       expect(h).toContain(`id="${hintId}"`);
       expect(h).toContain(r.reasonHint);
+      // The hint is on the type scale, as the status line is (not `text-xs`, which is off it).
+      expect(h).toMatch(new RegExp(`<p id="${hintId}" class="text-caption text-muted">`));
+      expect(h).not.toContain("text-xs");
       expect(h).toContain(r.reasonLabel);
       expect(h).toContain(r.confirm);
       expect(h).toContain(m.common.cancel);
+    }
+  });
+});
+
+describe("useRestart: the restart of a row, started from the row's menu", () => {
+  const PHASES = [null, "accepted", "succeeded", "failed", "unknown", "signedOut"] as const;
+  // The hook is called inside a probe component, so that it runs with the stand-in hooks; state 0 is `open`, state 1 the phase.
+  function restartOf(target: RestartTarget | null, state: Record<number, unknown> = {}, refs: Record<number, { current: unknown }> = {}, m: Messages = en) {
+    let got!: ReturnType<typeof useRestart>;
+    const Probe = (p: { target: RestartTarget | null; csrfToken: string }) => {
+      got = useRestart(p);
+      return null;
+    };
+    const { sets } = withHooks(Probe, { target, csrfToken: "csrf" }, state, refs, m);
+    return { ...got, sets };
+  }
+
+  it("start opens the dialog, and nothing else happens until the reason is confirmed", () => {
+    const restart = restartOf(part("sftp"));
+    restart.start();
+    expect(restart.sets).toEqual([[0, true]]);
+  });
+
+  it("a row with nothing to restart (no target) has the same hook calls: start does nothing, it is never busy, and it has no dialog or status line", () => {
+    for (const phase of PHASES) {
+      const none = restartOf(null, { 1: phase });
+      none.start();
+      expect(none.sets, String(phase)).toEqual([]);
+      expect(none.busy).toBe(false);
+      expect(none.dialog).toBeNull();
+      expect(none.status).toBeNull();
+    }
+  });
+
+  it("the dialog is controlled outside the menu and hands focus back to the three dots of the row", () => {
+    for (const open of [false, true]) {
+      const { dialog } = restartOf(part("sftp"), { 0: open });
+      const nodes = els(dialog);
+      expect(nodes.find((e) => e.type === Dialog)!.props.open).toBe(open);
+      expect(nodes.find((e) => e.type === DialogContent)!.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
+      expect(nodes.find((e) => e.type === RestartForm)!.props.target).toEqual(part("sftp"));
+    }
+    const cancel = restartOf(service("executor"), { 0: true });
+    (els(cancel.dialog).find((e) => e.type === RestartForm)!.props.onCancel as () => void)();
+    expect(cancel.sets).toEqual([[0, false]]);
+  });
+
+  it("is busy only while the restart that was accepted is followed, so a second one cannot start meanwhile", () => {
+    for (const phase of PHASES) expect(restartOf(part("sftp"), { 1: phase }).busy, String(phase)).toBe(phase === "accepted");
+  });
+
+  it("keeps a status line in the markup from the start and says what became of the restart, in both languages", () => {
+    const line = (m: Messages, phase: (typeof PHASES)[number]) => {
+      const { status } = restartOf(part("sftp"), { 1: phase }, {}, m);
+      return renderToStaticMarkup(status);
+    };
+    expect(line(en, null)).toBe('<p role="status" class="text-caption text-muted"></p>');
+    for (const m of [en, itMsgs]) {
+      const r = m.admin.health.restart;
+      const name = m.admin.health.components.sftp;
+      expect(line(m, "accepted")).toContain(r.accepted);
+      expect(line(m, "succeeded")).toContain(r.done.replace("{name}", name));
+      expect(line(m, "failed")).toContain(r.failed.replace("{name}", name));
+      expect(line(m, "unknown")).toContain(r.unknown.replace("{name}", name));
+      expect(line(m, "signedOut")).toContain(r.signedOut.replace("{name}", name));
+    }
+  });
+
+  it("the dialog cannot be closed while the restart is being sent, and can after a refusal", async () => {
+    let answer!: (r: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((res) => (answer = res))));
+    const refs = {};
+    const { dialog, sets } = restartOf(part("sftp"), {}, refs);
+    const onOpenChange = els(dialog).find((e) => e.type === Dialog)!.props.onOpenChange as (o: boolean) => void;
+    const sent = (els(dialog).find((e) => e.type === RestartForm)!.props.onConfirm as (r: string) => Promise<string | null>)("disk full");
+    onOpenChange(false);
+    expect(sets).toEqual([]);
+    answer(new Response(JSON.stringify({ error: { code: "RESOURCE_LOCKED", message: "m", requestId: "r", retryable: false, details: [] } }), { status: 409 }));
+    expect(await sent).toContain(en.admin.health.components.sftp);
+    onOpenChange(false);
+    expect(sets).toEqual([[0, false]]);
+  });
+
+  it("an accepted restart closes the dialog and shows that it was accepted, before the operation is followed", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn(async () => new Response(JSON.stringify({ data: { operationId: "op1" } }), { status: 202 }));
+      vi.stubGlobal("fetch", fetchFn);
+      const { dialog, sets } = restartOf(site("running"));
+      const confirm = els(dialog).find((e) => e.type === RestartForm)!.props.onConfirm as (r: string) => Promise<string | null>;
+      expect(await confirm("php update")).toBeNull();
+      expect(sets).toEqual([[0, false], [1, "accepted"]]);
+      const [url, init] = fetchFn.mock.calls[0] as unknown as [string, { body: string }];
+      expect(url).toBe("/api/admin/sites/s1/restart");
+      expect(JSON.parse(init.body)).toEqual({ reason: "php update" });
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

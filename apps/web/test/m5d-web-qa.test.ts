@@ -510,6 +510,7 @@ describe("3. hostile data is shown as text", () => {
 
   it("no M5d source in apps/web/src uses dangerouslySetInnerHTML", () => {
     const files = ["components/admin/firewall-ports.tsx", "components/admin/firewall-blocks.tsx", "components/admin/confirm-action.tsx", "components/admin/restart-dialog.tsx",
+      "components/admin/health-tables.tsx", "components/admin/health-top-bar.tsx",
       "components/customer/site-logs.tsx", "components/layout/sidebar-nav.tsx", "app/admin/firewall/page.tsx", "app/admin/updates/page.tsx", "app/admin/health/page.tsx", "app/admin/logs/page.tsx",
       "lib/admin-firewall.ts", "lib/admin-updates.ts", "lib/admin-restart.ts", "lib/admin-address.ts"];
     for (const f of files) expect(read(`apps/web/src/${f}`), f).not.toContain("dangerouslySetInnerHTML");
