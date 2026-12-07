@@ -1,11 +1,15 @@
-import Link from "next/link";
 import type { SiteSftpDto } from "@hosting-panel/contracts";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SftpAccess } from "@/components/customer/sftp-access";
 import { LoadError } from "@/components/shared/load-error";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageTitle } from "@/lib/page-title";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { serverGet } from "@/lib/server-api";
+
+export const generateMetadata = () => pageTitle((m) => m.site.files.sftp.title);
 
 export default async function SiteSftpPage({
   params,
@@ -29,15 +33,7 @@ export default async function SiteSftpPage({
   const t = m.site.files.sftp;
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <Link
-          href={`/sites/${result.data.id}/files`}
-          className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
-        >
-          {t.back}
-        </Link>
-        <h2 className="text-lg font-semibold">{t.title}</h2>
-      </div>
+      <PageHeader title={t.title} />
       {sftpRes.ok ? (
         <SftpAccess
           basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/sftp`}
@@ -45,14 +41,11 @@ export default async function SiteSftpPage({
           initial={sftpRes.data}
         />
       ) : (
-        <p
-          role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive"
-        >
-          {sftpRes.code === "ORGANIZATION_SUSPENDED"
-            ? t.errors.ORGANIZATION_SUSPENDED
-            : m.errors.PERMISSION_DENIED}
-        </p>
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>
+            {sftpRes.code === "ORGANIZATION_SUSPENDED" ? t.errors.ORGANIZATION_SUSPENDED : m.errors.PERMISSION_DENIED}
+          </AlertDescription>
+        </Alert>
       )}
     </div>
   );
