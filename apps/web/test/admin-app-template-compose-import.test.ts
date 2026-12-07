@@ -438,7 +438,9 @@ describe("AppTemplateComposeImport", () => {
     const out = html(en, importer({ 0: COMPOSE, 5: { ...DRAFTED, validation: INVALID } }).tree);
     expect(out).toContain(i.draftInvalid);
     expect(out).not.toContain(i.draftReady);
-    expect(out).toContain("<li>services.web.image · IMAGE_DIGEST_REQUIRED · no digest</li>");
+    // The console's sentence of the code (#458), not the API's English message.
+    expect(out).toContain(`<li>services.web.image · IMAGE_DIGEST_REQUIRED · ${t.issues.IMAGE_DIGEST_REQUIRED}</li>`);
+    expect(out).not.toContain("no digest");
     expect(out).not.toContain(t.editor.valid);
   });
 

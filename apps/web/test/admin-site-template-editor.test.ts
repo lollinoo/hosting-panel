@@ -3,6 +3,8 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   BUILT_IN_WORDPRESS_SOURCE,
+  SITE_TEMPLATE_ISSUE_CODES,
+  TEMPLATE_SOURCE_MAX_BYTES,
   type AdminSiteTemplateDetailDto,
   type AdminSiteTemplateVersionDto,
   type SiteTemplateValidationDto,
@@ -67,30 +69,34 @@ type Issue = SiteTemplateValidationDto["errors"][number];
 const issue = (over: Partial<Issue> = {}): Issue => ({ line: null, column: null, path: null, code: "X", message: "bad", ...over });
 
 describe("syntaxMarkers", () => {
+  const t = en.admin.templates;
+
   it("is empty for the built-in source", () => {
-    expect(syntaxMarkers(BUILT_IN_WORDPRESS_SOURCE)).toEqual([]);
+    expect(syntaxMarkers(t, BUILT_IN_WORDPRESS_SOURCE)).toEqual([]);
   });
 
   it("is empty for an empty source (nothing to complain about yet)", () => {
-    expect(syntaxMarkers("")).toEqual([]);
+    expect(syntaxMarkers(t, "")).toEqual([]);
   });
 
-  it("marks the line of a syntax error with the parser's message", () => {
-    const markers = syntaxMarkers(BROKEN);
+  it("marks the line of a syntax error with a message", () => {
+    const markers = syntaxMarkers(t, BROKEN);
     expect(markers).toHaveLength(1);
     expect(markers[0]!.line).toBeGreaterThanOrEqual(1);
     expect(markers[0]!.message).not.toBe("");
   });
 
   it("marks a tab used as indentation", () => {
-    expect(syntaxMarkers("services:\n\tapp: 1")).toHaveLength(1);
+    expect(syntaxMarkers(t, "services:\n\tapp: 1")).toHaveLength(1);
   });
 });
 
 describe("validationMarkers", () => {
+  const t = en.admin.templates;
+
   it("keeps the errors that have a line and skips the others", () => {
     expect(
-      validationMarkers([
+      validationMarkers(t, [
         issue({ line: 3, column: 5, message: "a" }),
         issue({ line: null, message: "no position" }),
         issue({ line: 7, message: "b" }),
@@ -102,12 +108,12 @@ describe("validationMarkers", () => {
   });
 
   it("is empty without errors", () => {
-    expect(validationMarkers([])).toEqual([]);
+    expect(validationMarkers(t, [])).toEqual([]);
   });
 });
 
 describe("validationErrorText", () => {
-  const t = en.admin.templates.editor;
+  const t = en.admin.templates;
 
   it("joins position, path and message", () => {
     expect(validationErrorText(t, issue({ line: 3, column: 5, path: "services.app.ports", message: "not allowed" }))).toBe(
@@ -122,9 +128,80 @@ describe("validationErrorText", () => {
 
   it("assumes column 1 when the server gave a line only, and reads Italian", () => {
     expect(validationErrorText(t, issue({ line: 2, message: "m" }))).toBe("Line 2, column 1 · m");
-    expect(validationErrorText(itMsgs.admin.templates.editor, issue({ line: 4, column: 2, message: "m" }))).toBe(
+    expect(validationErrorText(itMsgs.admin.templates, issue({ line: 4, column: 2, message: "m" }))).toBe(
       "Riga 4, colonna 2 · m",
     );
+  });
+});
+
+describe("the check's problems in the console's language (#458)", () => {
+  const PHP_IT = "Scrivi almeno un'impostazione PHP sotto «x-hp-php», oppure togli «x-hp-php».";
+  const PHP_EN = "Set at least one PHP setting under 'x-hp-php', or remove 'x-hp-php'.";
+  const API_MESSAGE = "Set at least one PHP setting or remove 'x-hp-php'.";
+  const known = issue({ line: 3, column: 5, path: "x-hp-php", code: "PHP_EMPTY", message: API_MESSAGE });
+  const newer = issue({ line: 4, column: 2, path: "services", code: "A_CODE_OF_A_NEWER_API", message: "A newer message." });
+
+  it("says the Italian sentence of a known code, after the position and the path, without the code", () => {
+    expect(validationErrorText(itMsgs.admin.templates, issue({ code: "PHP_EMPTY", message: API_MESSAGE }))).toBe(PHP_IT);
+    expect(validationErrorText(itMsgs.admin.templates, known)).toBe(`Riga 3, colonna 5 · x-hp-php · ${PHP_IT}`);
+  });
+
+  it("says the English sentence in the English console", () => {
+    expect(validationErrorText(en.admin.templates, issue({ code: "PHP_EMPTY", message: API_MESSAGE }))).toBe(PHP_EN);
+    expect(validationErrorText(en.admin.templates, known)).toBe(`Line 3, column 5 · x-hp-php · ${PHP_EN}`);
+  });
+
+  it("says the API's message for a code the console does not know, and the sentence for a known one", () => {
+    expect(validationErrorText(itMsgs.admin.templates, issue({ code: "PHP_EMPTY", message: API_MESSAGE }))).not.toContain(API_MESSAGE);
+    expect(validationErrorText(itMsgs.admin.templates, newer)).toBe("Riga 4, colonna 2 · services · A newer message.");
+    expect(validationErrorText(en.admin.templates, newer)).toBe("Line 4, column 2 · services · A newer message.");
+  });
+
+  it("looks a code up as an own name: an inherited name says the message too", () => {
+    expect(validationErrorText(itMsgs.admin.templates, issue({ code: "PHP_EMPTY", message: API_MESSAGE }))).toContain(PHP_IT);
+    for (const code of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(validationErrorText(itMsgs.admin.templates, issue({ code, message: "odd message" }))).toBe("odd message");
+    }
+  });
+
+  it("marks the gutter with the console's sentence, and with the message for an unknown code", () => {
+    expect(validationMarkers(itMsgs.admin.templates, [known, issue({ message: "no position" }), newer])).toEqual([
+      { line: 3, message: PHP_IT },
+      { line: 4, message: "A newer message." },
+    ]);
+  });
+
+  it("says a syntax error of the editor's own parser in the console's language too", () => {
+    const [marker] = syntaxMarkers(itMsgs.admin.templates, "services:\n\tapp: 1");
+    expect(marker?.message).toBe("Indenta con spazi, non con tabulazioni.");
+    expect(syntaxMarkers(en.admin.templates, "services:\n\tapp: 1")[0]?.message).toBe("Indent with spaces, not tabs.");
+  });
+
+  it("fills a limit from the contracts, never a number copied into the sentence", () => {
+    const tooDeep = issue({ code: "TOO_DEEP", message: "nested too deep" });
+    for (const m of [itMsgs, en]) {
+      const text = validationErrorText(m.admin.templates, tooDeep);
+      expect(text).toMatch(/\d/);
+      expect(text).not.toMatch(/[{}]/);
+    }
+    expect(validationErrorText(itMsgs.admin.templates, issue({ code: "TOO_LARGE" }))).toContain(String(TEMPLATE_SOURCE_MAX_BYTES / 1024));
+  });
+
+  describe.each([
+    ["Italian", itMsgs],
+    ["English", en],
+  ])("the %s catalogue", (_name, m) => {
+    const sentences = (m.admin.templates as { issues?: Record<string, string> }).issues ?? {};
+
+    it("has a sentence for every code the site template check can return", () => {
+      expect(SITE_TEMPLATE_ISSUE_CODES.filter((code) => !Object.hasOwn(sentences, code))).toEqual([]);
+    });
+
+    it("has no sentence for a code the check cannot return, and none is empty", () => {
+      const codes = new Set<string>(SITE_TEMPLATE_ISSUE_CODES);
+      expect(Object.keys(sentences).filter((code) => !codes.has(code))).toEqual([]);
+      expect(Object.entries(sentences).filter(([, sentence]) => sentence.trim() === "")).toEqual([]);
+    });
   });
 });
 

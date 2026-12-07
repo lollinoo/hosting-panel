@@ -363,7 +363,7 @@ describe("the editor shows validation issues without a position or path as plain
 
   it("a message that looks like a placeholder or a replacement pattern stays literal", () => {
     const issue = { line: 1, column: 2, path: "p", code: "X", message: "{line} {column} $& $1" } as never;
-    expect(validationErrorText(en.admin.templates.editor, issue)).toBe(`${format2(en.admin.templates.editor.errorAt, 1, 2)} · p · {line} {column} $& $1`);
+    expect(validationErrorText(en.admin.templates, issue)).toBe(`${format2(en.admin.templates.editor.errorAt, 1, 2)} · p · {line} {column} $& $1`);
   });
 
   it("a valid answer shows the preview as one string child, whatever it holds", () => {

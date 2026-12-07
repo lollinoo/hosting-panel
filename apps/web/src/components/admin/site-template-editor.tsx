@@ -21,20 +21,29 @@ import { errorMessage, format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { siteIssueSentence } from "@/lib/template-issues";
 
 export type EditorTarget =
   | { kind: "create"; name: string; description: string }
   | { kind: "version"; templateId: string; archived: boolean };
 
-type EditorMessages = Messages["admin"]["templates"]["editor"];
+type TemplatesMessages = Messages["admin"]["templates"];
 type ValidationIssue = SiteTemplateValidationDto["errors"][number];
 
-const markersOf = (parsed: ReturnType<typeof parseTemplateYaml>): CodeEditorMarker[] =>
-  parsed.ok ? [] : parsed.errors.map((e) => ({ line: e.line, message: e.message }));
+/**
+ * What a problem says: the console's sentence for its code, in the console's language; the API's English `message` only
+ * for a code the console does not know (a newer API, or a failure the check does not list).
+ */
+function issueMessage(t: TemplatesMessages, issue: { code: string; message: string }): string {
+  return siteIssueSentence(t, issue.code) ?? issue.message;
+}
+
+const markersOf = (t: TemplatesMessages, parsed: ReturnType<typeof parseTemplateYaml>): CodeEditorMarker[] =>
+  parsed.ok ? [] : parsed.errors.map((e) => ({ line: e.line, message: issueMessage(t, e) }));
 
 /** The client syntax pass: the parser's error as a marker, nothing when the source parses. */
-export function syntaxMarkers(source: string): CodeEditorMarker[] {
-  return markersOf(parseTemplateYaml(source));
+export function syntaxMarkers(t: TemplatesMessages, source: string): CodeEditorMarker[] {
+  return markersOf(t, parseTemplateYaml(source));
 }
 
 /** The schema's bound on the source, counted the way the schema counts it: UTF-8 bytes, not characters. */
@@ -43,14 +52,14 @@ export function sourceTooLarge(source: string): boolean {
 }
 
 /** The server's errors that have a line become markers; the others only appear in the list. */
-export function validationMarkers(errors: readonly ValidationIssue[]): CodeEditorMarker[] {
-  return errors.flatMap((e) => (typeof e.line === "number" ? [{ line: e.line, message: e.message }] : []));
+export function validationMarkers(t: TemplatesMessages, errors: readonly ValidationIssue[]): CodeEditorMarker[] {
+  return errors.flatMap((e) => (typeof e.line === "number" ? [{ line: e.line, message: issueMessage(t, e) }] : []));
 }
 
-/** "Riga 3, colonna 5 · services.app.ports: …": the position, the path and the message, whichever exist. */
-export function validationErrorText(t: EditorMessages, e: ValidationIssue): string {
-  const at = typeof e.line === "number" ? format(t.errorAt, { line: e.line, column: e.column ?? 1 }) : null;
-  return [at, e.path, e.message].filter(Boolean).join(" · ");
+/** "Riga 3, colonna 5 · services.app.ports · …": the position, the path and the sentence, whichever exist. */
+export function validationErrorText(t: TemplatesMessages, e: ValidationIssue): string {
+  const at = typeof e.line === "number" ? format(t.editor.errorAt, { line: e.line, column: e.column ?? 1 }) : null;
+  return [at, e.path, issueMessage(t, e)].filter(Boolean).join(" · ");
 }
 
 export function canSave(s: {
@@ -96,7 +105,7 @@ export function SiteTemplateEditor({
   const parsed = parseTemplateYaml(source);
   const tooLarge = sourceTooLarge(source);
   // The parser refuses a source over the bound too, in English: the editor says it in the reader's language.
-  const syntax = tooLarge ? [{ line: 1, message: e.tooLarge }] : markersOf(parsed);
+  const syntax = tooLarge ? [{ line: 1, message: e.tooLarge }] : markersOf(t, parsed);
   const syntaxOk = parsed.ok;
   const archived = target.kind === "version" && target.archived;
 
@@ -176,7 +185,7 @@ export function SiteTemplateEditor({
     setBusy(null);
   }
 
-  const markers = [...syntax, ...(result ? validationMarkers(result.errors) : [])];
+  const markers = [...syntax, ...(result ? validationMarkers(t, result.errors) : [])];
   const syntaxError = parsed.ok ? null : parsed.errors[0];
 
   return (
@@ -233,7 +242,7 @@ export function SiteTemplateEditor({
           {tooLarge
             ? e.tooLarge
             : syntaxError
-              ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxError.message })
+              ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: issueMessage(t, syntaxError) })
               : e.syntaxOk}
         </p>
       </div>
@@ -295,7 +304,7 @@ export function SiteTemplateEditor({
               <p>{e.invalid}</p>
               <ul className="mt-2 list-disc space-y-1 pl-5">
                 {result.errors.map((issue, i) => (
-                  <li key={i}>{validationErrorText(e, issue)}</li>
+                  <li key={i}>{validationErrorText(t, issue)}</li>
                 ))}
               </ul>
             </AlertDescription>
