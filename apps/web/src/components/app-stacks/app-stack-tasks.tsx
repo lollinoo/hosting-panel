@@ -19,7 +19,7 @@ import { formatTime, useReaderZone, zoneShown } from "@/components/shared/local-
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
-import { appStackReadRefusalText, appStackRefusalText } from "./app-stack-view";
+import { appStackReadRefusalText, appStackRefusalText, wasReplay } from "./app-stack-view";
 
 type Frequency = AppStackTaskSchedule["frequency"];
 const FREQUENCIES: readonly Frequency[] = ["never", "hourly", "daily", "weekly"];
@@ -141,6 +141,14 @@ export function AppStackTasks({
   useEffect(() => {
     setTasks(initial);
   }, [initial]);
+  // The API replays a key it knows forever, so a key kept after a lost reply serves only a retry the page has not moved on
+  // from: once the rows show another newest run (the earlier request's own, or any other), the next request is a new one and
+  // sends a new key (issue #460). The same rows again, as a refresh gives them, change nothing.
+  const newestRuns = initial.map((task) => `${task.key}:${task.lastRun?.id ?? ""}`).join(" ");
+  // Emptied, not replaced: a send already out settles in the holder the next send reads.
+  useEffect(() => {
+    for (const name of Object.keys(keys.current)) delete keys.current[name];
+  }, [newestRuns]);
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/tasks`;
   // The rule of the other panels: UTC and named on the server and in the browser's first render, then the reader's zone.
   // The schedule sentence and the hour choices follow it: no local hour until the zone is known.
@@ -158,7 +166,8 @@ export function AppStackTasks({
       setError(appStackRefusalText(m, sent.code, sent.reason));
       return null;
     }
-    setNotice(done);
+    // A key the API already knew started nothing: say the earlier request was accepted, not that this one started.
+    setNotice(wasReplay(sent.data) ? t.alreadyAccepted : done);
     router.refresh();
     return (sent.data as { data?: unknown } | null)?.data ?? {};
   }

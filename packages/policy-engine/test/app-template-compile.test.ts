@@ -354,6 +354,31 @@ describe("rendered values", () => {
     ]);
   });
 
+  /** The fixture with its images on a public registry, so that a new source passes the registry rule. */
+  const publicSource = (mode: string): string =>
+    edit(withParameters(stringParameter("mode", mode)), '"${worker_count}"]', '"${worker_count}", "${mode}"]').replaceAll("registry.example.invalid/", "ghcr.io/");
+  const publicOptions = {
+    allowlist: ALLOWLIST.map((entry) => ({ ...entry, repository: entry.repository.replace("registry.example.invalid/", "ghcr.io/") })),
+  };
+
+  it("renders the customer value of a stored version that names a versioned shell, as before (issue #457)", () => {
+    expect(planOf({ source: argvSource, parameters: [{ key: "mode", value: "bash5" }] }).components[1]?.argv).toEqual(["serve", "--workers", "2", "bash5"]);
+  });
+
+  // A whole item is never the program (the validator refuses a placeholder there), and only the program is read with the
+  // wider name rule: a default that begins like a shell is a value, as in a stored version.
+  it.each(["es", "es_ES", "env.js", "rc.local", "bash5", "nu", "shasum", "python3"])("renders the default %j of a source written now", (value) => {
+    const result = previewAppTemplateSource(publicSource(value), { ...publicOptions, newVersion: true });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.preview.components[1]?.argv).toEqual(["serve", "--workers", "2", value]);
+  });
+
+  it.each(["sh", "/bin/bash", "busybox"])("still refuses the default %j of a source written now: a listed name", (value) => {
+    const result = previewAppTemplateSource(publicSource(value), { ...publicOptions, newVersion: true });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(summary(result.errors)).toEqual([{ path: "parameters.mode", code: "PARAM_VALUE_ARGV_UNSAFE", reason: "STACK_PARAMETER_INVALID" }]);
+  });
+
   it.each(["docker.sock", "169.254.169.254"])("refuses the enum option %j as a whole argument", (value) => {
     const source = edit(
       withParameters('  - key: target\n    label: Target\n    type: enum\n    options: ["local", "docker.sock", "169.254.169.254"]\n    default: local\n    customer: true\n'),

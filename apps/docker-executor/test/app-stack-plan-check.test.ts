@@ -207,6 +207,16 @@ describe("assertExecutableAppStackPlan", () => {
     },
   );
 
+  it.each(["bash5", "/bin/busybox.static", "sh.exe", "pwsh", "nu"])(
+    "accepts %j in argv: a plan approved before the wider name rule of a source written now keeps starting (issue #457)",
+    (name) => {
+      const approved = withComponents(web, { ...worker, argv: [name, "worker"] });
+      expect(check(approved)()).toEqual(approved);
+      const later = withComponents(web, { ...worker, argv: ["worker", name] });
+      expect(check(later)()).toEqual(later);
+    },
+  );
+
   it("refuses a component whose hp_app_<stackId>_<key> name would not fit one DNS label", () => {
     const named = (idLength: number) =>
       rehash({ ...plan, stackId: `stk_${"a".repeat(idLength - 4)}`, components: [web, { ...worker, key: "k".repeat(27) }] });

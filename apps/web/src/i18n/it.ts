@@ -3223,7 +3223,8 @@ export const it = {
       },
       editor: {
         source: "Sorgente del modello",
-        sourceHint: "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB.",
+        sourceHint:
+          "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
         syntaxOk: "Sintassi corretta.",
         tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
@@ -3787,6 +3788,7 @@ x-hp-ingress:
         "Il database viene fermato per la durata della copia e le applicazioni collegate non riescono a raggiungerlo. Alla fine riparte da solo; se è già fermo, resta fermo.",
       createConfirm: "Crea il backup",
       starting: "Avvio…",
+      alreadyAccepted: "La tua richiesta precedente era già stata accettata.",
       unavailable: {
         not_available: "Su questo server i backup non sono disponibili. Se ti servono, contatta il tuo fornitore di hosting.",
         no_destination:
@@ -3970,6 +3972,7 @@ x-hp-ingress:
         forbidden: "Non hai il permesso di eseguire le attività di questa applicazione.",
       },
       accepted: "Attività avviata.",
+      alreadyAccepted: "La tua richiesta precedente era già stata accettata.",
       step: "Esecuzione dell'attività",
       saved: "Programmazione salvata.",
       schedule: {
