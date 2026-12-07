@@ -2403,6 +2403,7 @@ export const en: Messages = {
       },
       editor: {
         newTitle: "New template",
+        newSubtitle: "Name it and write its definition: creating it saves the template with its first version.",
         versionTitle: "New version of {name}",
         baseVersion: "Starting from version v{version}: saving creates a new one and leaves this one unchanged.",
         duplicateName: "{name} (copy)",
@@ -3527,6 +3528,7 @@ export const en: Messages = {
         PLAN_TOO_LARGE: "The application's plan would exceed {planKiB} KiB. Shorten the template or the values.",
       },
       editor: {
+        newSubtitle: "Start from the skeleton, check the source and create the template with its first version.",
         source: "Template source",
         sourceHint:
           "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most {sourceKiB} KiB. The name rule judges the program a command starts: it stops mistakes and the obvious forms of a shell, a versioned one too, but not a versioned one named later in the command. The run profile is the boundary, and interpreters of other languages (python, node, perl) are not covered.",

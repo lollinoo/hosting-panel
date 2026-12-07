@@ -24,7 +24,7 @@ export default async function NewAppTemplatePage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title={t.create} />
+      <PageHeader title={t.create} subtitle={t.editor.newSubtitle} />
       <AppTemplateEditor csrfToken={session.csrfToken} target={{ kind: "create" }} initialSource={t.editor.starter} />
     </div>
   );

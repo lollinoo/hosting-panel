@@ -2428,6 +2428,7 @@ export const it = {
       },
       editor: {
         newTitle: "Nuovo modello",
+        newSubtitle: "Dagli un nome e scrivi la definizione: creandolo salvi il modello con la sua prima versione.",
         versionTitle: "Nuova versione di {name}",
         baseVersion: "Parti dalla versione v{version}: salvando ne crei una nuova e quella di partenza non cambia.",
         duplicateName: "{name} (copia)",
@@ -3557,6 +3558,7 @@ export const it = {
         PLAN_TOO_LARGE: "Il piano dell'applicazione supererebbe {planKiB} KiB. Accorcia il modello o i valori.",
       },
       editor: {
+        newSubtitle: "Parti dallo schema, controlla il sorgente e crea il modello con la sua prima versione.",
         source: "Sorgente del modello",
         sourceHint:
           "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo {sourceKiB} KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",

@@ -1006,6 +1006,10 @@ describe("application template editor pages", () => {
     const out = await render(NewAppTemplatePage());
     expect(paths()).toEqual(["v1/me"]);
     expect(out).toMatch(new RegExp(`<h1[^>]*>${t.create}</h1>`));
+    // A form page is a title and a subtitle: one sentence on what creating does, between the title and the form.
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(t.editor.newSubtitle));
+    expect(out.indexOf(t.editor.newSubtitle)).toBeLessThan(out.indexOf('id="app-template-slug"'));
+    for (const m of [en, itMsgs]) expect(m.admin.appTemplates.editor.newSubtitle.match(/[.!?]/g)).toHaveLength(1);
     // The page is the form's header and the form: no back link (the sidebar and the browser go back).
     expect(out).not.toContain(t.back);
     expect(out).toContain('id="app-template-slug"');

@@ -554,6 +554,10 @@ describe("template editor pages", () => {
     const created = await render(newPage());
     expect(created.match(/<h1/g)).toHaveLength(1);
     expect(created.indexOf("</h1>")).toBeLessThan(created.indexOf('id="template-name"'));
+    // A form page is a title and a subtitle: the new page says in one sentence what creating does.
+    expect(created.indexOf("</h1>")).toBeLessThan(created.indexOf(en.admin.templates.editor.newSubtitle));
+    expect(created.indexOf(en.admin.templates.editor.newSubtitle)).toBeLessThan(created.indexOf('id="template-name"'));
+    for (const m of [en, itMsgs]) expect(m.admin.templates.editor.newSubtitle.match(/[.!?]/g)).toHaveLength(1);
     const edited = await render(editPage());
     expect(edited.match(/<h1/g)).toHaveLength(1);
     expect(edited).toMatch(new RegExp(`<h1[^>]*>${format(en.admin.templates.editor.versionTitle, { name: "Blog" })}</h1>`));

@@ -46,7 +46,7 @@ export default async function NewSiteTemplatePage({
 
   return (
     <div className="space-y-6">
-      <PageHeader title={t.editor.newTitle} />
+      <PageHeader title={t.editor.newTitle} subtitle={t.editor.newSubtitle} />
       <SiteTemplateEditor
         // A copy of another version is a different editor: its text must not carry over.
         key={`${from ?? ""}:${one(query.version) ?? ""}`}

@@ -1078,7 +1078,7 @@ Status: built in step 6, group 5. The ten pages under `apps/web/src/app/admin/te
   - Below `sm` a table keeps the version, the Default mark and the row menu; the date and the counts are `hidden sm:table-cell`.
   - The application template's detail has a third panel for the stacks that use it, with an `EmptyState` when none does and an `ErrorState` when the read failed (a failed read is never an empty list, see "States").
 - **The dialogs are forms.** The details dialog and the archive dialog follow "Dialog" and "FieldRow": the fields in `FieldRowField`, the cancel and the confirm without an icon, a refusal as an alert inside the dialog because the page is behind it.
-- **The editors and the two importers are form pages** (see "Form page"). The YAML editor frames the source as a field: its hint says the size bound read from the contracts, its status line says whether the source parses, and the lines the check marks are drawn in `down`. "Check" comes before "Create" and "Save".
+- **The editors and the two importers are form pages** (see "Form page"), so each has a subtitle of one sentence. The two "new template" pages say what creating does: it saves the template with its first version. The YAML editor frames the source as a field: its hint says the size bound read from the contracts, its status line says whether the source parses, and the lines the check marks are drawn in `down`. "Check" comes before "Create" and "Save".
 
 ## The shell
 
