@@ -549,7 +549,7 @@ describe("6. Restart asks before it acts", () => {
     for (const m of [en, itMsgs]) {
       for (const [phase, sentence] of [["accepted", m.admin.health.restart.accepted], [want, m.admin.health.restart[key].replace("{name}", m.admin.health.components.sftp)]] as const) {
         const h = html(m, callHooks(RestartProbe, { target: part, csrfToken: "csrf" }, m, { 1: phase }).tree);
-        expect(h).toContain(`role="status" class="text-xs text-muted-foreground">${sentence}</p>`);
+        expect(h).toContain(`role="status" class="text-caption text-muted">${sentence}</p>`);
       }
     }
   });

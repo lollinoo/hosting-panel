@@ -422,6 +422,9 @@ describe("Health page actions and the dialog", () => {
       const hintId = /<textarea[^>]*aria-describedby="([^"]+)"/.exec(h)![1]!;
       expect(h).toContain(`id="${hintId}"`);
       expect(h).toContain(r.reasonHint);
+      // The hint is on the type scale, as the status line is (not `text-xs`, which is off it).
+      expect(h).toMatch(new RegExp(`<p id="${hintId}" class="text-caption text-muted">`));
+      expect(h).not.toContain("text-xs");
       expect(h).toContain(r.reasonLabel);
       expect(h).toContain(r.confirm);
       expect(h).toContain(m.common.cancel);
@@ -481,7 +484,7 @@ describe("useRestart: the restart of a row, started from the row's menu", () => 
       const { status } = restartOf(part("sftp"), { 1: phase }, {}, m);
       return renderToStaticMarkup(status);
     };
-    expect(line(en, null)).toBe('<p role="status" class="text-xs text-muted-foreground"></p>');
+    expect(line(en, null)).toBe('<p role="status" class="text-caption text-muted"></p>');
     for (const m of [en, itMsgs]) {
       const r = m.admin.health.restart;
       const name = m.admin.health.components.sftp;

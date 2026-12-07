@@ -56,7 +56,7 @@ export function RestartForm({
         <Label htmlFor={id}>{r.reasonLabel}</Label>
         <Textarea id={id} value={reason} onChange={(e) => setReason(e.target.value)} required
           maxLength={RESTART_REASON_MAX_LENGTH} autoFocus aria-describedby={`${id}-hint`} />
-        <p id={`${id}-hint`} className="text-xs text-muted-foreground">{r.reasonHint}</p>
+        <p id={`${id}-hint`} className="text-caption text-muted">{r.reasonHint}</p>
       </div>
       {error && (
         <Alert variant="destructive" role="alert">
@@ -129,6 +129,6 @@ export function useRestart({ target, csrfToken }: { target: RestartTarget | null
     busy: phase === "accepted",
     dialog,
     // Always in the markup, so that the text that arrives later is announced.
-    status: <p role="status" className="text-xs text-muted-foreground">{text}</p>,
+    status: <p role="status" className="text-caption text-muted">{text}</p>,
   };
 }
