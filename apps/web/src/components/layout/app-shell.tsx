@@ -1,16 +1,30 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Menu } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { Button } from "@/components/ui/button";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
 /**
+ * The state of a drawer that a navigation closes: it is open only while the path is the one it was opened on. A link in the
+ * drawer changes the path, so the drawer is closed by the same navigation, with no effect and no extra render.
+ */
+export function useRouteBoundOpen(pathname: string): [open: boolean, setOpen: (open: boolean) => void] {
+  const [openAt, setOpenAt] = useState<string | null>(null);
+  return [openAt === pathname, (open) => setOpenAt(open ? pathname : null)];
+}
+
+/**
  * The frame every shell page sits in (DESIGN.md, "The shell"): the sidebar on the left, then a column with the top bar, the
  * notice row and the one `main`. The window scrolls the page; the sidebar stays in view. The skip link comes first, so the
- * first thing the keyboard reaches is the way past the navigation.
+ * first thing the keyboard reaches is the way past the navigation. Below `lg` the sidebar leaves the page and opens in a
+ * drawer from the menu button, the first thing in the top bar.
  *
- * - `sidebar`: the content of the `aside`, a `Sidebar`.
+ * - `sidebar`: the content of the `aside`, a `Sidebar`. The drawer holds the same node.
  * - `breadcrumb`: the path to the page, on the left of the top bar.
  * - `search`: the search trigger, on the right of the top bar and before the actions.
  * - `notice`: a row between the top bar and the page, such as the support visit's banner. It is not inside the `main`.
@@ -29,6 +43,7 @@ export function AppShell({
   children: ReactNode;
 }) {
   const m = useMessages();
+  const [open, setOpen] = useRouteBoundOpen(usePathname());
   return (
     <>
       <a
@@ -38,9 +53,20 @@ export function AppShell({
         {m.shell.skipToContent}
       </a>
       <div className="flex min-h-dvh bg-background">
-        <aside className="sticky top-0 flex h-dvh w-60 shrink-0 flex-col border-r bg-chrome">{sidebar}</aside>
+        <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r bg-chrome lg:flex">{sidebar}</aside>
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-chrome px-4 lg:px-8">
+            <Sheet open={open} onOpenChange={setOpen}>
+              <SheetTrigger asChild>
+                <Button variant="ghost" size="icon" className="lg:hidden" aria-label={m.shell.openMenu}>
+                  <Menu aria-hidden />
+                </Button>
+              </SheetTrigger>
+              <SheetContent>
+                <SheetTitle className="sr-only">{m.shell.navigation}</SheetTitle>
+                {sidebar}
+              </SheetContent>
+            </Sheet>
             {breadcrumb}
             <div className="ml-auto flex shrink-0 items-center gap-2">
               {search}

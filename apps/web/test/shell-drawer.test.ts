@@ -1,0 +1,236 @@
+// The navigation drawer (DESIGN.md, "The shell", "Drawer"): below `lg` the sidebar leaves the page and opens in a sheet from
+// a button in the top bar. The sheet is a modal Radix dialog, so the focus trap, Escape and the return of focus are Radix's;
+// what is pinned here is what the panel adds: the open state tied to the path, the classes, the words and the shadow rule.
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FOCUS_RING } from "@/components/ui/focus";
+import type { Messages } from "@/i18n";
+import { en } from "@/i18n/en";
+import { it as itMsgs } from "@/i18n/it";
+import { I18nProvider } from "@/i18n/provider";
+import { callHooks, els, textOf } from "./hook-runtime";
+
+const nav = vi.hoisted(() => ({ pathname: "/admin/health" }));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => nav.pathname,
+}));
+// The real sheet writes nothing while it is closed (Radix leaves a closed dialog's portal out), so its content could not be
+// seen in static markup: these stand-ins keep the state and the content visible.
+vi.mock("@/components/ui/sheet", async () => {
+  const { createElement: h } = await import("react");
+  return {
+    Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) => h("div", { "data-sheet": open ? "open" : "closed" }, children),
+    SheetTrigger: ({ children }: { children?: ReactNode }) => children,
+    SheetContent: ({ children }: { children?: ReactNode }) => h("div", { "data-sheet-content": "" }, children),
+    SheetTitle: ({ className, children }: { className?: string; children?: ReactNode }) => h("h2", { className }, children),
+  };
+});
+
+import { AppShell, useRouteBoundOpen } from "@/components/layout/app-shell";
+import { Sheet } from "@/components/ui/sheet";
+
+const SRC = path.resolve(__dirname, "../src");
+const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
+
+const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
+
+const unescape = (value: string) => value.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
+const html = (m: Messages, node: ReactNode) =>
+  unescape(renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: node })));
+const p = (text: string) => createElement("p", null, text);
+
+const shell = (m: Messages = en) =>
+  html(m, createElement(AppShell, { sidebar: p("SIDE"), breadcrumb: p("CRUMBS"), search: p("FIND"), children: p("PAGE") }));
+
+/** The opening tag that starts at `from`. */
+const tagAt = (markup: string, from: number) => markup.slice(from, markup.indexOf(">", from) + 1);
+/** The classes of the first element whose opening tag begins with `start`. */
+const classesOf = (markup: string, start: string): string[] => {
+  const at = markup.indexOf(start);
+  expect(at, start).toBeGreaterThan(-1);
+  const found = /class="([^"]*)"/.exec(tagAt(markup, at));
+  expect(found, start).not.toBeNull();
+  return found![1]!.split(/\s+/);
+};
+/** The markup between the first `open` and the first `close` after it. */
+const between = (markup: string, open: string, close: string) => {
+  const from = markup.indexOf(open);
+  expect(from, open).toBeGreaterThan(-1);
+  return markup.slice(from, markup.indexOf(close, from));
+};
+
+describe("the drawer's open state is tied to the path it was opened on", () => {
+  const run = (pathname: string, slot0?: string | null) =>
+    callHooks(((path: string) => useRouteBoundOpen(path) as unknown as ReactNode) as (path: string) => ReactNode, pathname, en, slot0 === undefined ? {} : { 0: slot0 });
+
+  it("is closed to begin with", () => {
+    expect(run("/admin/health").tree).toEqual([false, expect.any(Function)]);
+  });
+
+  it("is open on the path it was opened on", () => {
+    expect((run("/admin/health", "/admin/health").tree as unknown as [boolean])[0]).toBe(true);
+  });
+
+  it("is closed once the path has changed, so a navigation closes the drawer", () => {
+    expect((run("/admin/hosts", "/admin/health").tree as unknown as [boolean])[0]).toBe(false);
+  });
+
+  it("opening remembers the current path and closing forgets it", () => {
+    const { tree, sets } = run("/admin/hosts");
+    const setOpen = (tree as unknown as [boolean, (open: boolean) => void])[1];
+    setOpen(true);
+    setOpen(false);
+    expect(sets).toEqual(["/admin/hosts", null]);
+  });
+});
+
+describe("the shell below lg", () => {
+  const h = shell();
+  const header = between(h, "<header", "</header>");
+
+  it("starts the top bar with the menu button, before the crumbs", () => {
+    expect(header).toMatch(/^<header[^>]*><div data-sheet="closed"><button /);
+    expect(header.indexOf("<button")).toBeLessThan(header.indexOf("CRUMBS"));
+    const tag = tagAt(header, header.indexOf("<button"));
+    expect(tag).toContain(`aria-label="${en.shell.openMenu}"`);
+    expect(en.shell.openMenu).toBe("Open the menu");
+  });
+
+  it("is a ghost icon button that only shows below lg, with the focus recipe", () => {
+    const classes = classesOf(header, "<button");
+    for (const c of ["lg:hidden", "size-8.5", "text-text-2", ...FOCUS_RING.split(/\s+/)]) expect(classes).toContain(c);
+    expect(classes).not.toContain("outline-none");
+    // The icon is hidden from assistive technology: the button's name is the label.
+    expect(between(header, "<button", "</button>")).toMatch(/<svg[^>]*aria-hidden="true"/);
+  });
+
+  it("names the button in both languages", () => {
+    expect(shell(itMsgs)).toContain(`aria-label="${itMsgs.shell.openMenu}"`);
+    expect(itMsgs.shell.openMenu).toBe("Apri il menu");
+  });
+
+  it("hides the aside below lg and shows it from lg", () => {
+    const classes = classesOf(h, "<aside");
+    for (const c of ["hidden", "lg:flex", "w-60", "shrink-0", "flex-col", "sticky", "top-0", "h-dvh", "border-r", "bg-chrome"]) expect(classes).toContain(c);
+    // Only `lg:flex` shows it: a plain `flex` beside `hidden` would show it at every width.
+    expect(classes).not.toContain("flex");
+  });
+
+  it("holds the sidebar in the sheet's content, under a title that only a screen reader sees", () => {
+    const content = between(h, "<div data-sheet-content", "</div></div>");
+    expect(content).toContain(`<h2 class="sr-only">${en.shell.navigation}</h2>`);
+    expect(content).toContain("<p>SIDE</p>");
+    expect(content.indexOf("<h2")).toBeLessThan(content.indexOf("SIDE"));
+  });
+
+  it("keeps the sidebar in the aside too, so a wide window still has it", () => {
+    const aside = between(h, "<aside", "</aside>");
+    expect(aside).toContain("<p>SIDE</p>");
+    expect(h.match(/<p>SIDE<\/p>/g)).toHaveLength(2);
+  });
+
+  it("still writes one main, with the page inside it", () => {
+    expect(h.match(/<main/g)).toHaveLength(1);
+    expect(between(h, "<main", "</main>")).toContain("PAGE");
+  });
+
+  it("gives the sheet the open state of the hook: closed in static markup, open on the path it was opened on", () => {
+    expect(h).toContain('data-sheet="closed"');
+    nav.pathname = "/admin/health";
+    const open = callHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en, { 0: "/admin/health" });
+    const sheet = els(open.tree).find((e) => e.type === Sheet)!;
+    expect(sheet.props.open).toBe(true);
+    (sheet.props.onOpenChange as (open: boolean) => void)(false);
+    expect(open.sets).toEqual([null]);
+    const closed = callHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en, { 0: "/admin/hosts" });
+    expect(els(closed.tree).find((e) => e.type === Sheet)!.props.open).toBe(false);
+  });
+
+  it("names the menu button and the drawer from the texts", () => {
+    const { tree } = callHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, itMsgs);
+    const text = textOf(tree);
+    expect(text).toContain(itMsgs.shell.navigation);
+  });
+});
+
+describe("the sheet's recipe", () => {
+  const text = source("components/ui/sheet.tsx");
+  /** The classes written in the string literals of one part, from its opening tag to its `{...props}`. */
+  const classNameOf = (part: string) => {
+    const from = text.indexOf(`<DialogPrimitive.${part}`);
+    expect(from, part).toBeGreaterThan(-1);
+    const written = [...text.slice(from, text.indexOf("{...props}", from)).matchAll(/"([^"]*)"/g)].map((found) => found[1]!);
+    return written.join(" ").split(/\s+/);
+  };
+
+  it("is a client component built on the Radix dialog, as the dialog is", () => {
+    expect(text.startsWith('"use client";')).toBe(true);
+    expect(text).toContain('import { Dialog as DialogPrimitive } from "radix-ui";');
+    expect(text).toMatch(/const Sheet = DialogPrimitive\.Root;/);
+    expect(text).toMatch(/const SheetTrigger = DialogPrimitive\.Trigger;/);
+    expect(text).toMatch(/const SheetTitle = React\.forwardRef/);
+    const exported = /export \{([^}]*)\}/.exec(text)?.[1] ?? "";
+    for (const name of ["Sheet", "SheetTrigger", "SheetContent", "SheetTitle"]) expect(exported, name).toMatch(new RegExp(`\\b${name}\\b`));
+  });
+
+  it("makes the content a 288 px panel on the chrome ground, at most 85% of the screen, hidden from lg", () => {
+    const content = classNameOf("Content");
+    for (const c of ["bg-chrome", "border-r", "shadow-lg", "w-72", "max-w-[85vw]", "h-dvh", "lg:hidden", "fixed", "inset-y-0", "left-0", "z-50", "flex", "flex-col"])
+      expect(content, c).toContain(c);
+  });
+
+  it("makes the overlay the overlay token, hidden from lg", () => {
+    const overlay = classNameOf("Overlay");
+    for (const c of ["fixed", "inset-0", "z-50", "bg-overlay", "lg:hidden"]) expect(overlay, c).toContain(c);
+  });
+
+  it("moves only under prefers-reduced-motion: no-preference", () => {
+    const moving = text.match(/\S*(?:animate-in|animate-out|slide-in-from-left|slide-out-to-left|fade-in-0|fade-out-0)\S*/g) ?? [];
+    expect(moving.length).toBeGreaterThanOrEqual(6);
+    for (const c of moving) expect(c.startsWith("motion-safe:"), c).toBe(true);
+    for (const [state, c] of [["open", "animate-in"], ["open", "slide-in-from-left"], ["closed", "animate-out"], ["closed", "slide-out-to-left"]] as const)
+      expect(text, c).toContain(`motion-safe:data-[state=${state}]:${c}`);
+  });
+
+  it("has a close button named from the texts and drawn with the focus recipe", () => {
+    const close = text.slice(text.indexOf("<DialogPrimitive.Close"), text.indexOf("</DialogPrimitive.Close>"));
+    expect(close).toContain("aria-label={m.common.close}");
+    expect(close).toContain("FOCUS_RING");
+    expect(close).toContain("aria-hidden");
+    expect(text).toContain('import { FOCUS_RING } from "@/components/ui/focus";');
+    expect(text).toContain('import { useMessages } from "@/i18n/provider";');
+  });
+
+  it("keeps Radix's own focus and dismiss behaviour", () => {
+    for (const banned of ["outline-none", "bg-muted", "accent-foreground", "modal={false}", "forceMount", "onCloseAutoFocus", "dark:"]) expect(text, banned).not.toContain(banned);
+    expect(text).not.toMatch(/(?<![\w-])text-(?:xs|sm|base|lg|\[\d[^\]]*\])(?![\w-])/);
+  });
+});
+
+describe("only the overlays carry a shadow", () => {
+  it.each([
+    "components/layout/app-shell.tsx",
+    "components/layout/breadcrumb.tsx",
+    "components/layout/admin-shell.tsx",
+    "components/layout/sidebar-nav.tsx",
+    "components/layout/nav-row.tsx",
+    "components/layout/sidebar-footer.tsx",
+    "components/layout/account-menu.tsx",
+    "components/customer/account-switcher.tsx",
+    "components/customer/customer-breadcrumb.tsx",
+    "components/customer/customer-sidebar.tsx",
+    "components/shared/language-switch.tsx",
+    "components/shared/theme-menu.tsx",
+  ])("%s carries no shadow", (file) => {
+    expect(source(file)).not.toMatch(SHADOW);
+  });
+
+  it("the sheet does, because the drawer floats above the page", () => {
+    expect(source("components/ui/sheet.tsx")).toMatch(SHADOW);
+  });
+});

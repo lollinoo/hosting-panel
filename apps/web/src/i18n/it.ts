@@ -93,6 +93,7 @@ export const it = {
     skipToContent: "Vai al contenuto",
     breadcrumb: "Percorso",
     navigation: "Navigazione",
+    openMenu: "Apri il menu",
     switcher: {
       server: "Server",
       countNone: "Nessuna applicazione",

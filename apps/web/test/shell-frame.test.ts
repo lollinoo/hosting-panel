@@ -612,6 +612,15 @@ describe("the frame files", () => {
     expect(text).not.toContain("dark:");
   });
 
+  // The drawer floats above the page, so its sheet is the one shell file that may carry a shadow; it keeps the other rules.
+  it("sheet.tsx is the one shell file that carries a shadow, and names no off-scale size, no outline-none and no dark: class", () => {
+    const text = source("components/ui/sheet.tsx");
+    expect(text).toMatch(SHADOW);
+    expect(text).not.toMatch(TEXT_SIZE);
+    expect(text).not.toContain("outline-none");
+    expect(text).not.toContain("dark:");
+  });
+
   it("the layout and the account page write no colour of their own", () => {
     for (const file of ["app/admin/layout.tsx", "app/account/page.tsx"]) {
       const text = source(file);

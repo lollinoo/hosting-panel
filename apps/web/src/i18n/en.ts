@@ -92,6 +92,7 @@ export const en: Messages = {
     skipToContent: "Skip to content",
     breadcrumb: "Breadcrumb",
     navigation: "Navigation",
+    openMenu: "Open the menu",
     switcher: {
       server: "Server",
       countNone: "No applications",

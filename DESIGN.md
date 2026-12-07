@@ -79,7 +79,7 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#FFFFFF` | Text on a destructive button |
-| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(21, 24, 29, 0.45)` | The dimmed page behind a dialog |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(21, 24, 29, 0.45)` | The dimmed page behind a dialog or the drawer |
 
 ### Dark theme
 
@@ -112,7 +112,7 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#0D1526` | Text on a destructive button |
-| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(5, 7, 10, 0.7)` | The dimmed page behind a dialog |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(5, 7, 10, 0.7)` | The dimmed page behind a dialog or the drawer |
 
 ### Accent
 
@@ -260,7 +260,8 @@ Status: the radius and the border colour are built in step 1. The control height
 | Nav row height | 34 px: `h-8.5`, the control height (see "The shell") |
 | Group label padding | 18 px above, 10 px at the sides, 6 px below: `pt-4.5 px-2.5 pb-1.5` (see "The shell") |
 | Top bar height | 56 px: `h-14` (built in step 3) |
-| Sidebar width | 240 px: `w-60` (built in step 3) |
+| Sidebar width | 240 px: `w-60`, from `lg` up (built in step 3) |
+| Drawer width | 288 px: `w-72`, at most 85% of the screen: `max-w-[85vw]`, below `lg` (built in step 3) |
 | Content column | At most 1160 px: `max-w-290`, padded 28 px at the top and 32 px at the sides: `pt-7 sm:px-8` (built in step 3) |
 | Support banner | The content column's box, as the `main` has it: the row has no side padding and each inner box is `mx-auto w-full max-w-290 px-4 sm:px-8`, so the padding is inside the box; `text-body` (built in step 3) |
 | Between sections | 24 px |
@@ -274,7 +275,7 @@ Status: the radius and the border colour are built in step 1. The control height
   - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
   - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
   - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
-- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content keeps `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx` and `select.tsx` names a `shadow-*` class.
+- **Borders, not shadows.** The only shadows are on menus, dialogs and the drawer, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content and the drawer's content (`sheet.tsx`, built in step 3) keep `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx`, `select.tsx` and `sheet.tsx` names a `shadow-*` class.
 
 ## Components
 
@@ -298,6 +299,7 @@ Added:
 | EmptyState | A dashed block that says what is missing and offers the one action that fills it. Props: `title`, `body?`, `icon?`, `action?`. | Built in step 2 |
 | LoadingState | A busy ring and a word, so an area waiting for data is never blank. Props: `label`. | Built in step 2 |
 | ErrorState | A block that says what failed and what to do, announced as an alert. Props: `title`, `body`, `action?`. The shared `LoadError` renders it. | Built in step 2 |
+| Sheet | The drawer: a panel that slides in from the left over an overlay and holds the sidebar below `lg`. A modal Radix dialog; an overlay, so it may carry a shadow. Parts: `Sheet`, `SheetTrigger`, `SheetContent`, `SheetTitle`. See "Drawer". | Built in step 3 |
 | Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
 
 ### Button
@@ -509,7 +511,7 @@ The file has two parts, one for each of the two things a short mark next to a na
 
 Status: built in step 2. `apps/web/src/components/ui/dialog.tsx`.
 
-A dialog asks for a decision or a small amount of input and keeps the rest of the page out of reach until it is answered: confirm a deletion, fill a short form. It is one of the two kinds of thing that keep a shadow, with the menus (see "Shape and space").
+A dialog asks for a decision or a small amount of input and keeps the rest of the page out of reach until it is answered: confirm a deletion, fill a short form. It is one of the kinds of thing that keep a shadow, with the menus and the drawer (see "Shape and space").
 
 | Part | Classes |
 |---|---|
@@ -731,7 +733,7 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 
 ## The shell
 
-Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, the administrator's switcher, and the customer's sidebar, switcher and breadcrumb, which the customer's layout now mounts in the same frame (the old customer top bar and the site tabs are gone). The drawer for a phone and the search are planned for the rest of step 3.
+Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, the administrator's switcher, and the customer's sidebar, switcher and breadcrumb, which the customer's layout now mounts in the same frame (the old customer top bar and the site tabs are gone), and the drawer that opens the sidebar below `lg`. The search is planned for the rest of step 3.
 
 The shell is what stays on screen while the pages change: the sidebar with its switcher at the top and the menus in its footer, and the top bar with the path to the page. Its parts keep to the same tokens, type scale and focus recipes as the components.
 
@@ -741,9 +743,9 @@ The shell is what stays on screen while the pages change: the sidebar with its s
 
 - **Slots.** `AppShell` takes `sidebar` (the content of the `aside`), `breadcrumb` (the left of the top bar), `search` (optional, the right of the top bar, before the actions), `notice` (optional, a row between the top bar and the page) and the page as `children`. A page never writes a frame of its own: the admin layout and the customer layout (see "Customer frame") fill the slots, and an account page goes through the layout of the person's own console.
 - **Order in the markup.** The skip link, then the `aside`, then the top bar, the notice and the `main`. The skip link is an `a` to `#main`, hidden until the keyboard reaches it (`sr-only focus:not-sr-only`, with `FOCUS_RING`), so the first stop of the keyboard is the way past the navigation. The `main` has `id="main"` and `tabIndex={-1}`, so the link moves focus into it, and it carries `outline-hidden` because it is a landing place, not a control.
-- **One `main`, one `aside`.** The frame writes the page's only `main` and only `aside`. A page or a layout that is given to the frame writes neither, and the `SidebarNav` inside the aside returns only its `nav`.
+- **One `main`, one `aside`.** The frame writes the page's only `main` and only `aside`. A page or a layout that is given to the frame writes neither, and the `SidebarNav` inside the aside returns only its `nav`. Below `lg` the same sidebar also sits in the drawer (see "Drawer"), but a closed drawer writes nothing, and an open one is a dialog, not an `aside`.
 - **Who scrolls.** The window scrolls the page. The `aside` is `sticky top-0 h-dvh`, so it stays in view, and `Sidebar` lets its navigation scroll on its own (`min-h-0 flex-1 overflow-y-auto`) when it is taller than the room it has, with the switcher above and the footer below it always in view.
-- **Measures.** The `aside` is 240 px wide (`w-60 shrink-0`) with `border-r bg-chrome`. The top bar is 56 px tall (`h-14`) with `border-b bg-chrome` and `px-4 lg:px-8`. The page is `mx-auto w-full max-w-290 flex-1` (1160 px) with `px-4 pt-7 pb-10 sm:px-8`. The column is `min-w-0 flex-1`, so wide content in a page never widens the frame.
+- **Measures.** The `aside` is 240 px wide (`w-60 shrink-0`) with `border-r bg-chrome`, and it is on the page from `lg` (1024 px) up only: below it the `aside` is `hidden` and the sidebar is in the drawer. The top bar is 56 px tall (`h-14`) with `border-b bg-chrome` and `px-4 lg:px-8`. The page is `mx-auto w-full max-w-290 flex-1` (1160 px) with `px-4 pt-7 pb-10 sm:px-8`. The column is `min-w-0 flex-1`, so wide content in a page never widens the frame.
 
 ### Customer frame
 
@@ -758,7 +760,21 @@ The shell is what stays on screen while the pages change: the sidebar with its s
 
 ### Top bar
 
-The top bar is a `header` of the frame: the breadcrumb on the left and, on the right (`ml-auto`), the `search` slot and then a region for the actions of the page that is empty for now (`data-slot="top-bar-actions"`). The search trigger of the customer's sidebar is the content of the `search` slot, and the page groups put their actions in the other region as they are restyled. The top bar has no title of its own: the page's `h1` is in the page.
+The top bar is a `header` of the frame: below `lg` the menu button that opens the drawer (see "Drawer"), then the breadcrumb on the left and, on the right (`ml-auto`), the `search` slot and then a region for the actions of the page that is empty for now (`data-slot="top-bar-actions"`). The search trigger of the customer's sidebar is the content of the `search` slot, and the page groups put their actions in the other region as they are restyled. The top bar has no title of its own: the page's `h1` is in the page.
+
+### Drawer
+
+`apps/web/src/components/ui/sheet.tsx` holds `Sheet`, `SheetTrigger`, `SheetContent` and `SheetTitle`, and `AppShell` uses them to show the sidebar on a phone. `apps/web/test/shell-drawer.test.ts` pins them.
+
+- **Below `lg` only.** Under 1024 px the `aside` is `hidden` and the sidebar opens in a drawer from the menu button; from 1024 px the `aside` is on the page (`lg:flex`) and the button, the drawer and its overlay are `lg:hidden`.
+- **The menu button** is the first thing in the top bar, before the breadcrumb: `Button` in the `ghost` variant and the `icon` size (34 px), with a `Menu` icon hidden from assistive technology. It is named "Open the menu" ("Apri il menu", `shell.openMenu`) and it is the drawer's trigger.
+- **What it holds.** The same `sidebar` node as the `aside`, under a title that only a screen reader sees (`sr-only`, "Navigation", `shell.navigation`), so the sidebar is in the markup twice and only one copy shows at a given width. The ids of the two copies stay apart, because the group labels take theirs from `useId`.
+- **Size and ground.** 288 px wide (`w-72`) but at most 85% of the screen (`max-w-[85vw]`), as tall as the window (`h-dvh`), fixed to the left edge (`fixed inset-y-0 left-0 z-50`) on `bg-chrome` with `border-r`, over an overlay of the `overlay` token (`bg-overlay`, the dialog's). It is an overlay, so it is the one shell part that carries a shadow (`shadow-lg`, as the dialog does; see "Shape and space").
+- **It closes** on a navigation, on Escape, on a click on the overlay and on its close button. The close button is an icon button (`X`, 34 px, `FOCUS_RING`) named "Close" from `common.close`, in a row of its own at the top right, above the sidebar, so it never covers the switcher.
+  - **A navigation closes it with no effect.** `useRouteBoundOpen(pathname)`, in `app-shell.tsx`, keeps the path the drawer was opened on and reports it open only while the current path is that one. A link in the drawer changes the path, so the drawer is closed by the same navigation.
+- **Focus.** It is a modal Radix dialog, with no `modal={false}`, `forceMount` or `onCloseAutoFocus` of its own: it keeps the focus inside while it is open, and gives it back to the menu button when it closes.
+- **Motion.** The panel slides in from the left and the overlay fades, in 200 ms, only under `prefers-reduced-motion: no-preference`: every `animate-in`, `animate-out`, `slide-in-from-left`, `slide-out-to-left` and fade class carries the `motion-safe:` variant, so a person who asked for less motion sees the drawer appear and disappear with none.
+- **Long names** are cut in the drawer as in the `aside`: the sidebar's own `truncate` inside a `min-w-0` box holds at 288 px, and at 85% of a narrow phone.
 
 ### Breadcrumb
 
