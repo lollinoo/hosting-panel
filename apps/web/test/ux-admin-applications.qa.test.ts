@@ -6,6 +6,7 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { callHooks, menusOf } from "./menu-helpers";
 
 // QA-A2 (ux-admin §10): edge cases of the administrator's «Applicazioni» page that
 // test/admin-applications.test.ts does not cover.
@@ -87,7 +88,8 @@ describe("every stack status has a label", () => {
     expect(typeof label).toBe("string");
     expect((label ?? "").trim()).not.toBe("");
     const out = table(m, [], [stack("s1", { status })]);
-    expect(cells(rowOf(out, "notes-s1"))[6]).toBe(label);
+    const row = cells(rowOf(out, "notes-s1"));
+    expect(row.at(-2)).toBe(label); // the status, before the empty cell of the menu
   });
 
   it.each(locales)("no label of the table is a raw status key (%s)", (_l, m) => {
@@ -145,23 +147,30 @@ describe("hostile and odd values render as text", () => {
   });
 });
 
-describe("a WordPress row keeps every action", () => {
+// Static markup does not draw the items of a closed menu: they are read from the element tree.
+const menuItems = (m: Messages, sites: AdminSiteDto[], stacks: Stack[] = []) =>
+  menusOf(callHooks(SitesTable, { sites, stacks, customers: [], csrfToken: "csrf" }, m).tree);
+
+describe("a WordPress row keeps every action, in its menu", () => {
   const t = en.admin.sites;
 
   it.each([
     ["owner: null", { owner: null }],
     ["an owner", {}],
   ] as const)("a ready site with %s shows every action", (_label, over) => {
-    const out = table(en, [site("a", over)], [stack("s1"), stack("s2")]);
-    const row = rowOf(out, "wp-a");
-    expect(row).toContain(t.changeOwner);
-    expect(row).toContain(t.support.open);
-    expect(row).toContain(t.domains);
-    expect(row).toContain(en.admin.terminal.linkLabel);
-    expect(row).toContain(t.delete);
-    expect(row).toContain('href="/admin/sites/a/domains"');
-    expect(row).toContain('href="/admin/sites/a/terminal"');
-    expect(row).not.toContain(t.retry);
+    const [menu] = menuItems(en, [site("a", over)], [stack("s1"), stack("s2")]);
+    expect(menu!.label).toBe(format(t.actionsFor, { name: "wp-a" }));
+    const items = menu!.items.filter((i) => !i.separator);
+    expect(items.map((i) => i.label)).toEqual([t.domains, en.admin.terminal.linkLabel, t.support.open, t.changeOwner, t.delete]);
+    expect(items.find((i) => i.label === t.domains)!.href).toBe("/admin/sites/a/domains");
+    expect(items.find((i) => i.label === en.admin.terminal.linkLabel)!.href).toBe("/admin/sites/a/terminal");
+    expect(items.at(-1)!.tone).toBe("destructive");
+    expect(items.map((i) => i.label)).not.toContain(t.retry);
+  });
+
+  it("the menus are one per WordPress row: a stack row has none", () => {
+    expect(menuItems(en, [site("a")], [stack("s1"), stack("s2")])).toHaveLength(1);
+    expect(menuItems(en, [], [stack("s1")])).toHaveLength(0);
   });
 
   it("an unassigned site says so and has the same actions as an owned one", () => {
@@ -170,19 +179,30 @@ describe("a WordPress row keeps every action", () => {
     expect(cells(unowned)[3]).toBe(t.unassigned);
     expect(cells(owned)[3]).toBe("Acme");
     expect(unowned.replace(t.unassigned, "Acme")).toBe(owned);
+    expect(menuItems(en, [site("a", { owner: null })])[0]!.items.map((i) => i.label)).toEqual(menuItems(en, [site("a")])[0]!.items.map((i) => i.label));
   });
 
   it("a degraded site with owner: null also shows Retry", () => {
-    const row = rowOf(table(en, [site("a", { owner: null, status: "degraded" })], [stack("s1")]), "wp-a");
-    expect(row).toContain(t.retry);
-    expect(row).toContain(t.changeOwner);
+    const [menu] = menuItems(en, [site("a", { owner: null, status: "degraded" })], [stack("s1")]);
+    const labels = menu!.items.map((i) => i.label);
+    expect(labels).toContain(t.retry);
+    expect(labels).toContain(t.changeOwner);
+    expect(labels).toContain(en.admin.terminal.linkLabel);
+  });
+
+  it("the retry follows what the API says when it says it, the status when it does not", () => {
+    const has = (over: Partial<AdminSiteDto>) => menuItems(en, [site("a", over)])[0]!.items.some((i) => i.label === t.retry);
+    expect(has({ status: "degraded" })).toBe(true);
+    expect(has({ status: "degraded", retryable: false })).toBe(false);
+    expect(has({ status: "failed", retryable: true })).toBe(true);
+    expect(has({ status: "ready" })).toBe(false);
   });
 
   it.each(["deploying", "stopped", "maintenance"] as const)("a %s site has no terminal link, with or without stacks", (status) => {
     for (const stacks of [undefined, [stack("s1")]]) {
-      const row = rowOf(table(en, [site("a", { status })], stacks), "wp-a");
-      expect(row).not.toContain("/terminal");
-      expect(row).toContain(t.delete);
+      const labels = menuItems(en, [site("a", { status })], stacks)[0]!.items.map((i) => i.label);
+      expect(labels).not.toContain(en.admin.terminal.linkLabel);
+      expect(labels).toContain(t.delete);
     }
   });
 });
@@ -200,7 +220,7 @@ describe("stack rows add one link, to the application's page (ADR-0041), and no 
     for (const label of controls(en)) expect(count(out, `>${label}<`)).toBe(count(base, `>${label}<`));
     expect(count(out, "<button")).toBe(count(base, "<button"));
     expect(count(out, "<a ")).toBe(count(base, "<a ") + n);
-    expect(count(out, `>${en.admin.appStack.linkLabel}<`)).toBe(n);
+    expect(count(out, `aria-label="${format(en.admin.appStack.linkAria, { name: "notes-s0" })}"`)).toBe(n > 0 ? 1 : 0);
   });
 
   it.each(APP_STACK_STATUSES.map((s) => [s] as const))("a stack in %s has no button and one link, to its own page", (status) => {
@@ -208,7 +228,7 @@ describe("stack rows add one link, to the application's page (ADR-0041), and no 
     expect(row).not.toContain("<button");
     expect(hrefs(row)).toEqual(["/admin/apps/s1"]);
     expect(count(row, "href=")).toBe(1);
-    expect(cells(row)[7]).toBe(en.admin.appStack.linkLabel);
+    expect(cells(row)[0]).toBe("notes-s1"); // the name is the link
   });
 
   it.each(locales)("the link is named after the application for a screen reader (%s)", (_l, m) => {
@@ -234,7 +254,7 @@ describe("stack rows add one link, to the application's page (ADR-0041), and no 
   });
 
   it.each(locales)("shows the template's name and version in the template column, not the stack id (%s)", (_l, m) => {
-    const row = cells(rowOf(table(m, [], [stack("s1", { templateName: "Board", versionNumber: 12 })]), "notes-s1"));
+    const row = cells(rowOf(table(m, [site("a")], [stack("s1", { templateName: "Board", versionNumber: 12 })]), "notes-s1"));
     expect(row[1]).toBe("Board");
     expect(row[5]).toBe(format(m.admin.sites.templateVersion, { name: "Board", version: 12 }));
     expect(row[4]).toBe("-");
@@ -294,7 +314,7 @@ describe("/admin/sites: sites read × stacks read", () => {
     // The stack read is made exactly when the flag is on, whatever the sites read says.
     expect(paths().includes("v1/admin/app-stacks")).toBe(c.flag);
 
-    expect(out).toContain(`<h1 class="text-2xl font-bold tracking-tight">${t.title}</h1>`);
+    expect(out).toContain(`<h1 class="text-title font-semibold text-foreground">${t.title}</h1>`);
     expect(out.includes("<table")).toBe(sitesOk);
     expect(out.includes(">wp-a<")).toBe(sitesOk);
     expect(out.includes(t.loadError)).toBe(!sitesOk);
