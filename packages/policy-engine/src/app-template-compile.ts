@@ -62,6 +62,12 @@ export interface AppStackCompileInput {
   readonly source: string;
   /** The customer's given entries (app_stack_parameters). */
   readonly parameters: readonly AppTemplateParameterEntry[];
+  /**
+   * The entries the application already stores. A value of `parameters` equal to the stored one of its key is not read
+   * for the shape of a key or a token (PARAM_VALUE_SECRET_LIKE, issue #456): a stack that holds one still deploys,
+   * upgrades and restarts. Left out, every entry is a value given now.
+   */
+  readonly held?: readonly AppTemplateParameterEntry[];
   /** parameterKey → current app_stack_secrets.version of this stack. */
   readonly secretVersions: ReadonlyMap<string, number>;
   readonly ids: AppStackPlanIds;
@@ -343,7 +349,7 @@ export function compileAppStackPlan(input: AppStackCompileInput, options: AppTem
       [organizationId, hostAllocationId].every((id) => APP_FOREIGN_ID_PATTERN.test(id));
     if (!ids || ![...input.secretVersions.values()].every(isVersion)) return internal();
 
-    const resolution = resolveAppTemplateParameters(validation.spec, input.parameters);
+    const resolution = resolveAppTemplateParameters(validation.spec, input.parameters, input.held === undefined ? {} : { held: input.held });
     if (!resolution.ok) return resolution;
     const compiled = compileBody(
       validation.spec,
