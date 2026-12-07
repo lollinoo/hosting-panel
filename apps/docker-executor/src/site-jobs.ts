@@ -50,8 +50,12 @@ const DB_PASSWORD_CHECK = `pw=$(cat /run/secrets/HP_DB_PASSWORD 2>/dev/null || t
 case "$pw" in *[!0-9a-f]*) exit 64;; esac
 [ "\${#pw}" -eq 64 ] || exit 64`;
 
-/** hp_mariadb "running" is not "ready" right after its first init: retry for up to ~60 s. */
-const DB_CONNECT_PREAMBLE = `printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$(cat /run/secrets/mariadb-root)" > /tmp/c.cnf
+/**
+ * hp_mariadb "running" is not "ready" right after its first init: retry for up to ~60 s. A root key that cannot be read is
+ * not that: the key is read first and its failure ends the job at once, with no path in the message.
+ */
+const DB_CONNECT_PREAMBLE = `rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\\n' >&2; exit 11; }
+printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$rk" > /tmp/c.cnf
 i=0; until mariadb --defaults-extra-file=/tmp/c.cnf -e 'SELECT 1' >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge 30 ] && exit 11; sleep 2; done`;
 
 export const DB_PROVISION_SCRIPT = `set -eu
