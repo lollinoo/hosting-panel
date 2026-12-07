@@ -102,6 +102,15 @@ describe("the dialog", () => {
     expect(overlay).not.toContain("bg-black");
   });
 
+  it("fades the overlay in the 200 ms its content takes, and only when motion is welcome", () => {
+    /** The classes written in the string literals of one part. */
+    const written = (marker: string) => [...part(src, marker).matchAll(/"([^"]*)"/g)].flatMap((found) => found[1]!.split(/\s+/));
+    const overlay = written("<DialogPrimitive.Overlay");
+    expect(overlay).toContain("motion-safe:duration-200");
+    expect(overlay).not.toContain("duration-200");
+    expect(written("<DialogPrimitive.Content")).toContain("duration-200");
+  });
+
   it("is a bordered surface at the large radius, and one of the two kinds of thing that keep a shadow", () => {
     const content = part(src, "<DialogPrimitive.Content");
     for (const token of ["rounded-lg", "border", "bg-surface", "shadow-lg"]) expect(content, token).toContain(token);

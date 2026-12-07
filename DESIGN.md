@@ -515,7 +515,7 @@ A dialog asks for a decision or a small amount of input and keeps the rest of th
 
 | Part | Classes |
 |---|---|
-| Overlay | `fixed inset-0 z-50 bg-overlay`, with the fade in and out (only when motion is welcome, see "Motion" below) |
+| Overlay | `fixed inset-0 z-50 bg-overlay`, with the fade in and out in 200 ms (only when motion is welcome, see "Motion" below) |
 | Content | `rounded-lg border bg-surface shadow-lg`, with `p-6 gap-4`, at most `max-w-lg`, and centred; it fades in and out and zooms from 95 % (only when motion is welcome), and slides from the centring offsets unless it asks for `motion="zoom"` |
 | Close button | `absolute right-4 top-4 rounded-md text-muted transition-colors hover:text-foreground`, and `FOCUS_RING` |
 | Title | `text-section font-semibold` |
@@ -526,7 +526,7 @@ A dialog asks for a decision or a small amount of input and keeps the rest of th
 - **The close button** is an icon that turns from `muted` to `foreground` on hover, and takes `FOCUS_RING` for the keyboard (see "Shape and space"). It never carries `outline-none`. Its name for a screen reader comes from the console's texts (`common.close`), because a ui component has no words of its own.
 - **The title** is `text-section` with `font-semibold` beside it, for the reason given under "Card": a caller that sets another size removes the scale class and its weight with it. The scale gives the title its line height, so it has no `leading-none`.
 - **The header and the footer** keep their layout: the header stacks and centres its text on a phone, and the footer puts its buttons in a row from the `sm` breakpoint.
-- **Motion.** Every `animate-in`, `animate-out`, `fade-*`, `zoom-*` and `slide-*` class of the overlay and the content carries the `motion-safe:` variant, as the drawer's do, so a person who asked for less motion (`prefers-reduced-motion: reduce`) sees the dialog appear and disappear with none. The content takes 200 ms (`duration-200`).
+- **Motion.** Every `animate-in`, `animate-out`, `fade-*`, `zoom-*` and `slide-*` class of the overlay and the content carries the `motion-safe:` variant, as the drawer's do, so a person who asked for less motion (`prefers-reduced-motion: reduce`) sees the dialog appear and disappear with none. The overlay and the content both take 200 ms (`motion-safe:duration-200` on the overlay, `duration-200` on the content), as the drawer's panel and overlay do (see "Drawer"), so the page dims and the dialog settles together; without the class tw-animate would fade the overlay in its default 150 ms.
   - **`motion` on `DialogContent`.** `"slide"`, the default, fades, zooms from 95 % and slides from the centring offsets (from half its width to the left and 48 % of its height above where it settles): right for a dialog that is centred, which is the one place it settles. `"zoom"` leaves the slide out and grows in place with the fade and the zoom. A dialog that is not centred asks for it: the search sits 12vh from the top, so the slide would take it diagonally from a spot that is not its own (see "Search"). The prop is a class choice and is not passed on to the element. `tailwind-merge` cannot take a tw-animate class away through a caller's `className`, which is why it is a prop. `apps/web/test/ui-dialog-motion.test.ts` pins both.
 
 ### The menu recipe
