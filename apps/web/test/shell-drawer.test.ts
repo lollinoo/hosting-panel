@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { Dialog } from "@/components/ui/dialog";
 import { FOCUS_RING } from "@/components/ui/focus";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
@@ -13,11 +14,25 @@ import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
 
-const nav = vi.hoisted(() => ({ pathname: "/admin/health" }));
+const nav = vi.hoisted(() => ({ pathname: "/admin/health", pushed: [] as string[] }));
 
+// A push goes where the router would take the page: the path changes with it, and a hash alone changes nothing.
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({
+    push: (href: string) => {
+      nav.pushed.push(href);
+      nav.pathname = href.split("#")[0]!;
+    },
+    refresh: vi.fn(),
+  }),
   usePathname: () => nav.pathname,
+}));
+// The shell reaches the search through its context, and a component called with stand-in hooks gets the i18n value for every
+// context. `search.value` is what a mounted provider gave, or nothing, which is a shell outside a provider.
+const search = vi.hoisted(() => ({ value: null as { openSearch: () => void; watchPick: (listener: () => void) => () => void } | null }));
+vi.mock("@/components/layout/search", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/layout/search")>()),
+  useSearch: () => search.value ?? { openSearch: () => {}, watchPick: () => () => {} },
 }));
 // The real sheet writes nothing while it is closed (Radix leaves a closed dialog's portal out), so its content could not be
 // seen in static markup: these stand-ins keep the state and the content visible.
@@ -32,6 +47,8 @@ vi.mock("@/components/ui/sheet", async () => {
 });
 
 import { AppShell, closeWhenWide, useRouteBoundOpen } from "@/components/layout/app-shell";
+import { SearchPanel, SearchProvider } from "@/components/layout/search";
+import type { SearchItem } from "@/components/layout/search-index";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 
 const SRC = path.resolve(__dirname, "../src");
@@ -405,6 +422,111 @@ describe("the shell's drawer after a way back to the page it was opened on", () 
     nav.pathname = "/admin/health";
     shellMount.render();
     expect(sheetOf().props.open).toBe(false);
+  });
+});
+
+describe("a pick in the search closes the drawer, whether or not the path changes", () => {
+  const row = (id: string, href: string): SearchItem => ({ id, label: id, detail: null, href, group: "pages" });
+  const ROWS = { hash: row("user", "/admin/users#user-u1"), page: row("hosts", "/admin/hosts"), here: row("health", "/admin/health") };
+
+  /** The shell inside a search provider, as the layouts nest them, on `pathname`, with the drawer open and the way each side is wired counted. */
+  const mountLayout = (pathname: string, { open = true } = {}) => {
+    nav.pathname = pathname;
+    nav.pushed = [];
+    vi.stubGlobal("window", { matchMedia: vi.fn(() => fakeQuery().mql), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const provider = mountWithHooks(SearchProvider as (p: { items: SearchItem[]; children: ReactNode }) => ReactNode, { items: Object.values(ROWS), children: null }, en);
+    const given = (els(provider.tree)[0]!.props as unknown as { value: NonNullable<typeof search.value> }).value;
+    const watching = { now: 0, ever: 0 };
+    search.value = {
+      ...given,
+      watchPick: (listener) => {
+        watching.now++;
+        watching.ever++;
+        const stop = given.watchPick(listener);
+        return () => {
+          watching.now--;
+          stop();
+        };
+      },
+    };
+    const shell = mountWithHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en);
+    const sheet = () => els(shell.tree).find((e) => e.type === Sheet)!;
+    if (open) {
+      (sheet().props.onOpenChange as (open: boolean) => void)(true);
+      shell.render();
+      expect(sheet().props.open).toBe(true);
+    }
+    const dialog = () => els(provider.tree).find((e) => e.type === Dialog)!.props as { onOpenChange: (open: boolean) => void };
+    const panel = () => els(provider.tree).find((e) => e.type === SearchPanel)!.props as unknown as Parameters<typeof SearchPanel>[0];
+    return {
+      shell,
+      watching,
+      drawerOpen: () => sheet().props.open,
+      /** A pick, and the render that follows it in the browser, in the shell as in the search. */
+      pick(item: SearchItem) {
+        panel().onPick(item);
+        shell.render();
+        provider.render();
+      },
+      /** The search closed without a pick, as Escape does. */
+      dismiss() {
+        dialog().onOpenChange(false);
+        shell.render();
+        provider.render();
+      },
+    };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    search.value = null;
+    nav.pathname = "/admin/health";
+    nav.pushed = [];
+  });
+
+  it("closes for a pick to a place on the page that is already open, which changes no path", () => {
+    const layout = mountLayout("/admin/users");
+    layout.pick(ROWS.hash);
+    expect(nav.pushed).toEqual(["/admin/users#user-u1"]);
+    expect(nav.pathname).toBe("/admin/users");
+    expect(layout.drawerOpen()).toBe(false);
+  });
+
+  it("closes for a pick to the page itself", () => {
+    const layout = mountLayout("/admin/health");
+    layout.pick(ROWS.here);
+    expect(layout.drawerOpen()).toBe(false);
+  });
+
+  it("closes for a pick to another page, as it does with the path", () => {
+    const layout = mountLayout("/admin/health");
+    layout.pick(ROWS.page);
+    expect(nav.pathname).toBe("/admin/hosts");
+    expect(layout.drawerOpen()).toBe(false);
+  });
+
+  it("leaves a closed drawer closed: a pick from the top bar's search is what it was", () => {
+    const layout = mountLayout("/admin/users", { open: false });
+    expect(layout.drawerOpen()).toBe(false);
+    layout.pick(ROWS.hash);
+    expect(nav.pushed).toEqual(["/admin/users#user-u1"]);
+    expect(layout.drawerOpen()).toBe(false);
+  });
+
+  it("stays open when the search is closed without a pick", () => {
+    const layout = mountLayout("/admin/users");
+    layout.dismiss();
+    expect(nav.pushed).toEqual([]);
+    expect(layout.drawerOpen()).toBe(true);
+  });
+
+  it("listens once, however often the shell renders, and stops when it goes", () => {
+    const layout = mountLayout("/admin/users");
+    layout.shell.render();
+    layout.shell.render();
+    expect(layout.watching).toEqual({ now: 1, ever: 1 });
+    layout.shell.unmount();
+    expect(layout.watching.now).toBe(0);
   });
 });
 
