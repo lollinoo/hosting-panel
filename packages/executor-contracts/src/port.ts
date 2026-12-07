@@ -56,8 +56,8 @@ export interface DockerExecutionResult {
 export interface ServiceObservation extends ObservedServiceState {
   /**
    * A deploy, restart or stop of the service runs in the executor now, so what is seen may be half done. A read that names
-   * the site (`getObservedState(id, siteId)`) is also true while a job or a purge of that site runs (#459). Absent from an
-   * older executor.
+   * the site (`getObservedState(id, siteId)`) is also true while a job, a purge or a database drop of that site runs
+   * (#459, #480). Absent from an older executor.
    */
   readonly changing?: boolean;
 }
@@ -69,7 +69,7 @@ export interface DockerExecutorPort {
   restartService(serviceInstanceId: string, resolvedSecrets?: Readonly<Record<string, string>>): Promise<DockerExecutionResult>;
   stopService(serviceInstanceId: string): Promise<DockerExecutionResult>;
   deleteService(serviceInstanceId: string): Promise<DockerExecutionResult>;
-  /** `siteId`, when given, lets `changing` cover the site's jobs and purges, which no service of its own marks (#459). */
+  /** `siteId`, when given, lets `changing` cover the site's jobs, purges and database drops, which no service marks (#459, #480). */
   getObservedState(serviceInstanceId: string, siteId?: string): Promise<ServiceObservation | null>;
   runSiteJob(req: SiteJobRequest): Promise<SiteJobResult>;
   /** Removes a site's volumes, networks and routes; refuses while its containers exist. */

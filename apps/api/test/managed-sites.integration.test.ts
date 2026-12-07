@@ -727,6 +727,34 @@ describe("managed WordPress sites API", () => {
         };
       }
 
+      /** The drop of the site's databases goes on in the simulator, held at its runner, while its answer to the API is lost. */
+      function dropLosesItsAnswer() {
+        let open!: () => void;
+        const opened = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+        const handle = sim.databases.handle.bind(sim.databases);
+        sim.databases.handle = (async (req: Parameters<typeof handle>[0]) => {
+          if (req.op === "dropAll") await opened;
+          return handle(req);
+        }) as typeof handle;
+        const real = sim.siteDatabases.bind(sim);
+        let running: Promise<unknown> = Promise.resolve();
+        const drop = vi.spyOn(sim, "siteDatabases").mockImplementation(async (req) => {
+          if (req.op !== "dropAll") return real(req);
+          running = real(req).catch(() => undefined);
+          throw lost();
+        });
+        return {
+          drop,
+          /** The executor ends the drop. */
+          end: async () => {
+            open();
+            await running;
+          },
+        };
+      }
+
       /** The executor says the site is busy while `busy.running`, and only to a read that names the site. */
       function siteBusy(siteId: string) {
         const busy = { running: true };
@@ -791,6 +819,41 @@ describe("managed WordPress sites API", () => {
         expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
         expect((await siteRow(siteId)).status).toBe("degraded");
         expect(purge).toHaveBeenCalledTimes(1);
+      });
+
+      // #480: the delete's last database call has no service of its own either, and the services are still there to read.
+      it("a delete whose database drop answer is lost stays unknown with its lock while the drop runs, and the first read after it ended fails it (#480)", async () => {
+        const { siteId } = await createAndRun();
+        const service = await webService(siteId);
+        const dropped = dropLosesItsAnswer();
+        const read = vi.spyOn(sim, "getObservedState");
+        const removal = vi.spyOn(sim, "deleteService");
+        const purge = vi.spyOn(sim, "purgeSite");
+        const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+        expect(res.status).toBe(202);
+        const operationId = res.body.data.operationId as string;
+        await run();
+
+        expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+        expect((await siteRow(siteId)).status).toBe("maintenance");
+        const sent = sim.jobs.length;
+
+        // The drop still runs in the executor: every pass reads and leaves it, and sends nothing.
+        for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+        expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+        expect((await siteRow(siteId)).status).toBe("maintenance");
+        expect(read).toHaveBeenCalledWith(service.id, siteId);
+        expect(dropped.drop).toHaveBeenCalledTimes(1);
+
+        await dropped.end();
+        expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+        expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect((await siteRow(siteId)).status).toBe("degraded");
+        // Recovery only read: no database call, job, removal or purge was sent again.
+        expect(dropped.drop).toHaveBeenCalledTimes(1);
+        expect(sim.jobs).toHaveLength(sent);
+        expect(removal).not.toHaveBeenCalled();
+        expect(purge).not.toHaveBeenCalled();
       });
     });
   });

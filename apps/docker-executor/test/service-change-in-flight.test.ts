@@ -335,6 +335,102 @@ describe("a deploy, restart or stop that still runs in the executor is reported 
     expect(await adapter.getObservedState(SVC, SITE)).toBeNull();
   });
 
+  /**
+   * Holds the next call of the site databases runner, as a slow database server does. The delete's last call, `dropAll`,
+   * is the one a lost answer leaves running: the API's services are still there to read, and nothing else marks it (#480).
+   */
+  function holdDatabases(adapter: DockerEngineSocketAdapter) {
+    const held = gate();
+    const runner = adapter["databases"];
+    const outcome = { failWith: null as Error | null };
+    runner.run = (async () => {
+      held.reachedNow();
+      await held.opened;
+      if (outcome.failWith !== null) throw outcome.failWith;
+      return {};
+    }) as typeof runner.run;
+    return { held, outcome };
+  }
+
+  it("a drop of the site's databases held at the runner reports the site's services as changing until it ends (#480)", async () => {
+    const { adapter } = await setup();
+    const { held } = holdDatabases(adapter);
+
+    const drop = adapter.siteDatabases({ siteId: SITE, op: "dropAll" });
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ observedStatus: "running", changing: true });
+    // Only a read that names the site sees it, and only its own site's.
+    expect(await adapter.getObservedState(SVC)).toMatchObject({ changing: false });
+    expect(await adapter.getObservedState(SVC, "site_other")).toMatchObject({ changing: false });
+
+    held.open();
+    await drop;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a drop of the site's databases that throws is not changing any more (#480)", async () => {
+    const { adapter } = await setup();
+    const { held, outcome } = holdDatabases(adapter);
+    outcome.failWith = new Error("the database server cannot be reached");
+
+    const drop = adapter.siteDatabases({ siteId: SITE, op: "dropAll" });
+    const refused = expect(drop).rejects.toThrow("the database server cannot be reached");
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+
+    held.open();
+    await refused;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a drop of another site's databases does not mark this site (#480)", async () => {
+    const { adapter } = await setup();
+    const { held } = holdDatabases(adapter);
+
+    const drop = adapter.siteDatabases({ siteId: "site_other", op: "dropAll" });
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+    expect(await adapter.getObservedState(SVC, "site_other")).toMatchObject({ changing: true });
+
+    held.open();
+    await drop;
+    expect(await adapter.getObservedState(SVC, "site_other")).toMatchObject({ changing: false });
+  });
+
+  it("another operation on the site's databases does not mark the site (#480)", async () => {
+    const { adapter } = await setup();
+    const { held } = holdDatabases(adapter);
+
+    const list = adapter.siteDatabases({ siteId: SITE, op: "list" });
+    await held.reached;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+
+    held.open();
+    await list;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("the site stays changing until the last of its calls ends: a drop beside a purge (#480)", async () => {
+    const { adapter } = await setup();
+    await adapter.deleteService(SVC);
+    const { held: dropHeld } = holdDatabases(adapter);
+    const purgeHeld = holdPurge(adapter);
+
+    const drop = adapter.siteDatabases({ siteId: SITE, op: "dropAll" });
+    await dropHeld.reached;
+    const purge = adapter.purgeSite(SITE);
+    await purgeHeld.reached;
+
+    // The purge ends first: the drop is still the site's call.
+    purgeHeld.open();
+    await purge;
+    expect(await adapter.getObservedState(SVC, SITE)).toMatchObject({ observedStatus: "missing", changing: true });
+
+    dropHeld.open();
+    await drop;
+    expect(await adapter.getObservedState(SVC, SITE)).toBeNull();
+  });
+
   it("a service without a container that nobody is changing is not there", async () => {
     const { adapter } = await setup();
     expect(await adapter.getObservedState("svc_never_deployed")).toBeNull();
@@ -558,6 +654,81 @@ describe("the simulator marks a service the same way", () => {
     release.open();
     await purge;
     expect(await sim.getObservedState(SVC, SITE)).toBeNull();
+  });
+
+  /** Holds the next call of the simulated site databases, until the test lets it go (#480). */
+  function holdDatabases(sim: InMemoryDockerSimulatorAdapter) {
+    const held = gate();
+    const handle = sim.databases.handle.bind(sim.databases);
+    const outcome = { failWith: null as Error | null };
+    sim.databases.handle = (async (req: Parameters<typeof handle>[0]) => {
+      held.reachedNow();
+      await held.opened;
+      if (outcome.failWith !== null) throw outcome.failWith;
+      return handle(req);
+    }) as typeof handle;
+    return { held, outcome };
+  }
+
+  it("a drop of the site's databases held in flight reports the site's services as changing until it ends (#480)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    const { held } = holdDatabases(sim);
+
+    const drop = sim.siteDatabases({ siteId: SITE, op: "dropAll" });
+    await held.reached;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+    expect(await sim.getObservedState(SVC)).toMatchObject({ changing: false });
+    expect(await sim.getObservedState(SVC, "site_other")).toMatchObject({ changing: false });
+
+    held.open();
+    await drop;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a drop of the site's databases that throws is not changing any more (#480)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    const { held, outcome } = holdDatabases(sim);
+    outcome.failWith = new Error("the database server cannot be reached");
+
+    const drop = sim.siteDatabases({ siteId: SITE, op: "dropAll" });
+    const refused = expect(drop).rejects.toThrow("the database server cannot be reached");
+    await held.reached;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: true });
+
+    held.open();
+    await refused;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+  });
+
+  it("a drop of another site's databases does not mark this site (#480)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    const { held } = holdDatabases(sim);
+
+    const drop = sim.siteDatabases({ siteId: "site_other", op: "dropAll" });
+    await held.reached;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+    expect(await sim.getObservedState(SVC, "site_other")).toMatchObject({ changing: true });
+
+    held.open();
+    await drop;
+    expect(await sim.getObservedState(SVC, "site_other")).toMatchObject({ changing: false });
+  });
+
+  it("another operation on the site's databases does not mark the site (#480)", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    await sim.deployService(specFor(1));
+    const { held } = holdDatabases(sim);
+
+    const list = sim.siteDatabases({ siteId: SITE, op: "list" });
+    await held.reached;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
+
+    held.open();
+    await list;
+    expect(await sim.getObservedState(SVC, SITE)).toMatchObject({ changing: false });
   });
 
   it("a deploy of a service with no container that throws leaves it not there", async () => {

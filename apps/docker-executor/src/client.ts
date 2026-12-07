@@ -809,7 +809,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     siteId?: string,
   ): Promise<ObservedServiceStateWire | null> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
-    // Names the site so the answer also covers its jobs and purges; an older executor ignores the query (#459).
+    // Names the site so the answer also covers its jobs, purges and database drops; an older executor ignores the query
+    // (#459, #480).
     const query = siteId === undefined ? "" : `?siteId=${encodeURIComponent(siteId)}`;
     if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
     const pathWithQuery = `/v1/services/${encodeURIComponent(serviceInstanceId)}/observed-state${query}`;

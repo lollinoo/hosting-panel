@@ -251,8 +251,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   private readonly expectedByServiceId = new Map<string, ExpectedManagedServiceMetadata>();
   /** Services with a deploy, restart or stop in flight, with how many, as the real adapter keeps them (#331). */
   private readonly changingServices = new Map<string, number>();
-  /** Sites with a purge in flight, with how many, as the real adapter keeps them (#459). */
-  private readonly purgingSites = new Map<string, number>();
+  /** Sites with a purge or a drop of their databases in flight, with how many, as the real adapter keeps them (#459, #480). */
+  private readonly siteCallsInFlight = new Map<string, number>();
   private readonly virtualSecretFiles = new Map<string, Set<string>>();
   private readonly virtualSiteRoutes = new Map<string, Map<string, SiteIngressRouteEntry>>();
   private readonly serviceToSite = new Map<string, string>();
@@ -616,6 +616,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     req: R,
   ): Promise<SiteDatabasesResult<R["op"]>> {
     this.assertEngineAvailable();
+    // The delete's last database call is marked as the real adapter marks it, also when it throws (#480).
+    if (req.op === "dropAll") return this.whileSiteCallRuns(req.siteId, () => this.databases.handle(req));
     return this.databases.handle(req);
   }
 
@@ -829,8 +831,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async purgeSite(siteId: string): Promise<void> {
     this.assertEngineAvailable();
     assertSafeIdentifier(siteId, "siteId");
-    this.purgingSites.set(siteId, (this.purgingSites.get(siteId) ?? 0) + 1);
-    try {
+    await this.whileSiteCallRuns(siteId, async () => {
       for (const [serviceId, expected] of [...this.expectedByServiceId]) {
         if (expected.siteId === siteId) {
           await this.deleteService(serviceId);
@@ -840,10 +841,18 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
         this.files.drop(serviceId);
       }
       this.siteServices.delete(siteId);
+    });
+  }
+
+  /** Marks the site for as long as `run` takes, also when it throws, as the real adapter does (#459, #480). */
+  private async whileSiteCallRuns<T>(siteId: string, run: () => Promise<T>): Promise<T> {
+    this.siteCallsInFlight.set(siteId, (this.siteCallsInFlight.get(siteId) ?? 0) + 1);
+    try {
+      return await run();
     } finally {
-      const left = (this.purgingSites.get(siteId) ?? 1) - 1;
-      if (left > 0) this.purgingSites.set(siteId, left);
-      else this.purgingSites.delete(siteId);
+      const left = (this.siteCallsInFlight.get(siteId) ?? 1) - 1;
+      if (left > 0) this.siteCallsInFlight.set(siteId, left);
+      else this.siteCallsInFlight.delete(siteId);
     }
   }
 
@@ -1340,11 +1349,12 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.assertEngineAvailable();
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
     if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
-    // A call of the site, not of a service: a site job or a purge, seen only by a read that names the site (#459).
+    // A call of the site, not of a service: a site job, a purge or a database drop, seen only by a read that names the
+    // site (#459, #480).
     const changing =
       this.changingServices.has(serviceInstanceId) ||
       (siteId !== undefined &&
-        (this.purgingSites.has(siteId) || [...this.runningSiteJobs].some((key) => key.startsWith(`${siteId}:`))));
+        (this.siteCallsInFlight.has(siteId) || [...this.runningSiteJobs].some((key) => key.startsWith(`${siteId}:`))));
     const inspect = this.getSimulatedContainerInspect(serviceInstanceId);
     if (!inspect) {
       return observedStateOfMissingContainer(serviceInstanceId, changing);
