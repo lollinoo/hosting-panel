@@ -109,8 +109,9 @@ export function AppShell({
               </Sheet>
               {breadcrumb}
               <div className="ml-auto flex shrink-0 items-center gap-2">
-                {search}
+                {/* Before the search: a page fills this region after it has mounted, and the search must not move when it does. */}
                 <div data-slot="top-bar-actions" className="flex items-center gap-2 empty:hidden" />
+                {search}
               </div>
             </div>
           </header>
