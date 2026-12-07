@@ -3649,7 +3649,7 @@ x-hp-ingress:
     },
     notifications: {
       intro:
-        "The panel writes to you when an alert of the Health page opens and when it closes. Choose where to receive the messages and for which alerts.",
+        "The panel writes to you when an alert of the Health page opens or closes: choose where to receive the messages and for which alerts.",
     },
   },
   notifications: {

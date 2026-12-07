@@ -543,7 +543,9 @@ describe("notification pages", () => {
       expect(tagsOf(h, "h1")).toEqual([m.notifications.title]);
       expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${m.admin.notifications.intro}</p>`);
       expect(h).toMatch(/^<div class="space-y-6"><header/);
-      expect(h).not.toContain("max-w-3xl");
+      // The channels have the customer's page's width, the header does not: the two pages look alike.
+      expect(h).toMatch(/<\/header><div class="max-w-3xl">/);
+      expect(h).not.toMatch(/^<div class="max-w-3xl/);
       expect(h).not.toContain("text-2xl");
       // The channels follow the header, as the customer's page has them.
       expect(tagsOf(h, "h2")).toEqual([m.notifications.email.title, m.notifications.webhook.title, m.notifications.telegram.title, m.notifications.deliveries.title]);
@@ -555,6 +557,14 @@ describe("notification pages", () => {
     locale.current = "en";
   });
 
+  it("the administrator's intro is one sentence in both languages", () => {
+    for (const m of [en, itMsgs]) {
+      const text = m.admin.notifications.intro;
+      expect(text.match(/[.!?](\s|$)/g)).toHaveLength(1);
+      expect(text.endsWith(".")).toBe(true);
+    }
+  });
+
   it("the administrator's page keeps the header when the settings cannot be read", async () => {
     session.activeConsole = "admin";
     session.user = { name: "Root", isServerAdmin: true, mustChangePassword: false };
@@ -562,6 +572,7 @@ describe("notification pages", () => {
     const h = html(en, await AdminNotificationsPage());
     expect(tagsOf(h, "h1")).toEqual([en.notifications.title]);
     expect(h).toContain(en.errors.generic);
+    expect(h).toMatch(/<\/header><div class="max-w-3xl"><div[^>]*role="alert"/);
   });
 
   it("the customer's page reads the settings of the customer's own account", async () => {

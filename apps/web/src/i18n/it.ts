@@ -3680,7 +3680,7 @@ x-hp-ingress:
     },
     notifications: {
       intro:
-        "Il pannello ti scrive quando un avviso della pagina Stato si apre e quando si chiude. Scegli dove ricevere i messaggi e per quali avvisi.",
+        "Il pannello ti scrive quando un avviso della pagina Stato si apre o si chiude: scegli dove ricevere i messaggi e per quali avvisi.",
     },
   },
   notifications: {

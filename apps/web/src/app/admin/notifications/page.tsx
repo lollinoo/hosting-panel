@@ -22,13 +22,15 @@ export default async function AdminNotificationsPage() {
   return (
     <div className="space-y-6">
       <PageHeader title={t.title} subtitle={m.admin.notifications.intro} />
-      {settings ? (
-        <NotificationSettings csrfToken={session.csrfToken} initial={settings} base="/api/admin/notifications" />
-      ) : (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{m.errors.generic}</AlertDescription>
-        </Alert>
-      )}
+      <div className="max-w-3xl">
+        {settings ? (
+          <NotificationSettings csrfToken={session.csrfToken} initial={settings} base="/api/admin/notifications" />
+        ) : (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{m.errors.generic}</AlertDescription>
+          </Alert>
+        )}
+      </div>
     </div>
   );
 }
