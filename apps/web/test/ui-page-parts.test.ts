@@ -120,6 +120,14 @@ describe("Panel", () => {
     }
   });
 
+  it("lets the header wrap, so a title with two buttons and a link does not push the page wider than a phone", () => {
+    const header = classesOf(full.slice(full.indexOf("<div")), "div");
+    expect(header).toContain("flex-wrap");
+    const withActions = panel({ actions: h("button", { type: "button" }, "Add site"), link: { href: "/sites", label: "All sites" } });
+    const wrapper = /<div[^>]*>(?=<button)/.exec(withActions)?.[0] ?? "";
+    expect(classesOf(wrapper, "div")).toContain("flex-wrap");
+  });
+
   it("sets the title at the section size with its weight beside it, and the description as a muted caption", () => {
     const title = classesOf(full, "h2");
     for (const token of ["text-section", "font-semibold", "text-foreground"]) expect(title, token).toContain(token);

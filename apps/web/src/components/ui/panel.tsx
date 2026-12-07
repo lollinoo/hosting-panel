@@ -33,7 +33,7 @@ function Panel({ title, description, actions, link, children, className }: Panel
   ) : null;
   return (
     <section aria-labelledby={titleId} className={cn("rounded-lg border bg-surface", className)}>
-      <div className={cn("flex justify-between gap-4 border-b px-5 py-3.5", hasContent(actions) ? "items-center" : "items-start")}>
+      <div className={cn("flex flex-wrap justify-between gap-4 border-b px-5 py-3.5", hasContent(actions) ? "items-center" : "items-start")}>
         <div className="min-w-0">
           <h2 id={titleId} className="text-section font-semibold text-foreground">
             {title}
@@ -41,7 +41,7 @@ function Panel({ title, description, actions, link, children, className }: Panel
           {hasContent(description) ? <p className="text-caption text-muted">{description}</p> : null}
         </div>
         {hasContent(actions) ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {actions}
             {linkNode}
           </div>
