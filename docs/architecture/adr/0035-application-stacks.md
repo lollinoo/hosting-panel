@@ -338,7 +338,7 @@ un'applicazione. Le decisioni L22–L28 sono state prese con lui; L31 è una sce
   solo «Nuovo modello»; `/admin/templates/apps` porta a `/admin/templates`.
 - **L28 Modificare un modello multi-servizio.** Nome, descrizione, categoria e (non per un modello incorporato) slug si cambiano dalla pagina del modello (un modello archiviato cambia solo lo slug) (la `PATCH`
   esistente); valgono quelli della riga, non quelli dell'intestazione `x-hp-stack` di una versione nuova. «Modifica contenuto»
-  apre l'editor sulla versione predefinita; salvare crea una versione nuova, le versioni restano immutabili.
+  apre l'editor sulla versione predefinita; salvare crea una versione nuova, le versioni restano immutabili. L'editor (e l'elenco dei problemi di una versione che non passa più la verifica) dice ogni problema nella lingua della console: una frase per codice in `admin.appTemplates.issues`, in italiano e in inglese, con i limiti presi dai contratti (`APP_TEMPLATE_ISSUE_CODES` elenca i codici, e un test controlla che ognuno abbia la sua frase); per un codice che la console non conosce resta il messaggio inglese dell'API.
 - **L31 Indirizzo di un sito WordPress.** Una riga WordPress dell'elenco mostra il suo indirizzo web grazie a una seconda route
   nuova di sola lettura, `GET /v1/organizations/:orgId/managed-sites` (permesso `site.read`, gli stessi siti che il cliente può
   già leggere, a pagine di al più 100 con `limit` e `cursor`, con il dominio principale).
