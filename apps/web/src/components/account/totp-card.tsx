@@ -123,68 +123,67 @@ export function TotpCard({
         {m.account.totpStart}
       </Button>
     ) : null;
-  const hasBody = Boolean(notice) || enabled || Boolean(setup) || Boolean(error);
 
+  // Off, the sentence on what it is for is the body's first line (a description is one line), so the panel is never a bare header.
   return (
-    <Panel title={m.account.totpTitle} description={enabled ? m.account.totpOnHint : m.account.totpOffHint} actions={startAction}>
-      {hasBody ? (
-        <div className="space-y-4 p-5">
-          {notice && (
-            <p role="status" className="text-body text-ok">
-              {notice}
-            </p>
-          )}
+    <Panel title={m.account.totpTitle} description={enabled ? m.account.totpOnHint : undefined} actions={startAction}>
+      <div className="space-y-4 p-5">
+        {!enabled && <p className="text-body text-muted">{m.account.totpOffHint}</p>}
+        {notice && (
+          <p role="status" className="text-body text-ok">
+            {notice}
+          </p>
+        )}
 
-          {enabled && !canDisable && <p className="text-body text-muted">{m.account.totpAdminRequired}</p>}
+        {enabled && !canDisable && <p className="text-body text-muted">{m.account.totpAdminRequired}</p>}
 
-          {enabled && canDisable && (
-            <form onSubmit={disable} className="space-y-4">
-              <p className="text-body text-muted">{m.account.totpDisableHint}</p>
-              <div className="space-y-1.5">
-                <Label htmlFor="totp-password">{m.login.password}</Label>
-                <Input
-                  id="totp-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                />
-              </div>
-              {codeField}
-              <div className="flex justify-end">
-                <Button type="submit" variant="outline" disabled={busy}>
-                  {m.account.totpDisable}
-                </Button>
-              </div>
-            </form>
-          )}
+        {enabled && canDisable && (
+          <form onSubmit={disable} className="space-y-4">
+            <p className="text-body text-muted">{m.account.totpDisableHint}</p>
+            <div className="space-y-1.5">
+              <Label htmlFor="totp-password">{m.login.password}</Label>
+              <Input
+                id="totp-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </div>
+            {codeField}
+            <div className="flex justify-end">
+              <Button type="submit" variant="outline" disabled={busy}>
+                {m.account.totpDisable}
+              </Button>
+            </div>
+          </form>
+        )}
 
-          {!enabled && setup && (
-            <form onSubmit={confirm} className="space-y-4">
-              <ol className="list-decimal space-y-3 pl-5 text-body">
-                <li>
-                  <p>{m.account.totpStep1}</p>
-                  <TotpKey secretBase32={setup.secretBase32} otpauthUri={setup.otpauthUri} />
-                </li>
-                <li>{m.account.totpStep2}</li>
-              </ol>
-              {codeField}
-              <div className="flex justify-end">
-                <Button type="submit" disabled={busy}>
-                  {m.account.totpConfirm}
-                </Button>
-              </div>
-            </form>
-          )}
+        {!enabled && setup && (
+          <form onSubmit={confirm} className="space-y-4">
+            <ol className="list-decimal space-y-3 pl-5 text-body">
+              <li>
+                <p>{m.account.totpStep1}</p>
+                <TotpKey secretBase32={setup.secretBase32} otpauthUri={setup.otpauthUri} />
+              </li>
+              <li>{m.account.totpStep2}</li>
+            </ol>
+            {codeField}
+            <div className="flex justify-end">
+              <Button type="submit" disabled={busy}>
+                {m.account.totpConfirm}
+              </Button>
+            </div>
+          </form>
+        )}
 
-          {error && (
-            <p role="alert" className="text-caption text-down">
-              {error}
-            </p>
-          )}
-        </div>
-      ) : null}
+        {error && (
+          <p role="alert" className="text-caption text-down">
+            {error}
+          </p>
+        )}
+      </div>
     </Panel>
   );
 }

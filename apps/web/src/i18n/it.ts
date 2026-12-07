@@ -104,6 +104,7 @@ export const it = {
     totpAdminRequired: "Come amministratore devi tenerla sempre attiva.",
     totpAlreadyOn: "La verifica in due passaggi è già attiva. Ricarica la pagina.",
     languageTitle: "Lingua",
+    languageLabel: "Lingua del pannello",
     loadError:
       "Non siamo riusciti a caricare le impostazioni di sicurezza. Ricarica la pagina tra un minuto; se il problema continua contatta il tuo amministratore.",
   },

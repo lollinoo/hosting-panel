@@ -14,7 +14,7 @@ export function AccountLanguagePanel({ csrfToken }: { csrfToken: string }) {
   return (
     <Panel title={m.account.languageTitle}>
       <div className="space-y-1.5 p-5">
-        <Label htmlFor="account-language">{m.common.language}</Label>
+        <Label htmlFor="account-language">{m.account.languageLabel}</Label>
         <NativeSelect
           id="account-language"
           wrapperClassName="max-w-xs"

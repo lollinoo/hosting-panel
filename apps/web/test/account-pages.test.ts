@@ -85,7 +85,22 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
   it("starts the two-step verification from the panel's header, with its icon", async () => {
     const h = await page(m);
     const totp = h.slice(h.indexOf(`>${m.account.totpTitle}</h2>`));
-    expect(totp.slice(0, totp.indexOf("</section>"))).toMatch(new RegExp(`<button class="[^"]*" type="button"><svg[^>]*lucide-smartphone[^>]*>.*?</svg>${m.account.totpStart}</button>`));
+    // The cut ends where the body opens, so a start button moved into the body fails here.
+    expect(totp).toContain('<div class="[&_tr');
+    const header = totp.slice(0, totp.indexOf('<div class="[&_tr'));
+    expect(header).toMatch(new RegExp(`<button class="[^"]*" type="button"><svg[^>]*lucide-smartphone[^>]*>.*?</svg>${m.account.totpStart}</button>`));
+    expect(totp.slice(header.length, totp.indexOf("</section>"))).not.toContain(m.account.totpStart);
+  });
+
+  it("has a body when the two-step state is off: its sentence is the first line, not the description", async () => {
+    const h = await page(m);
+    const totp = h.slice(h.indexOf(`>${m.account.totpTitle}</h2>`));
+    const section = totp.slice(0, totp.indexOf("</section>"));
+    const body = section.slice(section.indexOf('<div class="[&_tr'));
+    expect(body).toMatch(new RegExp(`^<div class="[^"]*">\\s*<div class="space-y-4 p-5"><p class="text-body text-muted">${m.account.totpOffHint}</p>`));
+    expect(section.slice(0, section.indexOf('<div class="[&_tr'))).not.toContain(m.account.totpOffHint);
+    // With a body the header keeps its rule.
+    expect(h).toMatch(new RegExp(`<div class="flex justify-between gap-4 border-b px-5 py-3.5 [^"]*"><div class="min-w-0"><h2 [^>]*>${m.account.totpTitle}</h2>`));
   });
 
   it("says so in the panel when the two-step state cannot be read", async () => {
@@ -99,7 +114,9 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
 
   it("has the language as a labelled select in its own words, the one in force chosen", async () => {
     const h = await page(m);
-    expect(h).toMatch(new RegExp(`<label[^>]*for="(account-language)"[^>]*>${m.common.language}</label>`));
+    expect(h).toMatch(new RegExp(`<label[^>]*for="(account-language)"[^>]*>${m.account.languageLabel}</label>`));
+    // The panel is named "Language", the field "Panel language": two different words.
+    expect(m.account.languageLabel).not.toBe(m.account.languageTitle);
     const select = /<select[^>]*id="account-language"[^>]*>(.*?)<\/select>/.exec(h);
     expect(select).not.toBeNull();
     const options = [...select![1]!.matchAll(/<option value="(it|en)" lang="(?:it|en)"([^>]*)>([^<]*)<\/option>/g)].map((x) => [x[1], x[3], /selected/.test(x[2]!)]);

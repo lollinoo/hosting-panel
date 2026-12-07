@@ -105,6 +105,7 @@ export const en: Messages = {
     totpAdminRequired: "As an administrator you must always keep it on.",
     totpAlreadyOn: "Two-step verification is already on. Reload the page.",
     languageTitle: "Language",
+    languageLabel: "Panel language",
     loadError: "We couldn't load your security settings. Reload the page in a minute; if it keeps happening, contact your administrator.",
   },
   shell: {
