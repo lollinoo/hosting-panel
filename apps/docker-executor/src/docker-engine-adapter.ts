@@ -379,7 +379,7 @@ export interface ExecutorObservedServiceState extends ObservedServiceState {
   readonly internalDockerRef?: string;
   /**
    * A deploy, restart or stop of the service is in flight, so the container may be half way between two states. A read
-   * that names the site also sees a job or a purge of that site (#459).
+   * that names the site also sees a job, a purge or a database drop of that site (#459, #480).
    */
   readonly changing: boolean;
 }
@@ -1066,10 +1066,11 @@ export function mapContainerStateToObservedStatus(
 
 /**
  * What the executor answers for a service with no container while a deploy, restart or stop of it runs (or, for a read that
- * names the site, a job or a purge of the site: the purge of a deleted service finds none left, #459). A deploy takes
- * the old container away before it makes the new one, and for a service that had none it pulls, makes the network and
- * routes first: for that time "no container" is not "nothing is happening", and an answer without the mark (null) would
- * let recovery fail the deploy under a call that still runs (#331). A service nobody is changing keeps the null answer.
+ * names the site, a job, a purge or a database drop of the site: the purge of a deleted service finds none left, #459,
+ * #480). A deploy takes the old container away before it makes the new one, and for a service that had none it pulls,
+ * makes the network and routes first: for that time "no container" is not "nothing is happening", and an answer without
+ * the mark (null) would let recovery fail the deploy under a call that still runs (#331). A service nobody is changing
+ * keeps the null answer.
  */
 export function observedStateOfMissingContainer(
   serviceInstanceId: string,
@@ -1381,8 +1382,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
   /** Services with a deploy, restart or stop in flight, with how many; recovery reads it to leave them alone (#331). */
   private readonly changingServices = new Map<string, number>();
-  /** Sites with a purge in flight, with how many: a purge has no service to mark, so a read that names the site sees it (#459). */
-  private readonly purgingSites = new Map<string, number>();
+  /**
+   * Sites with a purge or a drop of their databases in flight, with how many: neither has a service to mark, so a read
+   * that names the site sees it (#459, #480).
+   */
+  private readonly siteCallsInFlight = new Map<string, number>();
   private ingressEnsureInFlight: Promise<IngressEnsureResult> | null = null;
   /**
    * The pinned image an «Applica» pulls and the time its pull must end by (the apply's start plus 840 s, so a wait in a
@@ -2413,24 +2417,27 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     }
   }
 
-  /** Marks the site for as long as `run` takes, also when it throws; two purges of one site keep it marked until both end. */
-  private async whilePurging<T>(siteId: string, run: () => Promise<T>): Promise<T> {
-    this.purgingSites.set(siteId, (this.purgingSites.get(siteId) ?? 0) + 1);
+  /**
+   * Marks the site for as long as `run` takes, also when it throws; two such calls of one site keep it marked until both
+   * end.
+   */
+  private async whileSiteCallRuns<T>(siteId: string, run: () => Promise<T>): Promise<T> {
+    this.siteCallsInFlight.set(siteId, (this.siteCallsInFlight.get(siteId) ?? 0) + 1);
     try {
       return await run();
     } finally {
-      const left = (this.purgingSites.get(siteId) ?? 1) - 1;
-      if (left > 0) this.purgingSites.set(siteId, left);
-      else this.purgingSites.delete(siteId);
+      const left = (this.siteCallsInFlight.get(siteId) ?? 1) - 1;
+      if (left > 0) this.siteCallsInFlight.set(siteId, left);
+      else this.siteCallsInFlight.delete(siteId);
     }
   }
 
   /**
-   * Whether a call that is the site's, not a service's, runs: a site job or a purge. A job's lock key is `siteId:kind`
-   * and an identifier holds no colon, so the prefix names that site alone.
+   * Whether a call that is the site's, not a service's, runs: a site job, a purge or the drop of its databases. A job's
+   * lock key is `siteId:kind` and an identifier holds no colon, so the prefix names that site alone.
    */
   private siteCallRuns(siteId: string): boolean {
-    return this.purgingSites.has(siteId) || [...this.runningSiteJobs].some((key) => key.startsWith(`${siteId}:`));
+    return this.siteCallsInFlight.has(siteId) || [...this.runningSiteJobs].some((key) => key.startsWith(`${siteId}:`));
   }
 
   /** The service is being changed by a call of its own, or, when the read names its site, by a call of the site (#459). */
@@ -2798,6 +2805,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   public siteDatabases<R extends SiteDatabasesRequest>(
     req: R,
   ): Promise<SiteDatabasesResult<R["op"]>> {
+    // The delete's last database call: a drop that outlasts the API's wait is read as changing, as a purge is, so a
+    // delete whose answer is lost is not failed under it. Reads and the other operations stay unmarked (#480).
+    if (req.op === "dropAll") return this.whileSiteCallRuns(req.siteId, () => this.databases.run(req));
     return this.databases.run(req);
   }
 
@@ -3462,7 +3472,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     assertSafeIdentifier(siteId, "siteId");
     // A purge that outlasts the API's wait is read as changing, as a site job is, so a delete whose answer is lost is
     // not failed under it (#459).
-    return this.whilePurging(siteId, () => this.purgeKnownSite(siteId));
+    return this.whileSiteCallRuns(siteId, () => this.purgeKnownSite(siteId));
   }
 
   private async purgeKnownSite(siteId: string): Promise<void> {
