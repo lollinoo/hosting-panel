@@ -506,6 +506,21 @@ describe("the top bar of Health", () => {
     expect(itMsgs.admin.health.checkAgain).toBe("Controlla di nuovo");
   });
 
+  it("shows that it is reading again while the page is read: the button is disabled and busy, and is neither otherwise", () => {
+    const at = (pending: boolean) => els(callHooks(HealthTopBar, props, en, {}, pending).tree).find((e) => e.type === Button)!.props;
+    expect(at(true)).toMatchObject({ disabled: true, "aria-busy": true });
+    expect(at(false).disabled).toBeFalsy();
+    expect(at(false)["aria-busy"]).toBeFalsy();
+    // The name stays the one name, so a screen reader hears "Check again, busy" and not a new name.
+    expect(at(true)["aria-label"]).toBe(en.admin.health.checkAgain);
+  });
+
+  it("asks for the new reading inside a transition, so the page reports when it is done", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../src/components/admin/health-top-bar.tsx"), "utf8");
+    expect(src).toMatch(/useTransition\(\)/);
+    expect(src).toMatch(/startTransition\(\(\) => router\.refresh\(\)\)/);
+  });
+
   it("keeps the button when the state could not be loaded, and has no time then", () => {
     const nodes = els(tree(en, { checkedAt: null }));
     expect(nodes.some((e) => e.type === Button)).toBe(true);

@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { useRouter } from "next/navigation";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
@@ -14,12 +15,16 @@ import { formatZonedTime } from "@/lib/admin-alerts";
  * the administrator can do with the things on the page.
  *
  * The time reads "Checked at 15:42" from `sm` up. On a phone it stays for a screen reader, beside the button, and is not drawn: the
- * bar is full there. The button has the one name, "Check again", so the time is not part of what it says.
+ * bar is full there. The button has the one name, "Check again", so the time is not part of what it says. While the page is read again
+ * the button is disabled and busy.
  */
 export function HealthTopBar({ checkedAt }: { checkedAt: string | null }) {
   const m = useMessages();
   const t = m.admin.health;
   const router = useRouter();
+  // The time shows minutes only, so a second click in the same minute would change nothing that can be seen or heard: while the
+  // page is read again the button says so (`disabled`, `aria-busy`).
+  const [pending, startTransition] = React.useTransition();
   const Refresh = ACTION_ICON.refresh;
   return (
     <TopBarActions>
@@ -28,7 +33,7 @@ export function HealthTopBar({ checkedAt }: { checkedAt: string | null }) {
           {format(t.checkedAt, { time: formatZonedTime(checkedAt, m.common.dateLocale) })}
         </span>
       ) : null}
-      <Button type="button" variant="ghost" size="icon" aria-label={t.checkAgain} onClick={() => router.refresh()}>
+      <Button type="button" variant="ghost" size="icon" aria-label={t.checkAgain} disabled={pending} aria-busy={pending} onClick={() => startTransition(() => router.refresh())}>
         <Refresh aria-hidden />
       </Button>
     </TopBarActions>

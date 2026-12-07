@@ -102,8 +102,9 @@ export const textOf = (node: unknown): string =>
         ? textOf((node.props as Record<string, unknown>).children)
         : "";
 
-// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` sets the first value of a slot.
-export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
+// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` sets the first value of a slot,
+// and `pending` is what `useTransition` reports (its `startTransition` runs the callback at once).
+export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}, pending = false) {
   let s = 0;
   const sets: unknown[] = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
@@ -119,6 +120,7 @@ export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, stat
     useMemo: (f: () => unknown) => f(),
     useCallback: (f: unknown) => f,
     useId: () => "id",
+    useTransition: () => [pending, (run: () => void) => run()],
   };
   try {
     return { tree: C(props), sets };
