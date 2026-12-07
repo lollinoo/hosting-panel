@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "re
 import { Menu } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { useSearch } from "@/components/layout/search";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useMessages } from "@/i18n/provider";
@@ -69,6 +70,11 @@ export function AppShell({
     closeDrawer.current = setOpen;
   });
   useEffect(() => closeWhenWide(window.matchMedia(LG_UP), () => closeDrawer.current(false)), []);
+  // A pick in the search closes the drawer, whichever page it goes to. A pick to a place on the page that is already open (a hash)
+  // changes no path, so the path alone would leave the drawer open over the row the pick came for. The shell hears the pick from
+  // the search's own context, so this holds however the search was opened (the field in the drawer, the top bar, Ctrl K).
+  const { watchPick } = useSearch();
+  useEffect(() => watchPick(() => closeDrawer.current(false)), [watchPick]);
   // A link to another page closes the drawer through the path, which changes. A link to the page that is already open changes
   // nothing, so a click on any link inside the content closes it here: one handler, which also covers a link added later.
   // A click that opens the link elsewhere (a modifier key held, a button other than the main one) leaves this page where it is, so it leaves the drawer open.
