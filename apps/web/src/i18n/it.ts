@@ -77,6 +77,7 @@ export const it = {
   },
   account: {
     title: "Il mio account",
+    subtitle: "La tua password, la verifica in due passaggi e la lingua.",
     changePasswordTitle: "Scegli una nuova password",
     changePasswordHint: "Per continuare devi sostituire la password provvisoria con una tua.",
     currentPassword: "Password attuale",
@@ -103,7 +104,7 @@ export const it = {
     totpAdminRequired: "Come amministratore devi tenerla sempre attiva.",
     totpAlreadyOn: "La verifica in due passaggi è già attiva. Ricarica la pagina.",
     languageTitle: "Lingua",
-    back: "Indietro",
+    languageLabel: "Lingua del pannello",
     loadError:
       "Non siamo riusciti a caricare le impostazioni di sicurezza. Ricarica la pagina tra un minuto; se il problema continua contatta il tuo amministratore.",
   },
@@ -3667,8 +3668,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifiche",
     intro:
-      "Ti scriviamo quando uno dei tuoi siti o una delle tue applicazioni ha un problema e quando il problema è risolto. Scegli dove ricevere i messaggi e per che cosa.",
-    back: "Torna al tuo account",
+      "Ti scriviamo quando uno dei tuoi siti o una delle tue applicazioni ha un problema e quando il problema è risolto: scegli dove ricevere i messaggi e per che cosa.",
     notAllowed: "Solo un proprietario dell'account può impostare le notifiche.",
     mailNotReady: {
       server:

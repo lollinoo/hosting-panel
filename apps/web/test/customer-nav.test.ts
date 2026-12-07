@@ -551,7 +551,8 @@ describe("the apps, the sites and the account pages share one layout", () => {
     for (const page of [AccountPage, AccountNotificationsPage]) {
       const h = html(await page());
       expect(h).not.toContain("<aside");
-      expect(h).not.toContain("<header");
+      // The top bar is the shell's `header`; the page's own header (its title and sentence) is not it.
+      expect(h).not.toMatch(/<header[^>]*\bh-14\b/);
       expect(h).not.toContain("<main");
     }
   });

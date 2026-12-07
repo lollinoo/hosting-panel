@@ -1,13 +1,16 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe, fetchServerOrgNotifications } from "@/lib/server-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.notifications.title);
 
 /**
  * A customer's notifications: their own sites only (ADR-0040 N11). A server administrator has the server's
@@ -27,15 +30,8 @@ export default async function AccountNotificationsPage() {
   const settings = orgId ? await fetchServerOrgNotifications(orgId) : null;
 
   return (
-    <div className="max-w-2xl space-y-6">
-      <Link href="/account" className="text-sm text-muted-foreground hover:text-foreground">
-        <span aria-hidden>← </span>
-        {t.back}
-      </Link>
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t.title}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t.intro}</p>
-      </div>
+    <div className="max-w-3xl space-y-6">
+      <PageHeader title={t.title} subtitle={t.intro} />
       {settings?.ok ? (
         <NotificationSettings csrfToken={session.csrfToken} initial={settings.data} base={`/api/bff/orgs/${orgId}/notifications`} />
       ) : settings && settings.status === 403 ? (

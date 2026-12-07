@@ -773,7 +773,8 @@ describe("an administrator who is also a member, on /account", () => {
     expect(h).toContain(en.shell.roleAdmin);
     expect(h).not.toContain(en.shell.switchSite);
     expect(h).not.toContain("Own Co");
-    expect(h).toContain('href="/"');
+    // The page has no way back of its own: the breadcrumb and the sidebar carry it.
+    expect(h).not.toContain('href="/"');
     expect(h).toContain(en.account.totpTitle);
   });
 
@@ -782,7 +783,7 @@ describe("an administrator who is also a member, on /account", () => {
     const h = html(en, await account());
     const main = range(h, "<main", "</main>");
     expect(within(h, en.account.title, main)).toBe(true);
-    expect(within(h, 'href="/"', main)).toBe(true);
+    expect(within(h, 'href="/"', main)).toBe(false);
     const start = h.indexOf('<nav aria-label="Breadcrumb"');
     expect(h.slice(start, h.indexOf("</nav>", start)).replace(/<[^>]*>/g, "")).toBe("Administration/Account");
   });
