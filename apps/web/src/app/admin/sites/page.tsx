@@ -49,8 +49,8 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
           <AlertDescription>{t.stacksLoadError}</AlertDescription>
         </Alert>
       )}
-      {/* Under the filter the table is the list of applications: when it could not be read, the alert above says so and an empty table would say none runs older settings. */}
-      {list && olderOnly && stacksFailed ? null : list ? (
+      {/* Under the filter the table is the list of applications: when it could not be read, the alert above says so and an empty table would say none runs older settings; the way back stays. */}
+      {list ? (
         <Panel
           title={t.listTitle}
           actions={
@@ -64,14 +64,18 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
             ) : undefined
           }
         >
-          {olderOnly && <p className="border-b px-5 py-3 text-caption text-muted">{t.olderFilterNote}</p>}
-          <SitesTable
-            sites={olderOnly ? [] : list.sites}
-            stacks={stacks?.ok ? stacks.data.stacks : []}
-            customers={list.customers}
-            csrfToken={session.csrfToken}
-            olderOnly={olderOnly}
-          />
+          {olderOnly && stacksFailed ? null : (
+            <>
+              {olderOnly && <p className="border-b px-5 py-3 text-caption text-muted">{t.olderFilterNote}</p>}
+              <SitesTable
+                sites={olderOnly ? [] : list.sites}
+                stacks={stacks?.ok ? stacks.data.stacks : []}
+                customers={list.customers}
+                csrfToken={session.csrfToken}
+                olderOnly={olderOnly}
+              />
+            </>
+          )}
         </Panel>
       ) : (
         <Alert variant="destructive" role="alert">
