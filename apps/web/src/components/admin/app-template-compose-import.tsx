@@ -190,6 +190,8 @@ export function ComposeParameters({ parameters, onApply }: { parameters: readonl
                   aria-label={format(i.labelOf, { key: row.key })}
                   onChange={(ev) => change(row.key, { label: ev.target.value })}
                 />
+                {/* The key column waits for sm, so on a phone the key is a line under the label: every row names its parameter. */}
+                <p className="mt-1 break-all font-mono text-caption text-muted sm:hidden">{row.key}</p>
               </TableCell>
               <TableCell>
                 {row.filledBy === null ? (

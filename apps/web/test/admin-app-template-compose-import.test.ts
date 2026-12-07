@@ -534,6 +534,20 @@ describe("AppTemplateComposeImport", () => {
       expect(out.indexOf(`>${i.parameters}</h2>`)).toBeLessThan(out.indexOf('id="compose-import-draft"'));
     });
 
+    it("on a phone the key shows under the label's input, so every row names its parameter; from sm the column does", () => {
+      const out = html(en, importer({ 0: COMPOSE, 5: WITH_PARAMETERS }).tree);
+      for (const key of ["db_password", "title", "root_password"]) {
+        const line = out.match(new RegExp(`<p class="([^"]*)">${key}</p>`));
+        expect(line, key).not.toBeNull();
+        const tokens = line![1]!.split(/\s+/);
+        for (const token of ["font-mono", "text-caption", "text-muted", "sm:hidden"]) expect(tokens, key).toContain(token);
+        // under the input of its own row, before the next cell
+        const cell = out.slice(out.indexOf(`aria-label="${format(i.labelOf, { key })}"`));
+        expect(cell.indexOf(`>${key}</p>`)).toBeGreaterThan(0);
+        expect(cell.indexOf(`>${key}</p>`)).toBeLessThan(cell.indexOf("</td>"));
+      }
+    });
+
     it("a draft without a parameter, or without a verdict, has no step", () => {
       for (const validation of [{ ...VALID, parameters: [] }, INVALID, null]) {
         const { tree } = importer({ 5: { ...DRAFTED, validation } });
