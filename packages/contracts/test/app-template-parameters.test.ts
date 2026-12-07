@@ -263,6 +263,9 @@ const SECRET_SHAPED: [string, string][] = [
   ["a secret key of a model provider", `sk-${"a1".repeat(12)}`],
   ["a bearer token", "Bearer abcdefghijklmnop12"],
   ["a basic credential", "Basic dXNlcjpwYXNzd29yZDEyMzQ="],
+  ["a basic credential with digits only in the middle", "Basic YWxhZGRpbjpvcGVuc2VzYW1l"],
+  ["a GitHub token after an equals sign", `token=ghp_${"a1B2".repeat(8)}`],
+  ["a GitHub token after a space", `my token ghp_${"a1B2".repeat(8)} ok`],
   ["a token inside a sentence", `my key is Bearer ${"Ab3".repeat(8)} ok`],
 ];
 const ORDINARY_TEXT: [string, string][] = [
@@ -270,6 +273,12 @@ const ORDINARY_TEXT: [string, string][] = [
   ["a sentence that starts with Basic and holds a long hyphenated word", "Basic well-known-hyphenated-compound-word."],
   ["a long word after Basic", "Basic responsibilities"],
   ["Bearer and a short word", "Bearer short"],
+  ["Basic and a hyphenated phrase with a number of hours", "Basic 24-hour-support-included"],
+  ["Basic and a hyphenated phrase that starts with a number", "Basic 3-course-menu-with-dessert"],
+  ["Basic and a hyphenated phrase that names a standard", "Basic ISO-8601-compliant-timestamps"],
+  ["Basic and a hyphenated phrase that starts with an ordinal", "Basic 1st-floor-meeting-room-booking"],
+  ["a name with a long word that ends in hs", "highs_and_lows_newsletter_2024"],
+  ["a sentence with a long word that ends in hs", "laughs_and_smiles_every_single_day"],
   ["a long id after a word that ends in sk", `disk-${"a1".repeat(12)}`],
 ];
 const TITLE: AppTemplateParameter = { key: "title", label: "Title", type: "string", default: "Notes", customer: true };

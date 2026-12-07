@@ -101,7 +101,7 @@ describe("envValueProblem", () => {
 
   // Issue #456: the key and token shapes are one list in the contracts, held to text that only looks like one.
   it("accepts text that holds a key or token shape only in part of a word or a sentence", () => {
-    for (const value of [`task-${"abc123".repeat(5)}`, `disk-${"a1".repeat(12)}`, "Basic well-known-hyphenated-compound-word.", "Basic responsibilities", "Bearer short"]) {
+    for (const value of [`task-${"abc123".repeat(5)}`, `disk-${"a1".repeat(12)}`, "Basic well-known-hyphenated-compound-word.", "Basic responsibilities", "Bearer short", "Basic 24-hour-support-included", "Basic ISO-8601-compliant-timestamps", "highs_and_lows_newsletter_2024", "laughs_and_smiles_every_single_day"]) {
       expect(envValueProblem(value), value).toBeNull();
     }
   });
@@ -119,8 +119,10 @@ describe("envValueProblem", () => {
       "-----BEGIN OPENSSH PRIVATE KEY-----",
       "Bearer abcdefghijklmnop12",
       "Basic dXNlcjpwYXNzd29yZDEyMzQ=",
+      "Basic YWxhZGRpbjpvcGVuc2VzYW1l",
       "AKIAIOSFODNN7EXAMPLE",
       `ghp_${"a".repeat(30)}`,
+      `token=ghp_${"a".repeat(30)}`,
       `github_pat_${"A1_".repeat(10)}`,
       "xoxb-1234567890-abcdef",
       `sk-${"a1".repeat(12)}`,

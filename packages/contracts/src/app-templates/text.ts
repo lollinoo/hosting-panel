@@ -32,16 +32,18 @@ export const APP_STACK_PROCESS_MARK_PATTERN = new RegExp(APP_STACK_PROCESS_MARKS
  * The shapes of a key or a token: a private key block, an AWS access key, a GitHub, a Slack or a model provider key, the
  * value of an authorization header. A template's text and defaults are held to them (ENV_VALUE_SECRET_LIKE), and so is a
  * value a customer gives to a setting (PARAM_VALUE_SECRET_LIKE, issue #456): a setting is kept and shown in the clear,
- * a key belongs in a private value. Two shapes are bounded so that ordinary text passes: "sk-" begins a word (it is not
- * the end of "task-<slug>"), and Bearer or Basic is followed by a run that can be a token, 16 or more characters with a
- * digit or one of _ ~ + = in them (base64, hex, a JWT), never a hyphenated phrase. A list of expressions with no
- * nested quantifier, so linear on any input.
+ * a key belongs in a private value. Three shapes are bounded so that ordinary text passes: "sk-" and the GitHub
+ * prefixes begin a word (they are not the end of "task-<slug>" or of "highs_and_lows_<words>"), Bearer is followed by a
+ * run that can be a token, 16 or more characters with a digit or one of _ ~ + = in them (base64, hex, a JWT), and Basic
+ * by a run of base64 alone (RFC 7617: no "-", "." or "_"), never a hyphenated phrase such as "Basic 24-hour-support".
+ * A list of expressions with no nested quantifier, so linear on any input.
  */
 export const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /(?:Bearer|Basic)\s+(?=[A-Za-z0-9._~+/=-]*[0-9_~+=])[A-Za-z0-9._~+/=-]{16,}/,
+  /Bearer\s+(?=[A-Za-z0-9._~+/=-]*[0-9_~+=])[A-Za-z0-9._~+/=-]{16,}/,
+  /Basic\s+(?=[A-Za-z0-9+/=]*[0-9+=])[A-Za-z0-9+/=]{16,}/,
   /AKIA[0-9A-Z]{16}/,
-  /(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/,
+  /(?:^|[^A-Za-z0-9])(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/,
   /xox[abprs]-[A-Za-z0-9-]{10,}/,
   /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9]{20,}/,
 ];
