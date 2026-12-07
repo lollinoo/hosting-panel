@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built, and the first group, the sign-in and account pages, is restyled. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). The first page group applied the recipe to the sign-in pages, the account page and the notifications page (see "Sign-in and account pages"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -43,6 +43,7 @@ Where each part lives:
 | Field row and toolbar | `apps/web/src/components/ui/field-row.tsx` and `apps/web/src/components/ui/toolbar.tsx`, pinned by `apps/web/test/ui-field-row.test.ts` and `apps/web/test/ui-page-parts.test.ts` |
 | Action icons | `apps/web/src/components/ui/action-icons.ts` (`ACTION_ICON`), pinned by `apps/web/test/action-icons.test.ts` |
 | Layout-rule scan | `apps/web/test/layout-rules.test.ts` |
+| The sign-in and account pages | `apps/web/src/components/auth/`, `apps/web/src/app/(customer)/account/page.tsx`, `apps/web/src/components/account/` (`AccountPasswordPanel`, `TotpCard`, `AccountLanguagePanel`) and `apps/web/src/components/shared/notification-settings.tsx`, pinned by `apps/web/test/sign-in-pages.test.ts`, `account-pages.test.ts` and `notifications.test.ts` |
 
 ## Principles
 
@@ -263,8 +264,8 @@ The server administrator gives the panel a name and picks its accent, and the pa
   - The customer's switcher, for a customer whose account has no name (see "Account switcher").
   - The sign-in pages (see below).
   - The tab title (see below).
-- **The sign-in pages.** The four pages a person sees before they reach the panel (sign in, forgot password, reset password and the forced password change) are inside `AuthFrame`, which keeps their ground (`bg-surface-2/30`, centred) and puts `SignInHeader` above the card: the mark and the name side by side, centred, at most the card's width (`max-w-sm`), with the name `truncate text-body font-semibold` and the full name as its `title`.
-- **The tab title.** The root layout gives the plain name as the title of a page that sets none: no template, because Next fills every `%s` of a title template, so a name that held one would rewrite the title of every page. A page sets its own with `pageTitle(m => m.…)` from `lib/page-title.ts`: the text the page already shows as its title, in the language in force, then " - " and the name, handed over whole as an absolute title, so the tab reads "Sign in - Studio Rossi" and a name such as "Studio %s" stays as it is. So far the four sign-in pages and the Branding page do. **Every other page shows only "<name>" as its tab title until its page group gives it a title** (step 6); a page group that adds titles uses `pageTitle` and writes the title in both languages, and nothing else about the layout changes.
+- **The sign-in pages.** The four pages a person sees before they reach the panel (sign in, forgot password, reset password and the forced password change) are inside `AuthFrame`, which keeps their ground (`bg-surface-2/30`, centred) and puts `SignInHeader` above the card: the mark and the name side by side, centred, at most the card's width (`max-w-sm`), with the name `truncate text-body font-semibold` and the full name as its `title`. The header is a `p`, not a heading: the card's title is the page's `h1` (see "Sign-in pages").
+- **The tab title.** The root layout gives the plain name as the title of a page that sets none: no template, because Next fills every `%s` of a title template, so a name that held one would rewrite the title of every page. A page sets its own with `pageTitle(m => m.…)` from `lib/page-title.ts`: the text the page already shows as its title, in the language in force, then " - " and the name, handed over whole as an absolute title, so the tab reads "Sign in - Studio Rossi" and a name such as "Studio %s" stays as it is. So far the four sign-in pages, the Branding page, the account page and the notifications page do. **Every other page shows only "<name>" as its tab title until its page group gives it a title** (step 6); a page group that adds titles uses `pageTitle` and writes the title in both languages, and nothing else about the layout changes.
 - **The fallback.** The root layout reads the public `GET /v1/branding` once per request, without the session, with a limit of 1.5 seconds, and checks the answer. On any failure (the network, a delay, a status other than 200, a body that is not an object) it uses the defaults, so no page breaks for want of a name and none waits more than that for a colour. The name and the accent are checked one by one, with the API's rules: a stored name that cannot be shown falls back to "Hosting Panel" and keeps its accent, and the reverse. The accent comes out of the check as one of the four keys, so no text from the stored value is ever written into the markup as an attribute value.
 
 ## Type
@@ -332,7 +333,7 @@ Status: the radius and the border colour are built in step 1. The control height
 
 ## Rows and alignment
 
-Status: written in step 6, with the shared parts built (`RowActions`, `NativeSelect`, `FieldRow`, `Toolbar`, the Panel's `actions`) and two pilots, the users table and the firewall block form. Each page group applies the rules to its pages as it restyles them.
+Status: written in step 6, with the shared parts built (`RowActions`, `NativeSelect`, `FieldRow`, `Toolbar`, the Panel's `actions`) and two pilots, the users table and the firewall block form. Each page group applies the rules to its pages as it restyles them; the sign-in and account pages are the first group (see "Sign-in and account pages").
 
 The parts of one row line up, whatever the row is: a line of fields, a toolbar, a row of a table.
 
@@ -502,7 +503,7 @@ A card groups a block of content on the page: a form, a set of facts, a short li
 |---|---|
 | Card | `rounded-lg border bg-surface text-foreground` |
 | CardHeader | `flex flex-col space-y-1.5 p-5` |
-| CardTitle | `text-section font-semibold text-foreground` |
+| CardTitle | `text-section font-semibold text-foreground`; an `h3`, or the child's own element with `asChild` |
 | CardDescription | `text-caption text-muted` |
 | CardContent | `p-5 pt-0` |
 | CardFooter | `flex items-center p-5 pt-0` |
@@ -510,6 +511,7 @@ A card groups a block of content on the page: a form, a set of facts, a short li
 - **Borders, not shadows.** A card is told apart from the page by its `border` and by `bg-surface` on the `bg` ground. It carries no `shadow-*` class.
 - **Padding is 20 px (`p-5`)** on the header, the content and the footer. The content and the footer have no top padding (`pt-0`), so they sit under the header at the header's own spacing.
 - **Text.** The title is `text-section` (15 px) with `font-semibold` written beside it. `text-section` carries weight 600 already, but `cn` reads it as a size, so a caller that sets another size (`text-base`) removes it, and the weight with it. The explicit `font-semibold` keeps the title bold then. The description is `text-caption` in `muted`. A caller's own `className` wins, so a title can take another text colour or size.
+- **`CardTitle` is an `h3` unless it is the page's title.** With `asChild` it gives its classes to its one child (Radix `Slot`), so `<CardTitle asChild><h1>…</h1></CardTitle>` is a first-level heading that looks like any card title. The four sign-in cards do this, because their card is the whole page.
 - **States.** A card has none. Something that acts on a click is a button or a link inside it.
 
 ### Table
@@ -885,6 +887,32 @@ A line of controls above a list or a table: a search field, filters, a button. `
 - **It sets no height.** Every control inside is 34 px: inputs, `NativeSelect`, `Select`, default-size buttons. **A small button never sits beside a field** (see "Rows and alignment").
 - **No `toolbar` role.** The role promises arrow-key moves between the controls, which this part does not do: each control is a tab stop of its own.
 
+## Sign-in and account pages
+
+Status: built in step 6, group 1. The tests are `apps/web/test/sign-in-pages.test.ts`, `account-pages.test.ts` and `notifications.test.ts`.
+
+### Sign-in pages
+
+The sign in, forgotten password, reset password and forced password change pages stay a card on the `AuthFrame` ground (see "Branding"), and follow these rules.
+
+- **The card's title is the page's one `h1`.** Each of the four forms writes `<CardTitle asChild><h1>…</h1></CardTitle>` (see "Card"), so the heading has the card title's look. The branding header above the card is a `p` and is not a heading.
+- **The button is as wide as the card** (`w-full`). The forced change reuses `PasswordForm` with `fullWidth`, so there is one form and the account page's panel gives its button its own width.
+- **The frame is unchanged:** the centred card at `max-w-sm`, the two words of `LanguageSwitch` under it, and the tab title from `pageTitle`.
+
+### Account pages
+
+The account page (`/account`) and the notifications page (`/account/notifications`) are pages of the person's own frame (see "Customer frame").
+
+- **A page header, then panels.** `PageHeader` with the title and one sentence under it, then one `Panel` for each section, at `max-w-3xl` aligned left (no `mx-auto`), 24 px apart (`space-y-6`). There is no back link: the sidebar's Account group is the way back. The tab title comes from `pageTitle` (the page's title, then the name).
+- **The account page's sections** are Password, Two-step verification and Language. The panel's body is `p-5` around the form.
+- **The password button is its own width** at the form's end (`flex justify-end`), and the saved line (`role="status"`, `text-ok`) sits under the form.
+- **Two-step verification** starts from the panel's header: the button is a named action with the `twoFactor` icon (see "Icons"), shown only while it is off and no key is on screen. Once the key is shown, the form takes over with a submit that has no icon, as does the form that turns it off. When the state cannot be read, the panel holds the load error (`role="alert"`) and no button.
+- **The language is a `NativeSelect`** under a `Label` ("Language" / "Lingua"), `max-w-xs`, with its options in their own language ("Italiano", "English"). It saves as soon as it changes, with the request and the reload of the two words on the sign-in cards (`useLanguageChoice`), and says so in a `role="alert"` line when it fails. The sidebar footer's language menu is unchanged.
+- **Each notification channel is a `Panel`.** Its state (on, off, or not set up) is a `Badge` in the panel's `actions`: `ok` while it is on, `idle` otherwise. The body is one form with `p-5` and `gap-4`: what the channel is for (`text-body text-muted`: a panel's description is one line, so a longer sentence is in the body), the fields with each help line (`text-caption text-muted`, `aria-describedby`) directly under its own field, the kinds of alert as a `fieldset` with a `legend` (`text-label font-medium text-text-2`), and a row at the end.
+- **The row at the end** holds the hint for the test on the left (`text-caption text-muted`) and the buttons on the right, with Save last and a plain button: Test and Remove (outline) come before it and only exist once the channel is saved. They have no icon: they are the form's own buttons, not the actions of a header, a toolbar or a menu (see "Icons").
+- **The latest messages are a `Panel` too.** The table keeps the Channel and the Outcome on a phone (the outcome is a `StatusPill`: `sent` is `ok`, `failed` is `down`, `pending` is `busy`, with the problem lines under it in `text-caption text-muted`), with the time under the channel's name; the time, the message and the address are `hidden sm:table-cell` or `hidden md:table-cell` (see "Rows and alignment"). With none, an `EmptyState` sits inside the panel.
+- **`notification-settings.tsx` is shared** with the administrator's Notifications page, so the channels there look the same. That page's own wrapper is a later group's.
+
 ## States
 
 Status: built in step 2. Three parts in one file, `apps/web/src/components/ui/states.tsx`: `EmptyState`, `LoadingState` and `ErrorState`. `apps/web/test/ui-states.test.ts` pins their markup and classes.
@@ -1059,7 +1087,7 @@ The block at the top of a sidebar is a different part for each role. The adminis
 - **The account menu** uses the menu recipe. It opens upwards from the person (`align="start" side="top"`) and is `w-56` wide. Its items are, in this order: the e-mail as a label (when it is known), Account, Notifications (a customer's only), a separator and Log out ("Esci"). Log out sends `POST /api/session/logout` with the CSRF header, then goes to `/login` with a full page load, because the root layout drops the account's language with the session.
 - **The theme button** is `ThemeMenu` (see "Theme"). Its menu opens upwards and ends at the button's right edge (`side="top" align="end"`), as the language menu does: the footer is at the bottom of the window, where a menu opening downwards would not fit. `ThemeMenu` takes `side`, and a caller that gives none keeps Radix's own place (below the button) with the same right edge.
 - **The language button** is `LanguageMenu`: a ghost button `h-8 px-2 text-label` with the two letters of the language in force (`IT`, `EN`), named "Language: English" ("Lingua: Italiano"), which is also its `title`. Its menu, which opens upwards and ends at the button's right edge, is a radio group of the two languages, each written in its own language and carrying its `lang`, with the current one checked. The button is off while a choice is being saved.
-- **The footer owns the language choice.** `useLanguageChoice(csrfToken)`, in `language-switch.tsx` (where the `LanguageSwitch` of the sign-in pages and of the Account page's Language card, `app/(customer)/account/page.tsx`, uses it too), saves the choice on the account with `PATCH /api/account/locale` and refreshes the page. `LanguageMenu` takes the choice as a prop and holds no state, because the footer shows its refusal.
+- **The footer owns the language choice.** `useLanguageChoice(csrfToken)`, in `language-switch.tsx` (where the `LanguageSwitch` of the sign-in pages is, and which the Account page's language select, `components/account/language-panel.tsx`, uses too), saves the choice on the account with `PATCH /api/account/locale` and refreshes the page. `LanguageMenu` takes the choice as a prop and holds no state, because the footer shows its refusal.
 - **A refusal** shows above the row as `<p role="alert">` in `px-1.5 pb-1 text-caption text-destructive`: the reload sentence for a stale CSRF token, the general failure otherwise. Its colour is `down` on `chrome`, held to 4.5:1 in both themes (see "Contrast rules").
 - **Colours and type** are tokens only: no palette class, no `dark:`, no shadow (the menus carry their own, see "The menu recipe"), no `text-sm` or `text-xs`.
 
