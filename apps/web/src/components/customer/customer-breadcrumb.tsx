@@ -12,18 +12,18 @@ const crumb = (label: string, href: string, pathname: string): Crumb => ({ label
 
 /**
  * The path to a customer's page: the root ("Your applications", or "Account" on the account pages), then the application, then
- * its page. Each step but the page the person is on is a link. The application is named from the list the layout read; one the
+ * its page. In a support visit (`visit`) the list is "Applications": it is the customer's, not the administrator's own. Each step but the page the person is on is a link. The application is named from the list the layout read; one the
  * list does not hold has no name, so its crumb is left out. A site's page is named by the first part of its address after the
  * site: every page's address is the name of its key in `site.tabs`, as the sidebar's pages are (`site-pages.ts`).
  */
-export function customerCrumbs(m: Messages, pathname: string, params: { siteId?: string; stackId?: string }, apps: readonly AppLink[]): Crumb[] {
+export function customerCrumbs(m: Messages, pathname: string, params: { siteId?: string; stackId?: string }, apps: readonly AppLink[], visit = false): Crumb[] {
   if (isCurrentPath(pathname, "/account")) {
     const account = crumb(m.shell.account, "/account", pathname);
     if (!isCurrentPath(pathname, "/account/notifications")) return [account];
     return [crumb(m.shell.account, "/account", "/account/notifications"), crumb(m.shell.notifications, "/account/notifications", pathname)];
   }
 
-  const list = (isPage: boolean): Crumb => ({ label: m.shell.yourSites, href: isPage ? null : "/apps" });
+  const list = (isPage: boolean): Crumb => ({ label: visit ? m.apps.nav : m.shell.yourSites, href: isPage ? null : "/apps" });
   if (isCurrentPath(pathname, "/apps/new") || isCurrentPath(pathname, "/sites/new")) return [list(false), { label: m.shell.newSite, href: null }];
 
   if (params.siteId !== undefined) {
@@ -49,9 +49,9 @@ export function customerCrumbs(m: Messages, pathname: string, params: { siteId?:
 }
 
 /** The breadcrumb of the customer's pages, read from the path and the address parameters the sidebar reads. */
-export function CustomerBreadcrumb({ apps }: { apps: readonly AppLink[] }) {
+export function CustomerBreadcrumb({ apps, visit = false }: { apps: readonly AppLink[]; visit?: boolean }) {
   const pathname = usePathname();
   const params = useParams<{ siteId?: string; stackId?: string }>();
   const m = useMessages();
-  return <Breadcrumb items={customerCrumbs(m, pathname, params, apps)} />;
+  return <Breadcrumb items={customerCrumbs(m, pathname, params, apps, visit)} />;
 }

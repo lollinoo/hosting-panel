@@ -34,7 +34,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
   const { csrfToken, user } = ctx.session;
 
   return (
-    <CustomerSearchProvider apps={apps} notifications={!ctx.support}>
+    <CustomerSearchProvider apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
       <AppShell
         sidebar={
           <Sidebar
@@ -49,10 +49,16 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
               />
             }
           >
-            <CustomerSidebarNav apps={apps} siteNav={siteNav} unknownSite={unknownSiteNav(ctx.capabilities)} notifications={!ctx.support} />
+            <CustomerSidebarNav
+              apps={apps}
+              siteNav={siteNav}
+              unknownSite={unknownSiteNav(ctx.capabilities)}
+              notifications={!ctx.support}
+              visit={Boolean(ctx.support)}
+            />
           </Sidebar>
         }
-        breadcrumb={<CustomerBreadcrumb apps={apps} />}
+        breadcrumb={<CustomerBreadcrumb apps={apps} visit={Boolean(ctx.support)} />}
         search={<SearchTrigger variant="compact" />}
         notice={ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
       >

@@ -22,7 +22,10 @@ const code = (f: string) => read(f).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^
 const adminRoutes = files(path.join(src, "app/api/admin/app-templates"));
 const customerRoutes = files(path.join(src, "app/api/bff/orgs/[orgId]/app-stacks"));
 const routeFiles = [...adminRoutes, ...customerRoutes];
-const customerFiles = [...files(path.join(src, "app/apps")), ...files(path.join(src, "components/app-stacks"))];
+// The /apps pages, and the one layout they share with the account pages (the pages are content only).
+const appsPages = files(path.join(src, "app/(customer)/apps"));
+const appsFiles = [...appsPages, path.join(src, "app/(customer)/layout.tsx")];
+const customerFiles = [...appsFiles, ...files(path.join(src, "components/app-stacks"))];
 const adminFiles = [
   ...files(path.join(src, "components/admin")).filter((f) => /\/(app-template-[^/]*|template-catalog\.tsx)$/.test(rel(f))),
   ...files(path.join(src, "app/admin/templates/apps")),
@@ -59,16 +62,16 @@ const EXPECTED_ROUTES = [
 describe("M6 web guards: the scans really see the new files", () => {
   it("covers every new page, component and route (a moved directory would make the scans vacuous)", () => {
     expect(routeFiles.length).toBe(EXPECTED_ROUTES.length);
-    expect(files(path.join(src, "app/apps")).map(rel).sort()).toEqual(
+    expect(appsPages.map(rel).sort()).toEqual(
       [
-        "app/apps/[stackId]/page.tsx",
-        "app/apps/layout.tsx",
-        "app/apps/new/[templateId]/page.tsx",
-        "app/apps/new/page.tsx",
-        "app/apps/not-found.tsx",
-        "app/apps/page.tsx",
+        "app/(customer)/apps/[stackId]/page.tsx",
+        "app/(customer)/apps/new/[templateId]/page.tsx",
+        "app/(customer)/apps/new/page.tsx",
+        "app/(customer)/apps/not-found.tsx",
+        "app/(customer)/apps/page.tsx",
       ],
     );
+    expect(fs.existsSync(path.join(src, "app/(customer)/layout.tsx"))).toBe(true);
     expect(files(path.join(src, "components/app-stacks")).length).toBeGreaterThanOrEqual(14);
     expect(adminFiles.map(rel)).toEqual(
       expect.arrayContaining([
@@ -599,7 +602,7 @@ describe("M6 web guards: no UI for Wave P or Wave G", () => {
 
 describe("M6 web guards: the organisation never comes from the URL", () => {
   it("no /apps file reads an org id from params, searchParams or a cookie, and the folder has no [org…] segment", () => {
-    const pages = files(path.join(src, "app/apps"));
+    const pages = appsFiles;
     expect(pages.length).toBeGreaterThanOrEqual(6);
     for (const f of pages) {
       const c = read(f);
@@ -619,7 +622,7 @@ describe("M6 web guards: the organisation never comes from the URL", () => {
   });
 
   it("every /apps page runs through the customer context (the shell does the login and support guards)", () => {
-    for (const f of files(path.join(src, "app/apps")).filter((p) => /(page|layout)\.tsx$/.test(p))) {
+    for (const f of appsFiles.filter((p) => /(page|layout)\.tsx$/.test(p))) {
       expect(code(f), rel(f)).toMatch(/getCustomerContext\(\)/);
     }
   });
@@ -640,7 +643,7 @@ describe("M6 web guards: what a customer is never shown", () => {
   });
 
   it("the page-level and shell files render no server error object directly", () => {
-    for (const f of files(path.join(src, "app/apps"))) {
+    for (const f of appsFiles) {
       expect(code(f), rel(f)).not.toMatch(/JSON\.stringify\((error|err|result|res)\b|\.stack\b/);
     }
   });
@@ -651,8 +654,8 @@ describe("M6 web guards: the copy scan covers the new folders", () => {
   const dirsBlock = uiCopy.match(/const dirs = \[([\s\S]*?)\]\.map/)?.[1] ?? "";
   const sectionsBlock = uiCopy.match(/const sections = \[([\s\S]*?)\] as const/)?.[1] ?? "";
 
-  it("ui-copy.test.ts scans app/apps and components/app-stacks", () => {
-    expect(dirsBlock).toContain('"app/apps"');
+  it("ui-copy.test.ts scans app/(customer) (the /apps pages and their layout) and components/app-stacks", () => {
+    expect(dirsBlock).toContain('"app/(customer)"');
     expect(dirsBlock).toContain('"components/app-stacks"');
   });
 

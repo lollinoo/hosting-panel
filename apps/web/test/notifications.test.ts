@@ -64,7 +64,8 @@ import { GET as orgGet } from "@/app/api/bff/orgs/[orgId]/notifications/route";
 import { PUT as orgPut, DELETE as orgDelete } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/route";
 import { POST as orgTest } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/test/route";
 import AdminNotificationsPage from "@/app/admin/notifications/page";
-import AccountNotificationsPage from "@/app/account/notifications/page";
+import AccountNotificationsPage from "@/app/(customer)/account/notifications/page";
+import CustomerGroupLayout from "@/app/(customer)/layout";
 import { AccountMenu } from "@/components/layout/account-menu";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { NotificationSettings } from "@/components/shared/notification-settings";
@@ -510,6 +511,9 @@ describe("notification settings", () => {
   });
 });
 
+/** The customer's page as the router serves it: its content inside the shared layout of the customer's pages. */
+const customerPage = async () => CustomerGroupLayout({ children: await AccountNotificationsPage() });
+
 describe("notification pages", () => {
   it("the administrator's page reads the server's settings and says when it cannot", async () => {
     session.activeConsole = "admin";
@@ -527,7 +531,7 @@ describe("notification pages", () => {
 
   it("the customer's page reads the settings of the customer's own account", async () => {
     answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: ok(ofCustomer()) });
-    const h = html(en, await AccountNotificationsPage());
+    const h = html(en, await customerPage());
     // The page sits in the customer's frame, which reads the person and the applications beside the settings.
     expect(new Set(reads())).toEqual(new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/sites?limit=100`]));
     expect(h.match(/<main/g)).toHaveLength(1);
@@ -539,7 +543,7 @@ describe("notification pages", () => {
 
   it("a member who is not an owner is told who can set the notifications, not shown an error", async () => {
     answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(403, "PERMISSION_DENIED") });
-    const h = html(en, await AccountNotificationsPage());
+    const h = html(en, await customerPage());
     expect(h).toContain(en.notifications.notAllowed);
     expect(h).not.toContain(en.shell.loadErrorBody);
     expect(h).not.toContain(en.notifications.deliveries.title);
@@ -547,10 +551,10 @@ describe("notification pages", () => {
 
   it("a read that fails, or an account without a customer, shows the load error", async () => {
     answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(500, "INTERNAL_ERROR") });
-    expect(html(en, await AccountNotificationsPage())).toContain(en.shell.loadErrorBody);
+    expect(html(en, await customerPage())).toContain(en.shell.loadErrorBody);
     fetchUpstream.mockClear();
     answer({ "v1/me": ok({ memberships: [] }) });
-    const h = html(en, await AccountNotificationsPage());
+    const h = html(en, await customerPage());
     expect(h).toContain(en.shell.loadErrorBody);
     expect(h).not.toContain(en.notifications.notAllowed);
     expect(new Set(reads())).toEqual(new Set(["v1/me"]));

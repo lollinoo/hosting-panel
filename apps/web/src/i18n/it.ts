@@ -101,6 +101,7 @@ export const it = {
       empty: "Nessun risultato",
       loading: "Caricamento...",
       recordsError: "Alcuni dati non sono stati caricati.",
+      capNote: "Sono mostrati solo i primi {count} risultati. Scrivi di più per restringere l'elenco.",
       groups: { pages: "Pagine", applications: "Applicazioni", customers: "Clienti", users: "Utenti" },
     },
     switcher: {

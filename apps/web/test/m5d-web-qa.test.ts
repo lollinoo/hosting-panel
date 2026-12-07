@@ -1051,7 +1051,7 @@ describe("8. the customer's side did not change", () => {
   };
 
   it("no Firewall or Updates link, no service restart and no host route on a customer page", () => {
-    const customer = ["app/sites", "app/account", "app/login", "components/customer", "components/account", "components/shared", "components/layout"]
+    const customer = ["app/sites", "app/account", "app/(customer)", "app/login", "components/customer", "components/account", "components/shared", "components/layout"]
       .flatMap((d) => files(`apps/web/src/${d}`)).filter((f) => !f.endsWith("sidebar-nav.tsx"));
     expect(customer.length).toBeGreaterThan(20);
     for (const f of customer) expect(read(f), f).not.toMatch(/\/admin\/firewall|\/admin\/updates|host-services|os-packages|image-update|\bConfirmAction\b|hp-panel-update/);

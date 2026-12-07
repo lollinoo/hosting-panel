@@ -67,8 +67,8 @@ import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
 import { CustomerLayout } from "@/app/sites/customer-layout";
 import { viewOrgName } from "@/app/sites/data";
-import AppsPage from "@/app/apps/page";
-import NewAppPage from "@/app/apps/new/page";
+import AppsPage from "@/app/(customer)/apps/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
 import NewSitePage from "@/app/sites/new/page";
 import { NewSite } from "@/components/customer/new-site";
 import { SiteForm, type SiteFormBody } from "@/components/customer/site-form";
@@ -179,9 +179,9 @@ const ORG_FROM_URL = /params\b[^\n;]*\b(orgId|organizationId|orgSlug)\b|\b(orgId
 const NEW_FILES = [
   "app/sites/customer-layout.tsx",
   "app/sites/layout.tsx",
-  "app/apps/layout.tsx",
-  "app/apps/page.tsx",
-  "app/apps/new/page.tsx",
+  "app/(customer)/layout.tsx",
+  "app/(customer)/apps/page.tsx",
+  "app/(customer)/apps/new/page.tsx",
   "app/sites/new/page.tsx",
   "lib/customer-reads.ts",
   "components/customer/site-type-cards.tsx",
@@ -214,7 +214,7 @@ describe("the new and edited customer files take no organisation from the addres
   });
 
   it("the three organisation-reading pages build every path from the context's orgId (no literal organisation, no params)", () => {
-    for (const rel of ["app/apps/page.tsx", "app/apps/new/page.tsx", "app/sites/new/page.tsx", "app/sites/customer-layout.tsx"]) {
+    for (const rel of ["app/(customer)/apps/page.tsx", "app/(customer)/apps/new/page.tsx", "app/sites/new/page.tsx", "app/sites/customer-layout.tsx"]) {
       const c = code(rel);
       expect(c, rel).not.toMatch(/v1\/organizations\//);
       expect(c, rel).not.toMatch(/\bparams\b/);

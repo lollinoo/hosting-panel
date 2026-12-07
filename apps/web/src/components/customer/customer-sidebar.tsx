@@ -28,20 +28,24 @@ const PAGE_ICONS: Record<keyof Messages["site"]["tabs"], LucideIcon> = {
  * `siteNav` is what each listed site's pages depend on, worked out by the server layout, because the site types may not be read
  * in the browser. `unknownSite` is the answer for a site the list does not hold: no card, and every available type's pages.
  * `notifications` is false in a support visit: the notifications page sends an administrator out of the visit, so its row is not
- * offered (the footer's account menu leaves the item out for the same reason).
+ * offered (the footer's account menu leaves the item out for the same reason). `visit` is true in the same visit: the list is then
+ * "Applications", the customer's, and not "Your applications".
  */
 export function CustomerSidebarNav({
   apps,
   siteNav,
   unknownSite,
   notifications = true,
+  visit = false,
 }: {
   apps: readonly AppLink[];
   siteNav: Readonly<Record<string, SiteNavKind>>;
   unknownSite: SiteNavKind;
   notifications?: boolean;
+  visit?: boolean;
 }) {
   const m = useMessages();
+  const listLabel = visit ? m.apps.nav : m.shell.yourSites;
   const pathname = usePathname();
   const { siteId, stackId } = useParams<{ siteId?: string; stackId?: string }>();
   const accountLabelId = `${useId()}-account`;
@@ -66,7 +70,7 @@ export function CustomerSidebarNav({
         <div className="space-y-2">
           <ul className="space-y-0.5">
             <li>
-              <NavRow href="/apps" icon={ArrowLeft} label={m.shell.yourSites} current={false} />
+              <NavRow href="/apps" icon={ArrowLeft} label={listLabel} current={false} />
             </li>
           </ul>
           {app ? (
@@ -97,7 +101,7 @@ export function CustomerSidebarNav({
             <NavRow
               href="/apps"
               icon={LayoutGrid}
-              label={m.shell.yourSites}
+              label={listLabel}
               current={isCurrentPath(pathname, "/apps") || pathname === "/sites" || isCurrentPath(pathname, "/sites/new")}
             />
           </li>

@@ -19,7 +19,7 @@ vi.mock("next/navigation", () => ({
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import type { Messages } from "@/i18n";
-import AppsPage from "@/app/apps/page";
+import AppsPage from "@/app/(customer)/apps/page";
 import { AppStackList } from "@/components/app-stacks/app-stack-list";
 
 const NOW = "2026-11-22T10:00:00.000Z";

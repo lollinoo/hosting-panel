@@ -9,7 +9,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.f
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
 vi.mock("@/app/sites/data", () => mockData);
-vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
+vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf", user: { isServerAdmin: false } }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
 vi.mock("next/navigation", () => ({
@@ -28,11 +28,12 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import type { Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import AppsLayout from "@/app/apps/layout";
-import AppsNotFound from "@/app/apps/not-found";
-import AppsPage from "@/app/apps/page";
-import NewAppPage from "@/app/apps/new/page";
+import CustomerGroupLayout from "@/app/(customer)/layout";
+import AppsNotFound from "@/app/(customer)/apps/not-found";
+import AppsPage from "@/app/(customer)/apps/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
 import SitesLayout from "@/app/sites/layout";
+import { CustomerSearchProvider } from "@/components/customer/customer-search";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
 import { AppCatalog, categoryLabel, filterCatalog } from "@/components/app-stacks/app-catalog";
 import { HealthBadge, StackStatusBadge } from "@/components/app-stacks/app-stack-status";
@@ -148,7 +149,7 @@ describe("navigation entry", () => {
 
   it("the apps layout always shows «Your applications», marked on /apps; only the flag on outside a visit reads the stacks", async () => {
     answer({ [STACKS]: ok([STACK]) });
-    const on = html(await AppsLayout({ children: createElement("p", null, "child") }));
+    const on = html(await CustomerGroupLayout({ children: createElement("p", null, "child") }));
     expect(appsLink(on).text).toBe(en.shell.yourSites);
     expect(appsLink(on).tag).toContain('aria-current="page"');
     expect(on).toContain("<p>child</p>");
@@ -157,10 +158,21 @@ describe("navigation entry", () => {
     for (const over of [{ capabilities: {} }, { capabilities: null }, { capabilities: { applicationStacksAvailable: "true" } }, { support: visit }]) {
       fetchUpstream.mockClear();
       mockData.getCustomerContext.mockResolvedValue(context(over));
-      const h = html(await AppsLayout({ children: null }));
-      expect(appsLink(h).text, JSON.stringify(over)).toBe(en.shell.yourSites);
+      const h = html(await CustomerGroupLayout({ children: null }));
+      // a visit is to the customer's applications, not "yours": the list reads «Applications» there
+      expect(appsLink(h).text, JSON.stringify(over)).toBe("support" in over ? en.apps.nav : en.shell.yourSites);
       expect(appsLink(h).tag, JSON.stringify(over)).toContain('aria-current="page"');
       expect(appReads(), JSON.stringify(over)).toEqual([]);
+    }
+  });
+
+  it("the layout tells the search whether it is a visit, so its list row reads «Applications» there and «Your applications» otherwise", async () => {
+    for (const [over, visitFlag] of [[{}, false], [{ support: visit }, true]] as const) {
+      mockData.getCustomerContext.mockResolvedValue(context(over));
+      const root = (await CustomerGroupLayout({ children: null })) as ReactElement<{ visit?: boolean; notifications?: boolean }>;
+      expect(root.type).toBe(CustomerSearchProvider);
+      expect(root.props.visit, JSON.stringify(over)).toBe(visitFlag);
+      expect(root.props.notifications, JSON.stringify(over)).toBe(!visitFlag);
     }
   });
 
@@ -196,7 +208,10 @@ describe("gate", () => {
       mockData.getCustomerContext.mockResolvedValue(context(over));
       const h = await render(AppsPage);
       expect(h).not.toContain(en.apps.unavailable.title);
-      expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
+      // a visit is to the customer's applications, not "yours": the title reads «Applications» there, as the sidebar does
+      const title = "support" in over ? en.apps.nav : en.apps.list.title;
+      expect(h, JSON.stringify(over)).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
+      expect(h).not.toContain(`>${"support" in over ? en.apps.list.title : en.apps.nav}</h1>`);
       expect(h).toContain('href="/apps/new"');
     }
     expect(appReads()).toEqual([]);

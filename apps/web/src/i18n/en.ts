@@ -100,6 +100,7 @@ export const en: Messages = {
       empty: "Nothing found",
       loading: "Loading...",
       recordsError: "Some records could not be loaded.",
+      capNote: "Only the first {count} results are shown. Type more to narrow them down.",
       groups: { pages: "Pages", applications: "Applications", customers: "Customers", users: "Users" },
     },
     switcher: {

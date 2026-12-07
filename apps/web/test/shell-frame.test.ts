@@ -51,12 +51,14 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 });
 
 import AdminLayout from "@/app/admin/layout";
-import AccountPage from "@/app/account/page";
+import AccountPage from "@/app/(customer)/account/page";
+import CustomerGroupLayout from "@/app/(customer)/layout";
 import { AdminBreadcrumb, AdminSwitcher, adminCrumbs } from "@/components/layout/admin-shell";
-import { AppShell, Sidebar } from "@/components/layout/app-shell";
+import { AppShell, Sidebar, isOverflowing, watchOverflow } from "@/components/layout/app-shell";
 import { Breadcrumb, type Crumb } from "@/components/layout/breadcrumb";
 import { adminNavGroups, pathOfNavRow } from "@/components/layout/sidebar-nav";
 import { getServerAddress, serverAddress } from "@/lib/server-address";
+import { els, mountWithHooks } from "./hook-runtime";
 
 const SRC = path.resolve(__dirname, "../src");
 const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
@@ -225,15 +227,16 @@ describe("Sidebar", () => {
     inOrder(side(), ["SWITCH", "FIND", "NAV", "FOOT"]);
   });
 
-  it("scrolls only the navigation, and the footer has an edge above it", () => {
+  it("scrolls only the navigation, and the footer holds the place of an edge above it", () => {
     const h = side();
     const box = (text: string) => {
-      const found = new RegExp(`<div class="([^"]*)"><p>${text}</p>`).exec(h);
+      const found = new RegExp(`<div class="([^"]*)">(?:<div>)?<p>${text}</p>`).exec(h);
       expect(found, text).not.toBeNull();
       return found![1]!.split(/\s+/);
     };
     for (const c of ["min-h-0", "flex-1", "overflow-y-auto"]) expect(box("NAV")).toContain(c);
-    expect(box("FOOT")).toContain("border-t");
+    // The edge is there but not painted until the navigation overflows, so it never moves the footer.
+    for (const c of ["border-t", "border-transparent"]) expect(box("FOOT")).toContain(c);
     for (const c of ["flex", "h-full", "min-h-0", "flex-col"]) expect(classesOf(h, "<div")).toContain(c);
   });
 
@@ -244,6 +247,88 @@ describe("Sidebar", () => {
     expect(without).not.toContain("pb-2");
     expect(without).not.toContain("FIND");
     inOrder(without, ["SWITCH", "NAV", "FOOT"]);
+  });
+});
+
+describe("The sidebar's overflow cue", () => {
+  type Box = { scrollHeight: number; clientHeight: number; children: unknown[] };
+  const aBox = (scrollHeight: number, clientHeight: number): Box => ({ scrollHeight, clientHeight, children: [{ name: "content" }] });
+  const asElement = (box: Box) => box as unknown as HTMLElement;
+
+  class FakeObserver {
+    static made: FakeObserver[] = [];
+    observed: unknown[] = [];
+    stopped = false;
+    constructor(readonly onResize: () => void) {
+      FakeObserver.made.push(this);
+    }
+    observe(el: unknown) {
+      this.observed.push(el);
+    }
+    disconnect() {
+      this.stopped = true;
+    }
+  }
+  beforeEach(() => {
+    FakeObserver.made = [];
+  });
+
+  it("a box overflows only when its content is taller than it", () => {
+    expect(isOverflowing(aBox(500, 400))).toBe(true);
+    expect(isOverflowing(aBox(400, 400))).toBe(false);
+    expect(isOverflowing(aBox(300, 400))).toBe(false);
+  });
+
+  it("is told now, and at each change of size of the box or of what it holds, and stops when told to", () => {
+    const box = aBox(300, 400);
+    const told: boolean[] = [];
+    const stop = watchOverflow(asElement(box), (overflowing) => told.push(overflowing), FakeObserver);
+    expect(told).toEqual([false]);
+    const [observer] = FakeObserver.made;
+    expect(observer!.observed).toEqual([box, ...box.children]);
+    box.scrollHeight = 500;
+    observer!.onResize();
+    box.clientHeight = 600;
+    observer!.onResize();
+    expect(told).toEqual([false, true, false]);
+    stop();
+    expect(observer!.stopped).toBe(true);
+  });
+
+  it("paints the edge above the footer only while the navigation overflows, and none when it fits", () => {
+    vi.stubGlobal("ResizeObserver", FakeObserver);
+    try {
+      const mounted = mountWithHooks(Sidebar, { switcher: p("SWITCH"), footer: p("FOOT"), children: p("NAV") }, en);
+      const footer = () => {
+        const found = /<div class="([^"]*)"><p>FOOT<\/p>/.exec(renderToStaticMarkup(mounted.tree));
+        expect(found).not.toBeNull();
+        return found![1]!.split(/\s+/);
+      };
+      // Before anything is measured, and while the navigation fits: no edge.
+      expect(footer()).toContain("border-transparent");
+      const box = aBox(300, 400);
+      const navBox = els(mounted.tree).find((e) => String(e.props.className).includes("overflow-y-auto"));
+      expect(navBox).toBeDefined();
+      (navBox!.props.ref as (el: unknown) => void)(box);
+      mounted.render();
+      expect(footer()).toContain("border-transparent");
+      expect(FakeObserver.made).toHaveLength(1);
+      // The navigation grows past the box (a longer list, a shorter window): the edge shows.
+      box.scrollHeight = 500;
+      FakeObserver.made[0]!.onResize();
+      mounted.render();
+      expect(footer()).toContain("border-t");
+      expect(footer()).not.toContain("border-transparent");
+      // It fits again: the edge is gone.
+      box.scrollHeight = 380;
+      FakeObserver.made[0]!.onResize();
+      mounted.render();
+      expect(footer()).toContain("border-transparent");
+      mounted.unmount();
+      expect(FakeObserver.made[0]!.stopped).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -553,13 +638,33 @@ describe("the admin layout", () => {
     expect(within(h, "PAGE", aside)).toBe(false);
   });
 
-  it("puts the search trigger in the sidebar under the switcher and above the navigation, and not in the top bar", async () => {
+  it("puts the search field in the sidebar under the switcher and above the navigation", async () => {
     const h = html(en, await AdminLayout({ children: p("PAGE") }));
-    expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(1);
-    expect(within(h, "aria-keyshortcuts=", range(h, "<aside", "</aside>"))).toBe(true);
-    expect(within(h, "aria-keyshortcuts=", range(h, "<header", "</header>"))).toBe(false);
-    expect(h.indexOf("aria-keyshortcuts=")).toBeGreaterThan(h.indexOf("203.0.113.10"));
-    expect(h.indexOf("aria-keyshortcuts=")).toBeLessThan(h.indexOf('<nav aria-label="Administration"'));
+    const aside = range(h, "<aside", "</aside>");
+    const at = h.indexOf("aria-keyshortcuts=");
+    expect(at).toBeGreaterThan(aside[0]);
+    expect(at).toBeLessThan(aside[1]);
+    expect(at).toBeGreaterThan(h.indexOf("203.0.113.10"));
+    expect(at).toBeLessThan(h.indexOf('<nav aria-label="Administration"'));
+    // The field is the full-width one, and it is on the page from lg up, where the sidebar is.
+    const field = /<button [^>]*aria-keyshortcuts=[^>]*>/.exec(h)![0];
+    expect(field).toContain("w-full");
+    expect(field).not.toContain("lg:hidden");
+  });
+
+  it("also puts the compact trigger in the top bar, after the crumbs and before the actions, and hides it from lg", async () => {
+    const h = html(en, await AdminLayout({ children: p("PAGE") }));
+    expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(2);
+    const header = range(h, "<header", "</header>");
+    const triggers = [...h.matchAll(/<button [^>]*aria-keyshortcuts=[^>]*>/g)];
+    const bar = triggers.find((t) => t.index > header[0] && t.index < header[1]);
+    expect(bar, "a trigger inside the top bar").toBeDefined();
+    const classes = /class="([^"]*)"/.exec(bar![0])![1]!.split(/\s+/);
+    for (const c of ["size-8.5", "sm:w-70", "lg:hidden"]) expect(classes).toContain(c);
+    expect(classes).not.toContain("w-full");
+    expect(bar!.index).toBeGreaterThan(h.indexOf('<nav aria-label="Breadcrumb"'));
+    expect(bar!.index).toBeLessThan(h.indexOf('data-slot="top-bar-actions"'));
+    expect(bar![0]).toContain(`aria-label="${en.shell.search.label}"`);
   });
 
   it("a header that is not a host name never reaches the markup", async () => {
@@ -594,6 +699,9 @@ describe("the admin layout", () => {
   });
 });
 
+/** The account page as the router serves it: its content inside the shared layout of the customer's pages. */
+const account = async () => CustomerGroupLayout({ children: await AccountPage() });
+
 describe("an administrator who is also a member, on /account", () => {
   const admin = (over: Record<string, unknown> = {}) => ({
     accessToken: "tok",
@@ -617,7 +725,7 @@ describe("an administrator who is also a member, on /account", () => {
   });
 
   it("gets the administrator's frame, one main, and none of the customer's chrome", async () => {
-    const h = html(en, await AccountPage());
+    const h = html(en, await account());
     expect(h).toContain('<nav aria-label="Administration"');
     expect(h).toContain('<nav aria-label="Breadcrumb"');
     expect(h.split(en.account.title)).toHaveLength(2);
@@ -631,7 +739,7 @@ describe("an administrator who is also a member, on /account", () => {
 
   it("is inside the main, and the crumbs say Account", async () => {
     nav.pathname = "/account";
-    const h = html(en, await AccountPage());
+    const h = html(en, await account());
     const main = range(h, "<main", "</main>");
     expect(within(h, en.account.title, main)).toBe(true);
     expect(within(h, 'href="/"', main)).toBe(true);
@@ -643,19 +751,38 @@ describe("an administrator who is also a member, on /account", () => {
     // The customer's frame answers a stale cookie as every other customer page does (the customer context sends it out of a
     // console it has no visit in): it never shows the administrator's frame to an account that is not one.
     session.current = { ...admin({ isServerAdmin: false }), activeConsole: "admin" };
-    await expect(AccountPage()).rejects.toThrow("REDIRECT /admin/sites?support=ended");
+    await expect(account()).rejects.toThrow("REDIRECT /admin/sites?support=ended");
   });
 
   it("keeps its guards: no session goes to login, a temporary password to the change page", async () => {
     session.current = null;
-    await expect(AccountPage()).rejects.toThrow("REDIRECT /login");
+    await expect(account()).rejects.toThrow("REDIRECT /login");
     session.current = admin({ mustChangePassword: true });
-    await expect(AccountPage()).rejects.toThrow("REDIRECT /account/change-password");
+    await expect(account()).rejects.toThrow("REDIRECT /account/change-password");
+  });
+
+  it("the shared layout alone keeps the same guards, whatever page it holds", async () => {
+    session.current = null;
+    await expect(CustomerGroupLayout({ children: p("PAGE") })).rejects.toThrow("REDIRECT /login");
+    session.current = admin({ mustChangePassword: true });
+    await expect(CustomerGroupLayout({ children: p("PAGE") })).rejects.toThrow("REDIRECT /account/change-password");
+  });
+
+  it("an administrator in a support visit gets the visited customer's frame with the banner, and still the administrator's footer", async () => {
+    answer({ ...me, supportAccess: { organizationId: "org_v", organizationName: "Visited Co", expiresAt: "2026-12-07T10:00:00.000Z" } });
+    nav.pathname = "/account";
+    const h = html(en, await account());
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Visited Co"`);
+    expect(h).toContain("Support view: you are seeing the applications of Visited Co until");
+    expect(h).not.toContain('<nav aria-label="Administration"');
+    expect(h).toContain(en.shell.roleAdmin);
+    expect(h).toContain(en.account.title);
+    expect(h.match(/<main/g)).toHaveLength(1);
   });
 
   it("still shows the password form when the account could not be read", async () => {
     fetchUpstream.mockImplementation(async () => ({ ok: false, status: 500, error: {} }));
-    const h = html(en, await AccountPage());
+    const h = html(en, await account());
     expect(h).toContain(en.account.loadError);
     expect(h).toContain(en.account.title);
     expect(h.match(/<main/g)).toHaveLength(1);
@@ -672,7 +799,7 @@ describe("the request reads the account once", () => {
 describe("the old header is gone", () => {
   it("components/layout/header.tsx does not exist and nothing imports it", () => {
     expect(fs.existsSync(path.join(SRC, "components/layout/header.tsx"))).toBe(false);
-    for (const file of ["app/admin/layout.tsx", "app/account/page.tsx"]) expect(source(file)).not.toMatch(/layout\/header/);
+    for (const file of ["app/admin/layout.tsx", "app/(customer)/layout.tsx", "app/(customer)/account/page.tsx"]) expect(source(file)).not.toMatch(/layout\/header/);
   });
 });
 
@@ -694,17 +821,20 @@ describe("the frame files", () => {
     expect(text).not.toContain("dark:");
   });
 
-  it("the layout and the account page write no colour of their own", () => {
-    for (const file of ["app/admin/layout.tsx", "app/account/page.tsx"]) {
+  it("the layouts and the account page write no colour of their own", () => {
+    for (const file of ["app/admin/layout.tsx", "app/(customer)/layout.tsx", "app/(customer)/account/page.tsx"]) {
       const text = source(file);
       expect(text, file).not.toMatch(SHADOW);
       expect(text, file).not.toContain("dark:");
     }
   });
 
-  it("the account page writes no main of its own for the administrator, and imports the layout as a function", () => {
-    const text = source("app/account/page.tsx");
-    expect(text).not.toContain("<SidebarNav");
-    expect(text).toMatch(/AdminLayout\(\{/);
+  it("the account page writes no frame of its own, and the layout of the customer's pages calls the layouts as functions", () => {
+    const page = source("app/(customer)/account/page.tsx");
+    expect(page).not.toContain("<SidebarNav");
+    expect(page).not.toMatch(/AdminLayout|CustomerLayout/);
+    const layout = source("app/(customer)/layout.tsx");
+    expect(layout).toMatch(/AdminLayout\(\{/);
+    expect(layout).toMatch(/CustomerLayout\(\{/);
   });
 });

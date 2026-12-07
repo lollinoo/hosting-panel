@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { CustomerAppLimit } from "@/components/admin/customer-app-limit";
 import { CustomerResourceLimits } from "@/components/admin/customer-resource-limits";
 import { RemoveCustomerButton } from "@/components/admin/remove-customer-dialog";
+import { targetRow, useTargetId } from "@/components/layout/target-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -46,6 +47,7 @@ export function CustomerSiteLimits({
   const m = useMessages();
   const t = m.admin.sites.customers;
   const router = useRouter();
+  const target = useTargetId();
   const keys = useRef<Record<string, string>>({});
   const [editing, setEditing] = useState<SiteLimitCustomer | null>(null);
   const [unlimited, setUnlimited] = useState(false);
@@ -99,7 +101,7 @@ export function CustomerSiteLimits({
           </TableHeader>
           <TableBody>
             {customers.map((c) => (
-              <TableRow key={c.organizationId} id={`customer-${c.organizationId}`}>
+              <TableRow key={c.organizationId} {...targetRow(target, `customer-${c.organizationId}`)}>
                 <TableCell>
                   <div className="font-medium">{c.name}</div>
                   <div className="text-xs text-muted-foreground">{c.ownerEmail}</div>

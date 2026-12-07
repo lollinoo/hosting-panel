@@ -26,7 +26,7 @@ export default async function AppsPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold tracking-tight">{m.apps.list.title}</h1>
+        <h1 className="text-2xl font-bold tracking-tight">{ctx.support ? m.apps.nav : m.apps.list.title}</h1>
         <Button asChild>
           <Link href="/apps/new">{m.apps.list.create}</Link>
         </Button>

@@ -66,7 +66,7 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import AppStackPage from "@/app/apps/[stackId]/page";
+import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
 import { AppTemplateDetail } from "@/components/admin/app-template-detail";
 import { AppTemplateEditor, type AppEditorTarget } from "@/components/admin/app-template-editor";
 import { TemplateCatalog } from "@/components/admin/template-catalog";

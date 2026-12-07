@@ -30,7 +30,7 @@ export interface SearchRecords {
 }
 
 /** The most rows the dialog lists. */
-const RESULT_LIMIT = 30;
+export const RESULT_LIMIT = 30;
 
 /** Text as it is compared: without accents, without case. The spaces stay. */
 export const normalise = (s: string): string => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -44,22 +44,42 @@ function scoreOf(item: SearchItem, query: string): number | null {
   return null;
 }
 
+/** What an empty query lists: the pages and nothing else, so the dialog has something to show before anyone types. */
+export const BLANK_GROUPS: readonly SearchGroup[] = ["pages"];
+
 /**
- * The rows that answer a query, best first. An empty query lists the pages and nothing else, so the dialog has something
- * to show before anyone types. Rows of equal rank keep the order they were given in.
+ * The rows that answer a query, best first, and whether more rows matched than `limit` lets through (`cut`). An empty query
+ * lists the groups in `blank` (the pages, unless a shell asks for more), in the order they were given. Rows of equal rank
+ * keep the order they were given in.
  */
-export function rankItems(items: readonly SearchItem[], query: string, limit = RESULT_LIMIT): SearchItem[] {
+export function rankResult(
+  items: readonly SearchItem[],
+  query: string,
+  limit = RESULT_LIMIT,
+  blank: readonly SearchGroup[] = BLANK_GROUPS,
+): { items: SearchItem[]; cut: boolean } {
   const q = normalise(query).trim();
-  if (q === "") return items.filter((i) => i.group === "pages").slice(0, limit);
+  if (q === "") {
+    const listed = items.filter((i) => blank.includes(i.group));
+    return { items: listed.slice(0, limit), cut: listed.length > limit };
+  }
   const scored: { item: SearchItem; score: number }[] = [];
   for (const item of items) {
     const score = scoreOf(item, q);
     if (score !== null) scored.push({ item, score });
   }
-  return scored
-    .sort((a, b) => a.score - b.score)
-    .slice(0, limit)
-    .map((s) => s.item);
+  return {
+    items: scored
+      .sort((a, b) => a.score - b.score)
+      .slice(0, limit)
+      .map((s) => s.item),
+    cut: scored.length > limit,
+  };
+}
+
+/** The rows of `rankResult`, without the cut. */
+export function rankItems(items: readonly SearchItem[], query: string, limit = RESULT_LIMIT, blank: readonly SearchGroup[] = BLANK_GROUPS): SearchItem[] {
+  return rankResult(items, query, limit, blank).items;
 }
 
 /** The rows in the order of the groups, and in the order they came inside each. */
@@ -137,11 +157,12 @@ export function adminAppStackItems(read: AppStacksRead): SearchRecords {
 
 /**
  * The customer's pages and the applications the layout already read. The notifications page is left out where the
- * sidebar leaves it out (`notifications: false`, a support visit).
+ * sidebar leaves it out (`notifications: false`, a support visit), and the list is "Applications" in a visit (`visit`),
+ * as the sidebar and the path call it, because they are not the visitor's own.
  */
-export function customerSearchItems(m: Messages, apps: readonly AppLink[], options: { notifications?: boolean } = {}): SearchItem[] {
+export function customerSearchItems(m: Messages, apps: readonly AppLink[], options: { notifications?: boolean; visit?: boolean } = {}): SearchItem[] {
   return [
-    page("/apps", m.shell.yourSites, null),
+    page("/apps", options.visit ? m.apps.nav : m.shell.yourSites, null),
     page("/apps/new", m.shell.newSite, null),
     ...(options.notifications === false ? [] : [page("/account/notifications", m.shell.notifications, null)]),
     page("/account", m.shell.account, null),

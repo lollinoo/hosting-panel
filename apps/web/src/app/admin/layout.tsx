@@ -41,6 +41,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           </Sidebar>
         }
         breadcrumb={<AdminBreadcrumb applicationTemplatesAvailable={applicationTemplatesAvailable} />}
+        search={<SearchTrigger variant="compact" className="lg:hidden" />}
       >
         <AlertLine />
         {children}

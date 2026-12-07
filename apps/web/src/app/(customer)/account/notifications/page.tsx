@@ -4,7 +4,6 @@ import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe, fetchServerOrgNotifications } from "@/lib/server-api";
-import { CustomerLayout } from "@/app/sites/customer-layout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 
@@ -12,7 +11,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * A customer's notifications: their own sites only (ADR-0040 N11). A server administrator has the server's
- * page, also during a support visit: the visit does not carry the permission to change a customer's channels.
+ * page, also during a support visit: the visit does not carry the permission to change a customer's channels. The page is
+ * its content only, in the shared layout of the customer's pages, and it answers for its own failed read.
  */
 export default async function AccountNotificationsPage() {
   const session = await getServerSession();
@@ -26,7 +26,7 @@ export default async function AccountNotificationsPage() {
   const orgId = me?.memberships[0]?.organizationId ?? null;
   const settings = orgId ? await fetchServerOrgNotifications(orgId) : null;
 
-  const content = (
+  return (
     <div className="max-w-2xl space-y-6">
       <Link href="/account" className="text-sm text-muted-foreground hover:text-foreground">
         <span aria-hidden>← </span>
@@ -49,7 +49,4 @@ export default async function AccountNotificationsPage() {
       )}
     </div>
   );
-
-  // The page answers for its own failed read, so the layout does not replace it with the load error.
-  return CustomerLayout({ children: content, pageHandlesLoadError: true });
 }
