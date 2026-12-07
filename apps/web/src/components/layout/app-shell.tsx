@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -69,6 +69,11 @@ export function AppShell({
     closeDrawer.current = setOpen;
   });
   useEffect(() => closeWhenWide(window.matchMedia(LG_UP), () => closeDrawer.current(false)), []);
+  // A link to another page closes the drawer through the path, which changes. A link to the page that is already open changes
+  // nothing, so a click on any link inside the content closes it here: one handler, which also covers a link added later.
+  const closeOnLink = (event: MouseEvent<HTMLElement>) => {
+    if ((event.target as Element).closest("a[href]")) setOpen(false);
+  };
   return (
     <>
       <a
@@ -89,7 +94,7 @@ export function AppShell({
                     <Menu aria-hidden />
                   </Button>
                 </SheetTrigger>
-                <SheetContent>
+                <SheetContent onClick={closeOnLink}>
                   <SheetTitle className="sr-only">{m.shell.navigation}</SheetTitle>
                   {sidebar}
                 </SheetContent>

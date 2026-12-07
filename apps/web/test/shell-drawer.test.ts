@@ -26,13 +26,13 @@ vi.mock("@/components/ui/sheet", async () => {
   return {
     Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) => h("div", { "data-sheet": open ? "open" : "closed" }, children),
     SheetTrigger: ({ children }: { children?: ReactNode }) => children,
-    SheetContent: ({ children }: { children?: ReactNode }) => h("div", { "data-sheet-content": "" }, children),
+    SheetContent: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) => h("div", { "data-sheet-content": "", onClick }, children),
     SheetTitle: ({ className, children }: { className?: string; children?: ReactNode }) => h("h2", { className }, children),
   };
 });
 
 import { AppShell, closeWhenWide, useRouteBoundOpen } from "@/components/layout/app-shell";
-import { Sheet } from "@/components/ui/sheet";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
 
 const SRC = path.resolve(__dirname, "../src");
 const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
@@ -311,6 +311,53 @@ describe("the drawer closes when the window reaches lg", () => {
   });
 });
 
+describe("the drawer closes on a click on any link in it", () => {
+  /** What a click on an element looks like to the handler: `closest` answers for the selectors the element is inside of. */
+  const clickOn = (inside: string[]) => ({
+    target: { closest: (selector: string) => (inside.includes(selector) ? {} : null) },
+  });
+  const mountOpen = () => {
+    nav.pathname = "/admin/health";
+    return callHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en, { 0: "/admin/health" });
+  };
+  const contentOf = (tree: ReturnType<typeof mountOpen>["tree"]) => els(tree).find((e) => e.type === SheetContent)!;
+
+  afterEach(() => {
+    nav.pathname = "/admin/health";
+  });
+
+  it("has one click handler, on the content of the sheet", () => {
+    const { tree } = mountOpen();
+    expect(typeof contentOf(tree).props.onClick).toBe("function");
+    expect(els(tree).filter((e) => e.type === SheetContent)).toHaveLength(1);
+  });
+
+  it("closes when the click is on a link (an a with an href), or on something inside one", () => {
+    const run = mountOpen();
+    (contentOf(run.tree).props.onClick as (event: unknown) => void)(clickOn(["a[href]"]));
+    expect(run.sets).toEqual([null]);
+  });
+
+  it("closes for a link to the page that is already open, which a change of path would never close", () => {
+    // The path is the one the drawer was opened on: the route-bound state has nothing to react to, so the click must close it.
+    const run = mountOpen();
+    expect(els(run.tree).find((e) => e.type === Sheet)!.props.open).toBe(true);
+    (contentOf(run.tree).props.onClick as (event: unknown) => void)(clickOn(["a[href]"]));
+    expect(run.sets).toEqual([null]);
+  });
+
+  it("stays open for a click that is not on a link: a button, the search field, the padding", () => {
+    const run = mountOpen();
+    for (const inside of [[], ["button"], ["input"]]) (contentOf(run.tree).props.onClick as (event: unknown) => void)(clickOn(inside));
+    expect(run.sets).toEqual([]);
+  });
+
+  it("asks for a link by its href, so an anchor that is not a link does not count", () => {
+    const text = source("components/layout/app-shell.tsx");
+    expect(text).toContain('closest("a[href]")');
+  });
+});
+
 describe("the shell's drawer after a way back to the page it was opened on", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -364,6 +411,12 @@ describe("the sheet's recipe", () => {
   it("makes the overlay the overlay token, hidden from lg", () => {
     const overlay = classNameOf("Overlay");
     for (const c of ["fixed", "inset-0", "z-50", "bg-overlay", "lg:hidden"]) expect(overlay, c).toContain(c);
+  });
+
+  it("gives the overlay the panel's 200 ms, and only when motion is welcome", () => {
+    expect(classNameOf("Overlay")).toContain("motion-safe:duration-200");
+    expect(classNameOf("Overlay")).not.toContain("duration-200");
+    expect(classNameOf("Content")).toContain("duration-200");
   });
 
   it("moves only under prefers-reduced-motion: no-preference", () => {
