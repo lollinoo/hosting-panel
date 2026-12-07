@@ -156,7 +156,7 @@ describe("the page", () => {
   it("renders the form for an administrator, with the brief's words in both languages", async () => {
     const words = {
       en: ["Branding", "Panel name", "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.", "Accent colour", "Blue (default)", "Teal", "Violet", "Rose", "Light", "Dark", "Save"],
-      it: ["Marchio", "Nome del pannello", "Compare nella scheda del browser e nelle pagine di accesso; le sue iniziali segnano la barra laterale. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
+      it: ["Marchio", "Nome del pannello", "Compare nella scheda del browser e nelle pagine di accesso; nella barra laterale compaiono le sue iniziali. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
     };
     for (const [code, m] of locales) {
       locale.current = code;
@@ -625,7 +625,7 @@ describe("the copy", () => {
       "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.",
     );
     expect(itMsgs.admin.branding.nameHelp).toBe(
-      "Compare nella scheda del browser e nelle pagine di accesso; le sue iniziali segnano la barra laterale. Fino a 40 caratteri.",
+      "Compare nella scheda del browser e nelle pagine di accesso; nella barra laterale compaiono le sue iniziali. Fino a 40 caratteri.",
     );
   });
 

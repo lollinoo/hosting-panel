@@ -1511,7 +1511,7 @@ export const it = {
       subtitle: "Dai un nome al pannello e scegli il suo colore d'accento. Entrambi compaiono in ogni pagina, comprese quelle di accesso.",
       settingsTitle: "Nome e colore",
       nameLabel: "Nome del pannello",
-      nameHelp: "Compare nella scheda del browser e nelle pagine di accesso; le sue iniziali segnano la barra laterale. Fino a 40 caratteri.",
+      nameHelp: "Compare nella scheda del browser e nelle pagine di accesso; nella barra laterale compaiono le sue iniziali. Fino a 40 caratteri.",
       nameErrors: {
         required: "Inserisci un nome per il pannello.",
         tooLong: "Il nome può avere al massimo {max} caratteri.",
