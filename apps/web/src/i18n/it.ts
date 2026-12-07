@@ -133,6 +133,7 @@ export const it = {
       empty: "Nessun risultato",
       loading: "Caricamento...",
       recordsError: "Alcuni dati non sono stati caricati.",
+      capNote: "Sono mostrati solo i primi {count} risultati. Scrivi di più per restringere l'elenco.",
       groups: { pages: "Pagine", applications: "Applicazioni", customers: "Clienti", users: "Utenti" },
     },
     switcher: {
@@ -3490,7 +3491,8 @@ export const it = {
       },
       editor: {
         source: "Sorgente del modello",
-        sourceHint: "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB.",
+        sourceHint:
+          "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
         syntaxOk: "Sintassi corretta.",
         tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",

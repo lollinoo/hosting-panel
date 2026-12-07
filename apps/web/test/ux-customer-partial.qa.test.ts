@@ -38,8 +38,8 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 import { en } from "@/i18n/en";
 import { format } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
-import AppsPage from "@/app/apps/page";
-import NewAppPage from "@/app/apps/new/page";
+import AppsPage from "@/app/(customer)/apps/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
 import { CustomerLayout } from "@/app/sites/customer-layout";
 
 const NOW = "2026-11-22T10:00:00.000Z";

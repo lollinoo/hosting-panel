@@ -6,8 +6,11 @@ import { Search } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { Kbd } from "@/components/ui/kbd";
+import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { byGroup, isSearchShortcut, nextActive, rankItems, type SearchItem, type SearchRecords } from "./search-index";
+import { cn } from "@/lib/utils";
+import { announceTarget } from "./target-row";
+import { BLANK_GROUPS, byGroup, isSearchShortcut, nextActive, rankResult, RESULT_LIMIT, type SearchGroup, type SearchItem, type SearchRecords } from "./search-index";
 
 /** The id of a row of the list: the input names the active one by it. */
 export const optionId = (listId: string, index: number): string => `${listId}-option-${index}`;
@@ -47,9 +50,10 @@ const TRIGGER_VARIANT = {
 
 /**
  * The button that opens the search. `field` is the administrator's, a full-width field in the sidebar; `compact` is the
- * customer's, an icon button that becomes a 280 px field from `sm`, with its word and its shortcut only there.
+ * customer's, an icon button that becomes a 280 px field from `sm`, with its word and its shortcut only there. The
+ * administrator's top bar holds a `compact` one too, with `lg:hidden` in `className`, for the widths where the sidebar is a drawer.
  */
-export function SearchTrigger({ variant = "field" }: { variant?: "field" | "compact" }) {
+export function SearchTrigger({ variant = "field", className }: { variant?: "field" | "compact"; className?: string }) {
   const m = useMessages();
   const { openSearch } = useSearch();
   const compact = variant === "compact";
@@ -59,7 +63,7 @@ export function SearchTrigger({ variant = "field" }: { variant?: "field" | "comp
       aria-label={m.shell.search.label}
       aria-keyshortcuts="Control+K Meta+K"
       onClick={() => openSearch()}
-      className={`${TRIGGER_VARIANT[variant]} ${TRIGGER_BASE}`}
+      className={cn(TRIGGER_VARIANT[variant], TRIGGER_BASE, className)}
     >
       <Search aria-hidden="true" className="size-4 shrink-0" />
       <span className={compact ? "hidden truncate sm:inline" : "truncate"}>{m.shell.search.placeholder}</span>
@@ -76,6 +80,8 @@ interface SearchPanelProps {
   active: number;
   loading: boolean;
   failed: boolean;
+  /** The list was cut at the limit: more rows matched than it holds. */
+  cut?: boolean;
   listId: string;
   onQuery: (query: string) => void;
   onKey: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
@@ -84,9 +90,16 @@ interface SearchPanelProps {
 }
 
 /** The inside of the dialog: the field, what is loading or failed, and the rows under their group. */
-export function SearchPanel({ items, query, active, loading, failed, listId, onQuery, onKey, onPick, onHover }: SearchPanelProps) {
+export function SearchPanel({ items, query, active, loading, failed, cut = false, listId, onQuery, onKey, onPick, onHover }: SearchPanelProps) {
   const m = useMessages();
   const t = m.shell.search;
+  // The last line of a list that was cut: it says so and asks for more typing. It is the live region's text and a plain line, not a row.
+  const capNote = !loading && cut && items.length !== 0 ? format(t.capNote, { count: RESULT_LIMIT }) : "";
+  // The panel mounts when the dialog opens, and its list can already be loading, empty or cut at that first render (a blank query
+  // lists more than the limit). A live region inserted with its text is often not announced (WCAG 4.1.3), so the region mounts
+  // empty and takes its text in the first effect, which is a change inside a region that is already there.
+  const [announce, setAnnounce] = useState(false);
+  useEffect(() => setAnnounce(true), []);
   const current = items[active];
   // The rows come in the order of their groups, so a group is a run of rows with the same one.
   const runs: { group: SearchItem["group"]; rows: { item: SearchItem; index: number }[] }[] = [];
@@ -113,9 +126,9 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
         onKeyDown={onKey}
         className={`${FIELD_FOCUS} h-11 w-full border-b bg-transparent pl-4 pr-12 text-base md:text-body`}
       />
-      {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. */}
+      {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. It is empty until the first effect. */}
       <div role="status" className="sr-only">
-        {loading ? t.loading : items.length === 0 ? t.empty : ""}
+        {!announce ? "" : loading ? t.loading : items.length === 0 ? t.empty : capNote}
       </div>
       {loading ? (
         <div aria-hidden="true" className="px-4 py-2 text-body text-muted-2">
@@ -155,6 +168,11 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
           {t.empty}
         </div>
       ) : null}
+      {capNote !== "" ? (
+        <div aria-hidden="true" className="border-t px-4 py-2 text-caption text-muted-2">
+          {capNote}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -167,9 +185,20 @@ type LoadRecords = () => Promise<SearchRecords>;
  * at a later open after a failure (unless the read says another one would fail the same, see `SearchRecords`), and again at
  * the open after it is given another function, which is how a refresh of the layout says that the records may have changed.
  * The rows of an earlier read stay in the list while the next one runs. The customer's has none: the pages and the
- * applications its layout read are all it needs.
+ * applications its layout read are all it needs. `blankGroups` are the groups an empty query lists: the pages, unless the shell
+ * asks for more (the customer's lists their own applications too).
  */
-export function SearchProvider({ items, loadRecords, children }: { items: readonly SearchItem[]; loadRecords?: LoadRecords; children: ReactNode }) {
+export function SearchProvider({
+  items,
+  loadRecords,
+  blankGroups = BLANK_GROUPS,
+  children,
+}: {
+  items: readonly SearchItem[];
+  loadRecords?: LoadRecords;
+  blankGroups?: readonly SearchGroup[];
+  children: ReactNode;
+}) {
   const m = useMessages();
   const router = useRouter();
   const listId = useId();
@@ -225,11 +254,13 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
     return () => window.removeEventListener("keydown", handler);
   }, [show]);
 
-  const shown = useMemo(() => byGroup(rankItems([...items, ...(records?.items ?? [])], query)), [items, records, query]);
+  const ranked = useMemo(() => rankResult([...items, ...(records?.items ?? [])], query, RESULT_LIMIT, blankGroups), [items, records, query, blankGroups]);
+  const shown = useMemo(() => byGroup(ranked.items), [ranked]);
   const row = shown.length === 0 ? -1 : Math.min(active, shown.length - 1);
 
   const pick = (item: SearchItem) => {
     router.push(item.href);
+    announceTarget(window, item.href);
     for (const listener of [...pickListeners.current]) listener();
     close();
   };
@@ -283,6 +314,7 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
             active={row}
             loading={loading}
             failed={!loading && (records?.failed ?? false)}
+            cut={ranked.cut}
             listId={listId}
             onQuery={(next) => {
               setQuery(next);

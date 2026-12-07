@@ -43,6 +43,19 @@ describe("ApprovedStackPlanSchema: the fixture", () => {
   });
 });
 
+describe("ApprovedStackPlanSchema: the shell name rule of a plan already approved (issue #457)", () => {
+  it.each([
+    ["bash5", ["bash5", "serve"]],
+    ["a static build of busybox", ["/bin/busybox.static", "httpd"]],
+    ["sh.exe as a later item", ["timeout", "5", "sh.exe"]],
+    ["a shell the old list lacked", ["pwsh", "-File", "x"]],
+  ])("still reads %s as an argument, in the approved and in the stored reading: only a source written now is refused it", (_name, argv) => {
+    const plan = variant((_, __, app) => void (app.argv = argv));
+    expect(pathsOf(plan)).toEqual([]);
+    expect(StoredStackPlanSchema.safeParse(plan).success).toBe(true);
+  });
+});
+
 describe("ApprovedStackPlanSchema: ids", () => {
   it("accepts foreign organisation and allocation ids in UUID form", () => {
     const plan = variant((p) => {

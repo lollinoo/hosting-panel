@@ -5,14 +5,16 @@ import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe } from "@/lib/server-api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import AdminLayout from "@/app/admin/layout";
-import { CustomerLayout } from "@/app/sites/customer-layout";
 import { AccountPasswordCard } from "@/components/account/password-form";
 import { TotpCard } from "@/components/account/totp-card";
 import { LanguageSwitch } from "@/components/shared/language-switch";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * The account page: its content only. The frame is the shared layout of the customer's pages (`../layout.tsx`), the
+ * administrator's or the customer's by the person, and it answers for this page's own failed read of /v1/me.
+ */
 export default async function AccountPage() {
   const session = await getServerSession();
   if (!session) redirect("/login");
@@ -21,7 +23,7 @@ export default async function AccountPage() {
   const me = await fetchServerMe();
   const m = getMessages(await getRequestLocale());
 
-  const content = (
+  return (
     <div className="max-w-2xl space-y-6">
       <Link href="/" className="text-sm text-muted-foreground hover:text-foreground">
         <span aria-hidden>← </span>
@@ -58,12 +60,4 @@ export default async function AccountPage() {
       </Card>
     </div>
   );
-
-  // An administrator's account is the administrator's frame, chosen by the account alone: a stale console cookie on a
-  // customer's session does not give it. The layout is called as a function, so its guards and its reads run here too.
-  if (session.user.isServerAdmin) return AdminLayout({ children: content });
-
-  // A customer's account is the customer's frame. The account does not depend on the customer's applications, so the page keeps
-  // rendering, and answers for its own failed read of /v1/me, when the layout's read failed.
-  return CustomerLayout({ children: content, pageHandlesLoadError: true });
 }

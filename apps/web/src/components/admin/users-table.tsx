@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import type { AdminUserDto } from "@hosting-panel/contracts";
+import { targetRow, useTargetId } from "@/components/layout/target-row";
 import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,6 +34,7 @@ export function UsersTable({
   const m = useMessages();
   const t = m.admin.users;
   const router = useRouter();
+  const target = useTargetId();
   const [pending, setPending] = React.useState<Pending | null>(null);
   const [temp, setTemp] = React.useState<{ password: string; who: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -115,7 +117,7 @@ export function UsersTable({
               const isCustomer = u.role === "customer";
               const isOtherAdmin = !isCustomer && u.id !== currentUserId;
               return (
-                <TableRow key={u.id} id={`user-${u.id}`}>
+                <TableRow key={u.id} {...targetRow(target, `user-${u.id}`)}>
                   <TableCell>
                     <div className="font-medium">{u.name}</div>
                     <div className="text-xs text-muted-foreground">{u.email}</div>

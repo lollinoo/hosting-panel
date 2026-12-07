@@ -53,13 +53,13 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import { initials } from "@/lib/initials";
-import AppsLayout from "@/app/apps/layout";
+import CustomerGroupLayout from "@/app/(customer)/layout";
 import SitesLayout from "@/app/sites/layout";
 import { CustomerLayout } from "@/app/sites/customer-layout";
-import AppsPage from "@/app/apps/page";
-import NewAppPage from "@/app/apps/new/page";
-import AppWizardPage from "@/app/apps/new/[templateId]/page";
-import AppStackPage from "@/app/apps/[stackId]/page";
+import AppsPage from "@/app/(customer)/apps/page";
+import NewAppPage from "@/app/(customer)/apps/new/page";
+import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
+import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG_A = "org_a1";
@@ -128,7 +128,8 @@ const hrefs = (h: string) => [...h.matchAll(/<a[^>]*href="([^"]*)"[^>]*>/g)].map
 const content = (h: string) => hrefs(h).filter((x) => x !== "#main" && x !== "/apps" && x !== "/account" && x !== "/account/notifications");
 /** The first link to the list of applications: the sidebar's row (or its way back), whole. */
 const firstApps = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0];
-const entry = (h: string, labels = en) => firstApps(h)?.replace(/<[^>]*>/g, "") === labels.shell.yourSites;
+/** Whether the entry reads as it should: «Your applications», and «Applications» during a support visit (the list is the customer's, not the person's). */
+const entry = (h: string, labels = en, inVisit = false) => firstApps(h)?.replace(/<[^>]*>/g, "") === (inVisit ? labels.apps.nav : labels.shell.yourSites);
 /** What the switcher says: the visited customer in a visit, else the first membership's customer, else the product's name. */
 const nameIn = (cell: Cell) => (cell === customer ? meOf().memberships[0]?.organizationName : visit.organizationName) || en.shell.productName;
 /** The switcher's mark is hidden from assistive technology and is not inside a link (it was the logo, a link home, before). */
@@ -216,7 +217,7 @@ describe("the harness can see a read (controls: flag on, customer)", () => {
 describe.each([
   ["CustomerLayout", (children: ReactNode) => CustomerLayout({ children })],
   ["SitesLayout", (children: ReactNode) => SitesLayout({ children })],
-  ["AppsLayout", (children: ReactNode) => AppsLayout({ children })],
+  ["CustomerGroupLayout", (children: ReactNode) => CustomerGroupLayout({ children })],
 ])("%s with the flag off or in a support visit", (_name, layout) => {
   it.each(cells)("%s → no application read, no notice, the entry leads to /apps and the switcher's mark is no link, the switcher lists WordPress only", async (_label, { cell, caps }) => {
     cell.setup(caps);
@@ -232,7 +233,7 @@ describe.each([
     expect(h).toContain("<p>child-page</p>");
     expect(h).not.toContain(en.shell.loadErrorTitle);
     expect(markIsNotALink(h, nameIn(cell))).toBe(true);
-    expect(entry(h)).toBe(true);
+    expect(entry(h, en, inVisit)).toBe(true);
     // the breadcrumb's last crumb is current too: the row is checked on its own opening tag
     expect(firstApps(h)!.match(/^<a[^>]*>/)![0]).toContain('aria-current="page"');
     // the switcher: the one WordPress site, then «New application»; no stack link, no other address
@@ -279,11 +280,11 @@ describe.each([
 });
 
 describe("the layout in Italian, flag off and in a visit", () => {
-  it.each(cells.filter(([, x]) => x.caps === undefined || x.caps.applicationStacksAvailable !== true))("%s → «Le tue applicazioni», no notice text", async (_label, { cell, caps }) => {
+  it.each(cells.filter(([, x]) => x.caps === undefined || x.caps.applicationStacksAvailable !== true))("%s → «Le tue applicazioni» («Applicazioni» in a visit), no notice text", async (_label, { cell, caps }) => {
     nav.lang = "it";
     cell.setup(caps);
     const h = html(await CustomerLayout({ children: null }), "it");
-    expect(entry(h, itMsgs)).toBe(true);
+    expect(entry(h, itMsgs, cell !== customer)).toBe(true);
     for (const t of noticeTexts(itMsgs)) expect(h).not.toContain(t);
     expect(h).toContain(itMsgs.shell.newSite);
     expect(appReads()).toEqual([]);
@@ -300,7 +301,8 @@ describe("/apps with the flag off or in a support visit", () => {
     expect(h).not.toContain(BAIT_STACK);
     expect(h).not.toContain(en.apps.list.partial);
     expect(h).not.toContain(en.shell.loadErrorTitle);
-    expect(h).toContain(`>${en.apps.list.title}</h1>`);
+    // a visit is to the customer's applications, not "yours": the title reads «Applications» there, as the sidebar does
+    expect(h).toContain(`>${cell === customer ? en.apps.list.title : en.apps.nav}</h1>`);
     expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.list.create}</a>`));
     expect(content(h)).toEqual(["/apps/new", "/sites/s1"]);
     expect(h).toContain("blog.example.test");

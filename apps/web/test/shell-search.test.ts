@@ -11,7 +11,7 @@ import type { AppLink } from "@/components/app-stacks/app-stack-view";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { keyToInput } from "@/lib/terminal-session";
-import type { Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -33,11 +33,14 @@ import {
   nextActive,
   normalise,
   rankItems,
+  rankResult,
+  RESULT_LIMIT,
   type SearchItem,
   type SearchRecords,
 } from "@/components/layout/search-index";
 import { optionId, SearchPanel, SearchProvider, SearchTrigger, searchShortcutHandler, useSearch } from "@/components/layout/search";
 import { adminNavGroups } from "@/components/layout/sidebar-nav";
+import { TARGET_EVENT } from "@/components/layout/target-row";
 
 const SRC = path.resolve(__dirname, "../src");
 const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
@@ -98,6 +101,18 @@ describe("rankItems", () => {
     expect(rankItems([shop, ...pages, furniture], "   ")).toEqual(pages);
   });
 
+  it("gives the groups it is told to for a blank query, pages first as they were given, and still never a customer or a user", () => {
+    const [p1, p2] = [item("p1", "Home", "pages"), item("p2", "Account", "pages")];
+    const [a1, a2] = [item("a1", "Blog", "applications"), item("a2", "Shop", "applications")];
+    const rest = [item("c1", "Furniture", "customers"), item("u1", "Maria", "users")];
+    expect(rankItems([p1, p2, a1, a2, ...rest], "", 30, ["pages", "applications"])).toEqual([p1, p2, a1, a2]);
+    expect(rankItems([p1, p2, a1, a2, ...rest], "  ", 30, ["pages", "applications"])).toEqual([p1, p2, a1, a2]);
+    // The cut applies to them as to the pages, and a typed query is not changed by the groups a blank one lists.
+    expect(rankItems([p1, p2, a1, a2], "", 3, ["pages", "applications"])).toEqual([p1, p2, a1]);
+    expect(rankItems([p1, a1, a2], "shop", 30, ["pages", "applications"])).toEqual([a2]);
+    expect(rankItems([p1, p2, a1, a2], "")).toEqual([p1, p2]);
+  });
+
   it("caps the result at the limit, and the pages of a blank query too", () => {
     const many = Array.from({ length: 40 }, (_, i) => item(`a${i}`, `Shop ${i}`, "applications"));
     expect(rankItems(many, "shop")).toHaveLength(30);
@@ -116,6 +131,30 @@ describe("rankItems", () => {
   it("finds nothing for text it does not contain, and takes a null detail as no text", () => {
     expect(rankItems(all, "zzz")).toEqual([]);
     expect(rankItems([backups], "null")).toEqual([]);
+  });
+});
+
+describe("rankResult", () => {
+  const apps = (n: number) => Array.from({ length: n }, (_, i) => item(`a${i}`, `Shop ${i}`, "applications"));
+
+  it("says the list was cut only when more rows matched than the limit allows, and the limit is 30", () => {
+    expect(RESULT_LIMIT).toBe(30);
+    expect(rankResult(apps(31), "shop")).toMatchObject({ cut: true });
+    expect(rankResult(apps(31), "shop").items).toHaveLength(30);
+    expect(rankResult(apps(30), "shop")).toMatchObject({ cut: false });
+    expect(rankResult(apps(3), "shop")).toMatchObject({ cut: false });
+    expect(rankResult(apps(40), "zzz")).toEqual({ items: [], cut: false });
+    expect(rankResult(apps(8), "shop", 5)).toMatchObject({ cut: true });
+  });
+
+  it("says it for a blank query too, where the groups it lists are more than the limit, and gives the same rows as rankItems", () => {
+    const pages = Array.from({ length: 31 }, (_, i) => item(`p${i}`, `Page ${i}`, "pages"));
+    expect(rankResult(pages, "")).toMatchObject({ cut: true });
+    expect(rankResult([...pages.slice(0, 5), ...apps(26)], "", 30, ["pages", "applications"])).toMatchObject({ cut: true });
+    expect(rankResult([...pages.slice(0, 5), ...apps(25)], "", 30, ["pages", "applications"])).toMatchObject({ cut: false });
+    // Applications are not what a blank administrator query lists, so they do not make it cut.
+    expect(rankResult([...pages.slice(0, 5), ...apps(60)], "")).toMatchObject({ cut: false });
+    expect(rankResult(apps(40), "shop").items).toEqual(rankItems(apps(40), "shop"));
   });
 });
 
@@ -336,6 +375,17 @@ describe("customerSearchItems", () => {
     expect(visit).toHaveLength(items.length - 1);
   });
 
+  it("names the list «Applications» in a support visit, as the sidebar and the path do, and «Your applications» otherwise", () => {
+    const label = (m: Messages, visit?: boolean) => customerSearchItems(m, apps, { visit })[0]!;
+    expect(label(en, true)).toEqual({ id: "page:/apps", label: en.apps.nav, detail: null, href: "/apps", group: "pages" });
+    expect(label(en, false).label).toBe(en.shell.yourSites);
+    expect(label(en).label).toBe(en.shell.yourSites);
+    expect(label(itMsgs, true).label).toBe(itMsgs.apps.nav);
+    expect(label(itMsgs, false).label).toBe(itMsgs.shell.yourSites);
+    // Only that row is renamed: the same rows, in the same order, with the same addresses.
+    expect(customerSearchItems(en, apps, { visit: true }).map((i) => i.href)).toEqual(items.map((i) => i.href));
+  });
+
   it("is empty of applications when there are none, and speaks the language it is given", () => {
     expect(customerSearchItems(en, [])).toHaveLength(4);
     expect(customerSearchItems(itMsgs, []).map((i) => i.label)).toContain(itMsgs.shell.yourSites);
@@ -497,7 +547,14 @@ function panelProps(over: Record<string, unknown> = {}) {
 }
 
 describe("SearchPanel", () => {
-  const panel = (over: Record<string, unknown> = {}, m: Messages = en) => html(m, createElement(SearchPanel, panelProps(over)));
+  type PanelProps = Parameters<typeof SearchPanel>[0];
+  const mountPanel = (over: Record<string, unknown> = {}, m: Messages = en) => mountWithHooks(SearchPanel as (p: PanelProps) => ReactNode, panelProps(over), m);
+  /** The panel once its first effect has run, which is what a person has a moment after the dialog opens. */
+  const panel = (over: Record<string, unknown> = {}, m: Messages = en) => {
+    const mounted = mountPanel(over, m);
+    mounted.render();
+    return html(m, mounted.tree);
+  };
   const inputTag = (h: string) => /<input [^>]*>/.exec(h)![0];
   const listboxTag = (h: string) => /<div [^>]*role="listbox"[^>]*>/.exec(h)![0];
 
@@ -588,11 +645,91 @@ describe("SearchPanel", () => {
     expect(h).not.toContain(en.shell.search.empty);
   });
 
+  it("mounts the status region empty and fills it in the first effect, so a list that is loading, empty or cut from its first render is still announced", () => {
+    for (const over of [{ loading: true }, { cut: true }, { items: [], active: -1 }]) {
+      const mounted = mountPanel(over);
+      expect(statusOf(html(en, mounted.tree)).text, `first render ${JSON.stringify(over)}`).toBe("");
+      mounted.render();
+      expect(statusOf(html(en, mounted.tree)).text, `after the effect ${JSON.stringify(over)}`).not.toBe("");
+      mounted.unmount();
+    }
+  });
+
+  it("writes the region empty in the markup the server writes, where no effect runs, and keeps the one region", () => {
+    const h = html(en, createElement(SearchPanel, panelProps({ cut: true })));
+    expect(statusOf(h).text).toBe("");
+    expect(statusOf(h).classes).toContain("sr-only");
+    // The visible line is plain text for the eye, and is there from the first render.
+    expect(h).toContain(format(en.shell.search.capNote, { count: 30 }));
+  });
+
+  it("changes the text of the same region afterwards: cut, then loading, then Nothing found", () => {
+    const mounted = mountPanel({ cut: true });
+    mounted.render();
+    const note = format(en.shell.search.capNote, { count: 30 });
+    expect(statusOf(html(en, mounted.tree)).text).toBe(note);
+    mounted.setProps(panelProps({ cut: true, loading: true }));
+    mounted.render();
+    expect(statusOf(html(en, mounted.tree)).text).toBe(en.shell.search.loading);
+    mounted.setProps(panelProps({ items: [], active: -1 }));
+    mounted.render();
+    expect(statusOf(html(en, mounted.tree)).text).toBe(en.shell.search.empty);
+  });
+
   it("keeps the status region, empty, while the rows are listed", () => {
     const status = statusOf(panel());
     expect(status.text).toBe("");
     expect(status.classes).toContain("sr-only");
     expect(statusOf(panel({ failed: true })).text).toBe("");
+  });
+
+  // The last line of the list when it was cut at 30 rows: it says so and asks for more typing. It is text under the listbox, not
+  // a row of it, so the arrow keys and a screen reader's option count never meet it; the live region says it once.
+  it("ends a cut list with a muted line that says only the first 30 are shown, and is not an option", () => {
+    const h = panel({ cut: true });
+    const note = format(en.shell.search.capNote, { count: 30 });
+    expect(note).toContain("30");
+    // The status region (sr-only) holds the same words first; the visible line is the last one.
+    const at = h.lastIndexOf(`>${note}</div>`);
+    expect(at, "the visible line").toBeGreaterThan(h.indexOf(`>${note}</div>`));
+    const open = h.lastIndexOf("<div ", at);
+    const attrs = attrsOf(h.slice(open, at + 1));
+    expect(attrs["aria-hidden"]).toBe("true");
+    expect(attrs.role).toBeUndefined();
+    expect(attrs.class!.split(/\s+/)).toEqual(expect.arrayContaining(["text-caption", "text-muted-2"]));
+    expect(h.match(/role="option"/g)).toHaveLength(3);
+    // It follows the whole list, so it is the last line, and it is not inside the listbox.
+    expect(open).toBeGreaterThan(h.lastIndexOf('role="option"'));
+    expect(h.endsWith(`>${note}</div></div>`)).toBe(true);
+    const listbox = h.indexOf('role="listbox"');
+    const before = h.slice(listbox, open);
+    expect(before.match(/<\/div>/g)!.length, "the listbox is closed before the note").toBe(before.match(/<div/g)!.length + 1);
+  });
+
+  it("says the cut once to a screen reader: in its one status region, with the visible line hidden from it", () => {
+    const h = panel({ cut: true });
+    const note = format(en.shell.search.capNote, { count: 30 });
+    expect(statusOf(h).text).toBe(note);
+    expect(h.split(note)).toHaveLength(3);
+    expect(h.match(/role="status"/g)).toHaveLength(1);
+    expect(h.match(/role="alert"/g)).toBeNull();
+    expect(statusOf(panel({ cut: true, loading: true })).text).toBe(en.shell.search.loading);
+    expect(panel({ cut: true, loading: true })).not.toContain(note);
+  });
+
+  it("says nothing of a cut for a list that was not, and has no note for no rows", () => {
+    expect(panel()).not.toContain(en.shell.search.capNote.slice(0, 12));
+    expect(panel({ cut: false })).toBe(panel());
+    expect(statusOf(panel({ cut: true, items: [], active: -1 })).text).toBe(en.shell.search.empty);
+    expect(panel({ cut: true, items: [], active: -1 })).not.toContain(format(en.shell.search.capNote, { count: 30 }));
+  });
+
+  it("writes the note in Italian, with the same count", () => {
+    const h = panel({ cut: true }, itMsgs);
+    const note = format(itMsgs.shell.search.capNote, { count: 30 });
+    expect(note).toContain("30");
+    expect(note).not.toBe(format(en.shell.search.capNote, { count: 30 }));
+    expect(statusOf(h).text).toBe(note);
   });
 
   it("says what could not be loaded, as an alert, and still lists the pages", () => {
@@ -702,6 +839,12 @@ describe("SearchTrigger", () => {
     expect(h).toContain(`aria-label="${en.shell.search.label}"`);
   });
 
+  it("takes a className that goes on top of the variant's own, so the administrator's top bar can hide its copy from lg", () => {
+    const h = html(en, createElement(SearchProvider, { items: [], children: createElement(SearchTrigger, { variant: "compact", className: "lg:hidden" }) }));
+    const classes = attrsOf(/<button [^>]*>/.exec(h)![0]).class!.split(/\s+/);
+    expect(classes).toEqual(expect.arrayContaining(["lg:hidden", "inline-flex", "size-8.5", "sm:w-70", "border-input"]));
+  });
+
   it("draws the search icon hidden from assistive technology, and speaks Italian", () => {
     const h = trigger("field", itMsgs);
     const svg = attrsOf(/<svg [^>]*>/.exec(h)![0]);
@@ -726,7 +869,7 @@ describe("SearchTrigger", () => {
 });
 
 describe("SearchProvider", () => {
-  const win = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const win = { addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() };
   type Props = Parameters<typeof SearchProvider>[0];
   const PAGES = [item("p1", "Backups", "pages", "Services"), item("p2", "Health", "pages")];
   const RECORDS = [item("a1", "Shop Example", "applications"), item("c1", "Example Furniture", "customers", "owner@example.com"), item("a2", "Wiki", "applications", "example.com")];
@@ -754,6 +897,7 @@ describe("SearchProvider", () => {
   beforeEach(() => {
     win.addEventListener.mockReset();
     win.removeEventListener.mockReset();
+    win.dispatchEvent.mockReset();
     router.push.mockReset();
     vi.stubGlobal("window", win);
   });
@@ -995,6 +1139,38 @@ describe("SearchProvider", () => {
     expect(m.panel().loading).toBe(false);
   });
 
+  it("lists the groups it is given for a blank query, and again once the query is cleared", () => {
+    const own = [item("a1", "Blog", "applications", "WordPress"), item("a2", "Notes", "applications")];
+    const m = mount({ items: [...PAGES, ...own], blankGroups: ["pages", "applications"] });
+    m.open();
+    expect(m.panel().items).toEqual([...PAGES, ...own]);
+    m.panel().onQuery("blo");
+    m.rerender();
+    expect(m.panel().items).toEqual([own[0]]);
+    m.panel().onQuery("");
+    m.rerender();
+    expect(m.panel().items).toEqual([...PAGES, ...own]);
+  });
+
+  it("tells the panel the list was cut only when more than 30 rows matched", () => {
+    const many = Array.from({ length: 31 }, (_, i) => item(`a${i}`, `Shop ${i}`, "applications"));
+    const m = mount({ items: [...PAGES, ...many] });
+    m.open();
+    expect(m.panel().cut).toBe(false);
+    m.panel().onQuery("shop");
+    m.rerender();
+    expect(m.panel().items).toHaveLength(30);
+    expect(m.panel().cut).toBe(true);
+    m.panel().onQuery("shop 3");
+    m.rerender();
+    expect(m.panel().items.length).toBeLessThan(30);
+    expect(m.panel().cut).toBe(false);
+    const few = mount({ items: [...PAGES, ...many.slice(0, 30 - PAGES.length)], blankGroups: ["pages", "applications"] });
+    few.open();
+    expect(few.panel().items).toHaveLength(30);
+    expect(few.panel().cut).toBe(false);
+  });
+
   it("shows only the pages for a blank query, and ranks pages and records for a typed one, grouped", async () => {
     const m = mount({ loadRecords: async () => ({ items: RECORDS, failed: false }) });
     m.open();
@@ -1064,6 +1240,26 @@ describe("SearchProvider", () => {
     m.rerender();
     expect(router.push).toHaveBeenCalledWith(PAGES[0]!.href);
     expect(m.dialog().open).toBe(false);
+  });
+
+  it("tells the page which row the address names, after it asks for the page: a pick is a pushState entry, so the browser sets no :target", () => {
+    const m = mount();
+    const withRow = item("u1", "Maria Rossi", "users", "maria@example.com");
+    const order: string[] = [];
+    router.push.mockImplementation(() => order.push("push"));
+    win.dispatchEvent.mockImplementation(() => order.push("announce"));
+    m.open();
+    m.panel().onPick({ ...withRow, href: "/admin/users#user-u1" });
+    m.rerender();
+    expect(order).toEqual(["push", "announce"]);
+    const event = win.dispatchEvent.mock.calls[0]![0] as CustomEvent<string>;
+    expect(event.type).toBe(TARGET_EVENT);
+    expect(event.detail).toBe("user-u1");
+    // An address without a fragment announces an empty id, so the row that was lit goes out.
+    m.open();
+    m.panel().onPick(PAGES[0]!);
+    expect((win.dispatchEvent.mock.calls[1]![0] as CustomEvent<string>).detail).toBe("");
+    router.push.mockReset();
   });
 
   describe("what a shell hears of a pick", () => {
@@ -1327,15 +1523,34 @@ describe("CustomerSearchProvider", () => {
     expect(tree.props.loadRecords).toBeUndefined();
   });
 
+  it("lists its pages and its own applications for a blank query, where the administrator's lists the pages only", () => {
+    const m = mountWithHooks(CustomerSearchProvider as (p: { apps: AppLink[]; children: ReactNode }) => ReactNode, { apps, children: null }, en);
+    const tree = m.tree as unknown as { props: Parameters<typeof SearchProvider>[0] };
+    expect(tree.props.blankGroups).toEqual(["pages", "applications"]);
+    const admin = mountWithHooks(AdminSearchProvider as (p: Parameters<typeof AdminSearchProvider>[0]) => ReactNode, { applicationTemplatesAvailable: false, appStacks: Promise.resolve({ items: [], failed: false }), children: null }, en);
+    expect((admin.tree as unknown as { props: Parameters<typeof SearchProvider>[0] }).props.blankGroups).toBeUndefined();
+  });
+
   it("leaves the notifications page out of a support visit", () => {
     const m = mountWithHooks(CustomerSearchProvider as (p: { apps: AppLink[]; notifications: boolean; children: ReactNode }) => ReactNode, { apps, notifications: false, children: null }, en);
     const tree = m.tree as unknown as { props: Parameters<typeof SearchProvider>[0] };
     expect(tree.props.items.map((i) => i.href)).not.toContain("/account/notifications");
   });
+
+  it("names the list «Applications» in a support visit, and «Your applications» outside one", () => {
+    type P = { apps: AppLink[]; visit?: boolean; children: ReactNode };
+    const label = (visit?: boolean) => {
+      const m = mountWithHooks(CustomerSearchProvider as (p: P) => ReactNode, { apps, visit, children: null }, en);
+      return (m.tree as unknown as { props: Parameters<typeof SearchProvider>[0] }).props.items.find((i) => i.href === "/apps")!.label;
+    };
+    expect(label(true)).toBe(en.apps.nav);
+    expect(label(false)).toBe(en.shell.yourSites);
+    expect(label()).toBe(en.shell.yourSites);
+  });
 });
 
 describe("the search's files", () => {
-  const FILES = ["components/layout/search-index.ts", "components/layout/search.tsx", "components/layout/admin-search.tsx", "components/customer/customer-search.tsx"];
+  const FILES = ["components/layout/search-index.ts", "components/layout/search.tsx", "components/layout/admin-search.tsx", "components/customer/customer-search.tsx", "components/layout/target-row.ts"];
 
   it.each(FILES)("%s names no off-scale size, no shadow, no outline-none and no dark: class", (file) => {
     // The one 16 px class is the field's, which is `text-base md:text-body` so a phone does not zoom into it (pinned above).
@@ -1383,10 +1598,12 @@ describe("the search's files", () => {
 describe("the words", () => {
   it("are the same keys in both languages, with the groups named", () => {
     for (const m of [en, itMsgs]) {
-      expect(Object.keys(m.shell.search).sort()).toEqual(["empty", "groups", "label", "loading", "placeholder", "recordsError", "shortcut"]);
+      expect(Object.keys(m.shell.search).sort()).toEqual(["capNote", "empty", "groups", "label", "loading", "placeholder", "recordsError", "shortcut"]);
       expect(Object.keys(m.shell.search.groups)).toEqual(["pages", "applications", "customers", "users"]);
     }
     expect(en.shell.search).toMatchObject({ label: "Search", placeholder: "Search...", shortcut: "Ctrl K", empty: "Nothing found", loading: "Loading..." });
     expect(itMsgs.shell.search).toMatchObject({ label: "Cerca", placeholder: "Cerca...", shortcut: "Ctrl K", empty: "Nessun risultato", loading: "Caricamento..." });
+    // The count is the limit, written by the panel: both languages leave its place in the sentence.
+    for (const m of [en, itMsgs]) expect(m.shell.search.capNote).toContain("{count}");
   });
 });

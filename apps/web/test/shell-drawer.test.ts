@@ -433,7 +433,7 @@ describe("a pick in the search closes the drawer, whether or not the path change
   const mountLayout = (pathname: string, { open = true } = {}) => {
     nav.pathname = pathname;
     nav.pushed = [];
-    vi.stubGlobal("window", { matchMedia: vi.fn(() => fakeQuery().mql), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal("window", { matchMedia: vi.fn(() => fakeQuery().mql), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() });
     const provider = mountWithHooks(SearchProvider as (p: { items: SearchItem[]; children: ReactNode }) => ReactNode, { items: Object.values(ROWS), children: null }, en);
     const given = (els(provider.tree)[0]!.props as unknown as { value: NonNullable<typeof search.value> }).value;
     const watching = { now: 0, ever: 0 };
