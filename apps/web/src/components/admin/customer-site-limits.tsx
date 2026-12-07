@@ -6,11 +6,13 @@ import { UpdateOrganizationSiteLimitInputSchema, type AdminSitesListDto } from "
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { CustomerAppLimit } from "@/components/admin/customer-app-limit";
-import { CustomerResourceLimits } from "@/components/admin/customer-resource-limits";
-import { RemoveCustomerButton } from "@/components/admin/remove-customer-dialog";
+import { CustomerAppLimitDialog, CustomerAppUsage } from "@/components/admin/customer-app-limit";
+import { CustomerResourceLimitsDialog, CustomerResourceUsage, hasResourceQuota } from "@/components/admin/customer-resource-limits";
+import { RemoveCustomerDialog } from "@/components/admin/remove-customer-dialog";
 import { targetRow, useTargetId } from "@/components/layout/target-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -50,6 +52,9 @@ export function CustomerSiteLimits({
   const target = useTargetId();
   const keys = useRef<Record<string, string>>({});
   const [editing, setEditing] = useState<SiteLimitCustomer | null>(null);
+  const [appLimit, setAppLimit] = useState<SiteLimitCustomer | null>(null);
+  const [resources, setResources] = useState<SiteLimitCustomer | null>(null);
+  const [removing, setRemoving] = useState<SiteLimitCustomer | null>(null);
   const [unlimited, setUnlimited] = useState(false);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,63 +86,79 @@ export function CustomerSiteLimits({
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t.title}</CardTitle>
-        <CardDescription>{t.intro}</CardDescription>
-        {applications && <CardDescription>{t.appIntro}</CardDescription>}
-        {applications && <CardDescription>{t.resourceIntro}</CardDescription>}
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t.colCustomer}</TableHead>
-              <TableHead>{t.colSites}</TableHead>
-              {applications && <TableHead>{t.colApps}</TableHead>}
-              {applications && <TableHead>{t.colResources}</TableHead>}
-              <TableHead className="text-right">{t.colActions}</TableHead>
+    <Panel title={t.title} description={t.intro}>
+      {applications && (
+        <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
+          <p>{t.appIntro}</p>
+          <p>{t.resourceIntro}</p>
+        </div>
+      )}
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t.colCustomer}</TableHead>
+            <TableHead className="text-right">{t.colSites}</TableHead>
+            {applications && <TableHead className="hidden text-right md:table-cell">{t.colApps}</TableHead>}
+            {applications && <TableHead className="hidden lg:table-cell">{t.colResources}</TableHead>}
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {customers.map((c) => (
+            <TableRow key={c.organizationId} {...targetRow(target, `customer-${c.organizationId}`)}>
+              <TableCell>
+                <div className="font-medium">{c.name}</div>
+                <div className="text-xs text-muted-foreground">{c.ownerEmail}</div>
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span>{siteUsageText(t, c.siteCount, c.maxSites)}</span>
+                  {c.maxSites !== null && c.siteCount >= c.maxSites && <Badge variant="warning">{t.full}</Badge>}
+                </div>
+              </TableCell>
+              {applications && (
+                <TableCell className="hidden text-right tabular-nums md:table-cell">
+                  <CustomerAppUsage customer={c} />
+                </TableCell>
+              )}
+              {applications && (
+                <TableCell className="hidden tabular-nums lg:table-cell">
+                  <CustomerResourceUsage customer={c} />
+                </TableCell>
+              )}
+              <TableCell className="w-12 text-right">
+                <RowActions label={format(t.actionsFor, { name: c.name })}>
+                  <RowActionsItem icon={ACTION_ICON.limit} onSelect={() => edit(c)}>
+                    {t.editSites}
+                  </RowActionsItem>
+                  {applications && (
+                    <RowActionsItem icon={ACTION_ICON.limit} onSelect={() => setAppLimit(c)}>
+                      {t.editApps}
+                    </RowActionsItem>
+                  )}
+                  {applications && hasResourceQuota(c) && (
+                    <RowActionsItem icon={ACTION_ICON.limit} onSelect={() => setResources(c)}>
+                      {t.editResources}
+                    </RowActionsItem>
+                  )}
+                  <RowActionsSeparator />
+                  <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" onSelect={() => setRemoving(c)}>
+                    {m.admin.customerRemoval.action}
+                  </RowActionsItem>
+                </RowActions>
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {customers.map((c) => (
-              <TableRow key={c.organizationId} {...targetRow(target, `customer-${c.organizationId}`)}>
-                <TableCell>
-                  <div className="font-medium">{c.name}</div>
-                  <div className="text-xs text-muted-foreground">{c.ownerEmail}</div>
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>{siteUsageText(t, c.siteCount, c.maxSites)}</span>
-                    {c.maxSites !== null && c.siteCount >= c.maxSites && <Badge variant="warning">{t.full}</Badge>}
-                  </div>
-                </TableCell>
-                {applications && (
-                  <TableCell>
-                    <CustomerAppLimit customer={c} csrfToken={csrfToken} />
-                  </TableCell>
-                )}
-                {applications && (
-                  <TableCell>
-                    <CustomerResourceLimits customer={c} csrfToken={csrfToken} />
-                  </TableCell>
-                )}
-                <TableCell className="text-right">
-                  <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="outline" aria-label={format(t.editAria, { name: c.name })} onClick={() => edit(c)}>
-                      {t.edit}
-                    </Button>
-                    <RemoveCustomerButton customer={c} csrfToken={csrfToken} />
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
+          ))}
+        </TableBody>
+      </Table>
+      {applications && appLimit && <CustomerAppLimitDialog customer={appLimit} csrfToken={csrfToken} open onClose={() => setAppLimit(null)} />}
+      {applications && resources && <CustomerResourceLimitsDialog customer={resources} csrfToken={csrfToken} open onClose={() => setResources(null)} />}
+      {removing && <RemoveCustomerDialog customer={removing} csrfToken={csrfToken} open onOpenChange={(o) => !o && setRemoving(null)} />}
 
       <Dialog open={editing !== null} onOpenChange={(o) => !o && !busy && setEditing(null)}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <form onSubmit={save} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{format(t.editTitle, { name: editing?.name ?? "" })}</DialogTitle>
@@ -159,7 +180,7 @@ export function CustomerSiteLimits({
                 onChange={(e) => setValue(e.target.value)}
               />
               {editing && typeof parsed === "number" && parsed < editing.siteCount && (
-                <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                <p role="status" className="text-sm text-warn">
                   {format(t.belowUsage, { name: editing.name, used: editing.siteCount, max: parsed })}
                 </p>
               )}
@@ -180,6 +201,6 @@ export function CustomerSiteLimits({
           </form>
         </DialogContent>
       </Dialog>
-    </Card>
+    </Panel>
   );
 }

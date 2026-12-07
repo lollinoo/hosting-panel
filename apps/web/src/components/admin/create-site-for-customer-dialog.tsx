@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { DOMAIN_HELD_REASON } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { OwnerSelect, adminSiteErrorText, type Customers } from "@/components/admin/change-owner-dialog";
@@ -49,7 +50,10 @@ export function CreateSiteForCustomerDialog({ customers, csrfToken }: { customer
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm">{t.create}</Button>
+        <Button>
+          <ACTION_ICON.add aria-hidden />
+          {t.create}
+        </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>

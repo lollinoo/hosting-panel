@@ -5,14 +5,20 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { AdminAppStacksDto, AdminSiteDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge, Tag } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { APP_STACK_STATUS_TONE } from "@/components/app-stacks/app-stack-view";
-import { Button } from "@/components/ui/button";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { FOCUS_RING } from "@/components/ui/focus";
+import { RowActions, RowActionsItem, RowActionsSeparator } from "@/components/ui/row-actions";
+import { StatusPill as Pill } from "@/components/ui/status-pill";
+import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ChangeOwnerDialog, type Customers } from "@/components/admin/change-owner-dialog";
+import { CreateSiteForCustomerDialog } from "@/components/admin/create-site-for-customer-dialog";
 import { DeleteSiteDialog, type ConfirmDelete } from "@/components/customer/delete-site-dialog";
 import { UpgradeSiteTemplateDialog, upgradeTarget } from "@/components/admin/upgrade-site-template-dialog";
 import { StatusPill } from "@/components/customer/status-pill";
+import { cn } from "@/lib/utils";
 import { errorMessage, format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
@@ -23,6 +29,11 @@ import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
 export function canUpgradeTemplate(s: AdminSiteDto): boolean {
   return upgradeTarget(s) !== null && (s.status === "ready" || s.status === "degraded");
 }
+
+/** Below `sm` the table keeps the name, the status and the menu; the address and the owner join at `sm`, the kind at `md`, the template at `lg`. */
+const FROM_SM = "hidden sm:table-cell";
+const FROM_MD = "hidden md:table-cell";
+const FROM_LG = "hidden lg:table-cell";
 
 export function SitesTable({
   sites,
@@ -47,6 +58,8 @@ export function SitesTable({
   const [busy, setBusy] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<{ error: boolean; text: string } | null>(null);
   const [upgrading, setUpgrading] = React.useState<AdminSiteDto | null>(null);
+  // Only a WordPress site has a PHP version: a column of dashes for the applications alone says nothing.
+  const showPhp = sites.length > 0;
 
   async function retry(site: AdminSiteDto) {
     setBusy(site.id);
@@ -77,97 +90,111 @@ export function SitesTable({
     return null;
   };
 
-  if (sites.length === 0 && stacks.length === 0) return <p className="text-sm text-muted-foreground">{olderOnly ? t.olderEmpty : t.empty}</p>;
+  if (sites.length === 0 && stacks.length === 0) {
+    return (
+      <div className="p-4">
+        <EmptyState
+          title={olderOnly ? t.olderEmpty : t.empty}
+          action={olderOnly ? undefined : <CreateSiteForCustomerDialog customers={customers} csrfToken={csrfToken} />}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-3">
+    <>
       {notice && (
-        <Alert variant={notice.error ? "destructive" : "default"} role={notice.error ? "alert" : "status"}>
-          <AlertDescription>{notice.text}</AlertDescription>
-        </Alert>
+        <div className="border-b p-4">
+          <Alert variant={notice.error ? "destructive" : "default"} role={notice.error ? "alert" : "status"}>
+            <AlertDescription>{notice.text}</AlertDescription>
+          </Alert>
+        </div>
       )}
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>{t.colName}</TableHead>
-            <TableHead>{t.colKind}</TableHead>
-            <TableHead>{t.colDomain}</TableHead>
-            <TableHead>{t.colOwner}</TableHead>
-            <TableHead>{t.colPhp}</TableHead>
-            <TableHead>{t.colTemplate}</TableHead>
+            <TableHead className={FROM_MD}>{t.colKind}</TableHead>
+            <TableHead className={FROM_SM}>{t.colDomain}</TableHead>
+            <TableHead className={FROM_SM}>{t.colOwner}</TableHead>
+            {showPhp && <TableHead className={FROM_LG}>{t.colPhp}</TableHead>}
+            <TableHead className={FROM_LG}>{t.colTemplate}</TableHead>
             <TableHead>{t.colStatus}</TableHead>
-            <TableHead>{t.colActions}</TableHead>
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {sites.map((s) => (
             <TableRow key={s.id}>
               <TableCell className="font-medium">{s.name}</TableCell>
-              <TableCell>{s.siteType === null ? "-" : ((m.admin.templates.modules as Record<string, string>)[s.siteType] ?? s.siteType)}</TableCell>
-              <TableCell>{s.primaryDomain ?? "-"}</TableCell>
-              <TableCell>{s.owner?.name ?? t.unassigned}</TableCell>
-              <TableCell>{s.phpVersion ?? "-"}</TableCell>
-              <TableCell>{s.template ? format(t.templateVersion, { name: s.template.templateName, version: s.template.versionNumber }) : "-"}</TableCell>
+              <TableCell className={FROM_MD}>{s.siteType === null ? "-" : ((m.admin.templates.modules as Record<string, string>)[s.siteType] ?? s.siteType)}</TableCell>
+              <TableCell className={FROM_SM}>{s.primaryDomain ?? "-"}</TableCell>
+              <TableCell className={FROM_SM}>{s.owner?.name ?? t.unassigned}</TableCell>
+              {showPhp && <TableCell className={FROM_LG}>{s.phpVersion ?? "-"}</TableCell>}
+              <TableCell className={FROM_LG}>{s.template ? format(t.templateVersion, { name: s.template.templateName, version: s.template.versionNumber }) : "-"}</TableCell>
               <TableCell>
                 <StatusPill status={s.status} labels={m.site.status} />
               </TableCell>
-              <TableCell>
-                <div className="flex flex-wrap gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={() => setMoving(s)}>
-                    {t.changeOwner}
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => openSupport(s)}>
-                    {t.support.open}
-                  </Button>
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={`/admin/sites/${s.id}/domains`}>{t.domains}</Link>
-                  </Button>
+              <TableCell className="w-12 text-right">
+                <RowActions label={format(t.actionsFor, { name: s.name })}>
+                  <RowActionsItem icon={ACTION_ICON.domain} href={`/admin/sites/${s.id}/domains`}>
+                    {t.domains}
+                  </RowActionsItem>
                   {(s.status === "ready" || s.status === "degraded") && (
-                    <Button asChild size="sm" variant="outline">
-                      <Link href={`/admin/sites/${s.id}/terminal`} aria-label={format(m.admin.terminal.linkAria, { site: s.name })}>
-                        {m.admin.terminal.linkLabel}
-                      </Link>
-                    </Button>
+                    <RowActionsItem icon={ACTION_ICON.terminal} href={`/admin/sites/${s.id}/terminal`}>
+                      {m.admin.terminal.linkLabel}
+                    </RowActionsItem>
                   )}
+                  <RowActionsItem icon={ACTION_ICON.open} disabled={busy !== null} onSelect={() => openSupport(s)}>
+                    {t.support.open}
+                  </RowActionsItem>
+                  <RowActionsItem icon={ACTION_ICON.owner} onSelect={() => setMoving(s)}>
+                    {t.changeOwner}
+                  </RowActionsItem>
                   {canUpgradeTemplate(s) && (
-                    <Button type="button" size="sm" variant="outline" onClick={() => setUpgrading(s)}>
+                    <RowActionsItem icon={ACTION_ICON.update} onSelect={() => setUpgrading(s)}>
                       {t.upgrade}
-                    </Button>
+                    </RowActionsItem>
                   )}
                   {/* The API says whether a retry would be accepted; without it a degraded site is offered it, as before. */}
                   {(s.retryable ?? s.status === "degraded") && (
-                    <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => retry(s)}>
+                    <RowActionsItem icon={ACTION_ICON.retry} disabled={busy !== null} onSelect={() => retry(s)}>
                       {busy === s.id ? t.working : t.retry}
-                    </Button>
+                    </RowActionsItem>
                   )}
-                  <Button type="button" size="sm" variant="destructive" onClick={() => setDeleting(s)}>
+                  <RowActionsSeparator />
+                  <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" onSelect={() => setDeleting(s)}>
                     {t.delete}
-                  </Button>
-                </div>
+                  </RowActionsItem>
+                </RowActions>
               </TableCell>
             </TableRow>
           ))}
           {stacks.map((s) => (
             <TableRow key={s.id}>
-              <TableCell className="font-medium">{s.name}</TableCell>
-              <TableCell>{s.templateName}</TableCell>
-              <TableCell>{s.primaryHostname ?? "-"}</TableCell>
-              <TableCell>{s.organizationName}</TableCell>
-              <TableCell>{"-"}</TableCell>
-              <TableCell>{format(t.templateVersion, { name: s.templateName, version: s.versionNumber })}</TableCell>
+              <TableCell>
+                <Link
+                  href={`/admin/apps/${s.id}`}
+                  aria-label={format(m.admin.appStack.linkAria, { name: s.name })}
+                  className={cn("font-medium text-foreground hover:underline", FOCUS_RING)}
+                >
+                  {s.name}
+                </Link>
+              </TableCell>
+              <TableCell className={FROM_MD}>{s.templateName}</TableCell>
+              <TableCell className={FROM_SM}>{s.primaryHostname ?? "-"}</TableCell>
+              <TableCell className={FROM_SM}>{s.organizationName}</TableCell>
+              {showPhp && <TableCell className={FROM_LG}>{"-"}</TableCell>}
+              <TableCell className={FROM_LG}>{format(t.templateVersion, { name: s.templateName, version: s.versionNumber })}</TableCell>
               <TableCell>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={APP_STACK_STATUS_TONE[s.status]}>{m.admin.appTemplates.stackStatus[s.status]}</Badge>
+                  <Pill tone={APP_STACK_STATUS_TONE[s.status]}>{m.admin.appTemplates.stackStatus[s.status]}</Pill>
                   {s.olderSettings && <Tag>{t.olderBadge}</Tag>}
                 </div>
               </TableCell>
-              <TableCell>
-                <Button asChild size="sm" variant="outline">
-                  <Link href={`/admin/apps/${s.id}`} aria-label={format(m.admin.appStack.linkAria, { name: s.name })}>
-                    {m.admin.appStack.linkLabel}
-                  </Link>
-                </Button>
-              </TableCell>
+              <TableCell className="w-12" />
             </TableRow>
           ))}
         </TableBody>
@@ -188,6 +215,6 @@ export function SitesTable({
         onOpenChange={(o) => !o && setDeleting(null)}
         onConfirm={confirmDelete}
       />
-    </div>
+    </>
   );
 }

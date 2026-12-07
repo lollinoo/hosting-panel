@@ -5,6 +5,7 @@ import type { AdminSiteDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { templateRefusalText } from "@/components/admin/site-template-detail";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -68,7 +69,7 @@ export function UpgradeSiteTemplateDialog({
 
   return (
     <Dialog open={site !== null && target !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>
