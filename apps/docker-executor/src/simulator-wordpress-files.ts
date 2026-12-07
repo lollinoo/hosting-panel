@@ -349,6 +349,7 @@ export const WORDPRESS_SIMULATOR_SITE_TYPE: SimulatorSiteType = {
   def: WORDPRESS_EXECUTOR_SITE_TYPE.def,
   protectedPaths: WORDPRESS_EXECUTOR_SITE_TYPE.files.protectedPaths,
   shellId: "uid=33(www-data) gid=33(www-data) groups=33(www-data)",
+  promptUser: WORDPRESS_EXECUTOR_SITE_TYPE.promptUser,
   seed: createDefaultWordpressTree,
   ops: WORDPRESS_EXECUTOR_SITE_TYPE.files.ops,
   createOps: () => new SimulatedWordpressImport(),

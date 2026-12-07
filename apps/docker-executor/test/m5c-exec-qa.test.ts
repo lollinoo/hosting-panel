@@ -31,7 +31,8 @@ import { type MockDockerContainerRecord, type MockDockerDaemon, startMockDockerD
 const KEY = { keyId: "qa-m5c", algorithm: "hmac-sha256", secret: "qa-m5c-sentinel-hmac-secret-0123456789abcdef" } as const;
 const WRONG_KEY = { ...KEY, secret: "qa-m5c-sentinel-WRONG-secret-0123456789abcdef" } as const;
 const SID = (n: number) => `term_${n.toString(16).padStart(32, "0")}`;
-const PROMPT = "/var/www/html $ ";
+const NAME = "shop.example.com";
+const PROMPT = "\x1b[32mwww-data@shop.example.com\x1b[0m:\x1b[34m/var/www/html\x1b[0m$ ";
 const IN_CANARY = "HPQAIN7f3a";
 const OUT_CANARY = "HPQAOUT9c1e";
 const SIX = ["openTerminal", "writeTerminal", "readTerminal", "closeTerminal", "listTerminals", "restartPanelContainer"] as const;
@@ -88,7 +89,7 @@ async function sim(sites = 1, terminalLimits?: Partial<TerminalLimits>) {
   return s;
 }
 
-const openReq = (n: number, site = n) => ({ sessionId: SID(n), siteId: `site_${site}`, serviceInstanceId: `svc_${site}` });
+const openReq = (n: number, site = n) => ({ sessionId: SID(n), siteId: `site_${site}`, serviceInstanceId: `svc_${site}`, promptName: NAME });
 
 /** Reads by cursor until `until` is in the text read so far. */
 async function readUntil(client: SignedDockerExecutorIpcClient, sessionId: string, cursor: number, until: string) {
@@ -213,7 +214,9 @@ describe("2. a whole session over the signed IPC, on the simulator", () => {
     const last = await readUntil(client, SID(1), cursor, "never");
     expect(last.text).toBe("exit\r\n");
     const listed = await client.listTerminals();
-    expect(listed).toEqual([{ ...openReq(1), containerName: "hp_svc_svc_1", openedAt: opened.openedAt, ended: { reason: "shell_exited", at: expect.any(String) } }]);
+    // The list names the session's ids, never the name its prompt was started with.
+    const { promptName: _prompt, ...ids } = openReq(1);
+    expect(listed).toEqual([{ ...ids, containerName: "hp_svc_svc_1", openedAt: opened.openedAt, ended: { reason: "shell_exited", at: expect.any(String) } }]);
     await expect(client.closeTerminal({ sessionId: SID(1) })).resolves.toEqual(listed[0]!.ended);
     await expect(client.listTerminals()).resolves.toEqual([]);
 
@@ -310,6 +313,10 @@ describe("3. refused before the adapter", () => {
     ...badIds.map((id): [string, string, unknown] => [`open with session id ${JSON.stringify(id)}`, "/v1/terminal/open", { ...openReq(1), sessionId: id }]),
     ...badCursors.map((c): [string, string, unknown] => [`cursor ${String(c)}`, "/v1/terminal/read", { sessionId: SID(1), cursor: c }]),
     ["open with an extra key", "/v1/terminal/open", { ...openReq(1), user: "0:0" }],
+    ["open without a prompt name", "/v1/terminal/open", { sessionId: SID(1), siteId: "site_1", serviceInstanceId: "svc_1" }],
+    ...["$(id)", "a b", "`id`", "", "a".repeat(254), 7, null].map((name): [string, string, unknown] => [
+      `open with the prompt name ${JSON.stringify(name)}`, "/v1/terminal/open", { ...openReq(1), promptName: name },
+    ]),
     ["write with an extra key", "/v1/terminal/write", { sessionId: SID(1), input: "id\n", raw: true }],
     ["read with an extra key", "/v1/terminal/read", { sessionId: SID(1), cursor: 0, wait: 1 }],
     ["close with an extra key", "/v1/terminal/close", { sessionId: SID(1), force: true }],
@@ -379,9 +386,9 @@ describe("5. a session is of one site", () => {
     await s.stopService("svc_2");
     await s.deleteService("svc_3");
     for (const body of [
-      { sessionId: SID(1), siteId: "site_1", serviceInstanceId: "svc_2" },
-      { sessionId: SID(2), siteId: "site_2", serviceInstanceId: "svc_2" },
-      { sessionId: SID(3), siteId: "site_3", serviceInstanceId: "svc_3" },
+      { sessionId: SID(1), siteId: "site_1", serviceInstanceId: "svc_2", promptName: NAME },
+      { sessionId: SID(2), siteId: "site_2", serviceInstanceId: "svc_2", promptName: NAME },
+      { sessionId: SID(3), siteId: "site_3", serviceInstanceId: "svc_3", promptName: NAME },
     ]) {
       const r = await raw("POST", "/v1/terminal/open", body);
       expect([r.status, r.body.error?.code]).toEqual([404, "NOT_FOUND"]);

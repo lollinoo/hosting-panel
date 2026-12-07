@@ -8,8 +8,8 @@
     "User": "33:33",
     "WorkingDir": "/var/www/html",
     "Env": [
-      "TERM=dumb",
-      "PS1=$PWD $ ",
+      "TERM=xterm",
+      "PS1=${BB_ASH_VERSION:+\\[}\u001b[32m${BB_ASH_VERSION:+\\]}www-data@shop.example.com${BB_ASH_VERSION:+\\[}\u001b[0m${BB_ASH_VERSION:+\\]}:${BB_ASH_VERSION:+\\[}\u001b[34m${BB_ASH_VERSION:+\\]}$PWD${BB_ASH_VERSION:+\\[}\u001b[0m${BB_ASH_VERSION:+\\]}$ ",
       "HP_TERMINAL_SESSION=term_5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
     ],
     "AttachStdin": true,

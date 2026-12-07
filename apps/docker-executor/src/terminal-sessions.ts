@@ -6,11 +6,9 @@ import {
   TERMINAL_SESSION_MAX_MS,
   TERMINAL_SESSIONS_MAX,
 } from "@hosting-panel/contracts";
-import type { AppStackTerminalOpenIpcRequest } from "@hosting-panel/contracts";
 import type {
   TerminalEnded,
   TerminalExecutorEndReason,
-  TerminalOpenRequest,
   TerminalOpenResult,
   TerminalReadResult,
   TerminalSessionRecord,
@@ -37,7 +35,8 @@ type SessionTarget =
   | { readonly sessionId: string; readonly siteId: string; readonly serviceInstanceId: string }
   | { readonly sessionId: string; readonly stackId: string; readonly organizationId: string; readonly componentKey: string };
 
-const targetOf = (req: TerminalOpenRequest | AppStackTerminalOpenIpcRequest): SessionTarget =>
+// What a session is on: its ids and nothing else, so the prompt name (ADR-0046) that the shell was started with is not kept here.
+const targetOf = (req: SessionTarget): SessionTarget =>
   "stackId" in req
     ? { sessionId: req.sessionId, stackId: req.stackId, organizationId: req.organizationId, componentKey: req.componentKey }
     : { sessionId: req.sessionId, siteId: req.siteId, serviceInstanceId: req.serviceInstanceId };
@@ -97,7 +96,7 @@ export class TerminalSessions {
   }
 
   /** A session on a site or on a component: the limit of the server counts both, the limit of a container its own. */
-  public async open(req: TerminalOpenRequest | AppStackTerminalOpenIpcRequest, start: StartShell): Promise<TerminalOpenResult> {
+  public async open(req: SessionTarget, start: StartShell): Promise<TerminalOpenResult> {
     if (this.sessions.has(req.sessionId)) throw new ExecutorCodedError("Terminal session already exists", "ALREADY_EXISTS");
     const target = targetOf(req);
     const key = containerKey(target);

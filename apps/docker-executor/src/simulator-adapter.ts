@@ -96,6 +96,7 @@ import { assertValidSiteJobRequest, parseWordpressJobResult } from "./site-jobs.
 import { renderPhpIni } from "./site-php.js";
 import { maskPhpMyAdminQuery } from "./docker-logs.js";
 import { startSimulatedShell } from "./simulator-terminal.js";
+import { renderTerminalPrompt } from "./terminal-prompt.js";
 import { TerminalSessions, type TerminalLimits, type TerminalShellSink } from "./terminal-sessions.js";
 import {
   buildHardenedContainerCreatePayload,
@@ -991,12 +992,13 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       if (!container?.running || this.expectedByServiceId.get(req.serviceInstanceId)?.siteId !== req.siteId) {
         throw new ExecutorCodedError("Site container not found", "NOT_FOUND");
       }
+      const prompt = renderTerminalPrompt(type.promptUser ?? null, req.promptName, type.def.files.mountPath); // refuses a bad name first
       this.terminalSinks.set(req.sessionId, sink);
       // The sink holds the session's output: let go of it however the session ends.
       const forget = () => this.terminalSinks.delete(req.sessionId);
       const shell = startSimulatedShell(
         { data: sink.data, exit: (reason) => { forget(); sink.exit(reason); } },
-        { folder: type.def.files.mountPath, id: type.shellId },
+        { prompt, id: type.shellId },
       );
       return { shell: { write: (bytes) => shell.write(bytes), kill: () => { forget(); return shell.kill(); } }, containerName: container.name.slice(1) };
     });
@@ -1007,12 +1009,13 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.assertEngineAvailable();
     return this.terminals.open(req, async (sink) => {
       const container = this.appStacks.runningAppStackComponent(req);
+      const prompt = renderTerminalPrompt(null, req.promptName, "/");
       this.terminalSinks.set(req.sessionId, sink);
       const forget = () => this.terminalSinks.delete(req.sessionId);
       const shell = startSimulatedShell(
         { data: sink.data, exit: (reason) => { forget(); sink.exit(reason); } },
         // No user and no folder are named: the shell is whoever the container runs as, where its image starts.
-        { folder: "/", id: container.user === null ? "uid=(the image's own user)" : `uid=${container.user.replace(":", " gid=")}` },
+        { prompt, id: container.user === null ? "uid=(the image's own user)" : `uid=${container.user.replace(":", " gid=")}` },
       );
       return { shell: { write: (bytes) => shell.write(bytes), kill: () => { forget(); return shell.kill(); } }, containerName: container.name };
     });

@@ -1,11 +1,11 @@
 import type { TerminalShell, TerminalShellSink } from "./terminal-sessions.js";
 
-/** What the fake shell shows: the folder in its prompt and the answer to `id`. */
-export interface SimulatedShellLook { readonly folder: string; readonly id: string }
+/** What the fake shell shows: its prompt (ADR-0046, in a fixed folder) and the answer to `id`. */
+export interface SimulatedShellLook { readonly prompt: string; readonly id: string }
 
 /** A fake /bin/sh for the simulator: prompt, echo, `id`, `echo`, `exit`, Ctrl-C and Ctrl-D. */
 export function startSimulatedShell(sink: TerminalShellSink, look: SimulatedShellLook): TerminalShell {
-  const PROMPT = `${look.folder} $ `;
+  const PROMPT = look.prompt;
   let line = "";
   let done = false;
   let lastCr = false;

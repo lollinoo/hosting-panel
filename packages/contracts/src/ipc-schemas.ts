@@ -6,7 +6,7 @@ import { DNS_PROVIDERS, refineDnsCredentials } from "./dns-provider.js";
 import { HOST_DISK_PATHS, PANEL_CONTAINERS } from "./admin-health.js";
 import { NOTIFICATION_AUDIENCES, NOTIFICATION_MAX_EVENTS, NotificationEventSchema } from "./notifications.js";
 import { FIREWALL_MAX_BLOCKS_PER_FAMILY, FIREWALL_PORT_NAMES } from "./admin-firewall.js";
-import { TERMINAL_INPUT_MAX_BYTES, TerminalSessionIdSchema, type TerminalEndReason } from "./admin-terminal.js";
+import { TERMINAL_INPUT_MAX_BYTES, TerminalPromptNameSchema, TerminalSessionIdSchema, type TerminalEndReason } from "./admin-terminal.js";
 import { AppEntityIdSchema, AppForeignIdSchema } from "./app-templates/stack-ids.js";
 import {
   MYSQL_NATIVE_PASSWORD_HASH_PATTERN,
@@ -418,6 +418,7 @@ export const TerminalOpenIpcRequestSchema = z.object({
   siteId: z.string().min(1).max(128),
   serviceInstanceId: z.string().min(1).max(128),
   siteType: SiteTypeKeySchema.optional(),
+  promptName: TerminalPromptNameSchema,
 }).strict();
 export const TerminalOpenWireSchema = z.object({
   containerName: z.string().min(1).max(128),

@@ -10,6 +10,7 @@ import { ExecutorCodedError } from "../src/traefik-config.js";
 
 const HMAC_KEY = { keyId: "hmac-v1", algorithm: "hmac-sha256", secret: "0123456789abcdef0123456789abcdef-term-ipc-key" } as const;
 const SESSION_ID = `term_${"c0ffee00".repeat(4)}`;
+const OPEN = { sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1", promptName: "shop.example.com" };
 const AT = "2026-11-17T10:00:00.000Z";
 const ENDED = { reason: "closed", at: AT } as const;
 const RECORD = { sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1", containerName: "hp_svc_svc_1", openedAt: AT, ended: null };
@@ -54,7 +55,7 @@ describe("terminal IPC routes", () => {
   it("each of the six calls reaches its route and returns the parsed answer", async () => {
     const { port, calls } = recordingPort();
     const client = await ipc(port);
-    expect(await client.openTerminal({ sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1" }))
+    expect(await client.openTerminal(OPEN))
       .toEqual({ containerName: "hp_svc_svc_1", openedAt: AT });
     expect(await client.writeTerminal({ sessionId: SESSION_ID, input: "id\n" })).toBeUndefined();
     expect(await client.readTerminal({ sessionId: SESSION_ID, cursor: 0 }))
@@ -63,7 +64,7 @@ describe("terminal IPC routes", () => {
     expect(await client.listTerminals()).toEqual([RECORD]);
     expect(await client.restartPanelContainer({ component: "mail_relay" })).toEqual({ startedAt: AT });
     expect(calls).toEqual([
-      ["openTerminal", { sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1" }],
+      ["openTerminal", OPEN],
       ["writeTerminal", { sessionId: SESSION_ID, input: "id\n" }],
       ["readTerminal", { sessionId: SESSION_ID, cursor: 0 }],
       ["closeTerminal", { sessionId: SESSION_ID }],
@@ -87,15 +88,25 @@ describe("terminal IPC routes", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses an open request without a prompt name, or with one the shell would expand, before the port is called (ADR-0046)", async () => {
+    const { port, calls } = recordingPort();
+    const client = await ipc(port);
+    const { promptName: _omitted, ...without } = OPEN;
+    for (const bad of [without, { ...OPEN, promptName: "" }, { ...OPEN, promptName: "$(id)" }, { ...OPEN, promptName: "a b" }, { ...OPEN, promptName: "a".repeat(254) }]) {
+      await expect(client.openTerminal(bad as never), JSON.stringify(bad)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("passes NOT_FOUND and RESOURCE_LOCKED from the port to the client", async () => {
     const { port, fail } = recordingPort();
     const client = await ipc(port);
     fail("NOT_FOUND");
-    await expect(client.openTerminal({ sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(client.openTerminal(OPEN)).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(client.readTerminal({ sessionId: SESSION_ID, cursor: 0 })).rejects.toMatchObject({ code: "NOT_FOUND" });
     fail("RESOURCE_LOCKED");
     await expect(client.restartPanelContainer({ component: "sftp" })).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
-    await expect(client.openTerminal({ sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1" })).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    await expect(client.openTerminal(OPEN)).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
   });
 });
 

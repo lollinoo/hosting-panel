@@ -325,7 +325,7 @@ describe("Phase1DisabledDockerExecutor site capabilities", () => {
     const executor = new Phase1DisabledDockerExecutor();
     const sessionId = `term_${"0".repeat(32)}`;
     const calls = [
-      executor.openTerminal({ sessionId, siteId: "s", serviceInstanceId: "svc" }),
+      executor.openTerminal({ sessionId, siteId: "s", serviceInstanceId: "svc", promptName: "shop" }),
       executor.writeTerminal({ sessionId, input: "id\n" }),
       executor.readTerminal({ sessionId, cursor: 0 }),
       executor.closeTerminal({ sessionId }),
