@@ -15,32 +15,10 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { TONES, type Tone } from "@/components/ui/status-pill";
 import { TaskTile } from "@/components/ui/task-tile";
+import { attrOf, classesOf, classesOfText, unescape } from "./markup-helpers";
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
 const source = (file: string) => fs.readFileSync(path.join(UI_DIR, file), "utf-8");
-
-/** A class attribute as React writes it into markup: `&`, `<`, `>` and quotes arrive as entities, so read them back. */
-const unescape = (value: string) =>
-  value.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
-
-/** The first opening `<tag ...>` in the markup. */
-function openingTag(markup: string, tag: string): string {
-  const match = new RegExp(`<${tag}(?=[\\s>])[^>]*>`).exec(markup);
-  expect(match, `${tag} in ${markup}`).not.toBeNull();
-  return match![0];
-}
-
-/** The classes of the first `<tag>` in the markup, as a list, so `toContain` matches whole classes and not pieces of one. */
-function classesOf(markup: string, tag: string): string[] {
-  const match = /\sclass="([^"]*)"/.exec(openingTag(markup, tag));
-  expect(match, `class of ${tag} in ${markup}`).not.toBeNull();
-  return unescape(match![1]!).split(/\s+/);
-}
-
-/** The value of an attribute on the first `<tag>`. */
-function attrOf(markup: string, tag: string, name: string): string | undefined {
-  return new RegExp(`\\s${name}="([^"]*)"`).exec(openingTag(markup, tag))?.[1];
-}
 
 const render = (node: ReactNode) => renderToStaticMarkup(node as never);
 const h = (type: unknown, props: object | null, ...children: ReactNode[]) =>
@@ -216,15 +194,10 @@ describe("TaskTile", () => {
   });
 
   it("names the task in a semibold body line and says what it does in a muted caption", () => {
-    const classesOfText = (text: string) => {
-      const match = new RegExp(`<span[^>]*\\sclass="([^"]*)"[^>]*>${text}</span>`).exec(tile);
-      expect(match, `${text} in ${tile}`).not.toBeNull();
-      return match![1]!.split(/\s+/);
-    };
-    const title = classesOfText("Add a host");
+    const title = classesOfText(tile, "span", "Add a host");
     for (const token of ["text-body", "font-semibold", "text-foreground"]) expect(title, token).toContain(token);
     expect(title).not.toContain("font-medium");
-    const description = classesOfText("Connect a server");
+    const description = classesOfText(tile, "span", "Connect a server");
     for (const token of ["text-caption", "text-muted"]) expect(description, token).toContain(token);
   });
 });

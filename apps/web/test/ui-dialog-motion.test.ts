@@ -34,9 +34,9 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: 
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { SearchProvider } from "@/components/layout/search";
+import { unescape } from "./markup-helpers";
 
 const ANIMATION = /(?:^|:)(?:animate-(?:in|out)|fade-(?:in|out)|zoom-(?:in|out)|slide-(?:in|out))/;
-const unescape = (value: string) => value.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
 const wrap = (node: unknown) => renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: node as never }));
 
 /** The classes of the element a mocked Radix part became. */
