@@ -12,16 +12,22 @@ import type {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Panel } from "@/components/ui/panel";
+import { EmptyState } from "@/components/ui/states";
+import { StatusPill, type Tone } from "@/components/ui/status-pill";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, format } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { notificationChannelInput, notificationInputErrors } from "@/lib/notification-form";
 import type { NotificationField as Field, NotificationFieldErrors as FieldErrors } from "@/lib/notification-form";
+
+/** The tone of a message's outcome: delivered, not delivered, and still on its way. */
+const DELIVERY_TONE: Record<NotificationDeliveryDto["status"], Tone> = { sent: "ok", failed: "down", pending: "busy" };
 
 const EXAMPLE_ADDRESS = "https://hooks.example.com/alerts"; // examples, not copy
 const EXAMPLE_CHAT = "-1001234567890";
@@ -34,7 +40,10 @@ interface ChannelCardProps {
   onData: (next: NotificationSettingsDto) => void;
 }
 
-/** One channel: what is saved, the fields to change it, a test message and its removal. */
+/**
+ * One channel, as a panel: its state is the pill in the header, and the body holds what the channel is for, the fields to
+ * change it, the kinds of alert, and at the end the test message, the removal and Save.
+ */
 function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) {
   const m = useMessages();
   const t = m.notifications;
@@ -165,7 +174,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
   const id = (name: string) => `notify-${kind}-${name}`;
   const err = (k: Field) =>
     fieldErrors[k] ? (
-      <p id={id(`${k}-err`)} className="text-sm text-destructive">
+      <p id={id(`${k}-err`)} className="text-caption text-down">
         {fieldText(fieldErrors[k]!)}
       </p>
     ) : null;
@@ -173,19 +182,13 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
   const intro = kind === "email" ? t.email.intro[data.audience] : t[kind].intro;
   const state = saved === null ? t.state.none : saved.enabled ? t.state.on : t.state.off;
   const groupText = t.group[data.audience] as Record<string, string>;
-  const hintClass = "text-xs text-muted-foreground";
+  const hintClass = "text-caption text-muted";
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center justify-between gap-3">
-          <CardTitle className="text-base">{t[kind].title}</CardTitle>
-          <Badge variant={saved?.enabled ? "ok" : "idle"}>{state}</Badge>
-        </div>
-        <CardDescription>{intro}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form className="space-y-4" onSubmit={save} noValidate>
+    <>
+      <Panel title={t[kind].title} actions={<Badge variant={saved?.enabled ? "ok" : "idle"}>{state}</Badge>}>
+        <form className="flex flex-col gap-4 p-5" onSubmit={save} noValidate>
+          <p className="text-body text-muted">{intro}</p>
           {kind === "email" && !data.mailReady && (
             <Alert role="status">
               <AlertDescription>{t.mailNotReady[data.audience]}</AlertDescription>
@@ -248,7 +251,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
                   <p>{t.webhook.signingKeyHint}</p>
                 </div>
                 {hook?.signed && (
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="flex items-center gap-2 text-body">
                     <input type="checkbox" checked={dropKey} onChange={(e) => setDropKey(e.target.checked)} />
                     {t.webhook.dropKey}
                   </label>
@@ -297,9 +300,9 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
           )}
 
           <fieldset className="space-y-2" aria-describedby={described("groups")}>
-            <legend className="text-sm font-medium">{t.groupsLegend}</legend>
+            <legend className="text-label font-medium text-text-2">{t.groupsLegend}</legend>
             {data.groups.map((g) => (
-              <label key={g} className="flex items-center gap-2 text-sm">
+              <label key={g} className="flex items-center gap-2 text-body">
                 <input
                   type="checkbox"
                   checked={groups.includes(g)}
@@ -311,28 +314,31 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
             {err("groups")}
           </fieldset>
 
-          <label className="flex items-center gap-2 text-sm font-medium">
+          <label className="flex items-center gap-2 text-body font-medium">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
             {t.enabled}
           </label>
 
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={busy !== null}>
-              {busy === "save" ? t.saving : t.save}
-            </Button>
-            {saved && (
-              <>
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={sendTest}>
-                  {busy === "test" ? t.testing : t.test}
-                </Button>
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
-                  {t.remove}
-                </Button>
-              </>
-            )}
+          {/* The buttons are at the form's end and the plain Save is the last of them; the hint is about the test beside it. */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {saved && <p className={`min-w-48 flex-1 ${hintClass}`}>{t.testHint}</p>}
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              {saved && (
+                <>
+                  <Button type="button" variant="outline" disabled={busy !== null} onClick={sendTest}>
+                    {busy === "test" ? t.testing : t.test}
+                  </Button>
+                  <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
+                    {t.remove}
+                  </Button>
+                </>
+              )}
+              <Button type="submit" disabled={busy !== null}>
+                {busy === "save" ? t.saving : t.save}
+              </Button>
+            </div>
           </div>
-          {saved && <p className={hintClass}>{t.testHint}</p>}
-          <div role="status" className="space-y-1 text-sm">
+          <div role="status" className="space-y-1 text-body empty:sr-only">
             {notice && <p>{notice}</p>}
             {tested && (
               <>
@@ -343,12 +349,12 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
             )}
           </div>
           {error && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-caption text-down">
               {error}
             </p>
           )}
         </form>
-      </CardContent>
+      </Panel>
 
       <Dialog open={removing} onOpenChange={(o) => !o && setRemoving(false)}>
         <DialogContent>
@@ -366,7 +372,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
           </div>
         </DialogContent>
       </Dialog>
-    </Card>
+    </>
   );
 }
 
@@ -397,53 +403,51 @@ export function NotificationSettings({
         <ChannelCard key={kind} kind={kind} data={data} base={base} csrfToken={csrfToken} onData={setData} />
       ))}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.deliveries.title}</CardTitle>
-          <CardDescription>{t.deliveries.hint}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {data.deliveries.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.deliveries.empty}</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="text-left text-muted-foreground">
-                    <th className="py-1 pr-4 font-medium">{t.deliveries.colWhen}</th>
-                    <th className="py-1 pr-4 font-medium">{t.deliveries.colChannel}</th>
-                    <th className="py-1 pr-4 font-medium">{t.deliveries.colWhat}</th>
-                    <th className="py-1 pr-4 font-medium">{t.deliveries.colTo}</th>
-                    <th className="py-1 font-medium">{t.deliveries.colOutcome}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.deliveries.map((d) => (
-                    <tr key={d.id} className="border-t align-top">
-                      <td className="py-2 pr-4 whitespace-nowrap">{when(d.createdAt)}</td>
-                      <td className="py-2 pr-4">{t[d.channel].title}</td>
-                      <td className="py-2 pr-4">
-                        {d.test ? t.deliveries.test : format(t.deliveries.events, { opened: d.opened, closed: d.closed })}
-                      </td>
-                      <td className="py-2 pr-4 break-all">{to(d)}</td>
-                      <td className="py-2">
-                        <p>{t.deliveries.status[d.status]}</p>
-                        {d.problem && <p className="text-muted-foreground">{t.problem[d.problem]}</p>}
-                        {d.problem && d.httpStatus !== null && (
-                          <p className="text-muted-foreground">{format(t.httpStatus, { status: d.httpStatus })}</p>
-                        )}
-                        {d.status === "pending" && d.attempts !== 0 && (
-                          <p className="text-muted-foreground">{format(t.deliveries.attempts, { count: d.attempts })}</p>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <Panel title={t.deliveries.title} description={t.deliveries.hint}>
+        {data.deliveries.length === 0 ? (
+          <div className="p-5">
+            <EmptyState title={t.deliveries.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="hidden sm:table-cell">{t.deliveries.colWhen}</TableHead>
+                <TableHead>{t.deliveries.colChannel}</TableHead>
+                <TableHead className="hidden md:table-cell">{t.deliveries.colWhat}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.deliveries.colTo}</TableHead>
+                <TableHead>{t.deliveries.colOutcome}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.deliveries.map((d) => (
+                <TableRow key={d.id} className="align-top">
+                  <TableCell className="hidden sm:table-cell whitespace-nowrap">{when(d.createdAt)}</TableCell>
+                  <TableCell>
+                    {t[d.channel].title}
+                    {/* The time stays with the channel where the column of its own is hidden. */}
+                    <span className="block text-caption text-muted sm:hidden">{when(d.createdAt)}</span>
+                  </TableCell>
+                  <TableCell className="hidden md:table-cell">
+                    {d.test ? t.deliveries.test : format(t.deliveries.events, { opened: d.opened, closed: d.closed })}
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell break-all">{to(d)}</TableCell>
+                  <TableCell>
+                    <StatusPill tone={DELIVERY_TONE[d.status]}>{t.deliveries.status[d.status]}</StatusPill>
+                    {d.problem && <p className="mt-1 text-caption text-muted">{t.problem[d.problem]}</p>}
+                    {d.problem && d.httpStatus !== null && (
+                      <p className="text-caption text-muted">{format(t.httpStatus, { status: d.httpStatus })}</p>
+                    )}
+                    {d.status === "pending" && d.attempts !== 0 && (
+                      <p className="text-caption text-muted">{format(t.deliveries.attempts, { count: d.attempts })}</p>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
     </div>
   );
 }

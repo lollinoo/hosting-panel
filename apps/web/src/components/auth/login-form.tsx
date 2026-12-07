@@ -48,13 +48,15 @@ export function LoginForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>{m.login.title}</CardTitle>
+        <CardTitle asChild>
+          <h1>{m.login.title}</h1>
+        </CardTitle>
         {needsTotp && <CardDescription>{m.login.totpHint}</CardDescription>}
       </CardHeader>
       <CardContent>
         <form onSubmit={submit} className="space-y-4">
           {needsTotp ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="totp">{m.login.totp}</Label>
               <Input
                 id="totp"
@@ -70,7 +72,7 @@ export function LoginForm() {
             </div>
           ) : (
             <>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="email">{m.login.email}</Label>
                 <Input
                   id="email"
@@ -82,7 +84,7 @@ export function LoginForm() {
                   autoFocus
                 />
               </div>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="password">{m.login.password}</Label>
                 <Input
                   id="password"
@@ -96,7 +98,7 @@ export function LoginForm() {
             </>
           )}
           {error && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-caption text-down">
               {error}
             </p>
           )}

@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Panel } from "@/components/ui/panel";
 import { errorMessage } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
@@ -24,7 +25,7 @@ export function TotpKey({ secretBase32, otpauthUri }: Setup) {
           {m.account.totpOpenLink}
         </a>
       </p>
-      <p className="mt-2 text-muted-foreground">{m.account.totpManual}</p>
+      <p className="mt-2 text-muted">{m.account.totpManual}</p>
       <p className="mt-1 font-mono text-base tracking-wider select-all break-all">
         {secretBase32.match(/.{1,4}/g)?.join(" ")}
       </p>
@@ -98,7 +99,7 @@ export function TotpCard({
   }
 
   const codeField = (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <Label htmlFor="totp-code">{m.login.totp}</Label>
       <Input
         id="totp-code"
@@ -113,27 +114,33 @@ export function TotpCard({
     </div>
   );
 
+  // The start is a named action of the panel's header; once the key is shown, the form below takes over.
+  const TwoFactorIcon = ACTION_ICON.twoFactor;
+  const startAction =
+    !enabled && !setup ? (
+      <Button type="button" onClick={start} disabled={busy}>
+        <TwoFactorIcon aria-hidden />
+        {m.account.totpStart}
+      </Button>
+    ) : null;
+
+  // Off, the sentence on what it is for is the body's first line (a description is one line), so the panel is never a bare header.
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{m.account.totpTitle}</CardTitle>
-        <CardDescription>{enabled ? m.account.totpOnHint : m.account.totpOffHint}</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <Panel title={m.account.totpTitle} description={enabled ? m.account.totpOnHint : undefined} actions={startAction}>
+      <div className="space-y-4 p-5">
+        {!enabled && <p className="text-body text-muted">{m.account.totpOffHint}</p>}
         {notice && (
-          <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
+          <p role="status" className="text-body text-ok">
             {notice}
           </p>
         )}
 
-        {enabled && !canDisable && (
-          <p className="text-sm text-muted-foreground">{m.account.totpAdminRequired}</p>
-        )}
+        {enabled && !canDisable && <p className="text-body text-muted">{m.account.totpAdminRequired}</p>}
 
         {enabled && canDisable && (
           <form onSubmit={disable} className="space-y-4">
-            <p className="text-sm text-muted-foreground">{m.account.totpDisableHint}</p>
-            <div className="space-y-2">
+            <p className="text-body text-muted">{m.account.totpDisableHint}</p>
+            <div className="space-y-1.5">
               <Label htmlFor="totp-password">{m.login.password}</Label>
               <Input
                 id="totp-password"
@@ -145,21 +152,17 @@ export function TotpCard({
               />
             </div>
             {codeField}
-            <Button type="submit" variant="outline" disabled={busy}>
-              {m.account.totpDisable}
-            </Button>
+            <div className="flex justify-end">
+              <Button type="submit" variant="outline" disabled={busy}>
+                {m.account.totpDisable}
+              </Button>
+            </div>
           </form>
-        )}
-
-        {!enabled && !setup && (
-          <Button type="button" onClick={start} disabled={busy}>
-            {m.account.totpStart}
-          </Button>
         )}
 
         {!enabled && setup && (
           <form onSubmit={confirm} className="space-y-4">
-            <ol className="list-decimal space-y-3 pl-5 text-sm">
+            <ol className="list-decimal space-y-3 pl-5 text-body">
               <li>
                 <p>{m.account.totpStep1}</p>
                 <TotpKey secretBase32={setup.secretBase32} otpauthUri={setup.otpauthUri} />
@@ -167,18 +170,20 @@ export function TotpCard({
               <li>{m.account.totpStep2}</li>
             </ol>
             {codeField}
-            <Button type="submit" disabled={busy}>
-              {m.account.totpConfirm}
-            </Button>
+            <div className="flex justify-end">
+              <Button type="submit" disabled={busy}>
+                {m.account.totpConfirm}
+              </Button>
+            </div>
           </form>
         )}
 
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-caption text-down">
             {error}
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }

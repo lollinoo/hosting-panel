@@ -46,7 +46,9 @@ export function ForgotPasswordView({
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>{t.title}</CardTitle>
+        <CardTitle asChild>
+          <h1>{t.title}</h1>
+        </CardTitle>
         {!sent && <CardDescription>{t.intro}</CardDescription>}
       </CardHeader>
       <CardContent className="space-y-4">
@@ -57,7 +59,7 @@ export function ForgotPasswordView({
           </div>
         ) : (
           <form onSubmit={onSubmit} className="space-y-4">
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="forgot-email">{t.email}</Label>
               <Input
                 id="forgot-email"
@@ -71,7 +73,7 @@ export function ForgotPasswordView({
               />
             </div>
             {error && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="text-caption text-down">
                 {error}
               </p>
             )}
