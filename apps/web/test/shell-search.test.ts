@@ -561,11 +561,31 @@ describe("SearchPanel", () => {
     for (const c of ["flex", "h-9", "cursor-pointer", "items-center", "gap-3", "rounded-md", "px-3", "text-body", "aria-selected:bg-hover"]) expect(row).toContain(c);
   });
 
-  it("says Loading when it loads, as a status, and lists the rows it has", () => {
+  // One live region, `sr-only`, mounted in every state: a region inserted with its text already in it is often not announced
+  // (WCAG 4.1.3), so the text changes inside a region that stays. The visible lines are plain text, hidden from assistive
+  // technology, so nothing is read twice and nothing is a second live region.
+  const statusOf = (h: string) => {
+    const found = [...h.matchAll(/<div ([^>]*role="status"[^>]*)>([^<]*)<\/div>/g)];
+    expect(found, "one role=status, in every state").toHaveLength(1);
+    expect(h.match(/role="status"/g)).toHaveLength(1);
+    return { classes: (attrsOf(`<div ${found[0]![1]}>`).class ?? "").split(/\s+/), text: found[0]![2]! };
+  };
+
+  it("says Loading when it loads, in its one status region, and lists the rows it has", () => {
     const h = panel({ loading: true });
-    expect(h).toMatch(new RegExp(`<div [^>]*role="status"[^>]*>${en.shell.search.loading}</div>`));
+    const status = statusOf(h);
+    expect(status.text).toBe(en.shell.search.loading);
+    expect(status.classes).toContain("sr-only");
+    expect(h).toMatch(new RegExp(`<div [^>]*aria-hidden="true"[^>]*>${en.shell.search.loading}</div>`));
     expect(h).toContain("Backups");
     expect(h).not.toContain(en.shell.search.empty);
+  });
+
+  it("keeps the status region, empty, while the rows are listed", () => {
+    const status = statusOf(panel());
+    expect(status.text).toBe("");
+    expect(status.classes).toContain("sr-only");
+    expect(statusOf(panel({ failed: true })).text).toBe("");
   });
 
   it("says what could not be loaded, as an alert, and still lists the pages", () => {
@@ -575,12 +595,21 @@ describe("SearchPanel", () => {
     expect(panel()).not.toContain('role="alert"');
   });
 
-  it("says Nothing found, as a status, when nothing matches", () => {
+  it("says Nothing found, in its one status region, when nothing matches", () => {
     const h = panel({ items: [], query: "zzz", active: -1 });
-    expect(h).toMatch(new RegExp(`<div [^>]*role="status"[^>]*>${en.shell.search.empty}</div>`));
+    const status = statusOf(h);
+    expect(status.text).toBe(en.shell.search.empty);
+    expect(status.classes).toContain("sr-only");
+    expect(h).toMatch(new RegExp(`<div [^>]*aria-hidden="true"[^>]*>${en.shell.search.empty}</div>`));
     expect(h).toContain('role="listbox"');
-    expect(panel()).not.toContain('role="status"');
-    expect(panel({ items: [], loading: true, active: -1 })).not.toContain(en.shell.search.empty);
+    const busy = panel({ items: [], loading: true, active: -1 });
+    expect(statusOf(busy).text).toBe(en.shell.search.loading);
+    expect(busy).not.toContain(en.shell.search.empty);
+  });
+
+  it("writes its status in Italian too", () => {
+    expect(statusOf(panel({ loading: true }, itMsgs)).text).toBe(itMsgs.shell.search.loading);
+    expect(statusOf(panel({ items: [], active: -1 }, itMsgs)).text).toBe(itMsgs.shell.search.empty);
   });
 
   it("shows the query it is given in the input", () => {
@@ -1069,13 +1098,45 @@ describe("SearchProvider", () => {
 
   it("gives the focus back to what had it before the search, not to the page: the dialog has no trigger to give it to", () => {
     const focus = vi.fn();
-    vi.stubGlobal("document", { activeElement: { focus }, getElementById: () => null });
+    const main = { focus: vi.fn() };
+    vi.stubGlobal("document", { activeElement: { focus, isConnected: true }, getElementById: () => main });
     const m = mount();
     m.open();
     const event = { preventDefault: vi.fn() };
     (els(m.tree).find((x) => x.type === DialogContent)!.props.onCloseAutoFocus as (e: unknown) => void)(event);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(focus).toHaveBeenCalledTimes(1);
+    expect(main.focus).not.toHaveBeenCalled();
+  });
+
+  it("gives the focus to the page's main when what had it is gone: a pick can close the drawer that held the trigger", () => {
+    const focus = vi.fn();
+    const main = { focus: vi.fn() };
+    const getElementById = vi.fn(() => main);
+    vi.stubGlobal("document", { activeElement: { focus, isConnected: false }, getElementById });
+    const m = mount();
+    m.open();
+    const event = { preventDefault: vi.fn() };
+    (els(m.tree).find((x) => x.type === DialogContent)!.props.onCloseAutoFocus as (e: unknown) => void)(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(focus).not.toHaveBeenCalled();
+    expect(getElementById).toHaveBeenCalledWith("main");
+    expect(main.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the focus to the page's main when nothing had it, and fails quietly where there is no main", () => {
+    const main = { focus: vi.fn() };
+    vi.stubGlobal("document", { activeElement: null, getElementById: () => main });
+    const m = mount();
+    m.open();
+    const close = els(m.tree).find((x) => x.type === DialogContent)!.props.onCloseAutoFocus as (e: unknown) => void;
+    close({ preventDefault: vi.fn() });
+    expect(main.focus).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("document", { activeElement: null, getElementById: () => null });
+    const again = mount();
+    again.open();
+    const closeAgain = els(again.tree).find((x) => x.type === DialogContent)!.props.onCloseAutoFocus as (e: unknown) => void;
+    expect(() => closeAgain({ preventDefault: vi.fn() })).not.toThrow();
   });
 
   it("scrolls the row an arrow key reached into view, and only for a key", () => {

@@ -107,8 +107,12 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
         onKeyDown={onKey}
         className={`${FIELD_FOCUS} h-11 w-full border-b bg-transparent pl-4 pr-12 text-body`}
       />
+      {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. */}
+      <div role="status" className="sr-only">
+        {loading ? t.loading : items.length === 0 ? t.empty : ""}
+      </div>
       {loading ? (
-        <div role="status" className="px-4 py-2 text-body text-muted-2">
+        <div aria-hidden="true" className="px-4 py-2 text-body text-muted-2">
           {t.loading}
         </div>
       ) : null}
@@ -141,7 +145,7 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
         ))}
       </div>
       {!loading && items.length === 0 ? (
-        <div role="status" className="px-4 py-6 text-center text-body text-muted-2">
+        <div aria-hidden="true" className="px-4 py-6 text-center text-body text-muted-2">
           {t.empty}
         </div>
       ) : null}
@@ -240,7 +244,9 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
     e.preventDefault();
     const target = returnFocus.current;
     returnFocus.current = null;
-    target?.focus();
+    // A pick can unmount what had the focus (the drawer's trigger, when the pick closes the drawer): the page's own landing
+    // place, the skip link's target, takes it then.
+    (target?.isConnected ? target : document.getElementById("main"))?.focus();
   }
 
   const value = useMemo(() => ({ openSearch: show }), [show]);
