@@ -475,6 +475,9 @@ describe("application backups HTTP API (ADR-0038)", () => {
     const again = await backup(stackId, h.a.token, key);
     expect(again.status, again.raw).toBe(202);
     expect(again.body.data.operationId).toBe(first.body.data.operationId);
+    // The replay says it is the earlier request again; the first answer does not.
+    expect(again.body.data.idempotentReplay).toBe(true);
+    expect(first.body.data).not.toHaveProperty("idempotentReplay");
     expect(await rowsOf(stackId)).toHaveLength(1);
     expect(await audits("app.stack.backup.create", stackId)).toHaveLength(1);
 

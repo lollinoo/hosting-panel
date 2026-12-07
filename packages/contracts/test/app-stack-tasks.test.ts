@@ -587,4 +587,13 @@ describe("what the customer's pages receive", () => {
     expect(guards(envelope)).toEqual([[], [], []]);
     expect(AppStackTaskRunAcceptedEnvelopeSchema.safeParse({ ...envelope, data: { ...envelope.data, operationId: null } }).success).toBe(false);
   });
+
+  it("the answer to a replayed run request says so", () => {
+    const replay = {
+      data: { runId: RUN, operationId: "op_0123456789abcdef0123456789abcdef", status: "succeeded", idempotentReplay: true },
+      links: { runs: `/v1/organizations/${ORG}/app-stacks/${STACK}/tasks/tidy/runs`, operation: "/v1/operations/op_0123456789abcdef0123456789abcdef" },
+    };
+    expect(AppStackTaskRunAcceptedEnvelopeSchema.parse(replay)).toEqual(replay);
+    expect(AppStackTaskRunAcceptedEnvelopeSchema.safeParse({ ...replay, data: { ...replay.data, idempotentReplay: "yes" } }).success).toBe(false);
+  });
 });

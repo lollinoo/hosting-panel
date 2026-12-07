@@ -79,7 +79,13 @@ export class AppStackTasksController {
     // After commit: a replay queues nothing new.
     if (!accepted.idempotentReplay) this.outboxWorker.triggerAsync();
     return {
-      data: { runId: accepted.run.id, operationId: accepted.operationId, status: accepted.run.status },
+      data: {
+        runId: accepted.run.id,
+        operationId: accepted.operationId,
+        status: accepted.run.status,
+        // The page keeps its key after a lost reply: a key already known answers the first run again, and says so (issue #460).
+        ...(accepted.idempotentReplay ? { idempotentReplay: true } : {}),
+      },
       links: {
         runs: `/v1/organizations/${orgId}/app-stacks/${stack.id}/tasks/${key}/runs`,
         operation: `/v1/organizations/${orgId}/operations/${accepted.operationId}`,

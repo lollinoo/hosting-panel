@@ -787,4 +787,16 @@ describe("row mappers", () => {
     });
     expect(AppStackAcceptedEnvelopeSchema.strict().parse(draft)).toEqual(draft);
   });
+
+  it("says a replay is one only where the route asks it, and says nothing for a first request", () => {
+    const written = { stack: stackRow({ status: "queued" }), revision, deployment: { id: "sdep_1" }, operation: { id: "op_1" } };
+    const replayed = { ...written, idempotentReplay: true } as unknown as AppStackWriteResult;
+    const asked = appStackAcceptedEnvelope(ORG, replayed, { announceReplay: true });
+    expect(asked.data).toEqual({ stackId: STACK, operationId: "op_1", deploymentId: "sdep_1", status: "queued", idempotentReplay: true });
+    expect(AppStackAcceptedEnvelopeSchema.strict().parse(asked)).toEqual(asked);
+    // A first request, and a route that does not ask, answer as they always did: a replay is the first answer again.
+    const first = { ...written, idempotentReplay: false } as unknown as AppStackWriteResult;
+    expect(appStackAcceptedEnvelope(ORG, first, { announceReplay: true }).data).not.toHaveProperty("idempotentReplay");
+    expect(appStackAcceptedEnvelope(ORG, replayed).data).not.toHaveProperty("idempotentReplay");
+  });
 });
