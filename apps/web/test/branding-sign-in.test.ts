@@ -1,0 +1,109 @@
+// The pages a person sees before they have a session show the panel's mark and name above the card, and their tab reads
+// "<page> - <name>" (the root layout adds the second half). Only the session, the locale and the router are replaced.
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BrandingProvider } from "@/branding/provider";
+import { en } from "@/i18n/en";
+import { it as itMsgs } from "@/i18n/it";
+import { I18nProvider } from "@/i18n/provider";
+
+const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
+const session = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
+vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session.current }));
+vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => null }));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => {
+    throw new Error(`REDIRECT ${to}`);
+  },
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/",
+  useParams: () => ({}),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+import ChangePasswordPage, { generateMetadata as changePasswordTitle } from "@/app/account/change-password/page";
+import ForgotPasswordPage, { generateMetadata as forgotTitle } from "@/app/forgot-password/page";
+import LoginPage, { generateMetadata as loginTitle } from "@/app/login/page";
+import ResetPasswordPage, { generateMetadata as resetTitle } from "@/app/reset-password/page";
+import { AuthFrame } from "@/components/auth/auth-frame";
+import { brandMark } from "@/lib/initials";
+
+const STORED = { name: "Studio Rossi", accent: "teal" } as const;
+const DEFAULTS = { name: "Hosting Panel", accent: "blue" } as const;
+
+const inFrame = (child: ReactElement, branding: { name: string; accent: string } = STORED, m = en) =>
+  renderToStaticMarkup(
+    createElement(I18nProvider, {
+      locale: m === en ? "en" : "it",
+      messages: m,
+      children: createElement(BrandingProvider, { branding: branding as never, children: child }),
+    }),
+  );
+
+beforeEach(() => {
+  locale.current = "en";
+  session.current = null;
+});
+
+describe("the sign-in frame", () => {
+  it("shows the mark, hidden from assistive technology, and the name beside it, above the card", () => {
+    const h = inFrame(createElement(AuthFrame, null, createElement("section", { id: "card" }, "card")));
+    expect(h).toContain(`<span aria-hidden="true"`);
+    expect(h).toContain(`>${brandMark("Studio Rossi")}</span>`);
+    expect(h).toContain(">Studio Rossi</p>");
+    expect(h.indexOf(">Studio Rossi</p>")).toBeLessThan(h.indexOf('id="card"'));
+  });
+
+  it("draws the mark as the sidebar block does", () => {
+    const h = inFrame(createElement(AuthFrame, null));
+    const classes = /<span aria-hidden="true" class="([^"]*)"/.exec(h)![1]!.split(/\s+/);
+    for (const c of ["size-8", "rounded-md", "bg-accent", "text-on-accent", "text-label", "font-semibold"]) expect(classes).toContain(c);
+  });
+
+  it("keeps the whole name for a long one that is cut, and escapes it", () => {
+    const h = inFrame(createElement(AuthFrame, null), { name: 'A <b>"x"</b> & co', accent: "blue" });
+    expect(h).not.toContain("<b>");
+    expect(h).toContain('title="A &lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; co"');
+    expect(h).toContain("truncate");
+  });
+
+  it("falls back to the default name and mark without a provider", () => {
+    const h = renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: createElement(AuthFrame, null) }));
+    expect(h).toContain(">HP</span>");
+    expect(h).toContain(">Hosting Panel</p>");
+  });
+});
+
+describe.each([
+  ["login", () => LoginPage(), loginTitle, en.login.title, itMsgs.login.title],
+  ["forgot-password", () => ForgotPasswordPage(), forgotTitle, en.login.forgot.title, itMsgs.login.forgot.title],
+  ["reset-password", () => ResetPasswordPage(), resetTitle, en.login.reset.title, itMsgs.login.reset.title],
+  ["account/change-password", async () => ChangePasswordPage(), changePasswordTitle, en.account.changePasswordTitle, itMsgs.account.changePasswordTitle],
+] as const)("the %s page", (_name, page, title, enTitle, itTitle) => {
+  beforeEach(() => {
+    session.current = { accessToken: "t", csrfToken: "c", user: {} };
+  });
+
+  it("titles the tab with its own heading, in the language in force", async () => {
+    expect(await title()).toEqual({ title: enTitle });
+    locale.current = "it";
+    expect(await title()).toEqual({ title: itTitle });
+  });
+
+  it("shows the stored name and mark above the card", async () => {
+    // The login page sends a person with a session home: it is shown to one without.
+    if (_name === "login") session.current = null;
+    const h = inFrame(await page());
+    expect(h).toContain(">Studio Rossi</p>");
+    expect(h).toContain(`>${brandMark("Studio Rossi")}</span>`);
+    expect(h.indexOf(">Studio Rossi</p>")).toBeLessThan(h.indexOf(enTitle));
+  });
+
+  it("shows the default name when nothing is stored", async () => {
+    if (_name === "login") session.current = null;
+    const h = inFrame(await page(), DEFAULTS);
+    expect(h).toContain(">Hosting Panel</p>");
+  });
+});

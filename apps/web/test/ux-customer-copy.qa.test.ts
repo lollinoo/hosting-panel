@@ -6,7 +6,7 @@ import path from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PLATFORM_OPS_ORG_ID } from "@hosting-panel/contracts";
+import { DEFAULT_BRANDING, PLATFORM_OPS_ORG_ID } from "@hosting-panel/contracts";
 import type { AppStackSummaryDto, CustomerAppTemplateSummaryDto, CustomerSiteTypeDto, ManagedSiteDto, SiteSummaryDto } from "@hosting-panel/contracts";
 
 const lang = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
@@ -307,7 +307,7 @@ const SCREENS: Screen[] = [
       return html(await CustomerLayout({ children: createElement("p", null, "child") }));
     },
     // The test's context names no customer, so the switcher says the product's name.
-    mustSay: (m) => [m.shell.yourSites, `${m.shell.switchSite}: ${m.shell.productName}`, m.shell.newSite, m.apps.list.wordpress, "Notes board", "Blog"],
+    mustSay: (m) => [m.shell.yourSites, `${m.shell.switchSite}: ${DEFAULT_BRANDING.name}`, m.shell.newSite, m.apps.list.wordpress, "Notes board", "Blog"],
   },
   {
     name: "the shell of a support visit",

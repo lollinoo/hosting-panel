@@ -108,7 +108,6 @@ export const it = {
       "Non siamo riusciti a caricare le impostazioni di sicurezza. Ricarica la pagina tra un minuto; se il problema continua contatta il tuo amministratore.",
   },
   shell: {
-    productName: "Hosting Panel",
     emptyTitle: "Crea la tua prima applicazione",
     emptyBody: "Il tuo amministratore può anche crearne una per te.",
     emptyCta: "Crea un'applicazione",

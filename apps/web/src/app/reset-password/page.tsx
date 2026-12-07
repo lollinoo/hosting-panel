@@ -1,9 +1,13 @@
+import { AuthFrame } from "@/components/auth/auth-frame";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
+import { pageTitle } from "@/lib/page-title";
+
+export const generateMetadata = () => pageTitle((m) => m.login.reset.title);
 
 export default function ResetPasswordPage() {
   return (
-    <main className="min-h-screen flex items-center justify-center bg-surface-2/30 px-6 py-12">
+    <AuthFrame>
       <ResetPasswordForm />
-    </main>
+    </AuthFrame>
   );
 }

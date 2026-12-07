@@ -3,7 +3,7 @@ import path from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppStackSummaryDto, OrganizationDetailDto, SiteDetailDto, SiteSummaryDto } from "@hosting-panel/contracts";
+import { DEFAULT_BRANDING, type AppStackSummaryDto, type OrganizationDetailDto, type SiteDetailDto, type SiteSummaryDto } from "@hosting-panel/contracts";
 
 const nav = vi.hoisted(() => ({ pathname: "/apps", params: {} as Record<string, string> }));
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSites: vi.fn(), getSite: vi.fn() }));
@@ -215,7 +215,7 @@ describe("customer shell", () => {
     expect(h).not.toContain('href="/sites');
     const s = switcher();
     expectMark(s);
-    expect(s).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.productName}"`);
+    expect(s).toContain(`aria-label="${en.shell.switchSite}: ${DEFAULT_BRANDING.name}"`);
   });
 
   it("marks the entry on the list pages, and on the pages of an application it is the way back and is not current", () => {
@@ -245,7 +245,7 @@ describe("customer shell", () => {
       { kind: "site", id: "s2", name: "Legacy", label: null },
     ];
     const h = switcher(apps);
-    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.productName}"`);
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${DEFAULT_BRANDING.name}"`);
     expect(h).toContain(format(en.shell.switcher.countMany, { count: 3 }));
     const menu = menus(h)[0]!;
     expect(menu).toMatch(/href="\/sites\/s1"[^>]*><span[^>]*>Blog<\/span><span[^>]*>WordPress<\/span><\/a>/);
@@ -333,7 +333,7 @@ describe("customer layout", () => {
     expect(beforeMain(h)).not.toContain(en.shell.loadErrorTitle);
     expect(h).not.toContain("<p>child</p>");
     expectHome(h);
-    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.productName}"`);
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${DEFAULT_BRANDING.name}"`);
     expect(mockData.getSites).not.toHaveBeenCalled();
     expect(fetchUpstream).not.toHaveBeenCalled();
 

@@ -1,27 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, expect, it, vi } from "vitest";
-import RootLayout from "@/app/layout";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { DEFAULT_BRANDING } from "@hosting-panel/contracts";
+import RootLayout, { generateMetadata } from "@/app/layout";
+import { useBranding } from "@/branding/provider";
 
-// The server writes the theme on <html> itself, so the first paint is right with no script. Only the cookie,
-// the locale and the fonts are replaced; the layout and the theme code run for real. The font class names do not
+// The server writes the theme and the accent on <html> itself, so the first paint is right with no script. Only the cookie,
+// the locale, the fonts and the API hop are replaced; the layout, the theme code and the branding read run for real. The font class names do not
 // start with font-: cn() (tailwind-merge) keeps only the last of several font-* classes.
 const jar = vi.hoisted(() => ({ value: undefined as string | undefined }));
+const fetchUpstream = vi.hoisted(() => vi.fn());
 
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (name: string) => (name === "hp_theme" && jar.value !== undefined ? { value: jar.value } : undefined),
   }),
 }));
+vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
 vi.mock("@/app/fonts", () => ({
   sans: { variable: "variable-sans" },
   mono: { variable: "variable-mono" },
 }));
 
-const render = async () => renderToStaticMarkup(await RootLayout({ children: null }));
+const render = async (children: React.ReactNode = null) => renderToStaticMarkup(await RootLayout({ children }));
+const stored = (name: string, accent: string) => fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name, accent } } });
+const NamePlate = () => createElement("p", { id: "plate" }, useBranding().name);
 
 beforeEach(() => {
   jar.value = undefined;
+  fetchUpstream.mockReset();
+  fetchUpstream.mockRejectedValue(new Error("the API is down"));
 });
 
 it("renders the chosen theme on <html>", async () => {
@@ -38,4 +47,52 @@ it.each([undefined, "bogus", '"><b>x</b>'])("renders system for a cookie of %j, 
 
 it("puts both font variables on <html>", async () => {
   expect(await render()).toMatch(/<html[^>]*class="[^"]*variable-sans[^"]*variable-mono/);
+});
+
+describe("the accent and the name", () => {
+  it.each(["blue", "teal", "violet", "rose"])("renders the stored accent %s on <html>, next to the theme", async (accent) => {
+    stored("Studio Rossi", accent);
+    jar.value = "light";
+    const html = await render();
+    expect(html).toMatch(/<html[^>]*data-theme="light"/);
+    expect(html).toMatch(new RegExp(`<html[^>]*data-accent="${accent}"`));
+  });
+
+  it("falls back to blue when the API cannot be read", async () => {
+    expect(await render()).toMatch(/<html[^>]*data-accent="blue"/);
+  });
+
+  it.each([
+    ["an error status", { ok: false, status: 500, error: {} }],
+    ["an accent that is not one of the four", { ok: true, status: 200, data: { data: { name: "X", accent: '"><b>x</b>' } } }],
+  ])("falls back to blue on %s, and never writes the value", async (_l, reply) => {
+    fetchUpstream.mockResolvedValue(reply);
+    const html = await render();
+    expect(html).toMatch(/<html[^>]*data-accent="blue"/);
+    expect(html).not.toContain("<b>x</b>");
+  });
+
+  it("hands the stored name to the components below it", async () => {
+    stored("Studio Rossi", "teal");
+    expect(await render(createElement(NamePlate))).toContain('<p id="plate">Studio Rossi</p>');
+  });
+
+  it("hands the default name to them when the API cannot be read", async () => {
+    expect(await render(createElement(NamePlate))).toContain('<p id="plate">Hosting Panel</p>');
+  });
+
+  it("titles the tab with the name alone, and adds it after the title of a page", async () => {
+    stored("Studio Rossi", "teal");
+    const meta = await generateMetadata();
+    expect(meta.title).toEqual({ default: "Studio Rossi", template: "%s - Studio Rossi" });
+  });
+
+  it("titles the tab Hosting Panel when the API cannot be read", async () => {
+    const meta = await generateMetadata();
+    expect(meta.title).toEqual({ default: DEFAULT_BRANDING.name, template: `%s - ${DEFAULT_BRANDING.name}` });
+  });
+
+  it("keeps the description", async () => {
+    expect((await generateMetadata()).description).toBe("Gestisci i tuoi siti e il tuo hosting in un unico posto.");
+  });
 });

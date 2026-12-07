@@ -17,3 +17,12 @@ it("applies a choice to the open page at once", () => {
   expect(doc.cookie).toBe(themeCookie("light"));
   expect(doc.documentElement.dataset.theme).toBe("light");
 });
+
+it("leaves the accent the layout wrote on the page alone, whatever the choice", () => {
+  for (const choice of THEME_CHOICES) {
+    const doc = { cookie: "", documentElement: { dataset: { theme: "system", accent: "teal" } as DOMStringMap } };
+    applyTheme(choice, doc);
+    expect(doc.documentElement.dataset.theme).toBe(choice);
+    expect(doc.documentElement.dataset.accent).toBe("teal");
+  }
+});

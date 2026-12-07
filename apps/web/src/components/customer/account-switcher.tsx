@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { useBranding } from "@/branding/provider";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { initials } from "@/lib/initials";
@@ -81,12 +82,13 @@ export function CustomerSwitcher({
 }) {
   const m = useMessages();
   const t = m.shell.switcher;
+  const branding = useBranding();
   const { siteId, stackId } = useParams<{ siteId?: string; stackId?: string }>();
   const { busy, error, leave } = useLeaveVisit(csrfToken);
   const current = apps.find((a) => a.id === (a.kind === "site" ? siteId : stackId));
   // The visited customer is named from the visit itself, never from the membership of the person who is visiting.
   const unassigned = support?.organizationId === PLATFORM_OPS_ORG_ID;
-  const name = support ? (unassigned ? t.unassigned : support.organizationName) : customerName || m.shell.productName;
+  const name = support ? (unassigned ? t.unassigned : support.organizationName) : customerName || branding.name;
 
   return (
     <div>

@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MeDto } from "@hosting-panel/contracts";
+import { DEFAULT_BRANDING, type MeDto } from "@hosting-panel/contracts";
 
 // Q1 (ux-customer §10): the customer area with the application flag off and in a support visit. The real customer
 // context (`getCustomerContext`) and the real server reads run; only the session, the upstream HTTP call and
@@ -131,7 +131,7 @@ const firstApps = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.
 /** Whether the entry reads as it should: «Your applications», and «Applications» during a support visit (the list is the customer's, not the person's). */
 const entry = (h: string, labels = en, inVisit = false) => firstApps(h)?.replace(/<[^>]*>/g, "") === (inVisit ? labels.apps.nav : labels.shell.yourSites);
 /** What the switcher says: the visited customer in a visit, else the first membership's customer, else the product's name. */
-const nameIn = (cell: Cell) => (cell === customer ? meOf().memberships[0]?.organizationName : visit.organizationName) || en.shell.productName;
+const nameIn = (cell: Cell) => (cell === customer ? meOf().memberships[0]?.organizationName : visit.organizationName) || DEFAULT_BRANDING.name;
 /** The switcher's mark is hidden from assistive technology and is not inside a link (it was the logo, a link home, before). */
 const markIsNotALink = (h: string, name: string) => {
   const mark = new RegExp(`<span aria-hidden="true"[^>]*>${initials(name)}</span>`);

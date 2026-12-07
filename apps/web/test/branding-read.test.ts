@@ -1,0 +1,92 @@
+// What the panel's frame reads of its own name and accent: the public route, with no session, and the defaults when
+// anything goes wrong. Only the API hop is replaced.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_BRANDING } from "@hosting-panel/contracts";
+
+const fetchUpstream = vi.hoisted(() => vi.fn());
+const getServerSession = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
+vi.mock("@/lib/server-session", () => ({ getServerSession: () => getServerSession() }));
+
+import { getBranding } from "@/lib/branding";
+import { brandMark } from "@/lib/initials";
+
+const answers = (data: unknown, status = 200) => fetchUpstream.mockResolvedValue({ ok: status === 200, status, data });
+
+beforeEach(() => {
+  fetchUpstream.mockReset();
+  getServerSession.mockReset();
+});
+
+describe("getBranding", () => {
+  it("returns the name and the accent the API sends", async () => {
+    answers({ data: { name: "Studio Rossi", accent: "teal" } });
+    expect(await getBranding()).toEqual({ name: "Studio Rossi", accent: "teal" });
+  });
+
+  it("asks the public route with a 1.5 second budget, and sends no session", async () => {
+    answers({ data: DEFAULT_BRANDING });
+    await getBranding();
+    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(fetchUpstream).toHaveBeenCalledWith("v1/branding", { timeoutMs: 1500 });
+    expect(getServerSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps only the two fields, so nothing else the API adds reaches the markup", async () => {
+    answers({ data: { name: "Rossi", accent: "rose", updatedAt: "2026-12-07", secret: "x" } });
+    expect(await getBranding()).toEqual({ name: "Rossi", accent: "rose" });
+  });
+
+  it.each([
+    ["a refusal", { ok: false, status: 403, error: {} }],
+    ["a server error", { ok: false, status: 500, error: {} }],
+    ["a timeout", { ok: false, status: 504, error: {} }],
+    ["no body", { ok: true, status: 200, data: undefined }],
+    ["no data", { ok: true, status: 200, data: {} }],
+    ["null data", { ok: true, status: 200, data: { data: null } }],
+    ["an accent that is not one of the four", { ok: true, status: 200, data: { data: { name: "Rossi", accent: "pink" } } }],
+    ["an accent that would break out of the attribute", { ok: true, status: 200, data: { data: { name: "Rossi", accent: '"><b>x</b>' } } }],
+    ["an empty name", { ok: true, status: 200, data: { data: { name: "", accent: "blue" } } }],
+    ["a name of 41 characters", { ok: true, status: 200, data: { data: { name: "a".repeat(41), accent: "blue" } } }],
+    ["a name with a direction override", { ok: true, status: 200, data: { data: { name: "a‮b", accent: "blue" } } }],
+    ["a name that is not text", { ok: true, status: 200, data: { data: { name: 7, accent: "blue" } } }],
+    ["a missing accent", { ok: true, status: 200, data: { data: { name: "Rossi" } } }],
+  ])("falls back to the defaults on %s", async (_label, reply) => {
+    fetchUpstream.mockResolvedValue(reply);
+    expect(await getBranding()).toEqual(DEFAULT_BRANDING);
+  });
+
+  it("falls back to the defaults when the read throws", async () => {
+    fetchUpstream.mockRejectedValue(new Error("connection refused"));
+    expect(await getBranding()).toEqual({ name: "Hosting Panel", accent: "blue" });
+  });
+
+  it("hands out a copy of the defaults, so one request cannot change them for the next", async () => {
+    fetchUpstream.mockRejectedValue(new Error("down"));
+    const first = await getBranding();
+    first.name = "Changed";
+    expect(DEFAULT_BRANDING.name).toBe("Hosting Panel");
+    expect((await getBranding()).name).toBe("Hosting Panel");
+  });
+});
+
+describe("brandMark", () => {
+  it.each([
+    ["Hosting Panel", "HP"],
+    ["Rossi", "R"],
+    ["Studio Rossi Web", "SR"],
+    ["  Studio   Rossi  ", "SR"],
+    ["studio rossi", "SR"],
+    ["èlite caffè", "ÈC"],
+    ["\u{1F680} Rocket", "\u{1F680}R"],
+    ["\u{1F680}", "\u{1F680}"],
+    ["", "?"],
+    ["   ", "?"],
+  ])("%j is %j", (name, mark) => {
+    expect(brandMark(name)).toBe(mark);
+  });
+
+  it("never cuts a code point in half", () => {
+    expect(brandMark("\u{1D54F} y")).toBe("\u{1D54F}Y");
+  });
+});

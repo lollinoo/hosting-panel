@@ -108,7 +108,6 @@ export const en: Messages = {
     loadError: "We couldn't load your security settings. Reload the page in a minute; if it keeps happening, contact your administrator.",
   },
   shell: {
-    productName: "Hosting Panel",
     emptyTitle: "Create your first application",
     emptyBody: "Your administrator can also create one for you.",
     emptyCta: "Create an application",
