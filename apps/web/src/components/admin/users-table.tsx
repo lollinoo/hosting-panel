@@ -115,7 +115,7 @@ export function UsersTable({
               const isCustomer = u.role === "customer";
               const isOtherAdmin = !isCustomer && u.id !== currentUserId;
               return (
-                <TableRow key={u.id}>
+                <TableRow key={u.id} id={`user-${u.id}`}>
                   <TableCell>
                     <div className="font-medium">{u.name}</div>
                     <div className="text-xs text-muted-foreground">{u.email}</div>

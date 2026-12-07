@@ -130,6 +130,15 @@ describe("users table rows", () => {
   }
 });
 
+describe("the row the search opens", () => {
+  it("is the row of that user, by the user's id, so /admin/users#user-<id> lands on it", () => {
+    const html = render(createElement(UsersTable, { users: [user({ id: "usr_d" }), user({ id: "usr_e" })], csrfToken: "c", currentUserId: "usr_me" }));
+    expect(html).toMatch(/<tr [^>]*id="user-usr_d"/);
+    expect(html).toMatch(/<tr [^>]*id="user-usr_e"/);
+    expect(html.match(/id="user-/g)).toHaveLength(2);
+  });
+});
+
 describe("administrator dialog", () => {
   it("TotpKey shows the open link and the key grouped by 4", () => {
     const html = render(createElement(TotpKey, { secretBase32: "ABCDEFGHIJ", otpauthUri: "otpauth://totp/x?secret=ABCDEFGHIJ" }));

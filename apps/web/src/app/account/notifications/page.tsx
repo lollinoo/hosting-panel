@@ -4,8 +4,8 @@ import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe, fetchServerOrgNotifications } from "@/lib/server-api";
+import { CustomerLayout } from "@/app/sites/customer-layout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { CustomerTopBar } from "@/components/customer/top-bar";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 
 export const dynamic = "force-dynamic";
@@ -26,30 +26,30 @@ export default async function AccountNotificationsPage() {
   const orgId = me?.memberships[0]?.organizationId ?? null;
   const settings = orgId ? await fetchServerOrgNotifications(orgId) : null;
 
-  return (
-    <div className="flex min-h-screen flex-col bg-surface-2/30">
-      <CustomerTopBar userName={session.user.name} csrfToken={session.csrfToken} />
-      <main className="mx-auto w-full max-w-2xl flex-1 space-y-6 px-6 py-8">
-        <Link href="/account" className="text-sm text-muted-foreground hover:text-foreground">
-          <span aria-hidden>← </span>
-          {t.back}
-        </Link>
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{t.title}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{t.intro}</p>
-        </div>
-        {settings?.ok ? (
-          <NotificationSettings csrfToken={session.csrfToken} initial={settings.data} base={`/api/bff/orgs/${orgId}/notifications`} />
-        ) : settings && settings.status === 403 ? (
-          <Alert role="status">
-            <AlertDescription>{t.notAllowed}</AlertDescription>
-          </Alert>
-        ) : (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription>{m.shell.loadErrorBody}</AlertDescription>
-          </Alert>
-        )}
-      </main>
+  const content = (
+    <div className="max-w-2xl space-y-6">
+      <Link href="/account" className="text-sm text-muted-foreground hover:text-foreground">
+        <span aria-hidden>← </span>
+        {t.back}
+      </Link>
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">{t.title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{t.intro}</p>
+      </div>
+      {settings?.ok ? (
+        <NotificationSettings csrfToken={session.csrfToken} initial={settings.data} base={`/api/bff/orgs/${orgId}/notifications`} />
+      ) : settings && settings.status === 403 ? (
+        <Alert role="status">
+          <AlertDescription>{t.notAllowed}</AlertDescription>
+        </Alert>
+      ) : (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>{m.shell.loadErrorBody}</AlertDescription>
+        </Alert>
+      )}
     </div>
   );
+
+  // The page answers for its own failed read, so the layout does not replace it with the load error.
+  return CustomerLayout({ children: content, pageHandlesLoadError: true });
 }

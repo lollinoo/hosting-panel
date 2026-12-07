@@ -18,7 +18,7 @@ import { format } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itCatalog } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import { SiteTabs } from "@/components/customer/site-tabs";
+import { sitePages } from "@/components/customer/site-pages";
 import { WEB_SITE_TYPES } from "@/site-types";
 import {
   pendingWordpressUpdates,
@@ -91,11 +91,11 @@ const tab = (d: SiteWordpressDto) => render(createElement(SiteWordpress, { baseP
 
 describe("WordPress tab entry", () => {
   it("is hidden without the flag and second with it", () => {
-    const off = render(createElement(SiteTabs, { siteId: "s1" }));
-    expect(off).not.toContain("/sites/s1/wordpress");
-    const on = render(createElement(SiteTabs, { siteId: "s1", typeTabs: WEB_SITE_TYPES.wordpress.tabs }));
-    const hrefs = [...on.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
-    expect(hrefs[1]).toBe("/sites/s1/wordpress");
+    const off = sitePages("s1", { typeTabs: [], managed: true });
+    expect(off.map((p) => p.href)).not.toContain("/sites/s1/wordpress");
+    const on = sitePages("s1", { typeTabs: WEB_SITE_TYPES.wordpress.tabs, managed: true });
+    expect(on.map((p) => p.href)[1]).toBe("/sites/s1/wordpress");
+    expect(on[1]!.key).toBe("wordpress");
   });
 });
 

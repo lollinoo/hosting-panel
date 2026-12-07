@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1 and 2 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2 and 3 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -79,7 +79,7 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#FFFFFF` | Text on a destructive button |
-| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(21, 24, 29, 0.45)` | The dimmed page behind a dialog |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(21, 24, 29, 0.45)` | The dimmed page behind a dialog or the drawer |
 
 ### Dark theme
 
@@ -112,7 +112,7 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#0D1526` | Text on a destructive button |
-| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(5, 7, 10, 0.7)` | The dimmed page behind a dialog |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(5, 7, 10, 0.7)` | The dimmed page behind a dialog or the drawer |
 
 ### Accent
 
@@ -156,11 +156,12 @@ The words in the third column are the examples the design gives. Which tone each
 - **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
 - **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
 - **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
+- **An error line in the sidebar, 4.5:1.** `down` on `chrome`, for the sidebar footer's refusal (`text-destructive` reads `down`). The tones rule above stops at `surface` and `bg`, so this pair is tested on its own.
 - **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent, `text` and `muted` on `accent-soft` (the hex `tokens.css` declares). `muted` is there because a cell in a selected table row may hold muted text.
 - **The progress bar, 3:1** (WCAG 1.4.11). `busy` on `idle-bg`, the track it fills, laid over `surface` and over `bg`. The bar is a graphic, so it is held to the lower ratio, and a `busy` text on its ground is held to 4.5:1 by the tones rule above.
 - **The meter's fill, 3:1.** `muted-2`, `warn` and `down` on the same `idle-bg` track, laid over `surface` and over `bg`, for the same reason.
 - **`overlay` has no pair.** It is a dimmed ground with no text on it, so the test only checks that it is a colour it can read.
-- **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
+- **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface`, on `bg` and on `chrome`. `chrome` is there because the edges of the two search triggers sit on it (see "Search"): 3.31:1 in the light theme and 4.16:1 in the dark one. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
 - **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`). The test holds `accent` to at least 3:1 against `surface`, `bg`, `chrome`, `surface-2` and `hover`, for each of the four accents in each theme. On `surface`, `bg` and `chrome` the accent pairs above, at 4.5:1, already cover it. `surface-2` and `hover` have their own pairs at 3:1.
 
 Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage (or its caller shows the figure beside it). `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
@@ -206,13 +207,13 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 
 ## Theme
 
-Status: built in step 1. The sidebar footer placement is planned for the shell step, and `data-accent` for the branding step.
+Status: built in step 1, and moved to the sidebar footer in the shell step (step 3). `data-accent` is planned for the branding step.
 
 - **The choice.** A person picks System, Light or Dark. The choice is kept in the `hp_theme` cookie, with the value `system`, `light` or `dark`. Any other value, or no cookie, is read as `system`. The cookie lasts a year and is written by the browser when the person picks.
 - **The server renders it.** The root layout reads the cookie and writes `data-theme` on `<html>` before the page is sent, so the first paint is right and no theme flashes. `resolveTheme` returns one of the three known values and never the cookie's own text, so the cookie cannot reach the markup.
 - **System follows the OS, live.** `data-theme="system"` uses the light values, and inside `@media (prefers-color-scheme: dark)` the dark ones. It is CSS only, with no script, so it changes at once when the OS setting changes. The same rules set `color-scheme`, so form controls and scrollbars follow the theme.
-- **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. Until the shell step the menu is in the header (the administrator's `Header` and the customer's top bar). The shell step moves it to the sidebar footer.
-- **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account button beside it, and it is as tall as that button.
+- **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. The menu is in the sidebar footer (see "Sidebar footer").
+- **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account and language buttons beside it, and it is as tall as the language button beside it (32 px, `h-8`).
 - **The provider follows the server.** `ThemeProvider` starts from the theme the root layout rendered. When that value changes (another tab picked a theme, and this page refreshed) the provider takes the new value, so the trigger icon and the checked item are right. A pick made in this tab stands until the server's value changes again.
 - **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, so the child would take the light colours of its accent, `accent-soft` among them.
 - **No `dark:` in components.** Tokens change with the theme, so a component never styles a theme by hand. The `dark:` variant is still defined, as `@custom-variant dark` in `tokens.css`: it follows the chosen theme (`data-theme="dark"`, or `system` inside the OS media query), and it exists only for the allowlisted files that still use it. The raw-colour test counts `dark:` as a raw colour (see "Raw colours").
@@ -248,7 +249,7 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
 
 ## Shape and space
 
-Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2, and so are the dialog's radius and the dropdown menu's. The rest of the spacing is planned, applied as the components and the shell are built.
+Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2, and so are the dialog's radius and the dropdown menu's. The top bar, the sidebar and the content column are built in step 3, with the shared frame (see "The shell"). The rest of the spacing is planned, applied as the components and the page groups are built.
 
 | Rule | Value |
 |---|---|
@@ -256,9 +257,13 @@ Status: the radius and the border colour are built in step 1. The control height
 | Panels, tiles and the terminal | Radius 8 px: `rounded-lg` |
 | Status pills | Fully rounded: `rounded-full` |
 | Control height | 34 px: `h-8.5` (small 30 px: `h-7.5`, large 40 px: `h-10`) |
-| Top bar height | 56 px |
-| Sidebar width | 240 px |
-| Content column | At most 1160 px, padded 28 px at the top and 32 px at the sides |
+| Nav row height | 34 px: `h-8.5`, the control height (see "The shell") |
+| Group label padding | 18 px above, 10 px at the sides, 6 px below: `pt-4.5 px-2.5 pb-1.5` (see "The shell") |
+| Top bar height | 56 px: `h-14` (built in step 3) |
+| Sidebar width | 240 px: `w-60`, from `lg` up (built in step 3) |
+| Drawer width | 288 px: `w-72`, at most 85% of the screen: `max-w-[85vw]`, below `lg` (built in step 3) |
+| Content column | At most 1160 px, centred (`mx-auto`), padded 28 px at the top, 40 px at the bottom, and 16 px at the sides on a phone and 32 px from `sm`: `max-w-290 px-4 pt-7 pb-10 sm:px-8` (built in step 3) |
+| Support banner | The content column's box, as the `main` has it: the row has no side padding and each inner box is `mx-auto w-full max-w-290 px-4 sm:px-8`, so the padding is inside the box; `text-body` (built in step 3) |
 | Between sections | 24 px |
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
@@ -270,7 +275,7 @@ Status: the radius and the border colour are built in step 1. The control height
   - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
   - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
   - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
-- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content keeps `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx` and `select.tsx` names a `shadow-*` class.
+- **Borders, not shadows.** The only shadows are on menus, dialogs and the drawer, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content and the drawer's content (`sheet.tsx`, built in step 3) keep `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx`, `select.tsx` and `sheet.tsx` names a `shadow-*` class.
 
 ## Components
 
@@ -289,11 +294,12 @@ Added:
 | TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. Props: `href`, `icon`, `title`, `description`. | Built in step 2 |
 | Facts | A row of key facts (label, value, one line of context) divided by soft rules. Props: `items` (each with `label`, `value`, `context?`). | Built in step 2 |
 | AlertRow | A status pill, one sentence, and a single "what to do" link. Props: `tone`, `status`, `children`, `action?` (`{ href, label }`). | Built in step 2 |
-| Kbd | A keyboard key. Props: `children`, `className?`. | Built in step 2 |
+| Kbd | A keyboard key. Props: `children`, `className?`. First user: the search trigger, which shows "Ctrl K" in it (see "Search"). | Built in step 2 |
 | Meter | A thin bar for a level, such as disk or memory use, coloured by threshold: neutral, then `warn`, then `down`. Props: `value`, `label`, `warnAt?` (80), `downAt?` (90), `showValue?` (true). | Built in step 2 |
 | EmptyState | A dashed block that says what is missing and offers the one action that fills it. Props: `title`, `body?`, `icon?`, `action?`. | Built in step 2 |
 | LoadingState | A busy ring and a word, so an area waiting for data is never blank. Props: `label`. | Built in step 2 |
 | ErrorState | A block that says what failed and what to do, announced as an alert. Props: `title`, `body`, `action?`. The shared `LoadError` renders it. | Built in step 2 |
+| Sheet | The drawer: a panel that slides in from the left over an overlay and holds the sidebar below `lg`. A modal Radix dialog; an overlay, so it may carry a shadow. Parts: `Sheet`, `SheetTrigger`, `SheetContent`, `SheetTitle`. See "Drawer". | Built in step 3 |
 | Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
 
 ### Button
@@ -394,7 +400,7 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
 
 Status: built in step 2. `apps/web/src/components/ui/tabs.tsx`.
 
-Tabs switch between views of one thing, such as the tabs of a host page. A person sees one view at a time.
+Tabs switch between views of one thing, such as the tabs of a host page. A person sees one view at a time. These are the panel's only tabs: the accent-underline route tabs of a site (`SiteTabs`) are gone, and a site's pages are rows of the customer's sidebar (see "Customer sidebar"), so a page that is a place to go to is a sidebar row and never a tab.
 
 | Part | Classes |
 |---|---|
@@ -505,12 +511,12 @@ The file has two parts, one for each of the two things a short mark next to a na
 
 Status: built in step 2. `apps/web/src/components/ui/dialog.tsx`.
 
-A dialog asks for a decision or a small amount of input and keeps the rest of the page out of reach until it is answered: confirm a deletion, fill a short form. It is one of the two kinds of thing that keep a shadow, with the menus (see "Shape and space").
+A dialog asks for a decision or a small amount of input and keeps the rest of the page out of reach until it is answered: confirm a deletion, fill a short form. It is one of the kinds of thing that keep a shadow, with the menus and the drawer (see "Shape and space").
 
 | Part | Classes |
 |---|---|
-| Overlay | `fixed inset-0 z-50 bg-overlay`, with the fade in and out |
-| Content | `rounded-lg border bg-surface shadow-lg`, with `p-6 gap-4`, at most `max-w-lg`, and centred |
+| Overlay | `fixed inset-0 z-50 bg-overlay`, with the fade in and out (only when motion is welcome, see "Motion" below) |
+| Content | `rounded-lg border bg-surface shadow-lg`, with `p-6 gap-4`, at most `max-w-lg`, and centred; it fades in and out and zooms from 95 % (only when motion is welcome), and slides from the centring offsets unless it asks for `motion="zoom"` |
 | Close button | `absolute right-4 top-4 rounded-md text-muted transition-colors hover:text-foreground`, and `FOCUS_RING` |
 | Title | `text-section font-semibold` |
 | Description | `text-body text-muted` |
@@ -520,6 +526,8 @@ A dialog asks for a decision or a small amount of input and keeps the rest of th
 - **The close button** is an icon that turns from `muted` to `foreground` on hover, and takes `FOCUS_RING` for the keyboard (see "Shape and space"). It never carries `outline-none`. Its name for a screen reader comes from the console's texts (`common.close`), because a ui component has no words of its own.
 - **The title** is `text-section` with `font-semibold` beside it, for the reason given under "Card": a caller that sets another size removes the scale class and its weight with it. The scale gives the title its line height, so it has no `leading-none`.
 - **The header and the footer** keep their layout: the header stacks and centres its text on a phone, and the footer puts its buttons in a row from the `sm` breakpoint.
+- **Motion.** Every `animate-in`, `animate-out`, `fade-*`, `zoom-*` and `slide-*` class of the overlay and the content carries the `motion-safe:` variant, as the drawer's do, so a person who asked for less motion (`prefers-reduced-motion: reduce`) sees the dialog appear and disappear with none. The content takes 200 ms (`duration-200`).
+  - **`motion` on `DialogContent`.** `"slide"`, the default, fades, zooms from 95 % and slides from the centring offsets (from half its width to the left and 48 % of its height above where it settles): right for a dialog that is centred, which is the one place it settles. `"zoom"` leaves the slide out and grows in place with the fade and the zoom. A dialog that is not centred asks for it: the search sits 12vh from the top, so the slide would take it diagonally from a spot that is not its own (see "Search"). The prop is a class choice and is not passed on to the element. `tailwind-merge` cannot take a tw-animate class away through a caller's `className`, which is why it is a prop. `apps/web/test/ui-dialog-motion.test.ts` pins both.
 
 ### The menu recipe
 
@@ -533,6 +541,8 @@ A menu floats above the page, so it is the one place besides a dialog that carri
 | Item | `rounded-md text-body focus:bg-hover focus:text-foreground`, and `outline-none`: Radix moves focus onto an item, and `focus:bg-hover` is its focus look |
 | Label | `text-label font-medium text-muted-2` |
 | Separator | `bg-border-soft` |
+
+- **Who uses it.** The select and the dropdown menu, and so the sidebar footer's account and language menus, which are dropdown menus (see "Sidebar footer").
 
 ### Dropdown menu
 
@@ -606,7 +616,7 @@ A link to a task a person does often: an icon in the accent, the task's name, an
 | Description | `text-caption text-muted` |
 
 - **States.** Rest: a border on `surface`. Hover: the edge turns to `border-strong` and the ground to `hover`, with a colour transition. Focus: `FOCUS_RING`, for the keyboard only.
-- **The accent marks the task, not a status.** The icon is bare, `size-5 text-accent`, the "do this" job of the accent (see "Principles"). `accent-soft` is the ground of the current nav row (see the spec), so a tile does not use it. The icon is decoration, so a screen reader reads the title and the description only.
+- **The accent marks the task, not a status.** The icon is bare, `size-5 text-accent`, the "do this" job of the accent (see "Principles"). `accent-soft` is the ground of the current nav row (see "Sidebar navigation"), so a tile does not use it. The icon is decoration, so a screen reader reads the title and the description only.
 
 ### Facts
 
@@ -640,7 +650,7 @@ A row of a list of things that need attention: a status pill, one sentence, and 
 
 ### Kbd
 
-A keyboard key, such as the Esc in a hint. A `kbd` that is a small chip: `inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border-strong bg-surface-2 px-1 font-mono text-label font-medium text-text-2`. A caller's `className` merges last. It is mono because a key is a machine value (see "Type"). Its radius is `rounded-sm` (4 px), a little tighter than a control's.
+A keyboard key, such as the Esc in a hint or the Ctrl K of the search trigger. A `kbd` that is a small chip: `inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border-strong bg-surface-2 px-1 font-mono text-label font-medium text-text-2`. A caller's `className` merges last. It is mono because a key is a machine value (see "Type"). Its radius is `rounded-sm` (4 px), a little tighter than a control's.
 
 ### Meter
 
@@ -722,6 +732,154 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 ### LoadError
 
 `apps/web/src/components/shared/load-error.tsx`. The notice the pages show when the panel could not read what they need. It is the error state with `m.shell.loadErrorTitle` and `m.shell.loadErrorBody`, takes `LoadError({ m })` and keeps `role="alert"`. It draws no box of its own, so it fills the width it is given, and its title is a paragraph, not an `h1`.
+
+## The shell
+
+Status: built in step 3. The grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, the administrator's switcher, the customer's sidebar, switcher and breadcrumb, which the customer's layout mounts in the same frame (the old customer top bar and the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search.
+
+The shell is what stays on screen while the pages change: the sidebar with its switcher at the top and the menus in its footer, and the top bar with the path to the page. Its parts keep to the same tokens, type scale and focus recipes as the components.
+
+### Frame
+
+`apps/web/src/components/layout/app-shell.tsx` holds `AppShell`, the frame every shell page sits in, and `Sidebar`, what goes inside its `aside`. `apps/web/test/shell-frame.test.ts` pins them.
+
+- **Slots.** `AppShell` takes `sidebar` (the content of the `aside`), `breadcrumb` (the left of the top bar), `search` (optional, the right of the top bar, before the actions), `notice` (optional, a row between the top bar and the page) and the page as `children`. A page never writes a frame of its own: the admin layout and the customer layout (see "Customer frame") fill the slots, and an account page goes through the administrator's layout for an administrator and through `CustomerLayout` for anyone else.
+- **Order in the markup.** The skip link, then the `aside`, then the top bar, the notice and the `main`. The skip link is an `a` to `#main`, hidden until the keyboard reaches it (`sr-only focus:not-sr-only focus:px-3 focus:py-2`, fixed at the top left over the sidebar, `bg-surface`, with `FOCUS_RING`; `not-sr-only` sets the padding to 0, so it asks for its own), so the first stop of the keyboard is the way past the navigation. The `main` has `id="main"` and `tabIndex={-1}`, so the link moves focus into it, and it carries `outline-hidden` because it is a landing place, not a control.
+- **One `main`, one `aside`.** The frame writes the page's only `main` and only `aside`. A page or a layout that is given to the frame writes neither, and the `SidebarNav` inside the aside returns only its `nav`. Below `lg` the same sidebar also sits in the drawer (see "Drawer"), but a closed drawer writes nothing, and an open one is a dialog, not an `aside`.
+- **Who scrolls.** The window scrolls the page. The `aside` is `sticky top-0 h-dvh`, so it stays in view, and `Sidebar` lets its navigation scroll on its own (`min-h-0 flex-1 overflow-y-auto`) when it is taller than the room it has, with the switcher above and the footer below it always in view. The top bar is `sticky top-0 z-30` with an opaque `bg-chrome`, so the menu button and the search stay in reach while the page scrolls; it is under the overlays (dialog, menu and drawer are `z-50`), and the page sets `scroll-padding-top: 3.5rem` on `html` (the bar's 56 px, in `globals.css`), so a link to a place on the page lands below the bar and not under it. `Sidebar` also takes an optional `search`, a row under the switcher (`px-3 pb-2`) that the administrator's layout fills with the search trigger.
+- **Measures.** The `aside` is 240 px wide (`w-60 shrink-0`) with `border-r bg-chrome`, and it is on the page from `lg` (1024 px) up only: below it the `aside` is `hidden` and the sidebar is in the drawer. The top bar is 56 px tall (`h-14`) and the column's full width, with `border-b bg-chrome`, so its ground and its edge reach both sides. Its row is in the same box as the page: `mx-auto flex h-full w-full max-w-290 items-center gap-3 px-4 sm:px-8` (the support banner has it too, see "Customer frame"), so from `lg` the crumb starts where the page's title does (below `lg` the menu button comes first and the crumb follows it), the search ends where the page's content ends at every width, and the page stays centred. The page is `mx-auto w-full max-w-290 flex-1` (1160 px) with `px-4 pt-7 pb-10 sm:px-8`. The column is `min-w-0 flex-1`, so wide content in a page never widens the frame.
+
+### Customer frame
+
+`CustomerLayout`, in `apps/web/src/app/sites/customer-layout.tsx`, fills the slots for every customer page: the sites, the applications and the account pages. `apps/web/test/customer-nav.test.ts` pins it.
+
+- **What goes in each slot.** The `sidebar` is a `Sidebar` with the customer's switcher at the top, the customer's navigation inside and the sidebar footer at the foot. The `breadcrumb` is the customer's. The `search` is the compact search trigger (see "Search"), and the whole frame is inside `CustomerSearchProvider`. The `notice` is the support banner during a support visit, and nothing otherwise. The old customer top bar and the site tabs are gone: the application's pages are rows of the sidebar and the path to the page is the breadcrumb.
+- **The notice row holds the support banner.** It sits between the top bar and the page, outside the `main`, so the page still has the only `main` and the banner is read before it. Its inner boxes (the text row and the error line) are the `main`'s box, `mx-auto w-full max-w-290 px-4 sm:px-8`, with the padding inside the box and none on the row, so the banner text starts where the page text does at every width (see "Shape and space").
+- **When `/v1/me` fails** the frame still shows: the switcher names the product, the sidebar lists no application, and `LoadError` fills the `main` in place of the page. The account pages are the exception: they pass `pageHandlesLoadError`, so their own content fills the `main` and keeps working, because the password form and the notification settings do not depend on the customer's applications. The page answers for its own read failure.
+- **The account pages use the person's own frame.** `/account` and `/account/notifications` go through the administrator's layout for an administrator and through `CustomerLayout` for anyone else, so neither role sees the other's chrome; an administrator who opens `/account/notifications` is sent to `/admin/notifications`.
+- **The switcher shows `ctx.orgName`.** The layout works it out from `getCustomerContext`: the visited customer's name during a visit, otherwise the name of the person's first membership. A customer without one shows "Hosting Panel". For a customer, the footer's role line shows the same name; during a visit, the footer shows the administrator who is signed in, with "Administrator" as the role (see "Sidebar footer").
+- **The footer is the same part as the administrator's.** `SidebarFooter` takes `who`: "customer" for a customer, "admin" for an administrator in a support visit (see "Sidebar footer").
+
+### Top bar
+
+The top bar is a `header` of the frame: below `lg` the menu button that opens the drawer (see "Drawer"), then the breadcrumb on the left and, on the right (`ml-auto`), the `search` slot and then a region for the actions of the page that is empty for now (`data-slot="top-bar-actions"`) and takes no room while it is empty (`empty:hidden`), so it adds no gap beside the search. The customer's search trigger is the content of the `search` slot (see "Search"); the administrator's is in the sidebar and leaves the slot empty. The page groups put their actions in the other region as they are restyled. The top bar has no title of its own: the page's `h1` is in the page.
+
+### Drawer
+
+`apps/web/src/components/ui/sheet.tsx` holds `Sheet`, `SheetTrigger`, `SheetContent` and `SheetTitle`, and `AppShell` uses them to show the sidebar on a phone. `apps/web/test/shell-drawer.test.ts` pins them.
+
+- **Below `lg` only.** Under 1024 px the `aside` is `hidden` and the sidebar opens in a drawer from the menu button; from 1024 px the `aside` is on the page (`lg:flex`) and the button, the drawer and its overlay are `lg:hidden`.
+- **The menu button** is the first thing in the top bar, before the breadcrumb: `Button` in the `ghost` variant and the `icon` size (34 px), with a `Menu` icon hidden from assistive technology. It is named "Open the menu" ("Apri il menu", `shell.openMenu`) and it is the drawer's trigger.
+- **What it holds.** The same `sidebar` node as the `aside`, under a title that only a screen reader sees (`sr-only`, "Navigation", `shell.navigation`), so the sidebar is in the markup twice and only one copy shows at a given width. The ids of the two copies stay apart, because the group labels take theirs from `useId`.
+- **Size and ground.** 288 px wide (`w-72`) but at most 85% of the screen (`max-w-[85vw]`), as tall as the window (`h-dvh`), fixed to the left edge (`fixed inset-y-0 left-0 z-50`) on `bg-chrome` with `border-r`, over an overlay of the `overlay` token (`bg-overlay`, the dialog's). It is an overlay, so it is the one shell part that carries a shadow (`shadow-lg`, as the dialog does; see "Shape and space").
+- **It closes** on a navigation, on Escape, on a click on the overlay, on its close button, and when the window grows to `lg` (1024 px, Tailwind's own breakpoint, which the app does not override). The close button is an icon button (`X`, 34 px, `FOCUS_RING`) named "Close" from `common.close`, in a row of its own at the top right, above the sidebar, so it never covers the switcher.
+  - **A navigation closes it, and going back does not open it again.** `useRouteBoundOpen(pathname)`, in `app-shell.tsx`, keeps the path the drawer was opened on and reports it open only while the current path is that one. It forgets that path on the first render at any other, as state adjusted while rendering and not as an effect. A link in the drawer changes the path, so the drawer is closed by the same navigation; so is a `router.push` from elsewhere in the shell. A link to the page that is already open changes no path, so that is not enough: the drawer's content has one click handler that closes it when the click is on, or inside, an `a[href]` (`closest("a[href]")`), so any link in the sidebar closes it, the one to the page already open included, and a link added later is covered with no second edit. The shell stays mounted in the layout while the page changes, so without the forgetting the Back button would bring the path round again and open the drawer, taking the focus and leaving the page inert.
+  - **Growing to `lg` closes it.** Without this, a tablet turned to landscape would hide the drawer (it is `lg:hidden`) but leave its dialog open, with the page inert and the focus held in a hidden panel. `closeWhenWide(mql, close)`, in `app-shell.tsx`, listens for the `change` of the `(min-width: 64rem)` query and calls `close` when it matches; it returns the function that stops listening. `AppShell` subscribes once, in an effect, and closes the drawer through a ref to the latest `setOpen`.
+- **Focus.** It is a modal Radix dialog, with no `modal={false}`, `forceMount` or `onCloseAutoFocus` of its own: it keeps the focus inside while it is open, and gives it back to the menu button when it closes.
+- **Motion.** The panel slides in from the left and the overlay fades, both in 200 ms (`duration-200` on the panel, `motion-safe:duration-200` on the overlay), only under `prefers-reduced-motion: no-preference`: every `animate-in`, `animate-out`, `slide-in-from-left`, `slide-out-to-left` and fade class carries the `motion-safe:` variant, so a person who asked for less motion sees the drawer appear and disappear with none.
+- **Long names** are cut in the drawer as in the `aside`: the sidebar's own `truncate` inside a `min-w-0` box holds at 288 px, and at 85% of a narrow phone.
+
+### Breadcrumb
+
+`apps/web/src/components/layout/breadcrumb.tsx` holds `Breadcrumb`, which takes a list of crumbs (`label`, and an `href` that is null for a crumb with no page of its own). `adminCrumbs`, in `admin-shell.tsx`, builds the administrator's, and `customerCrumbs`, in `apps/web/src/components/customer/customer-breadcrumb.tsx`, the customer's.
+
+- **Markup.** A `nav` named "Breadcrumb" ("Percorso"), with an ordered list in the body size. Between two crumbs there is a `/` in `text-faint`, hidden from assistive technology.
+- **The last crumb is the page.** It is `font-medium text-foreground`; when it is not a link it carries `aria-current="page"`. A last crumb that has an address (an application's page, which is under Applications) is a link and does not carry the mark, because its page is not the one the person sees. The crumbs before it are `text-muted-2` and take `hover:text-foreground` when they are links. A last crumb that is a link takes `hover:underline`, since its colour is already `foreground`. Every crumb, a link or not, carries its full text as its `title`, so one that is cut with an ellipsis can still be read.
+- **On a phone only the last crumb shows.** The others are `hidden sm:flex`: the path does not fit in the room the top bar has, and the page's own name is the part that tells the person where they are. Every label is `truncate` inside a box that may shrink (`min-w-0`), so a long label ends in an ellipsis and never pushes the actions away.
+- **The administrator's path** is "Administration", a link to `/admin/hosts`, then the sidebar entry the page belongs to. The entry is the one with the longest address that stands for the page, found as the sidebar finds its current row, so the crumb and the highlighted row never disagree. The account page has its own crumb, "Account". A page that no entry stands for has "Administration" alone.
+- **The customer's path** is the root, then the application, then its page. The root is "Your applications" ("Le tue applicazioni"), a link to `/apps`, or "Account" on the account pages. The application is named from the list the layout read, and is a link unless the person is on its overview. A site's page is named by the first part of its address after the site (Web addresses, Files, Logs and so on, the names of the sidebar's rows) and is a link when the address goes deeper than the page, as `/sites/<id>/files/sftp` does. "New application" follows the root on `/apps/new` and `/sites/new`, and Notifications follows Account. An application the list does not hold has no name, so its crumb is left out and the page's own crumb stays.
+
+### Account switcher
+
+The block at the top of a sidebar is a different part for each role. The administrator's is `AdminSwitcher`, in `apps/web/src/components/layout/admin-shell.tsx`. The customer's is `CustomerSwitcher`, in `apps/web/src/components/customer/account-switcher.tsx`, and `apps/web/test/shell-customer-nav.test.ts` pins it.
+
+**The administrator's.** `AdminSwitcher` is not a control: an administrator has one server and nothing to switch to.
+
+- **What it shows.** The panel's mark, a 32 px square (`size-8 rounded-md bg-accent text-on-accent text-label font-semibold`) with the letters "HP", hidden from assistive technology. Next to it "Administration" (`truncate text-body font-semibold`) and under it "Server" followed by the address (`truncate text-caption text-muted-2`, the address in the mono font). Both lines are inside a `min-w-0` box, so a long address ends in an ellipsis, and the address line carries the full address as its `title` ("Server" and the address), so the hidden part can still be read.
+- **The block** is `flex min-w-0 items-center gap-2.5 p-1.5`: 50 px high with both lines (`p-1.5` around a 20 px and an 18 px line, which together are taller than the 32 px mark), the same as the customer's switcher, so the sidebar's top does not change height between the two roles. Without the address line it is 44 px (`p-1.5` around the mark). It is not a control, so it has no hover and no pointer.
+- **The address** is the one the browser used to reach the server, read from the request in the layout (`apps/web/src/lib/server-address.ts`): `X-Forwarded-Host` first (its first value, when there are several), otherwise `Host`, with the port removed. Only a host name made of letters, digits and hyphens in labels of up to 63 characters (253 in all), or an IPv6 address in brackets, is accepted. Anything else leaves the line out, and the block shows the mark and "Administration" alone. The line is text in a `p`, never markup, so a header that was made to look like markup stays text.
+
+**The customer's.** `CustomerSwitcher` is a control: the button of a menu of the customer's applications. It always shows, so a customer with none still finds "New application".
+
+- **The trigger** is a `button` as wide as the sidebar: `flex w-full min-w-0 items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-hover`, plus `FOCUS_RING` (never `outline-none`). It is named "Switch application: <name>" ("Cambia applicazione: <name>"). It holds the mark, the name, the count and a `ChevronsUpDown` (`size-4 shrink-0 text-muted-2`).
+  - The mark is the administrator's square (`size-8 rounded-md bg-accent text-on-accent text-label font-semibold`, hidden from assistive technology) with the initials of the name.
+  - The name is `block truncate text-body font-semibold`, with the full name as its `title`. The count under it is `block truncate text-caption text-muted-2`. Both are in a `min-w-0 flex-1` box, so a long name ends in an ellipsis and never widens the 240 px sidebar.
+- **The name** is the customer's name, or "Hosting Panel" for a customer without one. During a support visit it is the visited customer's name, read from the visit and never from the membership of the person who is visiting. For the applications assigned to no customer it is "Applications with no customer" ("Applicazioni senza cliente").
+- **The count** is a sentence: "No applications", "1 application", "3 applications" ("Nessuna applicazione", "1 applicazione", "3 applicazioni"). Zero and one have their own words, as the plural keys do elsewhere.
+- **The menu** opens under the trigger (`align="start"`, `w-64`) and uses the menu recipe.
+  - It holds the label "Your applications", a separator, a row for each application, a separator and "New application" with a plus. A row is the application's name (`flex-1 truncate`, with the full name as `title`), its kind in `text-caption text-muted-2`, and a check on the one the person is in, which also carries `aria-current="page"`.
+  - With no application the label and the rows are left out, and the menu holds "New application" alone.
+  - `AppMenuItems` writes these items.
+- **End visit.** During a support visit the menu ends with a separator and "Back to Administration" ("Torna all'amministrazione") with a log-out icon. It sends the request of the banner's Leave ("Leave", and in Italian "Termina visita", so that it is not the word of the sign-out button, "Esci"): `useLeaveVisit`, in `support-banner.tsx`, runs `DELETE /api/admin/support-access` with the CSRF header and then goes to `/admin/sites`. The item is off while the request runs. A refusal shows under the trigger as `<p role="alert">` in `px-1.5 pt-1 text-caption text-destructive`, with the reload sentence for a stale CSRF token.
+
+### Customer sidebar
+
+`apps/web/src/components/customer/customer-sidebar.tsx` holds `CustomerSidebarNav`, the customer's navigation. It is only the `nav` (named "Navigation", "Navigazione"), built from the row and the group label of the administrator's sidebar (see "Sidebar navigation"), so the rows, their current state and the truncation are the same. `apps/web/test/shell-customer-nav.test.ts` pins it.
+
+- **On the list pages** (`/apps`, `/apps/new`, `/sites/new`, the old `/sites` address, and the account pages) it holds one row, "Your applications" (`LayoutGrid`), then the Account group. The row is current on `/apps` and under it, on `/sites` and on `/sites/new`.
+- **Inside an application** (`/sites/<id>` and under it, or `/apps/<id>`) the sidebar follows the person in. It opens with a way back, "Your applications" with an `ArrowLeft`, which is never the current row. Under it comes a card with the application's name and kind, then the application's pages, then the Account group.
+  - The card is `rounded-lg border bg-surface px-2.5 py-2`, a border and no shadow. The name is `block truncate text-body font-semibold` with the full name as its `title`; the kind (WordPress and so on) is `block truncate text-caption text-muted-2`. An application the list does not hold has no card.
+  - The pages are a list named "Application sections" ("Sezioni dell'applicazione"), rows of the same recipe. A site has Overview, then the pages of its type that this server can serve (WordPress), then Web addresses, Files, Database, Backups and Logs. A site with no known type is not managed and has Overview alone. An application of another kind has Overview alone until its pages are built.
+  - Overview is current on its own address only. Every other page is current on its address and on any address under it, so `/sites/<id>/files/sftp` marks Files.
+- **Where the pages come from.** `site-pages.ts` holds the one list of a site's pages (`SITE_TABS`, `sitePages`), used by the sidebar. The breadcrumb names a site page from the same keys of `site.tabs` (`customer-breadcrumb.tsx`), so a page's sidebar row and its crumb carry one text. The browser cannot read the site types, because their cards read the API with the session, so a server layout works out each listed site's pages with `siteNavKind`, in `site-nav.ts`, and hands them to the sidebar as plain data. For a site the list does not hold it hands `unknownSiteNav`: the pages of every type this server can serve.
+- **The Account group** is the label "Account" and two rows, Notifications (`Bell`) and Account (`UserCog`). Each is current on its own address only. In a support visit the group has the Account row alone, as the footer's account menu does: the notifications page sends an administrator to `/admin/notifications`, out of the visit, so the layout passes `notifications={false}` to the sidebar. The sidebar footer (see "Sidebar footer") sits under the navigation.
+- **Page icons** are `LayoutDashboard` for Overview, `Wrench` for WordPress, `Globe` for Web addresses, `Folder` for Files, `Database` for Database, `Archive` for Backups and `ScrollText` for Logs, one for each key of `site.tabs`.
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
+
+### Sidebar navigation
+
+`apps/web/src/components/layout/sidebar-nav.tsx` holds the administrator's navigation, and `apps/web/src/components/layout/nav-row.tsx` holds the row and the group label that the customer's sidebar shares. `apps/web/test/shell-admin-nav.test.ts` pins both.
+
+- **`SidebarNav` keeps its name and holds the nav data.** `adminNavGroups(applicationTemplatesAvailable)` returns the groups, and each entry is a key into `admin.nav` (the label comes from the texts, in both languages), an `href` and a lucide icon. Adding a page to the sidebar means adding an entry there and its label to both languages.
+- **Six groups, in this order.** Health stands alone, with no label. Then Hosting (Server, Applications, Templates, and Registry logins only where application templates are on), Traffic and security (Certificates, Firewall), Services (Email, Backups, Notifications), People and records (Users, Activity log, Logs) and Panel (Updates). All fourteen entries are kept, thirteen without the registry logins.
+- **Why Health stands alone.** It is the page an administrator opens first, and the one that tells them whether any other page needs them. Under a label it would be one entry among many, and the labels group the pages that are looked at for a reason: Health is looked at every time.
+- **The row** is the link `NavRow`: `group flex h-8.5 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-body font-medium transition-colors`, plus `FOCUS_RING` (never `outline-none`). It is 34 px tall, like a control, and its colours change with the same transition as the other hover states (the table row, the tab, the tile). The icon is `size-4 shrink-0` and hidden from assistive technology, and the label is a `span` with `truncate`, inside the row's `min-w-0`, so a long label ends in an ellipsis and never widens the 240 px sidebar.
+- **The current row** has `bg-accent-soft text-accent`, its icon is `text-accent`, and the link carries `aria-current="page"`. Any other row is `text-text-2` and takes `hover:bg-hover hover:text-foreground`, and its icon is `text-faint`, turning `text-text-2` when the row is hovered. A row is current when the path is its own or a page under it (`/admin/sites/s1/domains` is under `/admin/sites`), and never on a near miss: `/admin/sitesx` marks nothing. `isCurrentPath(pathname, href, exact)` decides; `exact` makes a row current on its own path only, for a row whose child pages are rows of their own.
+- **Group labels** are `NavGroupLabel`: a `p` with `px-2.5 pt-4.5 pb-1.5 text-label text-faint`, which is 18 px above, 10 px at the sides and 6 px below. The group is a `div` with `role="group"` and `aria-labelledby` the label's id, so a screen reader announces the group by its name. The rows are a list (`ul`) inside it, 2 px apart.
+- **Only the `nav`.** `SidebarNav` returns `<nav aria-label>` and nothing else: no heading row, no `aside`. Its name is "Administration" ("Amministrazione"). The `aside` (240 px wide, `border-r bg-chrome`) is written by the shared frame (see "Frame"), so a page has one `aside` and never one inside another.
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
+
+### Sidebar footer
+
+`apps/web/src/components/layout/sidebar-footer.tsx` is the foot of a sidebar, the same for both roles. `apps/web/src/components/layout/account-menu.tsx` holds the person block and its menu, and `LanguageMenu` lives in `apps/web/src/components/shared/language-switch.tsx`. `apps/web/test/shell-footer.test.ts` pins them. The shared frame mounts the footer under the navigation of both sidebars: the administrator's and the customer's. An administrator in a support visit sees the customer's pages with the administrator's footer: the role line says "Administrator" and the menu has no Notifications, which are the customer's own. The sidebar's Account group leaves the Notifications row out for the same reason.
+
+- **One row, three controls, in this order:** the person, the theme button, the language button (`flex items-center gap-1`). The person is a 50 px block with its two lines (`p-1.5` around a 20 px name line and an 18 px role line), 44 px when there is no role line (`p-1.5` around the 32 px avatar); the theme and language buttons are 32 px (`h-8`) and share its centre line (`items-center`).
+- **The person block is the account menu's trigger.** It is a `button` that takes the width the two buttons leave (`min-w-0 flex-1`), with `rounded-md p-1.5`, `hover:bg-hover` and `FOCUS_RING` (never `outline-none`). It is named "Account menu: <name>" ("Menu account: <name>"), and it is off while the sign-out request is running.
+  - The avatar is `size-8 rounded-full bg-accent-soft text-accent text-label`, hidden from assistive technology, and holds the initials: the first letter of the first and of the last word of the name in capitals (`toUpperCase`, not the machine's locale), one letter for one word, and "?" for an empty name. A letter is a whole code point, so "Élodie Durand" is "ÉD".
+  - The name is `truncate text-body font-medium` with the full name as its `title`. The second line is `truncate text-caption text-muted-2`: "Administrator" ("Amministratore") for an administrator, the customer's name for a customer, and no line for a customer without a name; it also carries its full text as its `title`. Both lines sit in a `min-w-0` box, so a long name ends in an ellipsis and never widens the 240 px sidebar.
+- **The account menu** uses the menu recipe. It opens upwards from the person (`align="start" side="top"`) and is `w-56` wide. Its items are, in this order: the e-mail as a label (when it is known), Account, Notifications (a customer's only), a separator and Log out ("Esci"). Log out sends `POST /api/session/logout` with the CSRF header, then goes to `/login` with a full page load, because the root layout drops the account's language with the session.
+- **The theme button** is `ThemeMenu` (see "Theme"). Its menu opens upwards and ends at the button's right edge (`side="top" align="end"`), as the language menu does: the footer is at the bottom of the window, where a menu opening downwards would not fit. `ThemeMenu` takes `side`, and a caller that gives none keeps Radix's own place (below the button) with the same right edge.
+- **The language button** is `LanguageMenu`: a ghost button `h-8 px-2 text-label` with the two letters of the language in force (`IT`, `EN`), named "Language: English" ("Lingua: Italiano"), which is also its `title`. Its menu, which opens upwards and ends at the button's right edge, is a radio group of the two languages, each written in its own language and carrying its `lang`, with the current one checked. The button is off while a choice is being saved.
+- **The footer owns the language choice.** `useLanguageChoice(csrfToken)`, in `language-switch.tsx` (where the `LanguageSwitch` of the sign-in pages and of the Account page's Language card, `app/account/page.tsx`, uses it too), saves the choice on the account with `PATCH /api/account/locale` and refreshes the page. `LanguageMenu` takes the choice as a prop and holds no state, because the footer shows its refusal.
+- **A refusal** shows above the row as `<p role="alert">` in `px-1.5 pb-1 text-caption text-destructive`: the reload sentence for a stale CSRF token, the general failure otherwise. Its colour is `down` on `chrome`, held to 4.5:1 in both themes (see "Contrast rules").
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow (the menus carry their own, see "The menu recipe"), no `text-sm` or `text-xs`.
+
+### Search
+
+`apps/web/src/components/layout/search.tsx` holds `SearchProvider`, `SearchTrigger` and `SearchPanel`. `apps/web/src/components/layout/search-index.ts` holds what the search finds and how it ranks it, as plain code with no React. `admin-search.tsx` (the administrator's provider) sits beside them and `apps/web/src/components/customer/customer-search.tsx` holds the customer's. `apps/web/test/shell-search.test.ts` pins them.
+
+- **The shortcut.** Ctrl K, or Cmd K on a Mac, opens it from anywhere on a shell page. The listener is on the `window`, in the bubble phase, and the search answers a key only when no component has taken it first (`defaultPrevented`): a field that claims Ctrl K keeps it. A key with Alt or Shift, a held key and a key of an input method never open it. When it opens, it calls `preventDefault`, so the browser does not also move to its own address bar. The key chip reads "Ctrl K" (`shell.search.shortcut`) in both triggers and is hidden below `sm`, where there is no keyboard (`hidden sm:inline-flex`); `aria-keyshortcuts="Control+K Meta+K"` names both keys.
+- **One provider per shell, and two places for the trigger.** `AdminSearchProvider` wraps the administrator's `AppShell` and `CustomerSearchProvider` wraps the customer's, outside the frame, so there is one dialog, one listener and one list of rows for a shell, and a trigger only asks to open it (`useSearch`). Outside a provider a trigger is a button that does nothing.
+  - **The administrator's trigger is in the sidebar,** in the `search` slot of `Sidebar` under the switcher: a full-width field, `flex h-8.5 w-full items-center gap-2 px-2.5 text-body` (34 px, like a control). Below `lg` the sidebar is in the markup twice (the `aside` and the drawer), so there are two triggers and both call the same provider.
+  - **The customer's trigger is in the top bar,** in the `search` slot of `AppShell`, after the breadcrumb. From `sm` it is a 280 px field (`sm:w-70`) with the word and the key chip (both hold only from `sm`); below `sm` it is an icon button, `size-8.5` (34 px), with the icon alone. Its name does not come from the word, which is hidden there: both triggers carry `aria-label` ("Search", "Cerca"), the icon is hidden from assistive technology, and the key chip is `aria-hidden`.
+  - **The recipe is the same.** `rounded-md border border-input bg-surface-2 text-muted-2 transition-colors hover:text-foreground`, plus `FOCUS_RING` (never `outline-none`). Hover turns the text to `foreground` and paints no ground. The edge is `control-border`, held to 3:1 against `chrome`, where both triggers sit (see "Contrast rules").
+- **What each role finds.** The rows are in four groups, always in this order: Pages, Applications, Customers, Users.
+  - **The administrator:** the pages of the sidebar and the account page; then the applications, from the sites list that the panel's own route gives and from the application stacks of every customer; then the customers and the users, from the same sites list and the users list. The pages come from `adminNavGroups`, the sidebar's own data, so a page added to the sidebar is found with no second edit, and the group a page belongs to is its detail. An application is named by its name, with its primary domain or its owner's name as detail (none for a site with neither). A customer's detail is its owner's e-mail, and a user's is the e-mail. A stack is named by its name, with its customer's name as detail, and opens the administrator's page of the stack. A customer opens its row on `/admin/sites#customer-<id>` and a user opens `/admin/users#user-<id>`, rows that carry those ids.
+  - **The customer:** the pages of their sidebar (Your applications, New application, Notifications, Account) and their own applications, from the list the layout already read; a customer's application shows its kind as detail. There is no read of its own and no request to the server. Notifications is left out in a support visit, as the sidebar leaves it out.
+  - **Only what a row shows reaches the browser.** The stacks are read on the server, in the layout, and the browser gets only the id, the name and the customer's name of each (the address is made from the id). A stack read that the server does not support is a server without stacks, not a failure, and adds nothing.
+- **The ranking.** The query is compared without accents and without case. A row whose label starts with the query comes first, then one whose label holds it, then one whose detail holds it; rows of equal rank keep the order they were given in, so the ranking is stable. A blank query lists the pages only. The list is cut at 30 rows. The groups are then put in their order, and the rows keep their rank inside each.
+- **The dialog.** A modal `Dialog` with no trigger of its own, `top-[12vh]` from the top of the window (not centred, so it does not jump while the list grows and shrinks), at most `max-w-xl` (576 px) wide, and 16 px from each side on a phone (`w-[calc(100%-2rem)]`). It has a title only a screen reader sees ("Search", `sr-only`) and no description. The content grows in place, with the fade and the zoom and no slide (`motion="zoom"`, see "Dialog"). The field is `h-11` with `border-b`, 16 px on a phone and `text-body` from `md` (`text-base md:text-body`), as every field is (see "Fields"), so a phone does not zoom into it; and under it the list scrolls inside `max-h-80`.
+- **The combobox.** The field is the combobox: `role="combobox"`, `aria-expanded="true"`, `aria-autocomplete="list"`, `aria-controls` the list, `aria-activedescendant` the row that is active. The list is `role="listbox"`; each group is a `role="group"` named by its label, with the label written above it (hidden from assistive technology, so it is not read twice); each row is a `role="option"` whose `aria-selected` is a true or false for every row. The active row takes `bg-hover` through the `aria-selected:` variant, so the mark and the look are one thing. The focus never leaves the field.
+  - **Keys.** Down and Up move the active row and wrap around the ends; Home and End go to the first and the last; Enter opens the active row; Escape closes. A key of an input method (composition) is left alone. The first row is active after each change of the query, and the active row scrolls into view for the arrow keys only.
+  - **The pointer.** Moving over a row makes it active (`onMouseMove`, not `onMouseEnter`, so a list that scrolls under a still pointer does not take the active row away) and a click opens it.
+  - **A row's look.** `flex h-9 items-center gap-3 rounded-md px-3 text-body`; the label is `truncate`, and the detail is `ml-auto truncate text-caption text-muted-2`.
+- **Opening a row** goes to its address with `router.push` and closes the dialog, which forgets the query. Whichever way it closes, the focus goes back to what had it before the search opened, because the dialog has no trigger for Radix to return it to. When that element is no longer on the page (a pick made from the administrator's field inside the drawer closes the drawer, and the field goes with it), the focus goes to `#main`, the skip link's target, which takes focus because it has `tabIndex={-1}`.
+- **Loading and failure.** The pages work from the first key: they are in the markup and need no read. The records are read when the search first opens, and a read that worked is not repeated for the same `loadRecords`: the provider remembers which function its finished read came from. A refresh of the server layout (`router.refresh()`, after a customer, a person or a site is added or deleted) hands the administrator's provider a new stacks promise and so a new `loadRecords`, and the next open reads everything again. While it runs the dialog says "Loading..." and the pages and any rows already there, the earlier read's too, stay usable.
+  - **A failed read is tried again at the next open,** except when only the stacks failed. The stacks are the layout's and cannot change until it renders anew, so that failure stands until the next refresh and the sites and users lists, which loaded, are not fetched again (`SearchRecords.retry` is `false`). A failure of either list is tried again at the next open. The users and the sites lists are read separately, so one that arrived is kept when the other did not.
+  - **One line says what is missing** (`role="alert"`, `text-down`), for any part that failed: "Some records could not be loaded." ("Alcuni dati non sono stati caricati."). The pages are still listed. A query with no row says "Nothing found".
+  - **One live region.** The dialog holds a single `role="status"` region, `sr-only` and mounted for as long as the dialog is, whose text changes between "Loading...", "Nothing found" and nothing (a region inserted with its text already in it is often not announced, WCAG 4.1.3). The visible "Loading..." line and the centred "Nothing found" stay as plain text hidden from assistive technology (`aria-hidden`), so they are never a second live region and nothing is read twice.
+- **No request writes anything.** The only requests are GETs, from the panel's own routes, and the dialog sends no CSRF header.
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow of its own (the dialog carries its own), no `text-sm` or `text-xs`, and every text through the messages in both languages.
 
 ## Raw colours
 

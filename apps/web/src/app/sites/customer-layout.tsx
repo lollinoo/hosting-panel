@@ -1,15 +1,27 @@
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { appEntries, appLinks } from "@/components/app-stacks/app-stack-view";
-import { CustomerTopBar } from "@/components/customer/top-bar";
+import { CustomerSwitcher } from "@/components/customer/account-switcher";
+import { CustomerBreadcrumb } from "@/components/customer/customer-breadcrumb";
+import { CustomerSearchProvider } from "@/components/customer/customer-search";
+import { CustomerSidebarNav } from "@/components/customer/customer-sidebar";
+import { siteNavKind, unknownSiteNav } from "@/components/customer/site-nav";
 import { SupportBanner } from "@/components/customer/support-banner";
+import { AppShell, Sidebar } from "@/components/layout/app-shell";
+import { SearchTrigger } from "@/components/layout/search";
+import { SidebarFooter } from "@/components/layout/sidebar-footer";
 import { LoadError } from "@/components/shared/load-error";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getAppStacks } from "@/lib/customer-reads";
 import { getCustomerContext, getSites } from "./data";
 
-/** The customer console around /sites and /apps. A failed list read only leaves that kind out of the switcher: each page reads and reports its own data. */
-export async function CustomerLayout({ children }: { children: React.ReactNode }) {
+/**
+ * The customer console around /sites, /apps and the account pages, in the shared shell (DESIGN.md, "The shell"). A failed list
+ * read only leaves that kind out of the switcher: each page reads and reports its own data. When /v1/me failed the frame still
+ * shows, with the load error in its `main`, unless the page answers for that itself (`pageHandlesLoadError`: the account pages,
+ * which do not depend on the customer's applications).
+ */
+export async function CustomerLayout({ children, pageHandlesLoadError = false }: { children: React.ReactNode; pageHandlesLoadError?: boolean }) {
   const ctx = await getCustomerContext();
   const locale = await getRequestLocale();
   const m = getMessages(locale);
@@ -17,11 +29,35 @@ export async function CustomerLayout({ children }: { children: React.ReactNode }
     ? [null, null]
     : await Promise.all([getSites(ctx.orgId), ctx.orgId !== null && appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null]);
   const apps = appLinks(m, appEntries(sites ?? [], stacks?.ok ? stacks.data : [], locale));
+  // What each site's pages depend on, worked out here because the site types are read on the server only.
+  const siteNav = Object.fromEntries((sites ?? []).map((s) => [s.id, siteNavKind(s.siteType, ctx.capabilities)]));
+  const { csrfToken, user } = ctx.session;
+
   return (
-    <div className="flex min-h-screen flex-col bg-surface-2/30">
-      <CustomerTopBar apps={apps} userName={ctx.session.user.name} csrfToken={ctx.session.csrfToken} />
-      {ctx.support && <SupportBanner support={ctx.support} csrfToken={ctx.session.csrfToken} />}
-      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-8">{ctx.loadError ? <LoadError m={m} /> : children}</main>
-    </div>
+    <CustomerSearchProvider apps={apps} notifications={!ctx.support}>
+      <AppShell
+        sidebar={
+          <Sidebar
+            switcher={<CustomerSwitcher customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />}
+            footer={
+              <SidebarFooter
+                who={ctx.support ? "admin" : "customer"}
+                customerName={ctx.orgName}
+                name={user.name}
+                email={user.email}
+                csrfToken={csrfToken}
+              />
+            }
+          >
+            <CustomerSidebarNav apps={apps} siteNav={siteNav} unknownSite={unknownSiteNav(ctx.capabilities)} notifications={!ctx.support} />
+          </Sidebar>
+        }
+        breadcrumb={<CustomerBreadcrumb apps={apps} />}
+        search={<SearchTrigger variant="compact" />}
+        notice={ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
+      >
+        {ctx.loadError && !pageHandlesLoadError ? <LoadError m={m} /> : children}
+      </AppShell>
+    </CustomerSearchProvider>
   );
 }

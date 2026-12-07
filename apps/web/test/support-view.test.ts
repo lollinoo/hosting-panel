@@ -140,6 +140,12 @@ describe("sites layout", () => {
     const html = render(await SitesLayout({ children: null }));
     expect(html).toContain("Support view: you are seeing the applications of Customer A until");
     expect(fetchServerOrgSites).toHaveBeenCalledWith(ORG_A);
+    // the banner sits in the frame's notice row, before and outside the page's `main`; the switcher names the visited customer
+    expect(html.match(/<main/g)).toHaveLength(1);
+    expect(html.indexOf("Support view")).toBeLessThan(html.indexOf("<main"));
+    expect(html.slice(html.indexOf("<main"))).not.toContain("Support view");
+    expect(html).toContain(`aria-label="${en.shell.switchSite}: Customer A"`);
+    expect(html).toContain(en.shell.support.leave);
 
     getServerSession.mockResolvedValue(session());
     fetchServerMe.mockResolvedValue(me({ memberships: [membership(ORG_B)], supportAccess: visit }));
@@ -156,6 +162,7 @@ describe("sites not-found page", () => {
     expect(html).toContain("Support view: you are seeing the applications of Customer A until");
     expect(html).toContain(en.shell.support.leave);
     expect(html).toContain(en.notFound.title);
+    expect(html.indexOf("Support view")).toBeLessThan(html.indexOf("<main"));
     expect([...render(await SitesNotFound()).matchAll(/href="([^"]*)"/g)].map((x) => x[1])).toEqual(["/apps"]);
     expect(html).not.toContain('href="/"');
     expect(html.match(/<main/g)).toHaveLength(1);
@@ -176,6 +183,28 @@ describe("support banner", () => {
       expect(html).not.toContain("<b>x</b>");
       expect(html).toContain(m.shell.support.leave);
     }
+  });
+
+  it("words the leave button as ending the visit, so in Italian it is not the word of the sign-out button", () => {
+    expect(en.shell.support.leave).toBe("Leave");
+    expect(itMsgs.shell.support.leave).toBe("Termina visita");
+    expect(itMsgs.common.logout).toBe("Esci");
+    expect(itMsgs.shell.support.leave).not.toBe(itMsgs.common.logout);
+    const html = render(createElement(SupportBanner, { support: visit, csrfToken: "csrf" }), itMsgs, "it");
+    expect(html).toContain(">Termina visita<");
+    expect(html).not.toContain(">Esci<");
+  });
+
+  it("has the content column's box as the main has it: no side padding on the row, the padding inside the max-width box", () => {
+    const html = render(createElement(SupportBanner, { support: visit, csrfToken: "csrf" }));
+    const row = /<div role="status" class="([^"]*)">/.exec(html);
+    const rowClasses = row?.[1] ?? "";
+    expect(row).not.toBeNull();
+    expect(rowClasses.split(" ")).toEqual(expect.arrayContaining(["border-b", "py-2"]));
+    expect(rowClasses).not.toMatch(/(^| )(sm:)?p[xlr]-/);
+    const box = /<div class="([^"]*max-w-290[^"]*)">/.exec(html);
+    expect(box).not.toBeNull();
+    expect((box?.[1] ?? "").split(" ")).toEqual(expect.arrayContaining(["mx-auto", "w-full", "max-w-290", "px-4", "sm:px-8"]));
   });
 
   it("shows the unassigned text for the holding organisation", () => {

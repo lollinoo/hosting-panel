@@ -66,6 +66,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
 import { CustomerLayout } from "@/app/sites/customer-layout";
+import { viewOrgName } from "@/app/sites/data";
 import AppsPage from "@/app/apps/page";
 import NewAppPage from "@/app/apps/new/page";
 import NewSitePage from "@/app/sites/new/page";
@@ -184,7 +185,12 @@ const NEW_FILES = [
   "app/sites/new/page.tsx",
   "lib/customer-reads.ts",
   "components/customer/site-type-cards.tsx",
-  "components/customer/top-bar.tsx",
+  "components/customer/site-pages.ts",
+  "components/customer/site-nav.ts",
+  "components/customer/customer-sidebar.tsx",
+  "components/customer/account-switcher.tsx",
+  "components/customer/customer-breadcrumb.tsx",
+  "components/customer/customer-search.tsx",
   "components/app-stacks/app-stack-list.tsx",
   "components/app-stacks/app-stack-view.ts",
 ];
@@ -246,11 +252,18 @@ describe("the organisation is the first membership, whatever the address, the qu
     expect(paths()).toEqual(expect.arrayContaining([STACKS, CATALOG, ADDRESSES, TYPES]));
   });
 
-  it("a customer whose /v1/me carries a support visit for another organisation still reads memberships[0] and shows no banner", async () => {
-    customerSetup(meOf({ supportAccess: { ...visit, organizationId: "org_visit", organizationName: "Visited Customer" } }));
+  it("a customer whose /v1/me carries a support visit for another organisation still reads memberships[0], shows no banner and names its own customer in the switcher", async () => {
+    customerSetup(
+      meOf({
+        memberships: [{ organizationId: ORG_A, organizationName: "Own Customer" }, { organizationId: ORG_B }],
+        supportAccess: { ...visit, organizationId: "org_visit", organizationName: "Visited Customer" },
+      }),
+    );
     const h = html(await CustomerLayout({ children: null }));
     await AppsPage();
     expect(h).not.toContain("Visited Customer");
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: Own Customer"`);
+    expect(h).not.toContain(en.shell.support.leave);
     for (const p of nonMe()) expect(p).toMatch(new RegExp(`^v1/organizations/${ORG_A}/`));
     expect(paths().some((p) => p.includes("org_visit"))).toBe(false);
   });
@@ -284,6 +297,43 @@ describe("the organisation is the first membership, whatever the address, the qu
       await expect(page(), name).rejects.toThrow("REDIRECT /admin/sites?support=ended");
       expect(nonMe(), name).toEqual([]);
     }
+  });
+});
+
+describe("viewOrgName names the customer the view is of, as viewOrgId picks its organisation", () => {
+  const named = (over: Record<string, unknown>) =>
+    meOf({
+      memberships: [{ organizationId: ORG_A, organizationName: "Example Furniture" }],
+      ...over,
+    });
+
+  it("a customer: memberships[0], whatever a stray visit says", () => {
+    const me = named({ supportAccess: { ...visit, organizationName: "Visited Co" } });
+    expect(viewOrgName(me, false)).toBe("Example Furniture");
+    expect(viewOrgName(named({}), false)).toBe("Example Furniture");
+    expect(viewOrgName(meOf({ memberships: [] }), false)).toBeNull();
+  });
+
+  it("an administrator in a visit: the visited customer, not an own membership", () => {
+    const me = named({ memberships: [{ organizationId: ORG_B, organizationName: "Own Co" }], supportAccess: { ...visit, organizationName: "Visited Co" } });
+    expect(viewOrgName(me, true)).toBe("Visited Co");
+  });
+
+  it("an administrator with no visit: no name", () => {
+    expect(viewOrgName(named({ memberships: [{ organizationId: ORG_B, organizationName: "Own Co" }] }), true)).toBeNull();
+  });
+
+  it("the customer context carries it: the switcher and the footer of the layout name the visited customer in a visit, the own one otherwise", async () => {
+    customerSetup(named({}));
+    const own = html(await CustomerLayout({ children: null }));
+    expect(own).toContain(`aria-label="${en.shell.switchSite}: Example Furniture"`);
+    expect(own).toContain(">Example Furniture</span>");
+
+    session.current = sessionOf({ isServerAdmin: true, activeConsole: "admin" });
+    upstream(meOf({ memberships: [{ organizationId: ORG_B, organizationName: "Own Co" }], supportAccess: visit }));
+    const visited = html(await CustomerLayout({ children: null }));
+    expect(visited).toContain(`aria-label="${en.shell.switchSite}: Customer A"`);
+    expect(visited).not.toContain("Own Co");
   });
 });
 

@@ -13,7 +13,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
-import { SITE_TABS } from "@/components/customer/site-tabs";
+import { SITE_TABS } from "@/components/customer/site-pages";
 import { Dialog } from "@/components/ui/dialog";
 import { FileBreadcrumb, FileTable } from "@/components/customer/file-list";
 import {

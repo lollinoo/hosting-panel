@@ -12,8 +12,7 @@ import { getMessages, type Locale } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 import { ThemeProvider } from "@/theme/provider";
 import { ThemeMenu } from "@/components/shared/theme-menu";
-import { Header } from "@/components/layout/header";
-import { CustomerTopBar } from "@/components/customer/top-bar";
+import { SidebarFooter } from "@/components/layout/sidebar-footer";
 
 // The real dropdown renders only its trigger on the server.
 const html = (node: ReactNode, locale: Locale = "en") =>
@@ -44,14 +43,15 @@ it("hides its icon from a screen reader, since the trigger is named", () => {
   expect(html(createElement(ThemeMenu))).toMatch(/<svg[^>]*aria-hidden="true"/);
 });
 
-it("is as tall as the account button beside it", () => {
+it("is as tall as the footer controls beside it", () => {
   const out = html(createElement(ThemeMenu, { className: "ml-2" }));
   expect(out).toContain("h-8 w-8");
   expect(out).not.toContain("h-9");
   expect(out).toContain("ml-2");
 });
 
-it("sits in the admin header and in the customer top bar", () => {
-  expect(html(createElement(Header, { userName: "Someone", email: "someone@example.com", csrfToken: "csrf" }))).toContain('aria-label="Theme: System"');
-  expect(html(createElement(CustomerTopBar, { apps: [], userName: "Someone", csrfToken: "csrf" }))).toContain('aria-label="Theme: System"');
+it("sits in the sidebar footer for both roles", () => {
+  for (const who of ["admin", "customer"] as const) {
+    expect(html(createElement(SidebarFooter, { name: "Someone", email: "someone@example.com", csrfToken: "csrf", who }))).toContain('aria-label="Theme: System"');
+  }
 });

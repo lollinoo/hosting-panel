@@ -87,8 +87,12 @@ const answer = (byPath: Record<string, unknown>) =>
   fetchUpstream.mockImplementation(async (path: string) => byPath[path] ?? fail(404, "NOT_FOUND"));
 const reads = () => fetchUpstream.mock.calls.map(([p]) => String(p));
 const hrefs = (h: string) => [...h.matchAll(/<a[^>]*href="([^"]*)"[^>]*>/g)].map((m) => m[1]!);
-// The bar's menus in page order: the switcher (when there is one), the theme menu, the account menu.
+// The frame's menus in page order: the switcher first (it always shows), then the sidebar footer's.
 const menus = (h: string) => h.split("data-menu").slice(1);
+/** The addresses in the switcher's menu: the first menu, up to the sidebar's navigation that follows it. */
+const switcherLinks = (h: string) => [...(menus(h)[0]?.split("<nav")[0] ?? "").matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
+/** The first link to the list of applications, as the words a reader gets: the sidebar's row. */
+const entryText = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0]?.replace(/<[^>]*>/g, "");
 const rowLinks = (h: string) => hrefs(h).filter((x) => x.startsWith("/sites/") || /^\/apps\/(?!new)/.test(x));
 
 beforeEach(() => {
@@ -193,25 +197,21 @@ describe("the switcher — every combination of the site read and the stack read
     // the page is never replaced by the load error because of a list read; the child and the entry stay
     expect(h).not.toContain(en.shell.loadErrorTitle);
     expect(h).toContain("<p>child</p>");
-    expect(h).toContain(`>${en.apps.nav}</a>`);
+    expect(entryText(h)).toBe(en.shell.yourSites);
     expect(reads().includes(STACKS)).toBe(k !== "off");
 
     const expected = [...(s === "ok" ? ["/sites/s1"] : []), ...(k === "ok" ? ["/apps/k1"] : [])];
-    if (expected.length === 0) {
-      expect(h).not.toContain(en.shell.switchSite); // nothing to switch between
-      expect(menus(h)).toHaveLength(2); // the theme menu and the account menu, no switcher
-      return;
-    }
-    const menu = menus(h)[0]!; // the switcher's menu
-    expect([...menu.matchAll(/href="([^"]+)"/g)].map((x) => x[1])).toEqual([...expected, "/apps/new"]);
+    // the switcher always shows: with nothing to switch between it says so and still offers the way to create
+    expect(h).toContain(en.shell.switchSite);
+    if (expected.length === 0) expect(h).toContain(en.shell.switcher.countNone);
+    expect(switcherLinks(h)).toEqual([...expected, "/apps/new"]);
   });
 
   it("an unreadable site list leaves the page and the other kind alone", async () => {
     mockData.getSites.mockResolvedValue(null);
     answer({ [STACKS]: ok([BOARD, stack("k2", "Alpha")]) });
     const h = html(await CustomerLayout({ children: child }));
-    const menu = menus(h)[0]!; // the switcher's menu
-    expect([...menu.matchAll(/href="([^"]+)"/g)].map((x) => x[1])).toEqual(["/apps/k2", "/apps/k1", "/apps/new"]);
+    expect(switcherLinks(h)).toEqual(["/apps/k2", "/apps/k1", "/apps/new"]);
   });
 });
 

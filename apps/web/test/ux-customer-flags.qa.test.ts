@@ -11,7 +11,7 @@ import type { MeDto } from "@hosting-panel/contracts";
 
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
-const nav = vi.hoisted(() => ({ pathname: "/apps", lang: "en" as "en" | "it" }));
+const nav = vi.hoisted(() => ({ pathname: "/apps", lang: "en" as "en" | "it", params: {} as Record<string, string> }));
 
 vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => session.current,
@@ -30,7 +30,7 @@ vi.mock("next/navigation", () => ({
     throw new Error("NEXT_NOT_FOUND");
   },
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
-  useParams: () => ({}),
+  useParams: () => nav.params,
   usePathname: () => nav.pathname,
 }));
 // A dropdown is closed in server-rendered HTML: render the menus inline so the switcher can be read.
@@ -52,6 +52,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { initials } from "@/lib/initials";
 import AppsLayout from "@/app/apps/layout";
 import SitesLayout from "@/app/sites/layout";
 import { CustomerLayout } from "@/app/sites/customer-layout";
@@ -123,10 +124,20 @@ const html = (node: ReactNode, lang: "en" | "it" = "en") =>
     .replace(/&quot;/g, '"')
     .replace(/&amp;/g, "&");
 const hrefs = (h: string) => [...h.matchAll(/<a[^>]*href="([^"]*)"[^>]*>/g)].map((m) => m[1]);
-/** Every address on the page except the fixed chrome ones: the entry/logo (`/apps`) and the two of the account menu. */
-const content = (h: string) => hrefs(h).filter((x) => x !== "/apps" && x !== "/account" && x !== "/account/notifications");
-const entry = (h: string, labels = en) => h.match(/<a[^>]*href="\/apps"[^>]*>([^<]*)<\/a>/)?.[1] === labels.apps.nav;
-const LOGO = /<a[^>]*href="\/apps"[^>]*><span[^>]*>HP<\/span>/;
+/** Every address on the page except the fixed chrome ones: the skip link, the way to the list (`/apps`) and the two of the account menu. */
+const content = (h: string) => hrefs(h).filter((x) => x !== "#main" && x !== "/apps" && x !== "/account" && x !== "/account/notifications");
+/** The first link to the list of applications: the sidebar's row (or its way back), whole. */
+const firstApps = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>.*?<\/a>/)?.[0];
+const entry = (h: string, labels = en) => firstApps(h)?.replace(/<[^>]*>/g, "") === labels.shell.yourSites;
+/** What the switcher says: the visited customer in a visit, else the first membership's customer, else the product's name. */
+const nameIn = (cell: Cell) => (cell === customer ? meOf().memberships[0]?.organizationName : visit.organizationName) || en.shell.productName;
+/** The switcher's mark is hidden from assistive technology and is not inside a link (it was the logo, a link home, before). */
+const markIsNotALink = (h: string, name: string) => {
+  const mark = new RegExp(`<span aria-hidden="true"[^>]*>${initials(name)}</span>`);
+  return mark.test(h) && mark.test(h.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, ""));
+};
+/** The links of the switcher's menu: the first menu of the page, up to the sidebar's navigation that follows it. */
+const switcherLinks = (h: string) => [...(h.split("data-menu")[1]?.split("<nav")[0] ?? "").matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
 const noticeTexts = (m: typeof en | typeof itMsgs) => [m.apps.unavailable.title, m.apps.unavailable.off, m.apps.unavailable.support, m.apps.unavailable.back];
 
 // The flag values of m6-web-qa-tenancy.test.ts (absent, false, "true", 1, {}) plus the other shapes that are not `true`.
@@ -178,6 +189,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   nav.pathname = "/apps";
   nav.lang = "en";
+  nav.params = {};
   session.current = sessionOf();
   upstream(meOf());
 });
@@ -206,7 +218,7 @@ describe.each([
   ["SitesLayout", (children: ReactNode) => SitesLayout({ children })],
   ["AppsLayout", (children: ReactNode) => AppsLayout({ children })],
 ])("%s with the flag off or in a support visit", (_name, layout) => {
-  it.each(cells)("%s → no application read, no notice, the entry and logo lead to /apps, the switcher lists WordPress only", async (_label, { cell, caps }) => {
+  it.each(cells)("%s → no application read, no notice, the entry leads to /apps and the switcher's mark is no link, the switcher lists WordPress only", async (_label, { cell, caps }) => {
     cell.setup(caps);
     nav.pathname = "/apps";
     const child = createElement("p", null, "child-page");
@@ -219,40 +231,55 @@ describe.each([
     expect(h).not.toContain(BAIT_STACK);
     expect(h).toContain("<p>child-page</p>");
     expect(h).not.toContain(en.shell.loadErrorTitle);
-    expect(h).toMatch(LOGO);
+    expect(markIsNotALink(h, nameIn(cell))).toBe(true);
     expect(entry(h)).toBe(true);
-    expect(h).toMatch(/<a[^>]*href="\/apps"[^>]*aria-current="page"[^>]*>[^<]*<\/a>|<a[^>]*aria-current="page"[^>]*href="\/apps"[^>]*>[^<]*<\/a>/);
+    // the breadcrumb's last crumb is current too: the row is checked on its own opening tag
+    expect(firstApps(h)!.match(/^<a[^>]*>/)![0]).toContain('aria-current="page"');
     // the switcher: the one WordPress site, then «New application»; no stack link, no other address
     expect(content(h), visitWithFlag ? "a visit never lists stacks, even with the flag on" : "").toEqual(["/sites/s1", "/apps/new"]);
-    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${en.shell.yourSites}"`);
+    expect(h).toContain(`aria-label="${en.shell.switchSite}: ${nameIn(cell)}"`);
     expect(h).toContain(en.shell.newSite);
     if (inVisit) expect(h).toContain("Customer A"); // the support banner still names the visited organisation
   });
 
-  it("the entry is shown and marked on every customer address, flag off", async () => {
+  it("the entry is shown on every customer address, flag off: current on the list pages, the way back (not current) inside an application", async () => {
     customer.setup({});
-    for (const p of ["/apps", "/apps/new", "/apps/k1", "/sites/s1", "/sites/new"]) {
+    for (const p of ["/apps", "/apps/new", "/sites/new"]) {
       nav.pathname = p;
       const h = html(await layout(null));
       expect(entry(h), p).toBe(true);
-      expect(h, p).toMatch(/aria-current="page"/);
+      expect(firstApps(h)!.match(/^<a[^>]*>/)![0], p).toContain('aria-current="page"');
+    }
+    for (const [p, params] of [
+      ["/sites/s1", { siteId: "s1" }],
+      ["/apps/k1", { stackId: "k1" }],
+    ] as const) {
+      nav.pathname = p;
+      nav.params = { ...params };
+      const h = html(await layout(null));
+      expect(entry(h), p).toBe(true);
+      expect(firstApps(h)!.match(/^<a[^>]*>/)![0], p).not.toContain("aria-current");
     }
     nav.pathname = "/account";
-    expect(html(await layout(null))).not.toMatch(/aria-current="page"/);
+    nav.params = {};
+    const account = html(await layout(null));
+    expect(entry(account)).toBe(true);
+    expect(firstApps(account)!.match(/^<a[^>]*>/)![0]).not.toContain("aria-current");
   });
 
-  it("a flag-off customer with no site still gets the entry and no switcher, and no read of an application", async () => {
+  it("a flag-off customer with no site still gets the entry and the switcher with «No applications», and no read of an application", async () => {
     customer.setup({});
     upstream(meOf({ platformCapabilities: {} }), { [SITES]: ok([]) });
     const h = html(await layout(null));
     expect(entry(h)).toBe(true);
-    expect(h).not.toContain(en.shell.switchSite);
+    expect(h).toContain(en.shell.switcher.countNone);
+    expect(switcherLinks(h)).toEqual(["/apps/new"]);
     expect(appReads()).toEqual([]);
   });
 });
 
 describe("the layout in Italian, flag off and in a visit", () => {
-  it.each(cells.filter(([, x]) => x.caps === undefined || x.caps.applicationStacksAvailable !== true))("%s → «Applicazioni», no notice text", async (_label, { cell, caps }) => {
+  it.each(cells.filter(([, x]) => x.caps === undefined || x.caps.applicationStacksAvailable !== true))("%s → «Le tue applicazioni», no notice text", async (_label, { cell, caps }) => {
     nav.lang = "it";
     cell.setup(caps);
     const h = html(await CustomerLayout({ children: null }), "it");

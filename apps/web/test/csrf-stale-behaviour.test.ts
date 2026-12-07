@@ -3,8 +3,7 @@
 // text. One case per kind of sender: a customer page, an account form, an administrator page, the terminal text, the language
 // switch and the host actions, each in both languages. The source-tree scan in csrf-stale-senders.test.ts names the rest.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as React from "react";
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import type { ReactElement } from "react";
 import type { AdminUserDto, SupportAccessDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
@@ -31,6 +30,7 @@ import { backupApiErrorText } from "@/components/admin/backup-settings";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
 import { LanguageSwitch } from "@/components/shared/language-switch";
 import { terminalErrorText } from "@/lib/terminal-session";
+import { callHooks, els, textOf } from "./hook-runtime";
 
 const locales = [
   ["en", en],
@@ -53,45 +53,7 @@ function answers(body: unknown, status = 403) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` sets the first value of a slot.
-const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
-  let s = 0;
-  const sets: unknown[] = [];
-  const ctx = { locale: m === en ? "en" : "it", messages: m };
-  const prev = internals.H;
-  internals.H = {
-    useState: (v: unknown) => {
-      const k = s++;
-      return [k in state ? state[k] : v, (x: unknown) => void sets.push(x)];
-    },
-    useRef: (v: unknown) => ({ current: v }),
-    useEffect: () => {},
-    useContext: () => ctx,
-    useMemo: (f: () => unknown) => f(),
-    useCallback: (f: unknown) => f,
-    useId: () => "id",
-  };
-  try {
-    return { tree: C(props), sets };
-  } finally {
-    internals.H = prev;
-  }
-}
 type El = ReactElement<Record<string, unknown>>;
-const els = (node: unknown): El[] => {
-  if (Array.isArray(node)) return node.flatMap(els);
-  if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
-};
-const textOf = (node: unknown): string =>
-  typeof node === "string" || typeof node === "number"
-    ? String(node)
-    : Array.isArray(node)
-      ? node.map(textOf).join("")
-      : isValidElement(node)
-        ? textOf((node.props as Record<string, unknown>).children)
-        : "";
 const submitEvent = { preventDefault() {} };
 const click = async (el: El) => void (await (el.props.onClick as () => unknown)());
 const submit = async (el: El) => void (await (el.props.onSubmit as (e: unknown) => unknown)(submitEvent));

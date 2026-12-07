@@ -17,8 +17,12 @@ import { useTheme } from "@/theme/provider";
 const ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
 const LABELS = { system: "themeSystem", light: "themeLight", dark: "themeDark" } as const;
 
-/** System, light or dark: the choice is kept in a cookie and read by the server on the next page. */
-export function ThemeMenu({ className }: { className?: string }) {
+/**
+ * System, light or dark: the choice is kept in a cookie and read by the server on the next page. The menu ends at the button's
+ * right edge; `side` is where it opens, left to Radix (below the button) unless a caller at the bottom of the window asks for
+ * `"top"`, as the sidebar footer does.
+ */
+export function ThemeMenu({ className, side }: { className?: string; side?: "top" | "bottom" }) {
   const m = useMessages();
   const { theme, setTheme } = useTheme();
   const Icon = ICONS[theme];
@@ -31,7 +35,7 @@ export function ThemeMenu({ className }: { className?: string }) {
           <Icon aria-hidden className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" side={side}>
         <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(resolveTheme(v))}>
           <DropdownMenuRadioItem value="system">{m.common.themeSystem}</DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="light">{m.common.themeLight}</DropdownMenuRadioItem>

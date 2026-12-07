@@ -38,11 +38,13 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
   usePathname: () => "/admin/health",
 }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "203.0.113.10:3000" }) }));
 
 import AdminHealthPage from "@/app/admin/health/page";
 import AdminLayout from "@/app/admin/layout";
 import { GET as getAlerts } from "@/app/api/admin/alerts/route";
 import { AlertLine, AlertLineView, loadAlerts } from "@/components/admin/alert-line";
+import { AppShell } from "@/components/layout/app-shell";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { alertLink, alertText, formatZonedDate, worstSeverity } from "@/lib/admin-alerts";
 import { formatSize } from "@/lib/file-browser";
@@ -365,11 +367,12 @@ describe("alert line (d, h)", () => {
       upstream({ "v1/me": me });
       const tree = await AdminLayout({ children: createElement("p") });
       const found: ReactElement[] = [];
+      // The menu sits in the shell's `sidebar` prop, not in its children: walk every prop that holds an element.
       const walk = (n: ReactNode): void => {
         if (Array.isArray(n)) return n.forEach(walk);
         if (!isValidElement(n)) return;
         if (n.type === SidebarNav) found.push(n);
-        walk((n.props as { children?: ReactNode }).children);
+        for (const value of Object.values(n.props as Record<string, unknown>)) walk(value as ReactNode);
       };
       walk(tree);
       expect(found).toHaveLength(1);
@@ -380,7 +383,7 @@ describe("alert line (d, h)", () => {
     expect(await menuOf({ id: "u1" })).toBe(false);
   });
 
-  it("(h) the admin layout mounts AlertLine inside main, before the page", async () => {
+  it("(h) the admin layout mounts AlertLine inside the shell's main, before the page", async () => {
     upstream({ "v1/me": { id: "u1" } });
     const tree = await AdminLayout({ children: createElement("p", { id: "page" }) });
     const find = (n: ReactNode, pred: (e: ReactElement) => boolean): ReactElement | null => {
@@ -395,8 +398,10 @@ describe("alert line (d, h)", () => {
       if (pred(n)) return n;
       return find((n.props as { children?: ReactNode }).children, pred);
     };
-    const main = find(tree, (e) => e.type === "main");
-    const kids = ([] as ReactNode[]).concat((main!.props as { children: ReactNode }).children);
+    // The shell writes the `main`: what the layout hands it as children is what lands inside it. A provider may wrap the shell
+    // later, so it is found by its type and not taken to be the root.
+    const shell = find(tree, (e) => e.type === AppShell);
+    const kids = ([] as ReactNode[]).concat((shell!.props as { children: ReactNode }).children);
     expect(isValidElement(kids[0]) && kids[0].type).toBe(AlertLine);
     expect(isValidElement(kids[1]) && (kids[1].props as { id?: string }).id).toBe("page");
   });
@@ -549,15 +554,19 @@ describe("alerts BFF route (f)", () => {
 });
 
 describe("navigation (g)", () => {
-  it("(g) Health is first, Firewall follows Backups, and Logs, Updates and the activity log come in a row, in both languages", () => {
+  it("(g) Health is first, Firewall follows Certificates, and the activity log, Logs and Updates come in a row, in both languages", () => {
     for (const m of [en, itMsgs]) {
       const h = html(m, createElement(SidebarNav));
       const hrefs = [...h.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
       expect(hrefs[0]).toBe("/admin/health");
-      expect(hrefs.indexOf("/admin/firewall")).toBe(hrefs.indexOf("/admin/backups") + 1);
+      expect(hrefs.indexOf("/admin/firewall")).toBe(hrefs.indexOf("/admin/certificates") + 1);
+      expect(hrefs.indexOf("/admin/logs")).toBe(hrefs.indexOf("/admin/audit") + 1);
       expect(hrefs.indexOf("/admin/updates")).toBe(hrefs.indexOf("/admin/logs") + 1);
-      expect(hrefs.indexOf("/admin/audit")).toBe(hrefs.indexOf("/admin/updates") + 1);
       for (const label of [m.admin.nav.health, m.admin.nav.firewall, m.admin.nav.logs, m.admin.nav.updates, m.admin.nav.audit]) expect(h).toContain(`>${label}<`);
+      // With application templates on, the registry logins follow the templates.
+      const withRegistry = [...html(m, createElement(SidebarNav, { applicationTemplatesAvailable: true })).matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
+      expect(withRegistry.indexOf("/admin/registry-logins")).toBe(withRegistry.indexOf("/admin/templates") + 1);
+      expect(hrefs).not.toContain("/admin/registry-logins");
     }
     expect(en.admin.nav.health).not.toBe(itMsgs.admin.nav.health);
   });

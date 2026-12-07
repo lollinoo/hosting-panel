@@ -1,59 +1,112 @@
 "use client";
 
-import Link from "next/link";
+import { useId } from "react";
 import { usePathname } from "next/navigation";
-import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound, Mail, RefreshCw, ScrollText, Server, Shield, ShieldCheck, Users } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound, Mail, RefreshCw, ScrollText, Server, ShieldCheck, Users, type LucideIcon } from "lucide-react";
+import type { Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { isCurrentPath, NavGroupLabel, NavRow } from "./nav-row";
 
-/** `applicationTemplatesAvailable`: the registry logins serve application images, so their entry is there only where those templates are on. */
-export function SidebarNav({ applicationTemplatesAvailable = false }: { applicationTemplatesAvailable?: boolean }) {
-  const pathname = usePathname();
-  const t = useMessages().admin.nav;
-  const items = [
-    { href: "/admin/health", label: t.health, icon: HeartPulse },
-    { href: "/admin/hosts", label: t.server, icon: Server },
-    { href: "/admin/sites", label: t.sites, icon: Globe },
-    { href: "/admin/templates", label: t.templates, icon: Blocks },
-    ...(applicationTemplatesAvailable ? [{ href: "/admin/registry-logins", label: t.registryLogins, icon: KeyRound }] : []),
-    { href: "/admin/certificates", label: t.certificates, icon: ShieldCheck },
-    { href: "/admin/mail", label: t.mail, icon: Mail },
-    { href: "/admin/notifications", label: t.notifications, icon: Bell },
-    { href: "/admin/backups", label: t.backups, icon: Archive },
-    { href: "/admin/firewall", label: t.firewall, icon: BrickWall },
-    { href: "/admin/users", label: t.users, icon: Users },
-    { href: "/admin/logs", label: t.logs, icon: ScrollText },
-    { href: "/admin/updates", label: t.updates, icon: RefreshCw },
-    { href: "/admin/audit", label: t.audit, icon: FileText },
+/** The entries of `admin.nav` that are a page: every key but the landmark's name and the group labels. */
+export type AdminNavKey = Exclude<keyof Messages["admin"]["nav"], "label" | "groups">;
+export type AdminNavGroupKey = "health" | "hosting" | "traffic" | "services" | "people" | "panel";
+
+export interface AdminNavItem {
+  key: AdminNavKey;
+  href: string;
+  icon: LucideIcon;
+}
+
+export interface AdminNavGroup {
+  key: AdminNavGroupKey;
+  items: AdminNavItem[];
+}
+
+/**
+ * The administrator's pages in their groups, in the order they show. Health stands alone at the top: it is the page an
+ * administrator comes to first, and the one that says whether any of the others needs them. `applicationTemplatesAvailable`:
+ * the registry logins serve application images, so their entry is there only where those templates are on.
+ */
+export function adminNavGroups(applicationTemplatesAvailable: boolean): AdminNavGroup[] {
+  return [
+    { key: "health", items: [{ key: "health", href: "/admin/health", icon: HeartPulse }] },
+    {
+      key: "hosting",
+      items: [
+        { key: "server", href: "/admin/hosts", icon: Server },
+        { key: "sites", href: "/admin/sites", icon: Globe },
+        { key: "templates", href: "/admin/templates", icon: Blocks },
+        ...(applicationTemplatesAvailable ? [{ key: "registryLogins" as const, href: "/admin/registry-logins", icon: KeyRound }] : []),
+      ],
+    },
+    {
+      key: "traffic",
+      items: [
+        { key: "certificates", href: "/admin/certificates", icon: ShieldCheck },
+        { key: "firewall", href: "/admin/firewall", icon: BrickWall },
+      ],
+    },
+    {
+      key: "services",
+      items: [
+        { key: "mail", href: "/admin/mail", icon: Mail },
+        { key: "backups", href: "/admin/backups", icon: Archive },
+        { key: "notifications", href: "/admin/notifications", icon: Bell },
+      ],
+    },
+    {
+      key: "people",
+      items: [
+        { key: "users", href: "/admin/users", icon: Users },
+        { key: "audit", href: "/admin/audit", icon: FileText },
+        { key: "logs", href: "/admin/logs", icon: ScrollText },
+      ],
+    },
+    { key: "panel", items: [{ key: "updates", href: "/admin/updates", icon: RefreshCw }] },
   ];
+}
+
+/**
+ * The path a sidebar row is matched against: an application's own pages (`/admin/apps/<id>`) belong to the Applications row,
+ * whose path is `/admin/sites`. The breadcrumb reads it too, so the current row and the crumb never disagree.
+ */
+export function pathOfNavRow(pathname: string): string {
+  return pathname.startsWith("/admin/apps/") ? "/admin/sites" : pathname;
+}
+
+/**
+ * The administrator's navigation: Health first, then the groups. It is only the `nav`: the `aside` that holds it, with its
+ * width, edge and ground, belongs to the layout.
+ */
+export function SidebarNav({ applicationTemplatesAvailable = false }: { applicationTemplatesAvailable?: boolean }) {
+  // An application's own pages (`/admin/apps/<id>`) are listed under Applications, as their breadcrumb names them.
+  const pathname = pathOfNavRow(usePathname());
+  const t = useMessages().admin.nav;
+  const idBase = useId();
+  const [health, ...groups] = adminNavGroups(applicationTemplatesAvailable);
+
+  const rows = (group: AdminNavGroup) => (
+    <ul className="space-y-0.5">
+      {group.items.map(({ key, href, icon }) => (
+        <li key={href}>
+          <NavRow href={href} icon={icon} label={t[key]} current={isCurrentPath(pathname, href)} />
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
-    <aside className="w-64 border-r bg-surface-2/20 flex flex-col min-h-[calc(100vh-4rem)] p-4">
-      <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground px-3 mb-2 flex items-center gap-1.5">
-        <Shield aria-hidden className="h-3.5 w-3.5" />
-        <span>{t.label}</span>
-      </div>
-      <nav aria-label={t.label} className="space-y-1">
-        {items.map(({ href, label, icon: Icon }) => {
-          const isActive = pathname === href || pathname.startsWith(href + "/");
-          return (
-            <Link
-              key={href}
-              href={href}
-              aria-current={isActive ? "page" : undefined}
-              className={cn(
-                "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                isActive
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-hover hover:text-foreground",
-              )}
-            >
-              <Icon aria-hidden className="h-4 w-4 shrink-0" />
-              <span>{label}</span>
-            </Link>
-          );
-        })}
-      </nav>
-    </aside>
+    <nav aria-label={t.label}>
+      {rows(health!)}
+      {groups.map((group) => {
+        const labelId = `${idBase}-${group.key}`;
+        return (
+          <div key={group.key} role="group" aria-labelledby={labelId}>
+            <NavGroupLabel id={labelId}>{t.groups[group.key as keyof typeof t.groups]}</NavGroupLabel>
+            {rows(group)}
+          </div>
+        );
+      })}
+    </nav>
   );
 }

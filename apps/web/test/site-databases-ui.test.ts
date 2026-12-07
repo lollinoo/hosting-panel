@@ -10,7 +10,7 @@ import { errorMessage, format } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
-import { SITE_TABS } from "@/components/customer/site-tabs";
+import { SITE_TABS } from "@/components/customer/site-pages";
 import { formatSize } from "@/lib/file-browser";
 import {
   PHPMYADMIN_OPEN_TIMEOUT_MS,

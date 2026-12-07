@@ -22,6 +22,7 @@ import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
 import SiteLayout from "@/app/sites/[siteId]/layout";
 import SiteOverviewPage from "@/app/sites/[siteId]/page";
+import { sitePagesFor } from "@/components/customer/site-nav";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { WEB_SITE_TYPES, findWebSiteType } from "@/site-types";
 
@@ -54,7 +55,9 @@ async function layoutOf(site: SiteDetailDto, tools: boolean) {
   mockData.getSite.mockResolvedValue({ ok: true, data: site });
   mockApi.fetchServerSiteDomains.mockResolvedValue(null);
   const html = render((await SiteLayout({ children: null, params })) as ReactElement);
-  return { html, tabs: [...html.matchAll(/href="(\/sites\/[^"]+)"/g)].map((m) => m[1]) };
+  // The pages of a site are the sidebar's: the customer layout works them out from the site's type and hands them over as data.
+  const tabs = sitePagesFor(site, { wordpressToolsAvailable: tools } as never).map((p) => p.href);
+  return { html, tabs, inLayout: [...html.matchAll(/href="(\/sites\/[^"]+)"/g)].map((m) => m[1]) };
 }
 
 const GENERAL = ["/sites/site_t1/domains", "/sites/site_t1/files", "/sites/site_t1/database", "/sites/site_t1/backups", "/sites/site_t1/logs"];
@@ -63,8 +66,9 @@ describe("the site pages ask the site type", () => {
   afterEach(() => vi.clearAllMocks());
 
   it("a WordPress site with the tools has today's tabs in today's order and the WP Admin button", async () => {
-    const { html, tabs } = await layoutOf(SITE, true);
+    const { html, tabs, inLayout } = await layoutOf(SITE, true);
     expect(tabs).toEqual(["/sites/site_t1", "/sites/site_t1/wordpress", ...GENERAL]);
+    expect(inLayout, "the site layout has no tab row of its own any more").toEqual([]);
     expect(html).toContain('href="http://wp-a.example.test/wp-admin/"');
     expect(html).toContain(en.site.wpAdmin);
   });

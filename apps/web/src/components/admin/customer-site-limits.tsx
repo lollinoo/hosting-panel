@@ -99,7 +99,7 @@ export function CustomerSiteLimits({
           </TableHeader>
           <TableBody>
             {customers.map((c) => (
-              <TableRow key={c.organizationId}>
+              <TableRow key={c.organizationId} id={`customer-${c.organizationId}`}>
                 <TableCell>
                   <div className="font-medium">{c.name}</div>
                   <div className="text-xs text-muted-foreground">{c.ownerEmail}</div>

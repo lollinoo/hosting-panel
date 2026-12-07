@@ -22,7 +22,7 @@ import { GET as listDomains, POST as addDomain } from "@/app/api/bff/orgs/[orgId
 import { DELETE as removeDomain } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/route";
 import { POST as setPrimary } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/primary/route";
 import { POST as checkNow } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/check/route";
-import { SITE_TABS, SiteTabs } from "@/components/customer/site-tabs";
+import { SITE_TABS, sitePages } from "@/components/customer/site-pages";
 import { WEB_SITE_TYPES } from "@/site-types";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { DomainsPanel, domainView } from "@/components/customer/domains-panel";
@@ -277,13 +277,14 @@ describe("domains UI", () => {
   });
 
   it("the WordPress tab shows only when the site runs WordPress, second after overview", () => {
-    const links = (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
-    const plain = renderToStaticMarkup(wrap(en, createElement(SiteTabs, { siteId: "s1" })));
-    expect(plain).not.toContain("WordPress");
+    const links = (pages: ReturnType<typeof sitePages>) => pages.map((p) => p.href);
+    const labels = (pages: ReturnType<typeof sitePages>) => pages.map((p) => en.site.tabs[p.key]);
+    const plain = sitePages("s1", { typeTabs: [], managed: true });
+    expect(labels(plain)).not.toContain("WordPress");
     expect(links(plain)).not.toContain("/sites/s1/wordpress");
-    const wp = renderToStaticMarkup(wrap(en, createElement(SiteTabs, { siteId: "s1", typeTabs: WEB_SITE_TYPES.wordpress.tabs })));
+    const wp = sitePages("s1", { typeTabs: WEB_SITE_TYPES.wordpress.tabs, managed: true });
     expect(links(wp).slice(0, 3)).toEqual(["/sites/s1", "/sites/s1/wordpress", "/sites/s1/domains"]);
-    expect(wp).toContain(">WordPress<");
+    expect(labels(wp)).toContain("WordPress");
   });
 
   it("both catalogs name the WordPress tab and the before-update copy", () => {

@@ -66,11 +66,11 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itCatalog } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import { SiteTabs } from "@/components/customer/site-tabs";
+import { sitePages } from "@/components/customer/site-pages";
+import { sitePagesFor } from "@/components/customer/site-nav";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { SiteWordpress, WordpressLastUpdate, wordpressErrorText } from "@/components/customer/site-wordpress";
 import { ResetConfirmView, UpdateConfirmView, WordpressResetDialog, WordpressUpdateDialog } from "@/components/customer/wordpress-dialogs";
-import SiteLayout from "@/app/sites/[siteId]/layout";
 import SiteOverviewPage from "@/app/sites/[siteId]/page";
 import SiteWordpressPage from "@/app/sites/[siteId]/wordpress/page";
 import { GET as getWordpress } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/wordpress/route";
@@ -285,7 +285,8 @@ describe("B2. untrusted text renders escaped", () => {
       "app/sites/[siteId]/page.tsx",
       "site-types/wordpress-overview-card.tsx",
       "app/sites/[siteId]/layout.tsx",
-      "components/customer/site-tabs.tsx",
+      "components/customer/site-pages.ts",
+      "components/customer/site-nav.ts",
     ];
     for (const f of files) expect([f, fs.readFileSync(path.join(SRC, f), "utf-8").includes("dangerouslySetInnerHTML")]).toEqual([f, false]);
   });
@@ -317,21 +318,17 @@ describe("B3. the tab is there only for a WordPress site on a server with the to
   });
   afterEach(() => vi.clearAllMocks());
 
-  const tabsOf = async (site: SiteDetailDto, flag: boolean) => {
-    mockData.getCustomerContext.mockResolvedValue(context(flag));
-    mockData.getSite.mockResolvedValue({ ok: true, data: site });
-    const html = render((await SiteLayout({ children: null, params })) as ReactElement);
-    return [...html.matchAll(/href="(\/sites\/[^"]+)"/g)].map((m) => m[1]);
-  };
+  // The pages of a site are worked out from the site's type and the server's tools, as the customer layout hands them to the sidebar.
+  const tabsOf = (site: SiteDetailDto, flag: boolean) => sitePagesFor(site, { wordpressToolsAvailable: flag } as never).map((p) => p.href);
 
-  it("second tab for a WordPress site with the flag; absent without the flag or for a site that is not WordPress", async () => {
-    const on = await tabsOf(SITE, true);
+  it("second tab for a WordPress site with the flag; absent without the flag or for a site that is not WordPress", () => {
+    const on = tabsOf(SITE, true);
     expect(on[0]).toBe("/sites/site_qa1");
     expect(on[1]).toBe("/sites/site_qa1/wordpress");
-    expect(await tabsOf(SITE, false)).not.toContain("/sites/site_qa1/wordpress");
-    expect(await tabsOf({ ...SITE, phpVersion: null, siteType: null }, true)).not.toContain("/sites/site_qa1/wordpress");
-    const tabs = render(createElement(SiteTabs, { siteId: "site_qa1" }));
-    expect(tabs).not.toContain("/wordpress");
+    expect(tabsOf(SITE, false)).not.toContain("/sites/site_qa1/wordpress");
+    expect(tabsOf({ ...SITE, phpVersion: null, siteType: null }, true)).not.toContain("/sites/site_qa1/wordpress");
+    const plain = sitePages("site_qa1", { typeTabs: [], managed: true }).map((p) => p.href);
+    expect(plain.join(" ")).not.toContain("/wordpress");
   });
 
   it("the page without the tools shows the not-available view; for a site that is not WordPress it is not found", async () => {

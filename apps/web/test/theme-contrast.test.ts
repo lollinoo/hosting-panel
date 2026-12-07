@@ -24,6 +24,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
       pairs.push([`${theme}: ${tone} on ${g}`, p[tone], p[g], 4.5]);
     }
   }
+  // An error line in the sidebar (the footer's refused language change) is `down` on `chrome`, which is not a page ground.
+  pairs.push([`${theme}: down on chrome`, p.down, p.chrome, 4.5]);
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
   // The filled destructive button darkens on hover to `down` at 90% over the ground it sits on, and its word stays `on-down`.
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: on-down on down/90 over ${g}`, p["on-down"], mix(p.down, 90, p[g]), 4.5]);
@@ -34,6 +36,8 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     for (const g of PAGE_GROUNDS) pairs.push([`${theme}: meter ${fill} fill on idle-bg track over ${g}`, p[fill], composite(p["idle-bg"], p[g]), 3]);
   }
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: control-border on ${g}`, p["control-border"], p[g], 3]);
+  // The search triggers (the administrator's in the sidebar, the customer's in the top bar) have their edge on `chrome`.
+  pairs.push([`${theme}: control-border on chrome`, p["control-border"], p.chrome, 3]);
   for (const key of ACCENT_KEYS) {
     const { accent, onAccent } = accents[key][theme];
     // The hex that tokens.css declares, rounded as the generator rounds it, not the unrounded blend.

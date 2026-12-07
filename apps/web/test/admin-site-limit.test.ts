@@ -133,6 +133,13 @@ describe("CustomerSiteLimits", () => {
     }
   });
 
+  it("gives each customer's row an id from the organization, so /admin/sites#customer-<id> lands on it", () => {
+    const out = html(en, createElement(CustomerSiteLimits, { customers: [customer({ name: "Example" }), ACME], csrfToken: "csrf" }));
+    expect(out).toMatch(/<tr [^>]*id="customer-org_example"/);
+    expect(out).toMatch(/<tr [^>]*id="customer-org_acme"/);
+    expect(out.match(/id="customer-/g)).toHaveLength(2);
+  });
+
   it("keeps the edit form closed until a customer is picked", () => {
     const out = html(en, createElement(CustomerSiteLimits, { customers: [ACME], csrfToken: "csrf" }));
     expect(out).not.toContain("site-limit-max");

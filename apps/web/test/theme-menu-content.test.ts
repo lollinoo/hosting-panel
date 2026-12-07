@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 
 // What the radio group was given: the real dropdown renders only its trigger on the server.
 const group = vi.hoisted(() => ({ onValueChange: undefined as ((value: string) => void) | undefined }));
+// The props the content was given: where the menu opens.
+const content = vi.hoisted(() => ({ props: undefined as Record<string, unknown> | undefined }));
 
 vi.mock("@/components/ui/dropdown-menu", async () => {
   const { createElement: h, Fragment: F } = await import("react");
@@ -11,7 +13,10 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
   return {
     DropdownMenu: pass,
     DropdownMenuTrigger: pass,
-    DropdownMenuContent: pass,
+    DropdownMenuContent: ({ children, ...props }: { children?: ReactNode }) => {
+      content.props = props;
+      return h(F, null, children);
+    },
     DropdownMenuRadioGroup: ({
       children,
       value,
@@ -40,6 +45,7 @@ const html = (node: ReactNode, locale: Locale = "en") =>
 
 afterEach(() => {
   group.onValueChange = undefined;
+  content.props = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -67,4 +73,17 @@ it.each([
   group.onValueChange?.(picked);
   expect(doc.cookie).toBe(themeCookie(choice));
   expect(doc.documentElement.dataset.theme).toBe(choice);
+});
+
+it("opens where Radix puts it, ending at the button's right edge, when no side is asked for", () => {
+  html(createElement(ThemeMenu));
+  expect(content.props?.align).toBe("end");
+  expect(content.props).not.toHaveProperty("side", "top");
+  expect(content.props?.side).toBeUndefined();
+});
+
+it("opens upwards, still ending at the button's right edge, when it is asked to (the sidebar footer, at the bottom of the window)", () => {
+  html(createElement(ThemeMenu, { side: "top" }));
+  expect(content.props?.side).toBe("top");
+  expect(content.props?.align).toBe("end");
 });
