@@ -39,7 +39,6 @@ const HAND_MADE_SELECT: string[] = [
   "components/admin/change-owner-dialog.tsx",
   "components/admin/dns-provider-form.tsx",
   "components/admin/mail-relay-form.tsx",
-  "components/admin/site-template-editor.tsx",
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/app-stacks/app-stack-domain-options.tsx",
   "components/app-stacks/app-stack-domains.tsx",

@@ -2367,7 +2367,7 @@ export const en: Messages = {
       editor: {
         newTitle: "New template",
         versionTitle: "New version of {name}",
-        baseVersion: "Starting from version v{version}. Saving creates a new one; the starting version does not change.",
+        baseVersion: "Starting from version v{version}: saving creates a new one and leaves this one unchanged.",
         duplicateName: "{name} (copy)",
         name: "Name",
         description: "Description (optional)",

@@ -2392,7 +2392,7 @@ export const it = {
       editor: {
         newTitle: "Nuovo modello",
         versionTitle: "Nuova versione di {name}",
-        baseVersion: "Parti dalla versione v{version}. Salvando ne crei una nuova; quella di partenza non cambia.",
+        baseVersion: "Parti dalla versione v{version}: salvando ne crei una nuova e quella di partenza non cambia.",
         duplicateName: "{name} (copia)",
         name: "Nome",
         description: "Descrizione (facoltativa)",
