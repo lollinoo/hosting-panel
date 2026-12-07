@@ -23,30 +23,40 @@ import { format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { appIssueSentence } from "@/lib/template-issues";
 
 export type AppEditorTarget = { kind: "create" } | { kind: "version"; templateId: string; archived: boolean };
 
-type EditorMessages = Messages["admin"]["appTemplates"]["editor"];
+type AppTemplatesMessages = Messages["admin"]["appTemplates"];
+type EditorMessages = AppTemplatesMessages["editor"];
 
 /** The schema's bound on the source, counted the way the schema counts it: UTF-8 bytes, not characters. */
 export function appSourceTooLarge(source: string): boolean {
   return new TextEncoder().encode(source).length > APP_TEMPLATE_LIMITS.sourceBytes;
 }
 
-/** Gutter markers of the server issues that carry a line. */
-export function appIssueMarkers(issues: readonly AppTemplateIssue[]): CodeEditorMarker[] {
-  return issues.flatMap((i) => (i.line !== undefined ? [{ line: i.line, message: `${i.code}: ${i.message}` }] : []));
+/**
+ * What an issue says: the console's sentence for its code, in the console's language; the API's English `message` only for
+ * a code the console does not know (a newer API).
+ */
+function appIssueMessage(t: AppTemplatesMessages, i: Pick<AppTemplateIssue, "code" | "message">): string {
+  return appIssueSentence(t, i.code) ?? i.message;
 }
 
-/** "Riga 3, colonna 5 · services.web.image · IMAGE_NOT_ALLOWLISTED · <message>"; missing parts omitted, column only with a line. */
-export function appIssueText(t: EditorMessages, i: AppTemplateIssue): string {
+/** Gutter markers of the server issues that carry a line. */
+export function appIssueMarkers(t: AppTemplatesMessages, issues: readonly AppTemplateIssue[]): CodeEditorMarker[] {
+  return issues.flatMap((i) => (i.line !== undefined ? [{ line: i.line, message: `${i.code}: ${appIssueMessage(t, i)}` }] : []));
+}
+
+/** "Riga 3, colonna 5 · services.web.image · IMAGE_NOT_ALLOWLISTED · <sentence>"; missing parts omitted, column only with a line. */
+export function appIssueText(t: AppTemplatesMessages, i: AppTemplateIssue): string {
   const at =
     i.line === undefined
       ? null
-      : [format(t.line, { line: i.line }), i.column === undefined ? null : format(t.column, { column: i.column })]
+      : [format(t.editor.line, { line: i.line }), i.column === undefined ? null : format(t.editor.column, { column: i.column })]
           .filter(Boolean)
           .join(", ");
-  return [at, i.path, i.code, i.message].filter(Boolean).join(" · ");
+  return [at, i.path, i.code, appIssueMessage(t, i)].filter(Boolean).join(" · ");
 }
 
 export function canSaveAppTemplate(s: { source: string; syntaxOk: boolean; busy: boolean; archived: boolean; slug: string | null }): boolean {
@@ -63,7 +73,7 @@ export function appParameterDefaultText(t: EditorMessages, p: AppTemplateValidat
 
 /** The issues as a list; also shown by the edit page for a stored version that no longer passes. */
 export function AppIssueList({ issues }: { issues: readonly AppTemplateIssue[] }) {
-  const t = useMessages().admin.appTemplates.editor;
+  const t = useMessages().admin.appTemplates;
   return (
     <ul className="mt-2 list-disc space-y-1 pl-5">
       {issues.map((issue, i) => (
@@ -234,10 +244,12 @@ export function AppTemplateEditor({
     setBusy(null);
   }
 
+  // The parser's own message is English: the editor says what is wrong in the reader's language, by the error's code.
+  const syntaxMessage = syntaxError ? appIssueMessage(t, syntaxError) : "";
   // The parser refuses a source over the bound too, in English: the editor says it in the reader's language.
   const markers = [
-    ...(tooLarge ? [{ line: 1, message: e.tooLarge }] : syntaxError ? [{ line: syntaxError.line, message: syntaxError.message }] : []),
-    ...(result ? appIssueMarkers(result.issues) : []),
+    ...(tooLarge ? [{ line: 1, message: e.tooLarge }] : syntaxError ? [{ line: syntaxError.line, message: syntaxMessage }] : []),
+    ...(result ? appIssueMarkers(t, result.issues) : []),
   ];
 
   return (
@@ -286,7 +298,7 @@ export function AppTemplateEditor({
           {tooLarge
             ? e.tooLarge
             : syntaxError
-              ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxError.message })
+              ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxMessage })
               : e.syntaxOk}
         </p>
       </div>

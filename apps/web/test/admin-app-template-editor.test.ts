@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type {
-  AdminAppTemplateDetailDto,
-  AdminAppTemplateVersionDto,
-  AppStackPreview,
-  AppTemplateIssue,
-  AppTemplateValidationDto,
+import {
+  APP_TEMPLATE_ISSUE_CODES,
+  APP_TEMPLATE_LIMITS,
+  type AdminAppTemplateDetailDto,
+  type AdminAppTemplateVersionDto,
+  type AppStackPreview,
+  type AppTemplateIssue,
+  type AppTemplateValidationDto,
 } from "@hosting-panel/contracts";
 import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
@@ -43,6 +45,7 @@ vi.mock("next/navigation", () => ({
 import NewAppTemplatePage from "@/app/admin/templates/apps/new/page";
 import EditAppTemplatePage from "@/app/admin/templates/apps/[templateId]/edit/page";
 import {
+  AppIssueList,
   AppTemplateEditor,
   appIssueMarkers,
   appIssueText,
@@ -92,33 +95,111 @@ const INVALID: AppTemplateValidationDto = {
 // ---------------------------------------------------------------- pure helpers
 
 describe("appIssueText", () => {
+  // A code no console knows keeps the API's message, so these tests read the layout of the line, not a sentence.
+  const unknown = (over: Partial<AppTemplateIssue> = {}) =>
+    issue({ code: "A_CODE_OF_A_NEWER_API" as AppTemplateIssue["code"], ...over });
+
   it("joins position, path, code and message", () => {
-    expect(appIssueText(itMsgs.admin.appTemplates.editor, issue({ line: 3, column: 5, path: "services.web" }))).toBe(
-      "Riga 3, colonna 5 · services.web · IMAGE_DIGEST_REQUIRED · msg",
+    expect(appIssueText(itMsgs.admin.appTemplates, unknown({ line: 3, column: 5, path: "services.web" }))).toBe(
+      "Riga 3, colonna 5 · services.web · A_CODE_OF_A_NEWER_API · msg",
     );
-    expect(appIssueText(t.editor, issue({ line: 3, column: 5, path: "services.web" }))).toBe(
-      "Line 3, column 5 · services.web · IMAGE_DIGEST_REQUIRED · msg",
+    expect(appIssueText(t, unknown({ line: 3, column: 5, path: "services.web" }))).toBe(
+      "Line 3, column 5 · services.web · A_CODE_OF_A_NEWER_API · msg",
     );
   });
 
   it("omits what is absent: the column without a line, the empty path, the position", () => {
-    expect(appIssueText(t.editor, issue({ line: 2 }))).toBe("Line 2 · IMAGE_DIGEST_REQUIRED · msg");
-    expect(appIssueText(t.editor, issue({ column: 4, path: "services" }))).toBe("services · IMAGE_DIGEST_REQUIRED · msg");
-    expect(appIssueText(t.editor, issue())).toBe("IMAGE_DIGEST_REQUIRED · msg");
+    expect(appIssueText(t, unknown({ line: 2 }))).toBe("Line 2 · A_CODE_OF_A_NEWER_API · msg");
+    expect(appIssueText(t, unknown({ column: 4, path: "services" }))).toBe("services · A_CODE_OF_A_NEWER_API · msg");
+    expect(appIssueText(t, unknown())).toBe("A_CODE_OF_A_NEWER_API · msg");
   });
 
   it("keeps a message that looks like a placeholder literal", () => {
-    expect(appIssueText(t.editor, issue({ line: 1, message: "{line} $& $1" }))).toBe("Line 1 · IMAGE_DIGEST_REQUIRED · {line} $& $1");
+    expect(appIssueText(t, unknown({ line: 1, message: "{line} $& $1" }))).toBe("Line 1 · A_CODE_OF_A_NEWER_API · {line} $& $1");
   });
 });
 
 describe("appIssueMarkers", () => {
   it("marks the issues that have a line, with code and message, and drops the others", () => {
-    expect(appIssueMarkers([issue({ line: 3, column: 5 }), issue({ path: "services" }), issue({ line: 7, message: "b" })])).toEqual([
-      { line: 3, message: "IMAGE_DIGEST_REQUIRED: msg" },
-      { line: 7, message: "IMAGE_DIGEST_REQUIRED: b" },
+    const unknown = (over: Partial<AppTemplateIssue> = {}) =>
+      issue({ code: "A_CODE_OF_A_NEWER_API" as AppTemplateIssue["code"], ...over });
+    expect(appIssueMarkers(t, [unknown({ line: 3, column: 5 }), unknown({ path: "services" }), unknown({ line: 7, message: "b" })])).toEqual([
+      { line: 3, message: "A_CODE_OF_A_NEWER_API: msg" },
+      { line: 7, message: "A_CODE_OF_A_NEWER_API: b" },
     ]);
-    expect(appIssueMarkers([])).toEqual([]);
+    expect(appIssueMarkers(t, [])).toEqual([]);
+  });
+});
+
+describe("the check's problems in the console's language (#458)", () => {
+  const DIGEST_IT = "Fissa l'immagine con la sua impronta: aggiungi «@sha256:» seguito da 64 caratteri esadecimali.";
+  const DIGEST_EN = "Pin the image by its digest: add '@sha256:' followed by 64 hex digits.";
+  const API_MESSAGE = "Pin the image by digest: add '@sha256:<64 hex digits>'.";
+  const known = issue({ line: 3, column: 5, path: "services.web", message: API_MESSAGE });
+
+  it("says the Italian sentence of a known code, with the position, the path and the code as before", () => {
+    expect(appIssueText(itMsgs.admin.appTemplates, issue({ message: API_MESSAGE }))).toBe(`IMAGE_DIGEST_REQUIRED · ${DIGEST_IT}`);
+    expect(appIssueText(itMsgs.admin.appTemplates, known)).toBe(`Riga 3, colonna 5 · services.web · IMAGE_DIGEST_REQUIRED · ${DIGEST_IT}`);
+  });
+
+  it("says the English sentence of the English console, not the API's message", () => {
+    expect(appIssueText(t, issue({ message: API_MESSAGE }))).toBe(`IMAGE_DIGEST_REQUIRED · ${DIGEST_EN}`);
+    expect(appIssueText(t, known)).toBe(`Line 3, column 5 · services.web · IMAGE_DIGEST_REQUIRED · ${DIGEST_EN}`);
+  });
+
+  it("says the API's message for a code the console does not know, and the sentence for a known one", () => {
+    const newer = issue({ code: "A_CODE_OF_A_NEWER_API" as AppTemplateIssue["code"], path: "services", message: "A newer message." });
+    expect(appIssueText(itMsgs.admin.appTemplates, issue({ message: API_MESSAGE }))).not.toContain(API_MESSAGE);
+    expect(appIssueText(itMsgs.admin.appTemplates, newer)).toBe("services · A_CODE_OF_A_NEWER_API · A newer message.");
+    expect(appIssueText(t, newer)).toBe("services · A_CODE_OF_A_NEWER_API · A newer message.");
+  });
+
+  it("looks a code up as an own name: an inherited name says the message too", () => {
+    expect(appIssueText(itMsgs.admin.appTemplates, issue({ message: API_MESSAGE }))).toContain(DIGEST_IT);
+    for (const code of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      const odd = issue({ code: code as AppTemplateIssue["code"], message: "odd message" });
+      expect(appIssueText(itMsgs.admin.appTemplates, odd)).toBe(`${code} · odd message`);
+    }
+  });
+
+  it("fills a limit from the contracts' limits, in the sentence of either language", () => {
+    const name = issue({ code: "HEADER_NAME_INVALID", path: "x-hp-stack.name", message: "The name is not valid." });
+    for (const m of [itMsgs, en]) {
+      const text = appIssueText(m.admin.appTemplates, name);
+      expect(text).toContain(String(APP_TEMPLATE_LIMITS.stackName));
+      expect(text).not.toMatch(/[{}]/);
+    }
+  });
+
+  it("marks the gutter with the console's sentence, and with the message for an unknown code", () => {
+    const newer = issue({ line: 9, code: "A_CODE_OF_A_NEWER_API" as AppTemplateIssue["code"], message: "A newer message." });
+    expect(appIssueMarkers(itMsgs.admin.appTemplates, [known, issue({ path: "services" }), newer])).toEqual([
+      { line: 3, message: `IMAGE_DIGEST_REQUIRED: ${DIGEST_IT}` },
+      { line: 9, message: "A_CODE_OF_A_NEWER_API: A newer message." },
+    ]);
+  });
+
+  it("shows the list of a stored version's issues in the console's language", () => {
+    const out = html(itMsgs, createElement(AppIssueList, { issues: [known] }));
+    expect(out).toContain(`<li>Riga 3, colonna 5 · services.web · IMAGE_DIGEST_REQUIRED · ${DIGEST_IT}</li>`);
+    expect(out).not.toContain(API_MESSAGE);
+  });
+
+  describe.each([
+    ["Italian", itMsgs],
+    ["English", en],
+  ])("the %s catalogue", (_name, m) => {
+    const sentences = (m.admin.appTemplates as { issues?: Record<string, string> }).issues ?? {};
+
+    it("has a sentence for every code the application template check can return", () => {
+      expect(APP_TEMPLATE_ISSUE_CODES.filter((code) => !Object.hasOwn(sentences, code))).toEqual([]);
+    });
+
+    it("has no sentence for a code the check cannot return, and none is empty", () => {
+      const known = new Set<string>(APP_TEMPLATE_ISSUE_CODES);
+      expect(Object.keys(sentences).filter((code) => !known.has(code))).toEqual([]);
+      expect(Object.entries(sentences).filter(([, sentence]) => sentence.trim() === "")).toEqual([]);
+    });
   });
 });
 
@@ -347,8 +428,10 @@ describe("AppTemplateEditor", () => {
   it("an invalid answer lists every issue in a role=alert, and marks the located ones in the gutter", () => {
     const out = html(en, editor(VERSION, { 1: INVALID }).tree);
     expect(out).toMatch(/role="alert"[^>]*>[\s\S]*The template has errors:/);
-    expect(out).toContain("<li>Line 3, column 5 · services.web · IMAGE_DIGEST_REQUIRED · msg</li>");
-    expect(out).toContain("<li>SPEC_INTERNAL · no position</li>");
+    // The console's sentence of each code, not the API's English message.
+    expect(out).toContain(`<li>Line 3, column 5 · services.web · IMAGE_DIGEST_REQUIRED · ${t.issues.IMAGE_DIGEST_REQUIRED}</li>`);
+    expect(out).toContain(`<li>SPEC_INTERNAL · ${t.issues.SPEC_INTERNAL}</li>`);
+    expect(out).not.toContain("no position");
     expect(out).toContain('data-error-line="3"');
     expect(out).not.toContain("<pre");
   });
@@ -387,7 +470,7 @@ describe("AppTemplateEditor", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     // An invalid verdict opens on its issues; without the prop, or with null, the editor opens with no verdict.
     const refused = html(en, callHooks(AppTemplateEditor, { csrfToken: "csrf", initialSource: SOURCE, target: CREATE, initialResult: INVALID }).tree);
-    expect(refused).toContain(appIssueText(t.editor, INVALID.issues[0]!));
+    expect(refused).toContain(appIssueText(t, INVALID.issues[0]!));
     for (const props of [{}, { initialResult: null }]) {
       const blank = html(en, callHooks(AppTemplateEditor, { csrfToken: "csrf", initialSource: SOURCE, target: CREATE, ...props }).tree);
       expect(blank).not.toContain("The template is valid.");
@@ -895,7 +978,7 @@ describe("application template editor pages", () => {
     });
     const out = await render(editPage());
     expect(out).toContain(t.editor.storedInvalid);
-    expect(out).toContain("<li>Line 3, column 5 · services.web · IMAGE_DIGEST_REQUIRED · msg</li>");
+    expect(out).toContain(`<li>Line 3, column 5 · services.web · IMAGE_DIGEST_REQUIRED · ${t.issues.IMAGE_DIGEST_REQUIRED}</li>`);
     expect(out.indexOf(t.editor.storedInvalid)).toBeLessThan(out.indexOf('id="app-template-source"'));
   });
 
