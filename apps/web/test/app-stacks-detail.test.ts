@@ -87,6 +87,7 @@ import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
 import { CopyValue } from "@/components/app-stacks/copy-value";
 import { RoutePasswordSuggest } from "@/components/app-stacks/route-password-suggest";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
+import { AppStackOperation } from "@/components/app-stacks/app-stack-operation";
 import { AppStackTasks, appStackTaskScheduleOf, appStackTaskScheduleText } from "@/components/app-stacks/app-stack-tasks";
 import { formatTime } from "@/components/shared/local-time";
 
@@ -3955,6 +3956,34 @@ describe("scheduled tasks", () => {
     expect(itMsgs.apps.tasks.runs.notKept).toMatch(/riavvia l'applicazione/);
     expect(itMsgs.apps.tasks.runs.notKept).toMatch(/rivolgiti all'amministratore del server\.$/);
     expect(itMsgs.apps.tasks.runs.notKept.split(". ")).toHaveLength(3);
+  });
+
+  it("a failed operation's panel links to the Tasks page, and stays in view on the page it failed on until another page or operation", () => {
+    const failed = { id: "op_9", kind: "stack.deploy", status: "failed", steps: [{ id: "st_1", key: "pull", status: "failed" }] };
+    const tasksHref = "/apps/stk_a1/tasks";
+    const panel = (el: unknown) => {
+      const p = (el as ReactElement<Parameters<typeof AppStackProgress>[0]>).props;
+      return html(callHooks(AppStackProgress, p, en).out);
+    };
+    // The link, on a panel that has the failure.
+    const frozenProps = { orgId: ORG, operationId: "op_9", tasksHref, frozen: failed } as never;
+    const shown = html(callHooks(AppStackProgress, frozenProps, en).out);
+    expect(shown).toContain(en.apps.progress.failed);
+    expect(shown).toContain(`href="${tasksHref}"`);
+    expect(shown).toContain(en.apps.progress.openTasks);
+    // After the refresh no operation is open: the failure is still shown on the same address, for this application only.
+    const props = { orgId: ORG, stackId: "stk_a1", operationId: null, tasksHref };
+    const kept = { operation: failed, pathname: "/apps/stk_a1", stackId: "stk_a1" };
+    const stay = callHooks(AppStackOperation, props, en, { 0: kept }).out;
+    expect(panel(stay)).toContain(`href="${tasksHref}"`);
+    expect(callHooks(AppStackOperation, props, en, { 0: { ...kept, pathname: "/apps/stk_a1/data" } }).out).toBeNull();
+    expect(callHooks(AppStackOperation, props, en, { 0: { ...kept, stackId: "stk_b2" } }).out).toBeNull();
+    expect(callHooks(AppStackOperation, props, en, { 0: null }).out).toBeNull();
+    // A new operation takes over, and forgets the old failure.
+    const next = callHooks(AppStackOperation, { ...props, operationId: "op_10" }, en, { 0: kept });
+    expect((next.out as ReactElement<{ operationId: string }>).props.operationId).toBe("op_10");
+    next.effects[0]!();
+    expect(next.sets).toContainEqual([0, null]);
   });
 
   it("a task that is running is followed on the page with its own words", () => {

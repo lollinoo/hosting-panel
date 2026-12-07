@@ -3986,9 +3986,9 @@ x-hp-ingress:
       openTasks: "Open the Tasks page",
       succeeded: "Completed.",
       failed: "Failed. The reason is on the Tasks page; your data is kept.",
-      backupFailed: "The backup failed: the reason is in the list of backups. The application's data has not changed.",
+      backupFailed: "The backup failed: the reason is on the Data and backups page. The application's data has not changed.",
       restoreFailed:
-        "The restore failed: the reason is in the list of backups. If the data was left incomplete, the list says which backup to restore to go back to what it was.",
+        "The restore failed: the reason is on the Data and backups page. If the data was left incomplete, the list of backups says which backup to restore to go back to what it was.",
       longNote: "With a lot of data this can take a long time. You can leave this page: the operation continues.",
       unknown: "Outcome to be verified: the panel is checking the real state, reload the page shortly.",
       slow: "This is taking longer than expected. Reload the page later.",

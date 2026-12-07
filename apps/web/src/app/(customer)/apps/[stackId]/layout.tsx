@@ -1,4 +1,5 @@
-import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
+import { AppStackOperation } from "@/components/app-stacks/app-stack-operation";
+import { appPages } from "@/components/app-stacks/app-pages";
 import { StackStatusBadge } from "@/components/app-stacks/app-stack-status";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { loadStack } from "./stack-read";
@@ -13,6 +14,8 @@ export default async function AppStackLayout({ children, params }: { children: R
   // the progress panel and for the text of an unconfirmed outcome. It is here, not on one page, because an action on any
   // page starts one and the page that asked must follow it and refresh when it ends.
   const openOperation = s.activeOperationId;
+
+  const tasksHref = appPages(stackId).find((p) => p.key === "tasks")!.href;
 
   return (
     <div className="space-y-6">
@@ -43,7 +46,7 @@ export default async function AppStackLayout({ children, params }: { children: R
           <AlertDescription>{d.platformWork[s.platformWork]}</AlertDescription>
         </Alert>
       )}
-      {openOperation !== null && <AppStackProgress orgId={orgId} operationId={openOperation} tasksHref={`/apps/${encodeURIComponent(stackId)}/tasks`} />}
+      <AppStackOperation orgId={orgId} stackId={stackId} operationId={openOperation} tasksHref={tasksHref} />
       {children}
     </div>
   );
