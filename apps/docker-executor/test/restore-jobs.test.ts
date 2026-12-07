@@ -507,6 +507,146 @@ describe("restore-jobs database name checks read a name as it is", () => {
   });
 });
 
+// One shell function of the database script, whole: from its first line to its closing brace (on that line or later).
+function dbScriptFn(name: string): string {
+  const lines = RESTORE_DB_SCRIPT.split("\n");
+  const start = lines.findIndex((l) => l.startsWith(`${name}() {`));
+  const end = lines[start]!.endsWith("}") ? start : lines.indexOf("}", start);
+  return lines.slice(start, end + 1).join("\n");
+}
+
+// The lines of the database script from the first one holding `from` up to, not including, the next one holding `until`.
+function dbScriptLines(from: string, until: string): string {
+  const lines = RESTORE_DB_SCRIPT.split("\n");
+  const start = lines.findIndex((l) => l.includes(from));
+  const end = lines.findIndex((l, i) => i > start && l.includes(until));
+  return lines.slice(start, end).join("\n");
+}
+
+// Runs lines of the database script under sh -eu with a stand-in `q`. A line after them prints "reached", so a run that
+// went on past them shows it.
+function runDbLines(q: string, lines: string): { status: number | null; stdout: string } {
+  const body = ["set -eu", `q() { ${q}; }`, dbScriptFn("exists"), dbScriptFn("has_tables"), lines, "printf 'reached\\n'"].join("\n");
+  const r = spawnSync("sh", ["-c", body], { encoding: "utf8", env: { ...process.env, HP_H: "0123456789abcdef0123456789abcdef" } });
+  return { status: r.status, stdout: r.stdout };
+}
+
+describe("restore-jobs database script: a failed query is not an empty answer", () => {
+  const QUERY_FAILS = "return 1";
+  const ROWS = "printf '1\\n'";
+  const NO_ROWS = ":";
+
+  // exists and has_tables run as conditions, where set -e is off: they have to stop the step themselves.
+  it.each([
+    ["exists in an if", 'if exists "wp_a"; then printf yes; else printf no; fi'],
+    ["exists after &&", '[ -f /nonexistent ] || exists "wp_a" && printf yes'],
+    ["has_tables behind a !", '! has_tables "wp_a" || exit 92'],
+  ])("%s ends with exit 11 when the query fails", (_name, lines) => {
+    expect(runDbLines(QUERY_FAILS, lines)).toEqual({ status: RESTORE_EXIT_DB_UNREACHABLE, stdout: "" });
+  });
+
+  it("keeps the answer of a query that ran: rows mean yes, no rows mean no", () => {
+    const ifExists = 'if exists "wp_a"; then printf yes; else printf no; fi';
+    expect(runDbLines(ROWS, ifExists)).toEqual({ status: 0, stdout: "yesreached\n" });
+    expect(runDbLines(NO_ROWS, ifExists)).toEqual({ status: 0, stdout: "noreached\n" });
+    const noTables = '! has_tables "wp_a" || exit 92';
+    expect(runDbLines(ROWS, noTables)).toEqual({ status: RESTORE_EXIT_UNDO_SCHEMA_NOT_EMPTY, stdout: "" });
+    expect(runDbLines(NO_ROWS, noTables)).toEqual({ status: 0, stdout: "reached\n" });
+  });
+
+  it("reads a failed event scheduler query as an unreachable database, not as a scheduler that is on", () => {
+    const check = dbScriptLines("SELECT @@global.event_scheduler", "i=0");
+    expect(runDbLines(QUERY_FAILS, check)).toEqual({ status: RESTORE_EXIT_DB_UNREACHABLE, stdout: "" });
+    expect(runDbLines("printf 'ON\\n'", check)).toEqual({ status: RESTORE_EXIT_EVENT_SCHEDULER_NOT_OFF, stdout: "" });
+    expect(runDbLines("printf 'OFF\\n'", check)).toEqual({ status: 0, stdout: "reached\n" });
+  });
+
+  it("does not let a failed query pass the last undo check before the temporary schemas are dropped", () => {
+    const check = dbScriptLines("ESCAPE '|' AND TABLE_TYPE='BASE TABLE' LIMIT 1", "drop_temp_schemas ;;");
+    expect(runDbLines(QUERY_FAILS, check)).toEqual({ status: RESTORE_EXIT_DB_UNREACHABLE, stdout: "" });
+    expect(runDbLines(ROWS, check)).toEqual({ status: RESTORE_EXIT_UNDO_SCHEMA_NOT_EMPTY, stdout: "" });
+    expect(runDbLines(NO_ROWS, check)).toEqual({ status: 0, stdout: "reached\n" });
+  });
+
+  it("reads no query inside a test or a printf argument, where its exit status is lost", () => {
+    // `[ -n "$(q …)" ]`, `[ -z "$(q …)" ]` and `[ "$(q …)" = … ]` all give the status of `[`.
+    expect(RESTORE_DB_SCRIPT).not.toMatch(/"\$\(q\b/);
+    // The same for any command substitution inside `[ … ]`, quoted or not, through any helper (`$((…))` is arithmetic).
+    expect(RESTORE_DB_SCRIPT).not.toMatch(/\[ [^\]]*\$\([^(]/);
+    expect(RESTORE_DB_SCRIPT).not.toMatch(/printf[^\n]*\$\(/);
+  });
+});
+
+// Runs wait_db of the database script with stand-ins for mariadb and sleep, and the root key as `key` makes it.
+function runWaitDb(
+  key: (dir: string) => string,
+  databaseDown = false,
+): { status: number | null; stdout: string; stderr: string; slept: number; connected: number; password: string | null } {
+  const dir = createTempDir();
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  const log = (name: string) => path.join(dir, name);
+  // A server that refuses an empty password, as the real one does.
+  writeFileSync(
+    path.join(bin, "mariadb"),
+    `#!/bin/sh\necho x >> "${log("connected")}"\n[ -z "$DB_DOWN" ] && grep -q '^password=.' "\${1#--defaults-extra-file=}"\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\necho x >> "${log("slept")}"\n`, { mode: 0o755 });
+  const body = ["set -eu", dbScriptFn("wait_db").replaceAll("/tmp/c.cnf", log("c.cnf")), "wait_db", "printf 'reached\\n'"].join("\n");
+  const r = spawnSync("sh", ["-c", body], {
+    encoding: "utf8",
+    env: { PATH: `${bin}:/usr/bin:/bin`, MARIADB_ROOT_FILE: key(dir), HP_LOCK_S: "5", DB_DOWN: databaseDown ? "1" : "" },
+  });
+  const count = (name: string) => {
+    try {
+      return readFileSync(log(name), "utf8").split("\n").filter(Boolean).length;
+    } catch {
+      return 0;
+    }
+  };
+  let password: string | null = null;
+  try {
+    password = /^password=(.*)$/m.exec(readFileSync(log("c.cnf"), "utf8"))![1]!;
+  } catch {
+    // No option file: wait_db never got as far as writing it.
+  }
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, slept: count("slept"), connected: count("connected"), password };
+}
+
+describe("restore-jobs database script: a root key that cannot be read stops the step at once", () => {
+  const KEY = "k".repeat(64);
+  const withKey = (text: string) => (dir: string) => {
+    writeFileSync(path.join(dir, "key"), text);
+    return path.join(dir, "key");
+  };
+
+  it.each([
+    ["is missing", (dir: string) => path.join(dir, "no-such-key")],
+    ["is empty", withKey("")],
+    ["holds only a newline", withKey("\n")],
+    [
+      "cannot be read",
+      (dir: string) => {
+        mkdirSync(path.join(dir, "key-is-a-directory"));
+        return path.join(dir, "key-is-a-directory");
+      },
+    ],
+  ])("a root key that %s: exit 11, one line naming the key, no path, no wait loop", (_name, key) => {
+    const r = runWaitDb(key);
+    expect(r).toMatchObject({ status: RESTORE_EXIT_DB_UNREACHABLE, stdout: "", stderr: "root key unreadable\n", slept: 0, connected: 0, password: null });
+  });
+
+  it("reads the key it is given into the option file and connects without waiting", () => {
+    expect(runWaitDb(withKey(`${KEY}\n`))).toMatchObject({ status: 0, stdout: "reached\n", stderr: "", slept: 0, connected: 1, password: KEY });
+  });
+
+  it("still waits for a database that does not answer, and then reports it unreachable", () => {
+    const r = runWaitDb(withKey(KEY), true);
+    expect(r).toMatchObject({ status: RESTORE_EXIT_DB_UNREACHABLE, stderr: "", slept: 29, connected: 30, password: KEY });
+  });
+});
+
 describe("restore-jobs container payload builders", () => {
   it("builds hardened _rs_fetch payload with the staging volume only, restic image, user 33:33, and no MariaDB secret", () => {
     const spec = buildRestoreFetchContainerPayload({

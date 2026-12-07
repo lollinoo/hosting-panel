@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -307,7 +307,8 @@ describe("buildSiteJobContainerPayload", () => {
         "pw=$(cat /run/secrets/HP_DB_PASSWORD 2>/dev/null || true)",
         'case "$pw" in *[!0-9a-f]*) exit 64;; esac',
         '[ "${#pw}" -eq 64 ] || exit 64',
-        "printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' \"$(cat /run/secrets/mariadb-root)\" > /tmp/c.cnf",
+        "rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n \"$rk\" ] || { printf 'root key unreadable\\n' >&2; exit 11; }",
+        "printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' \"$rk\" > /tmp/c.cnf",
         "i=0; until mariadb --defaults-extra-file=/tmp/c.cnf -e 'SELECT 1' >/dev/null 2>&1; do i=$((i+1)); [ \"$i\" -ge 30 ] && exit 11; sleep 2; done",
         "mariadb --defaults-extra-file=/tmp/c.cnf <<SQL",
         "CREATE DATABASE IF NOT EXISTS \\`$HP_DB_NAME\\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
@@ -457,6 +458,74 @@ describe("buildSiteJobContainerPayload", () => {
       expect("ExposedPorts" in payload).toBe(false);
     }
   });
+});
+
+// The lines every database job runs before its first query: the root key into the option file, then the wait for the server.
+function connectPreamble(script: string): string {
+  const lines = script.split("\n");
+  const start = lines.findIndex((l) => l.includes("/run/secrets/mariadb-root"));
+  const end = lines.findIndex((l, i) => i > start && l.startsWith("i=0; until mariadb"));
+  return lines.slice(start, end + 1).join("\n");
+}
+
+// Runs the preamble with stand-ins for mariadb (it refuses an empty password, as the server does) and sleep, and the root
+// key as `key` makes it (null: no key file).
+async function runConnectPreamble(script: string, key: string | null) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hp-dbconnect-"));
+  cleanupTasks.push(() => rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, "bin");
+  const keyFile = path.join(dir, "mariadb-root");
+  await mkdir(bin);
+  if (key !== null) await writeFile(keyFile, key);
+  await writeFile(path.join(bin, "mariadb"), `#!/bin/sh\necho x >> "${dir}/connected"\ngrep -q '^password=.' "\${1#--defaults-extra-file=}"\n`, { mode: 0o755 });
+  await writeFile(path.join(bin, "sleep"), `#!/bin/sh\necho x >> "${dir}/slept"\n`, { mode: 0o755 });
+  const preamble = connectPreamble(script).replaceAll("/run/secrets/mariadb-root", keyFile).replaceAll("/tmp/c.cnf", path.join(dir, "c.cnf"));
+  const run = spawnSync("sh", ["-c", `set -eu\n${preamble}\nprintf 'reached\\n'`], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
+  const seen = async (name: string) => (await readFile(path.join(dir, name), "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+  const cnf = await readFile(path.join(dir, "c.cnf"), "utf8").catch(() => null);
+  return {
+    status: run.status,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    slept: await seen("slept"),
+    connected: await seen("connected"),
+    password: cnf === null ? null : (/^password=(.*)$/m.exec(cnf)?.[1] ?? null),
+  };
+}
+
+describe("the root key of a database job", () => {
+  const KEY = "r".repeat(64);
+  const SCRIPTS = [
+    ["db.provision", DB_PROVISION_SCRIPT],
+    ["db.drop", DB_DROP_SCRIPT],
+    ["db.import", DB_IMPORT_SCRIPT],
+  ] as const;
+
+  it.each(SCRIPTS)("%s reads the key it is given into the option file and connects without waiting", async (_kind, script) => {
+    expect(await runConnectPreamble(script, KEY)).toMatchObject({
+      status: 0,
+      stdout: "reached\n",
+      stderr: "",
+      slept: 0,
+      connected: 1,
+      password: KEY,
+    });
+  });
+
+  // A missing or empty key is not a database that is still starting: no 60 s wait, no wrong reason, no path in the message.
+  it.each(SCRIPTS.flatMap(([kind, script]) => [[kind, "is missing", script, null] as const, [kind, "is empty", script, ""] as const]))(
+    "%s with a root key that %s: exit 11 at once, one line naming the key",
+    async (_kind, _what, script, key) => {
+      expect(await runConnectPreamble(script, key)).toMatchObject({
+        status: 11,
+        stdout: "",
+        stderr: "root key unreadable\n",
+        slept: 0,
+        connected: 0,
+        password: null,
+      });
+    },
+  );
 });
 
 const NEW_KINDS = ["wordpress.inspect", "wordpress.update", "wordpress.settle", "wordpress.reset-password"] as const;
