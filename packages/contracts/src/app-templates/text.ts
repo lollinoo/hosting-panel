@@ -107,15 +107,39 @@ export const APP_STACK_SHELL_INTERPRETERS = [
   "env",
 ] as const;
 
+/**
+ * Shells that only the rule of a source written now refuses (issue #457), so that what was stored before keeps passing.
+ * The list above is the stored rule and does not change.
+ */
+export const APP_STACK_NEW_SOURCE_SHELL_INTERPRETERS = ["rc", "es", "elvish", "nu", "xonsh", "pwsh", "osh", "ysh"] as const;
+
+/**
+ * The name rule an argv item is read with. `stored`: the exact names of APP_STACK_SHELL_INTERPRETERS, for a stored
+ * template version, an approved plan and what the executor re-checks. `new`: for a source written now, those names and the
+ * ones above, each also followed by a version or a build suffix (a digit, ".", "-" or "_", then anything: `bash5`,
+ * `bash-static`, `busybox.static`, `sh.exe`). It stops mistakes and the obvious forms; the run profile is the boundary, and
+ * the interpreters of other languages (python, perl, ruby, php) are not covered by it.
+ */
+export type AppStackArgvRule = "stored" | "new";
+
+const NEW_SOURCE_SHELLS: readonly string[] = [...APP_STACK_SHELL_INTERPRETERS, ...APP_STACK_NEW_SOURCE_SHELL_INTERPRETERS];
+const NAME_SUFFIX_START = /^[0-9._-]$/;
+
 const basenameOf = (item: string): string => item.slice(item.lastIndexOf("/") + 1);
 
+/** The name is a shell, or a shell followed by a separator and anything after it: "shasum" and "envoy" are not. */
+const namesShellOrBuild = (name: string): boolean =>
+  NEW_SOURCE_SHELLS.some((shell) => name === shell || (name.startsWith(shell) && NAME_SUFFIX_START.test(name.charAt(shell.length))));
+
 /** Any argv item: its basename (text after the last "/"), trimmed, names a shell. */
-export function appStackArgvItemProblem(item: string): "shell" | null {
-  return (APP_STACK_SHELL_INTERPRETERS as readonly string[]).includes(basenameOf(item).trim()) ? "shell" : null;
+export function appStackArgvItemProblem(item: string, rule: AppStackArgvRule = "stored"): "shell" | null {
+  const name = basenameOf(item).trim();
+  const named = rule === "new" ? namesShellOrBuild(name) : (APP_STACK_SHELL_INTERPRETERS as readonly string[]).includes(name);
+  return named ? "shell" : null;
 }
 
-export function appStackArgvExecutableProblem(argv0: string): "empty" | "shell" | null {
-  return basenameOf(argv0) === "" ? "empty" : appStackArgvItemProblem(argv0);
+export function appStackArgvExecutableProblem(argv0: string, rule: AppStackArgvRule = "stored"): "empty" | "shell" | null {
+  return basenameOf(argv0) === "" ? "empty" : appStackArgvItemProblem(argv0, rule);
 }
 
 export type AppStackTaskArgvProblem = "empty" | "too_many" | "item" | "shell";

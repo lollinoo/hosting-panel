@@ -151,6 +151,83 @@ describe("appStackArgvItemProblem", () => {
   });
 });
 
+describe("the name rule of a source written now (issue #457)", () => {
+  const SHELLS_OF_NEW_SOURCES = ["rc", "es", "elvish", "nu", "xonsh", "pwsh", "osh", "ysh"];
+  const VERSIONED = [
+    "bash5",
+    "bash-static",
+    "busybox.static",
+    "sh.exe",
+    "sh2",
+    "ksh93",
+    "dash_5",
+    "zsh-5.9",
+    "env-static",
+    "toybox.0.8",
+    "/usr/bin/bash5",
+    "/bin/busybox.static",
+    " bash5 ",
+    "--shell=/bin/zsh5",
+    ...SHELLS_OF_NEW_SOURCES.flatMap((name) => [name, `/usr/bin/${name}`, `${name}7`, `${name}-static`, `${name}.exe`, `${name}_x`]),
+  ];
+  // A name must be followed by a separator: a program whose name only begins like a shell is not one.
+  const NEIGHBOURS = [
+    "shasum",
+    "bashful-tool",
+    "envoy",
+    "ashby",
+    "nuxt",
+    "rclone",
+    "escape",
+    "esbuild",
+    "rcs",
+    "dashboard",
+    "fishnet",
+    "hushd",
+    "yshell",
+    "python",
+    "python3",
+    "node",
+    "perl",
+    "ruby",
+    "php",
+    "serve",
+    "-c",
+  ];
+
+  it.each(VERSIONED)("%j is refused", (item) => {
+    expect(appStackArgvItemProblem(item, "new")).toBe("shell");
+  });
+
+  it.each(VERSIONED)("%j is refused as the program too", (item) => {
+    expect(appStackArgvExecutableProblem(item, "new")).toBe("shell");
+  });
+
+  it.each(NEIGHBOURS)("%j is not refused", (item) => {
+    expect(appStackArgvItemProblem(item, "new")).toBeNull();
+    expect(appStackArgvExecutableProblem(item, "new")).toBeNull();
+  });
+
+  it("keeps the names of the stored rule refused, with or without a path", () => {
+    for (const name of APP_STACK_SHELL_INTERPRETERS) {
+      expect(appStackArgvItemProblem(name, "new"), name).toBe("shell");
+      expect(appStackArgvItemProblem(`/usr/bin/${name}`, "new"), name).toBe("shell");
+    }
+  });
+
+  // What was stored under the old rule stays readable: the same names pass the stored rule, which is the default.
+  it.each(VERSIONED)("%j still passes the stored rule", (item) => {
+    expect(appStackArgvItemProblem(item)).toBeNull();
+    expect(appStackArgvItemProblem(item, "stored")).toBeNull();
+    expect(appStackArgvExecutableProblem(item)).toBeNull();
+  });
+
+  it("does not add a name to the list of the stored rule", () => {
+    expect(APP_STACK_SHELL_INTERPRETERS).toHaveLength(21);
+    for (const name of SHELLS_OF_NEW_SOURCES) expect(APP_STACK_SHELL_INTERPRETERS).not.toContain(name);
+  });
+});
+
 describe("appStackContainerPathProblem", () => {
   it.each([
     ["/app/data", null],
