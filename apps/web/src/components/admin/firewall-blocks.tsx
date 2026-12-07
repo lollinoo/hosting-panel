@@ -9,8 +9,8 @@ import { guardDialogClose } from "@/components/customer/file-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -48,24 +48,25 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
 
   return (
     <div className="space-y-4">
-      <form className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+      <form
         onSubmit={(e) => {
           e.preventDefault();
           setError(null);
           if (address.trim()) setConfirming(true);
         }}>
-        <div className="space-y-1">
-          <Label htmlFor="firewall-block-address">{t.address}</Label>
-          <Input id="firewall-block-address" name="address" value={address} onChange={(e) => setAddress(e.target.value)}
-            maxLength={FIREWALL_ADDRESS_MAX} required disabled={disabled} autoComplete="off" spellCheck={false} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="firewall-block-note">{format(t.note, { max: FIREWALL_NOTE_MAX })}</Label>
-          <Input id="firewall-block-note" name="note" value={note} onChange={(e) => setNote(e.target.value)}
-            maxLength={FIREWALL_NOTE_MAX} disabled={disabled} aria-describedby="firewall-block-note-hint" />
-          <p id="firewall-block-note-hint" className="text-xs text-muted-foreground">{t.noteHint}</p>
-        </div>
-        <Button type="submit" variant="destructive" disabled={disabled || busy}>{t.add}</Button>
+        <FieldRow>
+          <FieldRowField label={t.address} htmlFor="firewall-block-address">
+            <Input id="firewall-block-address" name="address" value={address} onChange={(e) => setAddress(e.target.value)}
+              maxLength={FIREWALL_ADDRESS_MAX} required disabled={disabled} autoComplete="off" spellCheck={false} />
+          </FieldRowField>
+          <FieldRowField label={format(t.note, { max: FIREWALL_NOTE_MAX })} htmlFor="firewall-block-note" help={t.noteHint} helpId="firewall-block-note-hint">
+            <Input id="firewall-block-note" name="note" value={note} onChange={(e) => setNote(e.target.value)}
+              maxLength={FIREWALL_NOTE_MAX} disabled={disabled} aria-describedby="firewall-block-note-hint" />
+          </FieldRowField>
+          <FieldRowActions>
+            <Button type="submit" variant="destructive" disabled={disabled || busy}>{t.add}</Button>
+          </FieldRowActions>
+        </FieldRow>
       </form>
       {error && (
         <Alert variant="destructive" role="alert">
