@@ -57,12 +57,10 @@ export function BackupSiteStatus({
   const RunIcon = ACTION_ICON.backup;
   const RetryIcon = ACTION_ICON.retry;
   const RestoreIcon = ACTION_ICON.restore;
+  const totalLine = sites?.length ? format(t.sitesTotal, { size: formatSize(totalBytes, locale) }) : undefined;
 
   return (
-    <Panel
-      title={t.sitesTitle}
-      description={sites && sites.length > 0 ? format(t.sitesTotal, { size: formatSize(totalBytes, locale) }) : undefined}
-    >
+    <Panel title={t.sitesTitle} description={totalLine}>
       {sitesError && (
         <div className="px-5 pt-4">
           <Alert variant="destructive" role="alert">
