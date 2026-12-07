@@ -18,7 +18,8 @@ export default async function AdminSiteTerminalPage({ params }: { params: Promis
   if (!list) return <LoadError m={m} />;
   const site = list.sites.find((s) => s.id === siteId);
   if (!site) notFound();
-  // What the prompt names: the primary address, else the name of the site (ADR-0046). "www-data" is always the site's user (ADR-0027).
+  // What the prompt names: the primary address, else the name of the site (ADR-0046). The page names no user: the shell's user
+  // is the site type's to say (ADR-0029 D10), so the title bar shows the place and the prompt on the screen shows the user.
   const place = site.primaryDomain ?? site.name;
   return (
     <div className="space-y-6">
@@ -29,7 +30,7 @@ export default async function AdminSiteTerminalPage({ params }: { params: Promis
         <h1 className="text-2xl font-bold tracking-tight">{format(m.admin.terminal.title, { site: place })}</h1>
       </div>
       <p className="max-w-3xl text-sm text-muted-foreground">{m.admin.terminal.intro}</p>
-      <TerminalConsole siteId={siteId} csrfToken={session.csrfToken} subject={{ user: "www-data", place }} />
+      <TerminalConsole siteId={siteId} csrfToken={session.csrfToken} subject={{ user: null, place }} />
     </div>
   );
 }

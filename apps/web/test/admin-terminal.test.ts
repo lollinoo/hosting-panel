@@ -589,18 +589,19 @@ describe("terminal page and console", () => {
     expect(html).toContain("Terminal: wp-a.example.test");
     expect(html).toContain('href="/admin/sites"');
     expect(html).toContain(en.admin.terminal.back);
-    // One intro sentence above the frame, then the frame named after the place and the user in its title bar.
+    // One intro sentence above the frame, then the frame named after the place in its title bar. The page names no user.
     expect(html.indexOf(en.admin.terminal.intro)).toBeGreaterThan(-1);
     expect(html.indexOf(en.admin.terminal.intro)).toBeLessThan(html.indexOf("<section"));
     expect(html).toContain('<section aria-label="Terminal of wp-a.example.test"');
-    expect(html).toContain("www-data in wp-a.example.test");
+    expect(html).toContain(">wp-a.example.test</span>");
+    expect(html).not.toContain("www-data");
 
     // The place is the site's primary address when it has one: the name the prompt shows.
     fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test", primaryDomain: "shop.example.com" }], customers: [], certificateAlerts: [] });
     const named = wrap(en, (await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) })) as ReactElement);
     expect(named).toContain("Terminal: shop.example.com");
     expect(named).toContain('<section aria-label="Terminal of shop.example.com"');
-    expect(named).toContain("www-data in shop.example.com");
+    expect(named).toContain(">shop.example.com</span>");
     expect(named).not.toContain("wp-a.example.test");
     fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test" }], customers: [], certificateAlerts: [] });
 
