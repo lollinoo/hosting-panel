@@ -100,7 +100,7 @@ export function SiteLogs({ url, admin = false, journal = false, heading }: { url
       )}
       {!error && journal && panel("stdout", m.admin.logs.viewer.journal, !heading)}
       {!error && !journal && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-5 lg:grid-cols-2">
           {panel("stdout", t.visits)}
           {panel("stderr", t.errors)}
         </div>

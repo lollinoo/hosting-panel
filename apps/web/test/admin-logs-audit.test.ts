@@ -344,6 +344,8 @@ describe("(e) SiteLogs", () => {
       expect(out.match(/<div class="[^"]*bg-term-chrome/g)).toHaveLength(2);
       expect(out.match(/<h3/g)).toHaveLength(1);
       expect(ROW.exec(out)![1]).toMatch(/^<h3 [^>]*>Latest lines<\/h3><button/);
+      // The two frames are side by side at the recipe's grid gap, 20 px.
+      expect(out).toContain('<div class="grid gap-5 lg:grid-cols-2">');
     });
 
     it("without one, the viewer is drawn as before: the button alone on the right, no h3, the journal's own title", async () => {

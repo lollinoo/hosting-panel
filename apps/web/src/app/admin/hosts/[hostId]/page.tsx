@@ -291,7 +291,7 @@ export default async function AdminHostDetailPage({
           {runtimeReadFailed ? (
             <LoadError m={m} />
           ) : (
-            <div className="grid gap-6 md:grid-cols-2">
+            <div className="grid gap-5 md:grid-cols-2">
               {[
                 { title: t.executorTitle, body: t.executorBody },
                 { title: t.agentTitle, body: t.agentBody },

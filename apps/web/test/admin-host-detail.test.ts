@@ -461,6 +461,8 @@ describe("the services tab", () => {
       const found = sections(out);
       // The two services, then the three panels of the actions.
       expect(found.length).toBe(5);
+      // The two services side by side at the recipe's grid gap, 20 px.
+      expect(out).toContain('<div class="grid gap-5 md:grid-cols-2">');
       expect(found[0]).toContain(`>${t.executorTitle}</h2>`);
       expect(found[0]).toContain(t.executorBody);
       expect(found[1]).toContain(`>${t.agentTitle}</h2>`);
