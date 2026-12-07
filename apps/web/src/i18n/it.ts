@@ -2233,6 +2233,8 @@ export const it = {
       },
     },
     templates: {
+      // The locale a number in a sentence is written in: a core count is 0.1 in English and 0,1 in Italian.
+      numberLocale: "it-IT",
       title: "Modelli",
       subtitle:
         "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio. Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
@@ -2287,8 +2289,8 @@ export const it = {
       },
       /**
        * What the template check says, one sentence per code (SITE_TEMPLATE_ISSUE_CODES), so the editor reads it in the
-       * console's language. A limit is a placeholder filled from the contracts; a limit the site check keeps in its own
-       * engine is not named here.
+       * console's language. A limit is a placeholder filled from the contracts, never typed here; so are a module's runtime key
+       * and CPU and memory range. The variable of INTERP_UNKNOWN_VARIABLE is the API's own `variable` field.
        */
       issues: {
         ...templateSyntaxIssues,
@@ -2313,9 +2315,9 @@ export const it = {
         IMAGE_VARIABLE_NOT_ALLOWED: "Nell'immagine si può usare come variabile solo il parametro che sceglie la variante di questo tipo di sito.",
         INTERP_SYNTAX:
           "Un «$» si scrive «$$» per un dollaro letterale, oppure è seguito dal nome di una variabile tra parentesi graffe: lettere, cifre e «_», senza cifra iniziale. Valori predefiniti e annidamenti non sono ammessi.",
-        INTERP_UNKNOWN_VARIABLE: "Questa variabile non è né un parametro dichiarato né una variabile del pannello.",
+        INTERP_UNKNOWN_VARIABLE: "«{variable}» non è né un parametro dichiarato né una variabile del pannello.",
         INTERP_MODULE_IMAGE_MISPLACED: "La variabile HP_MODULE_IMAGE si usa solo come intero valore di «image».",
-        ENV_TOO_MANY: "Ci sono troppe variabili d'ambiente. Togline qualcuna.",
+        ENV_TOO_MANY: "Ci sono troppe variabili d'ambiente: al massimo {environment}. Togline qualcuna.",
         ENV_NAME_INVALID: "Il nome della variabile non è valido: usa lettere maiuscole, cifre e «_», senza cifra iniziale e non troppo lungo.",
         ENV_NAME_DUPLICATE: "La variabile è impostata due volte. Tienine una sola.",
         ENV_NAME_RESERVED: "Questo nome è riservato al pannello (HP_, LD_, DOCKER_, PATH, …_FILE). Scegline un altro.",
@@ -2339,21 +2341,21 @@ export const it = {
         EXPOSE_INVALID: "Si può esporre solo la porta propria del sito: una sola voce, senza porta del server né protocollo.",
         LIMIT_INCOMPLETE: "Un blocco «deploy» ha bisogno di «resources.limits.cpus» e di «resources.limits.memory».",
         LIMIT_CPU_FORMAT: "«cpus» è un numero decimale con al massimo tre decimali, per esempio «0.5».",
-        LIMIT_CPU_RANGE: "«cpus» è fuori dai limiti ammessi per questo tipo di sito.",
+        LIMIT_CPU_RANGE: "«cpus» deve valere tra {cpuMin} e {cpuMax} core.",
         LIMIT_MEMORY_FORMAT: "«memory» è un numero intero di byte o una dimensione come «512M» o «1G».",
-        LIMIT_MEMORY_RANGE: "«memory» è fuori dai limiti ammessi per questo tipo di sito.",
-        PARAM_TOO_MANY: "Ci sono troppi parametri. Togline qualcuno.",
+        LIMIT_MEMORY_RANGE: "«memory» deve valere tra {memoryMin} e {memoryMax}.",
+        PARAM_TOO_MANY: "Ci sono troppi parametri: al massimo {parameters}. Togline qualcuno.",
         PARAM_KEY_INVALID: "La chiave di un parametro comincia con una lettera minuscola, usa lettere minuscole, cifre e «_», e non comincia con «hp_».",
         PARAM_KEY_DUPLICATE: "La chiave del parametro è usata due volte. Cambiane una.",
         PARAM_TYPE_INVALID: "Il tipo del parametro non è uno di quelli ammessi. Controlla «type».",
-        PARAM_LABEL_INVALID: "L'etichetta è un testo semplice di una riga, non vuoto e non troppo lungo.",
+        PARAM_LABEL_INVALID: "L'etichetta è un testo semplice di una riga, da 1 a {labelLength} caratteri.",
         PARAM_OPTIONS_INVALID: "Le opzioni del parametro non sono valide: le ha solo un parametro «enum», sono tutte diverse e ognuna usa lettere, cifre, «.», «_» e «-».",
         PARAM_BOUNDS_INVALID: "Un parametro «integer» ha «min» e «max», numeri interi, e «min» non è maggiore di «max».",
         PARAM_DEFAULT_MISSING: "Ogni parametro ha un valore predefinito («default»).",
         PARAM_DEFAULT_INVALID: "Il valore predefinito non è valido per il tipo e per i limiti di questo parametro.",
         PARAM_CUSTOMER_NOT_ALLOWED: "Questo parametro non può essere una scelta del cliente: un parametro «size» lo fissa l'amministratore e le scelte del cliente sono limitate.",
-        PHP_PARAM_MISSING: "Dichiara il parametro che sceglie la variante di questo tipo di sito (per esempio la versione di PHP).",
-        PHP_PARAM_INVALID: "Il parametro che sceglie la variante deve essere un parametro «enum» con «customer: true».",
+        PHP_PARAM_MISSING: "Dichiara il parametro «{variantKey}»: sceglie la variante di questo tipo di sito (la versione di PHP).",
+        PHP_PARAM_INVALID: "Il parametro «{variantKey}» deve essere un parametro «enum» con «customer: true».",
         PHP_VERSION_UNSUPPORTED: "Questa opzione non è una variante supportata da questo tipo di sito. Supportate: {versions}.",
         PHP_NOT_SUPPORTED: "Questo tipo di sito non supporta le impostazioni PHP: togli «x-hp-php».",
         PHP_EMPTY: "Scrivi almeno un'impostazione PHP sotto «x-hp-php», oppure togli «x-hp-php».",

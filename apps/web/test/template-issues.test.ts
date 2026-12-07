@@ -4,8 +4,11 @@ import {
   APP_TEMPLATE_LIMITS,
   APP_TEMPLATE_SPEC_VERSION,
   APP_TEMPLATE_SPEC_VERSION_2,
+  MAX_SERVICE_CPU_MILLI,
+  MAX_SERVICE_MEMORY_BYTES,
   PHP_SETTING_KEYS,
   SITE_TEMPLATE_ISSUE_CODES,
+  SITE_TEMPLATE_LIMITS,
   SITE_TEMPLATE_MODULES,
   TEMPLATE_SOURCE_MAX_BYTES,
   YAML_MAX_DEPTH,
@@ -82,6 +85,9 @@ describe("the numbers a sentence names", () => {
       depth: YAML_MAX_DEPTH,
       nodes: YAML_MAX_NODES,
       keyLength: YAML_MAX_KEY_LENGTH,
+      parameters: SITE_TEMPLATE_LIMITS.declaredParameters,
+      labelLength: SITE_TEMPLATE_LIMITS.parameterLabel,
+      environment: SITE_TEMPLATE_LIMITS.environment,
     });
   });
 });
@@ -157,5 +163,116 @@ describe("the site target sentence says what the check refuses (#458)", () => {
   it("also refuses a system folder, in both languages", () => {
     expect(siteIssueSentence(itMsgs.admin.templates, "VOLUME_TARGET_INVALID")).toContain("cartelle di sistema");
     expect(siteIssueSentence(en.admin.templates, "VOLUME_TARGET_INVALID")).toContain("system folders");
+  });
+});
+
+describe("the site sentences that name a limit the check holds (#488)", () => {
+  const wordpress = SITE_TEMPLATE_MODULES.wordpress;
+  const sentences = (m: typeof en) => m.admin.templates.issues as Record<string, string>;
+  const GROUPS = {
+    PARAM_TOO_MANY: ["parameters"],
+    ENV_TOO_MANY: ["environment"],
+    PARAM_LABEL_INVALID: ["labelLength"],
+    PHP_PARAM_MISSING: ["variantKey"],
+    PHP_PARAM_INVALID: ["variantKey"],
+    LIMIT_CPU_RANGE: ["cpuMax", "cpuMin"],
+    LIMIT_MEMORY_RANGE: ["memoryMax", "memoryMin"],
+    INTERP_UNKNOWN_VARIABLE: ["variable"],
+  } as const;
+
+  it("name their values as placeholders in both languages, so nothing is typed again", () => {
+    for (const [code, expected] of Object.entries(GROUPS)) {
+      expect(placeholders(sentences(itMsgs)[code] ?? ""), `${code} in Italian`).toEqual(expected);
+      expect(placeholders(sentences(en)[code] ?? ""), `${code} in English`).toEqual(expected);
+    }
+  });
+
+  it("say the three caps of the contracts without a module, in both languages", () => {
+    const wanted = [
+      ["PARAM_TOO_MANY", SITE_TEMPLATE_LIMITS.declaredParameters],
+      ["ENV_TOO_MANY", SITE_TEMPLATE_LIMITS.environment],
+      ["PARAM_LABEL_INVALID", SITE_TEMPLATE_LIMITS.parameterLabel],
+    ] as const;
+    expect(wanted.map(([, value]) => value)).toEqual([16, 64, 80]);
+    for (const m of [itMsgs, en]) {
+      for (const [code, value] of wanted) {
+        for (const module of [undefined, null, "not-a-module"]) {
+          const text = siteIssueSentence(m.admin.templates, code, module);
+          expect(text, `${code} with ${String(module)}`).toContain(String(value));
+          expect(text).not.toMatch(/[{}]/);
+        }
+      }
+    }
+  });
+
+  it("name the runtime key of the chosen module, from the module facts", () => {
+    expect(wordpress.variantParameterKey).toBe("php_version");
+    for (const m of [itMsgs, en]) {
+      for (const code of ["PHP_PARAM_MISSING", "PHP_PARAM_INVALID"]) {
+        const text = siteIssueSentence(m.admin.templates, code, "wordpress");
+        expect(text, code).toContain(wordpress.variantParameterKey ?? "");
+        expect(text).not.toMatch(/[{}]/);
+      }
+    }
+  });
+
+  it("name the CPU range in cores, formatted for the console's language", () => {
+    expect(wordpress.minLimits.cpuMilli).toBe(100);
+    expect(MAX_SERVICE_CPU_MILLI).toBe(64_000);
+    const italian = siteIssueSentence(itMsgs.admin.templates, "LIMIT_CPU_RANGE", "wordpress") ?? "";
+    const english = siteIssueSentence(en.admin.templates, "LIMIT_CPU_RANGE", "wordpress") ?? "";
+    expect(italian).toContain("0,1");
+    expect(italian).toContain("64");
+    expect(italian).not.toContain("0.1");
+    expect(english).toContain("0.1");
+    expect(english).toContain("64");
+    expect(english).not.toContain("0,1");
+    expect(italian + english).not.toMatch(/[{}]/);
+  });
+
+  it("name the memory range as the administrator writes it, from the module and the ceiling", () => {
+    expect(BigInt(wordpress.minLimits.memoryBytes)).toBe(128n * 1024n ** 2n);
+    expect(MAX_SERVICE_MEMORY_BYTES).toBe(64n * 1024n ** 3n);
+    for (const m of [itMsgs, en]) {
+      const text = siteIssueSentence(m.admin.templates, "LIMIT_MEMORY_RANGE", "wordpress") ?? "";
+      expect(text).toContain("128M");
+      expect(text).toContain("64G");
+      expect(text).not.toMatch(/[{}]/);
+    }
+  });
+
+  it("answer null with no module, or one the contracts do not have, for a sentence only a module can fill", () => {
+    for (const code of ["PHP_PARAM_MISSING", "PHP_PARAM_INVALID", "LIMIT_CPU_RANGE", "LIMIT_MEMORY_RANGE"]) {
+      for (const module of [undefined, null, "", "not-a-module", "constructor", "__proto__"]) {
+        expect(siteIssueSentence(itMsgs.admin.templates, code, module), `${code} with ${String(module)}`).toBeNull();
+        expect(siteIssueSentence(en.admin.templates, code, module), `${code} with ${String(module)}`).toBeNull();
+      }
+    }
+  });
+
+  it("name the unknown variable from the field the API sends, in both languages", () => {
+    for (const m of [itMsgs, en]) {
+      const text = siteIssueSentence(m.admin.templates, "INTERP_UNKNOWN_VARIABLE", null, "DB_HOST");
+      expect(text).toContain("DB_HOST");
+      expect(text).not.toMatch(/[{}]/);
+      expect(siteIssueSentence(m.admin.templates, "INTERP_UNKNOWN_VARIABLE", "wordpress", "DB_HOST")).toBe(text);
+    }
+  });
+
+  it("answer null when the API sent no variable, so the API's message shows and is never parsed", () => {
+    for (const m of [itMsgs, en]) {
+      for (const variable of [undefined, null, ""]) {
+        expect(siteIssueSentence(m.admin.templates, "INTERP_UNKNOWN_VARIABLE", "wordpress", variable), String(variable)).toBeNull();
+      }
+    }
+  });
+
+  it("put the variable in as text, and only into its own sentence", () => {
+    const text = siteIssueSentence(en.admin.templates, "INTERP_UNKNOWN_VARIABLE", "wordpress", "{volume}") ?? "";
+    expect(text).toContain("{volume}");
+    expect(text).not.toContain(wordpress.requiredMount.name);
+    for (const code of ["TOO_DEEP", "PARAM_TOO_MANY", "LIMIT_CPU_RANGE"]) {
+      expect(siteIssueSentence(en.admin.templates, code, "wordpress", "DB_HOST"), code).toBe(siteIssueSentence(en.admin.templates, code, "wordpress"));
+    }
   });
 });
