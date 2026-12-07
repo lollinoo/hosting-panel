@@ -25,6 +25,7 @@ import type {
   HostDaemonHeartbeatDto,
   RuntimeBackend,
   MailRelaySettingsDto,
+  BrandingDto,
   NotificationSettingsDto,
   DnsProviderSettingsDto,
   BackupSettingsDto,
@@ -271,6 +272,11 @@ export async function fetchServerSiteDomains(orgId: string, siteId: string): Pro
 
 export async function fetchServerAdminMailRelay(): Promise<MailRelaySettingsDto | null> {
   return orNull(await serverGet<MailRelaySettingsDto>("v1/admin/mail-relay"));
+}
+
+/** The administrator's view of the stored branding, for the Branding page: null when it cannot be read. */
+export async function fetchServerAdminBranding(): Promise<BrandingDto | null> {
+  return orNull(await serverGet<BrandingDto>("v1/admin/branding"));
 }
 
 export async function fetchServerAdminNotifications(): Promise<NotificationSettingsDto | null> {

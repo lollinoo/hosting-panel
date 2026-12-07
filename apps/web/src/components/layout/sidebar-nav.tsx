@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import { usePathname } from "next/navigation";
-import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound, Mail, RefreshCw, ScrollText, Server, ShieldCheck, Users, type LucideIcon } from "lucide-react";
+import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound, Mail, Palette, RefreshCw, ScrollText, Server, ShieldCheck, Users, type LucideIcon } from "lucide-react";
 import type { Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { isCurrentPath, NavGroupLabel, NavRow } from "./nav-row";
@@ -62,7 +62,13 @@ export function adminNavGroups(applicationTemplatesAvailable: boolean): AdminNav
         { key: "logs", href: "/admin/logs", icon: ScrollText },
       ],
     },
-    { key: "panel", items: [{ key: "updates", href: "/admin/updates", icon: RefreshCw }] },
+    {
+      key: "panel",
+      items: [
+        { key: "branding", href: "/admin/branding", icon: Palette },
+        { key: "updates", href: "/admin/updates", icon: RefreshCw },
+      ],
+    },
   ];
 }
 

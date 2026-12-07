@@ -313,11 +313,19 @@ describe("adminAppStackItems", () => {
 describe("adminPageItems", () => {
   const items = adminPageItems(en, adminNavGroups(false));
 
-  it("lists the thirteen pages and the account page, all of the group pages", () => {
-    expect(items).toHaveLength(14);
+  it("lists the fourteen pages and the account page, all of the group pages", () => {
+    expect(items).toHaveLength(15);
     expect(items.every((i) => i.group === "pages")).toBe(true);
     expect(items.map((i) => i.href)).toEqual([...adminNavGroups(false).flatMap((g) => g.items.map((x) => x.href)), "/account"]);
     expect(items.map((i) => i.href)).not.toContain("/admin/registry-logins");
+  });
+
+  it("finds the Branding page by its name, in both languages, as a page of the panel group", () => {
+    for (const [m, label] of [[en, "Branding"], [itMsgs, "Marchio"]] as const) {
+      const row = adminPageItems(m, adminNavGroups(false)).find((i) => i.href === "/admin/branding")!;
+      expect(row.label).toBe(label);
+      expect(row.detail).toBe(m.admin.nav.groups.panel);
+    }
   });
 
   it("says the group of each page as its detail, and nothing for Health and Account", () => {
@@ -327,12 +335,13 @@ describe("adminPageItems", () => {
     expect(by(en.admin.nav.server).detail).toBe(en.admin.nav.groups.hosting);
     expect(by(en.admin.nav.firewall).detail).toBe(en.admin.nav.groups.traffic);
     expect(by(en.admin.nav.updates).detail).toBe(en.admin.nav.groups.panel);
+    expect(by(en.admin.nav.branding).detail).toBe(en.admin.nav.groups.panel);
     expect(by(en.admin.nav.sites).label).toBe("Applications");
   });
 
   it("adds the registry logins where application templates are on, and speaks the language it is given", () => {
     const withTemplates = adminPageItems(en, adminNavGroups(true));
-    expect(withTemplates).toHaveLength(15);
+    expect(withTemplates).toHaveLength(16);
     expect(withTemplates.map((i) => i.href)).toContain("/admin/registry-logins");
     expect(adminPageItems(itMsgs, adminNavGroups(false)).map((i) => i.label)).toContain(itMsgs.admin.nav.health);
   });
