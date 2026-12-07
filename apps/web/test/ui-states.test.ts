@@ -10,44 +10,10 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { LoadError } from "@/components/shared/load-error";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
+import { attrOf, classesOf, classesOfText } from "./markup-helpers";
 
 const SRC_DIR = path.resolve(__dirname, "../src/components");
 const source = (file: string) => fs.readFileSync(path.join(SRC_DIR, file), "utf-8");
-
-/** A class attribute as React writes it into markup: `&`, `<`, `>` and quotes arrive as entities, so read them back. */
-const unescape = (value: string) =>
-  value.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
-
-/** The first opening `<tag ...>` in the markup. */
-function openingTag(markup: string, tag: string): string {
-  const match = new RegExp(`<${tag}(?=[\\s>])[^>]*>`).exec(markup);
-  expect(match, `${tag} in ${markup}`).not.toBeNull();
-  return match![0];
-}
-
-/** The classes of the first `<tag>` in the markup, as a list, so `toContain` matches whole classes and not pieces of one. */
-function classesOf(markup: string, tag: string): string[] {
-  const match = /\sclass="([^"]*)"/.exec(openingTag(markup, tag));
-  expect(match, `class of ${tag} in ${markup}`).not.toBeNull();
-  return unescape(match![1]!).split(/\s+/);
-}
-
-/** The value of an attribute on the first `<tag>`. */
-function attrOf(markup: string, tag: string, name: string): string | undefined {
-  return new RegExp(`\\s${name}="([^"]*)"`).exec(openingTag(markup, tag))?.[1];
-}
-
-/** Text as React writes it into markup. */
-const escapeText = (value: string) =>
-  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
-
-/** The classes of the `<tag>` that holds exactly this text, so a test reads the title and the body by what they say. */
-function classesOfText(markup: string, tag: string, text: string): string[] {
-  const written = escapeText(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`<${tag}(?=[\\s>])[^>]*\\sclass="([^"]*)"[^>]*>${written}</${tag}>`).exec(markup);
-  expect(match, `<${tag}> holding "${text}" in ${markup}`).not.toBeNull();
-  return unescape(match![1]!).split(/\s+/);
-}
 
 const render = (node: ReactNode) => renderToStaticMarkup(node as never);
 const h = (type: unknown, props: object | null, ...children: ReactNode[]) =>
