@@ -988,7 +988,7 @@ The `apps/web/src/theme/` folder is skipped because it is where the values are w
 
 Status: built in step 5. ADR 0046 (`docs/architecture/adr/0046-terminal-colours-and-prompt.md`) records the change to the shell (the prompt, `TERM=xterm`, which sequences the page keeps).
 
-The terminal has one palette in both themes. It is not a theme token: it has no light and dark value, and no accent changes it, because a terminal looks like a terminal whatever the panel around it is set to. The values are written in one place, `terminal` in `apps/web/src/theme/tokens.ts`, and `token-css.ts` turns them into CSS variables in the light group's rule (`:root, [data-theme="light"]`, which holds the page; `--hp-term-<part>`, under no dark or accent rule, so a box in a dark page takes them from the page) and into Tailwind colours (`--color-term-<part>`). A component uses them as `bg-term-ground`, `text-term-2` and the like. The raw-colour test sees no raw colour in the console.
+The terminal has one palette in both themes. It is not a theme token: it has no light and dark value, and no accent changes it, because a terminal looks like a terminal whatever the panel around it is set to. The values are written in one place, `terminal` in `apps/web/src/theme/tokens.ts`, and `token-css.ts` turns them into CSS variables in the light group's rule (`:root, [data-theme="light"]`, which holds the page; `--hp-term-<part>`, under no dark or accent rule, so a dark box takes them from the page and a light box declares the same values itself) and into Tailwind colours (`--color-term-<part>`). A component uses them as `bg-term-ground`, `text-term-2` and the like. The raw-colour test sees no raw colour in the console.
 
 | Part | Class | Value |
 |---|---|---|
