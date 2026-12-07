@@ -3222,7 +3222,8 @@ export const it = {
       },
       editor: {
         source: "Sorgente del modello",
-        sourceHint: "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB.",
+        sourceHint:
+          "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB. La regola sul nome del programma di un comando ferma gli errori e le forme ovvie di una shell; il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
         syntaxOk: "Sintassi corretta.",
         tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",

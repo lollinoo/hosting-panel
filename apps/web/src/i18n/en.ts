@@ -3194,7 +3194,8 @@ export const en: Messages = {
       },
       editor: {
         source: "Template source",
-        sourceHint: "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most 64 KiB.",
+        sourceHint:
+          "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most 64 KiB. The name rule on the program of a command stops mistakes and the obvious forms of a shell; the run profile is the boundary, and interpreters of other languages (python, node, perl) are not covered.",
         syntaxOk: "Syntax OK.",
         tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
