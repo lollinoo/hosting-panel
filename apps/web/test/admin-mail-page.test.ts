@@ -152,11 +152,12 @@ describe.each(locales)("the Email page (%s)", (_l, m) => {
     expect(starting).toMatch(/data-tone="busy"/);
   });
 
-  it("sends the test email from a field row, the button with its icon and off until the relay runs", async () => {
+  it("sends the test email from a field row, the button with no icon (the form's own submit) and off until the relay runs", async () => {
     const h = await page(m);
     const test = panel(h, t.testTitle);
     expect(test).toMatch(new RegExp(`<label[^>]*for="mail-to"[^>]*>${t.testTo}</label>`));
-    expect(test).toMatch(new RegExp(`<div class="flex items-center sm:col-start-\\[-2\\] sm:row-start-2"><button class="[^"]*" type="submit"><svg[^>]*lucide-send[^>]*>.*?</svg>${t.testSend}</button>`));
+    expect(test).toMatch(new RegExp(`<div class="flex items-center sm:col-start-\\[-2\\] sm:row-start-2"><button class="[^"]*" type="submit">${t.testSend}</button>`));
+    expect(test).not.toContain("<svg");
     expect(test).toContain('value="root@hotel.it"');
     expect(test).toContain('<div role="status"');
     const waiting = await page(m, { applied: false, relayRunning: null, sentLast24h: null });

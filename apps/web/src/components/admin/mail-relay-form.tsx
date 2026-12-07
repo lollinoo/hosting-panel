@@ -208,7 +208,6 @@ export function MailRelayForm({
     ) : null;
   const hint = "text-caption text-muted";
   const DeleteIcon = ACTION_ICON.delete;
-  const TestIcon = ACTION_ICON.test;
 
   // What the server is doing at the top of the account panel: its state, and how many messages did not go out.
   const problems: Fact = { label: t.failuresTitle, value: data.failures.length };
@@ -319,7 +318,6 @@ export function MailRelayForm({
               </FieldRowField>
               <FieldRowActions>
                 <Button type="submit" disabled={busy !== null || !data.applied}>
-                  <TestIcon aria-hidden />
                   {busy === "test" ? t.testSending : t.testSend}
                 </Button>
               </FieldRowActions>
