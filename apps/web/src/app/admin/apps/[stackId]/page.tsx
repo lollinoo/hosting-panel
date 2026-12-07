@@ -85,7 +85,7 @@ export default async function AdminAppStackPage({
       ) : (
         <Panel title={t.destinations.title}>
           <div className="p-5">
-            <ErrorState title={t.destinations.loadFailed} body={null} />
+            <ErrorState title={t.destinations.loadFailed} body={t.destinations.loadFailedBody} />
           </div>
         </Panel>
       )}

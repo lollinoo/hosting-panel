@@ -3180,7 +3180,8 @@ export const en: Messages = {
       destinations: {
         title: "Backup destinations",
         hint: "Where the backups of this application are saved, the nightly ones and the ones made by hand. Other applications are not affected.",
-        loadFailed: "The destinations of this application can't be loaded. Reload the page.",
+        loadFailed: "The destinations of this application can't be loaded.",
+        loadFailedBody: "Reload the page.",
         useDefault: "Use the default destinations",
         useChosen: "Choose destinations for this application",
         first: "First destination",

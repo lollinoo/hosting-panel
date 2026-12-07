@@ -549,6 +549,7 @@ describe("the page of one application", () => {
       serve(over);
       const out = await page(m);
       expect(out).toContain(m.admin.appStack.destinations.loadFailed);
+      expect(out).toContain(m.admin.appStack.destinations.loadFailedBody);
       expect(out).not.toContain(m.admin.appStack.destinations.useDefault);
       expect(out).toContain(m.admin.appStack.componentsTitle);
       expect(out).toContain(`aria-label="${format(m.admin.appStack.actionsFor, { component: "web" })}"`);

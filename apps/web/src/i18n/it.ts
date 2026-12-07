@@ -3208,7 +3208,8 @@ export const it = {
       destinations: {
         title: "Destinazioni dei backup",
         hint: "Dove vengono salvati i backup di questa applicazione, quelli notturni e quelli fatti a mano. Le altre applicazioni non cambiano.",
-        loadFailed: "Non riusciamo a caricare le destinazioni di questa applicazione. Ricarica la pagina.",
+        loadFailed: "Non riusciamo a caricare le destinazioni di questa applicazione.",
+        loadFailedBody: "Ricarica la pagina.",
         useDefault: "Usa le destinazioni predefinite",
         useChosen: "Scegli le destinazioni per questa applicazione",
         first: "Prima destinazione",
