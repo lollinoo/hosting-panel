@@ -10,6 +10,38 @@ export const HOST_STATUS_TONE: Readonly<Record<HostStatus, Tone>> = {
   offline: "down",
 };
 
+/** The words of the Server list that name a server's status and mode, and the one for a value the console does not know. */
+export interface HostWords {
+  statuses: Readonly<Record<string, string>>;
+  modes: Readonly<Record<string, string>>;
+  unknown: string;
+}
+
+/**
+ * A server's status as a pill shows it: the tone of its meaning and its word. A status this console does not know (the API
+ * is newer) is at rest and says the generic word, never the raw code.
+ */
+export function hostStatusView(words: HostWords, status: string): { tone: Tone; label: string } {
+  if (!Object.hasOwn(HOST_STATUS_TONE, status) || !Object.hasOwn(words.statuses, status)) return { tone: "idle", label: words.unknown };
+  return { tone: HOST_STATUS_TONE[status as HostStatus], label: words.statuses[status]! };
+}
+
+/** A server's hosting mode in words; a mode this console does not know says the generic word, never the raw code. */
+export function hostModeLabel(words: HostWords, mode: string): string {
+  return Object.hasOwn(words.modes, mode) ? words.modes[mode]! : words.unknown;
+}
+
+/** The words that name the engine a server runs on, and the one for an engine the console does not know. */
+export interface BackendWords {
+  backends: Readonly<Record<string, string>>;
+  unknown: string;
+}
+
+/** The runtime backend as a kind of engine in words; one this console does not know says the generic word, never the raw code. */
+export function runtimeBackendLabel(words: BackendWords, backend: string): string {
+  return Object.hasOwn(words.backends, backend) ? words.backends[backend]! : words.unknown;
+}
+
 /** The tone of a customer's allocation on a server. A pending one is the panel at work, as a pending domain is. */
 export const ALLOCATION_STATUS_TONE: Readonly<Record<HostAllocationStatus, Tone>> = {
   active: "ok",
@@ -17,6 +49,18 @@ export const ALLOCATION_STATUS_TONE: Readonly<Record<HostAllocationStatus, Tone>
   suspended: "warn",
   released: "idle",
 };
+
+/** The words of a server's allocation statuses, and the one for a status the console does not know. */
+export interface AllocationWords {
+  statuses: Readonly<Record<string, string>>;
+  unknown: string;
+}
+
+/** An allocation's status as a pill shows it: its tone and its word; a status the console does not know is at rest and says the generic word. */
+export function allocationStatusView(words: AllocationWords, status: string): { tone: Tone; label: string } {
+  if (!Object.hasOwn(ALLOCATION_STATUS_TONE, status) || !Object.hasOwn(words.statuses, status)) return { tone: "idle", label: words.unknown };
+  return { tone: ALLOCATION_STATUS_TONE[status as HostAllocationStatus], label: words.statuses[status]! };
+}
 
 /** The tone of a daemon's heartbeat. No heartbeat at all (not seen yet, or the runtime is disabled) is at rest, not a failure. */
 export function daemonTone(status?: HostDaemonStatus): Tone {
@@ -30,4 +74,22 @@ export function daemonTone(status?: HostDaemonStatus): Tone {
     default:
       return "idle";
   }
+}
+
+/** The words of a daemon's heartbeat: its statuses, the two for no heartbeat at all, and the one for a status the console does not know. */
+export interface DaemonWords {
+  statuses: Readonly<Record<string, string>>;
+  waiting: string;
+  disabled: string;
+  unknown: string;
+}
+
+/**
+ * A daemon's heartbeat as a pill shows it. No heartbeat is "waiting" while the runtime is on and "disabled" while it is off,
+ * both at rest; a status the console does not know says the generic word, never the code.
+ */
+export function daemonStatusView(words: DaemonWords, status: string | undefined, runtimeEnabled: boolean): { tone: Tone; label: string } {
+  if (status === undefined) return { tone: daemonTone(undefined), label: runtimeEnabled ? words.waiting : words.disabled };
+  if (!Object.hasOwn(words.statuses, status)) return { tone: "idle", label: words.unknown };
+  return { tone: daemonTone(status as HostDaemonStatus), label: words.statuses[status]! };
 }

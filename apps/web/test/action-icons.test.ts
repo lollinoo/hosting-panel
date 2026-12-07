@@ -4,13 +4,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Archive, ArrowRight, ArrowUpRight, ExternalLink, FolderArchive, Globe, PlugZap, ScrollText, Send, ShieldCheck, UserCog, UserPen } from "lucide-react";
+import { Archive, ArrowRight, ArrowUpRight, CircleArrowUp, Download, ExternalLink, FolderArchive, Globe, PlugZap, ScrollText, Send, ShieldCheck, UserCog, UserPen } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 
 /** The verbs of the map, by the group DESIGN.md lists them in. A verb added to the map is added here and in the table of DESIGN.md. */
 const VERBS = [
   "add", "edit", "delete", "unlink", "open", "external", "back", "settings",
-  "start", "stop", "restart", "retry", "refresh", "apply",
+  "start", "stop", "restart", "retry", "refresh", "apply", "update",
   "copy", "download", "upload", "import", "backup", "restore", "archive",
   "logs", "terminal", "files", "database", "domain", "certificate",
   "password", "twoFactor", "disable", "enable", "owner", "limit", "block", "unblock",
@@ -39,6 +39,21 @@ describe("ACTION_ICON", () => {
     expect(ACTION_ICON.open).toBe(ArrowRight);
     expect(ACTION_ICON.open).not.toBe(ArrowUpRight);
     expect(ACTION_ICON.external).toBe(ExternalLink);
+  });
+
+  it("draws update as an arrow up in a circle, and keeps download for a file, so two different things never share a glyph", () => {
+    expect(ACTION_ICON.update).toBe(CircleArrowUp);
+    expect(ACTION_ICON.update).not.toBe(Download);
+    expect(ACTION_ICON.download).toBe(Download);
+  });
+
+  it("draws every update on the Updates page with update, and no download", () => {
+    const page = fs.readFileSync(path.resolve(__dirname, "../src/app/admin/updates/page.tsx"), "utf-8");
+    expect(page).not.toMatch(/ACTION_ICON\.download|icon="download"/);
+    expect(page.match(/ACTION_ICON\.update/g)).toHaveLength(1);
+    // The panel's update, the OS packages' install and the sites' menu item.
+    expect(page.match(/<Update aria-hidden \/>/g)).toHaveLength(2);
+    expect(page).toContain('icon="update"');
   });
 
   it("keeps test for sending a test message, and check (PlugZap) for a check of a connection", () => {

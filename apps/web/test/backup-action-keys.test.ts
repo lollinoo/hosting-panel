@@ -57,7 +57,12 @@ function walk(node: ReactNode, out: ReactElement[] = [], expand: unknown[] = [])
     out.push(node);
     // A section the page hands its rows to is a component of its own: it is called here, so its output is part of the page.
     if (expand.includes(node.type)) walk((node.type as (p: unknown) => ReactNode)(node.props), out, expand);
-    else walk((node.props as { children?: ReactNode }).children, out, expand);
+    else {
+      // A Panel's header buttons are its `actions` prop, drawn before its body.
+      const props = node.props as { actions?: ReactNode; children?: ReactNode };
+      walk(props.actions, out, expand);
+      walk(props.children, out, expand);
+    }
   }
   return out;
 }

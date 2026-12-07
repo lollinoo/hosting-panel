@@ -100,7 +100,7 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     expect(body).toMatch(new RegExp(`^<div class="[^"]*">\\s*<div class="space-y-4 p-5"><p class="text-body text-muted">${m.account.totpOffHint}</p>`));
     expect(section.slice(0, section.indexOf('<div class="[&_tr'))).not.toContain(m.account.totpOffHint);
     // With a body the header keeps its rule.
-    expect(h).toMatch(new RegExp(`<div class="flex justify-between gap-4 border-b px-5 py-3.5 [^"]*"><div class="min-w-0"><h2 [^>]*>${m.account.totpTitle}</h2>`));
+    expect(h).toMatch(new RegExp(`<div class="flex flex-col items-start gap-4 sm:flex-row border-b px-5 py-3.5 [^"]*"><div class="min-w-0 sm:flex-1"><h2 [^>]*>${m.account.totpTitle}</h2>`));
   });
 
   it("says so in the panel when the two-step state cannot be read", async () => {

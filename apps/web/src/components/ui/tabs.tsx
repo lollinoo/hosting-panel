@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { FOCUS_RING } from "@/components/ui/focus";
 
 /** The strip the tabs sit on. `LinkTabs` draws the same one, so a row of tabs that are pages looks like one that is not. */
-const tabsListClass = "inline-flex h-9 items-center justify-center rounded-lg bg-background p-1 text-muted";
+const tabsListClass = "inline-flex h-9 max-w-full items-center justify-start overflow-x-auto rounded-lg bg-background p-1 text-muted";
 
 /** One tab: a chip with a transparent edge, which takes the surface and the control border when it is the active one. */
 const tabsTriggerClass = `inline-flex items-center justify-center whitespace-nowrap rounded-md border border-transparent px-3 py-0.5 text-body font-medium text-muted transition-colors hover:text-foreground ${FOCUS_RING} disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-surface data-[state=active]:border-control-border data-[state=active]:text-foreground`;

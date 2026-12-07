@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Ban,
   Check,
+  CircleArrowUp,
   CircleCheck,
   Copy,
   Database,
@@ -68,6 +69,8 @@ export const ACTION_ICON = {
   retry: RotateCcw,
   refresh: RefreshCw,
   apply: Check,
+  /** A newer version to put in place: the panel's, a package set's, a site's image. `download` is a file. */
+  update: CircleArrowUp,
   // Data
   copy: Copy,
   download: Download,
