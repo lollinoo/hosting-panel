@@ -2327,7 +2327,8 @@ export const it = {
         VOLUME_SYNTAX: "Scrivi il volume come «nome:/percorso», con il nome fatto di lettere minuscole, cifre, «_» e «-»; la forma estesa non è ammessa.",
         VOLUME_HOST_PATH: "I percorsi del server e i bind mount non sono ammessi: usa un volume con nome, dichiarato sotto «volumes».",
         VOLUME_DOCKER_SOCKET: "Il socket di Docker non si può mai montare.",
-        VOLUME_TARGET_INVALID: "La destinazione è un percorso assoluto di lettere, cifre, «.», «_», «-» e «/», senza «//» né «/» finale.",
+        VOLUME_TARGET_INVALID:
+          "La destinazione è un percorso assoluto di lettere, cifre, «.», «_», «-» e «/», fuori dalle cartelle di sistema, senza «//» né «/» finale.",
         VOLUME_MODE_UNSUPPORTED: "Sono ammessi solo volumi in lettura e scrittura: togli il modo oppure usa «rw».",
         VOLUME_DUPLICATE: "Un nome di volume e un percorso di destinazione si possono usare una sola volta.",
         VOLUME_UNDECLARED: "Dichiara il volume sotto «volumes», al primo livello del modello.",
@@ -3342,9 +3343,9 @@ export const it = {
         KEY_FORBIDDEN_NETWORK: "Questa chiave non è ammessa: la rete e la pubblicazione dell'applicazione le gestisce il pannello.",
         KEY_FORBIDDEN_HOST_ACCESS:
           "Questa chiave non è ammessa: un modello non può raggiungere i file del server, i segreti, le build o le etichette del pannello.",
-        KEY_UNSUPPORTED: "Questa chiave non è disponibile in questa versione.",
+        KEY_UNSUPPORTED: "Questa chiave non è disponibile in questa versione o con queste impostazioni: un comando richiede il tipo «exec».",
         HEADER_MISSING: "Aggiungi l'intestazione «x-hp-stack» con «schemaVersion», «name» e «category».",
-        HEADER_VERSION_UNSUPPORTED: "Scrivi «schemaVersion: 1» oppure «schemaVersion: 2»: nessun'altra versione è supportata.",
+        HEADER_VERSION_UNSUPPORTED: "Scrivi «schemaVersion: {specVersion}» oppure «schemaVersion: {specVersion2}»: nessun'altra versione è supportata.",
         HEADER_NAME_INVALID: "Il nome è di testo semplice, da 1 a {stackName} caratteri.",
         HEADER_CATEGORY_INVALID: "La categoria comincia con una lettera minuscola e usa lettere minuscole, cifre e «-».",
         HEADER_DESCRIPTION_INVALID: "La descrizione è di testo semplice, al massimo {stackDescription} caratteri.",

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   APP_TEMPLATE_ISSUE_CODES,
   APP_TEMPLATE_LIMITS,
+  APP_TEMPLATE_SPEC_VERSION,
+  APP_TEMPLATE_SPEC_VERSION_2,
   SITE_TEMPLATE_ISSUE_CODES,
   TEMPLATE_SOURCE_MAX_BYTES,
   YAML_MAX_DEPTH,
@@ -55,6 +57,8 @@ describe("the numbers a sentence names", () => {
       depth: YAML_MAX_DEPTH,
       nodes: YAML_MAX_NODES,
       keyLength: YAML_MAX_KEY_LENGTH,
+      specVersion: APP_TEMPLATE_SPEC_VERSION,
+      specVersion2: APP_TEMPLATE_SPEC_VERSION_2,
       stackName: APP_TEMPLATE_LIMITS.stackName,
       stackDescription: APP_TEMPLATE_LIMITS.stackDescription,
       parameters: APP_TEMPLATE_LIMITS.parameters,
@@ -84,5 +88,27 @@ describe("appIssueSentence and siteIssueSentence", () => {
       expect(appIssueSentence(itMsgs.admin.appTemplates, name)).toBeNull();
       expect(siteIssueSentence(itMsgs.admin.templates, name)).toBeNull();
     }
+  });
+});
+
+describe("the application sentences that name a version or a setting (#458)", () => {
+  it("fills the schema versions from the contracts, in both languages", () => {
+    for (const m of [itMsgs, en]) {
+      const text = appIssueSentence(m.admin.appTemplates, "HEADER_VERSION_UNSUPPORTED") ?? "";
+      expect(text).toContain(`schemaVersion: ${APP_TEMPLATE_SPEC_VERSION}`);
+      expect(text).toContain(`schemaVersion: ${APP_TEMPLATE_SPEC_VERSION_2}`);
+      expect(placeholders((m.admin.appTemplates.issues as Record<string, string>).HEADER_VERSION_UNSUPPORTED ?? "")).toEqual(["specVersion", "specVersion2"]);
+    }
+  });
+
+  it("says a key may also be refused for its settings: a command needs a check of kind exec", () => {
+    for (const m of [itMsgs, en]) expect(appIssueSentence(m.admin.appTemplates, "KEY_UNSUPPORTED")).toContain("exec");
+  });
+});
+
+describe("the site target sentence says what the check refuses (#458)", () => {
+  it("also refuses a system folder, in both languages", () => {
+    expect(siteIssueSentence(itMsgs.admin.templates, "VOLUME_TARGET_INVALID")).toContain("cartelle di sistema");
+    expect(siteIssueSentence(en.admin.templates, "VOLUME_TARGET_INVALID")).toContain("system folders");
   });
 });

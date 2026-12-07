@@ -3,6 +3,8 @@ import {
   APP_STACK_PLAN_MAX_BYTES,
   APP_STACK_SECRET_ENV_LIMITS,
   APP_TEMPLATE_LIMITS,
+  APP_TEMPLATE_SPEC_VERSION,
+  APP_TEMPLATE_SPEC_VERSION_2,
   TEMPLATE_SOURCE_MAX_BYTES,
   YAML_MAX_DEPTH,
   YAML_MAX_KEY_LENGTH,
@@ -33,6 +35,8 @@ const L = APP_TEMPLATE_LIMITS;
 /** Every `{name}` an application template sentence may hold. A name that no sentence uses is a mistake the tests catch. */
 export const APP_ISSUE_NUMBERS: Readonly<Record<string, number>> = Object.freeze({
   ...SYNTAX_NUMBERS,
+  specVersion: APP_TEMPLATE_SPEC_VERSION,
+  specVersion2: APP_TEMPLATE_SPEC_VERSION_2,
   stackName: L.stackName,
   stackDescription: L.stackDescription,
   parameters: L.parameters,
@@ -72,20 +76,22 @@ export const APP_ISSUE_NUMBERS: Readonly<Record<string, number>> = Object.freeze
 /** Every `{name}` a site template sentence may hold: the parser's limits only (see above). */
 export const SITE_ISSUE_NUMBERS: Readonly<Record<string, number>> = Object.freeze({ ...SYNTAX_NUMBERS });
 
-/** The sentence of `code` from `sentences`, its limits filled in; null for any name that is not one of its own keys. */
-function sentenceOf(sentences: Readonly<Record<string, string>>, numbers: Readonly<Record<string, number>>, code: string): string | null {
+/** The sentence of `code` from `sentences`, as written; null for any name that is not one of its own keys. */
+function templateOf(sentences: Readonly<Record<string, string>>, code: string): string | null {
   // Own keys only: `constructor`, `toString` or `__proto__` is no code, whatever an API sends.
   if (!Object.hasOwn(sentences, code)) return null;
   const sentence = sentences[code];
-  return typeof sentence === "string" && sentence !== "" ? format(sentence, numbers) : null;
+  return typeof sentence === "string" && sentence !== "" ? sentence : null;
 }
 
 /** The console's sentence for a code of the application template check, or null for a code it does not know. */
 export function appIssueSentence(t: Messages["admin"]["appTemplates"], code: string): string | null {
-  return sentenceOf(t.issues, APP_ISSUE_NUMBERS, code);
+  const sentence = templateOf(t.issues, code);
+  return sentence === null ? null : format(sentence, APP_ISSUE_NUMBERS);
 }
 
 /** The console's sentence for a code of the site template check, or null for a code it does not know. */
 export function siteIssueSentence(t: Messages["admin"]["templates"], code: string): string | null {
-  return sentenceOf(t.issues, SITE_ISSUE_NUMBERS, code);
+  const sentence = templateOf(t.issues, code);
+  return sentence === null ? null : format(sentence, SITE_ISSUE_NUMBERS);
 }
