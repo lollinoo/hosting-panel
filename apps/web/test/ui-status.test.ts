@@ -44,6 +44,7 @@ import { expiryView } from "@/lib/tls-view";
 import { operationTone, StepIcon, stepTone } from "@/components/shared/operation-timeline";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
+import { classesOf, unescape } from "./markup-helpers";
 
 // The links list reads the router for its refresh; markup alone has no router to give.
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
@@ -51,17 +52,6 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined
 const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
-
-/** A class attribute as React writes it into markup: `&`, `<`, `>` and quotes arrive as entities, so read them back. */
-const unescape = (value: string) =>
-  value.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
-
-/** The classes of the first `<tag>` in the markup, as a list, so `toContain` matches whole classes and not pieces of one. */
-function classesOf(markup: string, tag: string): string[] {
-  const match = new RegExp(`<${tag}(?=[\\s>])[^>]*?\\sclass="([^"]*)"`).exec(markup);
-  expect(match, `${tag} in ${markup}`).not.toBeNull();
-  return unescape(match![1]!).split(/\s+/);
-}
 
 const pill = (tone: Tone, props: object = {}) => renderToStaticMarkup(createElement(StatusPill, { tone, ...props }, "Word"));
 const badge = (variant: BadgeVariant, props: object = {}) =>

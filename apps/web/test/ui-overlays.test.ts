@@ -7,23 +7,13 @@ import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { classesOf } from "./markup-helpers";
 
 const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 const SIZE_UTILITY = /(?<![\w-])text-(?:xs|sm|\[\d+px\])(?![\w-])/;
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
 const source = (file: string) => fs.readFileSync(path.join(UI_DIR, file), "utf-8");
-
-/** A class attribute as React writes it into markup: `&`, `<`, `>` and quotes arrive as entities, so read them back. */
-const unescape = (value: string) =>
-  value.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
-
-/** The classes of the first `<tag>` in the markup, as a list, so `toContain` matches whole classes and not pieces of one. */
-function classesOf(markup: string, tag: string): string[] {
-  const match = new RegExp(`<${tag}(?=[\\s>])[^>]*?\\sclass="([^"]*)"`).exec(markup);
-  expect(match, `${tag} in ${markup}`).not.toBeNull();
-  return unescape(match![1]!).split(/\s+/);
-}
 
 /** `createElement` for a part whose props this file does not want to spell out. */
 const h = (type: unknown, props: object | null, ...children: ReactNode[]) =>
