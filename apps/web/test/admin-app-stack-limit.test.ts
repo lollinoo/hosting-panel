@@ -257,7 +257,7 @@ describe("CustomerAppLimitDialog", () => {
 
   it("sends the new limit to the application-limit route and refreshes the page", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    const { tree, sets } = dialog(FREE, en, { [UNLIMITED]: false, [VALUE]: "7" });
+    const { tree } = dialog(FREE, en, { [UNLIMITED]: false, [VALUE]: "7" });
     await submit(tree);
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "app-limit:org_freeco", "PATCH", URL("org_freeco"), { maxAppStacks: 7 });

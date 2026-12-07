@@ -277,7 +277,7 @@ describe("CustomerResourceLimitsDialog", () => {
 
   it("sends both maxima to the resource-limits route and refreshes the page", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    const { tree, sets } = open(ACME, en, "6", "16384");
+    const { tree } = open(ACME, en, "6", "16384");
     await submit(tree);
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "resource-limits:org_acme", "PATCH", URL("org_acme"), {

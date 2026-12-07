@@ -1071,7 +1071,6 @@ describe("recreating one component of the application (#352)", () => {
     return sets;
   };
   const sentCalls = () => fetchMock.mock.calls as Array<[string, RequestInit]>;
-  const row = (out: string, key: string) => out.split("<tr").find((r) => r.includes(`>${key}<`))!.split("</tr>")[0]!;
 
   const components = [
     { key: "web", health: "healthy", profile: "standard" },
@@ -1138,7 +1137,7 @@ describe("recreating one component of the application (#352)", () => {
 
   it("the typed key is sent with the administrator's token and an Idempotency-Key, and the page is read again", async () => {
     fetchMock.mockImplementation(async () => answer(202, { data: { stackId: STACK, componentKey: "web", operationId: "op_1" } }));
-    const sets = await submit(en, { [TYPED]: "web" });
+    await submit(en, { [TYPED]: "web" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = sentCalls()[0]!;
     expect(url).toBe(URL_OF("web"));

@@ -150,7 +150,7 @@ describe("RemoveCustomerForm", () => {
 
 describe("CustomerSiteLimits", () => {
   it("offers to remove each customer, naming it, in both languages", () => {
-    for (const [locale, m] of locales) {
+    for (const [, m] of locales) {
       const t = m.admin.customerRemoval;
       const menu = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [HOTEL], csrfToken: "csrf" }, m).tree)[0]!;
       expect(menu.label).toBe(format(m.admin.sites.customers.actionsFor, { name: NAME }));
@@ -204,7 +204,7 @@ describe("RemoveCustomerDialog", () => {
 
   it("sends the typed name to the customer's route, then closes and refreshes the page", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    const { sets, onConfirm } = confirmOf(en, {});
+    const { onConfirm } = confirmOf(en, {});
     expect(await onConfirm!(NAME)).toBeNull();
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", `remove-customer:org_hotel:${NAME}`, "DELETE", "/api/admin/customer-account/org_hotel", {
@@ -217,7 +217,7 @@ describe("RemoveCustomerDialog", () => {
   it("answers a refusal with the sentence of its reason, in the language of the page, and stays open", async () => {
     for (const [, m] of locales) {
       keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "has_sites" });
-      const { sets, onConfirm } = confirmOf(m, {});
+      const { onConfirm } = confirmOf(m, {});
       expect(await onConfirm!(NAME)).toBe(m.admin.customerRemoval.blocked.has_sites);
       expect(onOpenChange).not.toHaveBeenCalled();
       expect(refresh).not.toHaveBeenCalled();

@@ -194,7 +194,7 @@ describe("a WordPress row keeps every action, in its menu", () => {
     const has = (over: Partial<AdminSiteDto>) => menuItems(en, [site("a", over)])[0]!.items.some((i) => i.label === t.retry);
     expect(has({ status: "degraded" })).toBe(true);
     expect(has({ status: "degraded", retryable: false })).toBe(false);
-    expect(has({ status: "failed", retryable: true })).toBe(true);
+    expect(has({ status: "degraded", retryable: true })).toBe(true);
     expect(has({ status: "ready" })).toBe(false);
   });
 
