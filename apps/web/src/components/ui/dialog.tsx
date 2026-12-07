@@ -28,7 +28,7 @@ const DialogOverlay = React.forwardRef<
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 /**
- * The slide that goes with the centring: the dialog starts half its width to the left and a little above where it settles.
+ * The slide that goes with the centring: the dialog starts half its width to the left and 48% of its height above where it settles.
  * A dialog that is not centred (the search sits 12vh from the top) asks for `motion="zoom"` and leaves it out.
  */
 const SLIDE_FROM_CENTRE =

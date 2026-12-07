@@ -473,7 +473,7 @@ describe("AdminSwitcher", () => {
     expect(html(itMsgs, createElement(AdminSwitcher, { serverAddress: null }))).toContain(`>${itMsgs.admin.nav.label}<`);
   });
 
-  it("is 44 px high like the customer's switcher (p-1.5 around the 32 px mark), and not a control, so it has no hover", () => {
+  it("is as high as the customer's switcher (p-1.5 around its lines), and not a control, so it has no hover", () => {
     const h = switcher("203.0.113.10");
     const box = classesOf(h, "<div");
     for (const c of ["flex", "min-w-0", "items-center", "gap-2.5", "p-1.5"]) expect(box).toContain(c);
