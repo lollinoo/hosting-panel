@@ -614,8 +614,9 @@ export class SiteProvisioner {
    * Recovery of a site.provision, site.delete or site.reassign left `unknown`: its answer was lost, or the API stopped
    * in the middle (#438). Read-only, as every recovery (TH-08): the only call to the executor is getObservedState, and
    * nothing is sent again. "pending" while the executor still changes a service of the site (a deploy waits up to 840 s
-   * for the proxy and a removal may outlast the API's wait), so the operation keeps its lock and its site as they are
-   * and the next pass reads again. With nothing changing it is failed as interrupted and the site is degraded, in one
+   * for the proxy and a removal may outlast the API's wait), or runs a job or a purge of the site, which no service
+   * shows (#459): the read names the site for that. The operation then keeps its lock and its site as they are and the
+   * next pass reads again. With nothing running it is failed as interrupted and the site is degraded, in one
    * transaction, for the customer to try again. A read that keeps failing is bounded by `reads` (#183).
    */
   public async recover(op: typeof operations.$inferSelect, reads: RecoveryReadBound): Promise<RecoveryOutcome> {
@@ -630,7 +631,7 @@ export class SiteProvisioner {
       for (const svc of services) {
         let changing: boolean;
         try {
-          changing = (await this.executor.getObservedState(svc.id))?.changing === true;
+          changing = (await this.executor.getObservedState(svc.id, op.resourceId))?.changing === true;
         } catch (err) {
           // The executor cannot be read for now: the operation stays unknown with its lock, until the bound is spent.
           const giveUp = reads.failed(op.id, err);
