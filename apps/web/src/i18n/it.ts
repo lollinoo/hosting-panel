@@ -92,8 +92,14 @@ export const it = {
     roleAdmin: "Amministratore",
     skipToContent: "Vai al contenuto",
     breadcrumb: "Percorso",
+    navigation: "Navigazione",
     switcher: {
       server: "Server",
+      countNone: "Nessuna applicazione",
+      countOne: "1 applicazione",
+      countMany: "{count} applicazioni",
+      endVisit: "Torna all'amministrazione",
+      unassigned: "Applicazioni senza cliente",
     },
     support: {
       mark: "Vista di assistenza: stai vedendo le applicazioni di {name} fino alle {time}.",

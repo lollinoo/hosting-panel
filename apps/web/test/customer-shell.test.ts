@@ -5,7 +5,7 @@ import { SITE_STATUSES } from "@hosting-panel/contracts";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { toSiteStatusView } from "@/components/customer/status-pill";
-import { SITE_TABS } from "@/components/customer/site-tabs";
+import { SITE_TABS } from "@/components/customer/site-pages";
 
 const fetchUpstream = vi.fn();
 const getServerSession = vi.fn();

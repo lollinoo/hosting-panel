@@ -3,20 +3,14 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
-import { Bell, Check, ChevronDown, CircleUser, LogOut, Plus, UserCog } from "lucide-react";
+import { Bell, ChevronDown, CircleUser, LogOut, UserCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { LanguageSwitch } from "@/components/shared/language-switch";
 import { ThemeMenu } from "@/components/shared/theme-menu";
-import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
+import type { AppLink } from "@/components/app-stacks/app-stack-view";
 import { useMessages } from "@/i18n/provider";
+import { AppMenuItems } from "./account-switcher";
 
 function AppSwitcher({ apps }: { apps: readonly AppLink[] }) {
   const m = useMessages();
@@ -33,24 +27,7 @@ function AppSwitcher({ apps }: { apps: readonly AppLink[] }) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuLabel>{m.shell.yourSites}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {apps.map((a) => (
-          <DropdownMenuItem key={`${a.kind}:${a.id}`} asChild>
-            <Link href={appHref(a.kind, a.id)} aria-current={a === current ? "page" : undefined}>
-              <span className="flex-1 truncate">{a.name}</span>
-              {a.label && <span className="text-xs text-muted-foreground">{a.label}</span>}
-              {a === current && <Check aria-hidden className="h-4 w-4" />}
-            </Link>
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem asChild>
-          <Link href="/apps/new">
-            <Plus aria-hidden className="h-4 w-4" />
-            {m.shell.newSite}
-          </Link>
-        </DropdownMenuItem>
+        <AppMenuItems apps={apps} current={current} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

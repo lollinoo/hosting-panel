@@ -14,7 +14,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: 
 import { DELETE as deleteSite } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/route";
 import { PATCH as changeRuntime } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/runtime/route";
 import { GET as getLogs } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/logs/route";
-import { SITE_TABS } from "@/components/customer/site-tabs";
+import { SITE_TABS } from "@/components/customer/site-pages";
 import { DeleteSiteForm } from "@/components/customer/delete-site-dialog";
 import { Dialog } from "@/components/ui/dialog";
 import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";

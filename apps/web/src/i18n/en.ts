@@ -91,8 +91,14 @@ export const en: Messages = {
     roleAdmin: "Administrator",
     skipToContent: "Skip to content",
     breadcrumb: "Breadcrumb",
+    navigation: "Navigation",
     switcher: {
       server: "Server",
+      countNone: "No applications",
+      countOne: "1 application",
+      countMany: "{count} applications",
+      endVisit: "Back to Administration",
+      unassigned: "Applications with no customer",
     },
     support: {
       mark: "Support view: you are seeing the applications of {name} until {time}.",

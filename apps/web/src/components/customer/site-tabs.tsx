@@ -5,19 +5,7 @@ import { usePathname } from "next/navigation";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { WebSiteType } from "@/site-types";
-
-// Later steps append tabs here.
-export const SITE_TABS: {
-  key: "overview" | "domains" | "files" | "database" | "backups" | "logs";
-  href: (siteId: string) => string;
-}[] = [
-  { key: "overview", href: (siteId) => `/sites/${siteId}` },
-  { key: "domains", href: (siteId) => `/sites/${siteId}/domains` },
-  { key: "files", href: (siteId) => `/sites/${siteId}/files` },
-  { key: "database", href: (siteId) => `/sites/${siteId}/database` },
-  { key: "backups", href: (siteId) => `/sites/${siteId}/backups` },
-  { key: "logs", href: (siteId) => `/sites/${siteId}/logs` },
-];
+import { sitePages } from "./site-pages";
 
 // Route tabs are page links, so they are a nav with aria-current rather than an ARIA tablist.
 // The site type's own tabs follow the overview; the layout passes them as plain data.
@@ -34,19 +22,13 @@ export function SiteTabs({
   const m = useMessages();
   const pathname = usePathname();
 
-  const tabs = managed
-    ? [
-        SITE_TABS[0]!,
-        ...typeTabs.map((t) => ({ key: t.key, href: (id: string) => `/sites/${id}/${t.path}` })),
-        ...SITE_TABS.slice(1),
-      ]
-    : [SITE_TABS[0]!];
+  const tabs = sitePages(siteId, { typeTabs, managed });
 
   return (
     <nav aria-label={m.site.tabsLabel} className="border-b">
       <ul className="-mb-px flex gap-6">
         {tabs.map((tab, i) => {
-          const href = tab.href(siteId);
+          const href = tab.href;
           const active = pathname === href || (i > 0 && pathname.startsWith(`${href}/`));
           return (
             <li key={tab.key}>

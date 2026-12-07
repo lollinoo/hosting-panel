@@ -185,6 +185,11 @@ const NEW_FILES = [
   "lib/customer-reads.ts",
   "components/customer/site-type-cards.tsx",
   "components/customer/top-bar.tsx",
+  "components/customer/site-pages.ts",
+  "components/customer/site-nav.ts",
+  "components/customer/customer-sidebar.tsx",
+  "components/customer/account-switcher.tsx",
+  "components/customer/customer-breadcrumb.tsx",
   "components/app-stacks/app-stack-list.tsx",
   "components/app-stacks/app-stack-view.ts",
 ];

@@ -22,7 +22,8 @@ import { GET as listDomains, POST as addDomain } from "@/app/api/bff/orgs/[orgId
 import { DELETE as removeDomain } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/route";
 import { POST as setPrimary } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/primary/route";
 import { POST as checkNow } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/check/route";
-import { SITE_TABS, SiteTabs } from "@/components/customer/site-tabs";
+import { SITE_TABS } from "@/components/customer/site-pages";
+import { SiteTabs } from "@/components/customer/site-tabs";
 import { WEB_SITE_TYPES } from "@/site-types";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { DomainsPanel, domainView } from "@/components/customer/domains-panel";

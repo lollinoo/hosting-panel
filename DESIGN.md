@@ -730,7 +730,7 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 
 ## The shell
 
-Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, and the administrator's switcher. The customer's sidebar and switcher, the drawer for a phone and the search are planned for the rest of step 3.
+Status: in progress, step 3. Built so far: the grouped admin sidebar, the sidebar footer, the shared frame (`AppShell` and `Sidebar`), the top bar with its breadcrumb, the administrator's switcher, and the customer's sidebar, switcher and breadcrumb. The customer's parts are built and pinned, but the customer's pages still use the old top bar and site tabs until the layouts mount them. The drawer for a phone and the search are planned for the rest of step 3.
 
 The shell is what stays on screen while the pages change: the sidebar with its switcher at the top and the menus in its footer, and the top bar with the path to the page. Its parts keep to the same tokens, type scale and focus recipes as the components.
 
@@ -750,23 +750,53 @@ The top bar is a `header` of the frame: the breadcrumb on the left and, on the r
 
 ### Breadcrumb
 
-`apps/web/src/components/layout/breadcrumb.tsx` holds `Breadcrumb`, which takes a list of crumbs (`label`, and an `href` that is null for a crumb with no page of its own). `adminCrumbs`, in `admin-shell.tsx`, builds the administrator's.
+`apps/web/src/components/layout/breadcrumb.tsx` holds `Breadcrumb`, which takes a list of crumbs (`label`, and an `href` that is null for a crumb with no page of its own). `adminCrumbs`, in `admin-shell.tsx`, builds the administrator's, and `customerCrumbs`, in `apps/web/src/components/customer/customer-breadcrumb.tsx`, the customer's.
 
 - **Markup.** A `nav` named "Breadcrumb" ("Percorso"), with an ordered list in the body size. Between two crumbs there is a `/` in `text-faint`, hidden from assistive technology.
 - **The last crumb is the page.** It is `font-medium text-foreground`; when it is not a link it carries `aria-current="page"`. A last crumb that has an address (an application's page, which is under Applications) is a link and does not carry the mark, because its page is not the one the person sees. The crumbs before it are `text-muted-2` and take `hover:text-foreground` when they are links.
 - **On a phone only the last crumb shows.** The others are `hidden sm:flex`: the path does not fit in the room the top bar has, and the page's own name is the part that tells the person where they are. Every label is `truncate` inside a box that may shrink (`min-w-0`), so a long label ends in an ellipsis and never pushes the actions away.
 - **The administrator's path** is "Administration", a link to `/admin/hosts`, then the sidebar entry the page belongs to. The entry is the one with the longest address that stands for the page, found as the sidebar finds its current row, so the crumb and the highlighted row never disagree. The account page has its own crumb, "Account". A page that no entry stands for has "Administration" alone.
+- **The customer's path** is the root, then the application, then its page. The root is "Your applications" ("Le tue applicazioni"), a link to `/apps`, or "Account" on the account pages. The application is named from the list the layout read, and is a link unless the person is on its overview. A site's page is named by the first part of its address after the site (Web addresses, Files, Logs and so on, the names of the sidebar's rows) and is a link when the address goes deeper than the page, as `/sites/<id>/files/sftp` does. "New application" follows the root on `/apps/new` and `/sites/new`, and Notifications follows Account. An application the list does not hold has no name, so its crumb is left out and the page's own crumb stays.
 
 ### Account switcher
 
-`AdminSwitcher`, in `apps/web/src/components/layout/admin-shell.tsx`, is the block at the top of the administrator's sidebar. It is not a control: an administrator has one server and nothing to switch to.
+The block at the top of a sidebar is a different part for each role. The administrator's is `AdminSwitcher`, in `apps/web/src/components/layout/admin-shell.tsx`. The customer's is `CustomerSwitcher`, in `apps/web/src/components/customer/account-switcher.tsx`, and `apps/web/test/shell-customer-nav.test.ts` pins it.
+
+**The administrator's.** `AdminSwitcher` is not a control: an administrator has one server and nothing to switch to.
 
 - **What it shows.** The panel's mark, a 32 px square (`size-8 rounded-md bg-accent text-on-accent text-label font-semibold`) with the letters "HP", hidden from assistive technology. Next to it "Administration" (`truncate text-body font-semibold`) and under it "Server" followed by the address (`truncate text-caption text-muted-2`, the address in the mono font). Both lines are inside a `min-w-0` box, so a long address ends in an ellipsis.
 - **The address** is the one the browser used to reach the server, read from the request in the layout (`apps/web/src/lib/server-address.ts`): `X-Forwarded-Host` first (its first value, when there are several), otherwise `Host`, with the port removed. Only a host name made of letters, digits and hyphens in labels of up to 63 characters (253 in all), or an IPv6 address in brackets, is accepted. Anything else leaves the line out, and the block shows the mark and "Administration" alone. The line is text in a `p`, never markup, so a header that was made to look like markup stays text.
 
+**The customer's.** `CustomerSwitcher` is a control: the button of a menu of the customer's applications. It always shows, so a customer with none still finds "New application".
+
+- **The trigger** is a `button` as wide as the sidebar: `flex w-full min-w-0 items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-hover`, plus `FOCUS_RING` (never `outline-none`). It is named "Switch application: <name>" ("Cambia applicazione: <name>"). It holds the mark, the name, the count and a `ChevronsUpDown` (`size-4 shrink-0 text-muted-2`).
+  - The mark is the administrator's square (`size-8 rounded-md bg-accent text-on-accent text-label font-semibold`, hidden from assistive technology) with the initials of the name.
+  - The name is `block truncate text-body font-semibold`, with the full name as its `title`. The count under it is `block truncate text-caption text-muted-2`. Both are in a `min-w-0 flex-1` box, so a long name ends in an ellipsis and never widens the 240 px sidebar.
+- **The name** is the customer's name, or "Hosting Panel" for a customer without one. During a support visit it is the visited customer's name, read from the visit and never from the membership of the person who is visiting. For the applications assigned to no customer it is "Applications with no customer" ("Applicazioni senza cliente").
+- **The count** is a sentence: "No applications", "1 application", "3 applications" ("Nessuna applicazione", "1 applicazione", "3 applicazioni"). Zero and one have their own words, as the plural keys do elsewhere.
+- **The menu** opens under the trigger (`align="start"`, `w-64`) and uses the menu recipe.
+  - It holds the label "Your applications", a separator, a row for each application, a separator and "New application" with a plus. A row is the application's name (`flex-1 truncate`, with the full name as `title`), its kind in `text-caption text-muted-2`, and a check on the one the person is in, which also carries `aria-current="page"`.
+  - With no application the label and the rows are left out, and the menu holds "New application" alone.
+  - `AppMenuItems` writes these items. The customer's old top bar uses it too, until the layouts drop that bar.
+- **End visit.** During a support visit the menu ends with a separator and "Back to Administration" ("Torna all'amministrazione") with a log-out icon. It sends the request of the banner's Leave: `useLeaveVisit`, in `support-banner.tsx`, runs `DELETE /api/admin/support-access` with the CSRF header and then goes to `/admin/sites`. The item is off while the request runs. A refusal shows under the trigger as `<p role="alert">` in `px-1.5 pt-1 text-caption text-destructive`, with the reload sentence for a stale CSRF token.
+
+### Customer sidebar
+
+`apps/web/src/components/customer/customer-sidebar.tsx` holds `CustomerSidebarNav`, the customer's navigation. It is only the `nav` (named "Navigation", "Navigazione"), built from the row and the group label of the administrator's sidebar (see "Sidebar navigation"), so the rows, their current state and the truncation are the same. `apps/web/test/shell-customer-nav.test.ts` pins it.
+
+- **On the list pages** (`/apps`, `/apps/new`, `/sites/new`, the old `/sites` address, and the account pages) it holds one row, "Your applications" (`LayoutGrid`), then the Account group. The row is current on `/apps` and under it, on `/sites` and on `/sites/new`.
+- **Inside an application** (`/sites/<id>` and under it, or `/apps/<id>`) the sidebar follows the person in. It opens with a way back, "Your applications" with an `ArrowLeft`, which is never the current row. Under it comes a card with the application's name and kind, then the application's pages, then the Account group.
+  - The card is `rounded-lg border bg-surface px-2.5 py-2`, a border and no shadow. The name is `block truncate text-body font-semibold` with the full name as its `title`; the kind (WordPress and so on) is `block truncate text-caption text-muted-2`. An application the list does not hold has no card.
+  - The pages are a list named "Application sections" ("Sezioni dell'applicazione"), rows of the same recipe. A site has Overview, then the pages of its type that this server can serve (WordPress), then Web addresses, Files, Database, Backups and Logs. A site with no known type is not managed and has Overview alone. An application of another kind has Overview alone until its pages are built.
+  - Overview is current on its own address only. Every other page is current on its address and on any address under it, so `/sites/<id>/files/sftp` marks Files.
+- **Where the pages come from.** `site-pages.ts` holds the one list of a site's pages (`SITE_TABS`, `sitePages`), shared by the sidebar, the breadcrumb and the site tabs that the layouts still use. The browser cannot read the site types, because their cards read the API with the session, so a server layout works out each listed site's pages with `siteNavKind`, in `site-nav.ts`, and hands them to the sidebar as plain data. For a site the list does not hold it hands `unknownSiteNav`: the pages of every type this server can serve.
+- **The Account group** is the label "Account" and two rows, Notifications (`Bell`) and Account (`UserCog`). Each is current on its own address only. The sidebar footer (see "Sidebar footer") sits under the navigation.
+- **Page icons** are `LayoutDashboard` for Overview, `Wrench` for WordPress, `Globe` for Web addresses, `Folder` for Files, `Database` for Database, `Archive` for Backups and `ScrollText` for Logs, one for each key of `site.tabs`.
+- **Colours and type** are tokens only: no palette class, no `dark:`, no shadow, no `text-sm` or `text-xs`.
+
 ### Sidebar navigation
 
-`apps/web/src/components/layout/sidebar-nav.tsx` holds the administrator's navigation, and `apps/web/src/components/layout/nav-row.tsx` holds the row and the group label that the customer's sidebar will share. `apps/web/test/shell-admin-nav.test.ts` pins both.
+`apps/web/src/components/layout/sidebar-nav.tsx` holds the administrator's navigation, and `apps/web/src/components/layout/nav-row.tsx` holds the row and the group label that the customer's sidebar shares. `apps/web/test/shell-admin-nav.test.ts` pins both.
 
 - **`SidebarNav` keeps its name and holds the nav data.** `adminNavGroups(applicationTemplatesAvailable)` returns the groups, and each entry is a key into `admin.nav` (the label comes from the texts, in both languages), an `href` and a lucide icon. Adding a page to the sidebar means adding an entry there and its label to both languages.
 - **Six groups, in this order.** Health stands alone, with no label. Then Hosting (Server, Applications, Templates, and Registry logins only where application templates are on), Traffic and security (Certificates, Firewall), Services (Email, Backups, Notifications), People and records (Users, Activity log, Logs) and Panel (Updates). All fourteen entries are kept, thirteen without the registry logins.
