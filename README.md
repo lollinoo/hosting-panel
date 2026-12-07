@@ -85,7 +85,7 @@ hosting-panel/
 │   ├── policy-engine/            # Ammissione Dedicated/Shared, gate dedicated->shared, validatore sicurezza stack, quote
 │   ├── executor-contracts/       # Contratti tipizzati ApprovedServiceSpec, resolvedSecrets IPC e DockerExecutorPort
 │   ├── host-agent-contracts/     # Contratti tipizzati HostAgentPort, enum manutenzione e profili sicurezza nftables
-│   └── database/                 # Schema Drizzle, migrazioni 0001..0044 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
+│   └── database/                 # Schema Drizzle, migrazioni 0001..0045 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
 ├── docs/
 │   ├── architecture/             # Specifica HCP-SPEC-003 Fase 2, audit Fase 1, diagrammi ER e confini di fiducia
 │   │   ├── adr/                  # Registro delle 45 Architectural Decision Records (ADR 0001..0045; ADR-011 OPEN)
@@ -606,5 +606,6 @@ corepack pnpm run test
 - [ADR 0041 — Terminale e log di un'applicazione per l'amministratore del server](docs/architecture/adr/0041-application-terminal-and-logs.md): chi, dove gira la shell e con quali poteri, limiti in comune con i siti, che cosa resta dopo una sessione (stato `PROPOSTO`).
 - [ADR 0045 — File manager dei volumi di un'applicazione per l'amministratore del server](docs/architecture/adr/0045-application-file-manager.md): chi, solo ad applicazione ferma, il container di servizio con un solo montaggio, il proprietario dei file, l'esclusione di backup e avvii, che cosa non è provato (stato `PROPOSTO`).
 - [Report di collaudo degli stack applicativi](docs/security/hcp-spec-005-acceptance-report.md): esito di ogni prova `A1..A20` e `B1..B6`, con i punti in attesa del titolare.
+- [ADR 0047 — Nome e colore d'accento del pannello](docs/architecture/adr/0047-panel-branding.md): una sola scelta salvata, le regole del nome, le tre route e chi le usa (una è pubblica e restituisce solo nome e accento), la riga di audit, il ripiego a pannello irraggiungibile, la pagina `/admin/branding` (stato `PROPOSTO`).
 - [ADR 0040 — Notifiche](docs/architecture/adr/0040-notifications.md): che cosa viene detto e a chi, i tre canali, la regola sugli indirizzi, la coda e gli esiti, il downgrade (stato `PROPOSTO`).
 - [Procedure operative: notifiche](docs/runbooks/notifications.md): accendere un canale e provarlo, leggere perché un messaggio non è stato consegnato, controllare la firma di un webhook, downgrade e ripristino su un nuovo server (in inglese).
