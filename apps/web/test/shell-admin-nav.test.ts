@@ -55,8 +55,8 @@ const ALL_HREFS = [
   "/admin/users",
   "/admin/audit",
   "/admin/logs",
-  "/admin/branding",
   "/admin/updates",
+  "/admin/branding",
 ];
 
 beforeEach(() => {
@@ -79,7 +79,7 @@ describe("the groups, in the spec's order", () => {
       traffic: ["certificates", "firewall"],
       services: ["mail", "backups", "notifications"],
       people: ["users", "audit", "logs"],
-      panel: ["branding", "updates"],
+      panel: ["updates", "branding"],
     });
   });
 });

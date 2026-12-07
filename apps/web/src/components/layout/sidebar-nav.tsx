@@ -65,8 +65,8 @@ export function adminNavGroups(applicationTemplatesAvailable: boolean): AdminNav
     {
       key: "panel",
       items: [
-        { key: "branding", href: "/admin/branding", icon: Palette },
         { key: "updates", href: "/admin/updates", icon: RefreshCw },
+        { key: "branding", href: "/admin/branding", icon: Palette },
       ],
     },
   ];

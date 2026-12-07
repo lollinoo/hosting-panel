@@ -63,7 +63,7 @@ Il server web legge `GET /v1/branding` una volta per richiesta, senza inoltrare 
 
 ### B6 — La pagina
 
-Una pagina **Marchio** (`Branding`), la prima del gruppo Panel della barra laterale dell'amministratore e raggiungibile da Ctrl K: un campo per il nome, quattro campioni etichettati per l'accento e un'anteprima in tutti e due i temi. Dopo il salvataggio la pagina si aggiorna da sé, così la cornice prende il nome e l'accento nuovi. L'accento è scritto come `data-accent` su `<html>` dal server, prima che la pagina parta: nessun lampo del vecchio colore.
+Una pagina **Marchio** (`Branding`), la seconda del gruppo Panel della barra laterale dell'amministratore (dopo Aggiornamenti) e raggiungibile da Ctrl K: un campo per il nome, quattro campioni etichettati per l'accento e un'anteprima in tutti e due i temi. Dopo il salvataggio la pagina si aggiorna da sé, così la cornice prende il nome e l'accento nuovi. L'accento è scritto come `data-accent` su `<html>` dal server, prima che la pagina parta: nessun lampo del vecchio colore.
 
 ### B7 — Che cosa non è incluso
 
