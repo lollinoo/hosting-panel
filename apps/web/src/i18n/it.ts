@@ -2259,8 +2259,9 @@ export const it = {
     },
     templates: {
       title: "Modelli",
-      subtitle:
-        "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio. Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
+      subtitle: "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio.",
+      catalog: "Catalogo",
+      catalogNote: "Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
       create: "Nuovo modello",
       loadError: "Non è stato possibile caricare i modelli. Ricarica la pagina tra un minuto.",
       empty: "Nessun modello per ora.",

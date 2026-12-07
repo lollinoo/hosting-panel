@@ -382,7 +382,7 @@ describe("the files of the form", () => {
     }
     // The menu entry sits with the other "new application template" entry, shown only where templates are offered.
     const menu = fs.readFileSync(path.join(src, "app/admin/templates/page.tsx"), "utf8");
-    const offered = menu.slice(menu.indexOf("{appsOffer ? ("), menu.indexOf(") : ("));
+    const offered = menu.slice(menu.indexOf("appsOffer ? ("), menu.indexOf(") : ("));
     expect(offered).toContain('href="/admin/templates/apps/new/image"');
     expect(menu.split('href="/admin/templates/apps/new/image"')).toHaveLength(2);
   });

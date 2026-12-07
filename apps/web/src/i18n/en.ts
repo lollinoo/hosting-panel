@@ -2234,8 +2234,9 @@ export const en: Messages = {
     },
     templates: {
       title: "Templates",
-      subtitle:
-        "The templates applications are created from: WordPress and, when turned on, multi-service templates. Every content change creates a new version; existing applications keep theirs.",
+      subtitle: "The templates applications are created from: WordPress and, when turned on, multi-service templates.",
+      catalog: "Catalogue",
+      catalogNote: "Every content change creates a new version; existing applications keep theirs.",
       create: "New template",
       loadError: "The templates could not be loaded. Reload the page in a minute.",
       empty: "No templates yet.",

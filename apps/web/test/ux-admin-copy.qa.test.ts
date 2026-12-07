@@ -33,7 +33,7 @@ const CHANGED: [string, string, string, string[]][] = [
   ["admin.sites.customers.editTitle", "Limite di applicazioni WordPress di {name}", "WordPress application limit of {name}", ["name"]],
   ["admin.sites.customers.maxLabel", "Numero massimo di applicazioni WordPress", "Maximum number of WordPress applications", []],
   ["admin.sites.customers.belowUsage", "{name} ha già {used} applicazioni WordPress: restano attive, ma non potrà crearne altre finché non scende sotto {max}.", "{name} already has {used} WordPress applications: they keep running, but no new one can be created until the count is below {max}.", ["max", "name", "used"]],
-  ["admin.templates.subtitle", "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio. Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.", "The templates applications are created from: WordPress and, when turned on, multi-service templates. Every content change creates a new version; existing applications keep theirs.", []],
+  ["admin.templates.subtitle", "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio.", "The templates applications are created from: WordPress and, when turned on, multi-service templates.", []],
   ["admin.templates.col.sites", "Applicazioni", "Applications", []],
   ["admin.templates.detail.sitesTotal", "{count} applicazioni usano questo modello", "{count} applications use this template", ["count"]],
   ["admin.templates.detail.enabledHint", "I clienti lo vedono quando creano un'applicazione. Quelle già create non cambiano.", "Customers see it when they create an application. Existing ones do not change.", []],
@@ -55,6 +55,7 @@ const CHANGED: [string, string, string, string[]][] = [
 // §4.2
 const NEW_KEYS: [string, string, string][] = [
   ["admin.templates.col.kind", "Tipo", "Kind"],
+  ["admin.templates.catalogNote", "Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.", "Every content change creates a new version; existing applications keep theirs."],
   ["admin.sites.colKind", "Tipo", "Kind"],
   ["admin.sites.stacksLoadError", "Non è stato possibile caricare le applicazioni multi-servizio. Ricarica la pagina tra un minuto.", "The multi-service applications could not be loaded. Reload the page in a minute."],
   ["admin.sites.stacksTruncated", "Sono mostrate solo le prime 200 applicazioni multi-servizio.", "Only the first 200 multi-service applications are shown."],

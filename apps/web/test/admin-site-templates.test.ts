@@ -308,7 +308,7 @@ describe("admin template pages", () => {
     expect([...fetchUpstream.mock.calls.map((c) => c[0])].sort()).toEqual(["v1/admin/site-templates", "v1/me"]);
     expect(out).toContain(en.admin.templates.title);
     expect(out).toContain(en.admin.templates.subtitle);
-    expect(out).toMatch(/href="\/admin\/templates\/new"[^>]*>[^<]*New template/);
+    expect(out).toMatch(/href="\/admin\/templates\/new"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?[^<]*New template/);
     expect(out).toContain('href="/admin/templates/stpl_custom"');
     expect(out).toContain(en.admin.templates.modules.wordpress);
   });
