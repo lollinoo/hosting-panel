@@ -112,10 +112,12 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Reco
   }
 }
 type El = ReactElement<Record<string, unknown>>;
+// A part that keeps a slot of its own in a prop (a panel's `actions`) is walked through that prop as well as its children.
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.actions), ...els(props.children)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number" ? String(node)

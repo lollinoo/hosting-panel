@@ -77,6 +77,7 @@ export const it = {
   },
   account: {
     title: "Il mio account",
+    subtitle: "La tua password, la verifica in due passaggi e la lingua.",
     changePasswordTitle: "Scegli una nuova password",
     changePasswordHint: "Per continuare devi sostituire la password provvisoria con una tua.",
     currentPassword: "Password attuale",
@@ -103,7 +104,6 @@ export const it = {
     totpAdminRequired: "Come amministratore devi tenerla sempre attiva.",
     totpAlreadyOn: "La verifica in due passaggi è già attiva. Ricarica la pagina.",
     languageTitle: "Lingua",
-    back: "Indietro",
     loadError:
       "Non siamo riusciti a caricare le impostazioni di sicurezza. Ricarica la pagina tra un minuto; se il problema continua contatta il tuo amministratore.",
   },
