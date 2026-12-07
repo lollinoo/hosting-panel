@@ -46,7 +46,7 @@ const CHANGED: [string, string, string, string[]][] = [
   ["admin.appTemplates.create", "Nuovo modello multi-servizio", "New multi-service template", []],
   ["admin.appTemplates.loadError", "Non è stato possibile caricare i modelli multi-servizio. Ricarica la pagina tra un minuto.", "The multi-service templates could not be loaded. Reload the page in a minute.", []],
   ["admin.appTemplates.back", "Torna ai modelli", "Back to templates", []],
-  ["admin.appTemplates.notAvailable", "I modelli multi-servizio non sono attivi su questo server (flag applicationTemplatesAvailable = false).", "Multi-service templates are not enabled on this server (flag applicationTemplatesAvailable = false).", []],
+  ["admin.appTemplates.notAvailable", "I modelli multi-servizio non sono attivi su questo server.", "Multi-service templates are not turned on for this server.", []],
   ["admin.appTemplates.more", "Elenco parziale: sono mostrati solo i primi 100 modelli multi-servizio.", "Partial list: only the first 100 multi-service templates are shown.", []],
   ["admin.terminal.back", "Torna alle applicazioni", "Back to applications", []],
   ["admin.terminal.errors.NOT_FOUND", "Questo sito o questa sessione non esiste più. Torna alle applicazioni e ricarica.", "This site or session no longer exists. Go back to applications and reload.", []],

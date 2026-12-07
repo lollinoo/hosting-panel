@@ -3285,7 +3285,7 @@ export const it = {
       loadError: "Non è stato possibile caricare i modelli multi-servizio. Ricarica la pagina tra un minuto.",
       empty: "Nessun modello applicazione.",
       back: "Torna ai modelli",
-      notAvailable: "I modelli multi-servizio non sono attivi su questo server (flag applicationTemplatesAvailable = false).",
+      notAvailable: "I modelli multi-servizio non sono attivi su questo server.",
       col: {
         name: "Nome",
         category: "Categoria",

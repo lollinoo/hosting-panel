@@ -3257,7 +3257,7 @@ export const en: Messages = {
       loadError: "The multi-service templates could not be loaded. Reload the page in a minute.",
       empty: "No application templates.",
       back: "Back to templates",
-      notAvailable: "Multi-service templates are not enabled on this server (flag applicationTemplatesAvailable = false).",
+      notAvailable: "Multi-service templates are not turned on for this server.",
       col: {
         name: "Name",
         category: "Category",
