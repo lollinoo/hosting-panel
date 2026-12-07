@@ -9,6 +9,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -1260,6 +1261,15 @@ export const mailRelaySettings = pgTable("mail_relay_settings", {
   passwordKeyVersion: text("password_key_version").notNull().default("v1"),
   updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** The panel's name and accent (ADR-0047): at most one row, id 1. No row means the defaults. */
+export const panelBranding = pgTable("panel_branding", {
+  id: smallint("id").primaryKey().default(1),
+  name: text("name").notNull().default("Hosting Panel"),
+  accent: text("accent").notNull().default("blue"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
 });
 
 export const dnsProviderSettings = pgTable("dns_provider_settings", {

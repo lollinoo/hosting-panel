@@ -10,6 +10,7 @@ import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { BrandingProvider } from "@/branding/provider";
 
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
@@ -556,6 +557,45 @@ describe("AdminSwitcher", () => {
 
   it("names itself in the language in force", () => {
     expect(html(itMsgs, createElement(AdminSwitcher, { serverAddress: null }))).toContain(`>${itMsgs.admin.nav.label}<`);
+  });
+
+  describe("the mark follows the panel's name", () => {
+    const named = (name: string) =>
+      html(en, createElement(BrandingProvider, { branding: { name, accent: "teal" }, children: createElement(AdminSwitcher, { serverAddress: null }) }));
+
+    it("is the two first letters of the stored name, and the whole name is there for a screen reader", () => {
+      const h = named("Studio Rossi Web");
+      expect(h).toMatch(/<span aria-hidden="true"[^>]*>SR<\/span>/);
+      expect(h).not.toContain(">HP<");
+      expect(h).toMatch(/<span class="sr-only">Studio Rossi Web<\/span>/);
+    });
+
+    it("is one letter for a one-word name", () => {
+      expect(named("Rossi")).toMatch(/<span aria-hidden="true"[^>]*>R<\/span>/);
+    });
+
+    it("is HP, with Hosting Panel read out, until a name is stored", () => {
+      const h = switcher(null);
+      expect(h).toMatch(/<span aria-hidden="true"[^>]*>HP<\/span>/);
+      expect(h).toMatch(/<span class="sr-only">Hosting Panel<\/span>/);
+    });
+
+    it("escapes the name", () => {
+      // `html` above unescapes its result, so this one reads the raw markup.
+      const h = renderToStaticMarkup(
+        createElement(I18nProvider, {
+          locale: "en",
+          messages: en,
+          children: createElement(BrandingProvider, { branding: { name: "<i>Bad</i>", accent: "teal" }, children: createElement(AdminSwitcher, { serverAddress: null }) }),
+        }),
+      );
+      expect(h).not.toContain("<i>");
+      expect(h).toContain("&lt;i&gt;Bad&lt;/i&gt;");
+    });
+
+    it("keeps the line that says Administration", () => {
+      expect(named("Studio Rossi")).toContain(`>${en.admin.nav.label}<`);
+    });
   });
 
   it("is as high as the customer's switcher (p-1.5 around its lines), and not a control, so it has no hover", () => {

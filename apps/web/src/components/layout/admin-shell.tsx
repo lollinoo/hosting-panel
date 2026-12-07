@@ -1,8 +1,10 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { useBranding } from "@/branding/provider";
 import type { Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { brandMark } from "@/lib/initials";
 import { Breadcrumb, type Crumb } from "./breadcrumb";
 import { isCurrentPath } from "./nav-row";
 import { adminNavGroups, pathOfNavRow, type AdminNavGroup, type AdminNavItem } from "./sidebar-nav";
@@ -41,15 +43,18 @@ export function AdminBreadcrumb({ applicationTemplatesAvailable }: { application
 /**
  * The block at the top of the administrator's sidebar: the panel's mark, "Administration", and the address the browser used to
  * reach the server. An administrator has one server and no choice to make, so it is not a control. `serverAddress` is null
- * when the request did not name a usable host: the line is then left out.
+ * when the request did not name a usable host: the line is then left out. The mark is the letters of the panel's name, which
+ * a screen reader gets whole.
  */
 export function AdminSwitcher({ serverAddress }: { serverAddress: string | null }) {
   const m = useMessages();
+  const { name } = useBranding();
   return (
     <div className="flex min-w-0 items-center gap-2.5 p-1.5">
       <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent text-on-accent text-label font-semibold">
-        {"HP"}
+        {brandMark(name)}
       </span>
+      <span className="sr-only">{name}</span>
       <div className="min-w-0">
         <p className="truncate text-body font-semibold">{m.admin.nav.label}</p>
         {serverAddress ? (

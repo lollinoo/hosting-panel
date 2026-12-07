@@ -14,9 +14,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { useBranding } from "@/branding/provider";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { initials } from "@/lib/initials";
+import { brandMark, initials } from "@/lib/initials";
 import { cn } from "@/lib/utils";
 import { useLeaveVisit } from "./support-banner";
 
@@ -81,12 +82,16 @@ export function CustomerSwitcher({
 }) {
   const m = useMessages();
   const t = m.shell.switcher;
+  const branding = useBranding();
   const { siteId, stackId } = useParams<{ siteId?: string; stackId?: string }>();
   const { busy, error, leave } = useLeaveVisit(csrfToken);
   const current = apps.find((a) => a.id === (a.kind === "site" ? siteId : stackId));
   // The visited customer is named from the visit itself, never from the membership of the person who is visiting.
   const unassigned = support?.organizationId === PLATFORM_OPS_ORG_ID;
-  const name = support ? (unassigned ? t.unassigned : support.organizationName) : customerName || m.shell.productName;
+  const name = support ? (unassigned ? t.unassigned : support.organizationName) : customerName || branding.name;
+  // The panel's own name is drawn as the panel's mark (the sidebar and the sign-in pages show the same letters); a
+  // customer's name, or a visited one, is a person-sized name and keeps its first and last word.
+  const mark = support || customerName ? initials(name) : brandMark(name);
 
   return (
     <div>
@@ -98,7 +103,7 @@ export function CustomerSwitcher({
             className={cn("flex w-full min-w-0 items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-hover", FOCUS_RING)}
           >
             <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent text-on-accent text-label font-semibold">
-              {initials(name)}
+              {mark}
             </span>
             <span className="block min-w-0 flex-1">
               <span title={name} className="block truncate text-body font-semibold">

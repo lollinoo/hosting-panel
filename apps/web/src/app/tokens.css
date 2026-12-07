@@ -75,7 +75,7 @@
   --color-ring: var(--hp-accent);
 }
 
-:root {
+:root, [data-theme="light"] {
   color-scheme: light;
   --hp-bg: #F5F6F8;
   --hp-chrome: #FFFFFF;

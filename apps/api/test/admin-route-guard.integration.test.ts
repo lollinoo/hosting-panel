@@ -27,10 +27,12 @@ const ROUTES_PER_USER = 100;
 const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
-// Open on purpose, each one checked in the report: health probes, login, the two reset routes, dev OIDC (404 when disabled).
+// Open on purpose, each one checked in the report: health probes, the panel's name and accent (the sign-in pages show them
+// before anyone signs in), login, the two reset routes, dev OIDC (404 when disabled).
 const OPEN_ROUTES = [
   "GET /health/live",
   "GET /health/ready",
+  "GET /v1/branding",
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",

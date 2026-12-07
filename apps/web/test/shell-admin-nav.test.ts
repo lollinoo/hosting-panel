@@ -56,6 +56,7 @@ const ALL_HREFS = [
   "/admin/audit",
   "/admin/logs",
   "/admin/updates",
+  "/admin/branding",
 ];
 
 beforeEach(() => {
@@ -78,17 +79,17 @@ describe("the groups, in the spec's order", () => {
       traffic: ["certificates", "firewall"],
       services: ["mail", "backups", "notifications"],
       people: ["users", "audit", "logs"],
-      panel: ["updates"],
+      panel: ["updates", "branding"],
     });
   });
 });
 
 describe("every entry stays, in order", () => {
-  it("14 entries with application templates on, 13 without the registry logins", () => {
+  it("15 entries with application templates on, 14 without the registry logins", () => {
     expect(adminNavGroups(true).flatMap((g) => g.items.map((i) => i.href))).toEqual(ALL_HREFS);
     const off = adminNavGroups(false).flatMap((g) => g.items.map((i) => i.href));
     expect(off).toEqual(ALL_HREFS.filter((h) => h !== "/admin/registry-logins"));
-    expect(off).toHaveLength(13);
+    expect(off).toHaveLength(14);
   });
 
   it("the markup lists the same links, in both languages", () => {
@@ -202,7 +203,7 @@ describe("the row recipe", () => {
   it("every link carries the row classes and the focus ring", () => {
     pathname = "/admin/users";
     const rows = links(html(en, createElement(SidebarNav, { applicationTemplatesAvailable: true })));
-    expect(rows).toHaveLength(14);
+    expect(rows).toHaveLength(15);
     for (const row of rows) {
       for (const cls of ["group", "flex", "h-8.5", "min-w-0", "items-center", "gap-2.5", "rounded-md", "px-2.5", "text-body", "font-medium", "transition-colors", ...FOCUS_RING.split(" ")]) {
         expect(row.classes, `${row.href}: ${cls}`).toContain(cls);
@@ -214,7 +215,7 @@ describe("the row recipe", () => {
   it("a row that is not current is quiet, and answers hover", () => {
     pathname = "/admin/users";
     const rows = links(html(en, createElement(SidebarNav, { applicationTemplatesAvailable: true }))).filter((l) => !l.current);
-    expect(rows).toHaveLength(13);
+    expect(rows).toHaveLength(14);
     for (const row of rows) {
       for (const cls of ["text-text-2", "hover:bg-hover", "hover:text-foreground"]) expect(row.classes, `${row.href}: ${cls}`).toContain(cls);
       expect(row.classes).not.toContain("bg-accent-soft");
@@ -225,11 +226,11 @@ describe("the row recipe", () => {
     for (const m of [en, itMsgs]) {
       const markup = html(m, createElement(SidebarNav, { applicationTemplatesAvailable: true }));
       const t = m.admin.nav;
-      for (const label of [t.health, t.server, t.sites, t.templates, t.registryLogins, t.certificates, t.firewall, t.mail, t.backups, t.notifications, t.users, t.audit, t.logs, t.updates]) {
+      for (const label of [t.health, t.server, t.sites, t.templates, t.registryLogins, t.certificates, t.firewall, t.mail, t.backups, t.notifications, t.users, t.audit, t.logs, t.branding, t.updates]) {
         expect(markup).toContain(`<span class="truncate">${label}</span>`);
       }
       const svgs = [...markup.matchAll(/<svg[^>]*>/g)].map((s) => s[0]);
-      expect(svgs).toHaveLength(14);
+      expect(svgs).toHaveLength(15);
       for (const svg of svgs) {
         expect(svg).toContain('aria-hidden="true"');
         expect(svg).toContain("size-4");

@@ -52,7 +52,9 @@ import { AdminAuditController } from "./controllers/admin-audit.controller.js";
 import { AdminBackupPoliciesController } from "./controllers/admin-backup-policies.controller.js";
 import { AdminBackupTargetsController } from "./controllers/admin-backup-targets.controller.js";
 import { AdminBackupsController } from "./controllers/admin-backups.controller.js";
+import { AdminBrandingController } from "./controllers/admin-branding.controller.js";
 import { AdminMailRelayController } from "./controllers/admin-mail-relay.controller.js";
+import { BrandingController } from "./controllers/branding.controller.js";
 import { AdminNotificationsController } from "./controllers/admin-notifications.controller.js";
 import { NotificationsController } from "./controllers/notifications.controller.js";
 import { AdminDnsProviderController } from "./controllers/admin-dns-provider.controller.js";
@@ -118,6 +120,7 @@ import {
 import { createNodeDnsLookup, parseDnsResolvers, type DnsLookup } from "./sites/dns-check.js";
 import { DomainReconcilerService } from "./sites/domain-reconciler.service.js";
 import { SiteDomainsService } from "./sites/site-domains.service.js";
+import { BrandingService } from "./branding/branding.service.js";
 import { MailRelayService } from "./mail/mail-relay.service.js";
 import { NotificationDispatchService } from "./notifications/notification-dispatch.service.js";
 import { NotificationSenderService } from "./notifications/notification-sender.service.js";
@@ -183,6 +186,8 @@ export class AppModule {
         SiteWordpressController,
         SiteWordpressImportController,
         AdminMailRelayController,
+        AdminBrandingController,
+        BrandingController,
         AdminDnsProviderController,
         AdminBackupsController,
         AdminBackupTargetsController,
@@ -271,6 +276,7 @@ export class AppModule {
         DriftReconcilerService,
         DomainReconcilerService,
         MailRelayService,
+        BrandingService,
         DnsProviderService,
         TlsCertificateValidator,
         TlsValidationGate,

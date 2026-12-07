@@ -21,6 +21,13 @@ type Theme = "light" | "dark";
 const HEADER =
   "/* Generated from src/theme/tokens.ts by test/theme-tokens.test.ts. Do not edit: change tokens.ts, then run vitest on that test with -u. */";
 const DARK_MEDIA = "(prefers-color-scheme: dark)";
+/**
+ * The light group is for the page and for any element that chooses it with `data-theme="light"`, so a preview of
+ * the light theme can sit inside a dark page. That element declares every token itself, so it inherits none from
+ * the page. A light accent needs no selector of its own for this: its bare `[data-accent]` rule follows the light
+ * group at the same specificity, and no dark rule matches an element whose `data-theme` is "light".
+ */
+const LIGHT_SELECTOR = ':root, [data-theme="light"]';
 /** The accent names that are Tailwind colours next to the tokens: `bg-accent text-on-accent`. */
 const ACCENT_COLOURS = ["accent", "on-accent", "accent-soft"] as const;
 
@@ -43,7 +50,7 @@ function accentPair(key: AccentKey, theme: Theme): Record<string, string> {
   };
 }
 
-/** The terminal's palette: declared once on `:root`, because it has no dark value and no accent. */
+/** The terminal's palette: declared once, in the light group (which holds `:root`), because it has no dark value and no accent. */
 function terminalDecls(): Record<string, string> {
   const decls: Record<string, string> = {};
   for (const part of TERMINAL_PARTS) decls[`--hp-term-${part}`] = terminal[part];
@@ -69,7 +76,7 @@ function darkRules(theme: string, media?: string): CssRule[] {
 
 /** The rules in cascade order: each later group overrides the earlier one at equal or lower specificity. */
 export function tokenRules(): CssRule[] {
-  const rules: CssRule[] = [{ selector: ":root", decls: { ...themeDecls("light", light), ...terminalDecls() } }];
+  const rules: CssRule[] = [{ selector: LIGHT_SELECTOR, decls: { ...themeDecls("light", light), ...terminalDecls() } }];
   for (const key of ACCENT_KEYS.filter((k) => k !== DEFAULT_ACCENT)) {
     rules.push({ selector: `[data-accent="${key}"]`, decls: accentPair(key, "light") });
   }

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { BRANDING_ACCENT_KEYS, DEFAULT_BRANDING } from "@hosting-panel/contracts";
 import { describe, expect, it } from "vitest";
 import { mix, toHex } from "@/theme/contrast";
 import { tokenCss, tokenRules } from "@/theme/token-css";
@@ -65,6 +66,38 @@ function rule(selector: string, media?: string) {
   const found = tokenRules().find((r) => r.selector === selector && r.media === media);
   if (!found) throw new Error(`no rule for ${selector}${media ? ` in ${media}` : ""}`);
   return found;
+}
+
+// The light group: the page's own, and any element that chooses the light theme (the branding preview in a dark page).
+const LIGHT = ':root, [data-theme="light"]';
+const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
+
+type Element = { theme: string; accent?: string; root?: boolean };
+
+/**
+ * The custom properties an element ends up with from the generated rules alone: the highest specificity wins, and
+ * at equal specificity the later rule (no rule here is !important). Each selector is a list of `:root` and
+ * `[attr="value"]` parts, which is all token-css.ts writes; anything else would be left over and throw.
+ */
+function resolve(el: Element, osDark = false): Record<string, string> {
+  const attrs: Record<string, string> = { "data-theme": el.theme, ...(el.accent ? { "data-accent": el.accent } : {}) };
+  const won: Record<string, { value: string; spec: number; order: number }> = {};
+  tokenRules().forEach((r, order) => {
+    if (r.media !== undefined && !(r.media === DARK_MEDIA_QUERY && osDark)) return;
+    for (const selector of r.selector.split(",").map((part) => part.trim())) {
+      const parts = [...selector.matchAll(/:root|\[([\w-]+)="([^"]*)"\]/g)];
+      if (parts.map((p) => p[0]).join("") !== selector) throw new Error(`cannot read the selector ${selector}`);
+      const matches = parts.every((p) => (p[0] === ":root" ? el.root === true : attrs[p[1]!] === p[2]));
+      if (!matches) continue;
+      for (const [prop, value] of Object.entries(r.decls)) {
+        const prior = won[prop];
+        if (!prior || parts.length > prior.spec || (parts.length === prior.spec && order > prior.order)) {
+          won[prop] = { value, spec: parts.length, order };
+        }
+      }
+    }
+  });
+  return Object.fromEntries(Object.entries(won).map(([prop, { value }]) => [prop, value]));
 }
 
 describe("the generated token CSS", () => {
@@ -140,9 +173,9 @@ describe("the generated token CSS", () => {
     expect(tokenCss()).toContain(`--color-${alias}: var(--hp-${token});`);
   });
 
-  it("declares every light value on :root and every dark value for dark and system", () => {
+  it("declares every light value on :root and on any element that chooses the light theme, and every dark value for dark and system", () => {
     for (const n of TOKEN_NAMES) {
-      expect(rule(":root").decls[`--hp-${n}`]).toBe(light[n]);
+      expect(rule(LIGHT).decls[`--hp-${n}`]).toBe(light[n]);
       expect(rule('[data-theme="dark"]').decls[`--hp-${n}`]).toBe(dark[n]);
       expect(rule('[data-theme="system"]', "(prefers-color-scheme: dark)").decls[`--hp-${n}`]).toBe(dark[n]);
     }
@@ -152,13 +185,13 @@ describe("the generated token CSS", () => {
     const names = [...TERMINAL_PARTS, ...terminal.colours.map((_, n) => String(n))];
     const value = (name: string): string => (name in terminal ? terminal[name as (typeof TERMINAL_PARTS)[number]] : terminal.colours[Number(name)]!);
 
-    it("is declared on :root, with the values of tokens.ts", () => {
+    it("is declared on :root, in the light group, with the values of tokens.ts", () => {
       expect(names).toHaveLength(5 + 16);
-      for (const n of names) expect(rule(":root").decls[`--hp-term-${n}`], n).toBe(value(n));
+      for (const n of names) expect(rule(LIGHT).decls[`--hp-term-${n}`], n).toBe(value(n));
     });
 
     it("has no dark value and no accent value: no other rule declares it", () => {
-      const others = tokenRules().filter((r) => !(r.selector === ":root" && r.media === undefined));
+      const others = tokenRules().filter((r) => !(r.selector === LIGHT && r.media === undefined));
       expect(others.filter((r) => Object.keys(r.decls).some((k) => k.startsWith("--hp-term-")))).toEqual([]);
     });
 
@@ -197,7 +230,7 @@ describe("the generated token CSS", () => {
     const rulesFor = (key: AccentKey) => {
       const attr = key === DEFAULT_ACCENT ? "" : `[data-accent="${key}"]`;
       return [
-        { theme: "light", palette: light, selector: key === DEFAULT_ACCENT ? ":root" : attr, media: undefined },
+        { theme: "light", palette: light, selector: key === DEFAULT_ACCENT ? LIGHT : attr, media: undefined },
         { theme: "dark", palette: dark, selector: `[data-theme="dark"]${attr}`, media: undefined },
         { theme: "dark", palette: dark, selector: `[data-theme="system"]${attr}`, media: DARK_MEDIA },
       ] as const;
@@ -222,7 +255,7 @@ describe("the generated token CSS", () => {
   it("declares the overlay token in both themes, as a translucent scrim over the page", () => {
     expect(light.overlay).toBe("rgba(21, 24, 29, 0.45)");
     expect(dark.overlay).toBe("rgba(5, 7, 10, 0.7)");
-    expect(rule(":root").decls["--hp-overlay"]).toBe(light.overlay);
+    expect(rule(LIGHT).decls["--hp-overlay"]).toBe(light.overlay);
     expect(rule('[data-theme="dark"]').decls["--hp-overlay"]).toBe(dark.overlay);
     expect(rule('[data-theme="system"]', "(prefers-color-scheme: dark)").decls["--hp-overlay"]).toBe(dark.overlay);
     expect(tokenCss()).toContain("--color-overlay: var(--hp-overlay);");
@@ -264,5 +297,55 @@ describe("the generated token CSS", () => {
     const backups = read("src/app/admin/backups/page.tsx");
     expect(backups).toContain("bg-background p-1");
     expect(backups).toContain('"bg-surface text-foreground shadow"');
+  });
+});
+
+describe("an element that sets data-theme and data-accent shows that pair, whatever the page around it is", () => {
+  const themes = [
+    ["light", light],
+    ["dark", dark],
+  ] as const;
+  const every = ACCENT_KEYS.flatMap((accent) => themes.map(([theme, palette]) => [accent, theme, palette] as const));
+
+  it.each(every)("%s in the %s theme, on a box inside another page", (accent, theme, palette) => {
+    const got = resolve({ theme, accent });
+    expect(got["--hp-accent"]).toBe(accents[accent][theme].accent);
+    expect(got["--hp-on-accent"]).toBe(accents[accent][theme].onAccent);
+    expect(got["--hp-accent-soft"]).toBe(toHex(mix(accents[accent][theme].accent, ACCENT_SOFT_PERCENT[theme], palette.surface)));
+    expect(got["color-scheme"]).toBe(theme);
+    // Every token is its own, so nothing is left to inherit from a page in the other theme.
+    for (const n of TOKEN_NAMES) expect(got[`--hp-${n}`], n).toBe(palette[n]);
+  });
+
+  it.each(every)("%s in the %s theme, on the page itself", (accent, theme) => {
+    // The terminal palette is the exception: it is declared for the page alone and has one value for both themes, so a
+    // box in the dark theme inherits it from the page instead of declaring it again.
+    const own = (decls: Record<string, string>) => Object.fromEntries(Object.entries(decls).filter(([prop]) => !prop.startsWith("--hp-term-")));
+    const page = resolve({ theme, accent, root: true });
+    expect(own(page)).toEqual(own(resolve({ theme, accent })));
+  });
+
+  it("holds for the page that follows the OS, which is the one place the choice depends on something else", () => {
+    for (const accent of ACCENT_KEYS) {
+      expect(resolve({ theme: "system", accent, root: true })["--hp-accent"], accent).toBe(accents[accent].light.accent);
+      expect(resolve({ theme: "system", accent, root: true }, true)["--hp-accent"], accent).toBe(accents[accent].dark.accent);
+    }
+  });
+
+  it("keeps the light group first and the dark rules after every light accent", () => {
+    // The light group is first, and the dark rules (more specific for an accent) come after it.
+    const order = tokenRules().map((r) => r.selector);
+    expect(order.indexOf(LIGHT)).toBe(0);
+    expect(order.indexOf('[data-theme="dark"]')).toBeGreaterThan(order.lastIndexOf('[data-accent="rose"]'));
+  });
+});
+
+describe("the accents an administrator can store", () => {
+  it("are the accents the theme builds a colour pair for, in the same order", () => {
+    expect([...ACCENT_KEYS]).toEqual([...BRANDING_ACCENT_KEYS]);
+  });
+
+  it("start from the accent the theme treats as its default", () => {
+    expect(DEFAULT_BRANDING.accent).toBe(DEFAULT_ACCENT);
   });
 });
