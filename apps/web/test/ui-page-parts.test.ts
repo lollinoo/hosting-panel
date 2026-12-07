@@ -142,6 +142,41 @@ describe("Panel", () => {
     expect(bare).not.toContain("text-caption");
   });
 
+  describe("with actions", () => {
+    const button = h("button", { type: "button" }, "Add site");
+    const withActions = panel({ description: "Everything that is online", actions: button });
+
+    it("puts the actions on the right of the header, in a row 8 px apart", () => {
+      const markup = withActions.slice(withActions.indexOf("<button") - 80);
+      const wrapper = /<div[^>]*>(?=<button)/.exec(markup)?.[0] ?? "";
+      expect(wrapper).not.toBe("");
+      const list = classesOf(wrapper, "div");
+      for (const token of ["flex", "items-center", "gap-2"]) expect(list, token).toContain(token);
+      expect(withActions).toContain('<button type="button">Add site</button>');
+    });
+
+    it("centres the header on the line, so a 34 px button sits beside a one-line title", () => {
+      const header = classesOf(withActions.slice(withActions.indexOf("<div")), "div");
+      expect(header).toContain("items-center");
+      expect(header).not.toContain("items-start");
+      for (const token of ["flex", "justify-between", "gap-4", "border-b", "px-5", "py-3.5"]) expect(header, token).toContain(token);
+    });
+
+    it("draws the actions before the link when there are both", () => {
+      const both = panel({ actions: button, link: { href: "/sites", label: "All sites" } });
+      expect(both.indexOf("Add site")).toBeGreaterThan(-1);
+      expect(both.indexOf("Add site")).toBeLessThan(both.indexOf("All sites"));
+    });
+
+    it("draws neither a wrapper nor the centring without actions, or with actions that hold nothing", () => {
+      for (const empty of [undefined, null, false, ""]) {
+        const markup = panel({ actions: empty });
+        expect(classesOf(markup.slice(markup.indexOf("<div")), "div")).toContain("items-start");
+        expect(markup).not.toContain("gap-2");
+      }
+    });
+  });
+
   it("leaves the body unpadded, so a table or facts reach the edges", () => {
     const body = full.slice(0, full.indexOf("<p>Body"));
     const bodyTag = body.slice(body.lastIndexOf("<div"));
