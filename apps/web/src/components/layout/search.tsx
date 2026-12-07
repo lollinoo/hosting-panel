@@ -57,7 +57,7 @@ export function SearchTrigger({ variant = "field" }: { variant?: "field" | "comp
     >
       <Search aria-hidden="true" className="size-4 shrink-0" />
       <span className={compact ? "hidden truncate sm:inline" : "truncate"}>{m.shell.search.placeholder}</span>
-      <span aria-hidden="true" className={compact ? "ml-auto hidden sm:inline-flex" : "ml-auto inline-flex"}>
+      <span aria-hidden="true" className="ml-auto hidden sm:inline-flex">
         <Kbd>{m.shell.search.shortcut}</Kbd>
       </span>
     </button>
@@ -105,7 +105,7 @@ export function SearchPanel({ items, query, active, loading, failed, listId, onQ
         value={query}
         onChange={(e) => onQuery(e.target.value)}
         onKeyDown={onKey}
-        className={`${FIELD_FOCUS} h-11 w-full border-b bg-transparent pl-4 pr-12 text-body`}
+        className={`${FIELD_FOCUS} h-11 w-full border-b bg-transparent pl-4 pr-12 text-base md:text-body`}
       />
       {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. */}
       <div role="status" className="sr-only">
@@ -255,7 +255,12 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
     <SearchContext.Provider value={value}>
       {children}
       <Dialog open={open} onOpenChange={(next) => (next ? show() : close())}>
-        <DialogContent className="top-[12vh] w-[calc(100%-2rem)] max-w-xl translate-y-0 gap-0 overflow-hidden p-0" aria-describedby={undefined} onCloseAutoFocus={restoreFocus}>
+        <DialogContent
+          motion="zoom"
+          className="top-[12vh] w-[calc(100%-2rem)] max-w-xl translate-y-0 gap-0 overflow-hidden p-0"
+          aria-describedby={undefined}
+          onCloseAutoFocus={restoreFocus}
+        >
           <DialogTitle className="sr-only">{m.shell.search.label}</DialogTitle>
           <SearchPanel
             items={shown}

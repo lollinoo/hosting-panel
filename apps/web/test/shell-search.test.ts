@@ -521,8 +521,15 @@ describe("SearchPanel", () => {
   it("has the focus recipe of a field, and room on the right for the dialog's close button", () => {
     const classes = classesOfTag(inputTag(panel()));
     for (const c of FIELD_FOCUS.split(/\s+/)) expect(classes).toContain(c);
-    for (const c of ["h-11", "w-full", "border-b", "bg-transparent", "pl-4", "pr-12", "text-body"]) expect(classes).toContain(c);
+    for (const c of ["h-11", "w-full", "border-b", "bg-transparent", "pl-4", "pr-12"]) expect(classes).toContain(c);
     expect(classes).not.toContain("outline-none");
+  });
+
+  it("is 16 px on a phone and text-body from md, so iOS does not zoom into the field (as the input and the textarea are)", () => {
+    const classes = classesOfTag(inputTag(panel()));
+    expect(classes).toContain("text-base");
+    expect(classes).toContain("md:text-body");
+    expect(classes).not.toContain("text-body");
   });
 
   it("groups the rows under their names, in the order pages, applications, customers, users", () => {
@@ -643,6 +650,11 @@ describe("the dialog at 360 px", () => {
     expect(tag).toContain("aria-describedby={undefined}");
   });
 
+  it("grows in place, with no slide: it asks the dialog for the zoom, so no slide-in-from or slide-out-to class reaches it", () => {
+    expect(tag).toContain('motion="zoom"');
+    expect(tag).not.toMatch(/slide-(?:in|out)/);
+  });
+
   it("has a title for those who cannot see the panel, from the same word as the trigger's name", () => {
     expect(text).toMatch(/<DialogTitle className="sr-only">\{m\.shell\.search\.label\}<\/DialogTitle>/);
   });
@@ -675,7 +687,8 @@ describe("SearchTrigger", () => {
     expect(classes).toEqual(expect.arrayContaining(["flex", "h-8.5", "w-full", "items-center", "gap-2", "px-2.5", "text-body"]));
     expect(h).toContain(`>${en.shell.search.placeholder}</span>`);
     expect(spanClasses(h, en.shell.search.placeholder)).not.toContain("hidden");
-    expect(h).toMatch(/<span [^>]*class="[^"]*\bml-auto\b[^"]*\binline-flex\b[^"]*"[^>]*><kbd/);
+    // The chip is the keyboard's: a phone has none, and in the drawer the field is narrow, so both variants hide it below sm.
+    expect(h).toMatch(/<span [^>]*class="[^"]*\bml-auto\b[^"]*\bhidden\b[^"]*\bsm:inline-flex\b[^"]*"[^>]*><kbd/);
   });
 
   it("the compact trigger is the customer's: an icon below sm, a 280 px field from sm, the placeholder and the Kbd hidden on a phone", () => {
@@ -1261,7 +1274,8 @@ describe("the search's files", () => {
   const FILES = ["components/layout/search-index.ts", "components/layout/search.tsx", "components/layout/admin-search.tsx", "components/customer/customer-search.tsx"];
 
   it.each(FILES)("%s names no off-scale size, no shadow, no outline-none and no dark: class", (file) => {
-    const text = source(file);
+    // The one 16 px class is the field's, which is `text-base md:text-body` so a phone does not zoom into it (pinned above).
+    const text = source(file).replace("text-base md:text-body", "");
     expect(text).not.toMatch(TEXT_SIZE);
     expect(text).not.toMatch(SHADOW);
     expect(text).not.toContain("outline-none");
