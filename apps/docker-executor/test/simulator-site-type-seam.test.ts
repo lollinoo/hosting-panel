@@ -73,12 +73,14 @@ describe("simulator with a test site type", () => {
 
   it("answers in its own working directory in the terminal", async () => {
     const sim = await testType();
-    await sim.openTerminal({ sessionId: SESSION, siteId: "site_t1", serviceInstanceId: SVC });
+    await sim.openTerminal({ sessionId: SESSION, siteId: "site_t1", serviceInstanceId: SVC, promptName: "shop" });
     const first = await sim.readTerminal({ sessionId: SESSION, cursor: 0 });
-    expect(first.output).toBe("/srv/public $ ");
+    // A type that names no user has a prompt that starts at the name (ADR-0046).
+    const prompt = "\x1b[32mshop\x1b[0m:\x1b[34m/srv/public\x1b[0m$ ";
+    expect(first.output).toBe(prompt);
     await sim.writeTerminal({ sessionId: SESSION, input: "id\r" });
     const id = await sim.readTerminal({ sessionId: SESSION, cursor: first.cursor });
-    expect(id.output).toBe("id\r\nuid=1000 gid=1000 groups=1000\r\n/srv/public $ ");
+    expect(id.output).toBe(`id\r\nuid=1000 gid=1000 groups=1000\r\n${prompt}`);
   });
 });
 
@@ -89,7 +91,7 @@ describe("simulator with the default registry", () => {
     expect((await sim.siteFiles({ serviceInstanceId: SVC, siteType: "wordpress", op: "import.stat" })).remains).toBe(false);
     const unknown = { serviceInstanceId: SVC, siteType: "teststatic", op: "list", path: "" } as never;
     expect(await code(sim.siteFiles(unknown))).toBe("VALIDATION_ERROR");
-    const term = { sessionId: SESSION, siteId: "site_t1", serviceInstanceId: SVC, siteType: "teststatic" } as never;
+    const term = { sessionId: SESSION, siteId: "site_t1", serviceInstanceId: SVC, siteType: "teststatic", promptName: "shop" } as never;
     expect(await code(sim.openTerminal(term))).toBe("VALIDATION_ERROR");
   });
 });

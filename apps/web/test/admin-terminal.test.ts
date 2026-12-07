@@ -31,7 +31,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/sites",
 }));
 
-import { emptyText, feed, type TerminalText } from "@/lib/terminal-text";
+import { emptyText, feed, lineText, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
 import {
   TERMINAL_PAGE_LOST_MS,
   classifyRead,
@@ -52,8 +52,11 @@ import TerminalPage from "@/app/admin/sites/[siteId]/terminal/page";
 import { SitesTable } from "@/components/admin/sites-table";
 
 const SID = `term_${"ab".repeat(16)}`;
+const SUBJECT = { user: "www-data", place: "wp-a.example.test" };
 const all = (chunks: string[], serverDropped = false): TerminalText =>
   chunks.reduce((s, c) => feed(s, c, serverDropped), emptyText());
+// The lines and the line in progress as plain text: colours are the business of terminal-colours.test.ts.
+const plain = (s: TerminalText) => ({ ...s, lines: s.lines.map(lineText), current: lineText(s.current) });
 const wrap = (m: Messages, child: ReactElement) =>
   renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: child }));
 
@@ -79,58 +82,58 @@ function withHooks<P>(C: (p: P) => ReactNode, props: P, refs: Record<number, { c
 
 describe("terminal-text feed", () => {
   it("CR LF ends a line, LF alone too, and CR then LF split across reads", () => {
-    expect(all(["a\r\nb"])).toMatchObject({ lines: ["a"], current: "b" });
-    expect(all(["a\nb"])).toMatchObject({ lines: ["a"], current: "b" });
-    expect(all(["a\r", "\nb"])).toMatchObject({ lines: ["a"], current: "b" });
+    expect(plain(all(["a\r\nb"]))).toMatchObject({ lines: ["a"], current: "b" });
+    expect(plain(all(["a\nb"]))).toMatchObject({ lines: ["a"], current: "b" });
+    expect(plain(all(["a\r", "\nb"]))).toMatchObject({ lines: ["a"], current: "b" });
   });
 
   it("a lone CR returns to the start and what follows overwrites (shorter overwrite keeps the old tail)", () => {
-    expect(all(["one\rtwo\r\n"]).lines).toEqual(["two"]);
-    expect(all(["Downloading\rDone\r\n"]).lines).toEqual(["Doneloading"]);
-    expect(all(["abc\r", "X"]).current).toBe("Xbc");
+    expect(plain(all(["one\rtwo\r\n"])).lines).toEqual(["two"]);
+    expect(plain(all(["Downloading\rDone\r\n"])).lines).toEqual(["Doneloading"]);
+    expect(plain(all(["abc\r", "X"])).current).toBe("Xbc");
   });
 
   it("backspace steps back one character and stops at the start", () => {
-    expect(all(["ab\bc\r\n"]).lines).toEqual(["ac"]);
-    expect(all(["\b\bx"]).current).toBe("x");
+    expect(plain(all(["ab\bc\r\n"])).lines).toEqual(["ac"]);
+    expect(plain(all(["\b\bx"])).current).toBe("x");
   });
 
   it("a tab goes to the next stop of eight", () => {
-    expect(all(["tab\tx"]).current).toBe("tab     x");
-    expect(all(["\tx"]).current).toBe(`${" ".repeat(8)}x`);
-    expect(all(["abcdefgh\tx"]).current).toBe(`abcdefgh${" ".repeat(8)}x`);
+    expect(plain(all(["tab\tx"])).current).toBe("tab     x");
+    expect(plain(all(["\tx"])).current).toBe(`${" ".repeat(8)}x`);
+    expect(plain(all(["abcdefgh\tx"])).current).toBe(`abcdefgh${" ".repeat(8)}x`);
   });
 
   it("drops the bell and every other control character", () => {
-    expect(all(["bell\x07\r\n"]).lines).toEqual(["bell"]);
-    expect(all(["a\x00\x01\x0e\x0f\x7fb"]).current).toBe("ab");
+    expect(plain(all(["bell\x07\r\n"])).lines).toEqual(["bell"]);
+    expect(plain(all(["a\x00\x01\x0e\x0f\x7fb"])).current).toBe("ab");
   });
 
   it("drops CSI, OSC, two-character escapes and the C1 set, also split across reads", () => {
-    expect(all(["\x1b[31mred\x1b[0m"]).current).toBe("red");
-    expect(all(["\x1b[3", "1mred"]).current).toBe("red");
-    expect(all(["x\x1b", "[0mY"]).current).toBe("xY");
-    expect(all(["\x1b[?2004h\x1b[2J\x1b[Hok"]).current).toBe("ok");
-    expect(all(["\x1b]0;title\x07ok"]).current).toBe("ok");
-    expect(all(["\x1b]0;t\x1b\\ok"]).current).toBe("ok");
-    expect(all(["\x1b]0;ti", "tle\x1b", "\\ok"]).current).toBe("ok");
-    expect(all(["\x1b(Bx\x1b7y\x1b8"]).current).toBe("xy");
-    expect(all(["a\u0085b"]).current).toBe("ab");
-    expect(all(["\u009b31mred"]).current).toBe("red");
-    expect(all(["\u009d0;t\u0007ok"]).current).toBe("ok");
+    expect(plain(all(["\x1b[31mred\x1b[0m"])).current).toBe("red");
+    expect(plain(all(["\x1b[3", "1mred"])).current).toBe("red");
+    expect(plain(all(["x\x1b", "[0mY"])).current).toBe("xY");
+    expect(plain(all(["\x1b[?2004h\x1b[2J\x1b[Hok"])).current).toBe("ok");
+    expect(plain(all(["\x1b]0;title\x07ok"])).current).toBe("ok");
+    expect(plain(all(["\x1b]0;t\x1b\\ok"])).current).toBe("ok");
+    expect(plain(all(["\x1b]0;ti", "tle\x1b", "\\ok"])).current).toBe("ok");
+    expect(plain(all(["\x1b(Bx\x1b7y\x1b8"])).current).toBe("xy");
+    expect(plain(all(["a\u0085b"])).current).toBe("ab");
+    expect(plain(all(["\u009b31mred"])).current).toBe("red");
+    expect(plain(all(["\u009d0;t\u0007ok"])).current).toBe("ok");
   });
 
   it("an OSC that does not end within 256 characters is dropped and the text after it shows", () => {
     const s = feed(emptyText(), `\x1b]0;${"x".repeat(300)}`);
     expect(s.pending.length).toBeLessThanOrEqual(256);
-    expect(feed(s, "\r\nnext\r\n").lines.at(-1)).toBe("next");
-    const split = all([`\x1b]0;${"x".repeat(200)}`, "x".repeat(200), "\r\nafter"]);
+    expect(plain(feed(s, "\r\nnext\r\n")).lines.at(-1)).toBe("next");
+    const split = plain(all([`\x1b]0;${"x".repeat(200)}`, "x".repeat(200), "\r\nafter"]));
     expect(split.current).toBe("after");
     expect(split.pending).toBe("");
   });
 
   it("wraps a line at 1000 characters", () => {
-    const s = all(["a".repeat(1001)]);
+    const s = plain(all(["a".repeat(1001)]));
     expect(s.lines).toEqual(["a".repeat(1000)]);
     expect(s.current).toBe("a");
   });
@@ -138,11 +141,12 @@ describe("terminal-text feed", () => {
   it("keeps the last 2000 lines, says so, and gives each line a stable key", () => {
     const s = all([Array.from({ length: 2005 }, (_, i) => `${i}\r\n`).join("")]);
     expect(s.lines).toHaveLength(2000);
-    expect(s.lines[0]).toBe("5");
+    expect(lineText(s.lines[0]!)).toBe("5");
     expect(s.base).toBe(5);
     expect(s.dropped).toBe(true);
     const next = feed(s, "more\r\n");
-    expect(next.base + next.lines.indexOf("6")).toBe(s.base + s.lines.indexOf("6"));
+    const at = (t: TerminalText) => t.base + t.lines.findIndex((l) => lineText(l) === "6");
+    expect(at(next)).toBe(at(s));
   });
 
   it("ORs the server's dropped flag and never clears it", () => {
@@ -160,12 +164,12 @@ describe("terminal-text feed", () => {
   });
 
   it("drops the characters that change text direction, also at the edge of a read; Arabic and Hebrew stay", () => {
-    expect(all(["a\u202Eb\u2066c\r\n"]).lines[0]).toBe("abc");
+    expect(plain(all(["a\u202Eb\u2066c\r\n"])).lines[0]).toBe("abc");
     for (const ch of Array.from("\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u200E\u200F\u061C")) {
-      expect(all([`x${ch}y`]).current, ch).toBe("xy");
-      expect(all([`x${ch}`, `${ch}y`]).current, ch).toBe("xy");
+      expect(plain(all([`x${ch}y`])).current, ch).toBe("xy");
+      expect(plain(all([`x${ch}`, `${ch}y`])).current, ch).toBe("xy");
     }
-    expect(all(["مرحبا שלום\r\n"]).lines).toEqual(["مرحبا שלום"]);
+    expect(plain(all(["مرحبا שלום\r\n"])).lines).toEqual(["مرحبا שלום"]);
   });
 
   it("a read that adds nothing returns the same object", () => {
@@ -175,18 +179,18 @@ describe("terminal-text feed", () => {
   });
 
   it("keeps markup as text", () => {
-    expect(all(["<script>alert(1)</script>\r\n"]).lines).toEqual(["<script>alert(1)</script>"]);
+    expect(plain(all(["<script>alert(1)</script>\r\n"])).lines).toEqual(["<script>alert(1)</script>"]);
   });
 
   it("reads the shapes of the captured session", () => {
-    expect(all(["/var/www/html $ "]).current).toBe("/var/www/html $ ");
-    const id = all(["/var/www/html $ ", "id\r\nuid=33(www-data) gid=33(www-data) groups=33(www-data)\r\n/var/www/html $ "]);
+    expect(plain(all(["/var/www/html $ "])).current).toBe("/var/www/html $ ");
+    const id = plain(all(["/var/www/html $ ", "id\r\nuid=33(www-data) gid=33(www-data) groups=33(www-data)\r\n/var/www/html $ "]));
     expect(id.lines).toEqual(["/var/www/html $ id", "uid=33(www-data) gid=33(www-data) groups=33(www-data)"]);
     expect(id.current).toBe("/var/www/html $ ");
-    expect(all(["sleep 100\r\n", "^C\r\n/var/www/html $ "]).lines).toEqual(["sleep 100", "^C"]);
-    expect(all(["\u001b[31mred\u001b[0m \u001b[1mbold\u001b[0m\r\n"]).lines).toEqual(["red bold"]);
-    expect(all(["index.php\t wp-blog-header.php\r\n"]).lines).toEqual(["index.php        wp-blog-header.php"]);
-    expect(all(["città €\r\n"]).lines).toEqual(["città €"]);
+    expect(plain(all(["sleep 100\r\n", "^C\r\n/var/www/html $ "])).lines).toEqual(["sleep 100", "^C"]);
+    expect(plain(all(["\u001b[31mred\u001b[0m \u001b[1mbold\u001b[0m\r\n"])).lines).toEqual(["red bold"]);
+    expect(plain(all(["index.php\t wp-blog-header.php\r\n"])).lines).toEqual(["index.php        wp-blog-header.php"]);
+    expect(plain(all(["città €\r\n"])).lines).toEqual(["città €"]);
   });
 });
 
@@ -507,7 +511,7 @@ describe("terminal page and console", () => {
     const win = Object.assign(new EventTarget(), { location: { reload } });
     vi.stubGlobal("window", win);
     try {
-      const cleanup = withHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }).effects[0]!();
+      const cleanup = withHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }).effects[0]!();
       const show = (persisted: boolean) => win.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
       show(false);
       expect(reload).not.toHaveBeenCalled();
@@ -563,11 +567,44 @@ describe("terminal page and console", () => {
     expect(html).toContain("&lt;b&gt;bold&lt;/b&gt; $ ");
   });
 
+  it("each finished line is a memoised element keyed by its running number: a read leaves the old lines alone, whatever is dropped", () => {
+    const lineElements = (text: TerminalText) => {
+      const found: ReactElement<{ runs: unknown }>[] = [];
+      const walk = (node: unknown): void => {
+        if (Array.isArray(node)) return void node.forEach(walk);
+        if (!isValidElement(node)) return;
+        const props = node.props as { runs?: unknown; children?: unknown };
+        if (props.runs !== undefined) found.push(node as ReactElement<{ runs: unknown }>);
+        walk(props.children);
+      };
+      walk(withHooks(TerminalOutput, { text, label: "Output" }).tree);
+      return found;
+    };
+    const first = all([Array.from({ length: TERMINAL_LINES_KEPT + 3 }, (_, i) => `\x1b[3${String(i % 8)}m${String(i)}\x1b[0m\r\n`).join("")]);
+    const second = feed(first, "a\r\nb\r\n"); // two lines more, so the two oldest are dropped
+    const before = lineElements(first);
+    const after = lineElements(second);
+    expect(before).toHaveLength(TERMINAL_LINES_KEPT);
+    expect(after).toHaveLength(TERMINAL_LINES_KEPT);
+    // The key is the line's running number (the base of the kept text plus its place), never its place alone.
+    expect(before.map((e) => e.key).slice(0, 2)).toEqual(["3", "4"]);
+    expect(after.map((e) => e.key).slice(0, 2)).toEqual(["5", "6"]);
+    expect(new Set(after.map((e) => e.key)).size).toBe(TERMINAL_LINES_KEPT);
+    // A line both reads show has the same key and the very same runs, so the memo skips it.
+    const was = new Map(before.map((e) => [e.key, e.props.runs]));
+    const shared = after.filter((e) => was.has(e.key));
+    expect(shared).toHaveLength(TERMINAL_LINES_KEPT - 2);
+    for (const e of shared) expect(e.props.runs).toBe(was.get(e.key));
+    expect((before[0]!.type as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+  });
+
   it("the console starts on the code field with every sentence of the page, in both languages", () => {
     for (const m of [en, itMsgs] as Messages[]) {
-      const html = wrap(m, createElement(TerminalConsole, { siteId: "s1", csrfToken: "csrf" })).replaceAll("&#x27;", "'");
-      for (const s of [m.admin.terminal.intro, m.admin.terminal.limits, m.admin.terminal.codeOnce, m.admin.terminal.open, m.login.totp])
+      const html = wrap(m, createElement(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT })).replaceAll("&#x27;", "'");
+      for (const s of [m.admin.terminal.limits, m.admin.terminal.codeOnce, m.admin.terminal.open, m.login.totp, m.admin.terminal.hintKeys, m.admin.terminal.hintLine])
         expect(html).toContain(s);
+      // The intro is the page's, above the frame; the console no longer says it.
+      expect(html).not.toContain(m.admin.terminal.intro);
       expect(html).toContain('autoComplete="one-time-code"');
       expect(html).toContain('inputMode="numeric"');
       expect(html).not.toContain('role="log"');
@@ -579,10 +616,25 @@ describe("terminal page and console", () => {
     fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test" }], customers: [], certificateAlerts: [] });
     const el = await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) });
     expect(isValidElement(el)).toBe(true);
-    const html = wrap(en, el as ReactElement);
+    const html = wrap(en, el as ReactElement).replaceAll("&#x27;", "'");
     expect(html).toContain("Terminal: wp-a.example.test");
     expect(html).toContain('href="/admin/sites"');
     expect(html).toContain(en.admin.terminal.back);
+    // One intro sentence above the frame, then the frame named after the place in its title bar. The page names no user.
+    expect(html.indexOf(en.admin.terminal.intro)).toBeGreaterThan(-1);
+    expect(html.indexOf(en.admin.terminal.intro)).toBeLessThan(html.indexOf("<section"));
+    expect(html).toContain('<section aria-label="Terminal of wp-a.example.test"');
+    expect(html).toContain(">wp-a.example.test</span>");
+    expect(html).not.toContain("www-data");
+
+    // The place is the site's primary address when it has one: the name the prompt shows.
+    fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test", primaryDomain: "shop.example.com" }], customers: [], certificateAlerts: [] });
+    const named = wrap(en, (await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) })) as ReactElement);
+    expect(named).toContain("Terminal: shop.example.com");
+    expect(named).toContain('<section aria-label="Terminal of shop.example.com"');
+    expect(named).toContain(">shop.example.com</span>");
+    expect(named).not.toContain("wp-a.example.test");
+    fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test" }], customers: [], certificateAlerts: [] });
 
     notFound.mockImplementation(() => { throw new Error("NEXT_NOT_FOUND"); });
     await expect(TerminalPage({ params: Promise.resolve({ siteId: "s2" }) })).rejects.toThrow("NEXT_NOT_FOUND");

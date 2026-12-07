@@ -43,6 +43,8 @@ Da ogni riga, per il cliente e per l'amministratore, il pannello toglie i caratt
 
 ### T4 — Che cos'è il terminale di un componente
 
+**Emendato da `ADR-0046`:** la regola «di solo testo (`TERM=dumb`…)» qui sotto non vale più per il tipo di terminale, il prompt e i colori; il resto resta.
+
 È il terminale dei siti: una shell `/bin/sh` di solo testo (`TERM=dumb`, 24×80), riga per riga, con i pulsanti **Ctrl-C**, **Ctrl-D** e **Chiudi**, mostrata dalla stessa console. Cambia dove gira e come chi:
 
 - gira **dentro il container del componente**, quello che esiste già. Il pannello non lancia mai una shell sull'host e non avvia mai un container di servizio per questo;

@@ -3777,7 +3777,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       if (!summary || summary.Labels?.[MANAGED_DOCKER_LABELS.siteId] !== req.siteId) {
         throw new ExecutorCodedError("The site container is not running", "NOT_FOUND");
       }
-      return startDockerTerminal(this.execTarget, summary.Id, req.sessionId, sink, t);
+      return startDockerTerminal(this.execTarget, summary.Id, req.sessionId, sink, t, req.promptName);
     });
   }
 
@@ -3818,7 +3818,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   public async openAppStackTerminal(req: AppStackTerminalOpenIpcRequest): Promise<TerminalOpenResult> {
     return this.terminals.open(req, async (sink) => {
       const { id } = await this.appStackEngine.findAppStackComponentContainer(req);
-      return startAppStackTerminal(this.execTarget, id, req.sessionId, sink);
+      return startAppStackTerminal(this.execTarget, id, req.sessionId, sink, req.promptName);
     });
   }
 

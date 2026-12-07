@@ -158,7 +158,7 @@ async function terminalExec(): Promise<unknown> {
       : { statusCode: 500 },
   );
   const sink = { data: () => undefined, exit: () => undefined };
-  await startDockerTerminal(target, SITE_CONTAINER_ID, TERMINAL_SESSION, sink, WORDPRESS_EXECUTOR_SITE_TYPE).catch(() => undefined);
+  await startDockerTerminal(target, SITE_CONTAINER_ID, TERMINAL_SESSION, sink, WORDPRESS_EXECUTOR_SITE_TYPE, "shop.example.com").catch(() => undefined);
   return calls.find((c) => c.path.endsWith("/exec"));
 }
 

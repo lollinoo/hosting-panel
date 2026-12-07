@@ -6,6 +6,7 @@ import {
   AppStackTerminalOpenIpcRequestSchema,
   AppStackTerminalSessionRecordWireSchema,
   AppTerminalSessionDtoSchema,
+  TERMINAL_PROMPT_NAME_PATTERN,
   TerminalOpenIpcRequestSchema,
   TerminalSessionDtoSchema,
   TerminalSessionRecordWireSchema,
@@ -20,20 +21,36 @@ const STACK = "stk_0123456789abcdef01234567";
 const ORG = "org_1";
 
 describe("application terminal contract", () => {
-  it("the open request names the application, its customer and the component, and nothing else", () => {
-    const req = { sessionId: SESSION_ID, stackId: STACK, organizationId: ORG, componentKey: "web" };
+  it("the open request names the application, its customer, the component and the prompt's name, and nothing else", () => {
+    const req = { sessionId: SESSION_ID, stackId: STACK, organizationId: ORG, componentKey: "web", promptName: "web.shop-app" };
     expect(AppStackTerminalOpenIpcRequestSchema.safeParse(req).success).toBe(true);
     for (const extra of ["containerName", "user", "cmd", "workingDir", "siteId", "serviceInstanceId", "env"]) {
       expect(AppStackTerminalOpenIpcRequestSchema.safeParse({ ...req, [extra]: "x" }).success, extra).toBe(false);
     }
-    for (const key of ["sessionId", "stackId", "organizationId", "componentKey"] as const) {
+    for (const key of ["sessionId", "stackId", "organizationId", "componentKey", "promptName"] as const) {
       const { [key]: _gone, ...rest } = req;
       expect(AppStackTerminalOpenIpcRequestSchema.safeParse(rest).success, key).toBe(false);
     }
   });
 
+  it("refuses a prompt name the shell would expand or that has no length, for a component and for a site", () => {
+    const component = { sessionId: SESSION_ID, stackId: STACK, organizationId: ORG, componentKey: "web" };
+    const site = { sessionId: SESSION_ID, siteId: "site_1", serviceInstanceId: "svc_1" };
+    for (const promptName of ["", "a b", "$(id)", "`id`", "a;b", "a\nb", "a\\b", 'a"b', "caf\u00e8", "a".repeat(254), 7, null]) {
+      expect(AppStackTerminalOpenIpcRequestSchema.safeParse({ ...component, promptName }).success, String(promptName)).toBe(false);
+      expect(TerminalOpenIpcRequestSchema.safeParse({ ...site, promptName }).success, String(promptName)).toBe(false);
+    }
+    for (const promptName of ["a", "shop.example.com", "xn--caf-dma.example", "web.shop-app", "A-b.9", "a".repeat(253)]) {
+      expect(AppStackTerminalOpenIpcRequestSchema.safeParse({ ...component, promptName }).success, promptName).toBe(true);
+      expect(TerminalOpenIpcRequestSchema.safeParse({ ...site, promptName }).success, promptName).toBe(true);
+    }
+    expect(TERMINAL_PROMPT_NAME_PATTERN.source).toBe("^[A-Za-z0-9.-]{1,253}$");
+    // A newline at the end must not slip past the anchor.
+    expect(TERMINAL_PROMPT_NAME_PATTERN.test("a\n")).toBe(false);
+  });
+
   it("refuses an identifier that could leave the derived container name", () => {
-    const req = { sessionId: SESSION_ID, stackId: STACK, organizationId: ORG, componentKey: "web" };
+    const req = { sessionId: SESSION_ID, stackId: STACK, organizationId: ORG, componentKey: "web", promptName: "web.shop" };
     for (const stackId of ["", "Stk_1", "stk-1", "stk_1/../x", "stk_1 x", `s${"a".repeat(64)}`]) {
       expect(AppStackTerminalOpenIpcRequestSchema.safeParse({ ...req, stackId }).success, stackId).toBe(false);
     }
@@ -69,7 +86,7 @@ describe("application terminal contract", () => {
     expect(TerminalSessionsEnvelopeSchema.safeParse({ data: [{ ...app, ended: { reason: "executor_gone", at: AT } }] }).success).toBe(false);
     // The site record and the site request keep their keys.
     expect(Object.keys(TerminalSessionRecordWireSchema.shape)).toEqual(["sessionId", "siteId", "serviceInstanceId", "containerName", "openedAt", "ended"]);
-    expect(Object.keys(TerminalOpenIpcRequestSchema.shape)).toEqual(["sessionId", "siteId", "serviceInstanceId", "siteType"]);
+    expect(Object.keys(TerminalOpenIpcRequestSchema.shape)).toEqual(["sessionId", "siteId", "serviceInstanceId", "siteType", "promptName"]);
   });
 
   it("the administrator's page of one application carries components and no secret, parameter or plan", () => {

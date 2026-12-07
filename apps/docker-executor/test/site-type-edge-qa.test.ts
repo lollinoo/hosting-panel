@@ -230,7 +230,7 @@ async function terminalCalls(siteType: string | undefined): Promise<{ outcome: s
   });
   const sessionId = `term_${"e4".repeat(16)}`;
   cleanup.push(() => adapter.closeTerminal({ sessionId }).catch(() => undefined));
-  const req = { sessionId, siteId: "site_edge", serviceInstanceId: "svc_edge", ...(siteType === undefined ? {} : { siteType }) } as never;
+  const req = { sessionId, siteId: "site_edge", serviceInstanceId: "svc_edge", promptName: "edge", ...(siteType === undefined ? {} : { siteType }) } as never;
   const outcome = await code(adapter.openTerminal(req));
   return { outcome, paths: [...daemon.requestedPaths], execs: [...daemon.execBodies] };
 }
@@ -280,7 +280,7 @@ describe("D.2 every text the executor generates for the test type", () => {
         ? { statusCode: 200, body: { Name: "/hp_site_edge", State: { Running: true, StartedAt: "2026-11-17T08:00:00Z" }, ExecIDs: ["exec_edge"] } }
         : { statusCode: 500 };
     });
-    await startDockerTerminal(target, "ctr_edge_site", `term_${"5f".repeat(16)}`, { data: () => undefined, exit: () => undefined }, T).catch(() => undefined);
+    await startDockerTerminal(target, "ctr_edge_site", `term_${"5f".repeat(16)}`, { data: () => undefined, exit: () => undefined }, T, "edge").catch(() => undefined);
     await reapTerminalShells(target, T).catch(() => undefined);
     texts.push(calls.filter((c) => c.path.endsWith("/exec")));
 

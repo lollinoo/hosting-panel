@@ -6832,8 +6832,9 @@ paths:
       description: >-
         The shell is `/bin/sh` in the component's own running container, as the user that container runs as:
         the request names no user and no folder, so the shell has the capabilities, the mounts and the networks
-        the component has and no more. `TERM=dumb`; there is no terminal emulator, so full-screen programs do
-        not work. Every open needs a six-digit code from the caller's authenticator; a used code is refused
+        the component has and no more. The shell runs as `TERM=xterm` with a coloured prompt (`name:folder$`,
+        the name green and the folder blue); the page keeps the basic colours and nothing else, so full-screen
+        programs do not work. Every open needs a six-digit code from the caller's authenticator; a used code is refused
         until the next one. A missing, wrong or used code, an account with no authenticator or a locked account
         writes `admin.terminal.denied` (target = the application, organisation = its customer) and never
         reaches the executor. Limits are shared with the terminals of sites: at most one session per component
@@ -9775,8 +9776,9 @@ paths:
       operationId: openAdminTerminal
       summary: Open a text shell in a site's container (fresh authenticator code; audited as admin.terminal.open)
       description: >-
-        The shell runs as user 33:33 (the web server's user, never root) in `/var/www/html`, with
-        `TERM=dumb`; there is no terminal emulator, so full-screen programs do not work. Every open
+        The shell runs as user 33:33 (the web server's user, never root) in `/var/www/html`, as
+        `TERM=xterm` with a coloured prompt (`user@name:folder$`, the user and name green and the folder blue);
+        the page keeps the basic colours and nothing else, so full-screen programs do not work. Every open
         needs a six-digit code from the caller's authenticator; a used code is refused until the
         next one. A missing, wrong or used code, an account with no authenticator or a locked
         account writes `admin.terminal.denied` (organisation = the site's owner) and never reaches

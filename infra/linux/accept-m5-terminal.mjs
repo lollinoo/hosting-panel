@@ -31,7 +31,8 @@ const net = `${runPrefix}_net`;
 const box = (k) => ({ name: `${runPrefix}_${k}`, siteId: `${runPrefix}_${k}`, svc: `${runPrefix}_${k}_svc`, vol: `${runPrefix}_${k}_html` });
 const A = box("a");
 const B = box("b");
-const PROMPT = "/var/www/html $ ";
+/** What the page sends as `promptName` for a site: its primary address. */
+const PROMPT_NAME = "shop.example.com";
 
 const created = { containers: [], volumes: [], network: null };
 let tmpDir = null;
@@ -100,6 +101,24 @@ if (img.code !== 0) {
 const { DockerEngineSocketAdapter, ExecutorCodedError, buildHardenedContainerCreatePayload, restartContainerByName } =
   await load("apps/docker-executor/dist/index.js");
 const { createApprovedServiceSpec } = await load("packages/executor-contracts/dist/index.js");
+const { renderTerminalPrompt } = await load("apps/docker-executor/dist/terminal-prompt.js");
+
+/** The text of a stream without its escape sequences and without the \x01 and \x02 BusyBox's shell prints around a colour. */
+// eslint-disable-next-line no-control-regex -- the escape sequences are what the helper strips
+const stripped = (out) => out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x01\x02]/g, "");
+/** The text of the prompt the product sets (ADR-0046) for the site's user in its folder, the colours taken away. */
+const PROMPT = stripped(renderTerminalPrompt("www-data", PROMPT_NAME, "/var/www/html"));
+/** The colours of the prompt: user and name in green, the folder in blue (the check is on these codes, not on every byte). */
+const GREEN = "\x1b[32m";
+const BLUE = "\x1b[34m";
+const coloured = (out) => {
+  const green = out.lastIndexOf(GREEN);
+  return green !== -1 && out.indexOf(BLUE, green) !== -1;
+};
+/** The prompt is somewhere in the output, coloured. */
+const hasPrompt = (out) => stripped(out).includes(PROMPT) && coloured(out);
+/** The output ends with the prompt, coloured (the shell may ask where the cursor is after it: ESC[6n, taken away too). */
+const atPrompt = (out) => stripped(out).trimEnd().endsWith(PROMPT.trimEnd()) && coloured(out);
 const fmt = (err) => (err instanceof ExecutorCodedError ? `${err.code}: ${err.message}` : String(err?.message ?? err));
 
 /** Processes in A as 33:33: args lines, and how many carry a session mark. */
@@ -208,9 +227,9 @@ async function main() {
     });
 
     await step("2-a1-open-size-id", async () => {
-      const opened = await adapter.openTerminal({ sessionId: s1.id, siteId: A.siteId, serviceInstanceId: A.svc });
+      const opened = await adapter.openTerminal({ sessionId: s1.id, siteId: A.siteId, serviceInstanceId: A.svc, promptName: PROMPT_NAME });
       assert(opened.containerName === A.name, "containerName is A", opened.containerName);
-      await readUntil(adapter, s1, (o) => o.includes(PROMPT));
+      await readUntil(adapter, s1, hasPrompt);
       await adapter.writeTerminal({ sessionId: s1.id, input: "stty size\n" });
       await readUntil(adapter, s1, (o) => /\n24 80\r?\n/.test(o));
       await adapter.writeTerminal({ sessionId: s1.id, input: "id\n" });
@@ -228,7 +247,7 @@ async function main() {
       assert(seen, "a second exec sees sleep 300", "not seen");
       const mark = s1.out.length;
       await adapter.writeTerminal({ sessionId: s1.id, input: "\x03" });
-      await readUntil(adapter, s1, (o) => o.slice(mark).includes("^C") && o.trimEnd().endsWith(PROMPT.trimEnd()));
+      await readUntil(adapter, s1, (o) => o.slice(mark).includes("^C") && atPrompt(o));
       assert(!(await seenInA()).args.includes("sleep 300"), "sleep 300 is gone", "still running");
     });
 
@@ -260,7 +279,7 @@ async function main() {
     });
 
     await step("5-a4-idle", async () => {
-      s2Opened = await adapter.openTerminal({ sessionId: s2.id, siteId: A.siteId, serviceInstanceId: A.svc });
+      s2Opened = await adapter.openTerminal({ sessionId: s2.id, siteId: A.siteId, serviceInstanceId: A.svc, promptName: PROMPT_NAME });
       await sleep(IDLE_MS + 2_000);
       const rec = (await adapter.listTerminals()).find((r) => r.sessionId === s2.id);
       assert(rec?.ended?.reason === "idle", "s2 ended idle", JSON.stringify(rec));
@@ -282,8 +301,8 @@ async function main() {
 
     await step("6b-ctrl-d-shell_exited", async () => {
       const s4 = { id: sid(), cursor: 0, out: "" };
-      await adapter.openTerminal({ sessionId: s4.id, siteId: A.siteId, serviceInstanceId: A.svc });
-      await readUntil(adapter, s4, (o) => o.includes(PROMPT));
+      await adapter.openTerminal({ sessionId: s4.id, siteId: A.siteId, serviceInstanceId: A.svc, promptName: PROMPT_NAME });
+      await readUntil(adapter, s4, hasPrompt);
       await adapter.writeTerminal({ sessionId: s4.id, input: "sleep 304 &\n" });
       await readUntil(adapter, s4, () => true);
       await adapter.writeTerminal({ sessionId: s4.id, input: "\x04" });
@@ -300,8 +319,8 @@ async function main() {
     await step("7-a6-restart-ends-container_gone", async () => {
       before.a = await startedAt(A.name);
       before.b = await startedAt(B.name);
-      await adapter.openTerminal({ sessionId: s3.id, siteId: A.siteId, serviceInstanceId: A.svc });
-      await readUntil(adapter, s3, (o) => o.includes(PROMPT));
+      await adapter.openTerminal({ sessionId: s3.id, siteId: A.siteId, serviceInstanceId: A.svc, promptName: PROMPT_NAME });
+      await readUntil(adapter, s3, hasPrompt);
       const reading = readUntil(adapter, s3, () => false, 40_000); // keeps reading, so idle never ends s3
       before.result = await restartContainerByName(target, A.name, 5);
       const ended = await reading;

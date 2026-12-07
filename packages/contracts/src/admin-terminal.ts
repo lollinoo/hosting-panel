@@ -20,6 +20,9 @@ export const TERMINAL_DENIALS = ["code_missing", "code_wrong", "code_used", "loc
 const Iso = z.string().datetime({ offset: true });
 export const TERMINAL_SESSION_ID_PATTERN = /^term_[0-9a-f]{32}$/;
 export const TerminalSessionIdSchema = z.string().regex(TERMINAL_SESSION_ID_PATTERN);
+// The name before the path in the shell's prompt. The shell expands PS1, so nothing but these characters may reach it (ADR-0046).
+export const TERMINAL_PROMPT_NAME_PATTERN = /^[A-Za-z0-9.-]{1,253}$/;
+export const TerminalPromptNameSchema = z.string().regex(TERMINAL_PROMPT_NAME_PATTERN);
 
 export const OpenTerminalInputSchema = z.object({ code: z.string().regex(/^\d{6}$/) }).strict();
 export const WriteTerminalInputSchema = z.object({

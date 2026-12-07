@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TerminalSessionIdSchema } from "../admin-terminal.js";
+import { TerminalPromptNameSchema, TerminalSessionIdSchema } from "../admin-terminal.js";
 import type { ErrorCode } from "../errors.js";
 import { APP_STACK_IMAGE_LOOKUP_MAX_LENGTH, APP_STACK_IMAGE_LOOKUP_PATTERN, APP_STACK_PLAN_IMAGE_PATTERN } from "./images.js";
 import {
@@ -203,10 +203,14 @@ export const AppStackLogsIpcRequestSchema = AppStackRefIpcRequestSchema.extend({
   tail: z.number().int().min(1).max(APP_STACK_LOG_TAIL_MAX),
 }).strict();
 export type AppStackLogsIpcRequest = z.infer<typeof AppStackLogsIpcRequestSchema>;
-/** Opens a terminal in one component (ADR-0041): no container name, no user and no command; the executor derives and checks them. */
+/**
+ * Opens a terminal in one component (ADR-0041): no container name, no user and no command; the executor derives and checks them.
+ * The prompt's name is only what the shell prints before the path (ADR-0046).
+ */
 export const AppStackTerminalOpenIpcRequestSchema = AppStackRefIpcRequestSchema.extend({
   sessionId: TerminalSessionIdSchema,
   componentKey: AppStackKeySchema,
+  promptName: TerminalPromptNameSchema,
 }).strict();
 export type AppStackTerminalOpenIpcRequest = z.infer<typeof AppStackTerminalOpenIpcRequestSchema>;
 export const AppStackRouteWireSchema = z

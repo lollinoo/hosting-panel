@@ -12,6 +12,8 @@ import {
   dark,
   light,
   SHADCN_ALIASES,
+  terminal,
+  TERMINAL_PARTS,
   TOKEN_NAMES,
   type AccentKey,
 } from "@/theme/tokens";
@@ -179,6 +181,25 @@ describe("the generated token CSS", () => {
     }
   });
 
+  describe("the terminal palette (ADR-0046 C5)", () => {
+    const names = [...TERMINAL_PARTS, ...terminal.colours.map((_, n) => String(n))];
+    const value = (name: string): string => (name in terminal ? terminal[name as (typeof TERMINAL_PARTS)[number]] : terminal.colours[Number(name)]!);
+
+    it("is declared on :root, in the light group, with the values of tokens.ts", () => {
+      expect(names).toHaveLength(5 + 16);
+      for (const n of names) expect(rule(LIGHT).decls[`--hp-term-${n}`], n).toBe(value(n));
+    });
+
+    it("has no dark value and no accent value: no other rule declares it", () => {
+      const others = tokenRules().filter((r) => !(r.selector === LIGHT && r.media === undefined));
+      expect(others.filter((r) => Object.keys(r.decls).some((k) => k.startsWith("--hp-term-")))).toEqual([]);
+    });
+
+    it.each(names)("term-%s is a Tailwind colour", (n) => {
+      expect(tokenCss()).toContain(`--color-term-${n}: var(--hp-term-${n});`);
+    });
+  });
+
   it("follows the OS only inside the media query, with no script", () => {
     expect(tokenRules().filter((r) => r.selector.includes('"system"') && r.media !== "(prefers-color-scheme: dark)")).toEqual([]);
   });
@@ -297,8 +318,11 @@ describe("an element that sets data-theme and data-accent shows that pair, whate
   });
 
   it.each(every)("%s in the %s theme, on the page itself", (accent, theme) => {
+    // The terminal palette is the exception: it is declared for the page alone and has one value for both themes, so a
+    // box in the dark theme inherits it from the page instead of declaring it again.
+    const own = (decls: Record<string, string>) => Object.fromEntries(Object.entries(decls).filter(([prop]) => !prop.startsWith("--hp-term-")));
     const page = resolve({ theme, accent, root: true });
-    expect(page).toEqual(resolve({ theme, accent }));
+    expect(own(page)).toEqual(own(resolve({ theme, accent })));
   });
 
   it("holds for the page that follows the OS, which is the one place the choice depends on something else", () => {

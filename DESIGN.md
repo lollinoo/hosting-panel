@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3 and 4 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -35,6 +35,9 @@ Where each part lives:
 | Type scale and `cn` test | `apps/web/test/type-scale.test.ts` |
 | Raw-colour test | `apps/web/test/raw-colours.test.ts` |
 | Branding tests | `apps/web/test/branding-read.test.ts` (the read and its fallback), `branding-sign-in.test.ts`, `branding-page.test.ts` (the page, the form, the swatches and the preview) and `branding-bff.test.ts` (the route); the accent and the tab title in the layout are pinned by `root-layout.test.ts` |
+| Terminal palette (the one place its colours are written) | `terminal` and `TERMINAL_PARTS` in `apps/web/src/theme/tokens.ts` |
+| Terminal component | `apps/web/src/components/admin/terminal-console.tsx` |
+| Terminal tests | `apps/web/test/terminal-console-look.test.ts`, `apps/web/test/terminal-colours.test.ts` |
 
 ## Principles
 
@@ -320,7 +323,7 @@ Status: the radius and the border colour are built in step 1. The control height
 
 ## Components
 
-Status: built in step 2, except the terminal (step 5). Step 4 added `AuthFrame`, `BrandingForm` and `BrandingPreview` (see the table). Step 2 restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
+Status: built in step 2, and the terminal in step 5. Step 4 added `AuthFrame`, `BrandingForm` and `BrandingPreview` (see the table). Step 2 restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -344,7 +347,7 @@ Added:
 | AuthFrame | The ground of the pages a person sees before they reach the panel (`main`, centred, `bg-surface-2/30`), with `SignInHeader` (the panel's mark and name) above its children. Props: `children?`. See "Branding". | Built in step 4 |
 | BrandingForm | The Branding page's form: the name field, the accent as a radio group of swatches, the preview and the save button. Props: `csrfToken`, `initial`. See "Branding". | Built in step 4 |
 | BrandingPreview | The sample of the name and the accent in the light theme and in the dark one, in two boxes that each set `data-theme` and `data-accent` (see "Theme"). Props: `name`, `accent`. | Built in step 4 |
-| Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
+| Terminal | The shell session as a terminal: a frame with a title bar, a screen and a footer, drawn in the terminal palette. See "Terminal" and "The terminal palette". | Built in step 5 |
 
 ### Button
 
@@ -608,6 +611,20 @@ A dropdown menu lists the actions of one thing, such as the row actions of a tab
 - **Radius.** The content is `rounded-lg`, like the select's content and every panel. The items are `rounded-md`, so they sit inside it with their own softer corner, and nothing in the file is `rounded-sm`.
 - **Text.** The label is `text-label` with `font-medium` beside it, for the reason given under "Card". The shortcut is `text-caption` in `muted-2` and has no opacity on top, because an opacity would thin it below 4.5:1.
 - **The shadow** is `shadow-md` on the content and on the sub-content, and nowhere else in the file.
+
+### Terminal
+
+`apps/web/src/components/admin/terminal-console.tsx` holds `TerminalConsole`, which both terminal pages mount (the site's and an application component's), `TerminalOutput`, the screen, and `runClass`, which gives a run its class. `apps/web/test/terminal-console-look.test.ts` pins the look; `apps/web/test/admin-terminal.test.ts` and `apps/web/test/m5c-web-qa.test.ts` pin what it does. The colours are the terminal palette (see "The terminal palette") and nothing else: the frame does not follow the theme or the accent.
+
+- **Frame.** One `section`, named "Terminal of {place}", with everything inside it: the title bar, the screen, the code form and the footer. `scheme-dark rounded-lg border border-term-border bg-term-ground font-mono text-[13.5px] leading-[1.55] text-term-text`, so its radius is the panels' 8 px, its type is monospace (which the terminal is allowed, see "Principles") at 13.5 px with a line height of 1.55, and its scrollbars are dark in both themes (`scheme-dark` sets `color-scheme`, which the page's theme would otherwise decide). The page puts one sentence of introduction above the frame, and the frame never repeats it.
+- **Title bar.** `bg-term-chrome` over a `border-term-border` edge, and it wraps. From the left: the state, a 8 px dot and a word, which is a `role="status"`; who and where, `{user} in {place}` when a page gives the user and the place alone when it does not (neither terminal page does today: the shell's user is the site type's to say, and the prompt on the screen names it); then, pushed to the right, the time the session ends and three buttons. The state is green when connected, yellow when reconnecting, and dim for "Not connected" and for "Ended": the word says which, and the dot never carries the state by itself. The end time and the buttons exist only while the session is open: Ctrl-C and Ctrl-D in the terminal's text colour, Close session in red (`term-1`). They are 26 px tall with a 5 px radius and a `term-border` edge, and they are plain `button` elements, not the shared `Button`: its colours follow the theme, and these must not.
+- **Screen.** `bg-term-ground`, 24 em tall (36 em from `lg`) and never taller than 70 % of the viewport, scrolling on its own and staying at the end unless the visitor scrolled up. The finished lines are a polite `log`; the line in progress and what is being typed are outside it, so a screen reader is not told every keystroke. The first line says when the session began and when it ends by itself, in the dim colour. A line is a row of at most 64 runs (past that, more characters join the last run in its style, so a program that changes colour at every character cannot make a span for each), drawn by a memoised `TerminalLine` keyed by its running number, so a read draws only the lines it adds. A run is a `span` whose class comes from a fixed list of 16 `text-term-<n>` literals, `text-term-dim` for dim and `font-bold` for bold. A class is never built from what the shell printed, because Tailwind finds a class only where it is written in full, and because nothing the shell prints may choose one.
+- **Mirror and cursor.** What is typed and not yet sent is drawn after the prompt as text, with the cursor over the character at the caret: a solid block in the terminal's text colour with the ground colour on it, or a space at the end of the line. It blinks while the input has focus, on for half of 1.1 s and off for the other half, in one step with no fade. Without focus it is a one-pixel outline of the same colour and does not blink. The mirror is `aria-hidden`: the real input is what a screen reader and a phone's keyboard meet. That input is visually hidden but not removed, is 16 px so a phone does not zoom in when it takes focus, follows the caret through `onChange` and `onSelect`, and gets focus on a click on the screen unless the click ended a selection, which is for copying. Enter sends the line, so there is no Send button; the form around the input is what an Android keyboard's Go key submits.
+- **Footer.** A bar like the title bar: `bg-term-chrome` under a `border-term-border` edge, in the dim colour at 12 px. It holds the hints (Enter, Ctrl-C and Ctrl-D, one line at a time), and the same place shows a refusal or a failure in their stead, red and as an `alert`: a code that was wrong, a line that was not sent, and the sentence that says why the session ended. The input names the hints in `aria-describedby` only while they are there. Before a session, the code field, its hint and its button sit in the frame under the screen, in the same palette, and the frame's limits sentence sits above them.
+- **Focus.** The frame has a 2 px `term-4` outline, drawn inside its edge (`-outline-offset-2`, so it lies on the title bar, the footer and the ground and never on the page, where in the light theme `term-4` is 1.93:1), whenever focus is anywhere inside it (`focus-within`); the three buttons, the code field and its button each have their own 2 px `term-4` outline under `focus-visible`. The screen takes the keyboard (`tabindex="0"`) so it can be scrolled, and has no outline of its own: the frame's is the one the visitor sees. The screen is `relative`, so a browser paints it after that outline, and it stands `mx-px`, 1 px in from each side of the frame, so its ground does not cover the ring's inner pixel there: the frame's own ground, the same colour, shows in the gap and the ring stays 2 px wide.
+- **Reduced motion.** The blink is `animate-term-blink` with `motion-reduce:animate-none`, so under `prefers-reduced-motion` the cursor is a steady block. The keyframes are `term-blink` in `globals.css`, which turns the opacity off at half time and fades nothing. Nothing else in the frame moves or transitions.
+- **Colours kept.** The reset, bold, dim, and the 8 normal and 8 bright foreground colours. A background colour, a 256-colour or true-colour code is dropped and the text it applies to stays, in the colour it had. Dim takes the dim colour over whatever colour the text has; bold is a weight and never changes a colour.
+- **At 360 px.** The title bar wraps: the state and the place come first, and the end time and the buttons drop to the next line, the buttons wrapping among themselves. The place breaks anywhere (`break-all`) so a long address never widens the frame. The screen's lines wrap (`whitespace-pre-wrap break-all`) and its width is the page's, so there is no horizontal scroll; the code form is at most `max-w-sm`.
 
 ## Page parts
 
@@ -969,20 +986,33 @@ The `apps/web/src/theme/` folder is skipped because it is where the values are w
 
 ## The terminal palette
 
-Status: planned, completed by the terminal step (step 5). The step also adds the ADR for the shell change and the page.
+Status: built in step 5. ADR 0046 (`docs/architecture/adr/0046-terminal-colours-and-prompt.md`) records the change to the shell (the prompt, `TERM=xterm`, which sequences the page keeps).
 
-The terminal has one palette in both themes. It is not a theme token. These values are fixed by the design:
+The terminal has one palette in both themes. It is not a theme token: it has no light and dark value, and no accent changes it, because a terminal looks like a terminal whatever the panel around it is set to. The values are written in one place, `terminal` in `apps/web/src/theme/tokens.ts`, and `token-css.ts` turns them into CSS variables in the light group's rule (`:root, [data-theme="light"]`, which holds the page; `--hp-term-<part>`, under no dark or accent rule, so a box in a dark page takes them from the page) and into Tailwind colours (`--color-term-<part>`). A component uses them as `bg-term-ground`, `text-term-2` and the like. The raw-colour test sees no raw colour in the console.
 
-| Part | Value |
-|---|---|
-| Ground | `#0A0D12` |
-| Chrome | `#12161D` |
-| Border | `#232A36` |
-| Text | `#D7DEE8` |
-| Dim | `#7D8798` |
-| Green | `#5BE0A4` |
-| Blue | `#8AB4FF` |
-| Yellow | `#F4BC5B` |
-| Red | `#FF8A8A` |
+| Part | Class | Value |
+|---|---|---|
+| Ground | `bg-term-ground` | `#0A0D12` |
+| Chrome (the title bar, the footer, the code field) | `bg-term-chrome` | `#12161D` |
+| Border | `border-term-border` | `#232A36` |
+| Text | `text-term-text` | `#D7DEE8` |
+| Dim | `text-term-dim` | `#7D8798` |
 
-The remaining basic colours are chosen to the same contrast, and the terminal step adds them here. It also decides where these values live in the code and records that here. Radius is 8 px, like panels. The output keeps the basic colour codes (reset, bold, dim, and the 8 normal and 8 bright foreground colours) drawn in this palette. Background, 256-colour and true-colour codes are dropped, and the text they apply to stays.
+The 16 colours are the basic foreground colours of a terminal, `term-0` to `term-15`, in the order of the SGR codes: `30` to `37` for the normal ones and `90` to `97` for the bright ones. Green, blue, yellow and red are the design's; the others are chosen to the same contrast.
+
+| Number | Name | Value | Number | Name | Value |
+|---|---|---|---|---|---|
+| `term-0` | Black | `#8A93A3` | `term-8` | Bright black | `#A3ACBB` |
+| `term-1` | Red | `#FF8A8A` | `term-9` | Bright red | `#FFB3B3` |
+| `term-2` | Green | `#5BE0A4` | `term-10` | Bright green | `#8EF0C4` |
+| `term-3` | Yellow | `#F4BC5B` | `term-11` | Bright yellow | `#FFD88A` |
+| `term-4` | Blue | `#8AB4FF` | `term-12` | Bright blue | `#B3CEFF` |
+| `term-5` | Magenta | `#E0A1F7` | `term-13` | Bright magenta | `#F0C4FF` |
+| `term-6` | Cyan | `#6FD8E8` | `term-14` | Bright cyan | `#A6EEF7` |
+| `term-7` | White | `#D7DEE8` | `term-15` | Bright white | `#F5F8FC` |
+
+- **Black is a grey.** A black on this ground would not be seen, so `term-0` is a mid grey and `term-8` a lighter one. A program that prints in black is read, which is what the program meant.
+- **Contrast.** Every colour, and the text and the dim, holds 4.5:1 on the ground and on the chrome, and each bright hue (`term-9` to `term-14`) is never less contrasted than its normal one. `apps/web/test/theme-contrast.test.ts` holds this, once, because there is one palette. When a pair fails, change the value, not the test.
+- **The dim rule.** Dim (SGR `2`) is drawn in `term-dim` over any colour the text has, and bold is a weight. So a dim green is dim, not green; this keeps dim text to a contrast that was measured.
+- **What the page keeps.** Reset, bold, dim, and the 16 foreground colours. A background colour, a 256-colour or true-colour code, and every other escape sequence (cursor, screen, title, position request) are dropped, and the text they apply to stays. Which sequences, and the limits that count shown characters and never escape bytes, are in ADR 0046 (C5).
+- **To change one.** Edit `terminal` in `tokens.ts`, regenerate the CSS as described in "How to change a token", keep the contrast test green, and update the tables here in the same pull request. Radius is 8 px, like panels.
