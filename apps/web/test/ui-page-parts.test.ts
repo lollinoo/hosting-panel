@@ -15,7 +15,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { TONES, type Tone } from "@/components/ui/status-pill";
 import { TaskTile } from "@/components/ui/task-tile";
-import { attrOf, classesOf, classesOfText, unescape } from "./markup-helpers";
+import { Toolbar } from "@/components/ui/toolbar";
+import { attrOf, classesOf, classesOfText, openingTag, unescape } from "./markup-helpers";
 
 const UI_DIR = path.resolve(__dirname, "../src/components/ui");
 const source = (file: string) => fs.readFileSync(path.join(UI_DIR, file), "utf-8");
@@ -458,5 +459,29 @@ describe("the page part files", () => {
 
   it.each(FILES)("%s is a server component: no client directive", (file) => {
     expect(source(file)).not.toMatch(/^\s*["']use client["']/m);
+  });
+});
+
+describe("Toolbar", () => {
+  const bar = (props: object = {}) => render(h(Toolbar, props, h("input", { "aria-label": "Search" }), h("button", null, "Filter")));
+
+  it("is a div that wraps its controls on one line, centred, 8 px apart", () => {
+    const list = classesOf(bar(), "div");
+    for (const token of ["flex", "flex-wrap", "items-center", "gap-2"]) expect(list, token).toContain(token);
+  });
+
+  it("has no role: a toolbar role would promise arrow-key moves between the controls, which it does not give", () => {
+    expect(openingTag(bar(), "div")).not.toContain("role=");
+  });
+
+  it("holds the controls as the caller wrote them, with a caller's class after its own", () => {
+    const markup = bar({ className: "mb-4" });
+    expect(markup).toContain('<button>Filter</button>');
+    expect(classesOf(markup, "div")).toContain("mb-4");
+    expect(classesOf(markup, "div")).toContain("flex-wrap");
+  });
+
+  it("sets no height of its own: the 34 px belongs to the controls", () => {
+    expect(source("toolbar.tsx")).not.toMatch(/(?<![\w-])(?:min-|max-)?h-/);
   });
 });
