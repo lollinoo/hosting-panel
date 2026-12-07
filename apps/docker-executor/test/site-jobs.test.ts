@@ -365,7 +365,9 @@ describe("buildSiteJobContainerPayload", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "hp-settle-"));
     cleanupTasks.push(() => rm(dir, { recursive: true, force: true }));
     const secret = path.join(dir, "secret");
-    const script = WORDPRESS_SETTLE_SCRIPT.replaceAll("/run/secrets/HP_DB_PASSWORD", secret)
+    // umask 022 is the default of a job container: the mode of the sed file must not depend on the umask of the test run.
+    const script = `umask 022\n${WORDPRESS_SETTLE_SCRIPT}`
+      .replaceAll("/run/secrets/HP_DB_PASSWORD", secret)
       .replaceAll("/var/www/html", dir)
       .replaceAll("/tmp/hp-db.sed", path.join(dir, "db.sed"));
     const run = () => execFileSync("sh", ["-c", script], { env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" });
@@ -382,6 +384,8 @@ describe("buildSiteJobContainerPayload", () => {
     run();
     run();
     expect(await readFile(path.join(dir, "wp-config.php"), "utf8")).toBe(cfg.replace(old, DB_PW));
+    // The sed script holds the site database password: owner only.
+    expect((await stat(path.join(dir, "db.sed"))).mode & 0o777).toBe(0o600);
     expect(buildSiteJobContainerPayload(wpJob("wordpress.settle", { resolvedSecrets: { HP_DB_PASSWORD: DB_PW } }), ctx).Env).not.toContain(DB_PW);
 
     const two = `${cfg}define( "DB_PASSWORD", "${old}" );\n`;

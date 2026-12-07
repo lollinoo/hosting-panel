@@ -371,14 +371,15 @@ exit($rc === "0" && !in_array("failed", array_column($out, "status"), true) ? 0 
 `;
 
 // Loads no site code: removes the marker a killed update leaves behind; given the site's database
-// password (a move, C1), writes it into wp-config.php. printf is a builtin: the secret never reaches argv.
+// password (a move, C1), writes it into wp-config.php. printf is a builtin: the secret never reaches argv, and the sed file that
+// holds it is owner only.
 export const WORDPRESS_SETTLE_SCRIPT = `set -eu
 rm -f /var/www/html/.maintenance
 [ -f /run/secrets/HP_DB_PASSWORD ] || exit 0
 ${DB_PASSWORD_CHECK}
 d="define( *['\\"]DB_PASSWORD['\\"] *, *['\\"][^'\\"]*['\\"] *)"
 [ "$(grep -c "$d" /var/www/html/wp-config.php)" -eq 1 ] || exit 20
-printf "s/%s/define( 'DB_PASSWORD', '%s' )/\\n" "$d" "$pw" > /tmp/hp-db.sed
+(umask 077; printf "s/%s/define( 'DB_PASSWORD', '%s' )/\\n" "$d" "$pw" > /tmp/hp-db.sed)
 sed -i -f /tmp/hp-db.sed /var/www/html/wp-config.php
 `;
 
