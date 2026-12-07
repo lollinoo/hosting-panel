@@ -80,7 +80,7 @@ export default async function AdminLogsPage({ searchParams }: { searchParams: Pr
             </FieldRow>
           </form>
           <p className="text-caption text-muted-foreground">{t.siteNote}</p>
-          {url ? <SiteLogs key={url} url={url} admin journal={source?.kind === "journal"} /> : <p className="text-sm text-muted-foreground">{t.choose}</p>}
+          {url ? <SiteLogs key={url} url={url} admin journal={source?.kind === "journal"} /> : <p className="text-body text-muted-foreground">{t.choose}</p>}
         </div>
       </Panel>
     </div>
