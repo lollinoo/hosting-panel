@@ -3,7 +3,7 @@
  * limits) are read from `SITE_TEMPLATE_MODULES`, never copied; this table adds only the rules the validator enforces.
  * It stays out of `SiteTypeDefinition`, which every layer reads and a boundary test scans.
  */
-import { SITE_TEMPLATE_MODULES, type SiteTypeKey } from "@hosting-panel/contracts";
+import { SITE_TEMPLATE_MODULES, type SiteTemplateModuleFacts, type SiteTypeKey } from "@hosting-panel/contracts";
 
 export interface SiteTemplateModulePolicy {
   readonly module: SiteTypeKey;
@@ -22,17 +22,24 @@ export interface SiteTemplateModulePolicy {
 const NEVER_MATCHES = /(?!)/;
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The module's runtime variant parameter and its options; the key is a module fact, so the console can name it. */
+const variantOf = (facts: SiteTemplateModuleFacts): SiteTemplateModulePolicy["variantParameter"] =>
+  facts.variantParameterKey === null ? null : { key: facts.variantParameterKey, options: facts.phpVersions };
+
 export const SITE_TEMPLATE_POLICIES: Readonly<Record<SiteTypeKey, SiteTemplateModulePolicy>> = {
   wordpress: {
     module: "wordpress",
-    variantParameter: { key: "php_version", options: SITE_TEMPLATE_MODULES.wordpress.phpVersions },
+    variantParameter: variantOf(SITE_TEMPLATE_MODULES.wordpress),
     image: {
       repository: "wordpress",
       // Three-component pin: `php8.4-apache`, `6.9-php8.4-apache` and `latest` float, so they are refused.
       tagPattern: (variant) =>
         variant === null ? NEVER_MATCHES : new RegExp(`^[0-9]+\\.[0-9]+\\.[0-9]+-php${escapeRegExp(variant)}-apache$`),
     },
-    limits: { minCpuMilli: 100, minMemoryBytes: 134217728n },
+    limits: {
+      minCpuMilli: SITE_TEMPLATE_MODULES.wordpress.minLimits.cpuMilli,
+      minMemoryBytes: BigInt(SITE_TEMPLATE_MODULES.wordpress.minLimits.memoryBytes),
+    },
     extraVolumes: false,
     phpSettings: true,
     maxCustomerParameters: 8,

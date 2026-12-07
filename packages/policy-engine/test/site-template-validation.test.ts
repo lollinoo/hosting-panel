@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_SERVICE_CPU_MILLI,
   SITE_TEMPLATE_ISSUE_CODES,
+  SITE_TEMPLATE_LIMITS,
   SITE_TEMPLATE_MODULES,
   SUPPORTED_PHP_VERSIONS,
   SiteTemplateSpecSchema,
@@ -8,6 +10,7 @@ import {
   resolveWordpressImage,
   type YamlValue,
 } from "@hosting-panel/contracts";
+import { ENV_MAX_ENTRIES } from "../src/site-template-env.js";
 import { HP_VARIABLE_MAX_LENGTH } from "../src/site-template-interpolation.js";
 import {
   SITE_TEMPLATE_MAX_ISSUES,
@@ -287,6 +290,53 @@ describe("the parameters", () => {
   });
 });
 
+describe("the caps the console names (#488)", () => {
+  const flags = (count: number) => Array.from({ length: count }, (_, i) => ({ key: `flag${i}`, label: "F", type: "boolean", default: true }));
+  const limits = (cpus: unknown): unknown => build([inService("deploy", "resources", "limits"), { cpus, memory: "512M" }]);
+  const cores = (milli: number): string => String(milli / 1000);
+
+  it("refuses one declared parameter over the contracts' cap and accepts the cap", () => {
+    const cap = SITE_TEMPLATE_LIMITS.declaredParameters;
+    expect(cap).toBe(16);
+    expect(specOf(build([["x-hp-parameters"], [phpParameter(), ...flags(cap - 1)]])).parameters).toHaveLength(cap);
+    const [issue] = errorsOf(build([["x-hp-parameters"], [phpParameter(), ...flags(cap)]]));
+    expect(issue).toMatchObject({ code: "PARAM_TOO_MANY", path: "x-hp-parameters" });
+    expect(issue?.message).toContain(String(cap));
+  });
+
+  it("refuses a label one character over the contracts' cap and accepts the cap", () => {
+    const cap = SITE_TEMPLATE_LIMITS.parameterLabel;
+    expect(cap).toBe(80);
+    expect(specOf(withParameter({ key: "b", label: "L".repeat(cap), type: "boolean", default: true })).parameters).toHaveLength(2);
+    expect(codesOf(withParameter({ key: "b", label: "L".repeat(cap + 1), type: "boolean", default: true }))).toEqual(["PARAM_LABEL_INVALID"]);
+  });
+
+  it("refuses one environment entry over the contracts' cap and accepts the cap", () => {
+    const cap = SITE_TEMPLATE_LIMITS.environment;
+    expect(cap).toBe(64);
+    expect(ENV_MAX_ENTRIES).toBe(cap);
+    const entries = (count: number) => Array.from({ length: count }, (_, i) => `WP_${i}=1`);
+    expect(specOf(build([inService("environment"), entries(cap)])).service.environment).toHaveLength(cap);
+    expect(codesOf(build([inService("environment"), entries(cap + 1)]))).toEqual(["ENV_TOO_MANY"]);
+  });
+
+  it("refuses CPU one step below the module's minimum and one above the ceiling, and accepts both ends", () => {
+    const minimum = SITE_TEMPLATE_MODULES.wordpress.minLimits.cpuMilli;
+    expect(minimum).toBe(100);
+    expect(MAX_SERVICE_CPU_MILLI).toBe(64_000);
+    expect(specOf(limits(cores(minimum))).service.limits?.cpuMilli).toBe(minimum);
+    expect(specOf(limits(cores(MAX_SERVICE_CPU_MILLI))).service.limits?.cpuMilli).toBe(MAX_SERVICE_CPU_MILLI);
+    expect(codesOf(limits(cores(minimum - 1)))).toEqual(["LIMIT_CPU_RANGE"]);
+    expect(codesOf(limits(cores(MAX_SERVICE_CPU_MILLI + 1)))).toEqual(["LIMIT_CPU_RANGE"]);
+  });
+
+  it("keeps the policy's minimums and the runtime key equal to the module facts", () => {
+    const module = SITE_TEMPLATE_MODULES.wordpress;
+    expect(module.variantParameterKey).toBe("php_version");
+    expect(module.minLimits).toEqual({ cpuMilli: 100, memoryBytes: "134217728" });
+  });
+});
+
 describe("the php_version parameter", () => {
   it.each<[string, Record<string, unknown> | typeof REMOVE, string]>([
     ["missing", REMOVE, "PHP_PARAM_MISSING"],
@@ -457,6 +507,15 @@ describe("positions", () => {
     expect(at("VOLUME_HOST_PATH")).toMatchObject({ path: "services.app.volumes[1]", line: 18 });
   });
 
+  it("carries the unknown variable's name on that issue, and on no other (#488)", () => {
+    const unknown = at("INTERP_UNKNOWN_VARIABLE");
+    expect(unknown.variable).toBe("nope");
+    expect(unknown.message).toContain("'nope'");
+    for (const issue of issues()) {
+      if (issue.code !== "INTERP_UNKNOWN_VARIABLE") expect(issue, issue.code).not.toHaveProperty("variable");
+    }
+  });
+
   it("returns the issues sorted by position", () => {
     const lines = issues().map((issue) => issue.line ?? 0);
     expect(lines).toEqual([...lines].sort((a, b) => a - b));
@@ -474,6 +533,31 @@ describe("positions", () => {
     const result = validateSiteTemplateSource(SOURCE.replace("x-hp-module: wordpress\n", ""), "wordpress");
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.errors).toContainEqual(expect.objectContaining({ code: "MODULE_MISSING", path: "" }));
+  });
+});
+
+describe("the unknown variable's name (#488)", () => {
+  const unknownOf = (value: string): SiteTemplateIssue[] =>
+    errorsOf(build([inService("environment"), { WP_X: value }])).filter((issue) => issue.code === "INTERP_UNKNOWN_VARIABLE");
+
+  it("is the name as the message shows it, one issue per variable", () => {
+    const issues = unknownOf("${first}-${second}");
+    expect(issues.map((issue) => issue.variable)).toEqual(["first", "second"]);
+    for (const issue of issues) expect(issue.message).toContain(`'${issue.variable}'`);
+  });
+
+  it("is clipped like the message, never longer than the message's own copy", () => {
+    const long = `a${"b".repeat(90)}`;
+    const [issue] = unknownOf(`\${${long}}`);
+    expect(issue?.variable).toHaveLength(64);
+    expect(issue?.variable).toBe(`${long.slice(0, 61)}...`);
+    expect(issue?.message).toContain(`'${issue?.variable}'`);
+  });
+
+  it("is absent from the other interpolation issues", () => {
+    const [issue] = errorsOf(build([inService("environment"), { WP_X: "${HP_MODULE_IMAGE}" }]));
+    expect(issue?.code).toBe("INTERP_MODULE_IMAGE_MISPLACED");
+    expect(issue).not.toHaveProperty("variable");
   });
 });
 
