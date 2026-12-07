@@ -16,8 +16,9 @@ const coloured = (code: number, text: string): string => `${OPEN}${ESC}[${String
  * $PWD stays text for the shell, which expands it once and never again.
  */
 export function terminalPrompt(user: string | null, name: string): string {
-  if (!TERMINAL_PROMPT_NAME_PATTERN.test(name)) throw new ExecutorCodedError("Invalid terminal prompt name", "VALIDATION_ERROR");
-  if (user !== null && !USER_PATTERN.test(user)) throw new ExecutorCodedError("Invalid terminal prompt user", "VALIDATION_ERROR");
+  // RegExp.test turns anything into text ("undefined" passes), and a caller in plain JS can send anything.
+  if (typeof name !== "string" || !TERMINAL_PROMPT_NAME_PATTERN.test(name)) throw new ExecutorCodedError("Invalid terminal prompt name", "VALIDATION_ERROR");
+  if (user !== null && (typeof user !== "string" || !USER_PATTERN.test(user))) throw new ExecutorCodedError("Invalid terminal prompt user", "VALIDATION_ERROR");
   return `${coloured(32, `${user === null ? "" : `${user}@`}${name}`)}:${coloured(34, "$PWD")}$ `;
 }
 

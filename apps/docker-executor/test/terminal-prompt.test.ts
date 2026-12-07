@@ -54,6 +54,20 @@ describe("terminalPrompt", () => {
     },
   );
 
+  // A direct caller in plain JS may leave the name out: RegExp.test(undefined) tests the text "undefined", which passes.
+  it.each([[undefined], [null], [42], [{}], [["a"]], [true]])("refuses a name that is not text: %j", (name) => {
+    expect(() => terminalPrompt(null, name as unknown as string)).toThrow(ExecutorCodedError);
+    try {
+      terminalPrompt(null, name as unknown as string);
+    } catch (err) {
+      expect((err as ExecutorCodedError).code).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it.each([[undefined], [42], [{}], [["www-data"]], [false]])("refuses a user that is neither text nor null: %j", (user) => {
+    expect(() => terminalPrompt(user as unknown as string, "shop")).toThrow(ExecutorCodedError);
+  });
+
   it("says nothing of what it refused", () => {
     try {
       terminalPrompt("www-data", "$(id)");
