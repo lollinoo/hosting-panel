@@ -9,7 +9,9 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
+import { attrOf, classesOf } from "./markup-helpers";
 
 const SHADOW = /(?<![\w-])(?:drop-|inset-)?shadow(?:-\[[^\]\s]+\]|-\w+)?(?![\w-])/;
 
@@ -231,5 +233,72 @@ describe("the select", () => {
   it("carries a shadow in the content only", () => {
     const hits = source.match(new RegExp(SHADOW.source, "g")) ?? [];
     expect(hits).toEqual(["shadow-md"]);
+  });
+});
+
+describe("the native select", () => {
+  const markup = (props: object = {}) =>
+    renderToStaticMarkup(createElement(NativeSelect, { id: "role", ...props }, createElement("option", { value: "a" }, "A"), createElement("option", { value: "b" }, "B")));
+  const field = () => classesOf(markup(), "select");
+
+  it("has the look of the input: the same edge, ground, text, height, focus recipe and states", () => {
+    const input = classes(renderToStaticMarkup(createElement(Input)));
+    const select = field();
+    for (const token of [
+      "h-8.5", "w-full", "rounded-md", "border", "border-input", "bg-surface", "text-foreground", "text-base", "md:text-body",
+      "aria-invalid:border-down", "disabled:cursor-not-allowed", "disabled:opacity-50", ...FIELD_FOCUS.split(" "),
+    ]) {
+      expect(select, token).toContain(token);
+      expect(input, `the input has ${token}`).toContain(token);
+    }
+    expect(select).not.toContain("bg-transparent");
+    expect(select.join(" ")).not.toMatch(SHADOW);
+    expect(select.join(" ")).not.toContain("outline-none");
+  });
+
+  it("draws its own arrow, so it takes the browser's away and leaves room for the arrow on the right", () => {
+    const select = field();
+    expect(select).toContain("appearance-none");
+    expect(select).toContain("pl-3");
+    expect(select).toContain("pr-8");
+  });
+
+  it("puts a 16 px chevron, muted, on the right of a relative wrapper, and it takes no click", () => {
+    const html = markup();
+    expect(classes(html)).toContain("relative");
+    const chevron = classesOf(html, "svg");
+    for (const token of ["pointer-events-none", "absolute", "right-2.5", "top-1/2", "-translate-y-1/2", "size-4", "text-muted-2"]) expect(chevron, token).toContain(token);
+    expect(html).toContain("lucide-chevron-down");
+    expect(attrOf(html, "svg", "aria-hidden")).toBe("true");
+  });
+
+  it("dims the arrow with the field when the field is disabled", () => {
+    expect(field()).toContain("peer");
+    expect(classesOf(markup(), "svg")).toContain("peer-disabled:opacity-50");
+  });
+
+  it("puts the caller's width on the wrapper and the caller's class on the select, which wins over the select's own", () => {
+    const html = markup({ wrapperClassName: "w-48", className: "h-10" });
+    expect(classes(html)).toContain("w-48");
+    expect(classesOf(html, "select")).not.toContain("w-48");
+    expect(classesOf(html, "select")).toContain("h-10");
+    expect(classesOf(html, "select")).not.toContain("h-8.5");
+  });
+
+  it("is a native select with the caller's options and attributes, so a label, a form and a screen reader work as they do", () => {
+    const html = markup({ name: "role", "aria-describedby": "role-help", disabled: true, defaultValue: "b" });
+    expect(attrOf(html, "select", "id")).toBe("role");
+    expect(attrOf(html, "select", "name")).toBe("role");
+    expect(attrOf(html, "select", "aria-describedby")).toBe("role-help");
+    expect(html).toMatch(/<select[^>]*\sdisabled/);
+    expect(html).toContain('<option value="a">A</option>');
+    expect(html).toMatch(/<option value="b" selected="">B<\/option>/);
+  });
+
+  it("names no colour of the palette and sets no text at text-sm", () => {
+    const source = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/native-select.tsx"), "utf-8");
+    expect(source).not.toMatch(/(?<![\w-])(?:[\w[\]&>:-]+:)*(?:bg|text|border)-(?:white|black|gray|slate|zinc|red|amber|blue|primary|destructive)\b/);
+    expect(source).not.toMatch(/(?<![\w-])text-(?:sm|xs)(?![\w-])/);
+    expect(source).not.toContain("dark:");
   });
 });
