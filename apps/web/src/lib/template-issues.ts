@@ -136,7 +136,7 @@ function memorySize(bytes: bigint): string {
 }
 
 /** The facts a sentence can be filled with for `module`; a fact the module does not have is absent, never empty. */
-function siteFacts(module: string | null | undefined, numberLocale: string): Readonly<Record<string, string>> {
+function siteFacts(module: string | null | undefined): Readonly<Record<string, string>> {
   // The PHP settings are the contracts' own list, whatever the module.
   const facts: Record<string, string> = { phpKeys: PHP_SETTING_KEYS.join(", ") };
   // Own keys only: `constructor` or `__proto__` is no module.
@@ -149,9 +149,9 @@ function siteFacts(module: string | null | undefined, numberLocale: string): Rea
     if (chosen.phpVersions.length > 0) facts.versions = chosen.phpVersions.join(", ");
     if (chosen.variantParameterKey !== null && chosen.variantParameterKey !== "") facts.variantKey = chosen.variantParameterKey;
     // The range is the module's smallest limit and the ceiling every module shares, so it needs a module to be named whole.
-    const cores = new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 3 });
-    facts.cpuMin = cores.format(chosen.minLimits.cpuMilli / 1000);
-    facts.cpuMax = cores.format(MAX_SERVICE_CPU_MILLI / 1000);
+    // vCPU written with a dot in every language, as a template's `cpus` takes it (a comma is a LIMIT_CPU_FORMAT).
+    facts.cpuMin = String(chosen.minLimits.cpuMilli / 1000);
+    facts.cpuMax = String(MAX_SERVICE_CPU_MILLI / 1000);
     facts.memoryMin = memorySize(BigInt(chosen.minLimits.memoryBytes));
     facts.memoryMax = memorySize(MAX_SERVICE_MEMORY_BYTES);
   }
@@ -170,7 +170,7 @@ export function siteIssueSentence(
 ): string | null {
   const template = templateOf(t.issues, code);
   if (template === null) return null;
-  const facts: Record<string, string> = { ...siteFacts(module, t.numberLocale) };
+  const facts: Record<string, string> = { ...siteFacts(module) };
   // The variable is text the administrator wrote: put in as it is, and never read again for a placeholder (`format` is one pass).
   if (typeof variable === "string" && variable !== "") facts.variable = variable;
   for (const [, name] of template.matchAll(/\{(\w+)\}/g)) {

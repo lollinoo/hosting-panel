@@ -216,18 +216,27 @@ describe("the site sentences that name a limit the check holds (#488)", () => {
     }
   });
 
-  it("name the CPU range in cores, formatted for the console's language", () => {
+  it("name the CPU range in vCPU written with a dot, as the template takes it, in both languages", () => {
     expect(wordpress.minLimits.cpuMilli).toBe(100);
     expect(MAX_SERVICE_CPU_MILLI).toBe(64_000);
     const italian = siteIssueSentence(itMsgs.admin.templates, "LIMIT_CPU_RANGE", "wordpress") ?? "";
     const english = siteIssueSentence(en.admin.templates, "LIMIT_CPU_RANGE", "wordpress") ?? "";
-    expect(italian).toContain("0,1");
-    expect(italian).toContain("64");
-    expect(italian).not.toContain("0.1");
-    expect(english).toContain("0.1");
-    expect(english).toContain("64");
-    expect(english).not.toContain("0,1");
-    expect(italian + english).not.toMatch(/[{}]/);
+    for (const text of [italian, english]) {
+      expect(text).toContain("0.1");
+      expect(text).toContain("64");
+      expect(text).toContain("vCPU");
+      expect(text).not.toContain("0,1");
+      expect(text).not.toMatch(/\bcores?\b/i);
+      expect(text).not.toMatch(/[{}]/);
+    }
+  });
+
+  it("write the Italian CPU range with the dot the template takes, never a decimal comma", () => {
+    const italian = siteIssueSentence(itMsgs.admin.templates, "LIMIT_CPU_RANGE", "wordpress") ?? "";
+    expect(italian).toContain("0.1");
+    expect(italian).toContain("vCPU");
+    expect(italian).not.toContain("0,1");
+    expect(italian).not.toContain("core");
   });
 
   it("name the memory range as the administrator writes it, from the module and the ceiling", () => {

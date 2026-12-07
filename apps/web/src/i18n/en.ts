@@ -2208,8 +2208,6 @@ export const en: Messages = {
       },
     },
     templates: {
-      // The locale a number in a sentence is written in: a core count is 0.1 in English and 0,1 in Italian.
-      numberLocale: "en-GB",
       title: "Templates",
       subtitle:
         "The templates applications are created from: WordPress and, when turned on, multi-service templates. Every content change creates a new version; existing applications keep theirs.",
@@ -2316,7 +2314,7 @@ export const en: Messages = {
         EXPOSE_INVALID: "Only the site's own port can be exposed: one entry, with no server port or protocol.",
         LIMIT_INCOMPLETE: "A 'deploy' block needs both 'resources.limits.cpus' and 'resources.limits.memory'.",
         LIMIT_CPU_FORMAT: "'cpus' is a decimal number with at most three decimals, such as '0.5'.",
-        LIMIT_CPU_RANGE: "'cpus' must be between {cpuMin} and {cpuMax} cores.",
+        LIMIT_CPU_RANGE: "'cpus' must be between {cpuMin} and {cpuMax} vCPU.",
         LIMIT_MEMORY_FORMAT: "'memory' is a whole number of bytes or a size such as '512M' or '1G'.",
         LIMIT_MEMORY_RANGE: "'memory' must be between {memoryMin} and {memoryMax}.",
         PARAM_TOO_MANY: "There are too many parameters: at most {parameters}. Remove some.",

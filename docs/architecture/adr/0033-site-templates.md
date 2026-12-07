@@ -57,7 +57,7 @@ Fatti del codice di cui l'ADR tiene conto:
 
 ### 2.5 Il validatore: il motore delle regole
 
-`validateSiteTemplateSource(source, module)` (`packages/policy-engine/src/site-template-validation.ts`) parte da un documento YAML e restituisce lo `SiteTemplateSpec` oppure **tutti** i problemi trovati (al massimo `SITE_TEMPLATE_MAX_ISSUES = 50`, ordinati per posizione), ciascuno con `code`, `path`, `line`, `column`. Non lancia e il messaggio non ripete mai il valore di una variabile d'ambiente. **È un elenco ammesso, non un elenco vietato:** ogni chiave non nominata è `KEY_UNKNOWN`, così una funzione di Compose che raggiunge l'host non passa solo perché è stata dimenticata. La radice ammette `x-hp-module`, `x-hp-parameters`, `x-hp-php`, `services`, `volumes`.
+`validateSiteTemplateSource(source, module)` (`packages/policy-engine/src/site-template-validation.ts`) parte da un documento YAML e restituisce lo `SiteTemplateSpec` oppure **tutti** i problemi trovati (al massimo `SITE_TEMPLATE_MAX_ISSUES = 50`, ordinati per posizione), ciascuno con `code`, `path`, `line`, `column` e, solo per `INTERP_UNKNOWN_VARIABLE`, `variable` (il nome come lo ritaglia il validatore, che la console mette nella frase senza mai leggere il messaggio). Non lancia e il messaggio non ripete mai il valore di una variabile d'ambiente. **È un elenco ammesso, non un elenco vietato:** ogni chiave non nominata è `KEY_UNKNOWN`, così una funzione di Compose che raggiunge l'host non passa solo perché è stata dimenticata. La radice ammette `x-hp-module`, `x-hp-parameters`, `x-hp-php`, `services`, `volumes`.
 
 Le famiglie di rifiuto:
 
@@ -115,7 +115,7 @@ Tutte le route dell'amministratore chiamano per prima `requireServerAdmin(…)` 
 | Route | Effetto | Audit |
 |---|---|---|
 | `GET /v1/admin/site-templates` | elenco (con i moduli e le loro versioni PHP, versione predefinita, siti per versione) | — |
-| `POST /v1/admin/site-templates/validate` | 200 con `valid`, errori con riga/colonna/percorso/codice, e `preview` (costruita dagli array dello spec, mai dalla `configuration`); non scrive nulla | — |
+| `POST /v1/admin/site-templates/validate` | 200 con `valid`, errori con riga/colonna/percorso/codice (e `variable`, opzionale, per `INTERP_UNKNOWN_VARIABLE`), e `preview` (costruita dagli array dello spec, mai dalla `configuration`); non scrive nulla | — |
 | `POST /v1/admin/site-templates` | 201, crea modello **disabilitato** con versione 1 predefinita; sorgente non valido → 400 con i dettagli | `admin.site_template.create` |
 | `GET /v1/admin/site-templates/:templateId` | dettaglio, versioni dalla più nuova | — |
 | `GET /v1/admin/site-templates/:templateId/versions/:versionId` | una versione con il `source` | — |

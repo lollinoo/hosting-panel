@@ -2233,8 +2233,6 @@ export const it = {
       },
     },
     templates: {
-      // The locale a number in a sentence is written in: a core count is 0.1 in English and 0,1 in Italian.
-      numberLocale: "it-IT",
       title: "Modelli",
       subtitle:
         "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio. Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
@@ -2341,7 +2339,7 @@ export const it = {
         EXPOSE_INVALID: "Si può esporre solo la porta propria del sito: una sola voce, senza porta del server né protocollo.",
         LIMIT_INCOMPLETE: "Un blocco «deploy» ha bisogno di «resources.limits.cpus» e di «resources.limits.memory».",
         LIMIT_CPU_FORMAT: "«cpus» è un numero decimale con al massimo tre decimali, per esempio «0.5».",
-        LIMIT_CPU_RANGE: "«cpus» deve valere tra {cpuMin} e {cpuMax} core.",
+        LIMIT_CPU_RANGE: "«cpus» deve valere tra {cpuMin} e {cpuMax} vCPU.",
         LIMIT_MEMORY_FORMAT: "«memory» è un numero intero di byte o una dimensione come «512M» o «1G».",
         LIMIT_MEMORY_RANGE: "«memory» deve valere tra {memoryMin} e {memoryMax}.",
         PARAM_TOO_MANY: "Ci sono troppi parametri: al massimo {parameters}. Togline qualcuno.",
