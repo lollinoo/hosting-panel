@@ -30,6 +30,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...args: unknown[]) => getRequestLocale(...args) }));
+vi.mock("@/lib/branding", () => ({ getBranding: async () => ({ name: "Studio Rossi", accent: "blue" }) }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -42,8 +43,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/templates/apps/new",
 }));
 
-import NewAppTemplatePage from "@/app/admin/templates/apps/new/page";
-import EditAppTemplatePage from "@/app/admin/templates/apps/[templateId]/edit/page";
+import NewAppTemplatePage, { generateMetadata as newMetadata } from "@/app/admin/templates/apps/new/page";
+import EditAppTemplatePage, { generateMetadata as editMetadata } from "@/app/admin/templates/apps/[templateId]/edit/page";
 import {
   AppIssueList,
   AppTemplateEditor,
@@ -359,6 +360,15 @@ describe("AppTemplateEditor", () => {
 
   it("create: a malformed slug is aria-invalid, a valid one enables the save", () => {
     expect(html(en, editor(CREATE, { 5: "A" }).tree)).toMatch(/id="app-template-slug"[^>]*aria-invalid="true"/);
+    // The rule is the help; a malformed slug shows it as the error, in its place and in the error colour.
+    const bad = html(en, editor(CREATE, { 5: "A" }).tree);
+    expect(bad).toMatch(new RegExp(`id="app-template-slug-error" class="[^"]*text-down[^"]*">${t.editor.slugHint}<`));
+    expect(bad).not.toContain('id="app-template-slug-hint"');
+    expect(bad.split(t.editor.slugHint)).toHaveLength(2);
+    const good = html(en, editor(CREATE, { 5: "notes" }).tree);
+    expect(good).toMatch(new RegExp(`id="app-template-slug-hint" class="[^"]*text-muted[^"]*">${t.editor.slugHint}<`));
+    expect(good).toMatch(/id="app-template-slug"[^>]*aria-describedby="app-template-slug-hint"/);
+    expect(good).not.toContain('id="app-template-slug-error"');
     const out = html(en, editor(CREATE, { 5: "notes" }).tree);
     expect(out).not.toContain('aria-invalid="true"');
     expect(out).not.toMatch(disabledButton(t.editor.saveCreate));
@@ -367,8 +377,10 @@ describe("AppTemplateEditor", () => {
   it("create: the slug of a built-in says it is taken before any request, and keeps the save off", () => {
     const out = html(en, editor(CREATE, { 5: "valkey" }).tree);
     expect(out).toMatch(/id="app-template-slug"[^>]*aria-invalid="true"/);
-    expect(out).toMatch(/id="app-template-slug"[^>]*aria-describedby="app-template-slug-hint app-template-slug-error"/);
-    expect(out).toMatch(new RegExp(`id="app-template-slug-error"[^>]*>${t.reasons.slug_taken}<`));
+    // The error takes the place of the help: the field points at it alone, and it is announced.
+    expect(out).toMatch(/id="app-template-slug"[^>]*aria-describedby="app-template-slug-error"/);
+    expect(out).toMatch(new RegExp(`id="app-template-slug-error"[^>]*><span role="alert">${t.reasons.slug_taken}</span><`));
+    expect(out).not.toContain('id="app-template-slug-hint"');
     expect(out).toMatch(disabledButton(t.editor.saveCreate));
   });
 
@@ -560,8 +572,10 @@ describe("AppTemplateEditor", () => {
     expect(router.push).not.toHaveBeenCalled();
     const out = html(en, editor(CREATE, { 2: t.reasons.slug_taken, 5: "notes" }).tree);
     expect(out).toMatch(/id="app-template-slug"[^>]*aria-invalid="true"/);
-    expect(out).toMatch(/id="app-template-slug"[^>]*aria-describedby="app-template-slug-hint app-template-slug-error"/);
-    expect(out).toMatch(new RegExp(`id="app-template-slug-error"[^>]*>${t.reasons.slug_taken}<`));
+    // The error takes the place of the help: the field points at it alone, and it is announced.
+    expect(out).toMatch(/id="app-template-slug"[^>]*aria-describedby="app-template-slug-error"/);
+    expect(out).toMatch(new RegExp(`id="app-template-slug-error"[^>]*><span role="alert">${t.reasons.slug_taken}</span><`));
+    expect(out).not.toContain('id="app-template-slug-hint"');
     expect(out.split(t.reasons.slug_taken)).toHaveLength(2);
 
     answer(VALID, [refusal(503, "SERVICE_UNAVAILABLE"), refusal(409, "ALREADY_EXISTS", "slug_taken")]);
@@ -698,6 +712,62 @@ const linkClick = (href = "/admin/templates") => ({
   stopPropagation: vi.fn(),
 });
 const unloadEvent = () => ({ preventDefault: vi.fn(), returnValue: undefined as unknown });
+
+describe("AppTemplateEditor: the form page layout (DESIGN.md, \"Form page\")", () => {
+  const out = (target: AppEditorTarget = VERSION, over: Record<number, unknown> = {}, m: Messages = en) => html(m, editor(target, over, m).tree);
+
+  it("is one column at the form width, with the sections 24 px apart", () => {
+    expect(out()).toMatch(/^<div class="max-w-3xl space-y-6">/);
+  });
+
+  it("puts the help and the status under the code editor, in the caption size, and the error colour only for a problem", () => {
+    const ok = out();
+    expect(ok.indexOf("<textarea")).toBeLessThan(ok.indexOf('id="app-template-source-hint"'));
+    expect(ok.indexOf('id="app-template-source-hint"')).toBeLessThan(ok.indexOf('id="app-template-source-status"'));
+    expect(ok).toMatch(/id="app-template-source-hint" class="mt-1.5 text-caption text-muted"/);
+    expect(ok).toMatch(/id="app-template-source-status" role="status" class="mt-1.5 text-caption text-muted"/);
+    expect(ok).toMatch(/<label class="[^"]*mb-1.5[^"]*" for="app-template-source"/);
+    const broken = out(VERSION, { 0: BROKEN });
+    expect(broken).toMatch(/id="app-template-source-status" role="status" class="mt-1.5 text-caption text-down"/);
+  });
+
+  it("ends with Validate, then the primary Save, and neither carries an icon", () => {
+    const form = out();
+    const validate = form.indexOf(`>${t.editor.validate}</button>`);
+    const save = form.indexOf(`>${t.editor.save}</button>`);
+    expect(validate).toBeGreaterThan(0);
+    expect(save).toBeGreaterThan(validate);
+    expect(form).not.toMatch(new RegExp(`<svg[^>]*>(?:(?!</button>).)*</svg>${t.editor.validate}`));
+    expect(form).not.toMatch(new RegExp(`<svg[^>]*>(?:(?!</button>).)*</svg>${t.editor.save}<`));
+  });
+
+  it("shows a valid verdict as an ok alert and one Panel each for the parameters and the preview, the table in the first", () => {
+    const form = out(VERSION, { 1: VALID });
+    expect(form).toMatch(new RegExp(`role="status" class="[^"]*border-ok/30[^"]*"[^>]*>(?:<[^>]+>)*${t.editor.valid}`));
+    expect(form).toMatch(new RegExp(`<h2[^>]*>${t.editor.parameters}</h2>`));
+    expect(form).toMatch(new RegExp(`<h2[^>]*>${t.editor.preview}</h2>`));
+    expect(form).not.toContain("<h3");
+    expect(form.indexOf(t.editor.parameters)).toBeLessThan(form.indexOf("<table"));
+    expect(form.indexOf("<table")).toBeLessThan(form.indexOf(t.editor.preview));
+    expect(form).toContain(t.editor.previewHint);
+  });
+
+  it("keeps the parameter table to its key and the customer's choice on a phone", () => {
+    const form = out(VERSION, { 1: VALID });
+    const head = (label: string) => form.match(new RegExp(`<th [^>]*class="([^"]*)"[^>]*>${label}</th>`))?.[1] ?? "";
+    expect(head(t.editor.paramKey)).not.toContain("hidden");
+    expect(head(t.editor.paramCustomer)).not.toContain("hidden");
+    expect(head(t.editor.paramLabel)).toContain("hidden sm:table-cell");
+    expect(head(t.editor.paramType)).toContain("hidden sm:table-cell");
+    expect(head(t.editor.paramDefault)).toContain("hidden md:table-cell");
+  });
+
+  it("shows an invalid verdict as a down alert with the issues, never as a heading", () => {
+    const form = out(VERSION, { 1: INVALID });
+    expect(form).toMatch(new RegExp(`role="alert" class="[^"]*border-down/30[^"]*"[^>]*>(?:<[^>]+>)*${t.editor.invalid}`));
+    expect(form).not.toContain("<h3");
+  });
+});
 
 describe("AppTemplateEditor: an edited source is not dropped without asking", () => {
   beforeEach(() => {
@@ -936,8 +1006,8 @@ describe("application template editor pages", () => {
     const out = await render(NewAppTemplatePage());
     expect(paths()).toEqual(["v1/me"]);
     expect(out).toMatch(new RegExp(`<h1[^>]*>${t.create}</h1>`));
-    expect(out).toContain('href="/admin/templates"');
-    expect(out).toContain(t.back);
+    // The page is the form's header and the form: no back link (the sidebar and the browser go back).
+    expect(out).not.toContain(t.back);
     expect(out).toContain('id="app-template-slug"');
     expect(out).toContain("# HCP-STACK/v1");
     expect(out).toContain(t.editor.syntaxOk);
@@ -949,8 +1019,7 @@ describe("application template editor pages", () => {
     expect(out).toMatch(/<h1[^>]*>Notes<\/h1>/);
     expect(out).toContain(format(t.versionLabel, { n: 2 }));
     expect(out).toContain(">notes<");
-    expect(out).toContain('href="/admin/templates"');
-    expect(out).toContain(t.back);
+    expect(out).not.toContain(t.back);
     expect(out).toContain("# notes v2");
     expect(out).toContain(t.editor.makeDefault);
     expect(out).not.toContain('id="app-template-slug"');
@@ -1045,11 +1114,39 @@ describe("application template editor pages", () => {
     expect(notFound).not.toHaveBeenCalled();
   });
 
+  it("a feature that is off, or a read that failed, still opens with the page's own header: the title, then the sentence", async () => {
+    route({ "v1/me": envelope({ platformCapabilities: { applicationTemplatesAvailable: false } }) });
+    const newOff = await render(NewAppTemplatePage());
+    expect(newOff).toMatch(new RegExp(`<h1[^>]*>${t.create}</h1>`));
+    expect(newOff.indexOf("</h1>")).toBeLessThan(newOff.indexOf(t.notAvailable));
+    expect(newOff).toMatch(new RegExp(`role="status"[^>]*>(?:<[^>]+>)*${t.notAvailable}`));
+    const editOff = await render(editPage());
+    expect(editOff).toMatch(new RegExp(`<h1[^>]*>${t.title}</h1>`));
+    expect(editOff.indexOf("</h1>")).toBeLessThan(editOff.indexOf(t.notAvailable));
+
+    route({ "v1/me": failed(500) });
+    for (const [out, title] of [
+      [await render(NewAppTemplatePage()), t.create],
+      [await render(editPage()), t.title],
+    ] as const) {
+      expect(out).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
+      expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(en.shell.loadErrorTitle));
+    }
+  });
+
+  it("titles the tab by the new page's title, and by the section for the record page", async () => {
+    getRequestLocale.mockResolvedValue("en");
+    expect(await newMetadata()).toEqual({ title: { absolute: `${en.admin.appTemplates.create} - Studio Rossi` } });
+    expect(await editMetadata()).toEqual({ title: { absolute: `${en.admin.appTemplates.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await newMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.appTemplates.create} - Studio Rossi` } });
+    expect(await editMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.appTemplates.title} - Studio Rossi` } });
+  });
+
   it("both pages speak Italian", async () => {
     getRequestLocale.mockResolvedValue("it");
     expect(await render(NewAppTemplatePage(), itMsgs)).toContain(itMsgs.admin.appTemplates.create);
     const out = await render(editPage(), itMsgs);
-    expect(out).toContain(itMsgs.admin.appTemplates.back);
     expect(out).toContain(itMsgs.admin.appTemplates.editor.save);
   });
 });

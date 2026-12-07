@@ -116,19 +116,20 @@ export function CodeEditor({
   }
 
   return (
-    <div className="flex max-h-[36rem] overflow-hidden rounded-md border bg-background font-mono text-xs leading-5">
+    // The frame is a field's: its edge and its focus are the input's, so the editor reads as one of the form's fields.
+    <div className="flex max-h-[36rem] overflow-hidden rounded-md border border-input bg-surface font-mono text-caption leading-5 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
       {/* The extra bottom padding lets the gutter scroll as far as a text area with a horizontal scroll bar. */}
       <div
         ref={gutterRef}
         aria-hidden
-        className="select-none overflow-hidden border-r bg-surface-2/40 pb-6 pt-2 text-right text-muted-foreground"
+        className="select-none overflow-hidden border-r bg-surface-2/40 pb-6 pt-2 text-right text-muted"
       >
         {numbers.map((n) => {
           const messages = marked.get(n);
           return (
             <div
               key={n}
-              className={cn("px-2", messages && "bg-destructive/15 font-semibold text-destructive")}
+              className={cn("px-2", messages && "bg-down-bg font-semibold text-down")}
               title={messages?.join("\n")}
               data-error-line={messages ? n : undefined}
             >
@@ -152,7 +153,7 @@ export function CodeEditor({
         aria-invalid={markers.length > 0 || undefined}
         rows={rows}
         readOnly={readOnly}
-        className="flex-1 resize-y overflow-auto whitespace-pre bg-transparent p-2 outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="flex-1 resize-y overflow-auto whitespace-pre bg-transparent p-2 outline-hidden"
         onScroll={(e) => {
           if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
         }}

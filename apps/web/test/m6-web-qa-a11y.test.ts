@@ -1229,9 +1229,9 @@ describe("admin pages", () => {
     const archived = editor(m, ARCHIVED);
     expect(tagsOf(archived).find((t) => t.name === "textarea")!.attrs.readonly).toBe("");
     expect(withRole(archived, "status")).toContain(m.admin.appTemplates.editor.archived);
-    // a slug that is taken is reported once, tied to the field
+    // a slug that is taken is reported once, tied to the field: the error takes the help's place, so the field points at it alone
     const taken = editor(m, CREATE, { 2: m.admin.appTemplates.reasons.slug_taken, 5: "notes" });
-    expect(tagsOf(taken).find((t) => t.attrs.id === "app-template-slug")!.attrs["aria-describedby"]).toBe("app-template-slug-hint app-template-slug-error");
+    expect(tagsOf(taken).find((t) => t.attrs.id === "app-template-slug")!.attrs["aria-describedby"]).toBe("app-template-slug-error");
     expect(withRole(taken, "alert")).toEqual([m.admin.appTemplates.reasons.slug_taken]);
   });
 
