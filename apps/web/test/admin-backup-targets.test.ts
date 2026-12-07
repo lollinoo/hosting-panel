@@ -34,7 +34,13 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AdminBackupsPage from "@/app/admin/backups/page";
-import { BackupTargets, canDeleteTarget, isLowSpace, targetErrorText, targetStateText } from "@/components/admin/backup-targets";
+import { BackupTargets, canDeleteTarget, isLowSpace, targetErrorText, targetStateText, targetTestText } from "@/components/admin/backup-targets";
+import { formatDateTime } from "@/components/admin/backup-settings-lib";
+import { Button } from "@/components/ui/button";
+import { Facts } from "@/components/ui/facts";
+import { Panel } from "@/components/ui/panel";
+import { targetMenus } from "./backup-menus";
+import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
 import { BackupPolicyForm, policyErrorText, policyPatch, toggleTarget } from "@/components/admin/backup-policy";
 import { BackupDisasterRecovery } from "@/components/admin/backup-disaster-recovery";
 
@@ -127,9 +133,36 @@ describe("BackupTargets (destinations tab)", () => {
     expect(archivedRow.match(/role="switch"[^>]*disabled/g)).toHaveLength(2);
   });
 
-  it("shows an empty text when nothing is saved", () => {
+  it("shows an empty state when nothing is saved", () => {
     const out = html(en, createElement(BackupTargets, { ...props, localAvailable: false, initial: { targets: [], localRootConfigured: true } }));
     expect(out).toContain(en.admin.backups.targets.empty);
+    expect(out).not.toContain("<table");
+  });
+
+  it("is two panels, not cards, and the table's dates are marked for hydration", () => {
+    const tested = { ...S3, lastTest: { at: NOW, outcome: "ok" as const, problem: null, availableBytes: null, totalBytes: null } };
+    const page = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [tested], localRootConfigured: true } }, en);
+    const tree = page.tree;
+    page.unmount();
+    const caption = els(tree).find((e) => e.type === "p" && textOf(e) === targetTestText(en, tested, "en"));
+    expect(caption, "the test line").toBeDefined();
+    expect(caption!.props.suppressHydrationWarning).toBe(true);
+    expect(textOf(caption)).toContain(formatDateTime(NOW, "en"));
+    const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }));
+    expect(out.match(/<section/g)).toHaveLength(2);
+    expect(out).not.toContain("rounded-xl");
+  });
+
+  it("shows the state of a row as a pill and the last test under it, and the kind as a tag", () => {
+    const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3, { ...S3, id: S3.id.replace("a", "d"), name: "Paused", enabled: false }, S3_ARCHIVED], localRootConfigured: true } }));
+    const row = (name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";
+    expect(row("Offsite")).toMatch(/data-tone="ok"[^>]*>(?:<[^>]+><\/span>)?Enabled/);
+    expect(row("Paused")).toMatch(/data-tone="idle"[^>]*>(?:<[^>]+><\/span>)?Disabled/);
+    expect(row("Old bucket")).toMatch(/data-tone="idle"[^>]*>(?:<[^>]+><\/span>)?Archived/);
+    // An archived row has no test line: it is read only.
+    expect(row("Old bucket")).not.toContain(en.admin.backups.targets.state.neverTested);
+    expect(row("Offsite")).toContain(en.admin.backups.targets.state.neverTested);
+    expect(row("Offsite")).toContain(en.admin.backups.targets.kind.s3);
   });
 
   it("offers Delete only for an unused, non-legacy row and Archive for a live one", () => {
@@ -139,31 +172,69 @@ describe("BackupTargets (destinations tab)", () => {
     expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 3, applications: 0 } })).toBe(false);
     // An application that chose it keeps it (ADR-0038 K14): archived or not, the page does not offer Delete.
     expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 0, applications: 1 } })).toBe(false);
-    const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3, S3_ARCHIVED], localRootConfigured: true } }));
-    const row = (name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";
-    expect(row("Old bucket")).toContain(en.admin.backups.targets.delete.button);
-    expect(row("Old bucket")).not.toContain(`>${en.admin.backups.targets.archive.button}<`);
-    expect(row("Offsite")).not.toContain(en.admin.backups.targets.delete.button);
-    expect(row("Offsite")).toContain(`>${en.admin.backups.targets.archive.button}<`);
   });
 
-  it("says how many applications chose a destination, in both languages, and offers it no Delete", () => {
+  describe("the menu of a destination row", () => {
+    const { archive, delete: del } = en.admin.backups.targets;
+    const SPARE = target({ id: "bkt_99999999999999999999999999999999", kind: "s3", name: "Spare" });
+    const menus = (targets: AdminBackupTargetDto[], m: Messages = en) =>
+      targetMenus({ ...props, initial: { targets, localRootConfigured: true } }, m);
+
+    it("holds Archive, a separator and the destructive Delete, in that order, for a live row that nothing uses", () => {
+      expect(menus([SPARE])).toEqual([{ who: "Actions for Spare", entries: [archive.button, "--", `${del.button}!`], disabled: [] }]);
+    });
+
+    it("holds only Archive for a live row that is in use or the original settings", () => {
+      expect(menus([S3])).toEqual([{ who: "Actions for Offsite", entries: [archive.button], disabled: [] }]);
+    });
+
+    it("holds only Delete for an archived row that nothing uses, with no separator", () => {
+      expect(menus([S3_ARCHIVED])).toEqual([{ who: "Actions for Old bucket", entries: [`${del.button}!`], disabled: [] }]);
+    });
+
+    it("has no menu for an archived row that holds backups or was chosen by an application", () => {
+      const held = { ...S3_ARCHIVED, usage: { policies: [], copies: 3, applications: 0 } };
+      const chosen = { ...S3_ARCHIVED, id: "bkt_88888888888888888888888888888888", usage: { policies: [], copies: 0, applications: 2 } };
+      expect(menus([held, chosen])).toEqual([]);
+    });
+
+    it("has one menu per row that has something to offer, named after its row, in both languages", () => {
+      expect(menus([S3, S3_ARCHIVED, SPARE]).map((x) => x.who)).toEqual(["Actions for Offsite", "Actions for Old bucket", "Actions for Spare"]);
+      const it2 = menus([SPARE], itMsgs as unknown as Messages);
+      expect(it2[0]!.who).toBe("Azioni per Spare");
+      expect(it2[0]!.entries).toEqual([itMsgs.admin.backups.targets.archive.button, "--", `${itMsgs.admin.backups.targets.delete.button}!`]);
+    });
+
+    it("keeps the buttons of rows out of the cells: the markup holds no Archive or Delete button", () => {
+      const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [SPARE, S3_ARCHIVED], localRootConfigured: true } }));
+      expect(out).not.toContain(`>${archive.button}<`);
+      expect(out).not.toContain(`>${del.button}<`);
+      expect(out).toContain(`aria-label="Actions for Spare"`);
+    });
+  });
+
+  it("says how many applications chose a destination, in both languages", () => {
     const chosen = (name: string, applications: number) =>
       target({ id: `bkt_${(applications + 9).toString(16).repeat(32)}`, kind: "s3", name, archivedAt: NOW, usage: { policies: [], copies: 0, applications } });
     const row = (out: string, name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";
     const three = row(html(en, createElement(BackupTargets, { ...props, initial: { targets: [chosen("Three apps", 3)], localRootConfigured: true } })), "Three apps");
     expect(three).toContain(format(en.admin.backups.targets.applicationsCount, { count: 3 }));
-    expect(three).not.toContain(en.admin.backups.targets.delete.button);
     const one = row(html(en, createElement(BackupTargets, { ...props, initial: { targets: [chosen("One app", 1)], localRootConfigured: true } })), "One app");
     expect(one).toContain(format(en.admin.backups.targets.applicationsCountOne, { count: 1 }));
-    expect(one).not.toContain(en.admin.backups.targets.delete.button);
     const italian = html(itMsgs as unknown as Messages, createElement(BackupTargets, { ...props, initial: { targets: [chosen("Tre", 3), chosen("Una", 1)], localRootConfigured: true } }), "it");
     expect(italian).toContain(format(itMsgs.admin.backups.targets.applicationsCount, { count: 3 }));
     expect(italian).toContain(format(itMsgs.admin.backups.targets.applicationsCountOne, { count: 1 }));
-    // Nothing chose it: no line, and the archived row keeps its Delete.
+    // Nothing chose it: no line.
     const none = row(html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3_ARCHIVED], localRootConfigured: true } })), "Old bucket");
     expect(none).not.toContain("Chosen by");
-    expect(none).toContain(en.admin.backups.targets.delete.button);
+  });
+
+  it("offers a destination no Delete while an application's choice holds it, in both languages", () => {
+    const chosen = (applications: number) =>
+      target({ id: `bkt_${(applications + 9).toString(16).repeat(32)}`, kind: "s3", name: "Chosen", archivedAt: NOW, usage: { policies: [], copies: 0, applications } });
+    for (const m of [en, itMsgs as unknown as Messages]) {
+      expect(targetMenus({ ...props, initial: { targets: [chosen(1), chosen(3)], localRootConfigured: true } }, m)).toEqual([]);
+    }
   });
 
   it("states the last test with its problem text, in both languages", () => {
@@ -209,7 +280,7 @@ describe("BackupTargets (destinations tab)", () => {
     expect(isLowSpace(test(20 * GIB, 100 * GIB))).toBe(false);
   });
 
-  describe("local card", () => {
+  describe("local panel", () => {
     it("is hidden when the capability is false", () => {
       const out = html(en, createElement(BackupTargets, { ...props, localAvailable: false, initial: { targets: [LOCAL], localRootConfigured: true } }));
       expect(out).not.toContain(en.admin.backups.targets.local.title);
@@ -257,6 +328,82 @@ describe("BackupTargets (destinations tab)", () => {
       });
       const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [low], localRootConfigured: true } }));
       expect(out).toContain(en.admin.backups.targets.lowSpace.slice(0, 24));
+    });
+
+    const initialised = target({
+      id: "bkt_ffffffffffffffffffffffffffffffff",
+      kind: "local",
+      local: { root: "/mnt/backups", initializedAt: NOW },
+      lastTest: { at: NOW, outcome: "ok", problem: null, availableBytes: 40 * GIB, totalBytes: 100 * GIB },
+    });
+    const detailsOf = (t: AdminBackupTargetDto, m: Messages = en) => {
+      const page = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [t], localRootConfigured: true } }, m);
+      const part = els(page.tree).find((e) => typeof e.type === "function" && e.type.name === "LocalDetails");
+      page.unmount();
+      return part ? callHooks(part.type as (p: object) => never, part.props, m).tree : null;
+    };
+
+    it("puts Initialise and Test in the panel's header, with an icon each, and the facts under it", () => {
+      const page = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [initialised], localRootConfigured: true } }, en);
+      const panel = els(page.tree).filter((e) => e.type === Panel).find((e) => e.props.title === en.admin.backups.targets.local.title)!;
+      page.unmount();
+      const buttons = els(panel.props.actions).filter((e) => e.type === Button);
+      expect(buttons.map((b) => textOf(b))).toEqual([en.admin.backups.targets.local.initialise, en.admin.backups.targets.test.button]);
+      for (const b of buttons) expect(els(b.props.children).some((c) => typeof c.type !== "string" && c.props["aria-hidden"] !== undefined)).toBe(true);
+      // The add form has no header buttons: a destination that is not there has nothing to initialise or test.
+      const bare = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [S3], localRootConfigured: true } }, en);
+      const barePanel = els(bare.tree).filter((e) => e.type === Panel).find((e) => e.props.title === en.admin.backups.targets.local.title)!;
+      bare.unmount();
+      expect(barePanel.props.actions).toBeUndefined();
+    });
+
+    it("reads the folder, the state and the free space as three facts", () => {
+      const facts = els(detailsOf(initialised)).find((e) => e.type === Facts)!;
+      const items = facts.props.items as { label: string; value: unknown }[];
+      expect(items.map((i) => i.label)).toEqual([
+        en.admin.backups.targets.local.root,
+        en.admin.backups.targets.columns.state,
+        en.admin.backups.targets.local.space,
+      ]);
+      expect(textOf(items[0]!.value)).toBe("/mnt/backups");
+      expect(textOf(items[1]!.value)).toBe(en.admin.backups.targets.state.enabled);
+      expect(items[2]!.value).toBe(format(en.admin.backups.targets.capacity, { free: "40 GB", total: "100 GB" }));
+    });
+
+    it("sets suppressHydrationWarning on the lines that hold a date", () => {
+      const facts = els(detailsOf(initialised)).find((e) => e.type === Facts)!;
+      const status = (facts.props.items as { context?: { props: { children: unknown[] } } }[])[1]!.context!;
+      const lines = els(status.props.children).filter((e) => e.type === "span");
+      expect(lines.map((l) => textOf(l))).toEqual([
+        format(en.admin.backups.targets.local.initialised, { when: formatDateTime(NOW, "en") }),
+        targetTestText(en, initialised, "en"),
+      ]);
+      for (const l of lines) expect(l.props.suppressHydrationWarning).toBe(true);
+    });
+
+    it("says a folder that was never initialised is not, and that its space is not measured", () => {
+      const facts = els(detailsOf(LOCAL)).find((e) => e.type === Facts)!;
+      const items = facts.props.items as { value: unknown; context?: unknown }[];
+      expect(items[2]!.value).toBe("\u2014");
+      expect(items[2]!.context).toBe(en.admin.backups.targets.capacityUnknown);
+      expect(textOf(items[1]!.context)).toContain(en.admin.backups.targets.local.notInitialised);
+      expect(textOf(items[1]!.context)).toContain(en.admin.backups.targets.state.neverTested);
+    });
+
+    it("a disabled local destination is an idle pill, an enabled one an ok pill", () => {
+      const pill = (t: AdminBackupTargetDto) =>
+        (els(detailsOf(t)).find((e) => e.type === Facts)!.props.items as { value: { props: { tone: string } } }[])[1]!.value.props.tone;
+      expect(pill(LOCAL)).toBe("ok");
+      expect(pill({ ...LOCAL, enabled: false })).toBe("idle");
+    });
+
+    it("adds a destination in one field row, whose submit has no icon and whose input is labelled", () => {
+      const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [], localRootConfigured: true } }));
+      expect(out).toMatch(/<label[^>]*for="local-target-name"[^>]*>Name<\/label>/);
+      expect(out).toMatch(/<form[^>]*>/);
+      const submit = out.match(/<button[^>]*type="submit"[^>]*>.*?<\/button>/)?.[0] ?? "";
+      expect(submit).toContain(en.admin.backups.targets.local.add);
+      expect(submit).not.toContain("<svg");
     });
 
     it("an archived local target does not block adding a new one", () => {

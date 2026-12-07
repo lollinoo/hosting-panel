@@ -63,7 +63,6 @@ const BUTTON_IN_TABLE_CELL: string[] = [
   "app/admin/hosts/page.tsx",
   "app/admin/updates/page.tsx",
   "components/admin/app-template-detail.tsx",
-  "components/admin/backup-targets.tsx",
   "components/admin/customer-site-limits.tsx",
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",

@@ -1,9 +1,10 @@
 // What the row menus of the admin Backups page hold. The items of a menu are not in the markup until it opens, so a test
 // reads them from the tree the components return: the page is called once to see what it gives BackupSiteStatus, and
-// that part is called with the same props.
-import type { AdminBackupTargetDto, AdminSiteBackupStatusDto, BackupSettingsDto } from "@hosting-panel/contracts";
+// that part is called with the same props. The destinations part is a component of its own, so it is called directly.
+import type { AdminBackupTargetDto, AdminSiteBackupStatusDto, BackupSettingsDto, BackupTargetsDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 import { BackupSettings } from "@/components/admin/backup-settings";
+import { BackupTargets } from "@/components/admin/backup-targets";
 import { BackupSiteStatus } from "@/components/admin/backup-site-status";
 import { RowActions, RowActionsItem, RowActionsSeparator } from "@/components/ui/row-actions";
 import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
@@ -50,3 +51,13 @@ export const siteStatusTree = (props: PageProps, m: Messages) => {
 
 /** The menu of each site row of the page. */
 export const siteMenus = (props: PageProps, m: Messages): RowMenu[] => menusIn(siteStatusTree(props, m));
+
+type TargetsProps = { csrfToken: string; initial: BackupTargetsDto; localAvailable: boolean };
+
+/** The menu of each destination row, in the order of the rows. An archived row with nothing to offer has none. */
+export const targetMenus = (props: TargetsProps, m: Messages): RowMenu[] => {
+  const page = mountWithHooks(BackupTargets as (p: TargetsProps) => never, props, m);
+  const menus = menusIn(page.tree);
+  page.unmount();
+  return menus;
+};

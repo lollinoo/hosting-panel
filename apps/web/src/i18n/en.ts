@@ -2719,6 +2719,7 @@ export const en: Messages = {
           addFailed: "We couldn't add the destination. Try again.",
           root: "Folder managed by the panel",
           rootHint: "Read only. To use an external disk, mount it on this folder before initialising.",
+          space: "Space",
           initialised: "Initialised on {when}",
           notInitialised: "Not initialised yet: backups to this destination do not start.",
           initialise: "Initialise",

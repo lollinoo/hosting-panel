@@ -2744,6 +2744,7 @@ export const it = {
           addFailed: "Non siamo riusciti ad aggiungere la destinazione. Riprova.",
           root: "Cartella gestita dal pannello",
           rootHint: "Sola lettura. Per usare un disco esterno montalo su questa cartella prima di inizializzare.",
+          space: "Spazio",
           initialised: "Inizializzata il {when}",
           notInitialised: "Non ancora inizializzata: i backup su questa destinazione non partono.",
           initialise: "Inizializza",

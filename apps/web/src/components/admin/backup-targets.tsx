@@ -4,13 +4,18 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminBackupTargetDto, BackupTargetsDto } from "@hosting-panel/contracts";
 import { backupProblemText, formatDateTime } from "@/components/admin/backup-settings-lib";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Facts } from "@/components/ui/facts";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { StatusPill, type Tone } from "@/components/ui/status-pill";
+import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
@@ -33,17 +38,29 @@ export function isLowSpace(test: LastTest): boolean {
   return test.availableBytes < Math.max(LOW_SPACE_FLOOR_BYTES, test.totalBytes / 10);
 }
 
+/** The last test of a destination in words: never tested, passed, or failed with its problem. */
+export function targetTestText(m: Messages, target: AdminBackupTargetDto, locale: string): string {
+  const s = m.admin.backups.targets.state;
+  const test = target.lastTest;
+  if (!test) return s.neverTested;
+  const when = formatDateTime(test.at, locale);
+  return test.outcome === "ok"
+    ? format(s.testOk, { when })
+    : `${format(s.testFailed, { when })} ${backupProblemText(m.admin.backups, test.problem)}`;
+}
+
 /** The state of a row in words: archived, enabled or disabled, and the last test with its problem. */
 export function targetStateText(m: Messages, target: AdminBackupTargetDto, locale: string): string {
   const s = m.admin.backups.targets.state;
   if (target.archivedAt) return s.archived;
-  const base = target.enabled ? s.enabled : s.disabled;
-  const test = target.lastTest;
-  if (!test) return `${base} · ${s.neverTested}`;
-  const when = formatDateTime(test.at, locale);
-  return test.outcome === "ok"
-    ? `${base} · ${format(s.testOk, { when })}`
-    : `${base} · ${format(s.testFailed, { when })} ${backupProblemText(m.admin.backups, test.problem)}`;
+  return `${target.enabled ? s.enabled : s.disabled} · ${targetTestText(m, target, locale)}`;
+}
+
+/** The word and the tone of a destination's pill: only an enabled, live one is green. */
+function targetState(m: Messages, target: AdminBackupTargetDto): { tone: Tone; label: string } {
+  const s = m.admin.backups.targets.state;
+  if (target.archivedAt) return { tone: "idle", label: s.archived };
+  return target.enabled ? { tone: "ok", label: s.enabled } : { tone: "idle", label: s.disabled };
 }
 
 export function targetErrorText(m: Messages, code: string, reason?: string): string {
@@ -55,7 +72,7 @@ export function targetErrorText(m: Messages, code: string, reason?: string): str
 
 type Pending = { kind: "archive" | "delete" | "initialise"; target: AdminBackupTargetDto };
 
-/** All backup destinations, with the switches, archive, delete and the local-destination card. */
+/** All backup destinations, with the switches, archive, delete and the local-destination panel. */
 export function BackupTargets({
   csrfToken,
   initial,
@@ -69,6 +86,10 @@ export function BackupTargets({
   const locale = useLocale();
   const router = useRouter();
   const t = m.admin.backups.targets;
+  const ArchiveIcon = ACTION_ICON.archive;
+  const DeleteIcon = ACTION_ICON.delete;
+  const InitialiseIcon = ACTION_ICON.apply;
+  const CheckIcon = ACTION_ICON.check;
   const keys = useRef<Record<string, string>>({});
   const busyRef = useRef(false);
   const [data, setData] = useState(initial);
@@ -83,7 +104,7 @@ export function BackupTargets({
       const body = (await res.json().catch(() => null)) as { data?: BackupTargetsDto } | null;
       if (res.ok && body?.data) {
         setData(body.data);
-        // The settings card above reads the same list (its banner and buttons): the page gives it the new one.
+        // The settings panel above reads the same list (its banner and buttons): the page gives it the new one.
         router.refresh();
         return;
       }
@@ -136,117 +157,148 @@ export function BackupTargets({
 
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>{t.title}</CardTitle>
-          <p className="text-sm text-muted-foreground">{t.intro}</p>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {notice && (
+      <Panel title={t.title} description={t.intro}>
+        {notice && (
+          <div className="px-5 pt-4">
             <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
               <AlertDescription>{notice.text}</AlertDescription>
             </Alert>
-          )}
-          {data.targets.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.empty}</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.columns.name}</TableHead>
-                  <TableHead>{t.columns.kind}</TableHead>
-                  <TableHead>{t.columns.state}</TableHead>
-                  <TableHead>{t.columns.backups}</TableHead>
-                  <TableHead>{t.columns.actions}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.targets.map((x) => {
-                  const archived = x.archivedAt !== null;
-                  const rowBusy = busy !== null;
-                  return (
-                    <TableRow key={x.id}>
-                      <TableCell className="font-medium">
-                        {x.name}
-                        {x.legacy && <Tag className="ml-2">{t.legacy}</Tag>}
-                      </TableCell>
-                      <TableCell>{t.kind[x.kind]}</TableCell>
-                      <TableCell className="space-y-2">
-                        <p className="text-sm">{targetStateText(m, x, locale)}</p>
-                        <div className="flex flex-col gap-1 text-sm">
-                          <SwitchField id={`enabled-${x.id}`} label={t.switches.enabled} hint={t.switches.enabledHint}
-                            name={x.name} checked={x.enabled} disabled={archived || rowBusy}
-                            onChange={(v) => void patch(x, { enabled: v })} />
-                          <SwitchField id={`selectable-${x.id}`} label={t.switches.customerSelectable} hint={t.switches.customerSelectableHint}
-                            name={x.name} checked={x.customerSelectable} disabled={archived || rowBusy}
-                            onChange={(v) => void patch(x, { customerSelectable: v })} />
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        {format(t.copiesCount, { count: x.usage.copies })}
-                        {x.usage.applications > 0 && (
-                          <p className="text-xs text-muted-foreground">
-                            {format(x.usage.applications === 1 ? t.applicationsCountOne : t.applicationsCount, { count: x.usage.applications })}
-                          </p>
-                        )}
-                      </TableCell>
-                      <TableCell className="space-x-2">
-                        {!archived && (
-                          <Button type="button" size="sm" variant="outline" disabled={rowBusy} onClick={() => setPending({ kind: "archive", target: x })}>
-                            {t.archive.button}
-                          </Button>
-                        )}
-                        {canDeleteTarget(x) && (
-                          <Button type="button" size="sm" variant="destructive" disabled={rowBusy} onClick={() => setPending({ kind: "delete", target: x })}>
-                            {t.delete.button}
-                          </Button>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+          </div>
+        )}
+        {data.targets.length === 0 ? (
+          <div className="p-5">
+            <EmptyState title={t.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t.columns.name}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.columns.kind}</TableHead>
+                <TableHead>{t.columns.state}</TableHead>
+                <TableHead className="hidden text-right md:table-cell">{t.columns.backups}</TableHead>
+                <TableHead className="w-12 text-right">
+                  <span className="sr-only">{t.columns.actions}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.targets.map((x) => {
+                const archived = x.archivedAt !== null;
+                const rowBusy = busy !== null;
+                const state = targetState(m, x);
+                const failed = x.lastTest?.outcome === "failed";
+                const deletable = canDeleteTarget(x);
+                return (
+                  <TableRow key={x.id}>
+                    <TableCell className="font-medium">
+                      {x.name}
+                      {x.legacy && <Tag className="ml-2">{t.legacy}</Tag>}
+                    </TableCell>
+                    <TableCell className="hidden sm:table-cell">
+                      <Tag>{t.kind[x.kind]}</Tag>
+                    </TableCell>
+                    <TableCell>
+                      <StatusPill tone={state.tone}>{state.label}</StatusPill>
+                      {!archived && (
+                        <p className={`mt-1 text-caption ${failed ? "text-down" : "text-muted"}`} suppressHydrationWarning>
+                          {targetTestText(m, x, locale)}
+                        </p>
+                      )}
+                      <div className="mt-2 flex flex-col gap-1 text-body">
+                        <SwitchField id={`enabled-${x.id}`} label={t.switches.enabled} hint={t.switches.enabledHint}
+                          name={x.name} checked={x.enabled} disabled={archived || rowBusy}
+                          onChange={(v) => void patch(x, { enabled: v })} />
+                        <SwitchField id={`selectable-${x.id}`} label={t.switches.customerSelectable} hint={t.switches.customerSelectableHint}
+                          name={x.name} checked={x.customerSelectable} disabled={archived || rowBusy}
+                          onChange={(v) => void patch(x, { customerSelectable: v })} />
+                      </div>
+                    </TableCell>
+                    <TableCell className="hidden text-right tabular-nums md:table-cell">
+                      {format(t.copiesCount, { count: x.usage.copies })}
+                      {x.usage.applications > 0 && (
+                        <p className="text-caption text-muted">
+                          {format(x.usage.applications === 1 ? t.applicationsCountOne : t.applicationsCount, { count: x.usage.applications })}
+                        </p>
+                      )}
+                    </TableCell>
+                    <TableCell className="w-12 text-right">
+                      {(!archived || deletable) && (
+                        <RowActions label={format(m.admin.backups.actionsFor, { name: x.name })}>
+                          {!archived && (
+                            <RowActionsItem icon={ArchiveIcon} disabled={rowBusy} onSelect={() => setPending({ kind: "archive", target: x })}>
+                              {t.archive.button}
+                            </RowActionsItem>
+                          )}
+                          {!archived && deletable && <RowActionsSeparator />}
+                          {deletable && (
+                            <RowActionsItem icon={DeleteIcon} tone="destructive" disabled={rowBusy} onSelect={() => setPending({ kind: "delete", target: x })}>
+                              {t.delete.button}
+                            </RowActionsItem>
+                          )}
+                        </RowActions>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
       {localAvailable && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{t.local.title}</CardTitle>
-            <p className="text-sm text-muted-foreground">{t.local.intro}</p>
-          </CardHeader>
-          <CardContent className="space-y-4">
+        <Panel
+          title={t.local.title}
+          description={t.local.intro}
+          actions={
+            local ? (
+              <>
+                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setPending({ kind: "initialise", target: local })}>
+                  <InitialiseIcon aria-hidden />
+                  {busy === `init:${local.id}` ? t.local.initialising : t.local.initialise}
+                </Button>
+                <Button type="button" variant="outline" disabled={busy !== null}
+                  onClick={() => void run(`test:${local.id}`, "POST", `${BASE}/${local.id}/test`, {}, null)}>
+                  <CheckIcon aria-hidden />
+                  {busy === `test:${local.id}` ? t.test.testing : t.test.button}
+                </Button>
+              </>
+            ) : undefined
+          }
+        >
+          <div className="px-5 pt-4">
             <Alert role="note">
               <AlertDescription>{m.admin.backups.localWarning}</AlertDescription>
             </Alert>
-            {local ? (
-              <LocalDetails target={local} busy={busy} onInitialise={() => setPending({ kind: "initialise", target: local })}
-                onTest={() => void run(`test:${local.id}`, "POST", `${BASE}/${local.id}/test`, {}, null)} />
-            ) : (
-              <form
-                className="flex flex-wrap items-end gap-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void run("create", "POST", BASE, { kind: "local", name: name.trim() }, t.saved);
-                }}
-              >
-                <div className="space-y-1.5">
-                  <Label htmlFor="local-target-name">{t.local.name}</Label>
+          </div>
+          {local ? (
+            <LocalDetails target={local} />
+          ) : (
+            <form
+              className="max-w-2xl px-5 py-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void run("create", "POST", BASE, { kind: "local", name: name.trim() }, t.saved);
+              }}
+            >
+              <FieldRow>
+                <FieldRowField label={t.local.name} htmlFor="local-target-name">
                   <Input id="local-target-name" value={name} maxLength={128} onChange={(e) => setName(e.target.value)} />
-                </div>
-                <Button type="submit" disabled={busy !== null || !data.localRootConfigured || name.trim() === ""}>
-                  {busy === "create" ? t.local.adding : t.local.add}
-                </Button>
-              </form>
-            )}
-          </CardContent>
-        </Card>
+                </FieldRowField>
+                <FieldRowActions>
+                  <Button type="submit" disabled={busy !== null || !data.localRootConfigured || name.trim() === ""}>
+                    {busy === "create" ? t.local.adding : t.local.add}
+                  </Button>
+                </FieldRowActions>
+              </FieldRow>
+            </form>
+          )}
+        </Panel>
       )}
 
       <Dialog open={pending !== null} onOpenChange={(open) => { if (!open && !busyRef.current) setPending(null); }}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           {dialog && (
             <>
               <DialogHeader>
@@ -279,49 +331,55 @@ function SwitchField(p: { id: string; label: string; hint: string; name: string;
   );
 }
 
-function LocalDetails({ target, busy, onInitialise, onTest }: { target: AdminBackupTargetDto; busy: string | null; onInitialise: () => void; onTest: () => void }) {
+/** The local destination's facts: its folder (read only), its state and last test, and its free space. Initialise and Test are the panel's buttons. */
+function LocalDetails({ target }: { target: AdminBackupTargetDto }) {
   const m = useMessages();
   const locale = useLocale();
   const t = m.admin.backups.targets;
   const test = target.lastTest;
   const available = test?.availableBytes ?? null;
   const total = test?.totalBytes ?? null;
-  const testing = busy === `test:${target.id}`;
-  const initialising = busy === `init:${target.id}`;
+  const state = targetState(m, target);
+  const space = available !== null && total !== null ? { free: formatSize(available, locale), total: formatSize(total, locale) } : null;
   return (
-    <div className="space-y-3 text-sm">
-      <p className="font-medium">{target.name}</p>
-      <div>
-        <p className="text-muted-foreground">{t.local.root}</p>
-        <code className="block rounded bg-surface-2 px-2 py-1">{target.local?.root ?? "—"}</code>
-        <p className="text-xs text-muted-foreground">{t.local.rootHint}</p>
-      </div>
-      <p>
-        {target.local?.initializedAt
-          ? format(t.local.initialised, { when: formatDateTime(target.local.initializedAt, locale) })
-          : t.local.notInitialised}
-      </p>
-      <p>{targetStateText(m, target, locale)}</p>
-      <p>
-        {available !== null && total !== null
-          ? format(t.capacity, { free: formatSize(available, locale), total: formatSize(total, locale) })
-          : t.capacityUnknown}
-      </p>
-      {isLowSpace(test) && available !== null && total !== null && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>
-            {format(t.lowSpace, { free: formatSize(available, locale), total: formatSize(total, locale) })}
-          </AlertDescription>
-        </Alert>
+    <>
+      <Facts
+        items={[
+          {
+            label: t.local.root,
+            value: <code className="break-all rounded bg-surface-2 px-1.5 py-0.5 font-mono text-body font-normal">{target.local?.root ?? "—"}</code>,
+            context: t.local.rootHint,
+          },
+          {
+            label: t.columns.state,
+            value: <StatusPill tone={state.tone}>{state.label}</StatusPill>,
+            context: (
+              <>
+                <span className="block" suppressHydrationWarning>
+                  {target.local?.initializedAt
+                    ? format(t.local.initialised, { when: formatDateTime(target.local.initializedAt, locale) })
+                    : t.local.notInitialised}
+                </span>
+                <span className="block" suppressHydrationWarning>
+                  {targetTestText(m, target, locale)}
+                </span>
+              </>
+            ),
+          },
+          {
+            label: t.local.space,
+            value: space ? format(t.capacity, space) : "—",
+            context: space ? undefined : t.capacityUnknown,
+          },
+        ]}
+      />
+      {isLowSpace(test) && space && (
+        <div className="px-5 py-4">
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{format(t.lowSpace, space)}</AlertDescription>
+          </Alert>
+        </div>
       )}
-      <div className="flex gap-2">
-        <Button type="button" variant="outline" disabled={busy !== null} onClick={onInitialise}>
-          {initialising ? t.local.initialising : t.local.initialise}
-        </Button>
-        <Button type="button" variant="outline" disabled={busy !== null} onClick={onTest}>
-          {testing ? t.test.testing : t.test.button}
-        </Button>
-      </div>
-    </div>
+    </>
   );
 }
