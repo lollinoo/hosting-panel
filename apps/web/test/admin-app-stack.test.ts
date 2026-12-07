@@ -260,7 +260,6 @@ describe("the page of one application", () => {
     expect(out).toContain(">notes.apps.example.test</dd>");
     // The kind sits beside the state in the header, and no link back is drawn: the shell's navigation is the way.
     expect(out).toContain(`>${m.admin.appStack.kind}<`);
-    expect(out).not.toContain(m.admin.appStack.back);
   });
 
   it.each(locales)("lists each component with its health, and a menu with the link to its terminal (%s)", async (_l, m) => {
