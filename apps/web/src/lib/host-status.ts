@@ -10,6 +10,27 @@ export const HOST_STATUS_TONE: Readonly<Record<HostStatus, Tone>> = {
   offline: "down",
 };
 
+/** The words of the Server list that name a server's status and mode, and the one for a value the console does not know. */
+export interface HostWords {
+  statuses: Readonly<Record<string, string>>;
+  modes: Readonly<Record<string, string>>;
+  unknown: string;
+}
+
+/**
+ * A server's status as a pill shows it: the tone of its meaning and its word. A status this console does not know (the API
+ * is newer) is at rest and says the generic word, never the raw code.
+ */
+export function hostStatusView(words: HostWords, status: string): { tone: Tone; label: string } {
+  if (!Object.hasOwn(HOST_STATUS_TONE, status) || !Object.hasOwn(words.statuses, status)) return { tone: "idle", label: words.unknown };
+  return { tone: HOST_STATUS_TONE[status as HostStatus], label: words.statuses[status]! };
+}
+
+/** A server's hosting mode in words; a mode this console does not know says the generic word, never the raw code. */
+export function hostModeLabel(words: HostWords, mode: string): string {
+  return Object.hasOwn(words.modes, mode) ? words.modes[mode]! : words.unknown;
+}
+
 /** The tone of a customer's allocation on a server. A pending one is the panel at work, as a pending domain is. */
 export const ALLOCATION_STATUS_TONE: Readonly<Record<HostAllocationStatus, Tone>> = {
   active: "ok",

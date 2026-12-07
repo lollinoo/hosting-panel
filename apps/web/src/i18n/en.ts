@@ -1526,8 +1526,16 @@ export const en: Messages = {
       empty: "No servers registered.",
       reviewed: "Verified",
       pending: "Pending",
-      detail: "Details",
       ram: "{n} GB RAM",
+      statuses: {
+        ready: "Ready",
+        provisioning: "Being set up",
+        maintenance: "Under maintenance",
+        drained: "Out of rotation",
+        offline: "Offline",
+      },
+      modes: { dedicated: "Dedicated", shared: "Shared" },
+      unknown: "Unknown",
     },
     host: {
       back: "Back to servers",

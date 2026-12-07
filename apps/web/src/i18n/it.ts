@@ -1551,8 +1551,16 @@ export const it = {
       empty: "Nessun server registrato.",
       reviewed: "Verificato",
       pending: "In attesa",
-      detail: "Dettaglio",
       ram: "{n} GB RAM",
+      statuses: {
+        ready: "Pronto",
+        provisioning: "In preparazione",
+        maintenance: "In manutenzione",
+        drained: "Fuori rotazione",
+        offline: "Offline",
+      },
+      modes: { dedicated: "Dedicato", shared: "Condiviso" },
+      unknown: "Sconosciuto",
     },
     host: {
       back: "Torna ai server",

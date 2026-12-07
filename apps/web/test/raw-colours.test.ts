@@ -23,7 +23,6 @@ const RULES = {
 const ALLOWLIST = [
   "app/admin/audit/page.tsx",
   "app/admin/hosts/[hostId]/page.tsx",
-  "app/admin/hosts/page.tsx",
   "components/account/password-form.tsx",
   "components/account/totp-card.tsx",
   "components/admin/customer-app-limit.tsx",

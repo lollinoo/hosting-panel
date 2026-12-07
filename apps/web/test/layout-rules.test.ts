@@ -62,7 +62,6 @@ const HAND_MADE_SELECT: string[] = [
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
   "app/admin/apps/[stackId]/page.tsx",
-  "app/admin/hosts/page.tsx",
   "app/admin/updates/page.tsx",
   "components/admin/app-template-detail.tsx",
   "components/admin/backup-settings.tsx",
