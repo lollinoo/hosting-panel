@@ -32,12 +32,9 @@ const HAND_MADE_SELECT: string[] = [
   "app/admin/logs/page.tsx",
   "components/admin/app-stack-backup-destinations.tsx",
   "components/admin/app-stack-files.tsx",
-  "components/admin/backup-policy.tsx",
-  "components/admin/backup-settings.tsx",
   "components/admin/certificate-inventory.tsx",
   "components/admin/change-owner-dialog.tsx",
   "components/admin/dns-provider-form.tsx",
-  "components/admin/mail-relay-form.tsx",
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/app-stacks/app-stack-domain-options.tsx",
   "components/app-stacks/app-stack-domains.tsx",
@@ -58,8 +55,6 @@ const HAND_MADE_SELECT: string[] = [
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
   "app/admin/apps/[stackId]/page.tsx",
-  "components/admin/backup-settings.tsx",
-  "components/admin/backup-targets.tsx",
   "components/admin/customer-site-limits.tsx",
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",

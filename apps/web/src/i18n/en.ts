@@ -2564,8 +2564,11 @@ export const en: Messages = {
       running: "Running",
       notRunning: "Not running",
       unknown: "Unknown",
+      notSetUp: "Not set up",
+      statusStarting: "Starting",
+      statusNotStarted: "Not started",
       sentLast24h: "Sent in the last 24 hours: {count}",
-      notConfigured: "Outgoing email is not set up. Enter the account details above and save.",
+      notConfigured: "Outgoing email is not set up. Enter the account details below and save.",
       testTitle: "Send a test email",
       testTo: "Send to",
       testSend: "Send test email",
@@ -2605,7 +2608,11 @@ export const en: Messages = {
       title: "Backups",
       subtitle: "Where and when to store the sites' nightly backups.",
       keyWarning:
-        "The key that encrypts backups is the file /etc/hosting-panel/backup.key on this server. Copy it somewhere safe off this server now: if the server is lost without this key, no backup can ever be read again, by anyone. The panel's own copy is encrypted with the same key: without it, the panel cannot be brought back on a new server either. The panel's copy also holds the key of all stored passwords: whoever has this key file and access to the storage can read them, so keep the file as secret as a password.",
+        "Copy the key file /etc/hosting-panel/backup.key to a safe place off this server now: without it, no backup can be read again.",
+      keyWarningMoreLabel: "Why it matters",
+      keyWarningMore:
+        "If the server is lost without this key, no backup can ever be read again, by anyone. The panel's own copy is encrypted with the same key: without it, the panel cannot be brought back on a new server either. The panel's copy also holds the key of all stored passwords: whoever has this key file and access to the storage can read them, so keep the file as secret as a password.",
+      s3Title: "S3 destination",
       panel: {
         never: "Copy of the panel (accounts, sites and settings): not made yet. It is made every night after the sites' backups.",
         made: 'Copy of the panel (accounts, sites and settings): made {date}. If this server is lost, the README section "The server is lost" explains how to bring the panel back with it.',
@@ -2627,6 +2634,19 @@ export const en: Messages = {
           "The server ran out of free disk space while making the copy; it is made again by itself next night, so free up disk space before then (df -h).",
       },
       state: {
+        title: "Status",
+        siteBackups: "Site backups",
+        panelCopy: "Panel copy",
+        pill: {
+          working: "Working",
+          notSetUp: "Not set up",
+          localOnly: "Local only",
+          testFailed: "Test failed",
+          made: "Made",
+          failed: "Failed",
+          never: "Not made yet",
+        },
+        notAvailableTitle: "Backups are not available here",
         notAvailable:
           "Backups are not available on this kind of install: they need a server installed with the Linux (systemd) installer.",
         neverSetUp:
@@ -2670,8 +2690,8 @@ export const en: Messages = {
       },
       targets: {
         title: "All destinations",
-        intro:
-          "Each destination keeps its own backups. Archiving one takes it out of use, but its backups stay readable and restorable.",
+        intro: "Each destination keeps its own backups.",
+        introMore: "Archiving one takes it out of use, but its backups stay readable and restorable.",
         loadFailed: "We can't load the destinations. Reload the page.",
         empty: "No destination saved.",
         columns: { name: "Name", kind: "Type", state: "Status", backups: "Backups", actions: "Actions" },
@@ -2728,8 +2748,8 @@ export const en: Messages = {
         },
         local: {
           title: "Backups on this server",
-          intro:
-            "A folder managed by the panel on this server, also on a mounted external disk. The server decides the path; you don't enter it here.",
+          intro: "A folder managed by the panel on this server, also on a mounted external disk.",
+          introMore: "The server decides the path; you don't enter it here.",
           add: "Add local destination",
           adding: "Adding…",
           name: "Name",
@@ -2738,6 +2758,7 @@ export const en: Messages = {
           addFailed: "We couldn't add the destination. Try again.",
           root: "Folder managed by the panel",
           rootHint: "Read only. To use an external disk, mount it on this folder before initialising.",
+          space: "Space",
           initialised: "Initialised on {when}",
           notInitialised: "Not initialised yet: backups to this destination do not start.",
           initialise: "Initialise",
@@ -2783,8 +2804,8 @@ export const en: Messages = {
       },
       recovery: {
         title: "If the server is lost",
-        intro:
-          "How to bring the panel back on a new server. This page is informational only: recovery is done from the command line of the new server, as root, after installing.",
+        intro: "How to bring the panel back on a new server.",
+        introMore: "This page is informational only: recovery is done from the command line of the new server, as root, after installing.",
         key: {
           title: "The recovery key",
           body: "All backups are encrypted with the file {backupKeyPath} of this server. Keep a copy off the server now: without this key no backup, of the sites or of the panel, can be read.",
@@ -2905,6 +2926,7 @@ export const en: Messages = {
       removeCancel: "Cancel",
       removeAction: "Remove",
       removed: "Destination removed.",
+      actionsFor: "Actions for {name}",
       sitesTitle: "Status per site",
       sitesEmpty: "No sites.",
       sitesTotal: "Newest backups of all sites together: {size}.",
@@ -3661,7 +3683,7 @@ x-hp-ingress:
     },
     notifications: {
       intro:
-        "The panel writes to you when an alert of the Health page opens and when it closes. Choose where to receive the messages and for which alerts.",
+        "The panel writes to you when an alert of the Health page opens or closes: choose where to receive the messages and for which alerts.",
     },
   },
   notifications: {
