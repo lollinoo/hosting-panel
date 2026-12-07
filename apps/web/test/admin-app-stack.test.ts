@@ -74,11 +74,14 @@ import {
   adminAppStackBackupsBusy,
   withArchivePreparing,
 } from "@/components/app-stacks/admin-app-stack-backups";
+import { AdminAppStackComponents } from "@/components/app-stacks/admin-app-stack-components";
 import { AdminAppStackRecreate, canConfirmRecreate } from "@/components/app-stacks/admin-app-stack-recreate";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 import { appStackBackupProblemText } from "@/components/app-stacks/app-stack-view";
 import { formatTime } from "@/components/shared/local-time";
 import { Button } from "@/components/ui/button";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
+import { menusOf } from "./menu-helpers";
 import { endText, terminalErrorText } from "@/lib/terminal-session";
 
 const STACK = "stk_a1";
@@ -250,26 +253,27 @@ describe("the page of one application", () => {
     );
     expect(out).toContain(">notes</h1>");
     expect(out).toContain(`>${m.admin.appTemplates.stackStatus.running}<`);
-    expect(out).toContain(`>${m.admin.appStack.customer}</dt><dd>Beta</dd>`);
-    expect(out).toContain(`<dd>${format(m.admin.sites.templateVersion, { name: "Notes", version: 3 })}</dd>`);
-    expect(out).toContain("<dd>notes.apps.example.test</dd>");
-    expect(out).toContain('href="/admin/sites"');
-    expect(out).toContain(m.admin.appStack.back);
+    // The customer, the template and the address are the facts of the details panel.
+    expect(out).toContain(`>${m.admin.appStack.detailsTitle}<`);
+    expect(out).toMatch(new RegExp(`>${m.admin.appStack.customer}</dt><dd[^>]*>Beta</dd>`));
+    expect(out).toContain(`>${format(m.admin.sites.templateVersion, { name: "Notes", version: 3 })}</dd>`);
+    expect(out).toContain(">notes.apps.example.test</dd>");
+    // The kind sits beside the state in the header, and no link back is drawn: the shell's navigation is the way.
+    expect(out).toContain(`>${m.admin.appStack.kind}<`);
+    expect(out).not.toContain(m.admin.appStack.back);
   });
 
-  it.each(locales)("lists each component with its health and one link to its terminal (%s)", async (_l, m) => {
+  it.each(locales)("lists each component with its health, and a menu with the link to its terminal (%s)", async (_l, m) => {
     serve();
     const out = (await page(m)).split(`>${m.admin.appStack.logsTitle}<`)[0]!; // the components, before the logs and the backups
     const rows = out.split("<tr").slice(2); // after the heading row
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain(">web<");
     expect(rows[0]).toContain(`>${m.apps.health.healthy}<`);
-    expect(rows[0]).toContain(`href="/admin/apps/${STACK}/terminal/web"`);
-    expect(rows[0]).toContain(`aria-label="${format(m.admin.appStack.terminalAria, { component: "web" })}"`);
+    expect(rows[0]).toContain(`aria-label="${format(m.admin.appStack.actionsFor, { component: "web" })}"`);
     expect(rows[1]).toContain(">cache<");
     expect(rows[1]).toContain(`>${m.apps.health.unhealthy}<`);
-    expect(rows[1]).toContain(`href="/admin/apps/${STACK}/terminal/cache"`);
-    expect(out.split("/terminal/").length - 1).toBe(2);
+    expect(rows[1]).toContain(`aria-label="${format(m.admin.appStack.actionsFor, { component: "cache" })}"`);
     for (const row of rows) expect(row.split("</tr>")[0]).not.toContain("<form");
   });
 
@@ -322,7 +326,7 @@ describe("the page of one application", () => {
 
   it("an application without an address says so", async () => {
     serve({ stack: ok(stack({ primaryHostname: null })) });
-    expect(await page()).toContain(`<dd>${en.admin.appStack.noAddress}</dd>`);
+    expect(await page()).toContain(`>${en.admin.appStack.noAddress}</dd>`);
   });
 
   it("shows no parameter, private value, plan or id of the engine: only what the answer's fields carry", async () => {
@@ -357,7 +361,7 @@ describe("the page of one application", () => {
   const bk = (m: Messages) => m.admin.appStack.backups;
   const whenOf = (iso: string, m: Messages) => formatTime(iso, m === en ? "en" : "it", "UTC");
 
-  it.each(locales)("has a Backups section: when, kind and destination of each good backup, and a Download button (%s)", async (_l, m) => {
+  it.each(locales)("has a Backups section: when, kind and destination of each good backup, and a menu to download it (%s)", async (_l, m) => {
     serveBackups(
       ok(stack()),
       ok(
@@ -381,9 +385,9 @@ describe("the page of one application", () => {
     expect(out).toContain(">Local disk<");
     expect(out).toContain(whenOf("2026-11-22T10:00:00.000Z", m));
     expect(out).toContain(whenOf("2026-11-21T01:30:00.000Z", m));
-    expect(out).toContain(`aria-label="${format(bk(m).prepareAria, { date: whenOf("2026-11-22T10:00:00.000Z", m) })}"`);
-    expect(out.split(`>${bk(m).prepare}<`).length - 1).toBe(2);
-    expect(out).not.toContain(`>${bk(m).fetch}<`);
+    // Each row has its own menu, named after the backup's time; the download is an item of it (see the menu tests below).
+    expect(out).toContain(`aria-label="${format(bk(m).actionsFor, { date: whenOf("2026-11-22T10:00:00.000Z", m) })}"`);
+    expect(out).toContain(`aria-label="${format(bk(m).actionsFor, { date: whenOf("2026-11-21T01:30:00.000Z", m) })}"`);
     // One archive is kept per application: said when there is more than one backup to ask it for.
     expect(out).toContain(bk(m).onlyOne);
   });
@@ -408,52 +412,26 @@ describe("the page of one application", () => {
     const preparing = await page(m);
     expect(preparing).not.toContain(bk(m).onlyOne);
     expect(preparing).toContain(bk(m).preparing);
-    expect(preparing).not.toContain(`>${bk(m).prepare}<`);
-    expect(preparing).not.toContain(`>${bk(m).fetch}<`);
+    // No menu while it is preparing, so no second download can be asked.
+    expect(preparing).not.toContain(`aria-label="${format(bk(m).actionsFor, { date: whenOf("2026-11-22T10:00:00.000Z", m) })}"`);
 
     serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "ready", readyUntil, problem: null } })])));
     const ready = await page(m);
-    expect(ready).toContain(`href="/api/admin/app-stacks/${STACK}/backups/${BACKUP}/download"`);
-    expect(ready).toMatch(/<a [^>]*download=""/);
-    expect(ready).toContain(`>${bk(m).fetch}<`);
     expect(ready).toContain(format(bk(m).readyUntil, { time: whenOf(readyUntil, m) }));
-    expect(ready).not.toContain(`>${bk(m).prepare}<`);
     expect(ready).not.toContain(bk(m).preparing);
   });
 
-  it.each(locales)("a failed archive says why, with its own sentence for no room, and can be asked for again (%s)", async (_l, m) => {
+  it.each(locales)("a failed archive says why, with its own sentence for no room, and can be asked for again from the menu (%s)", async (_l, m) => {
     serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "no_space" } })])));
     const noRoom = await page(m);
     expect(noRoom).toContain(format(bk(m).failed, { reason: bk(m).noSpace }));
     expect(noRoom).not.toContain(m.apps.backups.problem.no_space);
-    expect(noRoom).toContain(`>${bk(m).prepare}<`);
+    expect(noRoom).toContain(`aria-label="${format(bk(m).actionsFor, { date: whenOf("2026-11-22T10:00:00.000Z", m) })}"`);
 
     serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "timeout" } })])));
     const other = await page(m);
     expect(other).toContain(format(bk(m).failed, { reason: appStackBackupProblemText(m, "timeout") }));
     expect(other).not.toContain(bk(m).noSpace);
-  });
-
-  it.each(locales)("a backup kept in two places names each in a choice; one kept in one place has none (%s)", async (_l, m) => {
-    serveBackups(
-      ok(stack()),
-      ok(
-        backupList([
-          backupRow({
-            destinations: [
-              { targetId: TARGET_A, name: "Offsite", kind: "s3" },
-              { targetId: TARGET_B, name: "Local disk", kind: "local" },
-            ],
-          }),
-        ]),
-      ),
-    );
-    const two = await page(m);
-    expect(two).toContain(`aria-label="${bk(m).copy}"`);
-    expect(two).toContain(`<option value="${TARGET_A}"`);
-    expect(two).toContain(`<option value="${TARGET_B}"`);
-    serve();
-    expect(await page(m)).not.toContain(`aria-label="${bk(m).copy}"`);
   });
 
   it.each(locales)("no backup, backups off on this server and a list that could not be read each have their own sentence (%s)", async (_l, m) => {
@@ -574,7 +552,7 @@ describe("the page of one application", () => {
       expect(out).toContain(m.admin.appStack.destinations.loadFailed);
       expect(out).not.toContain(m.admin.appStack.destinations.useDefault);
       expect(out).toContain(m.admin.appStack.componentsTitle);
-      expect(out).toContain(`href="/admin/apps/${STACK}/terminal/web"`);
+      expect(out).toContain(`aria-label="${format(m.admin.appStack.actionsFor, { component: "web" })}"`);
     }
   });
 
@@ -598,17 +576,18 @@ describe("the backups section of one application (#61)", () => {
   const BASE = `/api/admin/app-stacks/${STACK}/backups`;
   // The state slots of the component, in the order it declares them.
   const DATA = 0;
-  const CHOICE = 1;
-  const SENDING = 2;
-  const ERROR = 3;
-  const NOTE = 4;
+  const SENDING = 1;
+  const ERROR = 2;
+  const NOTE = 3;
   type Props = Parameters<typeof AdminAppStackBackups>[0];
   const props = (over: Partial<Props> = {}): Props => ({ stackId: STACK, csrfToken: "csrf", initial: backupList(), ...over });
   const render = (p: Props, m: Messages = en, state: Record<number, unknown> = {}) => callHooks(AdminAppStackBackups, p, m, state);
-  const click = async (p: Props, m: Messages = en, state: Record<number, unknown> = {}) => {
+  /** The items of the first row's menu. */
+  const items = (p: Props, m: Messages = en) => menusOf(render(p, m).tree)[0]!.items;
+  const click = async (p: Props, m: Messages = en, state: Record<number, unknown> = {}, index = 0) => {
     const { tree, sets } = render(p, m, state);
-    const button = els(tree).find((e) => e.type === Button)!;
-    (button.props.onClick as () => void)();
+    const item = menusOf(tree)[0]!.items[index]!;
+    item.onSelect!();
     // The click handler does not return what it started: wait until the request is over.
     await vi.waitFor(() => expect(sets).toContainEqual([SENDING, null]));
     return sets;
@@ -642,7 +621,26 @@ describe("the backups section of one application (#61)", () => {
     expect(sets).toContainEqual([ERROR, null]);
   });
 
-  it("a backup kept in two places sends the one chosen, the first by default", async () => {
+  it("a backup kept in one place has one item to ask for the archive; a ready archive has one to download it, a preparing one has no menu", () => {
+    const t = en.admin.appStack.backups;
+    expect(items(props()).map((i) => [i.label, i.disabled])).toEqual([[t.prepare, false]]);
+    const ready = backupList([backupRow({ archive: { status: "ready", readyUntil: "2026-11-22T11:30:00.000Z", problem: null } })]);
+    expect(items(props({ initial: ready })).map((i) => i.label)).toEqual([t.fetch]);
+    const failed = backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "timeout" } })]);
+    expect(items(props({ initial: failed })).map((i) => i.label)).toEqual([t.prepare]);
+    const preparing = backupList([backupRow({ archive: { status: "preparing", readyUntil: null, problem: null } })]);
+    expect(menusOf(render(props({ initial: preparing })).tree)).toHaveLength(0);
+  });
+
+  it("a ready archive is downloaded by navigating to the file's own address, so the browser saves the stream", () => {
+    const ready = backupList([backupRow({ archive: { status: "ready", readyUntil: "2026-11-22T11:30:00.000Z", problem: null } })]);
+    const assign = vi.fn();
+    vi.stubGlobal("window", { location: { assign } });
+    items(props({ initial: ready }))[0]!.onSelect!();
+    expect(assign).toHaveBeenCalledWith(`${BASE}/${BACKUP}/download`);
+  });
+
+  it("a backup kept in two places has one item per place, each naming it, and sends the one chosen", async () => {
     fetchMock.mockImplementation(async () => answer(202, { data: { stackId: STACK, backupId: BACKUP, operationId: "op_1" } }));
     const two = backupRow({
       destinations: [
@@ -650,10 +648,12 @@ describe("the backups section of one application (#61)", () => {
         { targetId: TARGET_B, name: "Local disk", kind: "local" },
       ],
     });
+    const t = en.admin.appStack.backups;
+    expect(items(props({ initial: backupList([two]) })).map((i) => i.label)).toEqual([format(t.prepareFrom, { name: "Offsite" }), format(t.prepareFrom, { name: "Local disk" })]);
     await click(props({ initial: backupList([two]) }));
     expect(JSON.parse(sentCalls()[0]![1].body as string)).toEqual({ targetId: TARGET_A });
     fetchMock.mockClear();
-    await click(props({ initial: backupList([two]) }), en, { [CHOICE]: { [BACKUP]: TARGET_B } });
+    await click(props({ initial: backupList([two]) }), en, {}, 1);
     expect(JSON.parse(sentCalls()[0]![1].body as string)).toEqual({ targetId: TARGET_B });
   });
 
@@ -682,18 +682,12 @@ describe("the backups section of one application (#61)", () => {
   it("while one archive is being prepared no other download can be started", async () => {
     const busy = backupList([backupRow({ archive: { status: "preparing", readyUntil: null, problem: null } }), backupRow({ id: "sbak_aaaaaaaaaaaaaaaaaaaaaaaa" })]);
     const { tree } = render(props({ initial: busy }));
-    const buttons = els(tree).filter((e) => e.type === Button);
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]!.props.disabled).toBe(true);
-    await (buttons[0]!.props.onClick as () => Promise<void>)();
+    const menus = menusOf(tree);
+    // The preparing backup has no menu; the other one's item is disabled, and selecting it sends nothing.
+    expect(menus).toHaveLength(1);
+    expect(menus[0]!.items[0]!.disabled).toBe(true);
+    await (menus[0]!.items[0]!.onSelect as () => Promise<void>)();
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("the file link is a plain address on this server's own path, so the browser saves the stream and the page holds none of it", () => {
-    const ready = backupList([backupRow({ archive: { status: "ready", readyUntil: "2026-11-22T11:30:00.000Z", problem: null } })]);
-    const link = els(render(props({ initial: ready })).tree).find((e) => e.type === "a")!;
-    expect(link.props.href).toBe(`${BASE}/${BACKUP}/download`);
-    expect(link.props.download).toBe(true);
   });
 
   it("the note of a download that ended early is taken from the address once, and cleared when a new download is asked for", async () => {
@@ -1057,14 +1051,18 @@ describe("the destinations of one application", () => {
 });
 
 describe("recreating one component of the application (#352)", () => {
-  const OPEN = 0;
-  const TYPED = 1;
-  const BUSY = 2;
-  const ERROR = 3;
-  const STARTED = 4;
+  const TYPED = 0;
+  const BUSY = 1;
+  const ERROR = 2;
+  const onClose = vi.fn();
+  const onStarted = vi.fn();
+  beforeEach(() => {
+    onClose.mockClear();
+    onStarted.mockClear();
+  });
   const URL_OF = (key: string) => `/api/admin/app-stacks/${STACK}/components/${key}/recreate`;
   type Props = Parameters<typeof AdminAppStackRecreate>[0];
-  const props = (over: Partial<Props> = {}): Props => ({ stackId: STACK, componentKey: "web", csrfToken: "csrf", status: "running", ...over });
+  const props = (over: Partial<Props> = {}): Props => ({ stackId: STACK, componentKey: "web", csrfToken: "csrf", status: "running", open: true, onClose, onStarted, ...over });
   const render = (m: Messages = en, state: Record<number, unknown> = {}, over: Partial<Props> = {}) => callHooks(AdminAppStackRecreate, props(over), m, state);
   const submit = async (m: Messages, state: Record<number, unknown>) => {
     const { tree, sets } = render(m, state);
@@ -1075,34 +1073,51 @@ describe("recreating one component of the application (#352)", () => {
   const sentCalls = () => fetchMock.mock.calls as Array<[string, RequestInit]>;
   const row = (out: string, key: string) => out.split("<tr").find((r) => r.includes(`>${key}<`))!.split("</tr>")[0]!;
 
-  it.each(locales)("a standard component has a Recreate button next to its terminal, a strict one has none (%s)", async (_l, m) => {
-    serve();
-    getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
-    const out = html(m, (await AdminAppStackPage({ params: Promise.resolve({ stackId: STACK }), searchParams: Promise.resolve({}) })) as ReactElement);
-    const web = row(out, "web");
-    expect(web).toContain(`>${m.admin.appStack.recreate.open}<`);
-    expect(web).toContain(`aria-label="${format(m.admin.appStack.recreate.openAria, { component: "web" })}"`);
-    expect(web).toContain(`href="/admin/apps/${STACK}/terminal/web"`);
-    const cache = row(out, "cache");
-    expect(cache).not.toContain(m.admin.appStack.recreate.open);
-    expect(cache).toContain(`href="/admin/apps/${STACK}/terminal/cache"`);
-    expect(out).toContain(m.admin.appStack.recreate.hint);
+  const components = [
+    { key: "web", health: "healthy", profile: "standard" },
+    { key: "cache", health: "unhealthy", profile: "strict" },
+  ] as const;
+  const menuOf = (m: Messages, status: AdminAppStackDto["status"] = "running", state: Record<number, unknown> = {}) =>
+    callHooks(AdminAppStackComponents, { stackId: STACK, components, status, csrfToken: "csrf" }, m, state);
+
+  it.each(locales)("a standard component has a Recreate item next to its terminal link, a strict one has only the link (%s)", (_l, m) => {
+    const t = m.admin.appStack;
+    const menus = menuOf(m).tree;
+    const [web, cache] = menusOf(menus);
+    expect(web!.label).toBe(format(t.actionsFor, { component: "web" }));
+    expect(web!.items.map((i) => [i.label, i.href])).toEqual([
+      [t.terminalLink, `/admin/apps/${STACK}/terminal/web`],
+      [t.recreate.open, undefined],
+    ]);
+    expect(cache!.items.map((i) => [i.label, i.href])).toEqual([[t.terminalLink, `/admin/apps/${STACK}/terminal/cache`]]);
+    expect(textOf(menus)).toContain(t.recreate.hint);
   });
 
-  it("the button is enabled exactly where the API accepts the kind", () => {
+  it("the item is enabled exactly where the API accepts the kind", () => {
     for (const status of APP_STACK_STATUSES) {
-      const { tree } = render(en, {}, { status });
-      const open = els(tree).find((e) => e.type === Button && textOf(e) === en.admin.appStack.recreate.open)!;
-      expect(open.props.disabled, status).toBe(appStackEnqueueTarget("stack.recreate_component", status) === null);
+      const item = menusOf(menuOf(en, status).tree)[0]!.items.find((i) => i.label === en.admin.appStack.recreate.open)!;
+      expect(item.disabled, status).toBe(appStackEnqueueTarget("stack.recreate_component", status) === null);
     }
     // A stopped application is the customer's to start (ADR-0041): never offered from `stopped`.
     expect(appStackEnqueueTarget("stack.recreate_component", "stopped")).toBeNull();
     expect(appStackEnqueueTarget("stack.recreate_component", "running")).toBe("updating");
   });
 
+  it("selecting the item opens the dialog of that component, and the dialog hands the focus back to the menu's trigger", () => {
+    const { tree, sets } = menuOf(en);
+    menusOf(tree)[0]!.items[1]!.onSelect!();
+    expect(sets).toContainEqual([0, "web"]);
+    const open = menuOf(en, "running", { 0: "web" }).tree;
+    const dialog = els(open).find((e) => e.type === AdminAppStackRecreate)!;
+    expect(dialog.props.componentKey).toBe("web");
+    expect(dialog.props.open).toBe(true);
+    const content = els(render(en).tree).find((e) => "onCloseAutoFocus" in e.props);
+    expect(content?.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
+  });
+
   it.each(locales)("the dialog names the component and what follows, and asks the key to be typed (%s)", (_l, m) => {
     const t = m.admin.appStack.recreate;
-    const { tree } = render(m, { [OPEN]: true });
+    const { tree } = render(m);
     const markup = html(m, tree);
     expect(markup).toContain(format(t.title, { component: "web" }));
     for (const w of [t.lostFiles, t.dependants, t.onlyThis, t.noDownload, t.customerSees]) expect(markup).toContain(w);
@@ -1123,7 +1138,7 @@ describe("recreating one component of the application (#352)", () => {
 
   it("the typed key is sent with the administrator's token and an Idempotency-Key, and the page is read again", async () => {
     fetchMock.mockImplementation(async () => answer(202, { data: { stackId: STACK, componentKey: "web", operationId: "op_1" } }));
-    const sets = await submit(en, { [OPEN]: true, [TYPED]: "web" });
+    const sets = await submit(en, { [TYPED]: "web" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = sentCalls()[0]!;
     expect(url).toBe(URL_OF("web"));
@@ -1132,13 +1147,13 @@ describe("recreating one component of the application (#352)", () => {
     const headers = new Headers(init.headers);
     expect(headers.get("X-CSRF-Token")).toBe("csrf");
     expect(headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
-    expect(sets).toContainEqual([OPEN, false]);
-    expect(sets).toContainEqual([STARTED, true]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onStarted).toHaveBeenCalledTimes(1);
     expect(router.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("a key that is not the component's sends nothing", async () => {
-    const sets = await submit(en, { [OPEN]: true, [TYPED]: "cache" });
+    const sets = await submit(en, { [TYPED]: "cache" });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(sets).toEqual([]);
   });
@@ -1154,9 +1169,9 @@ describe("recreating one component of the application (#352)", () => {
     ];
     for (const [status, code, reason, text] of cases) {
       fetchMock.mockReset().mockImplementation(async () => answer(status, err(code, reason === undefined ? [] : [{ field: "x", message: "m", reason }])));
-      const sets = await submit(m, { [OPEN]: true, [TYPED]: "web" });
+      const sets = await submit(m, { [TYPED]: "web" });
       expect(sets, `${code} ${reason}`).toContainEqual([ERROR, text]);
-      expect(sets.some(([k, v]) => k === OPEN && v === false)).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
       expect(sets).toContainEqual([BUSY, false]);
     }
     expect(router.refresh).not.toHaveBeenCalled();
