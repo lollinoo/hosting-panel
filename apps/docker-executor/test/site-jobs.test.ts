@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -308,7 +308,7 @@ describe("buildSiteJobContainerPayload", () => {
         'case "$pw" in *[!0-9a-f]*) exit 64;; esac',
         '[ "${#pw}" -eq 64 ] || exit 64',
         "rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n \"$rk\" ] || { printf 'root key unreadable\\n' >&2; exit 11; }",
-        "printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' \"$rk\" > /tmp/c.cnf",
+        "(umask 077; printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' \"$rk\" > /tmp/c.cnf)",
         "i=0; until mariadb --defaults-extra-file=/tmp/c.cnf -e 'SELECT 1' >/dev/null 2>&1; do i=$((i+1)); [ \"$i\" -ge 30 ] && exit 11; sleep 2; done",
         "mariadb --defaults-extra-file=/tmp/c.cnf <<SQL",
         "CREATE DATABASE IF NOT EXISTS \\`$HP_DB_NAME\\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
@@ -480,9 +480,11 @@ async function runConnectPreamble(script: string, key: string | null) {
   await writeFile(path.join(bin, "mariadb"), `#!/bin/sh\necho x >> "${dir}/connected"\ngrep -q '^password=.' "\${1#--defaults-extra-file=}"\n`, { mode: 0o755 });
   await writeFile(path.join(bin, "sleep"), `#!/bin/sh\necho x >> "${dir}/slept"\n`, { mode: 0o755 });
   const preamble = connectPreamble(script).replaceAll("/run/secrets/mariadb-root", keyFile).replaceAll("/tmp/c.cnf", path.join(dir, "c.cnf"));
-  const run = spawnSync("sh", ["-c", `set -eu\n${preamble}\nprintf 'reached\\n'`], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
+  // umask 022 is the default of a job container: the mode of the option file must not depend on the umask of the test run.
+  const run = spawnSync("sh", ["-c", `set -eu\numask 022\n${preamble}\nprintf 'reached\\n'`], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
   const seen = async (name: string) => (await readFile(path.join(dir, name), "utf8").catch(() => "")).split("\n").filter(Boolean).length;
   const cnf = await readFile(path.join(dir, "c.cnf"), "utf8").catch(() => null);
+  const info = await stat(path.join(dir, "c.cnf")).catch(() => null);
   return {
     status: run.status,
     stdout: run.stdout,
@@ -490,6 +492,7 @@ async function runConnectPreamble(script: string, key: string | null) {
     slept: await seen("slept"),
     connected: await seen("connected"),
     password: cnf === null ? null : (/^password=(.*)$/m.exec(cnf)?.[1] ?? null),
+    mode: info === null ? null : info.mode & 0o777,
   };
 }
 
@@ -510,6 +513,10 @@ describe("the root key of a database job", () => {
       connected: 1,
       password: KEY,
     });
+  });
+
+  it.each(SCRIPTS)("%s creates the option file with the root key readable by its owner only", async (_kind, script) => {
+    expect((await runConnectPreamble(script, KEY)).mode).toBe(0o600);
   });
 
   // A missing or empty key is not a database that is still starting: no 60 s wait, no wrong reason, no path in the message.

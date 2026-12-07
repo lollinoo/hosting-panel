@@ -52,10 +52,11 @@ case "$pw" in *[!0-9a-f]*) exit 64;; esac
 
 /**
  * hp_mariadb "running" is not "ready" right after its first init: retry for up to ~60 s. A root key that cannot be read is
- * not that: the key is read first and its failure ends the job at once, with no path in the message.
+ * not that: the key is read first and its failure ends the job at once, with no path in the message. The option file holds the
+ * key: owner only, whatever the umask of the container.
  */
 const DB_CONNECT_PREAMBLE = `rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\\n' >&2; exit 11; }
-printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$rk" > /tmp/c.cnf
+(umask 077; printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$rk" > /tmp/c.cnf)
 i=0; until mariadb --defaults-extra-file=/tmp/c.cnf -e 'SELECT 1' >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge 30 ] && exit 11; sleep 2; done`;
 
 export const DB_PROVISION_SCRIPT = `set -eu

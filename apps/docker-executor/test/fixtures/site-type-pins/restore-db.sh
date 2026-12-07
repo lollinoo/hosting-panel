@@ -5,7 +5,7 @@ case "$HP_H" in *[!0-9a-f]*) exit 81;; esac
 case "$HP_LOCK_S" in ""|*[!0-9]*) exit 81;; esac
 wait_db() {
   rk=$(cat "$MARIADB_ROOT_FILE" 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\n' >&2; exit 11; }
-  printf '[client]\nuser=root\nhost=hp-mariadb\npassword=%s\n' "$rk" > /tmp/c.cnf
+  (umask 077; printf '[client]\nuser=root\nhost=hp-mariadb\npassword=%s\n' "$rk" > /tmp/c.cnf)
   n=0
   until mariadb --defaults-extra-file=/tmp/c.cnf --default-character-set=utf8mb4 --init-command="SET SESSION lock_wait_timeout=$HP_LOCK_S" -N -B -e 'SELECT 1' >/dev/null 2>&1; do
     n=$((n+1)); [ "$n" -ge 30 ] && exit 11; sleep 2
