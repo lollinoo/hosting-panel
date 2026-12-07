@@ -351,10 +351,11 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 
 - **Size and place.** 16 px (`size-4`: the button's base sets `[&_svg]:size-4`, and a menu item's icon is `size-4` too), placed before the label, and `aria-hidden` (lucide sets it). The word is the name.
 - **A named action takes its icon from `ACTION_ICON`:** a button or a link that starts one in a page header, a panel header, a toolbar or a menu. One verb has one icon on every page and for both roles, so a page never picks its own.
-- **A form's own submit and cancel have no icon.** Save, Cancel and the confirm button of a dialog carry their words, which is why the map has no `save`. A dialog's destructive confirm is already red.
+- **A form's own submit and cancel have no icon.** Save, Cancel and the confirm button of a dialog carry their words, which is why the map has no `save`. A dialog's destructive confirm is already red. The submit of a form has none inside a `FieldRow` either ("Block" in the firewall's form is a word and no `ShieldBan`). A `Toolbar` button that acts at once (refresh, export) is not a submit, so it carries its `ACTION_ICON`.
 - **An icon-only button has an `aria-label`** and, where its meaning is not obvious, a `title`. The three dots of `RowActions` are the example: the label names the row.
 - **No icon is decoration:** one icon per control, and none beside a heading for looks. (The icon of a `TaskTile` is the one mark of the tile, see "TaskTile".)
-- **Where the sidebar has an icon for a thing, the action about that thing reuses it:** `logs` is the sidebar's `ScrollText`, `backup` its `Archive`, `certificate` its `ShieldCheck` and `domain` its `Globe`. A verb has one icon, and an icon one verb. Adding a verb adds a row here and an entry in `action-icons.test.ts`.
+- **Where the sidebar has an icon for a thing, the action about that thing reuses it:** `logs` is the sidebar's `ScrollText`, `backup` its `Archive`, `certificate` its `ShieldCheck` and `domain` its `Globe`.
+- **One icon, one verb, among the actions.** Among the icons of actions (a page header, a panel header, a toolbar, a menu and an icon button) a verb has one icon and an icon has one verb: `action-icons.test.ts` fails when two verbs share a glyph. The sidebar's icons for pages are a separate family: a page may share a glyph with an action (the Updates page and `refresh` are both `RefreshCw`, the Registry logins page and `password` both `KeyRound`), because a page's icon names a place and an action's names what happens. When a page's icon would be a poor choice for the action (the Account page's `UserCog` for `owner`), the action takes another, as `owner` does with `UserPen`. Adding a verb adds a row here and an entry in `action-icons.test.ts`.
 
 | Group | Verb | Icon | For |
 |---|---|---|---|
@@ -362,7 +363,7 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | | `edit` | `Pencil` | Change a thing |
 | | `delete` | `Trash2` | Remove a thing for good |
 | | `unlink` | `Unlink` | Take a thing off another without deleting it, such as a domain from a site |
-| | `open` | `ArrowUpRight` | Go to a page of the panel |
+| | `open` | `ArrowRight` | Go to a page of the panel (`ArrowUpRight` reads as a link out of it, which is `external`) |
 | | `external` | `ExternalLink` | Open a page in a new tab |
 | | `back` | `ArrowLeft` | Go back |
 | | `settings` | `Settings` | The settings of a thing |
@@ -388,14 +389,14 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | | `twoFactor` | `Smartphone` | Reset or manage the second factor |
 | | `disable` | `Ban` | Disable an account or a thing |
 | | `enable` | `CircleCheck` | Enable it again |
-| | `owner` | `UserCog` | Change the owner |
+| | `owner` | `UserPen` | Change the owner (`UserCog` is the Account page's icon) |
 | | `limit` | `Gauge` | Set limits |
 | | `block` | `ShieldBan` | Block an address |
 | | `unblock` | `ShieldOff` | Lift a block |
 | Lists | `search` | `Search` | Search |
 | | `filter` | `Filter` | Filter |
 | | `clear` | `X` | Clear a field or a filter |
-| | `test` | `Send` | Send a test, such as a test message |
+| | `test` | `Send` | Send a test message. A later group that checks a connection adds its own verb, `check` with `PlugZap`, and does not reuse this one |
 
 ## Components
 

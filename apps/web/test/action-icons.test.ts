@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Archive, Globe, ScrollText, ShieldCheck } from "lucide-react";
+import { Archive, ArrowRight, ArrowUpRight, ExternalLink, Globe, ScrollText, Send, ShieldCheck, UserCog, UserPen } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 
 /** The verbs of the map, by the group DESIGN.md lists them in. A verb added to the map is added here and in the table of DESIGN.md. */
@@ -30,6 +30,19 @@ describe("ACTION_ICON", () => {
 
   it("gives each verb an icon of its own, so one picture never means two actions", () => {
     expect(new Set(Object.values(ACTION_ICON)).size).toBe(VERBS.length);
+  });
+
+  it("draws the owner as UserPen and a page of the panel as ArrowRight, so neither is taken for another thing", () => {
+    // UserCog is the Account page's icon in the sidebar; ArrowUpRight is what an external link looks like.
+    expect(ACTION_ICON.owner).toBe(UserPen);
+    expect(ACTION_ICON.owner).not.toBe(UserCog);
+    expect(ACTION_ICON.open).toBe(ArrowRight);
+    expect(ACTION_ICON.open).not.toBe(ArrowUpRight);
+    expect(ACTION_ICON.external).toBe(ExternalLink);
+  });
+
+  it("keeps test for sending a test message; a check of a connection is its own verb when a page needs one", () => {
+    expect(ACTION_ICON.test).toBe(Send);
   });
 
   it("has no save: the submit of a form carries its words and has no icon", () => {

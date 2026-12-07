@@ -2,7 +2,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
-  ArrowUpRight,
+  ArrowRight,
   Ban,
   Check,
   CircleCheck,
@@ -35,7 +35,7 @@ import {
   Trash2,
   Unlink,
   Upload,
-  UserCog,
+  UserPen,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -53,8 +53,8 @@ export const ACTION_ICON = {
   delete: Trash2,
   /** Taking a thing off another without deleting it, such as a domain from a site. */
   unlink: Unlink,
-  /** A page of the panel. */
-  open: ArrowUpRight,
+  /** A page of the panel: an arrow that does not leave it, ArrowUpRight reads as an external link. */
+  open: ArrowRight,
   /** A page in a new tab. */
   external: ExternalLink,
   back: ArrowLeft,
@@ -85,7 +85,8 @@ export const ACTION_ICON = {
   twoFactor: Smartphone,
   disable: Ban,
   enable: CircleCheck,
-  owner: UserCog,
+  /** UserPen: UserCog is the Account page's icon in the sidebar. */
+  owner: UserPen,
   limit: Gauge,
   block: ShieldBan,
   unblock: ShieldOff,
@@ -93,5 +94,6 @@ export const ACTION_ICON = {
   search: Search,
   filter: Filter,
   clear: X,
+  /** Send a test message. A page that checks a connection adds its own verb (`check`, `PlugZap`). */
   test: Send,
 } as const satisfies Record<string, LucideIcon>;
