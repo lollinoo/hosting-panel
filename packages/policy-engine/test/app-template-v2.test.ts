@@ -359,6 +359,53 @@ describe("a v2 source is still refused what a stack must not have", () => {
   });
 });
 
+describe("the shell name rule of a new version (issue #457)", () => {
+  const exec = (command: readonly string[]): Edit => [web("healthcheck"), { kind: "exec", command, intervalSeconds: 15, timeoutSeconds: 3 }];
+  const task = (command: readonly string[]): Edit => [["x-hp-tasks"], [{ key: "tidy", label: "Tidy up", service: "web", command }]];
+  const refusedNow = (document: unknown): AppTemplateIssue[] => {
+    const result = validateAppTemplate(document, undefined, { newVersion: true });
+    if (result.ok) throw new Error("expected the document to be refused");
+    return result.errors;
+  };
+  const shellAt = (path: string) => expect.objectContaining({ path, code: "ARGV_SHELL_REFUSED", reason: APP_TEMPLATE_ISSUE_REASON.ARGV_SHELL_REFUSED });
+
+  it.each<readonly [name: string, edit: Edit, path: string]>([
+    ["a versioned shell", [web("command"), ["bash5", "-c", "id"]], "services.web.command[0]"],
+    ["a static build of busybox", [web("command"), ["/bin/busybox.static", "httpd"]], "services.web.command[0]"],
+    ["a shell with an extension", [web("command"), ["sh.exe"]], "services.web.command[0]"],
+    ["a shell the old list lacks", [web("command"), ["pwsh", "-File", "x"]], "services.web.command[0]"],
+    ["a short shell name", [web("command"), ["nu"]], "services.web.command[0]"],
+    ["a versioned shell as a later item", [web("command"), ["timeout", "5", "/bin/ksh93"]], "services.web.command[2]"],
+    ["a build of a launcher as a later item", [web("command"), ["serve", "env-static"]], "services.web.command[1]"],
+    ["the command of a health check", exec(["zsh-5.9", "-c", "x"]), "services.web.healthcheck.command[0]"],
+    ["the command of a task", task(["xonsh", "tidy.xsh"]), "x-hp-tasks[0].command[0]"],
+  ])("refuses %s in a new version only", (_name, change, path) => {
+    const document = build(change);
+    expect(validateAppTemplate(document).ok).toBe(true);
+    expect(refusedNow(document)).toContainEqual(shellAt(path));
+  });
+
+  it("still refuses a listed name in every version", () => {
+    const document = build([web("command"), ["/bin/sh", "-c", "id"]]);
+    expect(errorsOf(document)).toContainEqual(shellAt("services.web.command[0]"));
+    expect(refusedNow(document)).toContainEqual(shellAt("services.web.command[0]"));
+  });
+
+  it.each([
+    [["shasum", "--check"]],
+    [["bashful-tool"]],
+    [["envoy"]],
+    [["ashby"]],
+    [["nuxt", "start"]],
+    [["rclone", "sync"]],
+    [["escape"]],
+    [["python3", "-c", "print(1)"]],
+    [["serve", "perl", "node"]],
+  ])("accepts %j in a new version: a name must be followed by a separator, and other languages are not shells", (items) => {
+    expect(validateAppTemplate(build([web("command"), items]), undefined, { newVersion: true }).ok).toBe(true);
+  });
+});
+
 describe("generated secrets", () => {
   it.each<Row>([
     ["on a string parameter", build([param(0, "generate"), { kind: "password", length: 32 }]), "PARAM_GENERATE_INVALID", "x-hp-parameters[0].generate"],

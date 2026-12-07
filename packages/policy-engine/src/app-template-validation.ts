@@ -63,7 +63,7 @@ export interface AppTemplateValidationOptions {
   readonly allowlist?: readonly AppImageAllowlistEntry[];
   /**
    * true only where an administrator writes a source now (check, create, new version): it adds the rules a stored
-   * version predates, such as a public registry (ADR-0036). A stored version is never judged with it, so an
+   * version predates, such as a public registry and the wider shell name rule (ADR-0036). A stored version is never judged with it, so an
    * application installed from one keeps deploying, starting and restarting.
    */
   readonly newVersion?: boolean;
@@ -546,6 +546,8 @@ function validateCommand(ctx: Context, raw: unknown, path: TemplatePath, fixed =
     issues.add("ARGV_EMPTY", path, fixed ? `A ${subject} needs at least one command item.` : "Remove 'command' to use the image's own, or give at least one item.");
   }
   const literals: string[] = [];
+  // The wider name rule is for a source written now; a stored version keeps the rule it passed (issue #457).
+  const argvRule = ctx.newVersion ? "new" : "stored";
   if (raw.length > LIMITS.argvItems) issues.add("ARGV_TOO_MANY", path, `At most ${LIMITS.argvItems} command items are allowed.`);
   raw.forEach((item: unknown, index) => {
     const itemPath = [...path, index];
@@ -567,11 +569,11 @@ function validateCommand(ctx: Context, raw: unknown, path: TemplatePath, fixed =
     if (index === 0) {
       if (variables.length > 0) issues.add("ARGV_EXECUTABLE_PLACEHOLDER", itemPath, "The executable (first item) cannot be a placeholder.");
       else {
-        const problem = appStackArgvExecutableProblem(literal);
+        const problem = appStackArgvExecutableProblem(literal, argvRule);
         if (problem === "shell") issues.add("ARGV_SHELL_REFUSED", itemPath, "A shell or a launcher (sh, bash, env, busybox...) cannot be the executable.");
         else if (problem === "empty") issues.add("ARGV_ITEM_INVALID", itemPath, "The executable must name a program, not a directory.");
       }
-    } else if (variables.length === 0 && appStackArgvItemProblem(literal) !== null) {
+    } else if (variables.length === 0 && appStackArgvItemProblem(literal, argvRule) !== null) {
       issues.add("ARGV_SHELL_REFUSED", itemPath, "A shell or a launcher (sh, bash, env, busybox...) cannot be a command item either.");
     }
     for (const variable of variables) checkVariable(ctx, variable, itemPath);
