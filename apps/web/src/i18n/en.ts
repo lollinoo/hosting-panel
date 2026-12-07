@@ -546,6 +546,8 @@ export const en: Messages = {
         name: "Name",
         size: "Size",
         changed: "Last changed",
+        actions: "Actions",
+        actionsFor: "Actions for {name}",
         selectAll: "Select everything in this folder",
         select: "Select {name}",
         folder: "Folder",
@@ -712,6 +714,7 @@ export const en: Messages = {
         host: "Server address",
         port: "Port",
         usernameHint: "User name: one of the users below",
+        actionsFor: "Actions for {name}",
         fingerprintTitle: "Check the server's identity",
         fingerprintBody:
           "The first time you connect, your program shows a fingerprint and asks whether to trust it. Continue only if it matches this one:",

@@ -5,6 +5,7 @@ import type { SiteFileEntryDto } from "@hosting-panel/contracts";
 import { Folder } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -188,7 +189,7 @@ export function NameDialog({
 
   return (
     <Dialog open={open} onOpenChange={guardDialogClose(() => busyRef.current, onOpenChange)}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         {open && (
           <NameDialogForm
             {...formProps}
@@ -481,7 +482,9 @@ export function DeleteFilesDialog({
             e.preventDefault();
             deletedRef.current = false;
             onAfterDelete();
+            return;
           }
+          returnFocusToRowActions(e);
         }}
       >
         {open && (

@@ -53,7 +53,8 @@ vi.mock("next/navigation", () => ({
 import { format } from "@/i18n";
 import { en } from "@/i18n/en";
 import { postJson } from "@/components/customer/site-wordpress";
-import { FilesPanel } from "@/components/customer/files-panel";
+import { FilesListBody, FilesPanel } from "@/components/customer/files-panel";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { DeleteFilesDialog, NameDialog } from "@/components/customer/file-dialogs";
 import { FileEditorDialog } from "@/components/customer/file-editor";
 
@@ -122,6 +123,18 @@ function filesPanel() {
   };
   return { h, render };
 }
+// The zip's own menu is a closed `RowActions` in the list's `rowMenu`: its extract item is read from that element.
+const openExtract = (tree: ReactElement[], entry: unknown) => {
+  const body = tree.find((x) => x.type === FilesListBody);
+  const menu = (body!.props as { rowMenu: (e: unknown) => ReactElement }).rowMenu(entry);
+  const item = (function find(n: unknown): ReactElement | undefined {
+    if (Array.isArray(n)) return n.map(find).find(Boolean);
+    if (!isValidElement(n)) return undefined;
+    const props = n.props as { children?: unknown };
+    return n.type === RowActionsItem && props.children === en.site.files.actions.extract ? (n as ReactElement) : find(props.children);
+  })(menu);
+  (item!.props as { onSelect: () => void }).onSelect();
+};
 const nameDialog = (tree: ReactElement[], title: string) => {
   const e = tree.find((x) => x.type === NameDialog && (x.props as { title?: string }).title === title);
   if (!e) throw new Error(`dialog not found: ${title}`);
@@ -159,8 +172,7 @@ describe("a site action keeps its Idempotency-Key until an answer comes (issue #
     const zip = { name: "site.zip", kind: "file", size: 10, modifiedAt: "2026-11-20T10:00:00.000Z", writable: true };
     panel.h.state[panel.h.state.findIndex((v) => Array.isArray(v))] = [zip];
     panel.h.state[panel.h.state.findIndex((v) => v instanceof Set)] = new Set([zip.name]);
-    const open = panel.render().find((e) => (e.props as { children?: unknown }).children === en.site.files.actions.extract);
-    (open!.props as { onClick: () => void }).onClick();
+    openExtract(panel.render(), zip);
     const title = format(en.site.files.extract.title, { name: zip.name });
     const sent = await expectKeptUntilAnswered((p) => nameDialog(panel.render(), title).onSubmit(p === "a" ? "" : "unpacked"));
     expect(JSON.parse(sent[0]!.body)).toEqual({ path: "site.zip", to: "" });
@@ -176,8 +188,7 @@ describe("a site action keeps its Idempotency-Key until an answer comes (issue #
     const selection = panel.h.state.findIndex((v) => v instanceof Set);
     panel.h.state[panel.h.state.findIndex((v) => Array.isArray(v))] = [zip];
     panel.h.state[selection] = new Set([zip.name]);
-    const open = panel.render().find((e) => (e.props as { children?: unknown }).children === en.site.files.actions.extract);
-    (open!.props as { onClick: () => void }).onClick();
+    openExtract(panel.render(), zip);
     panel.h.state[selection] = new Set(); // the compress below always sends the same body
     const sent = answering(["lost", 200, "lost", "lost", "lost", 201, "lost", 202, "lost"]);
     const compress = () => nameDialog(panel.render(), en.site.files.compress.title).onSubmit("backup");
@@ -244,8 +255,7 @@ describe("a site action keeps its Idempotency-Key until an answer comes (issue #
     const selection = panel.h.state.findIndex((v) => v instanceof Set);
     panel.h.state[panel.h.state.findIndex((v) => Array.isArray(v))] = [zip];
     panel.h.state[selection] = new Set([zip.name]);
-    const open = panel.render().find((e) => (e.props as { children?: unknown }).children === en.site.files.actions.extract);
-    (open!.props as { onClick: () => void }).onClick();
+    openExtract(panel.render(), zip);
     panel.h.state[selection] = new Set();
     const sent: { url: string; key: string | null }[] = [];
     let answerCompress!: (a: number) => void;

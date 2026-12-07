@@ -547,6 +547,8 @@ export const it = {
         name: "Nome",
         size: "Dimensione",
         changed: "Ultima modifica",
+        actions: "Azioni",
+        actionsFor: "Azioni per {name}",
         selectAll: "Seleziona tutto in questa cartella",
         select: "Seleziona {name}",
         folder: "Cartella",
@@ -714,6 +716,7 @@ export const it = {
         host: "Indirizzo del server",
         port: "Porta",
         usernameHint: "Nome utente: uno degli utenti qui sotto",
+        actionsFor: "Azioni per {name}",
         fingerprintTitle: "Verifica l'identità del server",
         fingerprintBody:
           "Al primo collegamento il programma mostra un'impronta e chiede se fidarti. Prosegui solo se corrisponde a questa:",

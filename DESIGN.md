@@ -387,6 +387,11 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | | `import` | `FileUp` | Import data |
 | | `backup` | `Archive` | Make a backup |
 | | `restore` | `ArchiveRestore` | Restore a backup |
+| Files | `newFolder` | `FolderPlus` | Make a folder |
+| | `move` | `FolderInput` | Move the selected files to another folder |
+| | `rename` | `TextCursorInput` | Change a name; `edit` is for what is inside a file |
+| | `compress` | `FileArchive` | Zip the selected files |
+| | `extract` | `PackageOpen` | Unzip an archive |
 | Places | `logs` | `ScrollText` | The logs |
 | | `terminal` | `SquareTerminal` | The terminal |
 | | `files` | `Folder` | The files |

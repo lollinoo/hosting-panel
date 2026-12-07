@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SiteFileChunkDto, SiteFileEntryDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -505,7 +506,7 @@ export function FileEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-4xl">
+      <DialogContent className="max-w-4xl" onCloseAutoFocus={returnFocusToRowActions}>
         <DialogHeader>
           <DialogTitle>{format(m.site.files.editor.title, { name: fileName })}</DialogTitle>
           <DialogDescription>{m.site.files.editor.warning}</DialogDescription>
