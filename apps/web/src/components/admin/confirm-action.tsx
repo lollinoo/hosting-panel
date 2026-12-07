@@ -16,7 +16,8 @@ import { keyedSend } from "@/lib/keyed-send";
 type Phase = "running" | "succeeded" | "failed" | "unknown" | "signedOut";
 
 /** What sends the action and follows it; the look of the control that starts it is the caller's. */
-export interface ConfirmActionOptions {
+// A type alias, not an interface: a test hands the props to a function that takes a Record, which an interface does not fit.
+export type ConfirmActionOptions = {
   csrfToken: string; name: string; url: string; method?: "POST" | "DELETE"; body?: Record<string, unknown>;
   /** Only "destructive" is read here: it makes the dialog's confirm button destructive. */
   variant?: "default" | "outline" | "destructive";
@@ -25,7 +26,7 @@ export interface ConfirmActionOptions {
   errors: "firewall" | "firewall-base" | "updates";
   follow?: { ms: number; reload?: boolean; running: string; done: string; failed: string; unknown: string };
   runningOperationId?: string | null;
-}
+};
 
 export type ConfirmActionProps = ConfirmActionOptions & {
   label: string; ariaLabel?: string; disabled?: boolean;
