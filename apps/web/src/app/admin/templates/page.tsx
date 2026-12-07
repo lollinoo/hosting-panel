@@ -3,14 +3,19 @@ import { redirect } from "next/navigation";
 import { ChevronDown } from "lucide-react";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminAppTemplates, fetchServerAdminSiteTemplates, fetchServerMe } from "@/lib/server-api";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { PageHeader } from "@/components/ui/page-header";
 import { TemplateCatalog } from "@/components/admin/template-catalog";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.admin.templates.title);
 
 export default async function AdminTemplatesPage() {
   const session = await getServerSession();
@@ -24,55 +29,61 @@ export default async function AdminTemplatesPage() {
   const appsOffer = appsOn && !appsOff;
   const t = m.admin.templates;
   const a = m.admin.appTemplates;
+  const Add = ACTION_ICON.add;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-        </div>
-        {appsOffer ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button>
+      <PageHeader
+        title={t.title}
+        subtitle={t.subtitle}
+        actions={
+          appsOffer ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button>
+                  <Add />
+                  {t.create}
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+              {/* The kinds are named in words: the trigger carries the verb's icon, so four icons in a row would say nothing more. */}
+              <DropdownMenuContent align="end" aria-label={a.tabs.label}>
+                <DropdownMenuItem asChild>
+                  <Link href="/admin/templates/new">{a.tabs.sites}</Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/admin/templates/apps/new">{a.tabs.apps}</Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/admin/templates/apps/new/image">{a.tabs.image}</Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/admin/templates/apps/import">{a.tabs.importCompose}</Link>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button asChild>
+              <Link href="/admin/templates/new">
+                <Add />
                 {t.create}
-                <ChevronDown aria-hidden className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" aria-label={a.tabs.label}>
-              <DropdownMenuItem asChild>
-                <Link href="/admin/templates/new">{a.tabs.sites}</Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href="/admin/templates/apps/new">{a.tabs.apps}</Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href="/admin/templates/apps/new/image">{a.tabs.image}</Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href="/admin/templates/apps/import">{a.tabs.importCompose}</Link>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : (
-          <Button asChild>
-            <Link href="/admin/templates/new">{t.create}</Link>
-          </Button>
-        )}
-      </div>
+              </Link>
+            </Button>
+          )
+        }
+      />
       {appsFailed && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>{a.loadError}</AlertDescription>
         </Alert>
       )}
       {list === null && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>{t.loadError}</AlertDescription>
         </Alert>
       )}
       {(list !== null || appRows.length > 0) && <TemplateCatalog sites={list?.templates ?? []} apps={appRows} m={m} />}
-      {apps?.ok && apps.page?.hasMore && <p className="text-sm text-muted-foreground">{a.more}</p>}
+      {apps?.ok && apps.page?.hasMore && <p className="text-caption text-muted">{a.more}</p>}
     </div>
   );
 }

@@ -2268,8 +2268,9 @@ export const en: Messages = {
     },
     templates: {
       title: "Templates",
-      subtitle:
-        "The templates applications are created from: WordPress and, when turned on, multi-service templates. Every content change creates a new version; existing applications keep theirs.",
+      subtitle: "The templates applications are created from: WordPress and, when turned on, multi-service templates.",
+      catalog: "Catalogue",
+      catalogNote: "Every content change creates a new version; existing applications keep theirs.",
       create: "New template",
       loadError: "The templates could not be loaded. Reload the page in a minute.",
       empty: "No templates yet.",
@@ -2296,6 +2297,7 @@ export const en: Messages = {
         builtIn: "Built-in",
       },
       detail: {
+        detailsTitle: "Details",
         versionsTitle: "Versions",
         sitesTotal: "{count} applications use this template",
         default: "Default",
@@ -2304,8 +2306,11 @@ export const en: Messages = {
         newVersion: "New version",
         duplicate: "Duplicate",
         enabledLabel: "Offer to customers",
+        withdraw: "Stop offering",
+        actionsFor: "Actions for {name}",
         enabledHint: "Customers see it when they create an application. Existing ones do not change.",
         editDetails: "Edit name and description",
+        editDetailsButton: "Edit details",
         name: "Name",
         description: "Description",
         save: "Save",
@@ -2399,8 +2404,9 @@ export const en: Messages = {
       },
       editor: {
         newTitle: "New template",
+        newSubtitle: "Name it and write its definition: creating it saves the template with its first version.",
         versionTitle: "New version of {name}",
-        baseVersion: "Starting from version v{version}. Saving creates a new one; the starting version does not change.",
+        baseVersion: "Starting from version v{version}: saving creates a new one and leaves this one unchanged.",
         duplicateName: "{name} (copy)",
         name: "Name",
         description: "Description (optional)",
@@ -3239,7 +3245,8 @@ export const en: Messages = {
       imageForm: {
         title: "New template from an image",
         intro:
-          "Fill in the fields: the panel writes the template of a one-component application and opens it in the editor, where you check it and save it. Nothing is saved from here.",
+          "Fill in the fields: the panel writes the template of a one-component application and opens it in the editor, where you check it and save it.",
+        introNote: "Nothing is saved from here.",
         section: { about: "Presentation", software: "Software", network: "Network", settings: "Settings", resources: "Data and resources" },
         name: "Name of the application",
         category: "Category",
@@ -3313,7 +3320,7 @@ export const en: Messages = {
       loadError: "The multi-service templates could not be loaded. Reload the page in a minute.",
       empty: "No application templates.",
       back: "Back to templates",
-      notAvailable: "Multi-service templates are not enabled on this server (flag applicationTemplatesAvailable = false).",
+      notAvailable: "Multi-service templates are not turned on for this server.",
       col: {
         name: "Name",
         category: "Category",
@@ -3355,7 +3362,8 @@ export const en: Messages = {
         delete_failed: "Deletion failed",
       },
       detail: {
-        enabled: "Offered to customers",
+        offer: "Offer to customers",
+        withdraw: "Stop offering",
         enabledHint: "Only the default version of a published, non-archived template can be installed.",
         versions: "Versions",
         makeDefault: "Make default",
@@ -3377,6 +3385,8 @@ export const en: Messages = {
         saved: "Change saved.",
         working: "Saving…",
         editDetails: "Edit name, description and category",
+        // The button is short, so it fits a phone's panel header; the dialog it opens keeps the long title.
+        editDetailsButton: "Edit details",
         detailsHint: "Customers see this name, description and category. New versions do not change them: you change them only here.",
         editContent: "Edit content",
         editContentHint: "The default version opens. Saving creates a new version: existing versions and installed applications do not change.",
@@ -3541,6 +3551,7 @@ export const en: Messages = {
         PLAN_TOO_LARGE: "The application's plan would exceed {planKiB} KiB. Shorten the template or the values.",
       },
       editor: {
+        newSubtitle: "Start from the skeleton, check the source and create the template with its first version.",
         source: "Template source",
         sourceHint:
           "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most {sourceKiB} KiB. The name rule judges the program a command starts: it stops mistakes and the obvious forms of a shell, a versioned one too, but not a versioned one named later in the command. The run profile is the boundary, and interpreters of other languages (python, node, perl) are not covered.",
@@ -3602,7 +3613,8 @@ x-hp-ingress:
       importer: {
         title: "Import from Compose",
         subtitle:
-          "Paste a Docker Compose file: the platform turns it into a draft template that you check and correct before you create it. Nothing is saved until you create the template.",
+          "Paste a Docker Compose file: the platform turns it into a draft template that you check and correct before you create it.",
+        introNote: "Nothing is saved until you create the template.",
         compose: "Compose file",
         composeHint:
           "One YAML document, at most {sourceKiB} KiB. The passwords the importer recognises do not reach the draft: they become values the platform generates. Check anyway that no secret is left in the draft.",

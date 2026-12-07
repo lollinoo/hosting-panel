@@ -19,6 +19,7 @@ vi.mock("@/lib/upstream", async () => ({
 }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: (...args: unknown[]) => getServerSession(...args) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...args: unknown[]) => getRequestLocale(...args) }));
+vi.mock("@/lib/branding", () => ({ getBranding: async () => ({ name: "Studio Rossi", accent: "blue" }) }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -27,7 +28,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/templates/apps/new/image",
 }));
 
-import NewAppTemplateFromImagePage from "@/app/admin/templates/apps/new/image/page";
+import NewAppTemplateFromImagePage, { generateMetadata } from "@/app/admin/templates/apps/new/image/page";
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
 import {
   AppTemplateImageForm,
@@ -74,10 +75,12 @@ function callHooks<P>(C: (p: P) => ReactNode, p: P, m: Messages = en, over: Reco
   }
 }
 type El = ReactElement<Record<string, unknown>>;
+/** The elements under a node: its children, and a panel's `actions`, where the section's button is. */
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.children), ...els(props.actions)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -168,11 +171,14 @@ describe("AppTemplateImageForm", () => {
       expect(h, id).toMatch(new RegExp(`id="image-form-${id}"`));
     }
     expect([...h.matchAll(/<option value="([^"]*)"/g)].map((x) => x[1])).toEqual([...CATEGORIES, ...REPOSITORIES, "none", "tcp", "http"]);
-    expect(h).toContain(t.intro);
+    // The introduction is the page header's; the form says what the button does not do, next to it.
+    expect(h).not.toContain(t.intro);
+    expect(h).toContain(t.introNote);
     expect(h).toContain(t.write);
     expect(h).toContain(t.setting.add);
     // The editor's buttons (validate, save) are not here: the form only writes.
-    expect([...h.matchAll(/<button[^>]*>([^<]*)</g)].map((x) => x[1])).toEqual([t.setting.add, t.write]);
+    const buttons = [...h.replace(/<svg.*?<\/svg>/g, "").matchAll(/<button[^>]*>([^<]*)</g)];
+    expect(buttons.map((x) => x[1])).toEqual([t.setting.add, t.write]);
     expect(h).toMatch(/aria-describedby="image-form-digest-hint"/);
     // The Italian page has every label too.
     const it = html(itMsgs, callHooks(AppTemplateImageForm, props, itMsgs).tree);
@@ -317,6 +323,92 @@ describe("AppTemplateImageForm", () => {
     expect(h).not.toContain("<form");
   });
 
+  describe("the form page layout (DESIGN.md, \"Form page\")", () => {
+    const form = (over: Record<number, unknown> = {}, m: Messages = en) => html(m, callHooks(AppTemplateImageForm, props, m, over).tree);
+    const sections = ["about", "software", "network", "settings", "resources"] as const;
+
+    it("is one column at the form width, with one panel per section in order", () => {
+      const h = form();
+      expect(h).toMatch(/^<form class="max-w-3xl space-y-6"/);
+      const at = sections.map((k) => h.indexOf(`>${t.section[k]}</h2>`));
+      expect(at.every((i) => i > 0)).toBe(true);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+      expect(h).not.toContain("<fieldset");
+      expect(h).not.toContain("<h3");
+    });
+
+    it("uses the panel's own select for the four lists, with the browser's arrow taken away", () => {
+      // Category, repository, health, and the kind of the one setting.
+      const h = form({ 0: { ...FILLED, settings: FILLED.settings.slice(0, 1) } });
+      expect(h.match(/<select /g)).toHaveLength(4);
+      expect(h.match(/<select [^>]*class="[^"]*appearance-none[^"]*"/g)).toHaveLength(4);
+      expect(h).not.toContain("flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm");
+    });
+
+    it("puts the label above its field and the help under it, in the caption size", () => {
+      const h = form();
+      expect(h).toMatch(/<label class="[^"]*mb-1.5[^"]*" for="image-form-tag">/);
+      expect(h).toMatch(new RegExp(`id="image-form-tag-hint" class="mt-1.5 text-caption text-muted">${t.tagHint}<`));
+      expect(h.indexOf('id="image-form-tag"')).toBeLessThan(h.indexOf('id="image-form-tag-hint"'));
+      expect(h).toMatch(/id="image-form-tag"[^>]*aria-describedby="image-form-tag-hint"/);
+      expect(h).not.toMatch(/text-xs|text-sm|text-destructive|muted-foreground/);
+    });
+
+    it("shows a problem in the help's place, in the error colour, and the field points at it", () => {
+      const wrong = { ...FILLED, name: "", digest: "sha256:abc" };
+      const h = html(en, callHooks(AppTemplateImageForm, props, en, { 0: wrong, 1: [{ field: "digest", code: "digest" }] }).tree);
+      expect(h).toMatch(new RegExp(`id="image-form-digest-error" class="mt-1.5 text-caption text-down"><span role="alert">${t.problem.digest}</span>`));
+      expect(h).not.toContain('id="image-form-digest-hint"');
+      expect(h).toMatch(/id="image-form-digest"[^>]*aria-describedby="image-form-digest-error"/);
+      // A field with no problem keeps its help.
+      expect(h).toContain('id="image-form-tag-hint"');
+    });
+
+    it("says every problem of a field, once each, under one error", () => {
+      const two = [
+        { field: "port", code: "port" },
+        { field: "port", code: "web_needs_port" },
+      ];
+      const h = html(en, callHooks(AppTemplateImageForm, props, en, { 0: { ...FILLED, port: "x" }, 1: two }).tree);
+      expect(h.match(/id="image-form-port-error"/g)).toHaveLength(1);
+      expect(h.split(t.problem.port)).toHaveLength(2);
+      expect(h.split(t.problem.web_needs_port)).toHaveLength(2);
+    });
+
+    it("keeps the section's own button in its header: «Add a setting» with the plus icon, in the settings panel", () => {
+      const h = form();
+      const settings = h.indexOf(`>${t.section.settings}</h2>`);
+      const resources = h.indexOf(`>${t.section.resources}</h2>`);
+      const add = h.indexOf(t.setting.add);
+      expect(add).toBeGreaterThan(settings);
+      expect(add).toBeLessThan(resources);
+      expect(h).toMatch(new RegExp(`<button[^>]*><svg[^>]*aria-hidden="true"[^>]*>(?:(?!</button>).)*</svg>${t.setting.add}</button>`));
+    });
+
+    it("ends with the one button, primary, with no icon, on the left under the last panel", () => {
+      const h = form();
+      const submit = h.indexOf(`>${t.write}</button>`);
+      expect(submit).toBeGreaterThan(h.indexOf(`>${t.section.resources}</h2>`));
+      // No icon: the text follows the tag at once.
+      expect(h).toMatch(new RegExp(`<button[^>]*type="submit"[^>]*>${t.write}</button>`));
+      expect(h.slice(h.lastIndexOf("</section>"))).toMatch(new RegExp(`<button[^>]*type="submit"[^>]*>${t.write}</button><p class="text-caption text-muted">${t.introNote}</p>`));
+    });
+
+    it("lays a setting out as two rows of fields, and the remove button at its end", () => {
+      const h = form({ 0: FILLED });
+      expect(h).toMatch(/<label class="[^"]*" for="image-form-setting-1-label">/);
+      expect(h).toMatch(new RegExp(`<button[^>]*><svg[^>]*>(?:(?!</button>).)*</svg>${format(t.setting.remove, { n: 1 })}</button>`));
+      // The hint of a private name is its help.
+      expect(h).toMatch(new RegExp(`id="image-form-setting-2-name-hint" class="mt-1.5 text-caption text-muted">${t.setting.privateHint}<`));
+    });
+
+    it("speaks Italian with the same markup", () => {
+      const h = form({ 0: { ...FILLED, settings: FILLED.settings.slice(0, 1) } }, itMsgs);
+      expect(h).toContain(itMsgs.admin.appTemplates.imageForm.introNote);
+      expect(h.match(/<select /g)).toHaveLength(4);
+    });
+  });
+
   it("the form itself calls nothing: no fetch, no navigation", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -343,6 +435,24 @@ describe("the page of a new template from an image", () => {
     expect(await page()).toContain(t.title);
   });
 
+  it("opens with the page header: one h1, and the one-sentence introduction as its subtitle, with no back link", async () => {
+    const out = await page();
+    expect(out.match(/<h1/g)).toHaveLength(1);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${t.title}</h1>`));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(t.intro));
+    expect(out).not.toContain(en.admin.appTemplates.back);
+    expect(out).not.toContain('href="/admin/templates"');
+    expect(t.intro.match(/\./g)).toHaveLength(1);
+    expect(itMsgs.admin.appTemplates.imageForm.intro.match(/\./g)).toHaveLength(1);
+  });
+
+  it("titles the tab by the page's title, then the panel's name", async () => {
+    getRequestLocale.mockResolvedValue("en");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${t.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.appTemplates.imageForm.title} - Studio Rossi` } });
+  });
+
   it("names every image of the allowlist in full, exactly as its row and the written source do", async () => {
     const form = els(await NewAppTemplateFromImagePage()).find((e) => e.type === AppTemplateImageForm)!;
     const menu = byId(callHooks(AppTemplateImageForm, form.props as typeof props).tree, "image-form-repository");
@@ -358,12 +468,17 @@ describe("the page of a new template from an image", () => {
     const off = await page();
     expect(off).toContain(en.admin.appTemplates.notAvailable);
     expect(off).not.toContain(t.write);
+    // The header comes first, then the sentence as a status.
+    expect(off).toMatch(new RegExp(`<h1[^>]*>${t.title}</h1>`));
+    expect(off.indexOf("</h1>")).toBeLessThan(off.indexOf(en.admin.appTemplates.notAvailable));
+    expect(off).toContain('role="status"');
   });
 
   it.each([500, 502, 504])("says the read failed, not that the feature is off, when the capability read answers %s (issue #345)", async (status) => {
     fetchUpstream.mockResolvedValueOnce({ ok: false, status, data: null, error: null });
     const out = await page();
     expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${t.title}</h1>`));
     expect(out).not.toContain(en.admin.appTemplates.notAvailable);
     expect(out).not.toContain(t.write);
   });
@@ -382,7 +497,7 @@ describe("the files of the form", () => {
     }
     // The menu entry sits with the other "new application template" entry, shown only where templates are offered.
     const menu = fs.readFileSync(path.join(src, "app/admin/templates/page.tsx"), "utf8");
-    const offered = menu.slice(menu.indexOf("{appsOffer ? ("), menu.indexOf(") : ("));
+    const offered = menu.slice(menu.indexOf("appsOffer ? ("), menu.indexOf(") : ("));
     expect(offered).toContain('href="/admin/templates/apps/new/image"');
     expect(menu.split('href="/admin/templates/apps/new/image"')).toHaveLength(2);
   });

@@ -16,14 +16,17 @@ import { appTemplateRefusalText } from "@/components/admin/app-template-text";
 import { createInAppNavigationHandler } from "@/components/customer/file-uploads";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Panel } from "@/components/ui/panel";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { appIssueSentence } from "@/lib/template-issues";
+import { cn } from "@/lib/utils";
 
 export type AppEditorTarget = { kind: "create" } | { kind: "version"; templateId: string; archived: boolean };
 
@@ -257,37 +260,37 @@ export function AppTemplateEditor({
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="max-w-3xl space-y-6">
       {target.kind === "create" && (
-        <div className="space-y-2">
-          <Label htmlFor="app-template-slug">{e.slug}</Label>
-          <Input
-            id="app-template-slug"
-            value={slug}
-            maxLength={48}
-            spellCheck={false}
-            aria-invalid={slugInvalid}
-            aria-describedby={slugTaken ? "app-template-slug-hint app-template-slug-error" : "app-template-slug-hint"}
-            onChange={(ev) => {
-              setSlug(ev.target.value);
-              setError(null);
-            }}
-          />
-          <p id="app-template-slug-hint" className={slugInvalid && !slugTaken ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-            {e.slugHint}
-          </p>
-          {slugTaken && (
-            <p id="app-template-slug-error" role="alert" className="text-sm text-destructive">
-              {t.reasons.slug_taken}
-            </p>
-          )}
-        </div>
+        <FieldRow columns="minmax(0,24rem)">
+          <FieldRowField
+            label={e.slug}
+            htmlFor="app-template-slug"
+            help={e.slugHint}
+            helpId="app-template-slug-hint"
+            // A taken slug is the server's answer to a click on the save, so it is announced; a malformed one shows the rule in the error colour.
+            error={slugTaken ? <span role="alert">{t.reasons.slug_taken}</span> : slugInvalid ? e.slugHint : null}
+            errorId="app-template-slug-error"
+          >
+            <Input
+              id="app-template-slug"
+              value={slug}
+              maxLength={48}
+              spellCheck={false}
+              aria-invalid={slugInvalid}
+              aria-describedby={slugInvalid ? "app-template-slug-error" : "app-template-slug-hint"}
+              onChange={(ev) => {
+                setSlug(ev.target.value);
+                setError(null);
+              }}
+            />
+          </FieldRowField>
+        </FieldRow>
       )}
-      <div className="space-y-2">
-        <Label htmlFor="app-template-source">{e.source}</Label>
-        <p id="app-template-source-hint" className="text-sm text-muted-foreground">
-          {format(e.sourceHint, { sourceKiB: SOURCE_KIB })}
-        </p>
+      <div>
+        <Label htmlFor="app-template-source" className="mb-1.5">
+          {e.source}
+        </Label>
         <CodeEditor
           id="app-template-source"
           value={source}
@@ -298,7 +301,10 @@ export function AppTemplateEditor({
           // Read-only while a request is out, so an answer never describes text that has changed since.
           readOnly={archived || busy !== null}
         />
-        <p id="app-template-source-status" role="status" className="text-sm text-muted-foreground">
+        <p id="app-template-source-hint" className="mt-1.5 text-caption text-muted">
+          {format(e.sourceHint, { sourceKiB: SOURCE_KIB })}
+        </p>
+        <p id="app-template-source-status" role="status" className={cn("mt-1.5 text-caption", tooLarge || syntaxError ? "text-down" : "text-muted")}>
           {tooLarge
             ? tooLargeText
             : syntaxError
@@ -308,7 +314,7 @@ export function AppTemplateEditor({
       </div>
       {target.kind === "version" &&
         (archived ? (
-          <Alert variant="warning" role="status">
+          <Alert variant="warn" role="status">
             <AlertDescription>{e.archived}</AlertDescription>
           </Alert>
         ) : (
@@ -344,7 +350,7 @@ export function AppTemplateEditor({
         </Button>
       </div>
       {heldBack !== null && (
-        <Alert variant="warning" role="status">
+        <Alert variant="warn" role="status">
           <AlertDescription>{heldBack}</AlertDescription>
         </Alert>
       )}
@@ -354,53 +360,49 @@ export function AppTemplateEditor({
         </Alert>
       )}
       {error && !slugRefused && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
       {result &&
         (result.valid ? (
-          <div className="space-y-4">
-            <Alert role="status">
+          <div className="space-y-6">
+            <Alert variant="ok" role="status">
               <AlertDescription>{e.valid}</AlertDescription>
             </Alert>
             {result.parameters.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-sm font-medium">{e.parameters}</h3>
+              <Panel title={e.parameters}>
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>{e.paramKey}</TableHead>
-                      <TableHead>{e.paramLabel}</TableHead>
-                      <TableHead>{e.paramType}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{e.paramLabel}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{e.paramType}</TableHead>
                       <TableHead>{e.paramCustomer}</TableHead>
-                      <TableHead>{e.paramDefault}</TableHead>
+                      <TableHead className="hidden md:table-cell">{e.paramDefault}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {result.parameters.map((p) => (
                       <TableRow key={p.key}>
                         <TableCell className="font-mono">{p.key}</TableCell>
-                        <TableCell>{p.label}</TableCell>
-                        <TableCell className="font-mono">{p.type}</TableCell>
+                        <TableCell className="hidden sm:table-cell">{p.label}</TableCell>
+                        <TableCell className="hidden font-mono sm:table-cell">{p.type}</TableCell>
                         <TableCell>{p.customer ? e.customerYes : e.customerNo}</TableCell>
-                        <TableCell className="font-mono">{appParameterDefaultText(e, p)}</TableCell>
+                        <TableCell className="hidden font-mono md:table-cell">{appParameterDefaultText(e, p)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+              </Panel>
             )}
-            <div className="space-y-2">
-              <h3 className="text-sm font-medium">{e.preview}</h3>
-              <p className="text-sm text-muted-foreground">{e.previewHint}</p>
-              <pre className="max-h-96 overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs">
-                {JSON.stringify(result.preview, null, 2)}
-              </pre>
-            </div>
+            <Panel title={e.preview}>
+              <pre className="max-h-96 overflow-auto p-5 font-mono text-caption text-foreground">{JSON.stringify(result.preview, null, 2)}</pre>
+              <p className="border-t px-5 py-3 text-caption text-muted">{e.previewHint}</p>
+            </Panel>
           </div>
         ) : (
-          <Alert variant="destructive" role="alert">
+          <Alert variant="down" role="alert">
             <AlertDescription>
               <p>{e.invalid}</p>
               <AppIssueList issues={result.issues} />

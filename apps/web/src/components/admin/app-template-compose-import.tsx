@@ -18,14 +18,16 @@ import { appTemplateRefusalText } from "@/components/admin/app-template-text";
 import { CodeEditor } from "@/components/admin/code-editor";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
-const SELECT_CLASS = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
 const IMPORT_URL = "/api/admin/app-templates/import-compose";
 
 /** Most serious first: what stops the import, what the draft lost, what it changed, what is only a remark. */
@@ -143,8 +145,8 @@ export function ComposeReport({ report }: { report: readonly ComposeImportNoteDt
     <div className="space-y-3">
       {composeReportGroups(report).map(({ level, notes }) => (
         <div key={level} className="space-y-1">
-          <p className="text-sm font-medium">{format(i.level[level], { n: notes.length })}</p>
-          <ul className="list-disc space-y-1 pl-5 text-sm">
+          <p className="text-body font-medium">{format(i.level[level], { n: notes.length })}</p>
+          <ul className="list-disc space-y-1 pl-5 text-body">
             {notes.map((note, index) => (
               <li key={index}>{composeNoteText(note)}</li>
             ))}
@@ -167,15 +169,12 @@ export function ComposeParameters({ parameters, onApply }: { parameters: readonl
   const change = (key: string, part: Partial<ComposeParameterRow>) => setRows(rows.map((row) => (row.key === key ? { ...row, ...part } : row)));
   const filledByText = { platform: i.filledByPlatform, customer: i.filledByCustomer } satisfies Record<ComposeImportFilledBy, string>;
   return (
-    <section className="space-y-3" aria-labelledby="compose-import-parameters">
-      <h2 id="compose-import-parameters" className="text-lg font-semibold">
-        {i.parameters}
-      </h2>
-      <p className="text-sm text-muted-foreground">{i.parametersHint}</p>
+    <Panel title={i.parameters}>
+      <p className="border-b px-5 py-3 text-caption text-muted">{i.parametersHint}</p>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>{t.editor.paramKey}</TableHead>
+            <TableHead className="hidden sm:table-cell">{t.editor.paramKey}</TableHead>
             <TableHead>{t.editor.paramLabel}</TableHead>
             <TableHead>{i.filledBy}</TableHead>
           </TableRow>
@@ -183,7 +182,7 @@ export function ComposeParameters({ parameters, onApply }: { parameters: readonl
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.key}>
-              <TableCell className="font-mono">{row.key}</TableCell>
+              <TableCell className="hidden font-mono sm:table-cell">{row.key}</TableCell>
               <TableCell>
                 <Input
                   value={row.label}
@@ -191,14 +190,15 @@ export function ComposeParameters({ parameters, onApply }: { parameters: readonl
                   aria-label={format(i.labelOf, { key: row.key })}
                   onChange={(ev) => change(row.key, { label: ev.target.value })}
                 />
+                {/* The key column waits for sm, so on a phone the key is a line under the label: every row names its parameter. */}
+                <p className="mt-1 break-all font-mono text-caption text-muted sm:hidden">{row.key}</p>
               </TableCell>
               <TableCell>
                 {row.filledBy === null ? (
-                  i.notSecret
+                  <span className="text-muted">{i.notSecret}</span>
                 ) : (
-                  <select
+                  <NativeSelect
                     value={row.filledBy}
-                    className={SELECT_CLASS}
                     aria-label={format(i.filledByOf, { key: row.key })}
                     onChange={(ev) => change(row.key, { filledBy: ev.target.value as ComposeImportFilledBy })}
                   >
@@ -207,17 +207,19 @@ export function ComposeParameters({ parameters, onApply }: { parameters: readonl
                         {filledByText[who]}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 )}
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
-      <Button type="button" disabled={!canApplyCompose(rows)} onClick={() => onApply(composeOverrides(rows))}>
-        {i.apply}
-      </Button>
-    </section>
+      <div className="flex justify-end border-t px-5 py-3">
+        <Button type="button" disabled={!canApplyCompose(rows)} onClick={() => onApply(composeOverrides(rows))}>
+          {i.apply}
+        </Button>
+      </div>
+    </Panel>
   );
 }
 
@@ -287,56 +289,53 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
     const draftCategory = composeDraftCategory(answer.source);
     const unknownCategory = draftCategory !== null && !Object.hasOwn(t.category, draftCategory) ? draftCategory : null;
     return (
-      <div className="space-y-6">
-        <Alert variant={invalid ? "warning" : "default"} role="status">
+      <div className="max-w-3xl space-y-6">
+        <Alert variant={invalid ? "warn" : "ok"} role="status">
           <AlertDescription>{invalid ? i.draftInvalid : i.draftReady}</AlertDescription>
         </Alert>
         {answer.report.length > 0 && (
-          <section className="space-y-2" aria-labelledby="compose-import-report">
-            <h2 id="compose-import-report" className="text-lg font-semibold">
-              {i.report}
-            </h2>
-            <ComposeReport report={answer.report} />
-          </section>
+          <Panel title={i.report}>
+            <div className="p-5">
+              <ComposeReport report={answer.report} />
+            </div>
+          </Panel>
         )}
         {answer.validation !== null && answer.validation.parameters.length > 0 && (
           <ComposeParameters parameters={answer.validation.parameters} onApply={importAgain} />
         )}
         {unknownCategory !== null && (
-          <section className="space-y-3" aria-labelledby="compose-import-draft-category-label">
-            <Alert variant="warning" role="status">
-              <AlertDescription>{format(i.categoryUnknown, { category: unknownCategory })}</AlertDescription>
-            </Alert>
-            <div className="max-w-sm space-y-1.5">
-              <Label id="compose-import-draft-category-label" htmlFor="compose-import-draft-category">
-                {i.category}
-              </Label>
-              <select
-                id="compose-import-draft-category"
-                value={category}
-                className={SELECT_CLASS}
-                onChange={(ev) => setCategory(ev.target.value)}
-              >
-                <option value="">{i.categoryChoose}</option>
-                {Object.entries(t.category).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+          <Panel title={i.categoryChoose}>
+            <div className="space-y-4 p-5">
+              <Alert variant="warn" role="status">
+                <AlertDescription>{format(i.categoryUnknown, { category: unknownCategory })}</AlertDescription>
+              </Alert>
+              <FieldRow columns="minmax(0,24rem)">
+                <FieldRowField label={i.category} htmlFor="compose-import-draft-category">
+                  <NativeSelect id="compose-import-draft-category" value={category} onChange={(ev) => setCategory(ev.target.value)}>
+                    <option value="">{i.categoryChoose}</option>
+                    {Object.entries(t.category).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </FieldRowField>
+              </FieldRow>
+              <div className="flex justify-end">
+                <Button type="button" variant="outline" disabled={category === ""} onClick={() => importAgain(applied.current)}>
+                  {i.categoryAgain}
+                </Button>
+              </div>
             </div>
-            <Button type="button" variant="outline" disabled={category === ""} onClick={() => importAgain(applied.current)}>
-              {i.categoryAgain}
-            </Button>
-          </section>
+          </Panel>
         )}
         <div>
           <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(t.editor.discard)) setAnswer(null); }}>
             {i.again}
           </Button>
         </div>
-        <section className="space-y-3" aria-labelledby="compose-import-draft">
-          <h2 id="compose-import-draft" className="text-lg font-semibold">
+        <section className="space-y-4" aria-labelledby="compose-import-draft">
+          <h2 id="compose-import-draft" className="text-section font-semibold text-foreground">
             {i.draft}
           </h2>
           <AppTemplateEditor
@@ -359,76 +358,74 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
 
   const tooLarge = composeTooLarge(compose);
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <Label htmlFor="compose-import-file">{i.compose}</Label>
-        <p id="compose-import-file-hint" className="text-sm text-muted-foreground">
-          {format(i.composeHint, { sourceKiB: SOURCE_KIB })}
-        </p>
-        <CodeEditor
-          id="compose-import-file"
-          value={compose}
-          onChange={edit}
-          label={i.compose}
-          describedBy={tooLarge ? "compose-import-file-hint compose-import-file-error" : "compose-import-file-hint"}
-          rows={18}
-          // Read-only while the request is out, so the report never describes text that has changed since.
-          readOnly={busy}
-        />
-        {tooLarge && (
-          <p id="compose-import-file-error" role="alert" className="text-sm text-destructive">
-            {format(i.tooLarge, { sourceKiB: SOURCE_KIB })}
-          </p>
-        )}
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-1.5">
-          <Label htmlFor="compose-import-name">{i.name}</Label>
-          <Input
-            id="compose-import-name"
-            value={name}
-            maxLength={APP_TEMPLATE_LIMITS.stackName}
-            disabled={busy}
-            aria-describedby="compose-import-name-hint"
-            onChange={(ev) => setName(ev.target.value)}
-          />
-          <p id="compose-import-name-hint" className="text-sm text-muted-foreground">
-            {i.nameHint}
-          </p>
+    <div className="max-w-3xl space-y-6">
+      <Panel title={i.compose}>
+        <div className="space-y-4 p-5">
+          {/* The panel's title is the editor's visible name; the label is for the people who read the page aloud. */}
+          <div>
+            <Label htmlFor="compose-import-file" className="sr-only">
+              {i.compose}
+            </Label>
+            <CodeEditor
+              id="compose-import-file"
+              value={compose}
+              onChange={edit}
+              label={i.compose}
+              describedBy={tooLarge ? "compose-import-file-error" : "compose-import-file-hint"}
+              rows={18}
+              // Read-only while the request is out, so the report never describes text that has changed since.
+              readOnly={busy}
+            />
+            {tooLarge ? (
+              <p id="compose-import-file-error" role="alert" className="mt-1.5 text-caption text-down">
+                {format(i.tooLarge, { sourceKiB: SOURCE_KIB })}
+              </p>
+            ) : (
+              <p id="compose-import-file-hint" className="mt-1.5 text-caption text-muted">
+                {format(i.composeHint, { sourceKiB: SOURCE_KIB })}
+              </p>
+            )}
+          </div>
+          <FieldRow>
+            <FieldRowField label={i.name} htmlFor="compose-import-name" help={i.nameHint} helpId="compose-import-name-hint">
+              <Input
+                id="compose-import-name"
+                value={name}
+                maxLength={APP_TEMPLATE_LIMITS.stackName}
+                disabled={busy}
+                aria-describedby="compose-import-name-hint"
+                onChange={(ev) => setName(ev.target.value)}
+              />
+            </FieldRowField>
+            <FieldRowField label={i.category} htmlFor="compose-import-category">
+              <NativeSelect id="compose-import-category" value={category} disabled={busy} onChange={(ev) => setCategory(ev.target.value)}>
+                <option value="">{i.categoryFromFile}</option>
+                {Object.entries(t.category).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FieldRowField>
+          </FieldRow>
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <p className="mr-auto text-caption text-muted">{i.introNote}</p>
+            <p role="status" className="text-caption text-muted">
+              {busy ? i.runningHint : null}
+            </p>
+            <Button type="button" disabled={!canImportCompose({ compose, busy })} onClick={() => run()}>
+              {busy ? i.running : i.run}
+            </Button>
+          </div>
         </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="compose-import-category">{i.category}</Label>
-          <select
-            id="compose-import-category"
-            value={category}
-            disabled={busy}
-            className={SELECT_CLASS}
-            onChange={(ev) => setCategory(ev.target.value)}
-          >
-            <option value="">{i.categoryFromFile}</option>
-            {Object.entries(t.category).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" disabled={!canImportCompose({ compose, busy })} onClick={() => run()}>
-          {busy ? i.running : i.run}
-        </Button>
-        <p role="status" className="text-sm text-muted-foreground">
-          {busy ? i.runningHint : null}
-        </p>
-      </div>
+      </Panel>
       {error && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
       {answer !== null && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>
             <p>{i.refused}</p>
             <div className="mt-2">

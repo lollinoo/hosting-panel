@@ -2293,8 +2293,9 @@ export const it = {
     },
     templates: {
       title: "Modelli",
-      subtitle:
-        "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio. Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
+      subtitle: "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio.",
+      catalog: "Catalogo",
+      catalogNote: "Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
       create: "Nuovo modello",
       loadError: "Non è stato possibile caricare i modelli. Ricarica la pagina tra un minuto.",
       empty: "Nessun modello per ora.",
@@ -2321,6 +2322,7 @@ export const it = {
         builtIn: "Di sistema",
       },
       detail: {
+        detailsTitle: "Dettagli",
         versionsTitle: "Versioni",
         sitesTotal: "{count} applicazioni usano questo modello",
         default: "Predefinita",
@@ -2329,8 +2331,11 @@ export const it = {
         newVersion: "Nuova versione",
         duplicate: "Duplica",
         enabledLabel: "Offri ai clienti",
+        withdraw: "Non offrire più",
+        actionsFor: "Azioni per {name}",
         enabledHint: "I clienti lo vedono quando creano un'applicazione. Quelle già create non cambiano.",
         editDetails: "Modifica nome e descrizione",
+        editDetailsButton: "Modifica dettagli",
         name: "Nome",
         description: "Descrizione",
         save: "Salva",
@@ -2424,8 +2429,9 @@ export const it = {
       },
       editor: {
         newTitle: "Nuovo modello",
+        newSubtitle: "Dagli un nome e scrivi la definizione: creandolo salvi il modello con la sua prima versione.",
         versionTitle: "Nuova versione di {name}",
-        baseVersion: "Parti dalla versione v{version}. Salvando ne crei una nuova; quella di partenza non cambia.",
+        baseVersion: "Parti dalla versione v{version}: salvando ne crei una nuova e quella di partenza non cambia.",
         duplicateName: "{name} (copia)",
         name: "Nome",
         description: "Descrizione (facoltativa)",
@@ -3267,7 +3273,8 @@ export const it = {
       imageForm: {
         title: "Nuovo modello da un'immagine",
         intro:
-          "Compila i campi: il pannello scrive il modello di un'applicazione con un solo componente e lo apre nell'editor, dove lo controlli e lo salvi. Qui non viene salvato nulla.",
+          "Compila i campi: il pannello scrive il modello di un'applicazione con un solo componente e lo apre nell'editor, dove lo controlli e lo salvi.",
+        introNote: "Qui non viene salvato nulla.",
         section: { about: "Presentazione", software: "Software", network: "Rete", settings: "Impostazioni", resources: "Dati e risorse" },
         name: "Nome dell'applicazione",
         category: "Categoria",
@@ -3341,7 +3348,7 @@ export const it = {
       loadError: "Non è stato possibile caricare i modelli multi-servizio. Ricarica la pagina tra un minuto.",
       empty: "Nessun modello applicazione.",
       back: "Torna ai modelli",
-      notAvailable: "I modelli multi-servizio non sono attivi su questo server (flag applicationTemplatesAvailable = false).",
+      notAvailable: "I modelli multi-servizio non sono attivi su questo server.",
       col: {
         name: "Nome",
         category: "Categoria",
@@ -3383,7 +3390,8 @@ export const it = {
         delete_failed: "Eliminazione non riuscita",
       },
       detail: {
-        enabled: "Offerto ai clienti",
+        offer: "Offri ai clienti",
+        withdraw: "Non offrire più",
         enabledHint: "Solo la versione predefinita di un modello pubblicato e non archiviato è installabile.",
         versions: "Versioni",
         makeDefault: "Rendi predefinita",
@@ -3405,6 +3413,7 @@ export const it = {
         saved: "Modifica salvata.",
         working: "Salvataggio…",
         editDetails: "Modifica nome, descrizione e categoria",
+        editDetailsButton: "Modifica dettagli",
         detailsHint: "I clienti vedono questo nome, questa descrizione e questa categoria. Le nuove versioni non li cambiano: si modificano solo qui.",
         editContent: "Modifica contenuto",
         editContentHint: "Si apre la versione predefinita. Salvando crei una nuova versione: quelle esistenti e le applicazioni già installate non cambiano.",
@@ -3572,6 +3581,7 @@ export const it = {
         PLAN_TOO_LARGE: "Il piano dell'applicazione supererebbe {planKiB} KiB. Accorcia il modello o i valori.",
       },
       editor: {
+        newSubtitle: "Parti dallo schema, controlla il sorgente e crea il modello con la sua prima versione.",
         source: "Sorgente del modello",
         sourceHint:
           "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo {sourceKiB} KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
@@ -3633,7 +3643,8 @@ x-hp-ingress:
       importer: {
         title: "Importa da Compose",
         subtitle:
-          "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo. Finché non crei il modello non viene salvato nulla.",
+          "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo.",
+        introNote: "Finché non crei il modello non viene salvato nulla.",
         compose: "File Compose",
         composeHint:
           "Un solo documento YAML, massimo {sourceKiB} KiB. Le password che l'importatore riconosce non finiscono nella bozza: diventano valori generati dalla piattaforma. Controlla comunque che nella bozza non resti nessun segreto.",
