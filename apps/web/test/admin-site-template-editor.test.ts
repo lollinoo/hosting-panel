@@ -29,6 +29,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...args: unknown[]) => getRequestLocale(...args) }));
+vi.mock("@/lib/branding", () => ({ getBranding: async () => ({ name: "Studio Rossi", accent: "blue" }) }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -41,8 +42,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/templates/new",
 }));
 
-import NewSiteTemplatePage from "@/app/admin/templates/new/page";
-import EditSiteTemplatePage from "@/app/admin/templates/[templateId]/edit/page";
+import NewSiteTemplatePage, { generateMetadata as newMetadata } from "@/app/admin/templates/new/page";
+import EditSiteTemplatePage, { generateMetadata as editMetadata } from "@/app/admin/templates/[templateId]/edit/page";
 import {
   SiteTemplateEditor,
   canSave,
@@ -307,6 +308,41 @@ describe("SiteTemplateEditor", () => {
     expect(out).toContain(e.validate);
   });
 
+  describe("the form page layout (DESIGN.md, \"Form page\")", () => {
+    it("create: is one column at the form width, name and module in one row, the description under, then the editor", () => {
+      const out = render();
+      expect(out).toMatch(/^<div class="max-w-3xl space-y-6">/);
+      const at = ['id="template-name"', 'id="template-module"', 'id="template-description"', 'id="template-source"'].map((x) => out.indexOf(x));
+      expect(at.every((x) => x > 0)).toBe(true);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+      // The module is the panel's own select, the label above every field.
+      expect(out).toMatch(/<select [^>]*class="[^"]*appearance-none[^"]*"[^>]*>|<select [^>]*id="template-module"/);
+      expect(out).not.toContain("flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm");
+      for (const id of ["template-name", "template-module", "template-description", "template-source"])
+        expect(out).toMatch(new RegExp(`<label class="[^"]*mb-1.5[^"]*" for="${id}">`));
+    });
+
+    it("puts the help under the editor, in the caption size, before the status that follows it", () => {
+      const out = render();
+      const e = en.admin.templates.editor;
+      expect(out.indexOf('id="template-source"')).toBeLessThan(out.indexOf('id="template-source-hint"'));
+      expect(out.indexOf('id="template-source-hint"')).toBeLessThan(out.indexOf('id="template-source-status"'));
+      expect(out).toContain(`id="template-source-hint" class="mt-1.5 text-caption text-muted">${e.keyboardHint}<`);
+      expect(out).toMatch(/id="template-source-status" role="status" class="mt-1.5 text-caption text-muted"/);
+      expect(out).not.toMatch(/text-sm|text-xs|muted-foreground|text-destructive/);
+    });
+
+    it("shows a syntax error in the error colour", () => {
+      expect(render({ initialSource: BROKEN })).toMatch(/id="template-source-status" role="status" class="mt-1.5 text-caption text-down"/);
+    });
+
+    it("ends with its two buttons, Validate then the primary save, with no icon", () => {
+      const out = render();
+      const e = en.admin.templates.editor;
+      expect(out).toMatch(new RegExp(`<div class="flex flex-wrap gap-2"><button[^>]*>${e.validate}</button><button[^>]*>${e.saveCreate}</button></div>`));
+    });
+  });
+
   it("create: pre-fills the name and description it was given", () => {
     const out = render({ target: { kind: "create", name: "Blog (copy)", description: "A tuned blog" } });
     expect(out).toContain('value="Blog (copy)"');
@@ -318,8 +354,8 @@ describe("SiteTemplateEditor", () => {
     const e = en.admin.templates.editor;
     expect(out).not.toContain('id="template-name"');
     expect(out).not.toContain('id="template-module"');
-    expect(out).toMatch(/<input type="checkbox" checked=""/);
-    expect(out).toContain(e.makeDefault);
+    expect(out).toMatch(/<input[^>]*type="checkbox"[^>]*checked=""/);
+    expect(out).toMatch(new RegExp(`<label[^>]*for="template-make-default"[^>]*>${e.makeDefault}</label>`));
     expect(out).toContain(e.save);
     expect(out).not.toContain(e.saveCreate);
   });
@@ -431,8 +467,9 @@ describe("template editor pages", () => {
     const out = await render(newPage());
     expect(fetchUpstream).not.toHaveBeenCalled();
     expect(out).toMatch(/<h1[^>]*>New template<\/h1>/);
-    expect(out).toContain('href="/admin/templates"');
-    expect(out).toContain(en.admin.templates.back);
+    // The header has no back button: the tabs and the sidebar are the way.
+    expect(out).not.toContain('href="/admin/templates"');
+    expect(out).not.toContain(en.admin.templates.back);
     expect(out).toContain('id="template-name"');
     expect(out).toContain(en.admin.templates.editor.syntaxOk);
     // The first line of the built-in definition is in the editor.
@@ -475,7 +512,7 @@ describe("template editor pages", () => {
     expect(paths()).toEqual(["v1/admin/site-templates/stpl_custom", "v1/admin/site-templates/stpl_custom/versions/stv_custom_2"]);
     expect(out).toContain(format(en.admin.templates.editor.versionTitle, { name: "Blog" }));
     expect(out).toContain(format(en.admin.templates.editor.baseVersion, { version: 2 }));
-    expect(out).toContain('href="/admin/templates/stpl_custom"');
+    expect(out).not.toContain('href="/admin/templates/stpl_custom"');
     expect(out).toContain("# default v2");
     expect(out).toContain(en.admin.templates.editor.makeDefault);
     expect(out).not.toContain('id="template-name"');
@@ -511,6 +548,40 @@ describe("template editor pages", () => {
   it("edit: encodes the template id it sends upstream", async () => {
     await expect(editPage({}, "a/b")).rejects.toThrow("NOT_FOUND");
     expect(paths()).toEqual(["v1/admin/site-templates/a%2Fb"]);
+  });
+
+  it("both pages open with the page header: one h1, the base version as one sentence under the title of the edit page", async () => {
+    const created = await render(newPage());
+    expect(created.match(/<h1/g)).toHaveLength(1);
+    expect(created.indexOf("</h1>")).toBeLessThan(created.indexOf('id="template-name"'));
+    // A form page is a title and a subtitle: the new page says in one sentence what creating does.
+    expect(created.indexOf("</h1>")).toBeLessThan(created.indexOf(en.admin.templates.editor.newSubtitle));
+    expect(created.indexOf(en.admin.templates.editor.newSubtitle)).toBeLessThan(created.indexOf('id="template-name"'));
+    for (const m of [en, itMsgs]) expect(m.admin.templates.editor.newSubtitle.match(/[.!?]/g)).toHaveLength(1);
+    const edited = await render(editPage());
+    expect(edited.match(/<h1/g)).toHaveLength(1);
+    expect(edited).toMatch(new RegExp(`<h1[^>]*>${format(en.admin.templates.editor.versionTitle, { name: "Blog" })}</h1>`));
+    expect(edited.indexOf("</h1>")).toBeLessThan(edited.indexOf(format(en.admin.templates.editor.baseVersion, { version: 2 })));
+    for (const m of [en, itMsgs]) expect(format(m.admin.templates.editor.baseVersion, { version: 2 }).match(/[.!?]/g)).toHaveLength(1);
+  });
+
+  it("a failed load keeps the header of its page, so the page is named", async () => {
+    route({ "v1/admin/site-templates/stpl_custom": { ok: false, status: 500, data: null, error: null } });
+    const created = await render(newPage({ from: "stpl_custom" }));
+    expect(created).toMatch(/<h1[^>]*>New template<\/h1>/);
+    expect(created.indexOf("</h1>")).toBeLessThan(created.indexOf(en.shell.loadErrorTitle));
+    const edited = await render(editPage());
+    expect(edited).toMatch(new RegExp(`<h1[^>]*>${en.admin.templates.title}</h1>`));
+    expect(edited.indexOf("</h1>")).toBeLessThan(edited.indexOf(en.shell.loadErrorTitle));
+  });
+
+  it("titles the tab by the new page's title and by the section's name for a record, then the panel's name", async () => {
+    getRequestLocale.mockResolvedValue("en");
+    expect(await newMetadata()).toEqual({ title: { absolute: `${en.admin.templates.editor.newTitle} - Studio Rossi` } });
+    expect(await editMetadata()).toEqual({ title: { absolute: `${en.admin.templates.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await newMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.templates.editor.newTitle} - Studio Rossi` } });
+    expect(await editMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.templates.title} - Studio Rossi` } });
   });
 
   it("both pages speak Italian when the locale is Italian", async () => {

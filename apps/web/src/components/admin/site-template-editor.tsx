@@ -14,13 +14,17 @@ import { CodeEditor, type CodeEditorMarker } from "@/components/admin/code-edito
 import { templateRefusalText } from "@/components/admin/site-template-detail";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { cn } from "@/lib/utils";
 import { siteIssueSentence } from "@/lib/template-issues";
 
 export type EditorTarget =
@@ -78,8 +82,6 @@ export function canSave(s: {
   if (s.busy || !s.syntaxOk || s.source.trim() === "") return false;
   return s.target.kind === "create" ? s.name.trim() !== "" : !s.target.archived && s.source !== s.initialSource;
 }
-
-const SELECT_CLASS = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
 
 /** The YAML editor of a template: instant syntax feedback, the server's validation with a preview, and the save. */
 export function SiteTemplateEditor({
@@ -195,45 +197,40 @@ export function SiteTemplateEditor({
   const syntaxError = parsed.ok ? null : parsed.errors[0];
 
   return (
-    <div className="space-y-4">
+    <div className="max-w-3xl space-y-6">
       {target.kind === "create" && (
-        <>
-          <div className="space-y-2">
-            <Label htmlFor="template-name">{e.name}</Label>
-            <Input id="template-name" value={name} maxLength={80} onChange={(ev) => setName(ev.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="template-description">{e.description}</Label>
-            <Textarea
-              id="template-description"
-              rows={2}
-              maxLength={500}
-              value={description}
-              onChange={(ev) => setDescription(ev.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="template-module">{e.module}</Label>
-            <select
-              id="template-module"
-              value={chosen}
-              onChange={(ev) => edit(() => setChosen(ev.target.value as SiteTypeKey))}
-              className={SELECT_CLASS}
-            >
-              {SITE_TYPE_KEYS.map((key) => (
-                <option key={key} value={key}>
-                  {(t.modules as Record<string, string>)[key] ?? key}
-                </option>
-              ))}
-            </select>
-          </div>
-        </>
+        <div className="space-y-4">
+          <FieldRow columns="minmax(0,1fr) minmax(0,16rem)">
+            <FieldRowField label={e.name} htmlFor="template-name">
+              <Input id="template-name" value={name} maxLength={80} onChange={(ev) => setName(ev.target.value)} />
+            </FieldRowField>
+            <FieldRowField label={e.module} htmlFor="template-module">
+              <NativeSelect id="template-module" value={chosen} onChange={(ev) => edit(() => setChosen(ev.target.value as SiteTypeKey))}>
+                {SITE_TYPE_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {(t.modules as Record<string, string>)[key] ?? key}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FieldRowField>
+          </FieldRow>
+          <FieldRow columns="minmax(0,1fr)">
+            <FieldRowField label={e.description} htmlFor="template-description">
+              <Textarea
+                id="template-description"
+                rows={2}
+                maxLength={500}
+                value={description}
+                onChange={(ev) => setDescription(ev.target.value)}
+              />
+            </FieldRowField>
+          </FieldRow>
+        </div>
       )}
-      <div className="space-y-2">
-        <Label htmlFor="template-source">{e.source}</Label>
-        <p id="template-source-hint" className="text-sm text-muted-foreground">
-          {e.keyboardHint}
-        </p>
+      <div>
+        <Label htmlFor="template-source" className="mb-1.5">
+          {e.source}
+        </Label>
         <CodeEditor
           id="template-source"
           value={source}
@@ -244,7 +241,10 @@ export function SiteTemplateEditor({
           // Read-only while a request is out, so an answer never describes text that has changed since.
           readOnly={archived || busy !== null}
         />
-        <p id="template-source-status" role="status" className="text-sm text-muted-foreground">
+        <p id="template-source-hint" className="mt-1.5 text-caption text-muted">
+          {e.keyboardHint}
+        </p>
+        <p id="template-source-status" role="status" className={cn("mt-1.5 text-caption", tooLarge || syntaxError ? "text-down" : "text-muted")}>
           {tooLarge
             ? tooLargeText
             : syntaxError
@@ -252,20 +252,17 @@ export function SiteTemplateEditor({
               : e.syntaxOk}
         </p>
       </div>
-      {target.kind === "version" && (
-        <>
-          {archived ? (
-            <Alert variant="warning" role="status">
-              <AlertDescription>{t.detail.archivedNotice}</AlertDescription>
-            </Alert>
-          ) : (
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={makeDefault} onChange={(ev) => setMakeDefault(ev.target.checked)} />
-              {e.makeDefault}
-            </label>
-          )}
-        </>
-      )}
+      {target.kind === "version" &&
+        (archived ? (
+          <Alert variant="warn" role="status">
+            <AlertDescription>{t.detail.archivedNotice}</AlertDescription>
+          </Alert>
+        ) : (
+          <div className="flex items-center gap-2">
+            <input type="checkbox" id="template-make-default" checked={makeDefault} onChange={(ev) => setMakeDefault(ev.target.checked)} />
+            <Label htmlFor="template-make-default">{e.makeDefault}</Label>
+          </div>
+        ))}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={busy !== null || !syntaxOk} onClick={validate}>
           {busy === "validate" ? e.validating : e.validate}
@@ -279,7 +276,7 @@ export function SiteTemplateEditor({
         </Button>
       </div>
       {error && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>
             {error}
             {error === e.createRetried && (
@@ -295,17 +292,16 @@ export function SiteTemplateEditor({
       )}
       {result &&
         (result.valid ? (
-          <div className="space-y-2">
-            <Alert role="status">
+          <div className="space-y-6">
+            <Alert variant="ok" role="status">
               <AlertDescription>{e.valid}</AlertDescription>
             </Alert>
-            <h3 className="text-sm font-medium">{e.preview}</h3>
-            <pre className="max-h-96 overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs">
-              {JSON.stringify(result.preview, null, 2)}
-            </pre>
+            <Panel title={e.preview}>
+              <pre className="max-h-96 overflow-auto p-5 font-mono text-caption text-foreground">{JSON.stringify(result.preview, null, 2)}</pre>
+            </Panel>
           </div>
         ) : (
-          <Alert variant="destructive" role="alert">
+          <Alert variant="down" role="alert">
             <AlertDescription>
               <p>{e.invalid}</p>
               <ul className="mt-2 list-disc space-y-1 pl-5">
