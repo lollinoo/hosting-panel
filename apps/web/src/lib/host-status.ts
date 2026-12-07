@@ -39,6 +39,18 @@ export const ALLOCATION_STATUS_TONE: Readonly<Record<HostAllocationStatus, Tone>
   released: "idle",
 };
 
+/** The words of a server's allocation statuses, and the one for a status the console does not know. */
+export interface AllocationWords {
+  statuses: Readonly<Record<string, string>>;
+  unknown: string;
+}
+
+/** An allocation's status as a pill shows it: its tone and its word; a status the console does not know is at rest and says the generic word. */
+export function allocationStatusView(words: AllocationWords, status: string): { tone: Tone; label: string } {
+  if (!Object.hasOwn(ALLOCATION_STATUS_TONE, status) || !Object.hasOwn(words.statuses, status)) return { tone: "idle", label: words.unknown };
+  return { tone: ALLOCATION_STATUS_TONE[status as HostAllocationStatus], label: words.statuses[status]! };
+}
+
 /** The tone of a daemon's heartbeat. No heartbeat at all (not seen yet, or the runtime is disabled) is at rest, not a failure. */
 export function daemonTone(status?: HostDaemonStatus): Tone {
   switch (status) {
@@ -51,4 +63,22 @@ export function daemonTone(status?: HostDaemonStatus): Tone {
     default:
       return "idle";
   }
+}
+
+/** The words of a daemon's heartbeat: its statuses, the two for no heartbeat at all, and the one for a status the console does not know. */
+export interface DaemonWords {
+  statuses: Readonly<Record<string, string>>;
+  waiting: string;
+  disabled: string;
+  unknown: string;
+}
+
+/**
+ * A daemon's heartbeat as a pill shows it. No heartbeat is "waiting" while the runtime is on and "disabled" while it is off,
+ * both at rest; a status the console does not know says the generic word, never the code.
+ */
+export function daemonStatusView(words: DaemonWords, status: string | undefined, runtimeEnabled: boolean): { tone: Tone; label: string } {
+  if (status === undefined) return { tone: daemonTone(undefined), label: runtimeEnabled ? words.waiting : words.disabled };
+  if (!Object.hasOwn(words.statuses, status)) return { tone: "idle", label: words.unknown };
+  return { tone: daemonTone(status as HostDaemonStatus), label: words.statuses[status]! };
 }

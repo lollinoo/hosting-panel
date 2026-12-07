@@ -1,6 +1,6 @@
 // m30: the host page shows three levels (CPU, memory, storage) as meters. The Meter is pinned on its own in ui-page-parts;
-// this pins the page that uses it: each card has one meter, named by the card's own title, and none of them writes the
-// percent after the bar, because the card already shows it as its headline number.
+// this pins the page that uses it: each level in the telemetry panel has one meter, named by the level's own label, and
+// none of them writes the percent after the bar, because the level already shows it as its headline number.
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,7 +86,7 @@ describe("the host page's three meters", () => {
   });
   afterEach(() => vi.clearAllMocks());
 
-  it("has one meter for the CPU, one for the memory and one for the storage, each named by its card's title", async () => {
+  it("has one meter for the CPU, one for the memory and one for the storage, each named by its label", async () => {
     const html = render((await AdminHostDetailPage({ params })) as ReactElement);
     const found = meters(html);
     expect(found.map((meter) => meter["aria-label"])).toEqual([
@@ -96,7 +96,7 @@ describe("the host page's three meters", () => {
     ]);
   });
 
-  it("gives each meter the level its card shows, rounded", async () => {
+  it("gives each meter the level its fact shows, rounded", async () => {
     const found = meters(render((await AdminHostDetailPage({ params })) as ReactElement));
     expect(found.map((meter) => [meter["aria-valuenow"], meter["aria-valuetext"]])).toEqual([
       ["37", "37%"],
@@ -105,7 +105,7 @@ describe("the host page's three meters", () => {
     ]);
   });
 
-  it("does not write the percent after a bar: the card's headline number already does", async () => {
+  it("does not write the percent after a bar: the fact's headline number already does", async () => {
     const html = render((await AdminHostDetailPage({ params })) as ReactElement);
     // The three headlines are the only places a percent is written as text.
     expect(html.match(/>\d+(?:\.\d)?%<\/div>/g)).toEqual([">37.4%</div>", ">50%</div>", ">90%</div>"]);

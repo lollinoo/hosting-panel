@@ -46,13 +46,24 @@ const route = (table: Record<string, unknown>) => fetchUpstream.mockImplementati
 const wrap = (child: ReactElement, m: typeof en = en) => createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: child });
 const html = (child: ReactElement, m: typeof en = en) => renderToStaticMarkup(wrap(child, m)).replaceAll("&#x27;", "'");
 
-/** Every element and every text of an unrendered tree. */
-const walk = (node: ReactNode, onElement: (e: ReactElement) => void, onText: (s: string) => void): void => {
-  if (typeof node === "string") return onText(node);
-  if (Array.isArray(node)) return node.forEach((n) => walk(n as ReactNode, onElement, onText));
-  if (!isValidElement(node)) return;
-  onElement(node);
-  walk((node.props as { children?: ReactNode }).children, onElement, onText);
+/** The props that hold words, as a panel's title or a fact's label does: their strings are texts of the tree. */
+const WORD_PROPS = new Set(["title", "subtitle", "description", "body", "label", "context"]);
+
+/**
+ * Every element and every text of an unrendered tree: the children, and what the props hold, since a page's header, a
+ * panel's actions and a list of facts are props, not children. `key` is the prop a value sits in; a child has none.
+ */
+const walk = (node: unknown, onElement: (e: ReactElement) => void, onText: (s: string) => void, key?: string): void => {
+  if (typeof node === "string") return key === undefined || WORD_PROPS.has(key) ? onText(node) : undefined;
+  if (Array.isArray(node)) return node.forEach((n) => walk(n, onElement, onText, key));
+  if (isValidElement(node)) {
+    onElement(node);
+    for (const [name, value] of Object.entries(node.props as Record<string, unknown>)) walk(value, onElement, onText, name === "children" ? undefined : name);
+    return;
+  }
+  if (node !== null && typeof node === "object" && Object.getPrototypeOf(node) === Object.prototype) {
+    for (const [name, value] of Object.entries(node)) walk(value, onElement, onText, name);
+  }
 };
 const textOf = (node: ReactNode) => {
   const out: string[] = [];
@@ -198,6 +209,8 @@ describe("a host's runtime section", () => {
     return out;
   };
   const t = en.admin.host;
+  // The shared-mode pill says "Disabled" too, about another thing: the heartbeats' pills are the ones this page counts.
+  const disabledPills = (all: string[]) => all.filter((s) => s === t.disabled).length - (t.sharedDisabled === t.disabled ? 1 : 0);
   const backendOfActions = (node: ReactNode) => {
     let backend: unknown = "unset";
     walk(node, (e) => void (e.type === HostDetailActions && (backend = (e.props as { runtimeBackend?: unknown }).runtimeBackend)), () => undefined);
@@ -209,7 +222,7 @@ describe("a host's runtime section", () => {
     const tree = await page();
     const all = texts(tree);
     expect(countOf(tree, LoadError)).toBeGreaterThanOrEqual(1);
-    expect(all).not.toContain(t.disabled);
+    expect(disabledPills(all)).toBe(0);
     expect(all).not.toContain(t.runtimePlanned);
     expect(all).not.toContain(t.waiting);
     expect(all.join(" ")).not.toContain("backend: disabled");
@@ -238,7 +251,8 @@ describe("a host's runtime section", () => {
     const tree = await page();
     expect(countOf(tree, LoadError)).toBe(0);
     expect(texts(tree).join(" ")).toContain("backend: disabled");
-    expect(texts(tree)).toContain(t.disabled);
+    // One pill for the executor and one for the agent.
+    expect(disabledPills(texts(tree))).toBe(2);
     expect(texts(tree)).toContain(t.runtimePlanned);
   });
 });
