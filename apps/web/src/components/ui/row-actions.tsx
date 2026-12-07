@@ -20,15 +20,35 @@ const TriggerContext = React.createContext<React.RefObject<HTMLElement | null> |
  * The trigger of the row whose item was chosen last. A dialog that an item opens is controlled by the caller, so it has no
  * trigger of its own and Radix has nowhere to send focus when it closes: `returnFocusToRowActions` sends it here. It is set
  * when an item is chosen, not when a menu opens, so a menu that was opened and dismissed leaves nothing behind, and it is
- * cleared by the first close that reads it.
+ * cleared by the first close that reads it. An item that opens no dialog (an "Enable" that sends its request) would leave it
+ * behind, so `forgetIfNoDialog` clears it a moment after the choice.
  */
 let opener: HTMLElement | null = null;
+
+/** An open dialog of Radix, whichever of its two roles it has (a confirmation is an alert dialog). */
+const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+
+/**
+ * Clears the record of `trigger` two animation frames after its item ran, unless a dialog is open by then: the first frame
+ * lets React commit what the handler set, the second lets Radix mount the dialog, so a dialog that the item opened is found
+ * and keeps the record until `returnFocusToRowActions` uses it. It clears only a record that is still `trigger`'s, so a row
+ * chosen in the meantime keeps its own. Without frames or a document (on the server) there is nothing to wait for.
+ */
+function forgetIfNoDialog(trigger: HTMLElement) {
+  if (typeof requestAnimationFrame !== "function" || typeof document === "undefined") return;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (opener === trigger && !document.querySelector(OPEN_DIALOG)) opener = null;
+    }),
+  );
+}
 
 /**
  * For the `onCloseAutoFocus` of a `DialogContent` that an item of `RowActions` opens: focus goes back to the three dots of
  * the row whose item was chosen. It acts only when an item was chosen and the row is still there; otherwise it does nothing,
  * so Radix's own return runs (to the `DialogTrigger` of a dialog that a header button opened, for one). That is what makes it
- * safe on a dialog that other triggers also open.
+ * safe on a dialog that other triggers also open, including when a row's item that acts at once was chosen before: it does not
+ * leave a record (`forgetIfNoDialog`).
  */
 export function returnFocusToRowActions(event: Event) {
   const trigger = opener;
@@ -128,12 +148,15 @@ export function RowActions({ label, children, align = "end" }: RowActionsProps) 
  */
 export function RowActionsItem({ icon: Icon, children, onSelect, href, disabled, tone = "default" }: RowActionsItemProps) {
   const trigger = React.useContext(TriggerContext);
-  // Recorded just before the caller's handler runs, so a dialog that closes at once still finds its row. A link and an item
-  // with no handler open no dialog, so they record nothing.
+  // Recorded just before the caller's handler runs, so a dialog that closes at once still finds its row, and checked two
+  // frames later, so an item that opened none leaves nothing. A link and an item with no handler open no dialog, so they
+  // record nothing.
   const choose = onSelect
     ? () => {
-        opener = trigger?.current ?? null;
+        const row = trigger?.current ?? null;
+        opener = row;
         onSelect();
+        if (row) forgetIfNoDialog(row);
       }
     : undefined;
   const className = tone === "destructive" ? "text-down focus:bg-down-bg focus:text-down" : undefined;

@@ -342,4 +342,71 @@ describe("the menu and the dialog an item opens", () => {
     handler();
     expect(close().preventDefault).not.toHaveBeenCalled();
   });
+
+  describe("an item that acts at once leaves no record", () => {
+    // The check runs two animation frames after the choice. The test has neither a DOM nor frames, so both are stand-ins:
+    // `flush` runs the callbacks queued so far, and one it queues while running waits for the next `flush`.
+    const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+    let queue: Array<() => void> = [];
+    let dialogOpen = false;
+    const querySelector = vi.fn((selector: string) => (dialogOpen && selector === OPEN_DIALOG ? {} : null));
+    const flush = () => queue.splice(0).forEach((frame) => frame());
+    beforeEach(() => {
+      queue = [];
+      dialogOpen = false;
+      querySelector.mockClear();
+      vi.stubGlobal("requestAnimationFrame", (frame: () => void) => queue.push(frame));
+      vi.stubGlobal("document", { querySelector });
+    });
+    afterEach(() => void vi.unstubAllGlobals());
+
+    it("clears its record two frames after the choice when no dialog is open, so a later dialog of another trigger is left to Radix", () => {
+      const a = row();
+      a.choose();
+      flush();
+      flush();
+      expect(querySelector).toHaveBeenCalledWith(OPEN_DIALOG);
+      expect(close().preventDefault).not.toHaveBeenCalled();
+      expect(a.focus).not.toHaveBeenCalled();
+    });
+
+    it("waits for the second frame: after the first the record is still there, for a dialog that is about to mount", () => {
+      const a = row();
+      a.choose();
+      flush();
+      expect(querySelector).not.toHaveBeenCalled();
+      expect(close().preventDefault).toHaveBeenCalledTimes(1);
+      expect(a.focus).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps its record when its item opened a dialog, until the handler uses and clears it", () => {
+      const a = row();
+      a.choose({ onSelect: () => (dialogOpen = true) });
+      flush();
+      flush();
+      expect(querySelector).toHaveBeenCalledWith(OPEN_DIALOG);
+      expect(close().preventDefault).toHaveBeenCalledTimes(1);
+      expect(a.focus).toHaveBeenCalledTimes(1);
+      expect(close().preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("does not clear a record that another row made after it: the check is for the trigger it was made for", () => {
+      const [a, b] = [row(), row()];
+      a.choose();
+      flush();
+      b.choose();
+      // Now a's second frame runs while b's record is the current one, and b's own check has only begun.
+      flush();
+      expect(close().preventDefault).toHaveBeenCalledTimes(1);
+      expect(b.focus).toHaveBeenCalledTimes(1);
+      expect(a.focus).not.toHaveBeenCalled();
+    });
+
+    it("checks nothing for an item that records nothing: a link, or an item with no handler", () => {
+      const a = row();
+      a.choose({ href: "/admin/sites/site_1", onSelect: vi.fn() });
+      a.choose({ onSelect: undefined });
+      expect(queue).toHaveLength(0);
+    });
+  });
 });
