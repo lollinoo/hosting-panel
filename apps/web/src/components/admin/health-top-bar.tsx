@@ -24,7 +24,7 @@ export function HealthTopBar({ checkedAt }: { checkedAt: string | null }) {
   return (
     <TopBarActions>
       {checkedAt ? (
-        <span className="sr-only sm:not-sr-only text-caption text-muted tabular-nums">
+        <span suppressHydrationWarning className="sr-only sm:not-sr-only text-caption text-muted tabular-nums">
           {format(t.checkedAt, { time: formatZonedTime(checkedAt, m.common.dateLocale) })}
         </span>
       ) : null}

@@ -3,6 +3,8 @@
 // client components: the markup the server writes is read for the columns, and the row is called with stand-in hooks to read
 // its menu and to drive its dialog (the menu's items are not in the markup, a menu draws them only once it is open).
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -32,6 +34,7 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { TableCell } from "@/components/ui/table";
 import { formatZonedDate, formatZonedTime } from "@/lib/admin-alerts";
 import { canOpenTerminal, canRestartPart } from "@/lib/admin-restart";
 import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
@@ -429,6 +432,46 @@ describe("the tone of a site's container", () => {
         expect(rows[0]![titles.indexOf(en.admin.health.colObserved)]!.html).toContain(`data-tone="${siteTone(desired, observed)}"`);
       }
     }
+  });
+});
+
+// The tables are client components that the server renders and the browser hydrates, and a date is written in the zone of the side
+// that formats it, so the two texts differ for an administrator whose zone is not the server's. React accepts that only on an
+// element that says so, and only when the date is the element's one text child (as the support banner's time does).
+describe("the dates that the server and the browser may write differently", () => {
+  const dated = (row: ReactNode) => els(row).filter((e) => e.type === TableCell && e.props.suppressHydrationWarning === true);
+  const L = en.common.dateLocale;
+
+  it("carry suppressHydrationWarning on the cell of last seen of a part, with the date as its only child", () => {
+    const row = callHooks(PartRow, { part: part("api"), csrfToken: CSRF, showWhy: false }, en).tree;
+    expect(dated(row).map((e) => e.props.children)).toEqual([formatZonedDate(T, L)]);
+    // A part never seen has no date to differ, and still keeps its cell as it was.
+    const never = callHooks(PartRow, { part: part("api", { observedAt: null }), csrfToken: CSRF, showWhy: false }, en).tree;
+    expect(dated(never).map((e) => e.props.children)).toEqual([en.admin.health.never]);
+  });
+
+  it("carry it on the cell of since of a service", () => {
+    const row = callHooks(ServiceRow, { service: service("api"), csrfToken: CSRF }, en).tree;
+    expect(dated(row).map((e) => e.props.children)).toEqual([formatZonedDate(T, L)]);
+  });
+
+  it("carry it on the cell of last seen of a site", () => {
+    const row = callHooks(SiteRow, { site: site(), csrfToken: CSRF, showDrift: false, showRestarts: false }, en).tree;
+    expect(dated(row).map((e) => e.props.children)).toEqual([formatZonedDate(T, L)]);
+  });
+
+  it("carry it on the time of the check in the top bar too, and on nothing else of the bar", () => {
+    const nodes = els(callHooks(HealthTopBar, { checkedAt: T }, en).tree);
+    const marked = nodes.filter((e) => e.props.suppressHydrationWarning === true);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]!.type).toBe("span");
+    expect(marked[0]!.props.children).toBe(en.admin.health.checkedAt.replace("{time}", formatZonedTime(T, L)));
+  });
+
+  it("are the only places of the three tables that write a date", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../src/components/admin/health-tables.tsx"), "utf8");
+    expect(src.match(/formatZonedDate\(/g)).toHaveLength(3);
+    expect(src.match(/<TableCell suppressHydrationWarning [^>]*>\{[^}]*formatZonedDate\(/g)).toHaveLength(3);
   });
 });
 

@@ -37,6 +37,9 @@ export function siteTone(desired: Site["desired"], observed: Site["observed"]): 
   }
 }
 
+// A date is written in the zone of the side that formats it, and a client component is formatted twice, by the server and by the
+// browser, so a date cell says that its one text child may differ between the two (`suppressHydrationWarning`), as the support
+// banner's time does. Keep the date the cell's only child.
 // The columns that a phone does not have room for. Below `sm` a table keeps its name, one state and the menu; the dates and the
 // figures come back at `sm`, the customer and the wishes at `md`.
 const FROM_SM = "hidden sm:table-cell";
@@ -72,7 +75,7 @@ export function PartRow({ part, csrfToken, showWhy }: { part: Part; csrfToken: s
         {restart.status}
       </TableCell>
       {showWhy ? <TableCell className={FROM_MD}>{part.reason ? t.reasons[part.reason] : ""}</TableCell> : null}
-      <TableCell className={`${FROM_SM} ${FIGURE}`}>{part.observedAt ? formatZonedDate(part.observedAt, m.common.dateLocale) : t.never}</TableCell>
+      <TableCell suppressHydrationWarning className={`${FROM_SM} ${FIGURE}`}>{part.observedAt ? formatZonedDate(part.observedAt, m.common.dateLocale) : t.never}</TableCell>
       <TableCell className={ACTIONS}>
         {isContainer(part.component) ? (
           <RowActions label={format(t.actionsFor, { name })}>
@@ -130,7 +133,7 @@ export function ServiceRow({ service, csrfToken }: { service: Service; csrfToken
         </StatusPill>
         {restart.status}
       </TableCell>
-      <TableCell className={`${FROM_SM} ${FIGURE}`}>{service.since ? formatZonedDate(service.since, m.common.dateLocale) : t.never}</TableCell>
+      <TableCell suppressHydrationWarning className={`${FROM_SM} ${FIGURE}`}>{service.since ? formatZonedDate(service.since, m.common.dateLocale) : t.never}</TableCell>
       <TableCell className={`${FROM_SM} ${FIGURE}`}>{service.restarts}</TableCell>
       <TableCell className={ACTIONS}>
         <RowActions label={format(t.actionsFor, { name })}>
@@ -197,7 +200,7 @@ export function SiteRow({
       </TableCell>
       {showDrift ? <TableCell className={FROM_MD}>{site.driftReason ? t.drift[site.driftReason] : t.noDrift}</TableCell> : null}
       {showRestarts ? <TableCell className={`${FROM_SM} ${FIGURE}`}>{site.restartCount ?? "—"}</TableCell> : null}
-      <TableCell className={`${FROM_SM} ${FIGURE}`}>{site.observedAt ? formatZonedDate(site.observedAt, m.common.dateLocale) : t.never}</TableCell>
+      <TableCell suppressHydrationWarning className={`${FROM_SM} ${FIGURE}`}>{site.observedAt ? formatZonedDate(site.observedAt, m.common.dateLocale) : t.never}</TableCell>
       <TableCell className={ACTIONS}>
         <RowActions label={format(t.actionsFor, { name: site.siteName })}>
           <RowActionsItem icon={ACTION_ICON.logs} href={`/admin/logs?source=site:${site.siteId}`}>
