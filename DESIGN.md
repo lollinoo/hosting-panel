@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). The page groups follow, one pull request each: the first to land restyled the admin Server pages (the list and a server's page) and the Updates page, and added the log view that the pages showing logs share (see "Detail page" and "LogView"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -220,7 +220,7 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 | `ring` | `ring-ring` | `accent` | `--hp-accent` |
 
 - **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, inputs, tab chips, and the default alert) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
-- **Still on `bg-background` until their page group.** Five files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx`, `components/admin/code-editor.tsx` and `components/admin/host-detail-actions.tsx`.
+- **Still on `bg-background` until their page group.** Three files use it on inline controls and change in their page-group step: `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx` and `components/admin/code-editor.tsx`.
 - **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
 - **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border-soft`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
 - **A component added from shadcn later must be renamed on the way in.** The shadcn source uses `bg-accent`, `text-accent-foreground`, `bg-muted` and the like with their old meaning. Rename its `accent` hover classes to `bg-hover` and `text-foreground`, and its `bg-muted` to `bg-surface-2`, before it is committed.
@@ -345,7 +345,7 @@ The parts of one row line up, whatever the row is: a line of fields, a toolbar, 
   - A row's own name links to its page when it has one.
   - Numbers and sizes are right-aligned with `tabular-nums`, so the digits line up.
 - **A section's buttons go in its `Panel` header** (`actions`), **and a page's in its `PageHeader`** (`actions`): not above the table, and not in the body.
-- **Two of these rules are kept by a scan.** `apps/web/test/layout-rules.test.ts` reads every `.tsx` under `src/` except `components/ui/` and keeps two allowlists that only shrink: the files with a hand-made `<select>` (a field is a `NativeSelect`) and the files with a `Button`, a `buttonVariants(` call or a `ConfirmAction` (which draws a `Button`) in a `TableCell` (a row's actions are a `RowActions`; for a `ConfirmAction` see "Table"). The firewall's blocks table and the Updates page are on that list for their `ConfirmAction`s. A page group's pull request takes its files off the lists, and a test fails when a file still on a list is clean. The scan reads source text, so it does not see a button that a helper component puts in a cell: the reviewer looks for those.
+- **Two of these rules are kept by a scan.** `apps/web/test/layout-rules.test.ts` reads every `.tsx` under `src/` except `components/ui/` and keeps two allowlists that only shrink: the files with a hand-made `<select>` (a field is a `NativeSelect`) and the files with a `Button`, a `buttonVariants(` call or a `ConfirmAction` (which draws a `Button`) in a `TableCell` (a row's actions are a `RowActions`; for a `ConfirmAction` see "Table"). The firewall's blocks table is on that list for its `ConfirmAction`s. A page group's pull request takes its files off the lists, and a test fails when a file still on a list is clean. The scan reads source text, so it does not see a button that a helper component puts in a cell: the reviewer looks for those.
 
 ## Icons
 
@@ -404,7 +404,7 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 
 ## Components
 
-Status: built in step 2, and the terminal in step 5. Step 4 added `AuthFrame`, `BrandingForm` and `BrandingPreview`, and step 6 added `RowActions`, `NativeSelect`, `FieldRow` and `Toolbar` (see the table). Step 2 restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
+Status: built in step 2, and the terminal in step 5. Step 4 added `AuthFrame`, `BrandingForm` and `BrandingPreview`, and step 6 added `RowActions`, `NativeSelect`, `FieldRow`, `Toolbar` and `LogView` (see the table). Step 2 restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -433,6 +433,7 @@ Added:
 | NativeSelect | The browser's own `<select>` with the look of an input and an arrow drawn by the panel. Props: a `<select>`'s own and `wrapperClassName?`. See "NativeSelect". | Built in step 6 |
 | FieldRow | Labelled fields and a button on one line, lined up whatever a field carries. Parts: `FieldRow` (`columns?`), `FieldRowField` (`label`, `htmlFor`, `help?`, `error?`, `helpId?`, `errorId?`) and `FieldRowActions`. See "FieldRow". | Built in step 6 |
 | Toolbar | A line of controls above a list or a table, wrapping on a narrow screen. Props: `children`, `className?`. See "Toolbar". | Built in step 6 |
+| LogView | Log output on the terminal's screen, read-only and with no session: a dark frame with an optional title bar, in the terminal palette. Props: `label`, `lines`, `title?`, `meta?`, `empty?`, `className?`. See "LogView". | Built in step 6 |
 
 ### Button
 
@@ -538,6 +539,8 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
 - **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text. In a Panel the first and the last cell of a row sit 20 px from the edge (`pl-5`, `pr-5`), so the table lines up with the panel's header, its facts and its alert rows. The Panel's body sets that, as `[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5`; the table's own cell stays `px-3`, so a table outside a panel is unchanged.
 - **The actions column.** A row's actions are one `RowActions` (see "RowActions") in a column that is narrow and right-aligned, with a head that is visually hidden: `<TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>`, the word from the console's texts. A screen reader still has the column's name, and the column takes no room for a word the three dots already say. The body cell has the same width class, `<TableCell className="w-12 text-right">`, so the column is the same width in every table. No `Button`, no `buttonVariants(` and no `ConfirmAction` goes in a `TableCell`; `apps/web/test/layout-rules.test.ts` lists the files that still have one.
 - **A row action that confirms and sends.** A `ConfirmAction` in a row is a button in a cell like any other, so it moves into `RowActions`: an item that opens the confirm dialog. `ConfirmAction` is a button, a status line and a dialog around one hook, `useConfirmAction` (`apps/web/src/components/admin/confirm-action.tsx`), and a row takes the hook without the button. The row's own small component calls `useConfirmAction(props)` and puts `start` on a `RowActionsItem` (`onSelect={start}`, `disabled={disabled || busy}`: the page's own disabled state, which the hook does not take, plus the hook's `busy`), `status` in the row's state cell, and `dialog` after the menu, outside it. `start` opens the dialog, or sends at once when the action has none. The dialog's content carries `onCloseAutoFocus={returnFocusToRowActions}` already, so focus goes back to the row's three dots (see "RowActions"); and on a page that uses `ConfirmAction` as a button the handler finds no record and does nothing.
+- **`ConfirmRowCells` is that small component, for a table of two trailing cells.** `apps/web/src/components/admin/confirm-row-cells.tsx` (a client component) takes the hook's options, a `state` (the row's pill), `menuLabel` (the three dots' name, built by the page: "Actions for sftp"), `label` (the item's), `icon` (the verb's key in `ACTION_ICON`, a string because a server page cannot hand a component to a client one) and `disabled?`. It returns the state cell, which holds the pill and under it the status line (`flex flex-col items-start`, and an empty line takes no room, so a row at rest is as tall as a row with no action), and the actions cell (`w-12 text-right`), which holds the three dots with the one item, then the dialog. A row that has no action takes the same two cells, with its pill and an empty actions cell. The Updates page's two tables use it, and `apps/web/test/admin-updates.test.ts` pins it.
+- **`ConfirmAction` as a button takes a size, an icon and a class.** `size` is `"sm"` (the default: a button in a table or a dense line) or `"default"` (34 px, for a Panel's or a page's header, where it sits with other buttons that are 34 px), `icon` is drawn before the label, and `className` is the wrapper's, merged after `space-y-1`. A header button with a status line under it passes a wrapper class that stops the line from stretching the header (the Updates page's check and update: `space-y-0 self-start max-w-sm`, and the line takes `mt-1` only when it holds text).
 - **On a phone a table keeps three kinds of column.** Below `sm` a table keeps its name column, at most one state column and the actions column, so the three dots are in view at 360 px without scrolling sideways. Every other column takes `hidden sm:table-cell` on its head and on every one of its cells, or `hidden md:table-cell` when it is the one a person needs least. The hide is on both, so the head and the cells stay in step; a column that hides on one and not the other shifts the rest. The table's own scroller (`overflow-auto`) stays for content that is still wider, such as a long name or a pill that wraps badly; it is the last resort and not the plan. The users table is the model: Role is `hidden sm:table-cell`, two-step verification `hidden md:table-cell`, and the name, the status and the menu stay (`apps/web/test/admin-administrators.test.ts` pins the classes). A later group copies the same shape: pick the name column, the one state column and the actions column, hide the rest, and pin the classes in its table's test.
 - **Text.** The table is `text-table`, 13.5 px, and a cell takes it from the table. A head is `text-label`. The caption is `text-caption` in `muted`, under the table (`caption-bottom`).
 - **Footer.** A footer row sits on `surface-2` at full strength, with a `border-t`, in weight 500.
@@ -582,7 +585,7 @@ A progress bar shows work under way, such as an upload or a task that finishes b
 | Indicator | `h-full w-full flex-1 bg-busy transition-all` |
 
 - **The track is `idle-bg` and the bar is `busy`,** held to 3:1 (see "Contrast rules"). The bar is as wide as the value, from the left.
-- **A level is not progress.** Disk use, memory and other levels use the Meter (see "Page parts"). A bar that shows how full something is changes its colour by threshold, and a progress bar does not. The host page's CPU, memory and storage cards and the Health page's disk rows were progress bars and are meters now.
+- **A level is not progress.** Disk use, memory and other levels use the Meter (see "Page parts"). A bar that shows how full something is changes its colour by threshold, and a progress bar does not. The host page's CPU, memory and storage levels and the Health page's disk rows were progress bars and are meters now.
 
 ### Alert
 
@@ -651,7 +654,7 @@ The file has two parts, one for each of the two things a short mark next to a na
 - **A tag is not a status.** It says what kind of thing something is, not what state it is in, and it never carries a state. If the mark can change as the thing is working, failing or at rest, it is a `Badge` with a tone.
 - **A tag is no longer a filled accent chip** (the old `default` badge): the accent never shows a status, and a tag is not an action.
 - **It takes the same text size as the pill.** A caller that needs a margin passes it in `className`; the tag keeps its border and its text colour.
-- **Two marks still break these rules until their page steps.** On the two hosts pages, the hosting mode tag passes a raw blue border and text. On a template's detail page, the Default mark is still an `ok` pill. It is a kind, so its page step makes it a `Tag`.
+- **One mark still breaks these rules until its page step.** On a template's detail page, the Default mark is still an `ok` pill. It is a kind, so its page step makes it a `Tag`. The hosting mode of a server (Dedicated, Shared) is a `Tag` on both of the hosts pages, with no colour of its own.
 
 ### Dialog
 
@@ -743,6 +746,27 @@ The actions of a table row, as one three-dot button that opens a menu. It is the
 - **Colours kept.** The reset, bold, dim, and the 8 normal and 8 bright foreground colours. A background colour, a 256-colour or true-colour code is dropped and the text it applies to stays, in the colour it had. Dim takes the dim colour over whatever colour the text has; bold is a weight and never changes a colour.
 - **At 360 px.** The title bar wraps: the state and the place come first, and the end time and the buttons drop to the next line, the buttons wrapping among themselves. The place breaks anywhere (`break-all`) so a long address never widens the frame. The screen's lines wrap (`whitespace-pre-wrap break-all`) and its width is the page's, so there is no horizontal scroll; the code form is at most `max-w-sm`.
 
+### LogView
+
+Status: built in step 6. `apps/web/src/components/ui/log-view.tsx`, pinned by `apps/web/test/ui-log-view.test.ts`. First user: `SiteLogs`, which shows a site's logs, an application's and the journal of the panel's updater (the Updates page).
+
+Log output on the terminal's screen: read-only, with no session and no input. Every page that shows a log uses it, so the logs of an application, a site and the panel look the same, and look like the terminal (see "Terminal" and "The terminal palette"). A server component.
+
+| Part | Classes |
+|---|---|
+| Frame, a `div` | `scheme-dark overflow-hidden rounded-lg border border-term-border bg-term-ground font-mono text-[13px] leading-[1.55] text-term-text`, with the focus ring below |
+| Title bar, only when `title` or `meta` has content | `flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-term-border bg-term-chrome px-3 py-2 text-[12.5px]`: the title at the left, the meta pushed to the right in `text-term-dim` |
+| Screen, `role="region"` named by `label` | `relative mx-px max-h-[min(24em,70vh)] overflow-auto bg-term-ground p-3 whitespace-pre-wrap break-all lg:max-h-[min(36em,70vh)]`, with `tabindex="0"` |
+| Line, a `div` | one for each entry of `lines`, in the order given; an empty line is a space, so it keeps its height |
+| Empty, a `p` | `text-term-dim`, only when there is no line |
+
+- **Props.** `label` is the screen's accessible name (what the lines are: "Visits", "Errors"), and it is a string. `lines` is a list of entries: a string is plain text and a node lets a caller dim a time stamp (`<time className="text-term-dim">`). `title` and `meta` are the bar's two sides, `empty` is the sentence for no line, `className` merges last.
+- **The text is never parsed.** A line is drawn as text, so markup in it is escaped and a colour code stays as written; a class is never built from what a line says. The colours are the terminal palette and nothing else, so the frame is dark in both themes and does not follow the accent.
+- **Scrolling and the keyboard.** The screen is 24 em tall (36 em from `lg`), never over 70 % of the viewport, and scrolls on its own. It is a tab stop, so the keyboard can scroll it. Lines wrap at any character (`break-all`), so a long line never widens the page.
+- **Focus.** The frame draws the one ring, a 2 px `term-4` outline inside its edge (`focus-within:outline-2 focus-within:-outline-offset-2`), as the terminal's does; the screen has none of its own and stands 1 px in from the frame's sides (`mx-px`) so the ring keeps its inner pixel.
+- **No chrome of its own.** There is no refresh button, no counter and no filter in it: the viewer around it puts those above the frame (`SiteLogs` has its refresh button there), and the frame stays one thing to look at.
+- **Not for a session.** A screen that takes input, keeps a cursor or reads a socket is the terminal, not this.
+
 ## Page parts
 
 Status: built in step 2, and `FieldRow` and `Toolbar` in step 6. Seven small parts in `apps/web/src/components/ui/`, one file each: `page-header.tsx`, `panel.tsx`, `task-tile.tsx`, `facts.tsx`, `alert-row.tsx`, `kbd.tsx` and `meter.tsx`; step 6 added `field-row.tsx` and `toolbar.tsx`. The pages of the later steps are composed from them. `apps/web/test/ui-page-parts.test.ts` pins their markup and classes, and `apps/web/test/ui-field-row.test.ts` pins the field row's.
@@ -773,15 +797,15 @@ A section of a page: a header over a body. It is a `section` named by its `h2` (
 
 | Part | Classes |
 |---|---|
-| Header | `flex justify-between gap-4 border-b px-5 py-3.5`, with `items-start`, or `items-center` when the panel has actions |
+| Header | `flex flex-wrap justify-between gap-4 border-b px-5 py-3.5`, with `items-start`, or `items-center` when the panel has actions |
 | Title, an `h2` | `text-section font-semibold text-foreground` |
 | Description, a `p` | `text-caption text-muted` |
-| Actions, on the right | `flex items-center gap-2`, holding the actions and then the link |
+| Actions, on the right | `flex flex-wrap items-center gap-2`, holding the actions and then the link |
 | Link, a `next/link` | `text-body font-medium text-accent hover:underline`, and `FOCUS_RING` |
 
 - **The body is unpadded.** It is a plain `div`, so a table or a row of facts reaches the panel's edges, and a caller that holds text pads it itself.
 - **One link, optional.** It sits on the right of the header and goes to the place that shows more (all sites, the full list). The description is optional and is one line.
-- **Actions, optional.** `actions` are the buttons of the section (Add, Refresh), on the right of the header and before the link. Each is a 34 px button with its icon from `ACTION_ICON` (see "Icons"). They are not above the table or in the body. With actions the header is `items-center`, so a 34 px button sits level with a one-line title; without them it stays `items-start`, as before.
+- **Actions, optional.** `actions` are the buttons of the section (Add, Refresh), on the right of the header and before the link. Each is a 34 px button with its icon from `ACTION_ICON` (see "Icons"). They are not above the table or in the body. With actions the header is `items-center`, so a 34 px button sits level with a one-line title; without them it stays `items-start`, as before. **The header wraps,** as the page header does: when a title and two or three buttons do not fit one line (a Panel with a check, an update and a link at 360 px), the actions fall under the title and wrap among themselves, so nothing is cut off and the page never scrolls sideways.
 - **States.** Only the link has any: hover underlines it and the keyboard shows `FOCUS_RING`.
 - **`ACTION_LINK`,** exported from `panel.tsx`, is the link's classes, so the alert row's link looks the same.
 
@@ -811,6 +835,7 @@ A row of key facts, each a label, a value and an optional line of context, divid
 | Context, a `dd`, only when there is one | `mt-0.5 text-caption text-muted` |
 
 - **It sits in a panel,** whose body is unpadded, so the dividers run the panel's full height and width.
+- **Facts above a list.** A list page's panel puts its totals in `Facts` on top and the table under them, in a `div` with `border-t` (the Server list: the number of servers, the CPU they add up to, the hosting mode). When the list is empty, the same `div` holds the `EmptyState` in `p-4`. Facts that need a second row sit in their own `border-t` `div`, one `Facts` for each row (the server page's telemetry panel: the three levels, then the kernel, uptime and Docker, then the two daemons).
 - **The label is the item's key,** so it is a string and is unique within one row of facts.
 - **States.** None: a fact is text. A value that leads somewhere carries its own link.
 
@@ -854,7 +879,7 @@ A thin bar for a **level**: how full a disk is, how much memory is in use. Progr
 - **The value is rounded and held to 0–100.** `NaN` reads as 0 only as a guard, so a bad number cannot break the bar. A failed read is not a level: the page shows it as a failure and never hands it to a meter.
 - **For a screen reader** the track is a `meter` named by `label`, with `aria-valuemin` 0, `aria-valuemax` 100, `aria-valuenow` the value and `aria-valuetext` the value and a percent sign (`50%`). The label is the thing measured (the disk's name, the card's title), and the part has no words of its own.
 - **`showValue`** (default true) writes the percent after the bar. A caller that already shows the figure beside it passes `false`: the text is not drawn, and `aria-valuetext` stays.
-- **First users.** The host page's CPU, memory and storage cards pass `showValue={false}`, because each card shows its value as its headline number, and the label is the card's own title. The Health page's disk rows use the default, so the meter writes the percent and the caption under it keeps only "used of total".
+- **First users.** The host page's CPU, memory and storage levels are facts in its telemetry panel: the value of each is the headline number with a meter under it (`mt-2`) that passes `showValue={false}`, because the number is the only place the level is written, and the label is the fact's own. The Health page's disk rows use the default, so the meter writes the percent and the caption under it keeps only "used of total".
 - **A status colour is a threshold, not a state.** The fill goes `warn` and `down` by value, so it says the level is high in colour, and the percent beside it says the number. It never uses `busy` or the accent.
 - **States.** None: a meter is a reading.
 - **Contrast.** Each fill on the track is held to 3:1 in both themes (see "Contrast rules").
@@ -884,6 +909,18 @@ A line of controls above a list or a table: a search field, filters, a button. `
 
 - **It sets no height.** Every control inside is 34 px: inputs, `NativeSelect`, `Select`, default-size buttons. **A small button never sits beside a field** (see "Rows and alignment").
 - **No `toolbar` role.** The role promises arrow-key moves between the controls, which this part does not do: each control is a tab stop of its own.
+
+### Detail page
+
+Status: written in step 6 with the server's page, the first record page restyled. `apps/web/src/app/admin/hosts/[hostId]/page.tsx`, pinned by `apps/web/test/admin-host-detail.test.ts`.
+
+The page of one record (a server) is the list's page in the other direction: the same parts, with the record's own name on top.
+
+- **The header is the record.** A `PageHeader` whose `title` is the record's name (the one `h1`), whose `status` holds the record's status as a `StatusPill` and then its kinds as `Tag`s (the hosting mode, the runtime backend: a kind never takes a tone), and whose `subtitle` is one line that identifies it, with a machine value (a host name, an address) in `font-mono`. The record's own actions go where the thing they act on is shown: a section's buttons in its Panel's header, the page's own in the header's `actions` (see "Rows and alignment").
+- **No back button.** The sidebar's current row and the breadcrumb are the way back (see "Breadcrumb"); a page with a "back to the list" button repeats them.
+- **Then panels, one after another** (`space-y-6`). A panel holds `Facts` for the readings of the record (a level with its `Meter` under the number, a status as a pill, a time as a time) and a table for a list of its parts. A record with several kinds of content splits them in `Tabs` (a server: Overview, Allocations, Boundaries), and each tab's content is `mt-6 space-y-6`.
+- **A part that failed to read is one block, not the page.** The panel it belongs to holds a `LoadError` and the rest of the page stays; a value the page does not have is a word ("Unknown", "Never"), never a dash and never an empty cell.
+- **A record's tab title is its section's,** not its name: a static `generateMetadata` calls `pageTitle` with the section's title (the server's page is titled Server, as its list is).
 
 ## States
 
