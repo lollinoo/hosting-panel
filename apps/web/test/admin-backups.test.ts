@@ -65,7 +65,7 @@ import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { formatDate, formatSize } from "@/lib/file-browser";
 import { Dialog } from "@/components/ui/dialog";
 import { Facts } from "@/components/ui/facts";
-import { TableCell } from "@/components/ui/table";
+import { TableCell, TableHead } from "@/components/ui/table";
 import { els, mountWithHooks, textOf } from "./hook-runtime";
 import { siteMenus, siteStatusTree } from "./backup-menus";
 
@@ -1026,6 +1026,26 @@ describe("panel copy line, storage figures and the administrator's restore (C1)"
       const cell = cells.find((c) => textOf(c) === when);
       expect(cell, when).toBeDefined();
       expect(cell!.props.suppressHydrationWarning, when).toBe(true);
+    }
+  });
+
+  it("right-aligns the two date columns with tabular figures, head and cell, as the size column is", () => {
+    const sites = [makeSiteRow({ siteId: "s1", siteName: "Alpha", lastSuccessAt: "2026-11-14T02:05:00Z", lastAttemptAt: "2026-11-15T03:10:00Z" })];
+    const tree = siteStatusTree({ csrfToken: "csrf", initial: makeSettings(), sites }, en);
+    const classOf = (e: { props: Record<string, unknown> }) => String(e.props.className ?? "");
+    for (const [head, iso, bp] of [
+      [en.admin.backups.columns.lastSuccess, "2026-11-14T02:05:00Z", "lg"],
+      [en.admin.backups.columns.lastAttempt, "2026-11-15T03:10:00Z", "xl"],
+      [en.admin.backups.columns.size, null, "sm"],
+    ] as const) {
+      const th = els(tree).find((e) => e.type === TableHead && textOf(e) === head);
+      expect(th, head).toBeDefined();
+      expect(classOf(th!), head).toMatch(new RegExp(`\\btext-right\\b.*\\b${bp}:table-cell\\b`));
+      if (iso === null) continue;
+      const cell = els(tree).find((e) => e.type === TableCell && textOf(e) === formatDateTime(iso, "en"));
+      expect(cell, head).toBeDefined();
+      expect(classOf(cell!), head).toMatch(/\btext-right\b/);
+      expect(classOf(cell!), head).toMatch(/\btabular-nums\b/);
     }
   });
 

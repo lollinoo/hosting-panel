@@ -88,9 +88,9 @@ export function BackupSiteStatus({
             <TableRow>
               <TableHead>{t.columns.site}</TableHead>
               <TableHead className="hidden md:table-cell">{t.columns.owner}</TableHead>
-              <TableHead className="hidden lg:table-cell">{t.columns.lastSuccess}</TableHead>
+              <TableHead className="hidden text-right lg:table-cell">{t.columns.lastSuccess}</TableHead>
               <TableHead className="hidden text-right sm:table-cell">{t.columns.size}</TableHead>
-              <TableHead className="hidden xl:table-cell">{t.columns.lastAttempt}</TableHead>
+              <TableHead className="hidden text-right xl:table-cell">{t.columns.lastAttempt}</TableHead>
               <TableHead>{t.columns.state}</TableHead>
               <TableHead className="w-12 text-right">
                 <span className="sr-only">{t.columns.action}</span>
@@ -107,13 +107,13 @@ export function BackupSiteStatus({
                 <TableRow key={row.siteId}>
                   <TableCell className="font-medium">{row.siteName}</TableCell>
                   <TableCell className="hidden md:table-cell">{row.organizationName}</TableCell>
-                  <TableCell className="hidden whitespace-nowrap lg:table-cell" suppressHydrationWarning>
+                  <TableCell className="hidden whitespace-nowrap text-right tabular-nums lg:table-cell" suppressHydrationWarning>
                     {row.lastSuccessAt ? formatDateTime(row.lastSuccessAt, locale) : EMPTY_CELL}
                   </TableCell>
                   <TableCell className="hidden whitespace-nowrap text-right tabular-nums sm:table-cell">
                     {row.lastSuccessSizeBytes === null ? EMPTY_CELL : formatSize(row.lastSuccessSizeBytes, locale)}
                   </TableCell>
-                  <TableCell className="hidden whitespace-nowrap xl:table-cell" suppressHydrationWarning>
+                  <TableCell className="hidden whitespace-nowrap text-right tabular-nums xl:table-cell" suppressHydrationWarning>
                     {row.lastAttemptAt ? formatDateTime(row.lastAttemptAt, locale) : EMPTY_CELL}
                   </TableCell>
                   <TableCell>
