@@ -1325,7 +1325,7 @@ describe("logs", () => {
     expect(h.split(note)).toHaveLength(2);
     // each line is still the short date and the medium time, with no zone name of its own
     const own = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }).format(new Date(NOW));
-    expect(h).toContain(`<time dateTime="${NOW}">${own}</time>`);
+    expect(h).toContain(`<time dateTime="${NOW}" class="text-term-dim">${own}</time>`);
     expect(h.split(`${own} ${zone}`)).toHaveLength(1);
     // no line, or no line with a time: nothing to say about a zone
     expect(html(callHooks(AppStackLogs, props, m, { 1: [] }).out, m)).not.toContain(note);
@@ -1358,11 +1358,11 @@ describe("logs", () => {
     const h = html(callHooks(AppStackLogs, props, en, { 1: lines }).out);
     expect(h).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(h).not.toContain("<script>");
-    expect(h).toContain(`<span>${en.apps.logs.stream.stderr}</span>`);
-    expect(h).toContain(`<time dateTime="${NOW}">`);
+    expect(h).toContain(`<span class="text-term-dim">${en.apps.logs.stream.stderr}</span>`);
+    expect(h).toContain(`<time dateTime="${NOW}"`);
     expect(h).toMatch(/<label[^>]*for="app-logs-component"/);
     expect(h).toMatch(/<select[^>]*id="app-logs-component"/);
-    expect(h).toContain(en.apps.logs.refresh);
+    expect(h).toContain(en.apps.logs.reload);
     expect(html(callHooks(AppStackLogs, props, en, { 1: [] }).out)).toContain(en.apps.logs.empty);
   });
 
