@@ -2662,8 +2662,8 @@ export const en: Messages = {
       },
       targets: {
         title: "All destinations",
-        intro:
-          "Each destination keeps its own backups. Archiving one takes it out of use, but its backups stay readable and restorable.",
+        intro: "Each destination keeps its own backups.",
+        introMore: "Archiving one takes it out of use, but its backups stay readable and restorable.",
         loadFailed: "We can't load the destinations. Reload the page.",
         empty: "No destination saved.",
         columns: { name: "Name", kind: "Type", state: "Status", backups: "Backups", actions: "Actions" },
@@ -2720,8 +2720,8 @@ export const en: Messages = {
         },
         local: {
           title: "Backups on this server",
-          intro:
-            "A folder managed by the panel on this server, also on a mounted external disk. The server decides the path; you don't enter it here.",
+          intro: "A folder managed by the panel on this server, also on a mounted external disk.",
+          introMore: "The server decides the path; you don't enter it here.",
           add: "Add local destination",
           adding: "Adding…",
           name: "Name",
@@ -2776,8 +2776,8 @@ export const en: Messages = {
       },
       recovery: {
         title: "If the server is lost",
-        intro:
-          "How to bring the panel back on a new server. This page is informational only: recovery is done from the command line of the new server, as root, after installing.",
+        intro: "How to bring the panel back on a new server.",
+        introMore: "This page is informational only: recovery is done from the command line of the new server, as root, after installing.",
         key: {
           title: "The recovery key",
           body: "All backups are encrypted with the file {backupKeyPath} of this server. Keep a copy off the server now: without this key no backup, of the sites or of the panel, can be read.",

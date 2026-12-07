@@ -153,6 +153,25 @@ describe("BackupTargets (destinations tab)", () => {
     expect(out).not.toContain("rounded-xl");
   });
 
+  it("gives each panel a one-sentence description and puts the rest as the first line of its body", () => {
+    for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
+      const t = m.admin.backups.targets;
+      const out = html(m, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }), locale);
+      const panels = out.split("<section").slice(1);
+      expect(panels).toHaveLength(2);
+      for (const [panel, intro, more] of [
+        [panels[0], t.intro, t.introMore],
+        [panels[1], t.local.intro, t.local.introMore],
+      ] as const) {
+        const [head, body] = panel.split(/<\/div><div class="\[&_tr/);
+        expect(intro.match(/[.!?]/g), intro).toHaveLength(1);
+        expect(head, intro).toContain(`<p class="text-caption text-muted">${intro}</p>`);
+        expect(head).not.toContain(more);
+        expect(body, more).toContain(`pr-5"><p class="px-5 p${panel === panels[0] ? "y" : "t"}-4 text-body text-muted">${more}</p>`);
+      }
+    }
+  });
+
   it("shows the state of a row as a pill and the last test under it, and the kind as a tag", () => {
     const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3, { ...S3, id: S3.id.replace("a", "d"), name: "Paused", enabled: false }, S3_ARCHIVED], localRootConfigured: true } }));
     const row = (name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";
@@ -578,7 +597,11 @@ describe("BackupDisasterRecovery (recovery tab)", () => {
     expect(markup.match(/<section/g)).toHaveLength(1 + 3); // the panel, and the key, the S3 and the local step
     expect(markup).toMatch(new RegExp(`<h2[^>]*>${en.admin.backups.recovery.title}</h2>`));
     expect(markup.match(/<h3/g)).toHaveLength(3);
-    expect(markup).toContain(en.admin.backups.recovery.intro);
+    // One sentence under the title, and the rest as the first line of the body, above the first step.
+    const t = en.admin.backups.recovery;
+    expect(t.intro.match(/[.!?]/g)).toHaveLength(1);
+    expect(markup).toContain(`<p class="text-caption text-muted">${t.intro}</p>`);
+    expect(markup).toContain(`<div class="divide-y divide-border-soft"><p class="px-5 py-4 text-body text-muted">${t.introMore}</p><section`);
     expect(markup).not.toContain("rounded-xl");
     // The commands are code on the surface's second ground, and an archived destination has no step.
     expect(markup.match(/<pre[^>]*bg-surface-2/g)).toHaveLength(2);

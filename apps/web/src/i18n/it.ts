@@ -2687,8 +2687,8 @@ export const it = {
       },
       targets: {
         title: "Tutte le destinazioni",
-        intro:
-          "Ogni destinazione conserva i propri backup. Archiviarla la toglie dall'uso ma i suoi backup restano leggibili e ripristinabili.",
+        intro: "Ogni destinazione conserva i propri backup.",
+        introMore: "Archiviarla la toglie dall'uso ma i suoi backup restano leggibili e ripristinabili.",
         loadFailed: "Non riusciamo a caricare le destinazioni. Ricarica la pagina.",
         empty: "Nessuna destinazione salvata.",
         columns: { name: "Nome", kind: "Tipo", state: "Stato", backups: "Backup", actions: "Azioni" },
@@ -2745,8 +2745,8 @@ export const it = {
         },
         local: {
           title: "Backup su questo server",
-          intro:
-            "Una cartella gestita dal pannello su questo server, anche su un disco esterno montato. Il percorso lo decide il server, non si inserisce qui.",
+          intro: "Una cartella gestita dal pannello su questo server, anche su un disco esterno montato.",
+          introMore: "Il percorso lo decide il server, non si inserisce qui.",
           add: "Aggiungi destinazione locale",
           adding: "Aggiunta in corso…",
           name: "Nome",
@@ -2802,8 +2802,8 @@ export const it = {
       },
       recovery: {
         title: "Se il server è perso",
-        intro:
-          "Come riportare il pannello su un server nuovo. Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
+        intro: "Come riportare il pannello su un server nuovo.",
+        introMore: "Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
         key: {
           title: "La chiave di recupero",
           body: "Tutti i backup sono cifrati con il file {backupKeyPath} di questo server. Conservane subito una copia fuori dal server: senza questa chiave nessun backup, dei siti o del pannello, può essere letto.",

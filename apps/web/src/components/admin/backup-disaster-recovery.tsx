@@ -31,6 +31,7 @@ export function BackupDisasterRecovery({ m, targets }: { m: Messages; targets: A
   return (
     <Panel title={t.title} description={t.intro}>
       <div className="divide-y divide-border-soft">
+        <p className="px-5 py-4 text-body text-muted">{t.introMore}</p>
         <Step title={t.key.title}>
           <p className="text-body">{format(t.key.body, { backupKeyPath: BACKUP_KEY_PATH })}</p>
         </Step>
