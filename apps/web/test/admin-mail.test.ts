@@ -121,7 +121,7 @@ describe("admin mail page", () => {
   it("shows the starting state and disables the test while not applied", () => {
     const html = renderToStaticMarkup(wrap(en, createElement(MailRelayForm, { csrfToken: "c", initial: dto({ applied: false, relayRunning: null, sentLast24h: null }), adminEmail: "a@b.it" })));
     expect(html).toContain(en.admin.mail.starting);
-    expect(html).toMatch(/type="submit" disabled="">Send test email/);
+    expect(html).toMatch(/type="submit" disabled=""><svg[^>]*>.*?<\/svg>Send test email/);
   });
 
   it("the page polls while the relay is starting", async () => {
