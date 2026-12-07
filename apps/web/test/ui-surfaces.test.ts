@@ -135,6 +135,22 @@ describe("the table", () => {
     expect(list).not.toContain("data-[state=selected]:bg-surface-2");
   });
 
+  it("fills the row a link or a pick scrolled to (:target) with accent-soft, without a motion of its own, in both themes", () => {
+    const list = row("tbody");
+    expect(list).toContain("target:bg-accent-soft");
+    // It is a ground that is there or not, not an animation, so it carries no motion-safe: variant, and a hovered row keeps its own.
+    expect(list.filter((c) => c.includes("target")).every((c) => !c.includes("motion-safe"))).toBe(true);
+    // The pages that the search sends a pick to give the row its id and leave its ground to the table.
+    for (const [file, id] of [
+      ["components/admin/users-table.tsx", "user-"],
+      ["components/admin/customer-site-limits.tsx", "customer-"],
+    ] as const) {
+      const text = fs.readFileSync(path.join(__dirname, "../src", file), "utf-8");
+      expect(text, file).toMatch(new RegExp("<TableRow[^>]*id=\\{`" + id));
+      expect(text, file).not.toMatch(/<TableRow[^>]*className=/);
+    }
+  });
+
   it("pads a cell 12 px across and 10 px down", () => {
     const list = classesOf(markup, "td");
     for (const token of ["px-3", "py-2.5", "align-middle"]) expect(list, token).toContain(token);

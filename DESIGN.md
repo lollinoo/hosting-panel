@@ -382,7 +382,7 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
 | Table | `w-full caption-bottom text-table` |
 | TableHeader | `bg-surface-2 [&_tr]:border-b [&_tr]:border-border [&_tr]:hover:bg-transparent` |
 | TableHead | `h-9 px-3 text-left align-middle text-label font-medium text-muted-2` |
-| TableRow | `border-b border-border-soft transition-colors hover:bg-hover data-[state=selected]:bg-accent-soft` |
+| TableRow | `border-b border-border-soft transition-colors hover:bg-hover target:bg-accent-soft data-[state=selected]:bg-accent-soft` |
 | TableCell | `px-3 py-2.5 align-middle` |
 | TableFooter | `border-t bg-surface-2 font-medium [&>tr]:last:border-b-0` |
 | TableCaption | `mt-4 text-caption text-muted` |
@@ -393,6 +393,7 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
   - Rest: the soft divider, on the ground the table sits on.
   - Hover: the ground turns to `bg-hover`, with a colour transition.
   - Selected: `data-state="selected"` fills the row with `accent-soft`, the tint of the accent. It marks a choice the person made, so it is the accent's job, and it shows no status.
+  - Target: the row that the address points to (`:target`, so a row with an `id` that the search or a link names: `#customer-<id>`, `#user-<id>`) takes the same `accent-soft` ground, so a person who was taken to a row sees which one it is. It is a ground that is there or not, with no animation of its own and so no `motion-safe:` variant. It paints a ground only, so a control inside the row keeps its focus ring (the accent, held to 4.5:1 on `accent-soft` in both themes, see "Contrast rules"), and the text, the muted text and the accent on `accent-soft` are tested in both themes.
 - **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text. In a Panel the first and the last cell of a row sit 20 px from the edge (`pl-5`, `pr-5`), so the table lines up with the panel's header, its facts and its alert rows. The Panel's body sets that, as `[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5`; the table's own cell stays `px-3`, so a table outside a panel is unchanged.
 - **Text.** The table is `text-table`, 13.5 px, and a cell takes it from the table. A head is `text-label`. The caption is `text-caption` in `muted`, under the table (`caption-bottom`).
 - **Footer.** A footer row sits on `surface-2` at full strength, with a `border-t`, in weight 500.
