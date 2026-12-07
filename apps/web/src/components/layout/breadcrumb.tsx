@@ -25,12 +25,13 @@ export function Breadcrumb({ items }: { items: Crumb[] }) {
               {item.href !== null ? (
                 <Link
                   href={item.href}
+                  title={item.label}
                   className={cn("truncate", FOCUS_RING, last ? "font-medium text-foreground hover:underline" : "text-muted-2 hover:text-foreground")}
                 >
                   {item.label}
                 </Link>
               ) : (
-                <span aria-current={last ? "page" : undefined} className={cn("truncate", last ? "font-medium text-foreground" : "text-muted-2")}>
+                <span aria-current={last ? "page" : undefined} title={item.label} className={cn("truncate", last ? "font-medium text-foreground" : "text-muted-2")}>
                   {item.label}
                 </span>
               )}

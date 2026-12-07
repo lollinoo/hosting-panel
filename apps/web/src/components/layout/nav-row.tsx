@@ -24,7 +24,7 @@ export function NavRow({ href, icon: Icon, label, current }: { href: string; ico
       href={href}
       aria-current={current ? "page" : undefined}
       className={cn(
-        "group flex h-8.5 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-body font-medium",
+        "group flex h-8.5 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-body font-medium transition-colors",
         FOCUS_RING,
         current ? "bg-accent-soft text-accent" : "text-text-2 hover:bg-hover hover:text-foreground",
       )}

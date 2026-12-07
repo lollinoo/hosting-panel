@@ -66,7 +66,11 @@ export function AccountMenu({
             <span title={name} className="truncate text-body font-medium">
               {name}
             </span>
-            {role && <span className="truncate text-caption text-muted-2">{role}</span>}
+            {role && (
+              <span title={role} className="truncate text-caption text-muted-2">
+                {role}
+              </span>
+            )}
           </span>
         </button>
       </DropdownMenuTrigger>

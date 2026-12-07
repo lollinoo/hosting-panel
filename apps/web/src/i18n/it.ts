@@ -114,7 +114,7 @@ export const it = {
     support: {
       mark: "Vista di assistenza: stai vedendo le applicazioni di {name} fino alle {time}.",
       markUnassigned: "Vista di assistenza: stai vedendo le applicazioni non assegnate a nessun cliente, fino alle {time}.",
-      leave: "Esci",
+      leave: "Termina visita",
     },
   },
   site: {

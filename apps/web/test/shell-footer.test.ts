@@ -47,6 +47,7 @@ import { initials } from "@/lib/initials";
 import { AccountMenu } from "@/components/layout/account-menu";
 import { SidebarFooter } from "@/components/layout/sidebar-footer";
 import { LanguageMenu, useLanguageChoice, type LanguageChoice } from "@/components/shared/language-switch";
+import { ThemeMenu } from "@/components/shared/theme-menu";
 import { callHooks, els, textOf } from "./hook-runtime";
 
 const GUARD_MESSAGE = "Token CSRF non valido o non corrispondente";
@@ -92,6 +93,16 @@ describe("initials", () => {
   ])("reads %j as %j", (name, want) => {
     expect(initials(name)).toBe(want);
   });
+
+  it("capitalises with toUpperCase, not with the machine's locale, so a Turkish setting does not turn an i into a dotted capital", () => {
+    const locale = vi.spyOn(String.prototype, "toLocaleUpperCase").mockImplementation(() => "LOCALE");
+    try {
+      expect(initials("irma ilaria")).toBe("II");
+      expect(locale).not.toHaveBeenCalled();
+    } finally {
+      locale.mockRestore();
+    }
+  });
 });
 
 describe("the account menu trigger", () => {
@@ -115,8 +126,16 @@ describe("the account menu trigger", () => {
     for (const c of ["size-8", "rounded-full", "bg-accent-soft", "text-accent", "text-label"]) expect(classList(avatar), c).toContain(c);
     const name = capture(/<span title="Maria Rossi" class="([^"]*)">Maria Rossi<\/span>/, body)[1]!;
     for (const c of ["truncate", "text-body", "font-medium"]) expect(classList(name), c).toContain(c);
-    const role = capture(/<span class="([^"]*)">Administrator<\/span>/, body)[1]!;
+    const role = capture(/<span title="Administrator" class="([^"]*)">Administrator<\/span>/, body)[1]!;
     for (const c of ["truncate", "text-caption", "text-muted-2"]) expect(classList(role), c).toContain(c);
+  });
+
+  it("gives the role line its full text as a title, as the name has, so a role or a customer's name that is cut can be read", () => {
+    const body = capture(/<button[^>]*aria-label="Account menu: Maria Rossi"[^>]*>(.*?)<\/button>/s, markup)[1]!;
+    const role = capture(/<span title="Administrator" class="([^"]*)">Administrator<\/span>/, body)[1]!;
+    expect(classList(role)).toContain("truncate");
+    const customer = html(en, createElement(AccountMenu, { ...account, role: "Example Furniture & Sons" }));
+    expect(unescape(customer)).toContain('<span title="Example Furniture & Sons" class="truncate text-caption text-muted-2">Example Furniture & Sons</span>');
   });
 
   it("shows no role line when there is no role", () => {
@@ -251,6 +270,16 @@ describe("the footer", () => {
     const found = capture(/<p role="alert" class="([^"]*)">([^<]*)<\/p>/, html(en, tree as ReactElement));
     expect(classList(found[1]!)).toContain("text-destructive");
     expect(found[2]).toBe("Refused");
+  });
+
+  it("opens the theme menu upwards and ends it at the button's right edge, as the language menu does", () => {
+    const { tree } = callHooks(SidebarFooter, { ...footer, who: "admin" }, en);
+    const theme = els(tree).find((e) => e.type === ThemeMenu)!;
+    expect(theme.props.side).toBe("top");
+    const { tree: languageTree } = callHooks(LanguageMenu, { choice: { locale: "en", busy: false, failed: null, choose: vi.fn(async () => {}) } }, en);
+    const language = els(languageTree).find((e) => e.type === DropdownMenuContent)!;
+    expect(language.props.side).toBe("top");
+    expect(language.props.align).toBe("end");
   });
 
   it("shows no alert when nothing was refused", () => {

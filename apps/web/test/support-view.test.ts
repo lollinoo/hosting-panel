@@ -185,6 +185,16 @@ describe("support banner", () => {
     }
   });
 
+  it("words the leave button as ending the visit, so in Italian it is not the word of the sign-out button", () => {
+    expect(en.shell.support.leave).toBe("Leave");
+    expect(itMsgs.shell.support.leave).toBe("Termina visita");
+    expect(itMsgs.common.logout).toBe("Esci");
+    expect(itMsgs.shell.support.leave).not.toBe(itMsgs.common.logout);
+    const html = render(createElement(SupportBanner, { support: visit, csrfToken: "csrf" }), itMsgs, "it");
+    expect(html).toContain(">Termina visita<");
+    expect(html).not.toContain(">Esci<");
+  });
+
   it("has the content column's box as the main has it: no side padding on the row, the padding inside the max-width box", () => {
     const html = render(createElement(SupportBanner, { support: visit, csrfToken: "csrf" }));
     const row = /<div role="status" class="([^"]*)">/.exec(html);

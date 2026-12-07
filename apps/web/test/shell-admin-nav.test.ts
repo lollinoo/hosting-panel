@@ -204,7 +204,7 @@ describe("the row recipe", () => {
     const rows = links(html(en, createElement(SidebarNav, { applicationTemplatesAvailable: true })));
     expect(rows).toHaveLength(14);
     for (const row of rows) {
-      for (const cls of ["group", "flex", "h-8.5", "min-w-0", "items-center", "gap-2.5", "rounded-md", "px-2.5", "text-body", "font-medium", ...FOCUS_RING.split(" ")]) {
+      for (const cls of ["group", "flex", "h-8.5", "min-w-0", "items-center", "gap-2.5", "rounded-md", "px-2.5", "text-body", "font-medium", "transition-colors", ...FOCUS_RING.split(" ")]) {
         expect(row.classes, `${row.href}: ${cls}`).toContain(cls);
       }
       expect(row.classes).not.toContain("outline-none");

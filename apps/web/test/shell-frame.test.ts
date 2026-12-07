@@ -70,6 +70,13 @@ const html = (m: Messages, node: ReactNode) =>
   unescape(renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: node })));
 const p = (text: string) => createElement("p", null, text);
 
+/** The opening tag of the first element in the markup that carries the attribute. */
+const tagWith = (markup: string, attribute: string): string => {
+  const found = new RegExp(`<[a-z]+\\s[^>]*${attribute}[^>]*>`).exec(markup);
+  expect(found, attribute).not.toBeNull();
+  return found![0];
+};
+
 /** The opening tag that starts at `from`. */
 const tagAt = (markup: string, from: number) => markup.slice(from, markup.indexOf(">", from) + 1);
 /** The classes of the first element whose opening tag begins with `start`. */
@@ -266,6 +273,15 @@ describe("Breadcrumb", () => {
     for (const c of ["hidden", "sm:flex", "min-w-0"]) expect(first).toContain(c);
   });
 
+  it("gives every crumb its full text as a title, a link and the page alike, so a cut one can be read", () => {
+    const h = crumbs([
+      { label: "Administration & more", href: "/admin/hosts" },
+      { label: "Health", href: null },
+    ]);
+    expect(tagWith(h, 'href="/admin/hosts"')).toContain('title="Administration & more"');
+    expect(tagWith(h, 'aria-current="page"')).toContain('title="Health"');
+  });
+
   it("has one separator, hidden from assistive technology, that goes with the item before it", () => {
     const h = crumbs(two);
     expect(h.match(/aria-hidden="true"/g)).toHaveLength(1);
@@ -455,6 +471,14 @@ describe("AdminSwitcher", () => {
 
   it("names itself in the language in force", () => {
     expect(html(itMsgs, createElement(AdminSwitcher, { serverAddress: null }))).toContain(`>${itMsgs.admin.nav.label}<`);
+  });
+
+  it("is 44 px high like the customer's switcher (p-1.5 around the 32 px mark), and not a control, so it has no hover", () => {
+    const h = switcher("203.0.113.10");
+    const box = classesOf(h, "<div");
+    for (const c of ["flex", "min-w-0", "items-center", "gap-2.5", "p-1.5"]) expect(box).toContain(c);
+    for (const c of ["px-1.5", "py-1"]) expect(box).not.toContain(c);
+    expect(box.filter((c) => c.startsWith("hover:") || c.startsWith("group-hover:"))).toEqual([]);
   });
 
   it("shows no address line when there is none to show", () => {

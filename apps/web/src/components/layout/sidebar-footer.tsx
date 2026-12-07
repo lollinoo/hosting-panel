@@ -35,7 +35,7 @@ export function SidebarFooter({
       )}
       <div className="flex items-center gap-1">
         <AccountMenu name={name} email={email} role={role} csrfToken={csrfToken} notifications={who === "customer"} />
-        <ThemeMenu />
+        <ThemeMenu side="top" />
         <LanguageMenu choice={choice} />
       </div>
     </div>

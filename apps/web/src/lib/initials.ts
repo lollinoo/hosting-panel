@@ -8,6 +8,6 @@ export function initials(name: string): string {
   const first = words[0];
   const last = words[words.length - 1];
   if (!first || !last) return "?";
-  const letter = (word: string) => Array.from(word)[0]?.toLocaleUpperCase() ?? "";
+  const letter = (word: string) => Array.from(word)[0]?.toUpperCase() ?? "";
   return words.length === 1 ? letter(first) : letter(first) + letter(last);
 }
