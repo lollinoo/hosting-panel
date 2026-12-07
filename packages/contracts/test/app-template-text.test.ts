@@ -151,7 +151,7 @@ describe("appStackArgvItemProblem", () => {
   });
 });
 
-describe("the name rule of a source written now (issue #457)", () => {
+describe("the name rule of the program of a source written now (issue #457)", () => {
   const SHELLS_OF_NEW_SOURCES = ["rc", "es", "elvish", "nu", "xonsh", "pwsh", "osh", "ysh"];
   const VERSIONED = [
     "bash5",
@@ -195,31 +195,42 @@ describe("the name rule of a source written now (issue #457)", () => {
     "-c",
   ];
 
-  it.each(VERSIONED)("%j is refused", (item) => {
-    expect(appStackArgvItemProblem(item, "new")).toBe("shell");
-  });
-
-  it.each(VERSIONED)("%j is refused as the program too", (item) => {
+  it.each(VERSIONED)("%j is refused as the program", (item) => {
     expect(appStackArgvExecutableProblem(item, "new")).toBe("shell");
   });
 
-  it.each(NEIGHBOURS)("%j is not refused", (item) => {
-    expect(appStackArgvItemProblem(item, "new")).toBeNull();
+  it.each(NEIGHBOURS)("%j is not refused as the program", (item) => {
     expect(appStackArgvExecutableProblem(item, "new")).toBeNull();
   });
 
-  it("keeps the names of the stored rule refused, with or without a path", () => {
+  it("keeps the names of the stored rule refused as the program, with or without a path", () => {
     for (const name of APP_STACK_SHELL_INTERPRETERS) {
-      expect(appStackArgvItemProblem(name, "new"), name).toBe("shell");
-      expect(appStackArgvItemProblem(`/usr/bin/${name}`, "new"), name).toBe("shell");
+      expect(appStackArgvExecutableProblem(name, "new"), name).toBe("shell");
+      expect(appStackArgvExecutableProblem(`/usr/bin/${name}`, "new"), name).toBe("shell");
     }
   });
 
+  it("still refuses an empty program under both rules", () => {
+    for (const item of ["", "/usr/bin/"]) {
+      expect(appStackArgvExecutableProblem(item, "new"), item).toBe("empty");
+      expect(appStackArgvExecutableProblem(item), item).toBe("empty");
+    }
+  });
+
+  // Every later item keeps the exact names, in any source: a file, an option value or a language code that begins like a
+  // shell (`env.js`, `--lang es`, `/etc/rc.local`) is not a program.
+  it.each(["env.js", "es", "es2020", "es_ES", "rc.local", "/etc/rc.local", "nu.json", "--require=./env.js", "/var/lib/es-data", "bash5", "busybox.static"])(
+    "%j is not refused as an item after the program",
+    (item) => {
+      expect(appStackArgvItemProblem(item)).toBeNull();
+    },
+  );
+
   // What was stored under the old rule stays readable: the same names pass the stored rule, which is the default.
   it.each(VERSIONED)("%j still passes the stored rule", (item) => {
-    expect(appStackArgvItemProblem(item)).toBeNull();
-    expect(appStackArgvItemProblem(item, "stored")).toBeNull();
     expect(appStackArgvExecutableProblem(item)).toBeNull();
+    expect(appStackArgvExecutableProblem(item, "stored")).toBeNull();
+    expect(appStackArgvItemProblem(item)).toBeNull();
   });
 
   it("does not add a name to the list of the stored rule", () => {

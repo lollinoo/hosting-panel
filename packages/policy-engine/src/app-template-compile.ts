@@ -24,7 +24,6 @@ import {
   sortAppTemplateIssues,
   toAppStackPreview,
   type AppImageAllowlistEntry,
-  type AppStackArgvRule,
   type AppStackHealthcheckV2,
   type AppStackPlanComponentV1,
   type AppStackPlanComponentV2,
@@ -182,7 +181,6 @@ function compileBody(
   versionOf: (parameterKey: string) => number | undefined,
   allowlist: readonly AppImageAllowlistEntry[],
   platform: AppStackPlatformInput,
-  argvRule: AppStackArgvRule,
 ): { readonly ok: true; readonly body: PlanBody; readonly platformEnvironment: AppStackPlatformEnvironmentEntry[] } | Refusal {
   const issues: AppTemplateIssue[] = [];
   const versions = new Map<string, number>();
@@ -222,7 +220,7 @@ function compileBody(
         const [only] = pieces;
         if (pieces.length !== 1 || only === undefined || !isVariable(only)) return expandPieces(pieces, textOf);
         const item = textOf(only.variable);
-        if (item === "" || item.startsWith("-") || appStackArgvItemProblem(item, argvRule) !== null) {
+        if (item === "" || item.startsWith("-") || appStackArgvItemProblem(item) !== null) {
           issues.push(issue("PARAM_VALUE_ARGV_UNSAFE", parameterPath(only.variable)));
         } else if (appStackTextProblem(item) !== null) issues.push(issue("RENDERED_VALUE_FORBIDDEN", parameterPath(only.variable)));
         return item;
@@ -338,9 +336,6 @@ const PREVIEW_HASH = "0".repeat(64);
 /** An address of the longest allowed length, for the same reason: a preview that fits means every address fits. */
 const PREVIEW_PLATFORM: AppStackPlatformInput = { applicationHost: "x".repeat(APP_PLATFORM_HOST_MAX_LENGTH) };
 
-/** A value that fills a whole command item is read with the name rule of the source it comes from (issue #457). */
-const argvRuleOf = (options: AppTemplateValidationOptions): AppStackArgvRule => (options.newVersion === true ? "new" : "stored");
-
 const isVersion = (version: number): boolean =>
   Number.isSafeInteger(version) && version >= 1 && version <= APP_TEMPLATE_LIMITS.secretVersionMax;
 
@@ -362,7 +357,6 @@ export function compileAppStackPlan(input: AppStackCompileInput, options: AppTem
       (key) => input.secretVersions.get(key),
       options.allowlist ?? APP_IMAGE_ALLOWLIST,
       input.platform,
-      argvRuleOf(options),
     );
     if (!compiled.ok) return compiled;
 
@@ -385,7 +379,7 @@ export function previewAppTemplateSource(source: string, options: AppTemplateVal
     if (!validation.ok) return validation;
     const resolution = resolveAppTemplateParameters(validation.spec, []);
     const compiled = resolution.ok
-      ? compileBody(validation.spec, resolution.values, () => 1, options.allowlist ?? APP_IMAGE_ALLOWLIST, PREVIEW_PLATFORM, argvRuleOf(options))
+      ? compileBody(validation.spec, resolution.values, () => 1, options.allowlist ?? APP_IMAGE_ALLOWLIST, PREVIEW_PLATFORM)
       : resolution;
     const planned = compiled.ok ? finishPlan(PREVIEW_IDS, PREVIEW_HASH, compiled.body) : compiled;
     if (!planned.ok) return { ok: false, errors: planned.issues };
