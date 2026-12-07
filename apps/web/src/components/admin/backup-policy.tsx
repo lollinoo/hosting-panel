@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { MAX_BACKUP_POLICY_TARGETS, type AdminBackupTargetDto, type BackupPolicyDto } from "@hosting-panel/contracts";
-import { formatLocalHour, formatUtcHour } from "@/components/admin/backup-settings";
+import { formatLocalHour, formatUtcHour } from "@/components/admin/backup-settings-lib";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

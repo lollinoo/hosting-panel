@@ -45,15 +45,18 @@ import { SiteBackups } from "@/components/customer/site-backups";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import { BackupSettings } from "@/components/admin/backup-settings";
+import { BackupSiteStatus } from "@/components/admin/backup-site-status";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function walk(node: ReactNode, out: ReactElement[] = []): ReactElement[] {
-  if (Array.isArray(node)) node.forEach((n) => walk(n as ReactNode, out));
+function walk(node: ReactNode, out: ReactElement[] = [], expand: unknown[] = []): ReactElement[] {
+  if (Array.isArray(node)) node.forEach((n) => walk(n as ReactNode, out, expand));
   else if (isValidElement(node)) {
     out.push(node);
-    walk((node.props as { children?: ReactNode }).children, out);
+    // A section the page hands its rows to is a component of its own: it is called here, so its output is part of the page.
+    if (expand.includes(node.type)) walk((node.type as (p: unknown) => ReactNode)(node.props), out, expand);
+    else walk((node.props as { children?: ReactNode }).children, out, expand);
   }
   return out;
 }
@@ -64,12 +67,12 @@ function slot() {
   return {
     /** A fresh page load: the state starts again from the props, the refs (the kept keys) stay. */
     reload: () => void (h.state.length = 0),
-    run<P>(component: (p: P) => ReactNode, props: P): ReactElement[] {
+    run<P>(component: (p: P) => ReactNode, props: P, expand: unknown[] = []): ReactElement[] {
       hooks.active = h;
       h.i = 0;
       h.r = 0;
       try {
-        return walk(component(props));
+        return walk(component(props), [], expand);
       } finally {
         hooks.active = null;
       }
@@ -314,7 +317,7 @@ describe("the backup settings page keeps one Idempotency-Key per action until it
   const page = (sites: () => AdminSiteBackupStatusDto[]) => {
     const s = slot();
     return {
-      run: () => s.run(BackupSettings, { csrfToken: "csrf-1", initial: settings, sites: sites() }),
+      run: () => s.run(BackupSettings, { csrfToken: "csrf-1", initial: settings, sites: sites() }, [BackupSiteStatus]),
       reload: s.reload,
     };
   };

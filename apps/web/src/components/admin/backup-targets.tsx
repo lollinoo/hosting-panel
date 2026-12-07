@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminBackupTargetDto, BackupTargetsDto } from "@hosting-panel/contracts";
-import { backupProblemText, formatDateTime } from "@/components/admin/backup-settings";
+import { backupProblemText, formatDateTime } from "@/components/admin/backup-settings-lib";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
