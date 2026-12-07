@@ -517,6 +517,7 @@ export const en: Messages = {
       visits: "Visits",
       errors: "Errors",
       refresh: "Refresh",
+      reload: "Reload",
       loading: "Loading...",
       loaded: "Logs loaded.",
       empty: "Nothing to show yet.",
@@ -1823,7 +1824,7 @@ export const en: Messages = {
       choose: "Choose a source to see its last lines.",
       sitesFailed: "The list of sites could not be loaded, so only the panel's parts can be chosen. Reload the page to try again.",
       viewer: {
-        visits: "Output (stdout)", errors: "Errors (stderr)", refresh: "Refresh", loading: "Loading...", loaded: "Log loaded.", empty: "Nothing written yet.",
+        visits: "Output (stdout)", errors: "Errors (stderr)", reload: "Reload", loading: "Loading...", loaded: "Log loaded.", empty: "Nothing written yet.",
         unavailable: "The log cannot be read now: the executor or the Docker Engine does not answer. Check both on the Health page; on the server: systemctl status hp-docker-executor docker.",
         notFound: "This source has no container now: it is not in use or was removed. Check its state on the Health page.",
         journal: "Journal",

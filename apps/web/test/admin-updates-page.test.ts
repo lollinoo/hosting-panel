@@ -239,6 +239,20 @@ describe("the panel's own panel", () => {
     expect(out.match(/<h3/g)).toHaveLength(1);
   });
 
+  it("draws the lines' heading and the reload button in one row, and the frame under them has no second title", async () => {
+    for (const [, m] of LOCALES) {
+      const x = m.admin.updates;
+      const out = section(await page(updates(), pkgs(), m), x.panel.title);
+      const row = /<div class="flex items-center justify-between gap-3">([\s\S]*?)<\/div>/.exec(out)![1]!;
+      expect(row).toMatch(new RegExp(`^<h3 [^>]*>${esc(x.panel.linesTitle)}</h3><button`));
+      // At first render the viewer is still loading, so its button says so; the word it takes afterwards is pinned in admin-logs-audit.
+      expect(row).toContain("lucide-refresh-cw");
+      expect(row).toContain(m.admin.logs.viewer.loading);
+      expect(out).not.toContain(`>${m.admin.logs.viewer.journal}</span>`);
+      expect(out).not.toContain("bg-term-chrome");
+    }
+  });
+
   it("has no second card around the lines: the log view is the only framed thing after the heading", async () => {
     const out = section(await page(updates(), pkgs()), t.panel.title);
     const after = out.slice(out.indexOf(`>${t.panel.linesTitle}</h3>`));

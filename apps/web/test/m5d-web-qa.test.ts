@@ -1056,7 +1056,7 @@ describe("7. accessibility in the markup", () => {
             for (const x of b.filter((y) => y.type === Button && y.props.type === "submit")) out.push(textOf(x));
             for (const x of b.filter((y) => y.type === ConfirmAction)) out.push(String(x.props.ariaLabel ?? x.props.label));
           }
-          if (e.type === SiteLogs) out.push(m.admin.logs.viewer.refresh);
+          if (e.type === SiteLogs) out.push(m.admin.logs.viewer.reload);
         }
       };
       walk(tree);
@@ -1106,7 +1106,7 @@ describe("8. the customer's side did not change", () => {
     for (const [, m] of LANGS) {
       const { tree } = callHooks(SiteLogs, { url: "/api/bff/orgs/o1/managed-sites/s1/logs" }, m, { 0: [{ stream: "stdout", at: null, text: "GET /" }, { stream: "stderr", at: null, text: "warn" }], 1: null, 2: false });
       const h = html(m, tree);
-      for (const s of [m.site.logs.visits, m.site.logs.errors, m.site.logs.refresh]) expect(h).toContain(s);
+      for (const s of [m.site.logs.visits, m.site.logs.errors, m.site.logs.reload]) expect(h).toContain(s);
       expect(h).not.toContain(m.admin.logs.viewer.journal);
       fetchMock.mockResolvedValue(answer(503, err("HOST_AGENT_UNAVAILABLE")));
       const { tree: t2, sets } = callHooks(SiteLogs, { url: "/api/bff/orgs/o1/managed-sites/s1/logs" }, m);

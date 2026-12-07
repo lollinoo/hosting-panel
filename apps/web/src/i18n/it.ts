@@ -518,6 +518,7 @@ export const it = {
       visits: "Visite",
       errors: "Errori",
       refresh: "Aggiorna",
+      reload: "Ricarica",
       loading: "Caricamento...",
       loaded: "Log caricati.",
       empty: "Non c'è ancora nulla da mostrare.",
@@ -1848,7 +1849,7 @@ export const it = {
       choose: "Scegli un'origine per vederne le ultime righe.",
       sitesFailed: "Non è stato possibile caricare l'elenco dei siti, quindi si possono scegliere solo le parti del pannello. Ricarica la pagina per riprovare.",
       viewer: {
-        visits: "Uscita (stdout)", errors: "Errori (stderr)", refresh: "Aggiorna", loading: "Caricamento...", loaded: "Log caricato.", empty: "Ancora nessuna riga.",
+        visits: "Uscita (stdout)", errors: "Errori (stderr)", reload: "Ricarica", loading: "Caricamento...", loaded: "Log caricato.", empty: "Ancora nessuna riga.",
         unavailable: "Il log non si può leggere ora: l'esecutore o il Docker Engine non risponde. Controlla entrambi nella pagina Stato; sul server: systemctl status hp-docker-executor docker.",
         notFound: "Questa origine ora non ha un container: non è in uso o è stato rimosso. Controlla il suo stato nella pagina Stato.",
         journal: "Giornale",

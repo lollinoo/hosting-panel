@@ -11,8 +11,12 @@ import { useLocale, useMessages } from "@/i18n/provider";
 
 const Refresh = ACTION_ICON.refresh;
 
-/** Log viewer of a site (customer) or of any source (admin texts); `url` is the BFF address it loads; a journal has one panel. */
-export function SiteLogs({ url, admin = false, journal = false }: { url: string; admin?: boolean; journal?: boolean }) {
+/**
+ * Log viewer of a site (customer) or of any source (admin texts); `url` is the BFF address it loads; a journal has one panel.
+ * With a `heading`, the viewer draws it in one row with the reload button, level with it, and a journal's one frame takes it
+ * as its title and has no title bar of its own; with several streams each frame keeps its stream's name.
+ */
+export function SiteLogs({ url, admin = false, journal = false, heading }: { url: string; admin?: boolean; journal?: boolean; heading?: string }) {
   const m = useMessages();
   const t = admin ? m.admin.logs.viewer : m.site.logs;
   const locale = useLocale();
@@ -48,12 +52,12 @@ export function SiteLogs({ url, admin = false, journal = false }: { url: string;
 
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
   // Newest first. A line is plain text; one with a time puts it in the terminal's dim colour in front.
-  const panel = (stream: SiteLogLineDto["stream"], title: string) => {
+  const panel = (stream: SiteLogLineDto["stream"], title: string, bar = true) => {
     const own = (lines ?? []).filter((l) => l.stream === stream).reverse();
     return (
       <LogView
         label={title}
-        title={title}
+        title={bar ? title : undefined}
         lines={own.map((l) =>
           l.at ? (
             <>
@@ -69,23 +73,32 @@ export function SiteLogs({ url, admin = false, journal = false }: { url: string;
     );
   };
 
+  const reload = (
+    <Button type="button" variant="outline" onClick={load} disabled={loading}>
+      <Refresh aria-hidden />
+      {loading ? t.loading : t.reload}
+    </Button>
+  );
+
   return (
     <div className="space-y-4">
       <p role="status" className="sr-only">
         {loading ? t.loading : error ? "" : t.loaded}
       </p>
-      <div className="flex justify-end">
-        <Button type="button" variant="outline" onClick={load} disabled={loading}>
-          <Refresh aria-hidden />
-          {loading ? t.loading : t.refresh}
-        </Button>
-      </div>
+      {heading ? (
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-body font-medium text-foreground">{heading}</h3>
+          {reload}
+        </div>
+      ) : (
+        <div className="flex justify-end">{reload}</div>
+      )}
       {error && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {!error && journal && panel("stdout", m.admin.logs.viewer.journal)}
+      {!error && journal && panel("stdout", m.admin.logs.viewer.journal, !heading)}
       {!error && !journal && (
         <div className="grid gap-4 lg:grid-cols-2">
           {panel("stdout", t.visits)}

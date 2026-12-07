@@ -117,8 +117,7 @@ export default async function AdminUpdatesPage() {
                   {format(t.panel.results[u.panel.last.result === "succeeded" ? "updated" : u.panel.last.result], { time: u.panel.last.endedAt ? time(u.panel.last.endedAt) : "" })}
                 </p>
               ) : null}
-              <h3 className="text-body font-medium text-foreground">{t.panel.linesTitle}</h3>
-              <SiteLogs url="/api/admin/logs/hp-panel-update?tail=50" admin journal />
+              <SiteLogs url="/api/admin/logs/hp-panel-update?tail=50" admin journal heading={t.panel.linesTitle} />
             </div>
           </Panel>
 
