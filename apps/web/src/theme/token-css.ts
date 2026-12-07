@@ -5,9 +5,11 @@ import {
   accents,
   DEFAULT_ACCENT,
   SHADCN_ALIASES,
+  TERMINAL_PARTS,
   TOKEN_NAMES,
   dark,
   light,
+  terminal,
   type AccentKey,
   type Palette,
 } from "./tokens";
@@ -41,6 +43,14 @@ function accentPair(key: AccentKey, theme: Theme): Record<string, string> {
   };
 }
 
+/** The terminal's palette: declared once on `:root`, because it has no dark value and no accent. */
+function terminalDecls(): Record<string, string> {
+  const decls: Record<string, string> = {};
+  for (const part of TERMINAL_PARTS) decls[`--hp-term-${part}`] = terminal[part];
+  terminal.colours.forEach((colour, n) => (decls[`--hp-term-${String(n)}`] = colour));
+  return decls;
+}
+
 function themeDecls(theme: Theme, palette: Palette): Record<string, string> {
   const decls: Record<string, string> = { "color-scheme": theme };
   for (const name of TOKEN_NAMES) decls[`--hp-${name}`] = palette[name];
@@ -59,7 +69,7 @@ function darkRules(theme: string, media?: string): CssRule[] {
 
 /** The rules in cascade order: each later group overrides the earlier one at equal or lower specificity. */
 export function tokenRules(): CssRule[] {
-  const rules: CssRule[] = [{ selector: ":root", decls: themeDecls("light", light) }];
+  const rules: CssRule[] = [{ selector: ":root", decls: { ...themeDecls("light", light), ...terminalDecls() } }];
   for (const key of ACCENT_KEYS.filter((k) => k !== DEFAULT_ACCENT)) {
     rules.push({ selector: `[data-accent="${key}"]`, decls: accentPair(key, "light") });
   }
@@ -74,8 +84,9 @@ function block(selector: string, decls: Readonly<Record<string, string>>, indent
 
 function themeBlock(): string {
   const colours = [...TOKEN_NAMES, ...ACCENT_COLOURS].map((n) => `  --color-${n}: var(--hp-${n});`);
+  const termNames = [...TERMINAL_PARTS, ...terminal.colours.map((_, n) => String(n))].map((n) => `  --color-term-${n}: var(--hp-term-${n});`);
   const aliases = Object.entries(SHADCN_ALIASES).map(([alias, token]) => `  --color-${alias}: var(--hp-${token});`);
-  return ["@theme inline {", ...colours, ...aliases, "}"].join("\n");
+  return ["@theme inline {", ...colours, ...termNames, ...aliases, "}"].join("\n");
 }
 
 /** Rules that follow each other and share a media query go in one `@media` block. */

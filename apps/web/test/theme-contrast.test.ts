@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { composite, contrastRatio, mix, parseColour, toHex, type Rgb } from "@/theme/contrast";
-import { ACCENT_KEYS, ACCENT_SOFT_PERCENT, accents, dark, light, TOKEN_NAMES, type Palette } from "@/theme/tokens";
+import { ACCENT_KEYS, ACCENT_SOFT_PERCENT, accents, dark, light, terminal, TOKEN_NAMES, type Palette } from "@/theme/tokens";
 
 type Colour = string | Rgb;
 type Pair = [name: string, fg: Colour, bg: Colour, min: number];
@@ -99,5 +99,36 @@ describe.each([
 ] as const)("the %s theme meets WCAG AA", (theme, palette) => {
   it.each(pairsFor(theme, palette))("%s", (_name, fg, bg, min) => {
     expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(min);
+  });
+});
+
+// The terminal has one palette in both themes (DESIGN.md "The terminal palette"), so it is tested once, not per theme.
+describe("the terminal palette meets WCAG AA", () => {
+  const terminalText: Array<[name: string, colour: string]> = [
+    ["text", terminal.text],
+    ["dim", terminal.dim],
+    ...terminal.colours.map((c, n): [string, string] => [`colour ${String(n)}`, c]),
+  ];
+
+  it("has the 16 basic colours, in the order of the SGR numbers", () => {
+    expect(terminal.colours).toHaveLength(16);
+    expect(terminal.colours[0]).toBe("#8A93A3");
+    expect(terminal.colours[2]).toBe("#5BE0A4");
+    expect(terminal.colours[4]).toBe("#8AB4FF");
+    expect(terminal.colours[15]).toBe("#F5F8FC");
+    for (const c of Object.values(terminal).flat()) expect(() => parseColour(c)).not.toThrow();
+  });
+
+  it.each(terminalText)("%s on the ground", (_name, colour) => {
+    expect(contrastRatio(colour, terminal.ground)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // The title bar's state word (green, yellow, dim), the close button (red) and the dim hints sit on the chrome.
+  it.each(terminalText)("%s on the chrome", (_name, colour) => {
+    expect(contrastRatio(colour, terminal.chrome)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("draws a bright colour no darker than its normal colour", () => {
+    for (let n = 1; n < 7; n++) expect(contrastRatio(terminal.colours[n + 8]!, terminal.ground), `colour ${String(n + 8)}`).toBeGreaterThanOrEqual(contrastRatio(terminal.colours[n]!, terminal.ground));
   });
 });

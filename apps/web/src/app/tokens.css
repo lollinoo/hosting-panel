@@ -37,6 +37,27 @@
   --color-accent: var(--hp-accent);
   --color-on-accent: var(--hp-on-accent);
   --color-accent-soft: var(--hp-accent-soft);
+  --color-term-ground: var(--hp-term-ground);
+  --color-term-chrome: var(--hp-term-chrome);
+  --color-term-border: var(--hp-term-border);
+  --color-term-text: var(--hp-term-text);
+  --color-term-dim: var(--hp-term-dim);
+  --color-term-0: var(--hp-term-0);
+  --color-term-1: var(--hp-term-1);
+  --color-term-2: var(--hp-term-2);
+  --color-term-3: var(--hp-term-3);
+  --color-term-4: var(--hp-term-4);
+  --color-term-5: var(--hp-term-5);
+  --color-term-6: var(--hp-term-6);
+  --color-term-7: var(--hp-term-7);
+  --color-term-8: var(--hp-term-8);
+  --color-term-9: var(--hp-term-9);
+  --color-term-10: var(--hp-term-10);
+  --color-term-11: var(--hp-term-11);
+  --color-term-12: var(--hp-term-12);
+  --color-term-13: var(--hp-term-13);
+  --color-term-14: var(--hp-term-14);
+  --color-term-15: var(--hp-term-15);
   --color-background: var(--hp-bg);
   --color-foreground: var(--hp-text);
   --color-card: var(--hp-surface);
@@ -85,6 +106,27 @@
   --hp-accent: #1F4FD8;
   --hp-on-accent: #FFFFFF;
   --hp-accent-soft: #E9EDFB;
+  --hp-term-ground: #0A0D12;
+  --hp-term-chrome: #12161D;
+  --hp-term-border: #232A36;
+  --hp-term-text: #D7DEE8;
+  --hp-term-dim: #7D8798;
+  --hp-term-0: #8A93A3;
+  --hp-term-1: #FF8A8A;
+  --hp-term-2: #5BE0A4;
+  --hp-term-3: #F4BC5B;
+  --hp-term-4: #8AB4FF;
+  --hp-term-5: #E0A1F7;
+  --hp-term-6: #6FD8E8;
+  --hp-term-7: #D7DEE8;
+  --hp-term-8: #A3ACBB;
+  --hp-term-9: #FFB3B3;
+  --hp-term-10: #8EF0C4;
+  --hp-term-11: #FFD88A;
+  --hp-term-12: #B3CEFF;
+  --hp-term-13: #F0C4FF;
+  --hp-term-14: #A6EEF7;
+  --hp-term-15: #F5F8FC;
 }
 
 [data-accent="teal"] {
