@@ -2349,7 +2349,7 @@ export const en: Messages = {
         source: "Definition (YAML, Docker Compose-like)",
         keyboardHint: "Tab inserts two spaces, Shift+Tab removes them. Press Esc then Tab to leave the editor.",
         syntaxOk: "Syntax is correct.",
-        tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
+        tooLarge: "The template is larger than {sourceKiB} KiB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
         moreErrors: "and {count} more errors",
         errorAt: "Line {line}, column {column}",
@@ -3461,9 +3461,9 @@ export const en: Messages = {
       editor: {
         source: "Template source",
         sourceHint:
-          "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most 64 KiB. The name rule judges the program a command starts: it stops mistakes and the obvious forms of a shell, a versioned one too, but not a versioned one named later in the command. The run profile is the boundary, and interpreters of other languages (python, node, perl) are not covered.",
+          "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most {sourceKiB} KiB. The name rule judges the program a command starts: it stops mistakes and the obvious forms of a shell, a versioned one too, but not a versioned one named later in the command. The run profile is the boundary, and interpreters of other languages (python, node, perl) are not covered.",
         syntaxOk: "Syntax OK.",
-        tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
+        tooLarge: "The template is larger than {sourceKiB} KiB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
         validate: "Validate",
         validating: "Validating…",
@@ -3523,8 +3523,8 @@ x-hp-ingress:
           "Paste a Docker Compose file: the platform turns it into a draft template that you check and correct before you create it. Nothing is saved until you create the template.",
         compose: "Compose file",
         composeHint:
-          "One YAML document, at most 64 KiB. The passwords the importer recognises do not reach the draft: they become values the platform generates. Check anyway that no secret is left in the draft.",
-        tooLarge: "The file is larger than 64 KiB.",
+          "One YAML document, at most {sourceKiB} KiB. The passwords the importer recognises do not reach the draft: they become values the platform generates. Check anyway that no secret is left in the draft.",
+        tooLarge: "The file is larger than {sourceKiB} KiB.",
         name: "Template name",
         nameHint: "Optional. Left empty, the name written in the file is used, if there is one.",
         category: "Category",

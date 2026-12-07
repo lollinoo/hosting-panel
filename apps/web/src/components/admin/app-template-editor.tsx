@@ -30,6 +30,9 @@ export type AppEditorTarget = { kind: "create" } | { kind: "version"; templateId
 type AppTemplatesMessages = Messages["admin"]["appTemplates"];
 type EditorMessages = AppTemplatesMessages["editor"];
 
+/** The limit in the unit the sentences give it, read from the contracts so the copy never holds the number. */
+const SOURCE_KIB = APP_TEMPLATE_LIMITS.sourceBytes / 1024;
+
 /** The schema's bound on the source, counted the way the schema counts it: UTF-8 bytes, not characters. */
 export function appSourceTooLarge(source: string): boolean {
   return new TextEncoder().encode(source).length > APP_TEMPLATE_LIMITS.sourceBytes;
@@ -153,6 +156,7 @@ export function AppTemplateEditor({
   const parsed = parseTemplateYaml(source);
   const syntaxError = parsed.ok ? null : parsed.errors[0];
   const tooLarge = appSourceTooLarge(source);
+  const tooLargeText = format(e.tooLarge, { sourceKiB: SOURCE_KIB });
   const archived = target.kind === "version" && target.archived;
   // Taken: the server said so, or the slug is a built-in's (reserved, as the server knows it too: no request needed).
   const slugRefused = error === t.reasons.slug_taken;
@@ -173,7 +177,7 @@ export function AppTemplateEditor({
   async function check() {
     // The schema refuses it, so sending it only brings back a sentence that does not say why.
     if (tooLarge) {
-      setError(e.tooLarge);
+      setError(tooLargeText);
       return null;
     }
     try {
@@ -248,7 +252,7 @@ export function AppTemplateEditor({
   const syntaxMessage = syntaxError ? appIssueMessage(t, syntaxError) : "";
   // The parser refuses a source over the bound too, in English: the editor says it in the reader's language.
   const markers = [
-    ...(tooLarge ? [{ line: 1, message: e.tooLarge }] : syntaxError ? [{ line: syntaxError.line, message: syntaxMessage }] : []),
+    ...(tooLarge ? [{ line: 1, message: tooLargeText }] : syntaxError ? [{ line: syntaxError.line, message: syntaxMessage }] : []),
     ...(result ? appIssueMarkers(t, result.issues) : []),
   ];
 
@@ -282,7 +286,7 @@ export function AppTemplateEditor({
       <div className="space-y-2">
         <Label htmlFor="app-template-source">{e.source}</Label>
         <p id="app-template-source-hint" className="text-sm text-muted-foreground">
-          {e.sourceHint}
+          {format(e.sourceHint, { sourceKiB: SOURCE_KIB })}
         </p>
         <CodeEditor
           id="app-template-source"
@@ -296,7 +300,7 @@ export function AppTemplateEditor({
         />
         <p id="app-template-source-status" role="status" className="text-sm text-muted-foreground">
           {tooLarge
-            ? e.tooLarge
+            ? tooLargeText
             : syntaxError
               ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxMessage })
               : e.syntaxOk}

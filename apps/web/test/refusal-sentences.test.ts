@@ -5,8 +5,8 @@
 import * as React from "react";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SiteDomainDto, SiteDomainsDto, NotificationSettingsDto } from "@hosting-panel/contracts";
-import { errorMessage, type Messages } from "@/i18n";
+import { APP_TEMPLATE_LIMITS, TEMPLATE_SOURCE_MAX_BYTES, type SiteDomainDto, type SiteDomainsDto, type NotificationSettingsDto } from "@hosting-panel/contracts";
+import { errorMessage, format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 
@@ -531,10 +531,13 @@ describe("the template editors name the size of a source that is too large (#312
   };
   const status = { site: "template-source-status", app: "app-template-source-status" } as const;
   const labels = (m: Messages) => ({ site: m.admin.templates.editor, app: m.admin.appTemplates.editor });
+  // The sentence as the reader sees it: the limit of its own template language, in KiB, filled in from the contracts (#487).
+  const limitKiB = { site: TEMPLATE_SOURCE_MAX_BYTES / 1024, app: APP_TEMPLATE_LIMITS.sourceBytes / 1024 } as const;
+  const tooLarge = (m: Messages, kind: "site" | "app") => format(labels(m)[kind].tooLarge, { sourceKiB: limitKiB[kind] });
 
   it("the English and the Italian sentence, word for word", () => {
-    expect(en.admin.templates.editor.tooLarge).toBe("The template is larger than 64 KB. Shorten it and try again.");
-    expect(itMsgs.admin.templates.editor.tooLarge).toBe("Il modello supera i 64 KB. Accorcialo e riprova.");
+    expect(en.admin.templates.editor.tooLarge).toBe("The template is larger than {sourceKiB} KiB. Shorten it and try again.");
+    expect(itMsgs.admin.templates.editor.tooLarge).toBe("Il modello supera i {sourceKiB} KiB. Accorcialo e riprova.");
     expect(en.admin.appTemplates.editor.tooLarge).toBe(en.admin.templates.editor.tooLarge);
     expect(itMsgs.admin.appTemplates.editor.tooLarge).toBe(itMsgs.admin.templates.editor.tooLarge);
   });
@@ -544,25 +547,25 @@ describe("the template editors name the size of a source that is too large (#312
 
     it.each(locales)("%s: the status line says it, not a syntax error with a byte count", (_name, m) => {
       const { tree } = sources[kind](m, BIG);
-      expect(statusLine(tree)).toBe(labels(m)[kind].tooLarge);
+      expect(statusLine(tree)).toBe(tooLarge(m, kind));
     });
 
     it.each(locales)("%s: Validate and Save send nothing and show the sentence", async (_name, m) => {
       const { tree, sets } = sources[kind](m, BIG);
       await press(button(tree, labels(m)[kind].validate));
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(has(sets, labels(m)[kind].tooLarge)).toBe(true);
+      expect(has(sets, tooLarge(m, kind))).toBe(true);
       sets.length = 0;
       await press(button(tree, labels(m)[kind].saveCreate));
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(has(sets, labels(m)[kind].tooLarge)).toBe(true);
+      expect(has(sets, tooLarge(m, kind))).toBe(true);
     });
 
     it.each(locales)("%s: bytes are counted, not characters, and the limit itself is allowed", (_name, m) => {
       const same = (source: string) => statusLine(sources[kind](m, source).tree);
-      expect(same("é".repeat(32_769))).toBe(labels(m)[kind].tooLarge); // 65,538 bytes in 32,769 characters
-      expect(same("é".repeat(32_768))).not.toBe(labels(m)[kind].tooLarge); // exactly 65,536 bytes
-      expect(same("# small\n")).not.toBe(labels(m)[kind].tooLarge);
+      expect(same("é".repeat(32_769))).toBe(tooLarge(m, kind)); // 65,538 bytes in 32,769 characters
+      expect(same("é".repeat(32_768))).not.toBe(tooLarge(m, kind)); // exactly 65,536 bytes
+      expect(same("# small\n")).not.toBe(tooLarge(m, kind));
     });
   });
 });

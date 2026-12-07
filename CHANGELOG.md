@@ -4,6 +4,62 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Redesign foundation with colour tokens, dark theme, fonts and DESIGN.md (2026-12-07)
+*hosting-panel v0.21.0*
+
+**New Features**
+- **web**: Redesign foundation with colour tokens, dark theme, fonts and DESIGN.md
+- **web**: Redesign components with restyled ui kit, status pill and page patterns
+- **web**: Redesign shell with grouped sidebars, account switcher, top bar, drawer and search
+- **web**: Add phone search, result cues and a shared account frame to the shell
+- **web**: Keep the customer frame mounted between applications and sites
+
+**Bug Fixes & Stability**
+- **web**: Show application certificate progress
+- **apps**: A stopped application offers only what it can do, backups work without S3 and more
+- **people**: A reset writes its change, session end and audit rows together
+- **apps**: The nightly backup reads the switch again before it queues
+- **sites**: An SFTP account change and its audit row are written together
+- **people**: A removed customer's e-mail can own a new customer
+- **executor**: The files clean-up of an application removes only the panel's own leftovers
+- **sites**: A repeated owner change or retry answers its first operation
+- **apps**: An application left unknown is judged by its health for the down alert
+- **templates**: A Compose import note clips a platform variable's name
+- **certificates**: A switch back to DNS-01 needs a DNS provider
+- **backups**: An application backup or restore past its start budget is refused before it runs
+- **runtime**: Recovery writes its audit row in the transaction that ends the operation
+- **certificates**: An address removed during a certificate apply leaves no certificate active
+- **people**: An administrator's status change waits for a removal or a reset of the same person
+- **wordpress**: Recovery waits for an update's job to end before it settles the site
+- **sites**: A site change that meets a certificate or owner change answers 409, not 500
+- **backups**: A site restore keeps a file name's tabs and refuses an escaped database name
+- **hosts**: A server cannot be allocated to a removed customer
+- **sites**: A site files call is refused when the helper's start-up used its allowance
+- **sites**: A site change whose deploy answer is lost waits for the executor
+- **people**: A customer removal locks its people before it ends their sessions
+- **sites**: A setup or update left unknown shows its step as being checked
+- **certificates**: A certificate settle takes the site rows before the domain rows
+- **auth**: A sign-in that meets a password reset opens no session the reset should end
+- **executor**: Stop the restore database script on a failed query or an unreadable root key
+- **sites**: Recovery waits while the executor still runs a site job, a purge or a deploy
+- **apps**: Refuse a key or token typed into a text setting of an application
+- **web**: Close the drawer on a search pick and ease the dialog overlay
+- **executor**: Write the database client file with the root key owner-only
+- **apps**: A later backup or task run after a lost reply starts a new operation
+- **apps**: Refuse a versioned shell or a missing shell as the program of a command
+- **web**: Show a template check's problems in the console's language
+- **executor**: Tell an unreadable database root key apart from an unavailable server
+- **web**: Name the limits, the runtime key and the unknown variable in a site template problem
+- **executor**: Mark a site busy while its databases are dropped
+- **web**: Give the template source limit in KiB read from the contracts
+
+**Maintenance, CI & Documentation**
+- **executor**: The simulator shows a check's first run, a looping part and a start's repair
+- **readme**: A removed customer's e-mail can own a new customer
+- **adr**: Correct how the WordPress tools read an unavailable engine and the site move lock order
+
+---
+
 ### Restore customer application details (2026-12-04)
 *hosting-panel v0.20.3*
 

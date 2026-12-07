@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { AppStackPreview, AppTemplateValidationDto, ComposeImportDto, ComposeImportNoteDto } from "@hosting-panel/contracts";
+import { APP_TEMPLATE_LIMITS, type AppStackPreview, type AppTemplateValidationDto, type ComposeImportDto, type ComposeImportNoteDto } from "@hosting-panel/contracts";
 import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -53,6 +53,8 @@ const COMPOSE = "services:\n  web:\n    image: nginx:1.27\n";
 const DRAFT = "# HCP-STACK/v2\nx-hp-stack:\n  schemaVersion: 2\n  name: Notes\nservices:\n  web:\n    expose:\n      - 8080\n";
 const t = en.admin.appTemplates;
 const i = t.importer;
+// The sentences that name the source's limit hold a placeholder, filled in from the contracts (#487).
+const KIB = { sourceKiB: APP_TEMPLATE_LIMITS.sourceBytes / 1024 };
 
 const note = (level: ComposeImportNoteDto["level"], code: string, path = "", message = "msg"): ComposeImportNoteDto => ({ level, code, path, message });
 const REPORT: ComposeImportNoteDto[] = [
@@ -298,7 +300,7 @@ describe("AppTemplateComposeImport", () => {
     const { tree } = importer();
     const out = html(en, tree);
     expect(out).toMatch(/<label[^>]*for="compose-import-file"/);
-    expect(out).toContain(i.composeHint);
+    expect(out).toContain(format(i.composeHint, KIB));
     expect(out).toMatch(/id="compose-import-name"[^>]*maxLength="80"/);
     expect(out).toContain(i.nameHint);
     expect(out).toMatch(disabledButton(i.run));
@@ -320,7 +322,7 @@ describe("AppTemplateComposeImport", () => {
   it("a file over the bound says so and cannot be imported", () => {
     const { tree } = importer({ 0: "x".repeat(65_537) });
     const out = html(en, tree);
-    expect(out).toMatch(new RegExp(`id="compose-import-file-error"[^>]*role="alert"[^>]*>${i.tooLarge}`));
+    expect(out).toMatch(new RegExp(`id="compose-import-file-error"[^>]*role="alert"[^>]*>${format(i.tooLarge, KIB)}`));
     expect(out).toMatch(disabledButton(i.run));
     expect(els(tree).find((e) => e.props.id === "compose-import-file")!.props.describedBy).toBe("compose-import-file-hint compose-import-file-error");
   });
@@ -722,7 +724,7 @@ describe("AppTemplateComposeImport", () => {
   it("speaks Italian", () => {
     const it_ = itMsgs.admin.appTemplates.importer;
     const form = html(itMsgs, importer({}, itMsgs).tree);
-    for (const text of [it_.compose, it_.composeHint, it_.name, it_.categoryFromFile, it_.run]) expect(form).toContain(text);
+    for (const text of [it_.compose, format(it_.composeHint, KIB), it_.name, it_.categoryFromFile, it_.run]) expect(form).toContain(text);
     const draft = html(itMsgs, importer({ 5: DRAFTED }, itMsgs).tree);
     for (const text of [it_.draftReady, it_.report, it_.again, it_.draft, format(it_.level.changed, { n: 2 })]) expect(draft).toContain(text);
   });

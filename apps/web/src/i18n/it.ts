@@ -2374,7 +2374,7 @@ export const it = {
         source: "Definizione (YAML, simile a Docker Compose)",
         keyboardHint: "Tab inserisce due spazi, Maiusc+Tab li toglie. Premi Esc e poi Tab per uscire dall'editor.",
         syntaxOk: "Sintassi corretta.",
-        tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
+        tooLarge: "Il modello supera i {sourceKiB} KiB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
         moreErrors: "e altri {count} errori",
         errorAt: "Riga {line}, colonna {column}",
@@ -3492,9 +3492,9 @@ export const it = {
       editor: {
         source: "Sorgente del modello",
         sourceHint:
-          "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
+          "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo {sourceKiB} KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
         syntaxOk: "Sintassi corretta.",
-        tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
+        tooLarge: "Il modello supera i {sourceKiB} KiB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
         validate: "Valida",
         validating: "Validazione…",
@@ -3554,8 +3554,8 @@ x-hp-ingress:
           "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo. Finché non crei il modello non viene salvato nulla.",
         compose: "File Compose",
         composeHint:
-          "Un solo documento YAML, massimo 64 KiB. Le password che l'importatore riconosce non finiscono nella bozza: diventano valori generati dalla piattaforma. Controlla comunque che nella bozza non resti nessun segreto.",
-        tooLarge: "Il file supera 64 KiB.",
+          "Un solo documento YAML, massimo {sourceKiB} KiB. Le password che l'importatore riconosce non finiscono nella bozza: diventano valori generati dalla piattaforma. Controlla comunque che nella bozza non resti nessun segreto.",
+        tooLarge: "Il file supera {sourceKiB} KiB.",
         name: "Nome del modello",
         nameHint: "Facoltativo. Se lo lasci vuoto vale il nome scritto nel file, se c'è.",
         category: "Categoria",
