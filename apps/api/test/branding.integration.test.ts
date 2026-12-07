@@ -2,6 +2,7 @@ import { auditEvents, createDatabaseClient, eq, getBranding, panelBranding, type
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
+import { BrandingService } from "../src/branding/branding.service.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
@@ -151,6 +152,37 @@ describe("panel branding API", () => {
       { name: "Rossi Web", accent: "rose", previousName: "Studio Rossi", previousAccent: "teal" },
     ]);
     expect(rows[0]).toMatchObject({ actorId: adminId, actorType: "user", targetType: "panel_branding", targetId: null });
+  });
+
+  // One connection serialises whole transactions, so the race cannot be staged here; what can be shown is the order inside
+  // the one transaction: the lock first, so a second save that overlaps waits before it reads the value it will record.
+  it("takes the advisory lock before it reads the previous value, in the transaction that writes it", async () => {
+    const calls: string[] = [];
+    const watch = <T extends object>(target: T): T =>
+      new Proxy(target, {
+        get(t, prop) {
+          const value = Reflect.get(t, prop, t) as unknown;
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            calls.push(prop === "execute" ? `execute ${JSON.stringify((args[0] as { queryChunks?: unknown })?.queryChunks)}` : String(prop));
+            return (value as (...a: unknown[]) => unknown).apply(t, args);
+          };
+        },
+      });
+    const watched = {
+      ...dbClient,
+      db: { transaction: (run: (tx: unknown) => Promise<unknown>) => dbClient.db.transaction((tx) => run(watch(tx))) },
+    } as unknown as DatabaseClient;
+
+    await new BrandingService(watched).save({ name: "Studio Rossi", accent: "teal" }, adminId);
+
+    expect(calls[0]).toMatch(/^execute .*pg_advisory_xact_lock/);
+    expect(calls.indexOf("select")).toBeGreaterThan(0);
+    expect(calls.filter((c) => c.includes("pg_advisory_xact_lock"))).toHaveLength(1);
+    expect(calls.indexOf("insert")).toBeGreaterThan(calls.indexOf("select"));
+    expect((await audits()).map((r) => r.details)).toEqual([
+      { name: "Studio Rossi", accent: "teal", previousName: "Hosting Panel", previousAccent: "blue" },
+    ]);
   });
 
   it("writes no audit row and no change when the save is refused", async () => {
