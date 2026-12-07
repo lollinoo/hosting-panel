@@ -376,7 +376,7 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | | `settings` | `Settings` | The settings of a thing |
 | Running things | `start` | `Play` | Start |
 | | `stop` | `Square` | Stop |
-| | `restart` | `RotateCw` | Restart |
+| | `restart` | `RotateCw` | Restart; also recreating an application's component (one glyph for both: both create the container again) |
 | | `retry` | `RotateCcw` | Try again what failed |
 | | `refresh` | `RefreshCw` | Read the state again |
 | | `apply` | `Check` | Apply a change that is ready |
@@ -987,6 +987,10 @@ Status: built in step 6, group 4. `apps/web/src/app/admin/sites/page.tsx` with `
 - **Each WordPress row ends in a `RowActions` menu** named "Actions for {name}": domains; terminal while the site is ready or degraded; support view (disabled while another action runs); change owner; update when its template has a newer version; retry when the API says so (a degraded site without that answer); a separator; delete, destructive. A stack row has no menu: its name is the link to the application's page.
 - **Each customer's menu** holds the limit of sites, the limit of applications (when applications are on), the resource limits (when applications are on and the customer has a quota), a separator and the removal, destructive. Each item opens a dialog, which gives the focus back to the menu's button (`returnFocusToRowActions`).
 - **An application's page** has the state and kind in the header and no link back (the sidebar is the way). The details are `Facts` in a panel; the components are a table whose menu holds the terminal link and, for a standard component, the recreate item (disabled where the API would refuse it); the logs are a `LogView` with a reload button; each backup has a menu with the download (one item per place when it is kept in several), and none while its archive is being prepared.
+- **A panel's description is one sentence;** the rest of the text is the first line of the body (`border-b px-5 py-3 text-caption text-muted`), as the backups hint is. The destinations panel shows an `ErrorState` when its read fails.
+- **The actions column is drawn only when a row has a menu:** under the "older settings" filter every row is an application and the table has no such column.
+- **The dialogs the menus open stay on while their row exists, and the parent keeps the `keyedSend` keys** (`CustomerSiteLimits`, `AdminAppStackComponents`), so closing and reopening one after a lost reply sends the same Idempotency-Key.
+- **When applications are off,** `/admin/apps/{id}` shows a `PageHeader` and an `EmptyState` that says so in a plain sentence, with no flag name.
 - **Guard.** The files are off both allowlists of `layout-rules.test.ts`. The tests read menu items from the element tree (`apps/web/test/menu-helpers.ts`), because static markup does not draw a closed menu.
 
 ## States
