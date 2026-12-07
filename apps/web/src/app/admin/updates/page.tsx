@@ -21,6 +21,7 @@ import { Panel } from "@/components/ui/panel";
 import { StatusPill } from "@/components/ui/status-pill";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Toolbar } from "@/components/ui/toolbar";
 
 export const dynamic = "force-dynamic";
 
@@ -35,8 +36,8 @@ const FROM_SM = "hidden sm:table-cell";
 const FROM_MD = "hidden md:table-cell";
 
 /**
- * The classes of a panel header's action and its progress line: the line takes no room until it has a sentence, sits under the
- * button, and wraps at 24 rem, so a long sentence does not push the header's other buttons around.
+ * The classes of a panel's action, in its header or its toolbar, and its progress line: the line takes no room until it has a
+ * sentence, sits under the button, and wraps at 24 rem, so a long sentence does not push the other buttons around.
  */
 const HEADER_ACTION = "space-y-0 self-start max-w-sm [&>p:not(:empty)]:mt-1";
 
@@ -216,27 +217,6 @@ export default async function AdminUpdatesPage() {
       <Panel
         title={t.packages.title}
         description={p && groups ? (p.packages.length ? format(t.packages.count, { count: p.packages.length, security: groups.security.length }) : t.packages.none) : undefined}
-        actions={
-          p && groups ? (
-            <>
-              <ConfirmAction csrfToken={csrf} name="updates:os-refresh" url="/api/admin/os-packages/refresh" label={t.packages.check}
-                icon={<Refresh aria-hidden />} size="default" className={HEADER_ACTION} errors="updates"
-                disabled={p.running?.job === "os_upgrade"} runningOperationId={p.running?.job === "os_refresh" ? p.running.operationId : null}
-                follow={pkgFollow(t.packages.refreshDone)} />
-              {(p.canUpgrade && groups.security.length !== 0) || p.running?.job === "os_upgrade" ? (
-                <ConfirmAction csrfToken={csrf} name="updates:os-upgrade" url="/api/admin/os-packages/upgrade" label={t.packages.install} variant="default"
-                  icon={<Download aria-hidden />} size="default" className={HEADER_ACTION}
-                  errors="updates" disabled={p.running?.job === "os_refresh"} runningOperationId={p.running?.job === "os_upgrade" ? p.running.operationId : null}
-                  dialog={{ title: t.packages.installTitle, body: t.packages.installBody, confirm: t.packages.confirm }}
-                  follow={pkgFollow(t.packages.installDone)} />
-              ) : null}
-              <Link href="/admin/logs?source=hp-os-upgrade" className={cn(buttonVariants({ variant: "outline" }), "self-start")}>
-                <Logs aria-hidden />
-                {t.packages.logLink}
-              </Link>
-            </>
-          ) : undefined
-        }
       >
         {!p || !groups ? (
           <div className="p-5">
@@ -244,7 +224,25 @@ export default async function AdminUpdatesPage() {
           </div>
         ) : (
           <>
-            <div className="space-y-3 px-5 py-4">
+            {/* Three controls do not fit a panel's header (two at most), so they are the body's first line, the primary one last. */}
+            <div className="space-y-3 p-5">
+              <Toolbar>
+                <ConfirmAction csrfToken={csrf} name="updates:os-refresh" url="/api/admin/os-packages/refresh" label={t.packages.check}
+                  icon={<Refresh aria-hidden />} size="default" className={HEADER_ACTION} errors="updates"
+                  disabled={p.running?.job === "os_upgrade"} runningOperationId={p.running?.job === "os_refresh" ? p.running.operationId : null}
+                  follow={pkgFollow(t.packages.refreshDone)} />
+                <Link href="/admin/logs?source=hp-os-upgrade" className={cn(buttonVariants({ variant: "outline" }), "self-start")}>
+                  <Logs aria-hidden />
+                  {t.packages.logLink}
+                </Link>
+                {(p.canUpgrade && groups.security.length !== 0) || p.running?.job === "os_upgrade" ? (
+                  <ConfirmAction csrfToken={csrf} name="updates:os-upgrade" url="/api/admin/os-packages/upgrade" label={t.packages.install} variant="default"
+                    icon={<Download aria-hidden />} size="default" className={HEADER_ACTION}
+                    errors="updates" disabled={p.running?.job === "os_refresh"} runningOperationId={p.running?.job === "os_upgrade" ? p.running.operationId : null}
+                    dialog={{ title: t.packages.installTitle, body: t.packages.installBody, confirm: t.packages.confirm }}
+                    follow={pkgFollow(t.packages.installDone)} />
+                ) : null}
+              </Toolbar>
               <p className="text-body text-muted">{p.listsReadAt ? format(t.packages.listsAt, { time: time(p.listsReadAt) }) : t.packages.listsNever}</p>
               {p.rebootRequired ? <Alert variant="warn" role="alert"><AlertDescription>{t.packages.reboot}</AlertDescription></Alert> : null}
               {!p.canUpgrade ? <p className="text-body text-muted">{t.packages.cannotUpgrade}</p> : null}

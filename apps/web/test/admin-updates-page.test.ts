@@ -1,7 +1,8 @@
 // The Updates page (/admin/updates) after the restyle of the Server and Updates pages: a page header over four or five panels.
 // The panel's version is three facts and its two buttons sit in the panel's header; the containers and the sites are tables whose
 // rows act through the three-dot menu (the progress line in the state cell); the packages panel holds its two buttons and the
-// log link in its header. Every request, confirmation and poll is as it was: admin-updates and m5d-web-qa pin those.
+// log link in a toolbar, the first line of its body (a panel's header takes two buttons at most). Every request, confirmation and
+// poll is as it was: admin-updates and m5d-web-qa pin those.
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -352,11 +353,19 @@ describe("the sites' table", () => {
 describe("the packages' panels", () => {
   const t = en.admin.updates;
 
-  it("holds the refresh, the install and the log link in its header: default-size buttons, each with its icon", async () => {
+  it("holds the refresh, the log link and the install in a toolbar, the body's first line: default-size controls, each with its icon, the primary last", async () => {
     for (const [, m] of LOCALES) {
       const x = m.admin.updates;
       const out = section(await page(updates(), pkgs(), m), x.packages.title);
-      const [refresh, install] = buttons(out);
+      const bodyAt = out.indexOf('<div class="[&_tr');
+      expect(bodyAt).toBeGreaterThan(-1);
+      const [head, body] = [out.slice(0, bodyAt), out.slice(bodyAt)];
+      // None of the three is in the header: it holds the title and the count.
+      expect(buttons(head)).toEqual([]);
+      expect(head).not.toContain("<a ");
+      const bar = /<div class="space-y-3 p-5"><div class="flex flex-wrap items-center gap-2">([\s\S]*?)<\/div>(?=<p )/.exec(body);
+      expect(bar, "a toolbar as the first line of the body").not.toBeNull();
+      const [refresh, install] = buttons(bar![1]!);
       expect(refresh!.text).toBe(x.packages.check);
       expect(install!.text).toBe(x.packages.install);
       for (const b of [refresh!, install!]) {
@@ -364,13 +373,39 @@ describe("the packages' panels", () => {
         expect(b.inner).toContain("<svg");
       }
       expect(install!.classes).toContain("bg-accent");
-      const link = /<a((?:[^>"]|"[^"]*")*href="\/admin\/logs\?source=hp-os-upgrade"(?:[^>"]|"[^"]*")*)>([\s\S]*?)<\/a>/.exec(out)!;
+      const link = /<a((?:[^>"]|"[^"]*")*href="\/admin\/logs\?source=hp-os-upgrade"(?:[^>"]|"[^"]*")*)>([\s\S]*?)<\/a>/.exec(bar![1]!)!;
       expect(link).not.toBeNull();
       expect(classList(link[1]!)).toContain("h-8.5");
       expect(link[2]).toContain("<svg");
       expect(tagText(link[2]!)).toBe(x.packages.logLink);
-      // All three are in the header, before the body's first line.
-      expect(out.indexOf(x.packages.logLink)).toBeLessThan(out.indexOf(m.admin.updates.packages.listsAt.split("{")[0]!));
+      // The primary one is last, and the sentence about the lists is under the bar.
+      const at = (needle: string) => bar![1]!.indexOf(needle);
+      expect(at(x.packages.check)).toBeLessThan(at(x.packages.logLink));
+      expect(at(x.packages.logLink)).toBeLessThan(at(x.packages.install));
+      expect(body.indexOf(x.packages.install)).toBeLessThan(body.indexOf(x.packages.listsAt.split("{")[0]!));
+    }
+  });
+
+  it("leaves the toolbar with the refresh and the log link alone when there is nothing to install", async () => {
+    const out = section(await page(updates(), pkgs({ canUpgrade: false })), en.admin.updates.packages.title);
+    expect(buttons(out).map((b) => b.text)).toEqual([en.admin.updates.packages.check]);
+    expect(out).toContain('href="/admin/logs?source=hp-os-upgrade"');
+    expect(out).not.toContain(en.admin.updates.packages.install);
+  });
+
+  it("puts at most two buttons in any panel's header, and a status pill does not count", async () => {
+    for (const [, m] of LOCALES) {
+      const out = await page(updates(), pkgs(), m);
+      const sections = out.split("<section").slice(1);
+      expect(sections).toHaveLength(5);
+      for (const sec of sections) {
+        const bodyAt = sec.indexOf('<div class="[&_tr');
+        const head = bodyAt === -1 ? sec : sec.slice(0, bodyAt);
+        // A button, or a link drawn as one (the 34 px height); the panel's own plain-text link is not an action.
+        const asButtons = [...head.matchAll(/<a((?:[^>"]|"[^"]*")*)>/g)].filter((a) => classList(a[1]!).includes("h-8.5"));
+        const controls = buttons(head).length + asButtons.length;
+        expect(controls, tagText(head).slice(0, 40)).toBeLessThanOrEqual(2);
+      }
     }
   });
 

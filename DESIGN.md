@@ -801,16 +801,18 @@ A section of a page: a header over a body. It is a `section` named by its `h2` (
 
 | Part | Classes |
 |---|---|
-| Header | `flex flex-wrap justify-between gap-4 border-b px-5 py-3.5`, with `items-start`, or `items-center` when the panel has actions |
+| Header | `flex flex-col items-start gap-4 sm:flex-row border-b px-5 py-3.5`, with `sm:items-center` when the panel has actions: a column below `sm`, a row from `sm` |
+| Title block | `min-w-0`, and `sm:flex-1` from `sm`: it takes the room the actions leave |
 | Title, an `h2` | `text-section font-semibold text-foreground` |
 | Description, a `p` | `text-caption text-muted` |
-| Actions, on the right | `flex flex-wrap items-center gap-2`, holding the actions and then the link |
+| Actions, on the right | `flex flex-wrap items-center gap-2`, and `sm:shrink-0` from `sm`: they never give up room, so the title is the one that wraps. They hold the actions and then the link |
 | Link, a `next/link` | `text-body font-medium text-accent hover:underline`, and `FOCUS_RING` |
 
 - **The body is unpadded.** It is a plain `div`, so a table or a row of facts reaches the panel's edges, and a caller that holds text pads it itself.
 - **The body is optional.** A panel with no children (`children` omitted, `null`, `false` or an empty string) is its header alone: it draws no body, and the header takes no `border-b`, because that rule would sit on the section's own bottom edge and double it. A section whose state can leave it with nothing to say still gives the header a body line to keep the rule (the two-step panel's off state, see "Account pages").
 - **One link, optional.** It sits on the right of the header and goes to the place that shows more (all sites, the full list). The description is optional and is one line.
-- **Actions, optional.** `actions` are the buttons of the section (Add, Refresh), on the right of the header and before the link. Each is a 34 px button with its icon from `ACTION_ICON` (see "Icons"). A section's status pill (a `Badge` or a `StatusPill`) may also sit in `actions`, with its buttons, on the right. They are not above the table or in the body. With actions the header is `items-center`, so a 34 px button sits level with a one-line title; without them it stays `items-start`, as before. **The header wraps,** as the page header does: when a title and two or three buttons do not fit one line (a Panel with a check, an update and a link at 360 px), the actions fall under the title and wrap among themselves, so nothing is cut off and the page never scrolls sideways.
+- **Actions, optional, two at most.** `actions` are the buttons of the section (Add, Refresh), on the right of the header and before the link. Each is a 34 px button with its icon from `ACTION_ICON` (see "Icons"). A section's status pill (a `Badge` or a `StatusPill`) may also sit in `actions`, with its buttons, on the right, and it does not count. **A panel's `actions` hold two buttons at most.** A third goes in a `Toolbar` as the first line of the body (`p-5`, the sentence that belongs with it under the bar), with the primary one last: a header with three buttons and a title crowds a 360 px screen and a narrow desktop column alike, and a toolbar is the part built to wrap. The OS packages panel is the model: its refresh, its link to the log and its install sit in a toolbar over the list, the install last, and its header keeps the title and the count. With actions the header is `sm:items-center`, so a 34 px button sits level with a one-line title; without them it stays `items-start`.
+- **The header stacks only on a phone.** Below `sm` the header is a column: the title, then the actions under it, wrapping among themselves, so nothing is cut off and the page never scrolls sideways. From `sm` it is a row: the title block is `min-w-0 flex-1` and the actions stay on its right (`shrink-0`), never under it, however long the title or the description. A header that wrapped by itself (`flex-wrap`) put the buttons under the title on a wide screen as soon as the title was a little long; the break is the viewport's now, not the content's.
 - **States.** Only the link has any: hover underlines it and the keyboard shows `FOCUS_RING`.
 - **`ACTION_LINK`,** exported from `panel.tsx`, is the link's classes, so the alert row's link looks the same.
 
