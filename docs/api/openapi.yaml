@@ -43,6 +43,10 @@ tags:
     description: Approved service catalog templates
   - name: Admin Audit
     description: Platform-wide immutable audit trail
+  - name: Branding
+    description: The panel's name and accent colour; the public read needs no session so that the sign-in pages can show them (ADR-0047)
+  - name: Admin Branding
+    description: Change the panel's name and accent colour (ADR-0047, server administrator only)
   - name: Organizations
     description: Tenant organizations, capabilities, quotas, and members
   - name: Secrets
@@ -8727,6 +8731,80 @@ paths:
         "503":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/branding:
+    get:
+      tags: [Branding]
+      operationId: getBranding
+      summary: The panel's name and accent colour
+      description: >-
+        Needs no session and never reads one, so it answers the same with no credentials, with an ended session
+        and while a password change is pending. The sign-in pages need the name and the accent before anyone has
+        signed in. It answers these two choices and nothing else. Before an administrator saves a choice it
+        answers the defaults, name `Hosting Panel` and accent `blue`.
+      security: []
+      responses:
+        "200":
+          description: The name and the accent colour
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/BrandingDto"
+
+  /v1/admin/branding:
+    get:
+      tags: [Admin Branding]
+      operationId: adminGetBranding
+      summary: The stored name and accent colour, or the defaults (server administrator only)
+      responses:
+        "200":
+          description: The name and the accent colour
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/BrandingDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      tags: [Admin Branding]
+      operationId: adminSaveBranding
+      summary: Save the name and the accent colour (server administrator only)
+      description: >-
+        Both fields are required and nothing else is accepted. The name is stored trimmed. The save and its
+        admin.branding.update audit row, which holds the new and the previous name and accent, are one transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrandingInput"
+      responses:
+        "200":
+          description: The name and the accent colour as stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/BrandingDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/dns-provider:
     get:
       tags: [Admin Certificates]
@@ -13377,6 +13455,34 @@ components:
           enum: [warning, critical, expired]
         daysLeft:
           type: integer
+
+    BrandingDto:
+      type: object
+      required: [name, accent]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        accent:
+          type: string
+          enum: [blue, teal, violet, rose]
+
+    BrandingInput:
+      type: object
+      additionalProperties: false
+      required: [name, accent]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: >-
+            Trimmed, then 1 to 40 characters counted in UTF-16 units. A control character, a bidirectional override
+            (U+202A to U+202E) and a bidirectional isolate (U+2066 to U+2069) are refused.
+        accent:
+          type: string
+          enum: [blue, teal, violet, rose]
 
     MailRelaySettingsInput:
       type: object

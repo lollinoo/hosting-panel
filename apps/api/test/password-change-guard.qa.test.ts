@@ -25,6 +25,7 @@ const ADMIN_PW = "sentinel-admin-pass-0001";
 const OPEN = new Set([
   "GET /health/live",
   "GET /health/ready",
+  "GET /v1/branding",
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
@@ -214,7 +215,7 @@ describe("password change guard (#8)", () => {
       .filter((r) => /\/auth\/|token|\/me\/(refresh|session)|\/sessions?\b/i.test(r.path))
       .map((r) => `${r.method} ${r.path}`)
       .sort();
-    expect(tokenRoutes).toEqual([...OPEN, "POST /v1/auth/revoke"].filter((k) => k !== "GET /health/live" && k !== "GET /health/ready").sort());
+    expect(tokenRoutes).toEqual([...OPEN, "POST /v1/auth/revoke"].filter((k) => !["GET /health/live", "GET /health/ready", "GET /v1/branding"].includes(k)).sort());
 
     const u = await seed();
     const first = await login(u.email, PW);

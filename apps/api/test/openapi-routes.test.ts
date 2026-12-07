@@ -150,6 +150,15 @@ describe("controller routes and docs/api/openapi.yaml agree", () => {
     }
   });
 
+  it("documents the branding routes, the public one without a session", () => {
+    for (const route of ["GET /v1/branding", "GET /v1/admin/branding", "PATCH /v1/admin/branding"]) {
+      expect(operations.has(route), route).toBe(true);
+      expect(routes.has(route), route).toBe(true);
+    }
+    const publicBlock = api.slice(api.indexOf("\n  /v1/branding:\n"), api.indexOf("\n  /v1/admin/branding:\n"));
+    expect(publicBlock).toContain("security: []");
+  });
+
   it("documents the managed sites list", () => {
     expect(operations.has("GET /v1/organizations/{orgId}/managed-sites")).toBe(true);
     expect(routes.has("GET /v1/organizations/{orgId}/managed-sites")).toBe(true);
