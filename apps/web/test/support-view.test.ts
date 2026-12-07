@@ -27,6 +27,7 @@ vi.mock("@/lib/server-api", () => ({
 }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "203.0.113.10:3000" }) })); // the administrator's frame names the address
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => redirect(to),
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -153,6 +154,20 @@ describe("sites layout, in the shared customer layout", () => {
     getServerSession.mockResolvedValue(session());
     fetchServerMe.mockResolvedValue(me({ memberships: [membership(ORG_B)], supportAccess: visit }));
     expect(render(await inFrame(null))).not.toContain("Support view");
+  });
+
+  it("gives an administrator whose who-am-I fails the administrator's frame with one load error, as /apps does, and no customer data", async () => {
+    getServerSession.mockResolvedValue(session({ isServerAdmin: true }));
+    fetchServerMe.mockResolvedValue(null);
+    const html = render(await inFrame(createElement("p", null, "the site page")));
+    expect(html.match(/<main/g)).toHaveLength(1);
+    expect(html.split(en.shell.loadErrorBody)).toHaveLength(2);
+    expect(html).toContain('href="/admin/sites"');
+    expect(html).not.toContain('href="/apps"');
+    expect(html).not.toContain("the site page");
+    expect(html).not.toContain("Support view");
+    expect(fetchServerOrgSites).not.toHaveBeenCalled();
+    expect(fetchServerOrgSite).not.toHaveBeenCalled();
   });
 });
 
