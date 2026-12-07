@@ -88,12 +88,11 @@ export function CustomerSiteLimits({
 
   return (
     <Panel title={t.title} description={t.intro}>
-      {applications && (
-        <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
-          <p>{t.appIntro}</p>
-          <p>{t.resourceIntro}</p>
-        </div>
-      )}
+      <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
+        <p>{t.introMore}</p>
+        {applications && <p>{t.appIntro}</p>}
+        {applications && <p>{t.resourceIntro}</p>}
+      </div>
       <Table>
         <TableHeader>
           <TableRow>
@@ -154,9 +153,9 @@ export function CustomerSiteLimits({
           ))}
         </TableBody>
       </Table>
-      {applications && appLimit && <CustomerAppLimitDialog customer={appLimit} csrfToken={csrfToken} open onClose={() => setAppLimit(null)} />}
-      {applications && resources && <CustomerResourceLimitsDialog customer={resources} csrfToken={csrfToken} open onClose={() => setResources(null)} />}
-      {removing && <RemoveCustomerDialog customer={removing} csrfToken={csrfToken} open onOpenChange={(o) => !o && setRemoving(null)} />}
+      {applications && appLimit && <CustomerAppLimitDialog customer={appLimit} csrfToken={csrfToken} keys={keys} open onClose={() => setAppLimit(null)} />}
+      {applications && resources && <CustomerResourceLimitsDialog customer={resources} csrfToken={csrfToken} keys={keys} open onClose={() => setResources(null)} />}
+      {removing && <RemoveCustomerDialog customer={removing} csrfToken={csrfToken} keys={keys} open onOpenChange={(o) => !o && setRemoving(null)} />}
 
       <Dialog open={editing !== null} onOpenChange={(o) => !o && !busy && setEditing(null)}>
         <DialogContent onCloseAutoFocus={returnFocusToRowActions}>

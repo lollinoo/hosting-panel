@@ -40,6 +40,7 @@ export function AdminAppStackRecreate({
   open,
   onClose,
   onStarted,
+  keys: parentKeys,
 }: {
   stackId: string;
   componentKey: string;
@@ -50,11 +51,14 @@ export function AdminAppStackRecreate({
   onClose: () => void;
   /** The operation was accepted. */
   onStarted: () => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
 }) {
   const m = useMessages();
   const t = m.admin.appStack.recreate;
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +76,7 @@ export function AdminAppStackRecreate({
     if (!canConfirmRecreate(typed, componentKey, busy)) return;
     setBusy(true);
     setError(null);
-    const sent = await keyedSend(keys.current, csrfToken, "recreate", "POST", `/api/admin/app-stacks/${stackId}/components/${componentKey}/recreate`, {
+    const sent = await keyedSend(keys.current, csrfToken, `recreate:${componentKey}`, "POST", `/api/admin/app-stacks/${stackId}/components/${componentKey}/recreate`, {
       confirmComponentKey: typed,
     });
     setBusy(false);

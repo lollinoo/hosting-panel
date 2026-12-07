@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { appStackEnqueueTarget, type AppStackComponentHealth, type AppStackStatus } from "@hosting-panel/contracts";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
@@ -28,6 +28,7 @@ export function AdminAppStackComponents({
 }) {
   const m = useMessages();
   const t = m.admin.appStack;
+  const keys = useRef<Record<string, string>>({});
   const [recreating, setRecreating] = useState<string | null>(null);
   const [started, setStarted] = useState<string | null>(null);
   const allowed = appStackEnqueueTarget("stack.recreate_component", status) !== null;
@@ -82,6 +83,7 @@ export function AdminAppStackComponents({
           componentKey={recreating}
           csrfToken={csrfToken}
           status={status}
+          keys={keys}
           open
           onClose={() => setRecreating(null)}
           onStarted={() => setStarted(recreating)}

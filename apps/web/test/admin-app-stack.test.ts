@@ -1092,6 +1092,12 @@ describe("recreating one component of the application (#352)", () => {
     expect(textOf(menus)).toContain(t.recreate.hint);
   });
 
+  it("the component list hands the dialogs one set of kept keys, so they outlive the dialog", () => {
+    const open = menuOf(en, "running", { 0: "web" }).tree;
+    const dialog = els(open).find((e) => e.type === AdminAppStackRecreate)!;
+    expect(dialog.props.keys).toBeDefined();
+  });
+
   it("the item is enabled exactly where the API accepts the kind", () => {
     for (const status of APP_STACK_STATUSES) {
       const item = menusOf(menuOf(en, status).tree)[0]!.items.find((i) => i.label === en.admin.appStack.recreate.open)!;
@@ -1149,6 +1155,23 @@ describe("recreating one component of the application (#352)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onStarted).toHaveBeenCalledTimes(1);
     expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("the Idempotency-Key survives the dialog being closed and reopened after a lost reply, and a success ends it", async () => {
+    // The parent owns the kept keys, so a dialog that unmounts on Cancel does not take its key with it.
+    const keys = { current: {} } as Props["keys"];
+    const sendWith = async () => {
+      const { tree } = render(en, { [TYPED]: "web" }, { keys });
+      await (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: typeof ev) => Promise<void>)(ev);
+      return new Headers(sentCalls().at(-1)![1].headers).get("Idempotency-Key");
+    };
+    fetchMock.mockImplementation(async () => answer(500, err("INTERNAL_ERROR", [])));
+    const first = await sendWith();
+    const again = await sendWith(); // reopened after Cancel
+    expect(again).toBe(first);
+    fetchMock.mockImplementation(async () => answer(202, { data: { stackId: STACK, componentKey: "web", operationId: "op_1" } }));
+    expect(await sendWith()).toBe(first); // the replay is the same request
+    expect(await sendWith()).not.toBe(first); // after a 2xx the next send is a new one
   });
 
   it("a key that is not the component's sends nothing", async () => {

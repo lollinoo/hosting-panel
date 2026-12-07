@@ -85,16 +85,20 @@ export function CustomerResourceLimitsDialog({
   csrfToken,
   open,
   onClose,
+  keys: parentKeys,
 }: {
   customer: SiteLimitCustomer;
   csrfToken: string;
   open: boolean;
   onClose: () => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
 }) {
   const m = useMessages();
   const t = m.admin.sites.customers;
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
   const [cpu, setCpu] = useState("");
   const [memory, setMemory] = useState("");
   const [busy, setBusy] = useState(false);

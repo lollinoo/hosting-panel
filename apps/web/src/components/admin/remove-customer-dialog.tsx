@@ -76,15 +76,19 @@ export function RemoveCustomerDialog({
   csrfToken,
   open,
   onOpenChange,
+  keys: parentKeys,
 }: {
   customer: { organizationId: string; name: string };
   csrfToken: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
 }) {
   const m = useMessages();
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
 
   const confirm: ConfirmRemoval = async (confirmName) => {
     const sent = await keyedSend(
