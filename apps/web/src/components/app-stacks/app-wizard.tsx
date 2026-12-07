@@ -18,8 +18,11 @@ import {
   type CustomerAppTemplateDto,
 } from "@hosting-panel/contracts";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { PageHeader } from "@/components/ui/page-header";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
@@ -127,8 +130,7 @@ const refusesCreate = (status: number, data: Envelope) =>
 /** Codes whose own sentence would say more than anyone knows here: «not found» reads as «no application», «key already used» as «reload and try again». */
 const UNKNOWN_CODES = new Set(["NOT_FOUND", "IDEMPOTENCY_CONFLICT"]);
 
-const selectClass = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
-const noteClass = (error: string | undefined) => (error ? "text-xs text-destructive" : "text-xs text-muted-foreground");
+const noteClass = (error: string | undefined) => (error ? "mt-1.5 text-caption text-down" : "mt-1.5 text-caption text-muted");
 
 export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToken: string; entry: CustomerAppTemplateDto }) {
   const m = useMessages();
@@ -361,13 +363,13 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
       note = format(t.defaultValue, { value: String(p.default) });
       control =
         p.type === "enum" ? (
-          <select {...common} value={typed === undefined ? p.default : text} onChange={(e) => setInput(p.key, e.target.value)} className={selectClass}>
+          <NativeSelect {...common} value={typed === undefined ? p.default : text} onChange={(e) => setInput(p.key, e.target.value)}>
             {p.options.map((o) => (
               <option key={o} value={o}>
                 {o}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         ) : p.type === "boolean" ? (
           <input type="checkbox" {...common} checked={typeof typed === "boolean" ? typed : p.default} onChange={(e) => setInput(p.key, e.target.checked)} />
         ) : p.type === "integer" ? (
@@ -377,9 +379,9 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         );
     }
     return (
-      <div key={p.key} className="space-y-2">
+      <div key={p.key} className="space-y-1.5">
         {p.type === "boolean" ? (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 text-body text-foreground">
             {control}
             {label}
           </div>
@@ -408,18 +410,18 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   };
 
   const summary = (
-    <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
-      <dt className="font-medium">{t.name}</dt>
+    <dl className="grid gap-x-6 gap-y-2 text-body sm:grid-cols-[auto_1fr]">
+      <dt className="font-medium text-foreground">{t.name}</dt>
       <dd>{name.trim()}</dd>
-      <dt className="font-medium">{m.apps.list.col.version}</dt>
+      <dt className="font-medium text-foreground">{m.apps.list.col.version}</dt>
       <dd>{format(t.versionLine, { name: entry.name, n: entry.versionNumber })}</dd>
       {params.map((p) => (
         <Fragment key={p.key}>
-          <dt className="font-medium">{p.label}</dt>
+          <dt className="font-medium text-foreground">{p.label}</dt>
           <dd>{shownValue(p)}</dd>
         </Fragment>
       ))}
-      <dt className="font-medium">{m.apps.detail.section.domains}</dt>
+      <dt className="font-medium text-foreground">{m.apps.detail.section.domains}</dt>
       <dd>
         {domainEntries.length === 0 ? (
           m.apps.list.noAddress
@@ -434,23 +436,25 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
           </ul>
         )}
       </dd>
-      <dt className="font-medium">{m.apps.detail.section.resources}</dt>
+      <dt className="font-medium text-foreground">{m.apps.detail.section.resources}</dt>
       <dd>{format(m.apps.resources.total, { cpu: formatCpu(entry.cpuMilli, locale), memory: formatMemory(entry.memoryBytes, locale) })}</dd>
     </dl>
   );
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-2xl space-y-6">
+      <PageHeader title={entry.name} />
       <WizardSteps current={view} steps={steps} />
-      <h1 className="text-2xl font-bold tracking-tight">{entry.name}</h1>
       <section aria-labelledby="app-step-title" className="space-y-4">
-        <h2 id="app-step-title" className="text-lg font-medium">
+        <h2 id="app-step-title" className="text-section font-semibold text-foreground">
           {t.step[view]}
         </h2>
         {view === "configure" && (
           <>
-            <div className="space-y-2">
-              <Label htmlFor="app-name">{t.name}</Label>
+            <div>
+              <Label htmlFor="app-name" className="mb-1.5 block">
+                {t.name}
+              </Label>
               <Input
                 id="app-name"
                 maxLength={64}
@@ -469,51 +473,54 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         )}
         {view === "domains" &&
           (entry.ingress.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.noDomains}</p>
+            <p className="text-body text-muted">{t.noDomains}</p>
           ) : (
             <>
-              <p id="app-domains-note" className="text-sm text-muted-foreground">
+              <p id="app-domains-note" className="text-body text-muted">
                 {t.domainsHint}
               </p>
               {domains.map((row, i) => {
                 const id = `app-domain-${i}`;
                 const fieldError = fieldErrors[`domain:${i}`];
                 return (
-                  <div key={i} className="space-y-2 rounded-md border p-3">
-                    <Label htmlFor={id}>{format(t.domainLabel, { n: i + 1 })}</Label>
-                    <Input
-                      id={id}
-                      inputMode="url"
-                      autoComplete="off"
-                      value={row.hostname}
-                      onChange={(e) => setRow(i, { ...row, hostname: e.target.value })}
-                      aria-invalid={fieldError ? true : undefined}
-                      aria-describedby={`app-domains-note ${id}-note`}
-                    />
-                    <p id={`${id}-note`} className={noteClass(fieldError)}>
-                      {fieldError ?? ""}
-                    </p>
+                  <div key={i} className="space-y-3 rounded-lg border bg-surface p-4">
+                    <FieldRow columns="1fr auto">
+                      <FieldRowField label={format(t.domainLabel, { n: i + 1 })} htmlFor={id} error={fieldError} errorId={`${id}-note`}>
+                        <Input
+                          id={id}
+                          inputMode="url"
+                          autoComplete="off"
+                          value={row.hostname}
+                          onChange={(e) => setRow(i, { ...row, hostname: e.target.value })}
+                          aria-invalid={fieldError ? true : undefined}
+                          aria-describedby={fieldError ? `app-domains-note ${id}-note` : "app-domains-note"}
+                        />
+                      </FieldRowField>
+                      <FieldRowActions>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          aria-label={format(t.removeDomain, { n: i + 1 })}
+                          onClick={() => setDomains(domains.filter((_, j) => j !== i))}
+                        >
+                          {m.apps.domains.remove}
+                        </Button>
+                      </FieldRowActions>
+                    </FieldRow>
                     {entry.ingress.length > 1 && (
-                      <>
-                        <Label htmlFor={`${id}-target`}>{t.targetLabel}</Label>
-                        <select id={`${id}-target`} value={row.target} onChange={(e) => setRow(i, { ...row, target: Number(e.target.value) })} className={selectClass}>
+                      <div>
+                        <Label htmlFor={`${id}-target`} className="mb-1.5 block">
+                          {t.targetLabel}
+                        </Label>
+                        <NativeSelect id={`${id}-target`} value={row.target} onChange={(e) => setRow(i, { ...row, target: Number(e.target.value) })}>
                           {entry.ingress.map((to, j) => (
                             <option key={j} value={j}>
                               {targetText(to)}
                             </option>
                           ))}
-                        </select>
-                      </>
+                        </NativeSelect>
+                      </div>
                     )}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      aria-label={format(t.removeDomain, { n: i + 1 })}
-                      onClick={() => setDomains(domains.filter((_, j) => j !== i))}
-                    >
-                      {m.apps.domains.remove}
-                    </Button>
                   </div>
                 );
               })}
@@ -527,25 +534,25 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         {view === "review" && (
           <>
             {summary}
-            {afterInstall && <p className="text-sm text-muted-foreground">{t.addressAfterInstall}</p>}
-            <p className="text-sm text-muted-foreground">{t.dataNote}</p>
-            <p className="text-sm text-muted-foreground">{t.backupNote}</p>
+            {afterInstall && <p className="text-body text-muted">{t.addressAfterInstall}</p>}
+            <p className="text-body text-muted">{t.dataNote}</p>
+            <p className="text-body text-muted">{t.backupNote}</p>
           </>
         )}
         {unsure && summary}
         {finishing && (
           <>
-            <p className="text-sm">{t.created}</p>
+            <p className="text-body text-foreground">{t.created}</p>
             {summary}
             {params.filter((p) => typedSecrets.includes(p.key)).map(parameterField)}
           </>
         )}
       </section>
-      <p aria-live="polite" className="text-sm text-muted-foreground">
+      <p aria-live="polite" className="text-body text-muted">
         {busy ? t.installing : null}
       </p>
       {error && (
-        <div role="alert" className="space-y-1 text-sm text-destructive">
+        <div role="alert" className="space-y-1 text-body text-down">
           <p>{error}</p>
         </div>
       )}

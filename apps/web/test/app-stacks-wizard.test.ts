@@ -298,9 +298,21 @@ describe("wizardErrorView", () => {
 });
 
 describe("AppWizard markup", () => {
+  it("the steps are a numbered list with one current step, and the page has one h1, left-aligned at form width", () => {
+    const out = html(wizard().tree);
+    const list = out.match(/<ol[^>]*>.*?<\/ol>/)![0];
+    expect(list).toContain(`aria-label="${en.apps.wizard.stepsLabel}"`);
+    expect(list.match(/<li/g)!.length).toBeGreaterThan(1);
+    expect(list.match(/aria-current="step"/g)).toHaveLength(1);
+    expect([...list.matchAll(/<span aria-hidden="true"[^>]*>(\d|✓)<\/span>/g)].map((x) => x[1]).length).toBe(list.match(/<li/g)!.length);
+    expect(out.match(/<h1/g)).toHaveLength(1);
+    expect(out).toMatch(/^<div class="max-w-2xl /);
+    expect(out).not.toContain("mx-auto");
+  });
+
   it("configure: a labelled field per customer setting, write-only private inputs, never a hidden setting", () => {
     const out = html(wizard().tree);
-    expect(out).toMatch(/aria-current="step"[^>]*>Configure/);
+    expect(out).toMatch(/aria-current="step"[^>]*><span[^>]*>\d<\/span><span>Configure/);
     expect(out).toMatch(/<section aria-labelledby="app-step-title"[^>]*><h2 id="app-step-title"[^>]*>Configure<\/h2>/);
     for (const id of ["app-name", ...PARAMS.filter((p) => p.customer).map((p) => `app-param-${p.key}`)]) {
       expect(out).toMatch(new RegExp(`<label[^>]*for="${id}"`));
@@ -699,7 +711,7 @@ describe("AppWizard after the application is created", () => {
       expect(hrefOf(tree, t.openApp), step).toBe("/apps/stk_a1");
       expect(editable(tree), step).toEqual(["app-param-admin_password", "app-param-api_token"]);
       const out = html(tree);
-      expect(out, step).toMatch(/aria-current="step"[^>]*>Install/);
+      expect(out, step).toMatch(/aria-current="step"[^>]*><span[^>]*>\d<\/span><span>Install/);
       expect(out, step).toContain(t.created);
       expect(out, step).toMatch(/Application name<\/dt><dd[^>]*>team-notes</);
       expect(out, step).toMatch(/Listen port<\/dt><dd[^>]*>9000</);
@@ -746,7 +758,7 @@ describe("AppWizard after the application is created", () => {
       expect(out).toMatch(new RegExp(`Admin password</dt><dd[^>]*>${m.apps.wizard.secretSaved}<`));
       expect(out).not.toContain(m.apps.wizard.required);
       expect(out).toMatch(/id="app-param-api_token"[^>]*aria-invalid="true"/);
-      expect(out).toContain(`id="app-param-api_token-note" class="text-xs text-destructive">${text}<`);
+      expect(out).toContain(`id="app-param-api_token-note" class="mt-1.5 text-caption text-down">${text}<`);
     }
 
     const retyped = { current: new Map<string, string>() };
@@ -840,7 +852,7 @@ describe("AppWizard after the application is created", () => {
     expect(JSON.stringify(sets)).not.toContain("term_");
     expect(router.push).not.toHaveBeenCalled();
     const out = html(wizard({ ...state, 5: { "param:api_token": t.valueReserved } }, { 0: values, 2: retyped }).tree);
-    expect(out).toContain(`id="app-param-api_token-note" class="text-xs text-destructive">${t.valueReserved}<`);
+    expect(out).toContain(`id="app-param-api_token-note" class="mt-1.5 text-caption text-down">${t.valueReserved}<`);
     expect(actions(wizard(state, { 0: values, 2: retyped }).tree)).toEqual([t.openApp, t.retry]);
   });
 
@@ -912,7 +924,7 @@ describe("AppWizard when the create's outcome is unknown", () => {
         expect(els(tree).find((e) => textOf(e) === m.apps.wizard.appsLink && typeof e.props.href === "string")?.props.href, step).toBe("/apps");
         expect(editable(tree), step).toEqual([]);
         const out = html(tree, m);
-        expect(out, step).toMatch(new RegExp(`aria-current="step"[^>]*>${m.apps.wizard.step.install}`));
+        expect(out, step).toMatch(new RegExp(`aria-current="step"[^>]*><span[^>]*>\\d</span><span>${m.apps.wizard.step.install}`));
         expect(out, step).toMatch(new RegExp(`role="alert"[^>]*><p>${m.apps.wizard.createUnknown}</p>`));
         expect(out, step).toMatch(new RegExp(`${m.apps.wizard.name}</dt><dd[^>]*>team-notes<`));
         expect(out, step).not.toContain(`>${m.apps.wizard.back}<`);

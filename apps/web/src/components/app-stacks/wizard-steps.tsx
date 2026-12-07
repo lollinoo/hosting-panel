@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { useMessages } from "@/i18n/provider";
 
 export const WIZARD_STEPS = ["choose", "configure", "domains", "review", "install"] as const;
@@ -8,21 +9,26 @@ export function WizardSteps({ current, steps = WIZARD_STEPS }: { current: Wizard
   const m = useMessages();
   const at = steps.indexOf(current);
   return (
-    <ol aria-label={m.apps.wizard.stepsLabel} className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+    <ol aria-label={m.apps.wizard.stepsLabel} className="flex flex-wrap gap-x-6 gap-y-2 text-body">
       {steps.map((step, i) => (
         <li
           key={step}
           aria-current={i === at ? "step" : undefined}
-          className={i === at ? "font-semibold text-foreground" : "text-muted-foreground"}
+          className={cn("flex items-center gap-2", i === at ? "font-semibold text-foreground" : "text-muted")}
         >
-          {m.apps.wizard.step[step]}
-          {i < at && (
-            <>
-              {" "}
-              <span aria-hidden>✓</span>
-              <span className="sr-only">{m.apps.wizard.done}</span>
-            </>
-          )}
+          <span
+            aria-hidden="true"
+            className={cn(
+              "inline-flex size-5 shrink-0 items-center justify-center rounded-full border text-caption tabular-nums",
+              i === at ? "border-accent bg-accent text-on-accent" : i < at ? "border-accent text-accent" : "text-muted",
+            )}
+          >
+            {i < at ? "✓" : i + 1}
+          </span>
+          <span>
+            {m.apps.wizard.step[step]}
+            {i < at && <span className="sr-only"> {m.apps.wizard.done}</span>}
+          </span>
         </li>
       ))}
     </ol>
