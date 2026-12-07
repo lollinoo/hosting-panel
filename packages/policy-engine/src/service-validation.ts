@@ -1,13 +1,14 @@
 import {
+  MAX_SERVICE_CPU_MILLI,
+  MAX_SERVICE_MEMORY_BYTES,
   findPlaintextSecretKeys,
   findUnsafeDockerInputFields,
   type ErrorCode,
   type HostingMode,
 } from "@hosting-panel/contracts";
 
-// Ceiling on a service's limits whatever the template says; the executor checks the same two numbers.
-export const MAX_SERVICE_MEMORY_BYTES = 64n * 1024n ** 3n;
-export const MAX_SERVICE_CPU_MILLI = 64_000;
+// Ceiling on a service's limits whatever the template says; the contracts hold the numbers, the executor checks the same two.
+export { MAX_SERVICE_CPU_MILLI, MAX_SERVICE_MEMORY_BYTES };
 
 export interface TemplatePolicyTarget {
   readonly id: string;

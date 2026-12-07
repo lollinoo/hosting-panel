@@ -146,10 +146,17 @@ describe("SiteTemplateParameterEntriesSchema", () => {
 });
 
 describe("spec.ts as a leaf", () => {
-  it("imports only zod and the site type keys, so site-runtime.ts can import it without a cycle", () => {
-    const source = readFileSync(new URL("../src/site-templates/spec.ts", import.meta.url), "utf8");
-    const imports = [...source.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+"([^"]+)"/gm)].map((m) => m[1]);
-    expect(imports.sort()).toEqual(["../site-types/keys.js", "zod"]);
+  const importsOf = (file: string): string[] => {
+    const source = readFileSync(new URL(`../src/site-templates/${file}`, import.meta.url), "utf8");
+    return [...source.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+"([^"]+)"/gm)].map((m) => m[1] ?? "");
+  };
+
+  it("imports only zod, the site type keys and the limits, so site-runtime.ts can import it without a cycle", () => {
+    expect(importsOf("spec.ts").sort()).toEqual(["../site-types/keys.js", "./limits.js", "zod"]);
+  });
+
+  it("keeps the limits a leaf too (#488)", () => {
+    expect(importsOf("limits.ts")).toEqual([]);
   });
 
   it("keeps its volume pattern equal to the executor's VOLUME_SUFFIX_PATTERN", () => {

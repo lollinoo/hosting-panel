@@ -129,13 +129,17 @@ export const AdminSiteTemplateVersionCreatedDtoSchema = AdminSiteTemplateVersion
 });
 export type AdminSiteTemplateVersionCreatedDto = z.infer<typeof AdminSiteTemplateVersionCreatedDtoSchema>;
 
-/** `line`, `column` and `path` are null for a problem that has no position in the source. */
+/**
+ * `line`, `column` and `path` are null for a problem that has no position in the source.
+ * `variable` is set only for INTERP_UNKNOWN_VARIABLE: the name as the check read it (clipped to 64 characters, never parsed from `message`).
+ */
 export const SiteTemplateIssueDtoSchema = z.object({
   line: z.number().int().nullable(),
   column: z.number().int().nullable(),
   path: z.string().nullable(),
   code: z.string(),
   message: z.string(),
+  variable: z.string().optional(),
 });
 export type SiteTemplateIssueDto = z.infer<typeof SiteTemplateIssueDtoSchema>;
 

@@ -112,6 +112,8 @@ const toIssueDto = (issue: SiteTemplateIssue): SiteTemplateIssueDto => ({
   path: issue.path === "" ? null : issue.path,
   code: issue.code,
   message: issue.message,
+  // Carried unchanged, so the console can name the variable without reading it out of the message.
+  ...(issue.variable === undefined ? {} : { variable: issue.variable }),
 });
 
 /** A 400 with up to 20 positioned problems and nothing written. */

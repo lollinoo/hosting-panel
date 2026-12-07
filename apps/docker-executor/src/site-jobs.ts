@@ -50,12 +50,18 @@ const DB_PASSWORD_CHECK = `pw=$(cat /run/secrets/HP_DB_PASSWORD 2>/dev/null || t
 case "$pw" in *[!0-9a-f]*) exit 64;; esac
 [ "\${#pw}" -eq 64 ] || exit 64`;
 
+/** What a script prints, and the status it exits with, when the MariaDB root key cannot be read: the executor tells it from a refused login by these. */
+export const ROOT_KEY_UNREADABLE_LINE = "root key unreadable";
+export const ROOT_KEY_UNREADABLE_EXIT = 11;
+/** Reads the root key into $rk and stops at once, with that line and no path, when the file is missing, unreadable or empty. */
+export const ROOT_KEY_READ = `rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n "$rk" ] || { printf '${ROOT_KEY_UNREADABLE_LINE}\\n' >&2; exit ${String(ROOT_KEY_UNREADABLE_EXIT)}; }`;
+
 /**
  * hp_mariadb "running" is not "ready" right after its first init: retry for up to ~60 s. A root key that cannot be read is
  * not that: the key is read first and its failure ends the job at once, with no path in the message. The option file holds the
  * key: owner only, whatever the umask of the container.
  */
-const DB_CONNECT_PREAMBLE = `rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\\n' >&2; exit 11; }
+const DB_CONNECT_PREAMBLE = `${ROOT_KEY_READ}
 (umask 077; printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$rk" > /tmp/c.cnf)
 i=0; until mariadb --defaults-extra-file=/tmp/c.cnf -e 'SELECT 1' >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge 30 ] && exit 11; sleep 2; done`;
 
