@@ -54,12 +54,14 @@ import * as closeMod from "@/app/api/admin/terminal/[sessionId]/close/route";
 import * as siteRestartMod from "@/app/api/admin/sites/[siteId]/restart/route";
 import * as partRestartMod from "@/app/api/admin/panel-containers/[component]/restart/route";
 import * as operationMod from "@/app/api/admin/operations/[operationId]/route";
-import { RestartButton, RestartForm } from "@/components/admin/restart-dialog";
+import { PartRow, PartsTable, SiteRow, SitesTable } from "@/components/admin/health-tables";
+import { RestartForm, useRestart } from "@/components/admin/restart-dialog";
 import { TerminalConsole, TerminalOutput } from "@/components/admin/terminal-console";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { SiteActions } from "@/components/customer/site-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 import { emptyText, feed, lineText, TERMINAL_LINE_MAX, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
 import { runReadLoop, terminalErrorText } from "@/lib/terminal-session";
 
@@ -117,6 +119,11 @@ const textOf = (node: unknown): string =>
     : Array.isArray(node) ? node.map(textOf).join("")
     : isValidElement(node) ? textOf((node.props as Record<string, unknown>).children) : "";
 const button = (tree: ReactNode, name: string) => els(tree).find((e) => (e.type === Button || e.type === "button") && (e.props["aria-label"] === name || textOf(e) === name));
+// What a row's menu item starts, as a component of its own: the hook gives the dialog and the status line, which are drawn after the menu.
+function RestartProbe(p: { target: Parameters<typeof useRestart>[0]["target"]; csrfToken: string }) {
+  const restart = useRestart(p);
+  return createElement("div", null, restart.dialog, restart.status);
+}
 const SUBJECT = { user: "www-data", place: "wp-a.example.test" };
 const ev = { preventDefault() {} };
 
@@ -231,6 +238,7 @@ const M5C_SOURCES = [
   "src/lib/keyed-send.ts",
   "src/components/admin/terminal-console.tsx",
   "src/components/admin/restart-dialog.tsx",
+  "src/components/admin/health-tables.tsx",
   "src/app/admin/health/page.tsx",
   "src/app/admin/sites/[siteId]/terminal/page.tsx",
   "src/app/admin/apps/[stackId]/terminal/[componentKey]/page.tsx",
@@ -467,7 +475,15 @@ describe("6. Restart asks before it acts", () => {
       hostServices: null,
     });
     fetchUpstream.mockImplementation(async (p: string) => ({ ok: true, status: 200, data: { data: p === "v1/admin/health" ? h : [] } }));
-    const targets = els(await AdminHealthPage()).filter((e) => e.type === RestartButton).map((e) => e.props.target);
+    // The page gives its tables the rows; each row calls the restart hook and draws the dialog of its own target.
+    const tables = els(await AdminHealthPage());
+    const parts = (tables.find((e) => e.type === PartsTable)!.props as { parts: AdminHealthDto["components"] }).parts;
+    const sites = (tables.find((e) => e.type === SitesTable)!.props as { sites: AdminHealthDto["siteContainers"] }).sites;
+    const rows = [
+      ...parts.map((p) => callHooks(PartRow, { part: p, csrfToken: "csrf", showWhy: false }, en).tree),
+      ...sites.map((x) => callHooks(SiteRow, { site: x, csrfToken: "csrf", showDrift: false, showRestarts: false }, en).tree),
+    ];
+    const targets = rows.flatMap((row) => els(row).filter((e) => e.type === RestartForm).map((e) => e.props.target));
     expect(targets).toContainEqual({ kind: "site", siteId: "s0", siteName: "wp-0.example.test", desired: "stopped" });
     expect(targets).toContainEqual({ kind: "site", siteId: "s1", siteName: "wp-1.example.test", desired: "running" });
     expect(targets).not.toContainEqual({ kind: "part", component: "sftp" });
@@ -489,7 +505,7 @@ describe("6. Restart asks before it acts", () => {
   it.each(refusals)("a refusal (%s) ends in a sentence with a next step and the dialog stays open", async (_n, a, want) => {
     for (const [m, re] of [[en, enNext], [itMsgs, itNext]] as const) {
       fetchMock.mockReset().mockImplementation(async () => answer(a));
-      const { tree, sets } = callHooks(RestartButton, { target: part, csrfToken: "csrf" }, m);
+      const { tree, sets } = callHooks(RestartProbe, { target: part, csrfToken: "csrf" }, m);
       const form = els(tree).find((e) => e.type === RestartForm)!;
       const said = await (form.props.onConfirm as (r: string) => Promise<string | null>)("disk full");
       expect(said).toBe(want(m));
@@ -500,7 +516,7 @@ describe("6. Restart asks before it acts", () => {
 
   it("the request carries the reason in its body, the CSRF token and an Idempotency-Key", async () => {
     fetchMock.mockImplementation(async () => answer({ status: 409, body: err("RESOURCE_LOCKED") }));
-    const { tree } = callHooks(RestartButton, { target: site("stopped"), csrfToken: "csrf" }, en);
+    const { tree } = callHooks(RestartProbe, { target: site("stopped"), csrfToken: "csrf" }, en);
     await (els(tree).find((e) => e.type === RestartForm)!.props.onConfirm as (r: string) => Promise<string | null>)("disk full");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/admin/sites/s1/restart");
@@ -523,7 +539,7 @@ describe("6. Restart asks before it acts", () => {
       expect(url).toBe("/api/admin/operations/op_1");
       return answer({ status: 200, body: { data: { status: statuses[Math.min(n++, statuses.length - 1)] } } });
     });
-    const { tree, sets } = callHooks(RestartButton, { target: part, csrfToken: "csrf" }, en);
+    const { tree, sets } = callHooks(RestartProbe, { target: part, csrfToken: "csrf" }, en);
     expect(await (els(tree).find((e) => e.type === RestartForm)!.props.onConfirm as (r: string) => Promise<string | null>)("disk full")).toBeNull();
     expect(sets).toEqual([[0, false], [1, "accepted"]]);
     await vi.advanceTimersByTimeAsync(ms);
@@ -532,7 +548,7 @@ describe("6. Restart asks before it acts", () => {
     vi.useRealTimers();
     for (const m of [en, itMsgs]) {
       for (const [phase, sentence] of [["accepted", m.admin.health.restart.accepted], [want, m.admin.health.restart[key].replace("{name}", m.admin.health.components.sftp)]] as const) {
-        const h = html(m, callHooks(RestartButton, { target: part, csrfToken: "csrf" }, m, { 1: phase }).tree);
+        const h = html(m, callHooks(RestartProbe, { target: part, csrfToken: "csrf" }, m, { 1: phase }).tree);
         expect(h).toContain(`role="status" class="text-xs text-muted-foreground">${sentence}</p>`);
       }
     }
@@ -601,7 +617,7 @@ describe("7. every sentence is understood by somebody who has never seen a serve
     for (const m of [en, itMsgs]) expect(m.site.manage.phpStopped).not.toMatch(/docker|container|image|immagine|network|rete|volume|revision|revisione/i);
     const customer = [...walk("src/components/customer"), ...walk("src/app/(customer)/sites"), ...walk("src/app/account"), ...walk("src/app/(customer)/account")];
     expect(customer.length).toBeGreaterThan(5);
-    for (const f of customer) expect(read(f), f).not.toMatch(/admin\.terminal|health\.restart|\/api\/admin\/(terminal|panel-containers|operations)|\/api\/admin\/sites\/[^`"]*\/(terminal|restart)|RestartButton|RestartForm|TerminalConsole/);
+    for (const f of customer) expect(read(f), f).not.toMatch(/admin\.terminal|health\.restart|\/api\/admin\/(terminal|panel-containers|operations)|\/api\/admin\/sites\/[^`"]*\/(terminal|restart)|RestartForm|useRestart|TerminalConsole/);
   });
 });
 
@@ -640,12 +656,18 @@ describe("8. accessibility in the markup", () => {
     }
   });
 
-  it("Restart and Cancel are named buttons; the follow-up is a status", () => {
+  const SITE_ROW: AdminHealthDto["siteContainers"][number] = {
+    siteId: "s1", siteName: "wp-a.example.test", organizationName: null, desired: "running", observed: "running",
+    driftReason: null, restartCount: null, observedAt: null, stale: false,
+  };
+  it("Restart is an item of the row's menu, and the dialog's Restart and Cancel are named buttons; the follow-up is a status", () => {
     for (const m of [en, itMsgs]) {
       const r = m.admin.health.restart;
-      const b = html(m, callHooks(RestartButton, { target: site("running"), csrfToken: "csrf" }, m).tree);
-      expect(b).toMatch(new RegExp(`<button[^>]*aria-label="${r.buttonLabel.replace("{name}", "wp-a.example.test")}"[^>]*>${r.button}</button>`));
-      expect(b).toContain('role="status"');
+      // The row's menu is named for its row and has the item "Restart"; the line that follows the restart is a status of its own.
+      const row = callHooks(SiteRow, { site: SITE_ROW, csrfToken: "csrf", showDrift: false, showRestarts: false }, m).tree;
+      expect(els(row).find((e) => e.type === RowActions)!.props.label).toBe(m.admin.health.actionsFor.replace("{name}", "wp-a.example.test"));
+      expect(els(row).some((e) => e.type === RowActionsItem && textOf(e) === r.button)).toBe(true);
+      expect(html(m, callHooks(RestartProbe, { target: site("running"), csrfToken: "csrf" }, m).tree)).toContain('role="status"');
       const f = callHooks(RestartForm, { target: site("running"), onConfirm: async () => null, onCancel: () => {} }, m, { 2: r.reasonRequired }).tree;
       expect(textOf(button(f, m.common.cancel))).toBe(m.common.cancel);
       expect(textOf(button(f, r.confirm))).toBe(r.confirm);
@@ -693,7 +715,7 @@ describe("9. the screen and the routes fit together", () => {
     const found = M5C_SOURCES.filter((f) => !f.includes("/api/")).flatMap((f) => read(f).match(/`\/api\/admin\/[^`]*`/g) ?? []);
     expect(new Set(found)).toEqual(new Set(CLIENT.map(([, u]) => u)));
     for (const [method, , file] of CLIENT) expect(read(file), file).toMatch(new RegExp(`export async function ${method}\\(`));
-    expect(read("src/app/admin/health/page.tsx")).toContain("href={`/admin/sites/${s.siteId}/terminal`}");
+    expect(read("src/components/admin/health-tables.tsx")).toContain("href={`/admin/sites/${site.siteId}/terminal`}");
     expect(fs.existsSync(path.join(ROOT, "src/app/admin/sites/[siteId]/terminal/page.tsx"))).toBe(true);
     expect(read("src/app/admin/apps/[stackId]/page.tsx")).toContain("href={`/admin/apps/${stack.id}/terminal/${c.key}`}");
     expect(fs.existsSync(path.join(ROOT, "src/app/admin/apps/[stackId]/terminal/[componentKey]/page.tsx"))).toBe(true);
