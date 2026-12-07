@@ -19,7 +19,7 @@ export function SignInHeader() {
   );
 }
 
-/** The ground of the pages a person sees before they have a session: the header, then the card. */
+/** The ground of the pages a person sees before they reach the panel: the header, then the card. */
 export function AuthFrame({ children }: { children?: ReactNode }) {
   return (
     <main className="min-h-screen flex flex-col items-center justify-center gap-6 bg-surface-2/30 px-6 py-12">
