@@ -44,15 +44,39 @@ describe("getBranding", () => {
     ["no body", { ok: true, status: 200, data: undefined }],
     ["no data", { ok: true, status: 200, data: {} }],
     ["null data", { ok: true, status: 200, data: { data: null } }],
-    ["an accent that is not one of the four", { ok: true, status: 200, data: { data: { name: "Rossi", accent: "pink" } } }],
-    ["an accent that would break out of the attribute", { ok: true, status: 200, data: { data: { name: "Rossi", accent: '"><b>x</b>' } } }],
-    ["an empty name", { ok: true, status: 200, data: { data: { name: "", accent: "blue" } } }],
-    ["a name of 41 characters", { ok: true, status: 200, data: { data: { name: "a".repeat(41), accent: "blue" } } }],
-    ["a name with a direction override", { ok: true, status: 200, data: { data: { name: "a‮b", accent: "blue" } } }],
-    ["a name that is not text", { ok: true, status: 200, data: { data: { name: 7, accent: "blue" } } }],
-    ["a missing accent", { ok: true, status: 200, data: { data: { name: "Rossi" } } }],
+    ["data that is text", { ok: true, status: 200, data: { data: "Rossi" } }],
+    ["data that is a list", { ok: true, status: 200, data: { data: ["Rossi", "teal"] } }],
+    ["neither field", { ok: true, status: 200, data: { data: { other: 1 } } }],
   ])("falls back to the defaults on %s", async (_label, reply) => {
     fetchUpstream.mockResolvedValue(reply);
+    expect(await getBranding()).toEqual(DEFAULT_BRANDING);
+  });
+
+  // The two fields are read on their own: one that cannot be shown costs only itself.
+  it.each([
+    ["an accent that is not one of the four", { name: "Rossi", accent: "pink" }],
+    ["an accent that would break out of the attribute", { name: "Rossi", accent: '"><b>x</b>' }],
+    ["an accent that is not text", { name: "Rossi", accent: 7 }],
+    ["a missing accent", { name: "Rossi" }],
+  ])("keeps the name and falls back to blue on %s", async (_label, data) => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data } });
+    expect(await getBranding()).toEqual({ name: "Rossi", accent: "blue" });
+  });
+
+  it.each([
+    ["an empty name", { name: "", accent: "teal" }],
+    ["a name of only spaces", { name: "   ", accent: "teal" }],
+    ["a name of 41 characters", { name: "a".repeat(41), accent: "teal" }],
+    ["a name with a direction override", { name: "a\u202Eb", accent: "teal" }],
+    ["a name that is not text", { name: 7, accent: "teal" }],
+    ["a missing name", { accent: "teal" }],
+  ])("keeps the accent and falls back to the default name on %s", async (_label, data) => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data } });
+    expect(await getBranding()).toEqual({ name: "Hosting Panel", accent: "teal" });
+  });
+
+  it("falls back on both when neither can be shown", async () => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name: "", accent: "pink" } } });
     expect(await getBranding()).toEqual(DEFAULT_BRANDING);
   });
 
