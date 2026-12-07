@@ -547,7 +547,14 @@ function panelProps(over: Record<string, unknown> = {}) {
 }
 
 describe("SearchPanel", () => {
-  const panel = (over: Record<string, unknown> = {}, m: Messages = en) => html(m, createElement(SearchPanel, panelProps(over)));
+  type PanelProps = Parameters<typeof SearchPanel>[0];
+  const mountPanel = (over: Record<string, unknown> = {}, m: Messages = en) => mountWithHooks(SearchPanel as (p: PanelProps) => ReactNode, panelProps(over), m);
+  /** The panel once its first effect has run, which is what a person has a moment after the dialog opens. */
+  const panel = (over: Record<string, unknown> = {}, m: Messages = en) => {
+    const mounted = mountPanel(over, m);
+    mounted.render();
+    return html(m, mounted.tree);
+  };
   const inputTag = (h: string) => /<input [^>]*>/.exec(h)![0];
   const listboxTag = (h: string) => /<div [^>]*role="listbox"[^>]*>/.exec(h)![0];
 
@@ -636,6 +643,37 @@ describe("SearchPanel", () => {
     expect(h).toMatch(new RegExp(`<div [^>]*aria-hidden="true"[^>]*>${en.shell.search.loading}</div>`));
     expect(h).toContain("Backups");
     expect(h).not.toContain(en.shell.search.empty);
+  });
+
+  it("mounts the status region empty and fills it in the first effect, so a list that is loading, empty or cut from its first render is still announced", () => {
+    for (const over of [{ loading: true }, { cut: true }, { items: [], active: -1 }]) {
+      const mounted = mountPanel(over);
+      expect(statusOf(html(en, mounted.tree)).text, `first render ${JSON.stringify(over)}`).toBe("");
+      mounted.render();
+      expect(statusOf(html(en, mounted.tree)).text, `after the effect ${JSON.stringify(over)}`).not.toBe("");
+      mounted.unmount();
+    }
+  });
+
+  it("writes the region empty in the markup the server writes, where no effect runs, and keeps the one region", () => {
+    const h = html(en, createElement(SearchPanel, panelProps({ cut: true })));
+    expect(statusOf(h).text).toBe("");
+    expect(statusOf(h).classes).toContain("sr-only");
+    // The visible line is plain text for the eye, and is there from the first render.
+    expect(h).toContain(format(en.shell.search.capNote, { count: 30 }));
+  });
+
+  it("changes the text of the same region afterwards: cut, then loading, then Nothing found", () => {
+    const mounted = mountPanel({ cut: true });
+    mounted.render();
+    const note = format(en.shell.search.capNote, { count: 30 });
+    expect(statusOf(html(en, mounted.tree)).text).toBe(note);
+    mounted.setProps(panelProps({ cut: true, loading: true }));
+    mounted.render();
+    expect(statusOf(html(en, mounted.tree)).text).toBe(en.shell.search.loading);
+    mounted.setProps(panelProps({ items: [], active: -1 }));
+    mounted.render();
+    expect(statusOf(html(en, mounted.tree)).text).toBe(en.shell.search.empty);
   });
 
   it("keeps the status region, empty, while the rows are listed", () => {

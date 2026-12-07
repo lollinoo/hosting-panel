@@ -95,6 +95,11 @@ export function SearchPanel({ items, query, active, loading, failed, cut = false
   const t = m.shell.search;
   // The last line of a list that was cut: it says so and asks for more typing. It is the live region's text and a plain line, not a row.
   const capNote = !loading && cut && items.length !== 0 ? format(t.capNote, { count: RESULT_LIMIT }) : "";
+  // The panel mounts when the dialog opens, and its list can already be loading, empty or cut at that first render (a blank query
+  // lists more than the limit). A live region inserted with its text is often not announced (WCAG 4.1.3), so the region mounts
+  // empty and takes its text in the first effect, which is a change inside a region that is already there.
+  const [announce, setAnnounce] = useState(false);
+  useEffect(() => setAnnounce(true), []);
   const current = items[active];
   // The rows come in the order of their groups, so a group is a run of rows with the same one.
   const runs: { group: SearchItem["group"]; rows: { item: SearchItem; index: number }[] }[] = [];
@@ -121,9 +126,9 @@ export function SearchPanel({ items, query, active, loading, failed, cut = false
         onKeyDown={onKey}
         className={`${FIELD_FOCUS} h-11 w-full border-b bg-transparent pl-4 pr-12 text-base md:text-body`}
       />
-      {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. */}
+      {/* The one live region, mounted for as long as the dialog is: its text changes, and a change is announced where a region inserted with its text is often not. It is empty until the first effect. */}
       <div role="status" className="sr-only">
-        {loading ? t.loading : items.length === 0 ? t.empty : capNote}
+        {!announce ? "" : loading ? t.loading : items.length === 0 ? t.empty : capNote}
       </div>
       {loading ? (
         <div aria-hidden="true" className="px-4 py-2 text-body text-muted-2">
