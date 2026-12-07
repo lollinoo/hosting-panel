@@ -8,6 +8,7 @@ import {
 import { SITE_TYPE_KEYS } from "../src/site-types/keys.js";
 import { WORDPRESS_SITE_TYPE } from "../src/site-types/wordpress.js";
 import { SITE_TEMPLATE_MODULES, getSiteTemplateModule } from "../src/site-templates/modules.js";
+import { PHP_VERSION_PARAMETER_KEY } from "../src/site-templates/spec.js";
 
 describe("SITE_TEMPLATE_MODULES", () => {
   it("has facts for every site type key", () => {
@@ -54,6 +55,17 @@ describe("SITE_TEMPLATE_MODULES", () => {
       expect(facts.internalPort).toBe(80);
       expect(facts.exposeHttp).toBe(true);
       expect(facts.siteMail).toBe(true);
+    });
+
+    it("names the parameter that selects the runtime variant, from the one constant (#488)", () => {
+      expect(facts.variantParameterKey).toBe(PHP_VERSION_PARAMETER_KEY);
+      expect(facts.variantParameterKey).toBe("php_version");
+    });
+
+    it("holds the smallest limits the check accepts, at or below the defaults (#488)", () => {
+      expect(facts.minLimits).toEqual({ cpuMilli: 100, memoryBytes: "134217728" });
+      expect(facts.minLimits.cpuMilli).toBeLessThanOrEqual(facts.defaultLimits.cpuMilli);
+      expect(BigInt(facts.minLimits.memoryBytes)).toBeLessThanOrEqual(BigInt(facts.defaultLimits.memoryBytes));
     });
 
     it("takes the default limits from the runtime, as a copy", () => {

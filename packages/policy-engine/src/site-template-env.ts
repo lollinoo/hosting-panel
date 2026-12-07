@@ -4,10 +4,17 @@
  * never reach a container through a template (platform-owned names, secrets written in the clear).
  * Problems are codes only: a message built from them must never echo the value.
  */
-import { SECRET_VALUE_PATTERNS, appStackUrlCredentials, findPlaintextSecretKeys, findUnsafeDockerInputFields } from "@hosting-panel/contracts";
+import {
+  SECRET_VALUE_PATTERNS,
+  SITE_TEMPLATE_LIMITS,
+  appStackUrlCredentials,
+  findPlaintextSecretKeys,
+  findUnsafeDockerInputFields,
+} from "@hosting-panel/contracts";
 
 export const ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]{0,63}$/;
-export const ENV_MAX_ENTRIES = 64;
+/** An alias of the contracts' cap, which the console names in its sentence. */
+export const ENV_MAX_ENTRIES = SITE_TEMPLATE_LIMITS.environment;
 export const ENV_VALUE_MAX_LENGTH = 4096;
 
 export type EnvNameProblem = "ENV_NAME_INVALID" | "ENV_NAME_RESERVED" | "ENV_NAME_SECRET_LIKE";

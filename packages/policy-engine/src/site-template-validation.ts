@@ -7,6 +7,8 @@
  * Pure, synchronous and never throws; a message never echoes an environment value.
  */
 import {
+  MAX_SERVICE_CPU_MILLI,
+  MAX_SERVICE_MEMORY_BYTES,
   PHP_SETTING_DEFAULTS,
   PHP_SETTING_KEYS,
   PHP_SIZE_PATTERN,
@@ -27,7 +29,6 @@ import {
   type TemplatePath,
 } from "@hosting-panel/contracts";
 import { parseImageReference } from "./image-reference.js";
-import { MAX_SERVICE_CPU_MILLI, MAX_SERVICE_MEMORY_BYTES } from "./service-validation.js";
 import { ENV_MAX_ENTRIES, ENV_VALUE_MAX_LENGTH, envNameProblem, envValueProblem } from "./site-template-env.js";
 import {
   HP_MAGIC_VARIABLES,
@@ -45,6 +46,8 @@ export interface SiteTemplateIssue {
   readonly column?: number;
   readonly code: SiteTemplateIssueCode;
   readonly message: string;
+  /** Only for INTERP_UNKNOWN_VARIABLE: the name exactly as `message` shows it (clipped), so a sentence can name it without parsing `message`. */
+  readonly variable?: string;
 }
 
 export type SiteTemplateValidationResult =
@@ -115,8 +118,6 @@ const OPTION_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const CPU_PATTERN = /^(0|[1-9][0-9]{0,2})(\.[0-9]{1,3})?$/;
 const MEMORY_PATTERN = /^([1-9][0-9]{0,11})([bB]|[kKmMgG][bB]?)?$/;
 const PARAMETER_TYPES: readonly string[] = ["enum", "integer", "string", "boolean", "size"];
-const MAX_PARAMETERS = 16;
-const MAX_LABEL = 80;
 const MAX_IMAGE = 256;
 const INTEGER_BOUND = 1_000_000_000;
 const STRING_DEFAULT_MAX = 256;
@@ -139,13 +140,16 @@ class Issues {
 
   constructor(private readonly locate: TemplateLocator | undefined) {}
 
-  add(code: SiteTemplateIssueCode, path: TemplatePath, message: string, part: "key" | "value" = "value"): void {
+  add(code: SiteTemplateIssueCode, path: TemplatePath, message: string, part: "key" | "value" = "value", variable?: string): void {
     const formatted = formatTemplatePath(path);
     const id = `${formatted}\u0000${code}\u0000${message}`;
     if (this.seen.has(id)) return;
     this.seen.add(id);
     const at = this.locate?.(path, part) ?? null;
-    this.list.push(at ? { path: formatted, line: at.line, column: at.column, code, message } : { path: formatted, code, message });
+    const named = variable === undefined ? {} : { variable };
+    this.list.push(
+      at ? { path: formatted, line: at.line, column: at.column, code, message, ...named } : { path: formatted, code, message, ...named },
+    );
   }
 
   mismatch(path: TemplatePath, expected: string): void {
@@ -200,8 +204,8 @@ function validateParameters(ctx: Context, root: Mapping): ParametersResult {
   if (raw !== undefined) {
     if (!Array.isArray(raw)) issues.mismatch(path, "a list");
     else {
-      if (raw.length > MAX_PARAMETERS) {
-        issues.add("PARAM_TOO_MANY", path, `At most ${MAX_PARAMETERS} parameters are allowed; found ${raw.length}.`);
+      if (raw.length > SITE_TEMPLATE_LIMITS.declaredParameters) {
+        issues.add("PARAM_TOO_MANY", path, `At most ${SITE_TEMPLATE_LIMITS.declaredParameters} parameters are allowed; found ${raw.length}.`);
       }
       let customers = 0;
       raw.forEach((item: unknown, index) => {
@@ -284,8 +288,12 @@ function validateParameter(
   }
 
   const label = own(item, "label");
-  if (typeof label !== "string" || label.length < 1 || label.length > MAX_LABEL || CONTROL_CHARACTER.test(label)) {
-    issues.add("PARAM_LABEL_INVALID", label === undefined ? path : [...path, "label"], `A label is 1 to ${MAX_LABEL} characters of plain text.`);
+  if (typeof label !== "string" || label.length < 1 || label.length > SITE_TEMPLATE_LIMITS.parameterLabel || CONTROL_CHARACTER.test(label)) {
+    issues.add(
+      "PARAM_LABEL_INVALID",
+      label === undefined ? path : [...path, "label"],
+      `A label is 1 to ${SITE_TEMPLATE_LIMITS.parameterLabel} characters of plain text.`,
+    );
   }
   if (type === null) {
     issues.add("PARAM_TYPE_INVALID", typeRaw === undefined ? path : [...path, "type"], `type must be one of ${PARAMETER_TYPES.join(", ")}.`);
@@ -652,7 +660,10 @@ function checkEnvPlaceholders(ctx: Context, value: string, path: TemplatePath, i
     } else {
       const info = infos.get(piece.variable);
       if (info) worstCase += info.maxLength;
-      else issues.add("INTERP_UNKNOWN_VARIABLE", path, `'${clip(piece.variable)}' is neither a declared parameter nor one of ${HP_MAGIC_VARIABLES.join(", ")}.`);
+      else {
+        const name = clip(piece.variable);
+        issues.add("INTERP_UNKNOWN_VARIABLE", path, `'${name}' is neither a declared parameter nor one of ${HP_MAGIC_VARIABLES.join(", ")}.`, "value", name);
+      }
     }
   }
   // The stored text keeps the placeholders, so it is capped too, not only the filled-in value.

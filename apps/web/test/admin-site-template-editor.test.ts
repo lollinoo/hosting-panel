@@ -192,6 +192,19 @@ describe("the check's problems in the console's language (#458)", () => {
     }
   });
 
+  it("names the unknown variable from the issue's own field, never from its message (#488)", () => {
+    const withField = issue({ line: 6, column: 9, path: "services.app.environment.WP_X", code: "INTERP_UNKNOWN_VARIABLE", message: "'from-the-message' is not known.", variable: "DB_HOST" });
+    const without = issue({ line: 6, column: 9, path: "services.app.environment.WP_X", code: "INTERP_UNKNOWN_VARIABLE", message: "'from-the-message' is not known." });
+    for (const m of [itMsgs, en]) {
+      const text = validationErrorText(m.admin.templates, withField, "wordpress");
+      expect(text).toContain("DB_HOST");
+      expect(text).not.toContain("from-the-message");
+      expect(validationMarkers(m.admin.templates, [withField])[0]?.message).toContain("DB_HOST");
+      expect(validationErrorText(m.admin.templates, without, "wordpress")).toContain("'from-the-message' is not known.");
+      expect(validationMarkers(m.admin.templates, [without])).toEqual([{ line: 6, message: "'from-the-message' is not known." }]);
+    }
+  });
+
   it("says the API's message for a site sentence whose value the chosen module cannot give", () => {
     for (const code of ["VOLUME_REQUIRED_MISSING", "VOLUME_EXTRA_NOT_ALLOWED", "PHP_VERSION_UNSUPPORTED"]) {
       const one = issue({ line: 2, code, message: "Mount the 'files' volume at /x: this site type needs it." });

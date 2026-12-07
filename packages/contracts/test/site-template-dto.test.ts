@@ -241,6 +241,15 @@ describe("response DTO schemas", () => {
     });
   }
 
+  it("carries the unknown variable's name on a problem, and only as text (#488)", () => {
+    const answer = (error: Record<string, unknown>) => ({ valid: false, errors: [error], parameters: [], preview: null });
+    const base = { line: 3, column: 5, path: "services.app.environment.WP_X", code: "INTERP_UNKNOWN_VARIABLE", message: "m" };
+    const parsed = SiteTemplateValidationDtoSchema.parse(answer({ ...base, variable: "DB_HOST" }));
+    expect(parsed.errors[0]?.variable).toBe("DB_HOST");
+    expect(SiteTemplateValidationDtoSchema.parse(answer(base)).errors[0]).not.toHaveProperty("variable");
+    expect(SiteTemplateValidationDtoSchema.safeParse(answer({ ...base, variable: 7 })).success).toBe(false);
+  });
+
   it("refuses a validation error with a missing position key (nullable, not optional)", () => {
     expect(
       SiteTemplateValidationDtoSchema.safeParse({ valid: false, errors: [{ code: "x", message: "y" }], parameters: [], preview: null }).success,

@@ -33,10 +33,11 @@ type ValidationIssue = SiteTemplateValidationDto["errors"][number];
 /**
  * What a problem says: the console's sentence for its code, in the console's language; the API's English `message` only
  * for a code the console does not know (a newer API, or a failure the check does not list), or for a sentence whose value
- * (the volume to mount, the PHP versions) the editor's chosen `module` cannot give.
+ * (the volume to mount, the PHP versions, the runtime key, the CPU range) the editor's chosen `module` cannot give, or whose
+ * variable the API did not send. The variable comes from the issue's own field, never from the message.
  */
-function issueMessage(t: TemplatesMessages, issue: { code: string; message: string }, module?: string): string {
-  return siteIssueSentence(t, issue.code, module) ?? issue.message;
+function issueMessage(t: TemplatesMessages, issue: { code: string; message: string; variable?: string }, module?: string): string {
+  return siteIssueSentence(t, issue.code, module, issue.variable) ?? issue.message;
 }
 
 const markersOf = (t: TemplatesMessages, parsed: ReturnType<typeof parseTemplateYaml>): CodeEditorMarker[] =>

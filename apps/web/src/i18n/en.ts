@@ -2262,8 +2262,8 @@ export const en: Messages = {
       },
       /**
        * What the template check says, one sentence per code (SITE_TEMPLATE_ISSUE_CODES), so the editor reads it in the
-       * console's language. A limit is a placeholder filled from the contracts; a limit the site check keeps in its own
-       * engine is not named here.
+       * console's language. A limit is a placeholder filled from the contracts, never typed here; so are a module's runtime key
+       * and CPU and memory range. The variable of INTERP_UNKNOWN_VARIABLE is the API's own `variable` field.
        */
       issues: {
         ...templateSyntaxIssues,
@@ -2288,9 +2288,9 @@ export const en: Messages = {
         IMAGE_VARIABLE_NOT_ALLOWED: "The image can only use the parameter that selects the variant of this site type as a variable.",
         INTERP_SYNTAX:
           "A '$' is written '$$' for a literal dollar sign, or is followed by a variable name in curly brackets: letters, digits and '_', not starting with a digit. Defaults and nesting are not supported.",
-        INTERP_UNKNOWN_VARIABLE: "This variable is neither a declared parameter nor one of the panel's own variables.",
+        INTERP_UNKNOWN_VARIABLE: "'{variable}' is neither a declared parameter nor one of the panel's own variables.",
         INTERP_MODULE_IMAGE_MISPLACED: "The variable HP_MODULE_IMAGE is only allowed as the whole value of 'image'.",
-        ENV_TOO_MANY: "There are too many environment variables. Remove some.",
+        ENV_TOO_MANY: "There are too many environment variables: at most {environment}. Remove some.",
         ENV_NAME_INVALID: "The variable name is not valid: use upper-case letters, digits and '_', do not start with a digit, and keep it short.",
         ENV_NAME_DUPLICATE: "The variable is set twice. Keep only one.",
         ENV_NAME_RESERVED: "This name is reserved by the panel (HP_, LD_, DOCKER_, PATH, ..._FILE). Pick another one.",
@@ -2314,21 +2314,21 @@ export const en: Messages = {
         EXPOSE_INVALID: "Only the site's own port can be exposed: one entry, with no server port or protocol.",
         LIMIT_INCOMPLETE: "A 'deploy' block needs both 'resources.limits.cpus' and 'resources.limits.memory'.",
         LIMIT_CPU_FORMAT: "'cpus' is a decimal number with at most three decimals, such as '0.5'.",
-        LIMIT_CPU_RANGE: "'cpus' is outside the limits allowed for this site type.",
+        LIMIT_CPU_RANGE: "'cpus' must be between {cpuMin} and {cpuMax} vCPU.",
         LIMIT_MEMORY_FORMAT: "'memory' is a whole number of bytes or a size such as '512M' or '1G'.",
-        LIMIT_MEMORY_RANGE: "'memory' is outside the limits allowed for this site type.",
-        PARAM_TOO_MANY: "There are too many parameters. Remove some.",
+        LIMIT_MEMORY_RANGE: "'memory' must be between {memoryMin} and {memoryMax}.",
+        PARAM_TOO_MANY: "There are too many parameters: at most {parameters}. Remove some.",
         PARAM_KEY_INVALID: "A parameter key starts with a lower-case letter, uses lower-case letters, digits and '_', and does not start with 'hp_'.",
         PARAM_KEY_DUPLICATE: "The parameter key is used twice. Change one.",
         PARAM_TYPE_INVALID: "The parameter type is not one of the allowed ones. Check 'type'.",
-        PARAM_LABEL_INVALID: "A label is plain text on one line, not empty and not too long.",
+        PARAM_LABEL_INVALID: "A label is plain text on one line, 1 to {labelLength} characters.",
         PARAM_OPTIONS_INVALID: "The parameter's options are not valid: only an 'enum' parameter has them, they are all different, and each uses letters, digits, '.', '_' and '-'.",
         PARAM_BOUNDS_INVALID: "An 'integer' parameter has 'min' and 'max', whole numbers, and 'min' is not greater than 'max'.",
         PARAM_DEFAULT_MISSING: "Every parameter has a default value ('default').",
         PARAM_DEFAULT_INVALID: "The default value is not valid for this parameter's type and limits.",
         PARAM_CUSTOMER_NOT_ALLOWED: "This parameter cannot be a customer choice: a 'size' parameter is fixed by the administrator, and customer choices are limited.",
-        PHP_PARAM_MISSING: "Declare the parameter that selects the variant of this site type (for example the PHP version).",
-        PHP_PARAM_INVALID: "The parameter that selects the variant must be an 'enum' parameter with 'customer: true'.",
+        PHP_PARAM_MISSING: "Declare the '{variantKey}' parameter: it selects the variant of this site type (the PHP version).",
+        PHP_PARAM_INVALID: "The '{variantKey}' parameter must be an 'enum' parameter with 'customer: true'.",
         PHP_VERSION_UNSUPPORTED: "This option is not a variant this site type supports. Supported: {versions}.",
         PHP_NOT_SUPPORTED: "This site type does not support PHP settings: remove 'x-hp-php'.",
         PHP_EMPTY: "Set at least one PHP setting under 'x-hp-php', or remove 'x-hp-php'.",

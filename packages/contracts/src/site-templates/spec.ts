@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { SiteTypeKeySchema } from "../site-types/keys.js";
+import { MAX_SERVICE_CPU_MILLI, SITE_TEMPLATE_LIMITS } from "./limits.js";
 
-// A leaf module: it imports only zod and the site type keys, so site-runtime.ts can use
+// A leaf module: it imports only zod, the site type keys and the limits, so site-runtime.ts can use
 // SiteTemplateParameterEntriesSchema without an import cycle.
 
 export const SITE_TEMPLATE_SPEC_VERSION = 1 as const;
@@ -16,7 +17,6 @@ export const SITE_TEMPLATE_VOLUME_PATTERN = /^[a-zA-Z0-9_-]{1,48}$/;
 export const PHP_VERSION_PARAMETER_KEY = "php_version";
 export const SITE_TEMPLATE_STRING_PARAMETER_MAX = 256;
 export const SITE_TEMPLATE_ENV_VALUE_MAX = 4096;
-export const SITE_TEMPLATE_LIMITS = { parameters: 32, options: 32, environment: 64, volumes: 8, expose: 8, php: 6 } as const;
 
 export const SiteTemplateParameterValueSchema = z.union([
   z.string().max(SITE_TEMPLATE_STRING_PARAMETER_MAX),
@@ -85,7 +85,7 @@ export function siteTemplateValueProblem(
 export const SiteTemplateParameterSchema = z
   .object({
     key: z.string().regex(SITE_TEMPLATE_PARAMETER_KEY_PATTERN),
-    label: z.string().min(1).max(80),
+    label: z.string().min(1).max(SITE_TEMPLATE_LIMITS.parameterLabel),
     type: z.enum(SITE_TEMPLATE_PARAMETER_TYPES),
     options: z.array(z.string().min(1).max(64)).min(1).max(SITE_TEMPLATE_LIMITS.options).optional(),
     min: z.number().int().optional(),
@@ -136,7 +136,7 @@ export const SiteTemplateSpecSchema = z
           .max(SITE_TEMPLATE_LIMITS.volumes),
         expose: z.array(z.number().int().min(1).max(65535)).max(SITE_TEMPLATE_LIMITS.expose),
         limits: z
-          .object({ cpuMilli: z.number().int().min(100).max(64000), memoryBytes: z.string().regex(/^[1-9][0-9]{0,14}$/) })
+          .object({ cpuMilli: z.number().int().min(100).max(MAX_SERVICE_CPU_MILLI), memoryBytes: z.string().regex(/^[1-9][0-9]{0,14}$/) })
           .strict()
           .nullable(),
       })
