@@ -10,12 +10,13 @@ import { ThemeProvider } from "@/theme/provider";
 import { getRequestTheme } from "@/theme/server";
 import { mono, sans } from "./fonts";
 
-// A page that sets a title gets "<title> - <name>"; a page that sets none shows the name alone. `getBranding` is
-// cached for the request, so the title and the page below read the route once.
+// The tab shows the panel's name; a page that has its own title writes "<title> - <name>" itself (`pageTitle`). The layout
+// gives no title template: Next fills every %s of a template, so a name that held one would change the title of every page.
+// `getBranding` is cached for the request, so the title and the page below read the route once.
 export async function generateMetadata(): Promise<Metadata> {
   const { name } = await getBranding();
   return {
-    title: { default: name, template: `%s - ${name}` },
+    title: name,
     description: "Gestisci i tuoi siti e il tuo hosting in un unico posto.",
   };
 }

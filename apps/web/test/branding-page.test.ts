@@ -12,6 +12,10 @@ const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const stored = vi.hoisted(() => ({ current: null as unknown }));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
+const panelName = vi.hoisted(() => ({ current: "Studio Rossi" }));
+vi.mock("@/lib/upstream", () => ({
+  fetchUpstream: async () => ({ ok: true, status: 200, data: { data: { name: panelName.current, accent: "blue" } } }),
+}));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session.current }));
 vi.mock("@/lib/server-api", () => ({ fetchServerAdminBranding: async () => stored.current }));
@@ -190,10 +194,10 @@ describe("the page", () => {
     }
   });
 
-  it("titles the tab Branding, or Marchio, and leaves the panel's name to the layout", async () => {
-    expect(await generateMetadata()).toEqual({ title: "Branding" });
+  it("titles the tab Branding, or Marchio, then the panel's name", async () => {
+    expect(await generateMetadata()).toEqual({ title: { absolute: "Branding - Studio Rossi" } });
     locale.current = "it";
-    expect(await generateMetadata()).toEqual({ title: "Marchio" });
+    expect(await generateMetadata()).toEqual({ title: { absolute: "Marchio - Studio Rossi" } });
   });
 });
 

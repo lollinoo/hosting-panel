@@ -1,5 +1,5 @@
-// The pages a person sees before they have a session show the panel's mark and name above the card, and their tab reads
-// "<page> - <name>" (the root layout adds the second half). Only the session, the locale and the router are replaced.
+// The pages a person sees before they reach the panel show the panel's mark and name above the card, and their tab reads
+// "<page> - <name>" (the page writes both halves). Only the session, the locale, the API hop and the router are replaced.
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,8 @@ import { I18nProvider } from "@/i18n/provider";
 
 const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({ current: null as unknown }));
+const fetchUpstream = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session.current }));
 vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => null }));
@@ -42,9 +44,13 @@ const inFrame = (child: ReactElement, branding: { name: string; accent: string }
     }),
   );
 
+const panelIsCalled = (name: string) => fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name, accent: "teal" } } });
+
 beforeEach(() => {
   locale.current = "en";
   session.current = null;
+  fetchUpstream.mockReset();
+  panelIsCalled(STORED.name);
 });
 
 describe("the sign-in frame", () => {
@@ -86,10 +92,21 @@ describe.each([
     session.current = { accessToken: "t", csrfToken: "c", user: {} };
   });
 
-  it("titles the tab with its own heading, in the language in force", async () => {
-    expect(await title()).toEqual({ title: enTitle });
+  it("titles the tab with its own heading and the panel's name, in the language in force", async () => {
+    expect(await title()).toEqual({ title: { absolute: `${enTitle} - Studio Rossi` } });
     locale.current = "it";
-    expect(await title()).toEqual({ title: itTitle });
+    expect(await title()).toEqual({ title: { absolute: `${itTitle} - Studio Rossi` } });
+  });
+
+  it("titles the tab with the default name when the API cannot be read", async () => {
+    fetchUpstream.mockRejectedValue(new Error("the API is down"));
+    expect(await title()).toEqual({ title: { absolute: `${enTitle} - Hosting Panel` } });
+  });
+
+  // Next fills every %s of a title template, so the name is joined here and handed over whole.
+  it("writes a %s in the name as it is", async () => {
+    panelIsCalled("Studio %s");
+    expect(await title()).toEqual({ title: { absolute: `${enTitle} - Studio %s` } });
   });
 
   it("shows the stored name and mark above the card", async () => {

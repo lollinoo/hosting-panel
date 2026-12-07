@@ -81,15 +81,21 @@ describe("the accent and the name", () => {
     expect(await render(createElement(NamePlate))).toContain('<p id="plate">Hosting Panel</p>');
   });
 
-  it("titles the tab with the name alone, and adds it after the title of a page", async () => {
+  it("titles the tab with the plain name, with no template for a page to fill", async () => {
     stored("Studio Rossi", "teal");
     const meta = await generateMetadata();
-    expect(meta.title).toEqual({ default: "Studio Rossi", template: "%s - Studio Rossi" });
+    expect(meta.title).toBe("Studio Rossi");
   });
 
   it("titles the tab Hosting Panel when the API cannot be read", async () => {
     const meta = await generateMetadata();
-    expect(meta.title).toEqual({ default: DEFAULT_BRANDING.name, template: `%s - ${DEFAULT_BRANDING.name}` });
+    expect(meta.title).toBe(DEFAULT_BRANDING.name);
+  });
+
+  // Next fills every %s of a title template with the page's title, so a name that held one must not be a template.
+  it("leaves a %s in the name as it is", async () => {
+    stored("Studio %s", "teal");
+    expect((await generateMetadata()).title).toBe("Studio %s");
   });
 
   it("keeps the description", async () => {
