@@ -175,7 +175,7 @@ export default async function AdminHostDetailPage({
       />
 
       <Tabs defaultValue="overview" className="w-full">
-        <TabsList className="grid w-full grid-cols-3 max-w-lg">
+        <TabsList>
           <TabsTrigger value="overview">{t.tabOverview}</TabsTrigger>
           <TabsTrigger value="allocations">{t.tabAllocations}</TabsTrigger>
           <TabsTrigger value="boundaries">{t.tabBoundaries}</TabsTrigger>

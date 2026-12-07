@@ -219,6 +219,20 @@ describe("the server page's header", () => {
   });
 });
 
+describe("the page's tabs", () => {
+  it("are the plain list of DESIGN.md, not a grid of three equal cells: the labels take the room they need and the list scrolls on a phone", async () => {
+    serve();
+    for (const [, m] of LOCALES) {
+      const out = await page(m);
+      const tag = /<div[^>]*role="tablist"[^>]*>/.exec(out)![0];
+      const classes = unescape(/\sclass="([^"]*)"/.exec(tag)![1]!).split(/\s+/);
+      for (const phone of ["max-w-full", "overflow-x-auto", "justify-start"]) expect(classes, phone).toContain(phone);
+      for (const grid of ["grid", "grid-cols-3", "w-full", "max-w-lg", "justify-center"]) expect(classes, grid).not.toContain(grid);
+      for (const label of [m.admin.host.tabOverview, m.admin.host.tabAllocations, m.admin.host.tabBoundaries]) expect(out).toContain(`>${label}</button>`);
+    }
+  });
+});
+
 describe("the overview's two panels", () => {
   it("is two panels with their titles and descriptions, in the order telemetry, configuration, and no card", async () => {
     serve({ daemons: [heartbeat("docker_executor", "online"), heartbeat("host_agent", "online")] });

@@ -555,11 +555,12 @@ Tabs switch between views of one thing, such as the tabs of a host page. A perso
 
 | Part | Classes |
 |---|---|
-| TabsList | `inline-flex h-9 items-center justify-center rounded-lg bg-background p-1 text-muted` |
+| TabsList | `inline-flex h-9 max-w-full items-center justify-start overflow-x-auto rounded-lg bg-background p-1 text-muted` |
 | TabsTrigger | `rounded-md border border-transparent px-3 py-0.5 text-body font-medium text-muted transition-colors hover:text-foreground`, `FOCUS_RING`, and `data-[state=active]:bg-surface data-[state=active]:border-control-border data-[state=active]:text-foreground`, on top of `inline-flex items-center justify-center whitespace-nowrap` |
 | TabsContent | `mt-3`, and `FOCUS_RING` |
 
 - **A chip in a track.** The list is a track on the page ground (`bg-background`, with `p-1`). The active tab is a chip: `bg-surface` with a `control-border` edge, so it is told from its neighbours at 3:1 in both themes. On the page ground the track itself does not show, and the chip's edge does the work. The trigger is `py-0.5` (2 px above and below) with a 20 px line and a 1 px border above and below: 26 px, which fits inside the 28 px of the 36 px list. The list centres it and does not stretch it. Every trigger already has a 1 px `border-transparent`, so the chip appearing does not move the text.
+- **The list takes the room its labels need, and on a phone it scrolls inside itself.** It is as wide as its triggers (`inline-flex`, no `grid` and no width of its own: three equal cells are narrower than an Italian label, and the labels would overlap), left-aligned (`justify-start`: a centred row that is wider than its box is cut at the left edge) and never wider than the page (`max-w-full overflow-x-auto`). So at 360 px no trigger overlaps or is cut, the list scrolls sideways within its own box, and the page never does. A page does not put a `className` of its own on the list.
 - **States of a trigger.**
   - Rest: `muted` text, on the track.
   - Hover: the text turns to `foreground`.
@@ -921,7 +922,7 @@ The page of one record (a server) is the list's page in the other direction: the
 
 - **The header is the record.** A `PageHeader` whose `title` is the record's name (the one `h1`), whose `status` holds the record's status as a `StatusPill` and then its kinds as `Tag`s (the hosting mode, the runtime backend: a kind never takes a tone), and whose `subtitle` is one line that identifies it, with a machine value (a host name, an address) in `font-mono`. The record's own actions go where the thing they act on is shown: a section's buttons in its Panel's header, the page's own in the header's `actions` (see "Rows and alignment").
 - **No back button.** The sidebar's current row and the breadcrumb are the way back (see "Breadcrumb"); a page with a "back to the list" button repeats them.
-- **Then panels, one after another** (`space-y-6`). A panel holds `Facts` for the readings of the record (a level with its `Meter` under the number, a status as a pill, a time as a time) and a table for a list of its parts. A record with several kinds of content splits them in `Tabs` (a server: Overview, Allocations, Boundaries), and each tab's content is `mt-6 space-y-6`.
+- **Then panels, one after another** (`space-y-6`). A panel holds `Facts` for the readings of the record (a level with its `Meter` under the number, a status as a pill, a time as a time) and a table for a list of its parts. A record with several kinds of content splits them in `Tabs` (a server: Overview, Allocations, Boundaries), and each tab's content is `mt-6 space-y-6`. The tab list is the plain one of "Tabs", with no grid and no class of the page's: on a phone it scrolls inside itself, so no tab overlaps another or is cut, and the page does not scroll sideways.
 - **A part that failed to read is one block, not the page.** The panel it belongs to holds a `LoadError` and the rest of the page stays; a value the page does not have is a word ("Unknown", "Never"), never a dash and never an empty cell.
 - **A record's tab title is its section's,** not its name: a static `generateMetadata` calls `pageTitle` with the section's title (the server's page is titled Server, as its list is).
 
