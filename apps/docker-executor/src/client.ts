@@ -806,9 +806,13 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
 
   public async getObservedState(
     serviceInstanceId: string,
+    siteId?: string,
   ): Promise<ObservedServiceStateWire | null> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
-    const pathWithQuery = `/v1/services/${encodeURIComponent(serviceInstanceId)}/observed-state`;
+    // Names the site so the answer also covers its jobs and purges; an older executor ignores the query (#459).
+    const query = siteId === undefined ? "" : `?siteId=${encodeURIComponent(siteId)}`;
+    if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
+    const pathWithQuery = `/v1/services/${encodeURIComponent(serviceInstanceId)}/observed-state${query}`;
     const json = await this.sendSignedJsonRequest("GET", pathWithQuery);
     return ObservedStateDataEnvelopeSchema.parse(json).data;
   }
