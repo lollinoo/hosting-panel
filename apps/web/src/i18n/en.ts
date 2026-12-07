@@ -3548,7 +3548,8 @@ x-hp-ingress:
       importer: {
         title: "Import from Compose",
         subtitle:
-          "Paste a Docker Compose file: the platform turns it into a draft template that you check and correct before you create it. Nothing is saved until you create the template.",
+          "Paste a Docker Compose file: the platform turns it into a draft template that you check and correct before you create it.",
+        introNote: "Nothing is saved until you create the template.",
         compose: "Compose file",
         composeHint:
           "One YAML document, at most {sourceKiB} KiB. The passwords the importer recognises do not reach the draft: they become values the platform generates. Check anyway that no secret is left in the draft.",

@@ -3579,7 +3579,8 @@ x-hp-ingress:
       importer: {
         title: "Importa da Compose",
         subtitle:
-          "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo. Finché non crei il modello non viene salvato nulla.",
+          "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo.",
+        introNote: "Finché non crei il modello non viene salvato nulla.",
         compose: "File Compose",
         composeHint:
           "Un solo documento YAML, massimo {sourceKiB} KiB. Le password che l'importatore riconosce non finiscono nella bozza: diventano valori generati dalla piattaforma. Controlla comunque che nella bozza non resti nessun segreto.",
