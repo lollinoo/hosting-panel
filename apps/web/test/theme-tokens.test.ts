@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { BRANDING_ACCENT_KEYS, DEFAULT_BRANDING } from "@hosting-panel/contracts";
 import { describe, expect, it } from "vitest";
 import { mix, toHex } from "@/theme/contrast";
 import { tokenCss, tokenRules } from "@/theme/token-css";
@@ -243,5 +244,15 @@ describe("the generated token CSS", () => {
     const backups = read("src/app/admin/backups/page.tsx");
     expect(backups).toContain("bg-background p-1");
     expect(backups).toContain('"bg-surface text-foreground shadow"');
+  });
+});
+
+describe("the accents an administrator can store", () => {
+  it("are the accents the theme builds a colour pair for, in the same order", () => {
+    expect([...ACCENT_KEYS]).toEqual([...BRANDING_ACCENT_KEYS]);
+  });
+
+  it("start from the accent the theme treats as its default", () => {
+    expect(DEFAULT_BRANDING.accent).toBe(DEFAULT_ACCENT);
   });
 });
