@@ -27,7 +27,6 @@ const ALLOWLIST = [
   "components/admin/customer-site-limits.tsx",
   "components/app-stacks/app-stack-list.tsx",
   "components/customer/site-databases.tsx",
-  "components/customer/site-progress.tsx",
 ];
 
 // Files that keep a raw colour for good.

@@ -1,12 +1,7 @@
 import { notFound } from "next/navigation";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
-import { StatusPill } from "@/components/customer/status-pill";
-import { CertificatePill } from "@/components/customer/certificate-pill";
-import { fetchServerSiteDomains } from "@/lib/server-api";
-import { siteHeaderView } from "@/lib/domain-view";
 import { LoadError } from "@/components/shared/load-error";
-import { findWebSiteType } from "@/site-types";
 import { getCustomerContext, getSite } from "../data";
 
 export default async function SiteLayout({
@@ -26,48 +21,6 @@ export default async function SiteLayout({
     if (result.outcome === "notFound") notFound();
     return <LoadError m={m} />;
   }
-  const site = result.data;
-  const primary = site.domains.find((d) => d.isPrimary) ?? site.domains[0];
-  const locale = await getRequestLocale();
-  const domains = await fetchServerSiteDomains(orgId!, siteId); // null: the pills are left out, the page still works
-  const hosts = domains?.domains ?? [];
-  // The Domains tab refreshes this header when its own copy of the list changes what these three say (issue #328).
-  const now = new Date();
-  const { main: mainDomain, secure, dnsWaiting } = siteHeaderView(hosts, now);
-  const type = findWebSiteType(site.siteType);
-  const action = type && site.status === "ready" && primary ? type.headerAction(`${secure ? "https" : "http"}://${primary.hostname}`) : null;
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">{site.name}</h1>
-        <StatusPill status={site.status} driftSummary={site.driftSummary} labels={m.site.status} />
-        {mainDomain && <CertificatePill domain={mainDomain} primary={mainDomain} m={m} locale={locale} now={now} />}
-        {mainDomain && dnsWaiting && <CertificatePill domain={dnsWaiting} primary={mainDomain} m={m} locale={locale} now={now} />}
-        {action && (
-          <a
-            href={action.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="ml-auto inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          >
-            {m.site[action.label]} <span aria-hidden>&nbsp;↗</span>
-            <span className="sr-only"> {m.site.opensNewTab}</span>
-          </a>
-        )}
-        {primary && (
-          <a
-            href={`${secure ? "https" : "http"}://${primary.hostname}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`${action ? "" : "ml-auto "}text-sm font-medium text-primary underline-offset-4 hover:underline`}
-          >
-            {m.site.visit} <span aria-hidden>↗</span>
-            <span className="sr-only"> {m.site.opensNewTab}</span>
-          </a>
-        )}
-      </div>
-      {children}
-    </div>
-  );
+  // The page's own header is drawn by each page (the overview names the site), so a section's title is its own h1.
+  return <div className="space-y-6">{children}</div>;
 }

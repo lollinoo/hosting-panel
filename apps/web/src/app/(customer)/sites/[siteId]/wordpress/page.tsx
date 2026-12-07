@@ -8,6 +8,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { serverGet } from "@/lib/server-api";
+import { PageHeader } from "@/components/ui/page-header";
 
 // Render the customer site WordPress tab from the stored details loaded server-side.
 export default async function SiteWordpressPage({ params }: { params: Promise<{ siteId: string }> }) {
@@ -30,7 +31,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   if (capabilities?.wordpressToolsAvailable !== true) {
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{t.title}</h2>
+        <PageHeader title={t.title} />
         <Alert>
           <AlertDescription>{t.notAvailable}</AlertDescription>
         </Alert>
@@ -58,7 +59,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   if (importState?.runningOperation) {
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{t.title}</h2>
+        <PageHeader title={t.title} />
         {card}
       </div>
     );
@@ -73,7 +74,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
     if (!message) return <LoadError m={m} />;
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{t.title}</h2>
+        <PageHeader title={t.title} />
         <Alert variant={(res.status ?? 0) >= 500 ? "destructive" : "default"}>
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -84,7 +85,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress`;
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-medium">{t.title}</h2>
+      <PageHeader title={t.title} />
       {card}
       <SiteWordpress basePath={basePath} initial={res.data} csrfToken={session.csrfToken} />
     </div>

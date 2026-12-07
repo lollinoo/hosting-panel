@@ -623,7 +623,7 @@ describe("the notifications page, for a customer", () => {
 });
 
 describe("the site layout", () => {
-  it("keeps its header and drops the tabs: the sidebar owns the list of pages now", async () => {
+  it("has no header of its own and no tabs: each page draws its header, and the sidebar owns the list of pages", async () => {
     mockData.getSite.mockResolvedValue({
       ok: true,
       data: {
@@ -638,7 +638,7 @@ describe("the site layout", () => {
       } as unknown as SiteDetailDto,
     });
     const h = html((await SiteLayout({ children: createElement("p", null, "child"), params: Promise.resolve({ siteId: "s1" }) })) as ReactNode);
-    expect(h).toMatch(/<h1[^>]*>Blog<\/h1>/);
+    expect(h).not.toContain("<h1");
     expect(h).toContain("<p>child</p>");
     expect(h).not.toContain(`aria-label="${en.site.tabsLabel}"`);
     expect(h).not.toContain('href="/sites/s1/domains"');

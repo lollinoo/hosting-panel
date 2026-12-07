@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { serverGet } from "@/lib/server-api";
+import { PageHeader } from "@/components/ui/page-header";
 
 export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
@@ -50,7 +51,7 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
 
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{m.site.database.title}</h2>
+        <PageHeader title={m.site.database.title} />
         <Alert variant={(dbRes.status ?? 0) >= 500 ? "destructive" : "default"}>
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -61,7 +62,7 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.database.title}</h2>
+      <PageHeader title={m.site.database.title} />
       <SiteDatabases
         orgId={orgId}
         siteId={siteId}

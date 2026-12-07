@@ -50,7 +50,6 @@ const HAND_MADE_SELECT: string[] = [
   "components/app-stacks/app-stack-tasks.tsx",
   "components/app-stacks/app-wizard.tsx",
   "components/customer/domains-panel.tsx",
-  "components/customer/site-actions.tsx",
   "components/customer/site-backups.tsx",
   "components/customer/site-form.tsx",
 ];

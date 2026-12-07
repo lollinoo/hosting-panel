@@ -21,7 +21,9 @@ type El = ReactElement<Record<string, unknown>>;
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  // The header keeps the buttons in its `actions` prop.
+  return [node as El, ...els(props.actions), ...els(props.children)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"

@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { isTerminalOperationStatus, SUPPORTED_PHP_VERSIONS, type SiteStatus } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
+import { NativeSelect } from "@/components/ui/native-select";
+import { PageHeader } from "@/components/ui/page-header";
+import { Panel } from "@/components/ui/panel";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
@@ -19,7 +22,7 @@ type Outcome = { tone: "ok" | "error"; text: string };
 /** How an operation read ended: it finished, it is taking too long, or the read was refused (401, 403, 404; issue #397). */
 type Ended = "succeeded" | "failed" | "slow" | "stopped" | { refused: number };
 
-/** How long the card follows one change before it says to reload the page. */
+/** How long the page follows one change before it says to reload the page. */
 const FOLLOW_LIMIT_MS = 5 * 60_000;
 
 export function SiteActions({
@@ -30,6 +33,9 @@ export function SiteActions({
   phpVersion,
   phpVersions,
   csrfToken,
+  pills,
+  links,
+  children,
 }: {
   orgId: string;
   siteId: string;
@@ -39,6 +45,11 @@ export function SiteActions({
   // What the site's own template accepts; an API that does not send it (older) leaves the supported versions.
   phpVersions?: readonly string[];
   csrfToken: string;
+  /** The page's header names the site; these are its status and certificate pills and the links to the site itself. */
+  pills?: ReactNode;
+  links?: ReactNode;
+  /** The page between the header and the settings: this component holds the state the header's buttons share with them. */
+  children?: ReactNode;
 }) {
   const m = useMessages();
   const t = m.site.manage;
@@ -151,74 +162,78 @@ export function SiteActions({
     return null;
   }
 
-  const power = (action: "start" | "stop" | "restart", enabled: boolean) => (
-    <Button
-      type="button"
-      variant="outline"
-      disabled={!enabled || busy !== null}
-      onClick={() => run(action, "POST", `${base}/actions`, { action })}
-    >
-      {busy === action ? t.working : t[action]}
-    </Button>
-  );
+  const power = (action: "start" | "stop" | "restart", enabled: boolean) => {
+    const Icon = ACTION_ICON[action];
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        disabled={!enabled || busy !== null}
+        onClick={() => run(action, "POST", `${base}/actions`, { action })}
+      >
+        <Icon aria-hidden />
+        {busy === action ? t.working : t[action]}
+      </Button>
+    );
+  };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t.title}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-6">
-        <div className="flex flex-wrap gap-2">
-          {power("start", canStart)}
-          {power("stop", canStopOrRestart)}
-          {power("restart", canStopOrRestart)}
+    <div className="space-y-6">
+      <PageHeader
+        title={siteName}
+        status={pills}
+        actions={
+          <>
+            {power("start", canStart)}
+            {power("stop", canStopOrRestart)}
+            {power("restart", canStopOrRestart)}
+            {links}
+          </>
+        }
+      />
+      <div aria-live="polite">
+        {outcome && (
+          <Alert variant={outcome.tone === "error" ? "destructive" : "default"} role={outcome.tone === "error" ? "alert" : "status"}>
+            <AlertDescription>{outcome.text}</AlertDescription>
+          </Alert>
+        )}
+      </div>
+      {children}
+      <Panel title={t.title}>
+        <div className="space-y-3 px-5 py-4">
+          <p className="text-caption text-muted">{status === "stopped" ? t.phpStopped : t.phpHint}</p>
+          <FieldRow columns="9rem auto">
+            <FieldRowField label={t.phpVersion} htmlFor="site-php-version">
+              <NativeSelect id="site-php-version" value={php} onChange={(e) => setPhp(e.target.value)} disabled={busy !== null}>
+                {versions.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FieldRowField>
+            <FieldRowActions>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy !== null || php === phpVersion || status === "deploying" || status === "maintenance" || status === "stopped"}
+                onClick={() => run(`php:${php}`, "PATCH", `${base}/runtime`, { phpVersion: php })}
+              >
+                {busy?.startsWith("php:") ? t.working : t.phpApply}
+              </Button>
+            </FieldRowActions>
+          </FieldRow>
         </div>
-
-        <div className="space-y-2">
-          <Label htmlFor="site-php-version">{t.phpVersion}</Label>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              id="site-php-version"
-              value={php}
-              onChange={(e) => setPhp(e.target.value)}
-              disabled={busy !== null}
-              className="flex h-9 w-28 rounded-md border border-input bg-transparent px-3 text-sm"
-            >
-              {versions.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy !== null || php === phpVersion || status === "deploying" || status === "maintenance" || status === "stopped"}
-              onClick={() => run(`php:${php}`, "PATCH", `${base}/runtime`, { phpVersion: php })}
-            >
-              {busy?.startsWith("php:") ? t.working : t.phpApply}
-            </Button>
-          </div>
-          <CardDescription>{status === "stopped" ? t.phpStopped : t.phpHint}</CardDescription>
-        </div>
-
-        <div aria-live="polite">
-          {outcome && (
-            <Alert variant={outcome.tone === "error" ? "destructive" : "default"} role={outcome.tone === "error" ? "alert" : "status"}>
-              <AlertDescription>{outcome.text}</AlertDescription>
-            </Alert>
-          )}
-        </div>
-
-        <div className="space-y-2 rounded-md border border-destructive/40 p-4">
-          <h3 className="text-sm font-medium text-destructive">{t.dangerTitle}</h3>
-          <p className="text-sm text-muted-foreground">{t.dangerHint}</p>
+      </Panel>
+      <Panel title={t.dangerTitle} description={t.dangerHint} className="border-down/40">
+        <div className="px-5 py-4">
           <Button type="button" variant="destructive" onClick={() => setDeleting(true)} disabled={busy !== null}>
+            <ACTION_ICON.delete aria-hidden />
             {t.delete}
           </Button>
         </div>
-      </CardContent>
+      </Panel>
       <DeleteSiteDialog siteName={siteName} open={deleting} onOpenChange={setDeleting} onConfirm={confirmDelete} />
-    </Card>
+    </div>
   );
 }
