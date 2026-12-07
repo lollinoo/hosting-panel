@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  SITE_TEMPLATE_ISSUE_CODES,
   SITE_TEMPLATE_MODULES,
   SUPPORTED_PHP_VERSIONS,
   SiteTemplateSpecSchema,
@@ -9,7 +10,6 @@ import {
 } from "@hosting-panel/contracts";
 import { HP_VARIABLE_MAX_LENGTH } from "../src/site-template-interpolation.js";
 import {
-  SITE_TEMPLATE_ISSUE_CODES,
   SITE_TEMPLATE_MAX_ISSUES,
   validateSiteTemplate,
   validateSiteTemplateSource,
