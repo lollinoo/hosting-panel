@@ -49,7 +49,6 @@ const HAND_MADE_SELECT: string[] = [
   "components/customer/domains-panel.tsx",
   "components/customer/site-actions.tsx",
   "components/customer/site-backups.tsx",
-  "components/customer/site-form.tsx",
 ];
 
 /**

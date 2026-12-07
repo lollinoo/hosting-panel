@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DOMAIN_HELD_REASON, SITE_LIMIT_REACHED_REASON, SITE_NAME_MAX, SITE_TITLE_MAX, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { SITE_FORM_FIELDS, SiteForm, adminUserRule, type SiteFormBody } from "@/components/customer/site-form";
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -140,13 +141,10 @@ export function NewSite({
   const blocked = limit && isLimitFull(limit) ? format(m.site.create.limitReached, { max: limit.max }) : noSiteTypes ? m.site.create.noSiteTypes : null;
 
   return (
-    <div className="mx-auto max-w-xl space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{m.site.create.title}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{m.site.create.intro}</p>
-      </div>
+    <div className="max-w-2xl space-y-6">
+      <PageHeader title={m.site.create.title} subtitle={m.site.create.intro} />
       {limit && (
-        <p className="text-sm text-muted-foreground" data-site-usage>
+        <p className="text-body text-muted" data-site-usage>
           {format(m.site.create.usage, limit)}
         </p>
       )}
