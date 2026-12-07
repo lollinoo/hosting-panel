@@ -234,6 +234,7 @@ const IDENTITY = "grep -E '^(Uid|Gid|Groups|Cap|NoNewPrivs)' /proc/self/status";
 // ---- sessions ----
 /** The text of a stream without its escape sequences and without the \x01 and \x02 BusyBox's shell prints around a colour. */
 function stripped(out) {
+  // eslint-disable-next-line no-control-regex -- the escape sequences are what the helper strips
   return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x01\x02]/g, "");
 }
 /** What the page sends as `promptName` for a component (the name of the application and the component). */

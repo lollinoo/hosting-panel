@@ -54,6 +54,7 @@ const WP_IMAGE = resolveWordpressImage(DEFAULT_PHP_VERSION);
 /** What the page sends as `promptName` for a site: its primary address. */
 const PROMPT_NAME = "shop.example.com";
 /** The text of a stream without its escape sequences and without the \x01 and \x02 BusyBox's shell prints around a colour. */
+// eslint-disable-next-line no-control-regex -- the escape sequences are what the helper strips
 const stripped = (out) => out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x01\x02]/g, "");
 /** The prompt's colours are there: a green part, then a blue one (the check is on these codes, not on every byte). */
 const coloured = (out) => {

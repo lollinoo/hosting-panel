@@ -104,6 +104,7 @@ const { createApprovedServiceSpec } = await load("packages/executor-contracts/di
 const { renderTerminalPrompt } = await load("apps/docker-executor/dist/terminal-prompt.js");
 
 /** The text of a stream without its escape sequences and without the \x01 and \x02 BusyBox's shell prints around a colour. */
+// eslint-disable-next-line no-control-regex -- the escape sequences are what the helper strips
 const stripped = (out) => out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x01\x02]/g, "");
 /** The text of the prompt the product sets (ADR-0046) for the site's user in its folder, the colours taken away. */
 const PROMPT = stripped(renderTerminalPrompt("www-data", PROMPT_NAME, "/var/www/html"));
