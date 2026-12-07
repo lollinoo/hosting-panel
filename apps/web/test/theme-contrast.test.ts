@@ -27,6 +27,9 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
   // An error line in the sidebar (the footer's refused language change) is `down` on `chrome`, which is not a page ground.
   pairs.push([`${theme}: down on chrome`, p.down, p.chrome, 4.5]);
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
+  // The support banner's refusal is `down` (`text-destructive`) on the banner's ground, `warn-bg`, laid over the page ground the
+  // notice row sits on.
+  pairs.push([`${theme}: down on warn-bg over bg (the support banner's error line)`, p.down, composite(p["warn-bg"], p.bg), 4.5]);
   // The filled destructive button darkens on hover to `down` at 90% over the ground it sits on, and its word stays `on-down`.
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: on-down on down/90 over ${g}`, p["on-down"], mix(p.down, 90, p[g]), 4.5]);
   // The bar of a progress track is `busy` on `idle-bg`: a graphic, so 3:1 (WCAG 1.4.11), over each ground the track sits on.
