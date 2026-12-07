@@ -31,6 +31,7 @@ vi.mock("next/navigation", () => ({
 
 import AdminSitesPage from "@/app/admin/sites/page";
 import { SitesTable } from "@/components/admin/sites-table";
+import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 
 type Stack = AdminAppStacksDto["stacks"][number];
 
@@ -89,7 +90,7 @@ describe("every stack status has a label", () => {
     expect((label ?? "").trim()).not.toBe("");
     const out = table(m, [], [stack("s1", { status })]);
     const row = cells(rowOf(out, "notes-s1"));
-    expect(row.at(-2)).toBe(label); // the status, before the empty cell of the menu
+    expect(row.at(-1)).toBe(label); // the status: no WordPress row, so no column of menus
   });
 
   it.each(locales)("no label of the table is a raw status key (%s)", (_l, m) => {
@@ -363,5 +364,25 @@ describe("/admin/sites: sites read × stacks read", () => {
     const out = await render(locale);
     expect(out).toContain(`>${m.admin.appTemplates.stackStatus.delete_failed}<`);
     expect(out).not.toContain(">delete_failed<");
+  });
+});
+
+describe("the actions column and the unavailable page", () => {
+  it.each(locales)("a list of applications alone has no column of menus; with a site it has one (%s)", (_l, m) => {
+    const alone = table(m, [], [stack("s1")]);
+    expect(alone).not.toContain(m.admin.sites.colActions);
+    expect(cells(rowOf(alone, "notes-s1"))).toHaveLength([...alone.matchAll(/<th[ >]/g)].length);
+    const mixed = table(m, [site("a")], [stack("s1")]);
+    expect(mixed).toContain(m.admin.sites.colActions);
+    expect(cells(rowOf(mixed, "notes-s1"))).toHaveLength([...mixed.matchAll(/<th[ >]/g)].length);
+  });
+
+  it.each(locales)("with applications off the page has a heading and a plain sentence, and names no flag (%s)", (_l, m) => {
+    const out = html(m, createElement(AppStackUnavailable, { m, code: "NOT_SUPPORTED" }));
+    expect(out).toContain("<h1");
+    expect(out).toContain(m.admin.appStack.title);
+    expect(out).toContain(m.admin.appStack.notAvailable);
+    expect(out).not.toContain("applicationStacksAvailable");
+    expect(out).not.toContain("flag");
   });
 });

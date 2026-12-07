@@ -60,6 +60,8 @@ export function SitesTable({
   const [upgrading, setUpgrading] = React.useState<AdminSiteDto | null>(null);
   // Only a WordPress site has a PHP version: a column of dashes for the applications alone says nothing.
   const showPhp = sites.length > 0;
+  // Only a WordPress row has a menu: an applications-only list has no column for it.
+  const showMenu = sites.length > 0;
 
   async function retry(site: AdminSiteDto) {
     setBusy(site.id);
@@ -120,9 +122,11 @@ export function SitesTable({
             {showPhp && <TableHead className={FROM_LG}>{t.colPhp}</TableHead>}
             <TableHead className={FROM_LG}>{t.colTemplate}</TableHead>
             <TableHead>{t.colStatus}</TableHead>
-            <TableHead className="w-12 text-right">
-              <span className="sr-only">{t.colActions}</span>
-            </TableHead>
+            {showMenu && (
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.colActions}</span>
+              </TableHead>
+            )}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -137,6 +141,7 @@ export function SitesTable({
               <TableCell>
                 <StatusPill status={s.status} labels={m.site.status} />
               </TableCell>
+              {showMenu && (
               <TableCell className="w-12 text-right">
                 <RowActions label={format(t.actionsFor, { name: s.name })}>
                   <RowActionsItem icon={ACTION_ICON.domain} href={`/admin/sites/${s.id}/domains`}>
@@ -170,6 +175,7 @@ export function SitesTable({
                   </RowActionsItem>
                 </RowActions>
               </TableCell>
+              )}
             </TableRow>
           ))}
           {stacks.map((s) => (
@@ -194,7 +200,7 @@ export function SitesTable({
                   {s.olderSettings && <Tag>{t.olderBadge}</Tag>}
                 </div>
               </TableCell>
-              <TableCell className="w-12" />
+              {showMenu && <TableCell className="w-12" />}
             </TableRow>
           ))}
         </TableBody>

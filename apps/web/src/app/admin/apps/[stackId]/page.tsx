@@ -12,6 +12,7 @@ import { Tag } from "@/components/ui/badge";
 import { APP_STACK_STATUS_TONE } from "@/components/app-stacks/app-stack-view";
 import { Facts } from "@/components/ui/facts";
 import { PageHeader } from "@/components/ui/page-header";
+import { ErrorState } from "@/components/ui/states";
 import { Panel } from "@/components/ui/panel";
 import { StatusPill } from "@/components/ui/status-pill";
 import { pageTitle } from "@/lib/page-title";
@@ -66,6 +67,7 @@ export default async function AdminAppStackPage({
         subtitle={stack.olderSettings ? t.olderSettings : undefined}
       />
       <Panel title={t.detailsTitle}>
+        {stack.olderSettings && <p className="border-b px-5 py-3 text-caption text-muted">{t.olderSettingsMore}</p>}
         <Facts
           items={[
             { label: t.customer, value: stack.organizationName },
@@ -75,14 +77,20 @@ export default async function AdminAppStackPage({
         />
       </Panel>
       <Panel title={t.componentsTitle} description={t.componentsHint}>
+        <p className="border-b px-5 py-3 text-caption text-muted">{t.componentsHintMore}</p>
         <AdminAppStackComponents stackId={stack.id} components={stack.components} status={stack.status} csrfToken={session.csrfToken} />
       </Panel>
       {choice && targets ? (
         <AppStackBackupDestinations stackId={stack.id} csrfToken={session.csrfToken} saved={choice.targetIds} targets={targets.targets} />
       ) : (
-        <Panel title={t.destinations.title} description={t.destinations.loadFailed} />
+        <Panel title={t.destinations.title}>
+          <div className="p-5">
+            <ErrorState title={t.destinations.loadFailed} body={null} />
+          </div>
+        </Panel>
       )}
       <Panel title={t.logsTitle} description={t.logsHint}>
+        <p className="border-b px-5 py-3 text-caption text-muted">{t.logsHintMore}</p>
         <div className="p-5">
           <AppStackLogs
             orgId={stack.organizationId}
@@ -93,6 +101,7 @@ export default async function AdminAppStackPage({
         </div>
       </Panel>
       <Panel title={t.files.title} description={t.files.hint}>
+        <p className="border-b px-5 py-3 text-caption text-muted">{t.files.hintMore}</p>
         <div className="p-5">
           <AdminAppStackFiles stackId={stack.id} status={stack.status} volumes={stack.volumes} csrfToken={session.csrfToken} />
         </div>
