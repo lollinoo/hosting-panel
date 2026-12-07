@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). Page group 5 restyled the ten Templates pages, with `FeatureOff` and `PageLoadError` for a page whose feature is off or whose data could not be read (see "The Templates pages", "A feature that is off" and "Form page"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -43,6 +43,8 @@ Where each part lives:
 | Field row and toolbar | `apps/web/src/components/ui/field-row.tsx` and `apps/web/src/components/ui/toolbar.tsx`, pinned by `apps/web/test/ui-field-row.test.ts` and `apps/web/test/ui-page-parts.test.ts` |
 | Action icons | `apps/web/src/components/ui/action-icons.ts` (`ACTION_ICON`), pinned by `apps/web/test/action-icons.test.ts` |
 | Layout-rule scan | `apps/web/test/layout-rules.test.ts` |
+| A page whose feature is off, or whose data could not be read | `apps/web/src/components/shared/page-notice.tsx` (`FeatureOff`, `PageLoadError`), pinned by `apps/web/test/page-notice.test.ts` and `apps/web/test/message-flag-names.test.ts` |
+| The Templates pages | `apps/web/src/app/admin/templates/**` (ten pages), with `apps/web/src/components/admin/template-catalog.tsx`, `site-template-detail.tsx`, `site-template-editor.tsx`, `app-template-detail.tsx`, `app-template-editor.tsx`, `app-template-image-form.tsx`, `app-template-compose-import.tsx` and `code-editor.tsx` |
 
 ## Principles
 
@@ -220,7 +222,7 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 | `ring` | `ring-ring` | `accent` | `--hp-accent` |
 
 - **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, inputs, tab chips, and the default alert) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
-- **Still on `bg-background` until their page group.** Five files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx`, `components/admin/code-editor.tsx` and `components/admin/host-detail-actions.tsx`.
+- **Still on `bg-background` until their page group.** Four files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx` and `components/admin/host-detail-actions.tsx`.
 - **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
 - **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border-soft`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
 - **A component added from shadcn later must be renamed on the way in.** The shadcn source uses `bg-accent`, `text-accent-foreground`, `bg-muted` and the like with their old meaning. Rename its `accent` hover classes to `bg-hover` and `text-foreground`, and its `bg-muted` to `bg-surface-2`, before it is committed.
@@ -359,6 +361,7 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 - **An icon-only button has an `aria-label`** and, where its meaning is not obvious, a `title`. The three dots of `RowActions` are the example: the label names the row.
 - **No icon is decoration:** one icon per control, and none beside a heading for looks. (The icon of a `TaskTile` is the one mark of the tile, see "TaskTile".)
 - **Where the sidebar has an icon for a thing, the action about that thing reuses it:** `logs` is the sidebar's `ScrollText`, `backup` its `Archive`, `certificate` its `ShieldCheck` and `domain` its `Globe`.
+- **Archiving takes the `delete` icon.** The map has no `archive` verb, because `Archive` is the icon of `backup` and a glyph has one verb. Archiving a template takes it out of the catalogue and out of use for good, which is what `delete` says.
 - **One icon, one verb, among the actions.** Among the icons of actions (a page header, a panel header, a toolbar, a menu and an icon button) a verb has one icon and an icon has one verb: `action-icons.test.ts` fails when two verbs share a glyph. The sidebar's icons for pages are a separate family: a page may share a glyph with an action (the Updates page and `refresh` are both `RefreshCw`, the Registry logins page and `password` both `KeyRound`), because a page's icon names a place and an action's names what happens. When a page's icon would be a poor choice for the action (the Account page's `UserCog` for `owner`), the action takes another, as `owner` does with `UserPen`. Adding a verb adds a row here and an entry in `action-icons.test.ts`.
 
 | Group | Verb | Icon | For |
@@ -651,7 +654,8 @@ The file has two parts, one for each of the two things a short mark next to a na
 - **A tag is not a status.** It says what kind of thing something is, not what state it is in, and it never carries a state. If the mark can change as the thing is working, failing or at rest, it is a `Badge` with a tone.
 - **A tag is no longer a filled accent chip** (the old `default` badge): the accent never shows a status, and a tag is not an action.
 - **It takes the same text size as the pill.** A caller that needs a margin passes it in `className`; the tag keeps its border and its text colour.
-- **Two marks still break these rules until their page steps.** On the two hosts pages, the hosting mode tag passes a raw blue border and text. On a template's detail page, the Default mark is still an `ok` pill. It is a kind, so its page step makes it a `Tag`.
+- **One mark still breaks these rules until its page step.** On the two hosts pages, the hosting mode tag passes a raw blue border and text.
+- **The Default mark of a template's version is a `Tag`,** on both template detail pages: it says which kind of row the version is, not what state it is in, so it never takes a tone. A built-in template's "Built in" mark is a `Tag` beside its state pill.
 
 ### Dialog
 
@@ -876,6 +880,20 @@ Labelled fields and a button on one line.
 - **Help and error.** The help is `text-caption text-muted`. The error is `text-caption text-down` and replaces the help; the two are never shown together, and neither is drawn when empty. Their ids are `${htmlFor}-help` and `${htmlFor}-error`, for the control's `aria-describedby`. A field that moves here with ids of its own passes them as `helpId` and `errorId`, so nothing that points at them breaks (the firewall's note keeps `firewall-block-note-hint`).
 - **The control belongs to the caller,** with its `id`, `name`, value and the rest. The row has no role: it groups nothing a screen reader should announce.
 
+### Form page
+
+Status: built in step 6, group 5. The pages that are one long form: the two template editors, the image form and the Compose import (see "The Templates pages").
+
+A form page is a `PageHeader` with its title and a subtitle, then the form under it. The page has no back button: the sidebar and the breadcrumb are the way out.
+
+- **Width.** The form is one stack, `max-w-3xl space-y-6`, under the header. The header keeps the full width; the form does not stretch with it, so a line of fields stays short enough to read.
+- **Sections are panels.** A form with several groups of fields puts each in a `Panel` with a title and no description, and the fields in its body (`space-y-4 p-5`, because a panel body is unpadded). A short form does not need panels: the stack is enough.
+- **Labels above, help under.** Each field is a `FieldRowField`, so the label sits above its control and the help under it, in `text-caption text-muted`. An error replaces the help, in `text-caption text-down` (see "FieldRow"). A field that ends a row alone takes `columns="1fr"`, or a width such as `minmax(0,24rem)` for a short value like a slug. A select is a `NativeSelect`.
+- **A field that is not a text input still has the same frame.** The code editor is drawn as a field: its label above, the editor's own frame (`rounded-md border border-input bg-surface`, with the focus ring when it has focus), then its hint and its status line in `text-caption`. The status line is the error when the source is wrong, in `text-down`, and `role="status"` so that it is announced.
+- **Buttons at the end, the primary one last.** The form's buttons follow its last field: "Check" is an outline button and comes before the primary "Create" or "Save". With one panel the button sits at the right of the panel's last row; with several panels it sits left under the last one, beside its one-line note.
+- **A form's own submit has no icon** (see "Icons"). A button that is not the submit, such as "Remove" on a repeated group, takes its verb's icon from `ACTION_ICON`.
+- **A refusal is an alert in the form,** `role="alert"`, with what to change. A save that cannot be sent yet says why in a `warn` alert with `role="status"`.
+
 ### Toolbar
 
 Status: built in step 6. `apps/web/src/components/ui/toolbar.tsx`, pinned by `apps/web/test/ui-page-parts.test.ts`.
@@ -939,6 +957,36 @@ The state of an area waiting for its data: a ring and a label in a row, centred,
 ### LoadError
 
 `apps/web/src/components/shared/load-error.tsx`. The notice the pages show when the panel could not read what they need. It is the error state with `m.shell.loadErrorTitle` and `m.shell.loadErrorBody`, takes `LoadError({ m })` and keeps `role="alert"`. It draws no box of its own, so it fills the width it is given, and its title is a paragraph, not an `h1`.
+
+### A feature that is off
+
+Status: built in step 6, group 5. `apps/web/src/components/shared/page-notice.tsx`, pinned by `apps/web/test/page-notice.test.ts`.
+
+A page whose feature the server has not turned on is neither an error nor an empty list. Nothing failed, and nothing is missing from the person's data: the feature is not in use. The page says so in one sentence.
+
+- **The header first.** The page keeps its `PageHeader` with its own title, so the heading, the tab title and the breadcrumb still say where the person is. The title is the page's own: the other controls of the page are not drawn.
+- **Then one `warn` alert with `role="status"`.** `FeatureOff({ title, children })` is the stack: a `PageHeader` and an `Alert` with `variant="warn"`, in `space-y-6`. It is a status, not an alert role: it is the page's state on arrival, not something that has just failed, and a screen reader reads it after the heading without interrupting.
+- **Why not an `EmptyState`.** An empty state is a dashed block for a list with nothing in it, with the one action that fills it. There is no list here and no action, because the setting is the server's, not something this page changes. A `warn` alert says that something needs attention, which is what the administrator reads: the feature is not on.
+- **The sentence is in plain words and names no flag.** "Multi-service templates are not turned on for this server." A flag name is for the person who sets it, not for the page: `message-flag-names.test.ts` fails when a message holds the name of the flag that turns the templates on.
+- **A failed read is not a feature that is off.** `PageLoadError({ title, m })` gives the same header and then the `LoadError` of the shell (see "LoadError"), so a page that could not read its data is named too.
+- **Where it is used.** Every page under `app/admin/templates/apps/**` whose read answers that the feature is off. The Registry logins page shows the same sentence and takes this pattern in its own page group.
+
+## The Templates pages
+
+Status: built in step 6, group 5. The ten pages under `apps/web/src/app/admin/templates/**`: the catalogue, the new site template, the site template's detail and edit, the new application template (YAML), the new one from an image, the Compose import, and the application template's detail and edit. `/admin/templates/apps` only redirects to the catalogue.
+
+- **Every page is a `PageHeader` first.** The page's create or edit action is in its `actions`, with the icon of its verb from `ACTION_ICON` (see "Icons"), and there is no back button. The catalogue's "New template" is a single button; when the application templates are on, it is a dropdown that names the four kinds in words, because the trigger carries the verb's icon already.
+- **The catalogue is one table in one `Panel`.** Both kinds of template are in it. The name links to its page, so the table has no actions column. Below `sm` it keeps the name and the status; the kind and the sites move out, and the default version shows from `md`. An archived row is drawn at 60 % opacity. With no rows the catalogue is an `EmptyState`.
+- **The tab title** is the section's title on the catalogue and on the new, image and import pages, and the static section name (`m.admin.templates.title` or `m.admin.appTemplates.title`) on a record's detail and edit pages, so a name typed by an administrator never reaches `<title>`.
+- **A detail page is a header and panels.**
+  - The header holds the template's name, its description as the subtitle and its states beside the title (a `Badge` for the state, a `Tag` for a built-in one). Its actions are what the whole template does: offer or withdraw it, duplicate it, and add a version or edit its content, with the primary action last. An archived template shows none of the actions that change it.
+  - A "Details" panel holds the template's properties as `Facts`, and "Edit details" and, for a template that is not built in, "Archive" in the panel's `actions`. Archive is a destructive button with the `delete` icon, and it asks for confirmation in a dialog.
+  - A "Versions" panel is a table: the version number links to its page and carries the Default `Tag`, the date is a `time` with `dateTime` and `suppressHydrationWarning` (the browser's time zone is not the server's), and each row's actions are one `RowActions` in the last column (`w-12 text-right`, with a `sr-only` head). The menu holds what the version offers: open it, make it the default (`apply`, not on the default or on an archived template), and duplicate it or start a new version from it (`copy` or `add`). No version is deleted, so the menu has no destructive entry.
+  - Below `sm` a table keeps the version, the Default mark and the row menu; the date and the counts are `hidden sm:table-cell`.
+  - The application template's detail has a third panel for the stacks that use it, with an `EmptyState` when none does and an `ErrorState` when the read failed (a failed read is never an empty list, see "States").
+- **The dialogs are forms.** The details dialog and the archive dialog follow "Dialog" and "FieldRow": the fields in `FieldRowField`, the cancel and the confirm without an icon, a refusal as an alert inside the dialog because the page is behind it.
+- **The editors and the two importers are form pages** (see "Form page"). The YAML editor frames the source as a field: its hint says the size bound read from the contracts, its status line says whether the source parses, and the lines the check marks are drawn in `down`. "Check" comes before "Create" and "Save".
+- **Known gap.** The `Panel` header does not wrap its actions. Two buttons with long labels ("Edit name, description and category" and "Archive") sit beside the title on a wide screen and can run past it on a phone. A change to the panel is a change to every page, so it is not made here; the next step that needs it makes the actions wrap under the title.
 
 ## The shell
 
