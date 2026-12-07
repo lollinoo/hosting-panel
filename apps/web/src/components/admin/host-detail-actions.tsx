@@ -1,10 +1,9 @@
 "use client";
 
 import * as React from "react";
-import type { OperationStatus, RuntimeBackend } from "@hosting-panel/contracts";
+import type { OperationStatus } from "@hosting-panel/contracts";
 import { OperationTimeline } from "@/components/shared/operation-timeline";
 import { Button } from "@/components/ui/button";
-import { Tag } from "@/components/ui/badge";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { Panel } from "@/components/ui/panel";
@@ -21,8 +20,6 @@ const Probe = ACTION_ICON.test;
 export interface HostDetailActionsProps {
   hostId: string;
   csrfToken?: string;
-  /** null = the backend is unknown because its reads failed: no backend is named. */
-  runtimeBackend?: RuntimeBackend | null;
 }
 
 const MAINTENANCE_ACTIONS = [
@@ -62,7 +59,6 @@ function ActionRow({ label, code, description, children }: { label?: string; cod
 export function HostDetailActions({
   hostId,
   csrfToken,
-  runtimeBackend = "disabled",
 }: HostDetailActionsProps) {
   const m = useMessages();
   const t = m.admin.actions;
@@ -271,14 +267,18 @@ export function HostDetailActions({
       )}
 
       {/* 1. Shared Mode Gating (AC-F1-06 & AC-F2-10) */}
-      <Panel title={t.gatingTitle} description={t.gatingHint}>
-        <div className="space-y-3 px-5 py-4">
+      <Panel
+        title={t.gatingTitle}
+        description={t.gatingHint}
+        actions={
           <Button variant="outline" onClick={testSharedModeGating} disabled={loadingMode}>
             {icon(loadingMode, Probe)}
             {t.gatingButton}
           </Button>
-
-          {modeResult && (
+        }
+      >
+        {modeResult && (
+          <div className="p-5">
             <Alert variant={modeResult.code === "SHARED_MODE_GATED" ? "warn" : "down"}>
               <AlertTriangle aria-hidden className="h-4 w-4" />
               <AlertTitle className="font-mono text-caption">
@@ -286,20 +286,12 @@ export function HostDetailActions({
               </AlertTitle>
               <AlertDescription>{modeResult.message}</AlertDescription>
             </Alert>
-          )}
-        </div>
+          </div>
+        )}
       </Panel>
 
       {/* 2. Allowlisted Host Maintenance Triggers (AC-F2-04 & AC-F2-06) */}
-      <Panel
-        title={t.maintSectionTitle}
-        description={t.maintSectionHint}
-        actions={
-          runtimeBackend !== null ? (
-            <Tag className="font-mono">{format(m.admin.host.backend, { backend: runtimeBackend })}</Tag>
-          ) : undefined
-        }
-      >
+      <Panel title={t.maintSectionTitle} description={t.maintSectionHint}>
         <ul className="divide-y">
           {MAINTENANCE_ACTIONS.map((item) => {
             const text = t[item.text];

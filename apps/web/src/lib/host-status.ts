@@ -31,6 +31,17 @@ export function hostModeLabel(words: HostWords, mode: string): string {
   return Object.hasOwn(words.modes, mode) ? words.modes[mode]! : words.unknown;
 }
 
+/** The words that name the engine a server runs on, and the one for an engine the console does not know. */
+export interface BackendWords {
+  backends: Readonly<Record<string, string>>;
+  unknown: string;
+}
+
+/** The runtime backend as a kind of engine in words; one this console does not know says the generic word, never the raw code. */
+export function runtimeBackendLabel(words: BackendWords, backend: string): string {
+  return Object.hasOwn(words.backends, backend) ? words.backends[backend]! : words.unknown;
+}
+
 /** The tone of a customer's allocation on a server. A pending one is the panel at work, as a pending domain is. */
 export const ALLOCATION_STATUS_TONE: Readonly<Record<HostAllocationStatus, Tone>> = {
   active: "ok",

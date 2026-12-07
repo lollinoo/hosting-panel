@@ -211,11 +211,6 @@ describe("a host's runtime section", () => {
   const t = en.admin.host;
   // The shared-mode pill says "Disabled" too, about another thing: the heartbeats' pills are the ones this page counts.
   const disabledPills = (all: string[]) => all.filter((s) => s === t.disabled).length - (t.sharedDisabled === t.disabled ? 1 : 0);
-  const backendOfActions = (node: ReactNode) => {
-    let backend: unknown = "unset";
-    walk(node, (e) => void (e.type === HostDetailActions && (backend = (e.props as { runtimeBackend?: unknown }).runtimeBackend)), () => undefined);
-    return backend;
-  };
 
   it.each(FAILURES)("the account and the telemetry both failing (%s) say the read failed, not that the backend is disabled", async (_name, status) => {
     route({ ...base, "v1/me": failure(status), "v1/hosts/host_1/telemetry": failure(status) });
@@ -225,24 +220,23 @@ describe("a host's runtime section", () => {
     expect(disabledPills(all)).toBe(0);
     expect(all).not.toContain(t.runtimePlanned);
     expect(all).not.toContain(t.waiting);
-    expect(all.join(" ")).not.toContain("backend: disabled");
-    expect(backendOfActions(tree)).toBeNull();
+    // The header names no engine at all: not the disabled one, which would say the read answered.
+    for (const word of [...Object.values(t.backends), t.backendUnknown]) expect(all).not.toContain(word);
   });
 
   it("the account failing while the telemetry was read keeps today's page: the telemetry's backend, no load failure", async () => {
     route({ ...base, "v1/me": failure(500), "v1/hosts/host_1/telemetry": overview("linux-systemd") });
     const tree = await page();
     expect(countOf(tree, LoadError)).toBe(0);
-    expect(texts(tree).join(" ")).toContain("backend: linux-systemd");
+    expect(texts(tree)).toContain(t.backends["linux-systemd"]);
     expect(texts(tree)).toContain(t.waiting);
-    expect(backendOfActions(tree)).toBe("linux-systemd");
   });
 
   it("the telemetry failing while the account was read keeps today's page: the account's backend, no load failure", async () => {
     route({ ...base, "v1/me": me("linux-systemd"), "v1/hosts/host_1/telemetry": failure(504) });
     const tree = await page();
     expect(countOf(tree, LoadError)).toBe(0);
-    expect(texts(tree).join(" ")).toContain("backend: linux-systemd");
+    expect(texts(tree)).toContain(t.backends["linux-systemd"]);
     expect(texts(tree)).toContain(t.waiting);
   });
 
@@ -250,23 +244,17 @@ describe("a host's runtime section", () => {
     route({ ...base, "v1/me": me("disabled"), "v1/hosts/host_1/telemetry": overview("disabled") });
     const tree = await page();
     expect(countOf(tree, LoadError)).toBe(0);
-    expect(texts(tree).join(" ")).toContain("backend: disabled");
+    expect(texts(tree)).toContain(t.backends.disabled);
     // One pill for the executor and one for the agent.
     expect(disabledPills(texts(tree))).toBe(2);
     expect(texts(tree)).toContain(t.runtimePlanned);
   });
 });
 
-describe("the host actions' backend badge", () => {
-  const render = (runtimeBackend?: "disabled" | "linux-systemd" | null) =>
-    html(createElement(HostDetailActions, { hostId: "host_1", csrfToken: "csrf", runtimeBackend }));
-
-  it("names the backend it is given, and 'disabled' when it is given none", () => {
-    expect(render("linux-systemd")).toContain("backend: linux-systemd");
-    expect(render()).toContain("backend: disabled");
-  });
-
-  it("names no backend when it is unknown", () => {
-    expect(render(null)).not.toContain("backend:");
+describe("the host actions", () => {
+  it("name no backend: the server's header says it once, in a word, and the maintenance panel does not repeat it", () => {
+    const out = html(createElement(HostDetailActions, { hostId: "host_1", csrfToken: "csrf" }));
+    expect(out).not.toContain("backend:");
+    for (const word of [...Object.values(en.admin.host.backends), en.admin.host.backendUnknown]) expect(out).not.toContain(`>${word}</span>`);
   });
 });

@@ -7,13 +7,13 @@ import path from "node:path";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HOST_ALLOCATION_STATUSES, HOST_DAEMON_STATUSES, HOST_STATUSES } from "@hosting-panel/contracts";
+import { HOST_ALLOCATION_STATUSES, HOST_DAEMON_STATUSES, HOST_STATUSES, RUNTIME_BACKENDS } from "@hosting-panel/contracts";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import { TabsContent } from "@/components/ui/tabs";
-import { ALLOCATION_STATUS_TONE, HOST_STATUS_TONE, allocationStatusView, daemonStatusView } from "@/lib/host-status";
-import { classesOf, unescape } from "./markup-helpers";
+import { ALLOCATION_STATUS_TONE, HOST_STATUS_TONE, allocationStatusView, daemonStatusView, runtimeBackendLabel } from "@/lib/host-status";
+import { classesOf, classesOfText, unescape } from "./markup-helpers";
 
 const fetchUpstream = vi.fn();
 const mockLocale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
@@ -42,6 +42,8 @@ const LOCALES = [
   ["en", en],
   ["it", itMsgs],
 ] as const;
+
+const wordsOf = (m: typeof en) => ({ backends: m.admin.host.backends, unknown: m.admin.host.backendUnknown });
 
 const ok = (data: unknown) => ({ ok: true, status: 200, data: { data } });
 const host = (over: Record<string, unknown> = {}) => ({
@@ -192,7 +194,12 @@ describe("the server page's header", () => {
       const head = header(await page(m));
       expect(head).toContain(`>${m.admin.hosts.modes.shared}</span>`);
       expect(head).not.toContain(">shared</span>");
-      expect(head).toContain(">backend: linux-systemd</span>");
+      const word = m.admin.host.backends["linux-systemd"];
+      expect(head).toContain(`>${word}</span>`);
+      // A word, never the code, and not in the code face: it is a kind of runtime, not a value to copy.
+      expect(head).not.toContain("linux-systemd");
+      expect(head).not.toContain("backend:");
+      expect(classesOfText(head, "span", word)).not.toContain("font-mono");
       expect(head).not.toMatch(/(?:text|bg|border)-(?:blue|emerald|purple|amber|green|red)-\d/);
       // The title, the pill and the tags are one row; the tags come after the pill.
       expect(head.indexOf("</h1>")).toBeLessThan(head.indexOf("data-tone"));
@@ -206,9 +213,37 @@ describe("the server page's header", () => {
     expect(unknown).not.toContain("exotic");
   });
 
+  it("names the backend in a word of the console's language for each one it knows", async () => {
+    const words = {
+      en: { "linux-systemd": "Docker", "local-simulator": "Local simulator", disabled: "Engine off", unknown: "Unknown engine" },
+      it: { "linux-systemd": "Docker", "local-simulator": "Simulatore locale", disabled: "Motore spento", unknown: "Motore sconosciuto" },
+    };
+    for (const [lang, m] of LOCALES) {
+      for (const backend of ["linux-systemd", "local-simulator", "disabled"] as const) {
+        serve({ backend });
+        expect(m.admin.host.backends[backend]).toBe(words[lang][backend]);
+        expect(header(await page(m))).toContain(`>${words[lang][backend]}</span>`);
+      }
+      expect(m.admin.host.backendUnknown).toBe(words[lang].unknown);
+    }
+  });
+
+  it("says an engine it does not know as the generic word, never as the raw value", async () => {
+    for (const [, m] of LOCALES) {
+      serve({ backend: "quantum" });
+      const head = header(await page(m));
+      expect(head).toContain(`>${m.admin.host.backendUnknown}</span>`);
+      expect(head).not.toContain("quantum");
+    }
+    expect(runtimeBackendLabel(wordsOf(en), "toString")).toBe(en.admin.host.backendUnknown);
+    expect(runtimeBackendLabel(wordsOf(en), "linux-systemd")).toBe(en.admin.host.backends["linux-systemd"]);
+  });
+
   it("names no backend when both reads of it failed", async () => {
     fetchUpstream.mockImplementation(async (p: string) => (p === "v1/hosts/host_1" ? ok(host()) : { ok: false, status: 500, data: null, error: null }));
-    expect(header(await page())).not.toContain("backend:");
+    const head = header(await page());
+    expect(head).not.toContain("backend:");
+    for (const word of [...Object.values(en.admin.host.backends), en.admin.host.backendUnknown]) expect(head).not.toContain(`>${word}</span>`);
   });
 
   it("titles the tab Server in both languages, then the panel's name", async () => {
@@ -430,7 +465,9 @@ describe("the services tab", () => {
       expect(found[0]).toContain(t.executorBody);
       expect(found[1]).toContain(`>${t.agentTitle}</h2>`);
       expect(found[1]).toContain(t.agentBody);
-      const active = t.runtimeActive.replace("{backend}", "linux-systemd");
+      // The engine is named as the header names it, not as the code.
+      const active = t.runtimeActive.replace("{backend}", t.backends["linux-systemd"]);
+      expect(active).not.toContain("linux-systemd");
       expect(pills(found[0]!)).toEqual([{ tone: "ok", text: active }]);
       expect(pills(found[1]!)).toEqual([{ tone: "ok", text: active }]);
       expect(out).not.toMatch(/(?:text|bg|border)-(?:blue|emerald|purple|amber|green|red|sky|violet)-\d/);
@@ -452,6 +489,7 @@ describe("the services tab", () => {
     expect(out).toContain(en.shell.loadErrorTitle);
     expect(out).not.toContain(en.admin.host.runtimePlanned);
     expect(out).not.toContain("backend:");
+    for (const word of Object.values(en.admin.host.backends)) expect(out).not.toContain(word);
   });
 });
 
@@ -464,9 +502,18 @@ describe("the actions on the services tab", () => {
       expect(gating).toContain(`>${t.gatingTitle}</h2>`);
       expect(gating).toContain(t.gatingHint);
       expect(gating).toContain(t.gatingButton);
+      // The button is in the panel's header, with the other panels' buttons; with no result the panel is the header alone.
+      const actions = /<div class="flex flex-wrap items-center gap-2 sm:shrink-0">([\s\S]*?)<\/div>/.exec(gating);
+      expect(actions, "the gating panel's actions").not.toBeNull();
+      expect(actions![1]).toContain("<button");
+      expect(actions![1]).toContain(t.gatingButton);
+      expect(classesOf(gating.slice(gating.indexOf("<div")), "div")).not.toContain("border-b");
+      expect(gating).not.toContain("space-y-3");
       expect(maintenance).toContain(`>${t.maintSectionTitle}</h2>`);
       expect(maintenance).toContain(t.maintSectionHint);
-      expect(maintenance).toContain(">backend: linux-systemd</span>");
+      // The header says which engine the server runs, once; the panel does not repeat it as a tag.
+      for (const word of Object.values(m.admin.host.backends)) expect(maintenance).not.toContain(`>${word}</span>`);
+      expect(maintenance).not.toContain("backend:");
       for (const key of ["collectDiagnostics", "verifyStorage", "refreshInventory"] as const) expect(maintenance).toContain(t[key].label);
       expect(maintenance.match(new RegExp(`>${t.run}<`, "g"))).toHaveLength(3);
       expect(maintenance).toContain(t.forbiddenButton);
@@ -483,6 +530,9 @@ describe("the actions on the services tab", () => {
     expect(src).not.toContain("bg-card");
     expect(src).not.toContain("bg-background");
     expect(src).not.toContain("<h4");
+    // The backend is the header's; the panels do not repeat it, so the component takes no backend and draws no tag.
+    expect(src).not.toContain("runtimeBackend");
+    expect(src).not.toContain("components/ui/badge");
   });
 });
 
@@ -491,6 +541,7 @@ describe("the words and the source of the page", () => {
     for (const [, m] of LOCALES) {
       expect(Object.keys(m.admin.host.daemonStatuses).sort()).toEqual([...HOST_DAEMON_STATUSES].sort());
       expect(Object.keys(m.admin.host.allocStatuses).sort()).toEqual([...HOST_ALLOCATION_STATUSES].sort());
+      expect(Object.keys(m.admin.host.backends).sort()).toEqual([...RUNTIME_BACKENDS].sort());
     }
   });
 

@@ -53,7 +53,10 @@ function walk(node: ReactNode, out: ReactElement[] = []): ReactElement[] {
   if (Array.isArray(node)) node.forEach((n) => walk(n as ReactNode, out));
   else if (isValidElement(node)) {
     out.push(node);
-    walk((node.props as { children?: ReactNode }).children, out);
+    // A Panel's header buttons are its `actions` prop, drawn before its body.
+    const props = node.props as { actions?: ReactNode; children?: ReactNode };
+    walk(props.actions, out);
+    walk(props.children, out);
   }
   return out;
 }

@@ -1541,7 +1541,12 @@ export const en: Messages = {
     },
     host: {
       hostLine: "Hostname: {hostname} • IPv4: {ip}",
-      backend: "backend: {backend}",
+      backends: {
+        "linux-systemd": "Docker",
+        "local-simulator": "Local simulator",
+        disabled: "Engine off",
+      },
+      backendUnknown: "Unknown engine",
       tabOverview: "Overview and telemetry",
       tabAllocations: "Allocations",
       tabBoundaries: "Services and security",

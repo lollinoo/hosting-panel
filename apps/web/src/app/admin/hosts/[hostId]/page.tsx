@@ -5,7 +5,7 @@ import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
-import { allocationStatusView, daemonStatusView, hostModeLabel, hostStatusView } from "@/lib/host-status";
+import { allocationStatusView, daemonStatusView, hostModeLabel, hostStatusView, runtimeBackendLabel } from "@/lib/host-status";
 import { pageTitle } from "@/lib/page-title";
 import {
   fetchServerMe,
@@ -155,7 +155,8 @@ export default async function AdminHostDetailPage({
     };
   };
 
-  const runtimeLine = isRuntimeEnabled ? format(t.runtimeActive, { backend: runtimeBackend }) : t.runtimePlanned;
+  const backendLabel = runtimeBackendLabel({ backends: t.backends, unknown: t.backendUnknown }, runtimeBackend);
+  const runtimeLine = isRuntimeEnabled ? format(t.runtimeActive, { backend: backendLabel }) : t.runtimePlanned;
   const runtimeTone = isRuntimeEnabled ? "ok" : "idle";
   const allocationWords = { statuses: t.allocStatuses, unknown: m.admin.hosts.unknown };
 
@@ -169,7 +170,7 @@ export default async function AdminHostDetailPage({
             <StatusPill tone={status.tone}>{status.label}</StatusPill>
             <Tag>{hostModeLabel(m.admin.hosts, host.hostingMode)}</Tag>
             {/* The backend is a kind of runtime, not a state: the same label whichever it is. */}
-            {!runtimeReadFailed && <Tag className="font-mono">{format(t.backend, { backend: runtimeBackend })}</Tag>}
+            {!runtimeReadFailed && <Tag>{backendLabel}</Tag>}
           </>
         }
       />
@@ -305,11 +306,7 @@ export default async function AdminHostDetailPage({
             </div>
           )}
 
-          <HostDetailActions
-            hostId={host.id}
-            csrfToken={session?.csrfToken}
-            runtimeBackend={runtimeReadFailed ? null : runtimeBackend}
-          />
+          <HostDetailActions hostId={host.id} csrfToken={session?.csrfToken} />
         </TabsContent>
       </Tabs>
     </div>

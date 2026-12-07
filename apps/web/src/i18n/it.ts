@@ -1566,7 +1566,12 @@ export const it = {
     },
     host: {
       hostLine: "Hostname: {hostname} • IPv4: {ip}",
-      backend: "backend: {backend}",
+      backends: {
+        "linux-systemd": "Docker",
+        "local-simulator": "Simulatore locale",
+        disabled: "Motore spento",
+      },
+      backendUnknown: "Motore sconosciuto",
       tabOverview: "Panoramica e telemetria",
       tabAllocations: "Allocazioni",
       tabBoundaries: "Servizi e sicurezza",
