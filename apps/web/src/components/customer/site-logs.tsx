@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SiteLogLineDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { LogView } from "@/components/ui/log-view";
 import { errorMessage } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+
+const Refresh = ACTION_ICON.refresh;
 
 /** Log viewer of a site (customer) or of any source (admin texts); `url` is the BFF address it loads; a journal has one panel. */
 export function SiteLogs({ url, admin = false, journal = false }: { url: string; admin?: boolean; journal?: boolean }) {
@@ -44,29 +47,25 @@ export function SiteLogs({ url, admin = false, journal = false }: { url: string;
   }, [load]);
 
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
-  // Newest first.
+  // Newest first. A line is plain text; one with a time puts it in the terminal's dim colour in front.
   const panel = (stream: SiteLogLineDto["stream"], title: string) => {
     const own = (lines ?? []).filter((l) => l.stream === stream).reverse();
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{title}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {own.length === 0 ? (
-            <CardDescription>{lines === null ? "" : t.empty}</CardDescription>
+      <LogView
+        label={title}
+        title={title}
+        lines={own.map((l) =>
+          l.at ? (
+            <>
+              <time dateTime={l.at} className="text-term-dim">{when.format(new Date(l.at))} </time>
+              {l.text}
+            </>
           ) : (
-            <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all font-mono text-xs">
-              {own.map((l, i) => (
-                <div key={i}>
-                  {l.at && <time dateTime={l.at} className="text-muted-foreground">{when.format(new Date(l.at))} </time>}
-                  {l.text}
-                </div>
-              ))}
-            </pre>
-          )}
-        </CardContent>
-      </Card>
+            l.text
+          ),
+        )}
+        empty={lines === null ? undefined : t.empty}
+      />
     );
   };
 
@@ -76,7 +75,8 @@ export function SiteLogs({ url, admin = false, journal = false }: { url: string;
         {loading ? t.loading : error ? "" : t.loaded}
       </p>
       <div className="flex justify-end">
-        <Button type="button" variant="outline" size="sm" onClick={load} disabled={loading}>
+        <Button type="button" variant="outline" onClick={load} disabled={loading}>
+          <Refresh aria-hidden />
           {loading ? t.loading : t.refresh}
         </Button>
       </div>

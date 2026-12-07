@@ -384,8 +384,8 @@ describe("3. hostile values are text", () => {
     expect(h).toContain("&lt;script&gt;");
     expect(h).toContain("red\u001b[0m tail-marker");
     expect(h).toContain(long);
-    expect(h).toMatch(/<pre class="[^"]*overflow-auto[^"]*whitespace-pre-wrap[^"]*break-all/);
-    expect(h).toContain("</pre>");
+    expect(h).toMatch(/<div tabindex="0" role="region" aria-label="[^"]*" class="[^"]*overflow-auto[^"]*whitespace-pre-wrap[^"]*break-all/);
+    expect(h).not.toContain("<pre");
   });
 
   it("the audit table: actor, action, target and details are text", () => {

@@ -238,12 +238,57 @@ describe("(e) SiteLogs", () => {
     expect(one).toContain("Started job");
     expect(one).not.toContain(en.admin.logs.viewer.visits);
     expect(one).not.toContain(en.admin.logs.viewer.errors);
-    expect(one.match(/<pre/g)).toHaveLength(1);
+    expect(one.match(/role="region"/g)).toHaveLength(1);
+    expect(one).not.toContain("<pre");
     answer(503, null);
     const down = decode(await run(createElement(SiteLogs, { url: "/u", admin: true, journal: true })));
     expect(down).toContain(en.admin.logs.viewer.journalUnavailable);
     expect(down).not.toContain(en.admin.logs.viewer.unavailable);
     expect(down).toContain('role="alert"');
+  });
+
+  it("each log is a terminal screen: named by its title, the title in its bar, no card and no pre", async () => {
+    answer(200, { data: [{ at: null, stream: "stdout", text: "GET /" }, { at: null, stream: "stderr", text: "boom" }] });
+    const html = await run(createElement(SiteLogs, { url: "/u", admin: true }));
+    const t = en.admin.logs.viewer;
+    expect(html).not.toContain("<pre");
+    const screens = [...html.matchAll(/<div tabindex="0" role="region" aria-label="([^"]*)" class="([^"]*)"/g)];
+    expect(screens.map((m) => m[1])).toEqual([t.visits, t.errors]);
+    for (const [, , classes] of screens) for (const c of ["bg-term-ground", "overflow-auto", "whitespace-pre-wrap", "break-all"]) expect(classes, c).toContain(c);
+    // The title is in the bar over each screen, on the terminal's chrome.
+    for (const title of [t.visits, t.errors]) expect(html).toContain(`<span class="min-w-0 break-all">${title}</span>`);
+    expect(html.match(/<div class="[^"]*bg-term-chrome/g)).toHaveLength(2);
+    expect(html).not.toMatch(/\bbg-card\b|\btext-card-foreground\b|\btext-muted-foreground\b/);
+  });
+
+  it("a time stamp is dimmed in the terminal's colour, inside the line", async () => {
+    answer(200, { data: [{ at: "2026-01-02T10:00:00.000Z", stream: "stdout", text: "GET /" }] });
+    const html = await run(createElement(SiteLogs, { url: "/u" }));
+    expect(html).toMatch(/<div><time dateTime="2026-01-02T10:00:00.000Z" class="text-term-dim">[^<]+ <\/time>GET \/<\/div>/);
+  });
+
+  it("an empty log says so in the dim colour of the screen; nothing is said before the first load ends", async () => {
+    answer(200, { data: [{ at: null, stream: "stdout", text: "GET /" }] });
+    const html = await run(createElement(SiteLogs, { url: "/u" }));
+    expect(html).toMatch(new RegExp(`<p class="text-term-dim">${en.site.logs.empty}</p>`));
+    expect(html.match(new RegExp(en.site.logs.empty, "g"))).toHaveLength(1); // the errors screen only
+    hooks.on = true;
+    hooks.slots = [];
+    hooks.effects = [];
+    hooks.i = 0;
+    const first = render(createElement(SiteLogs, { url: "/u" })); // no effect run: still loading
+    hooks.on = false;
+    expect(first).not.toContain(en.site.logs.empty);
+  });
+
+  it("the refresh button is a default-size button with the refresh icon, and says what it does", async () => {
+    answer(200, { data: [] });
+    const html = await run(createElement(SiteLogs, { url: "/u" }));
+    const button = /<button[^>]*>[\s\S]*?<\/button>/.exec(html)![0];
+    expect(button).toContain(en.site.logs.refresh);
+    expect(button).toMatch(/<svg[^>]*lucide-refresh-cw/);
+    expect(button).toContain("h-8.5");
+    expect(button).not.toContain("h-7.5");
   });
 
   it("R186 2.3: the status line says the load ended, in both languages and both text groups; not after a failure", async () => {
