@@ -9,15 +9,20 @@ import { errorMessage } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
-/** Change-password fields; `onDone` runs after the server accepted the new password. */
+/**
+ * Change-password fields; `onDone` runs after the server accepted the new password. The button is its own width at the
+ * form's end; a sign-in card passes `fullWidth` for the button across the card.
+ */
 export function PasswordForm({
   csrfToken,
   onDone,
   autoFocus,
+  fullWidth = false,
 }: {
   csrfToken: string;
   onDone: () => void;
   autoFocus?: boolean;
+  fullWidth?: boolean;
 }) {
   const m = useMessages();
   const [currentPassword, setCurrentPassword] = useState("");
@@ -107,9 +112,17 @@ export function PasswordForm({
           {error}
         </p>
       )}
-      <Button type="submit" className="w-full" disabled={busy}>
-        {m.account.changePasswordSubmit}
-      </Button>
+      {fullWidth ? (
+        <Button type="submit" className="w-full" disabled={busy}>
+          {m.account.changePasswordSubmit}
+        </Button>
+      ) : (
+        <div className="flex justify-end">
+          <Button type="submit" disabled={busy}>
+            {m.account.changePasswordSubmit}
+          </Button>
+        </div>
+      )}
     </form>
   );
 }
