@@ -10,11 +10,14 @@ import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
 /**
- * The state of a drawer that a navigation closes: it is open only while the path is the one it was opened on. A link in the
- * drawer changes the path, so the drawer is closed by the same navigation, with no effect and no extra render.
+ * The state of a drawer that a navigation closes: it is open only on the path it was opened on, and it forgets that path on
+ * the first render at another one. A link in the drawer changes the path, so the same navigation closes it; and going back
+ * to the page it was opened on does not open it again, because the shell stays mounted in the layout while the page changes.
+ * The forgetting is state adjusted while rendering (React renders again at once, before anything is painted), not an effect.
  */
 export function useRouteBoundOpen(pathname: string): [open: boolean, setOpen: (open: boolean) => void] {
   const [openAt, setOpenAt] = useState<string | null>(null);
+  if (openAt !== null && openAt !== pathname) setOpenAt(null);
   return [openAt === pathname, (open) => setOpenAt(open ? pathname : null)];
 }
 

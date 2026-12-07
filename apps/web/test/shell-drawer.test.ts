@@ -87,6 +87,70 @@ describe("the drawer's open state is tied to the path it was opened on", () => {
     setOpen(false);
     expect(sets).toEqual(["/admin/hosts", null]);
   });
+
+  it("forgets the path on the first render at another one, and writes nothing otherwise", () => {
+    expect(run("/admin/hosts", "/admin/health").sets).toEqual([null]);
+    expect(run("/admin/health", "/admin/health").sets).toEqual([]);
+    expect(run("/admin/hosts").sets).toEqual([]);
+    expect(run("/admin/hosts", null).sets).toEqual([]);
+  });
+
+  describe("going back to the page it was opened on", () => {
+    // The hook keeps its state between renders, as the shell does in a layout that stays mounted while the page changes.
+    const view = (first: string) => {
+      const mounted = mountWithHooks(((props: { path: string }) => useRouteBoundOpen(props.path) as unknown as ReactNode) as (props: { path: string }) => ReactNode, { path: first }, en);
+      const state = () => mounted.tree as unknown as [boolean, (open: boolean) => void];
+      return {
+        open: () => state()[0],
+        setOpen: (open: boolean) => state()[1](open),
+        goTo(path: string) {
+          mounted.setProps({ path });
+          mounted.render();
+        },
+      };
+    };
+
+    it("keeps the drawer closed after a navigation away and back", () => {
+      const v = view("/admin/health");
+      v.setOpen(true);
+      v.goTo("/admin/health");
+      expect(v.open()).toBe(true);
+      v.goTo("/admin/hosts");
+      expect(v.open()).toBe(false);
+      v.goTo("/admin/health");
+      expect(v.open()).toBe(false);
+    });
+
+    it("keeps it closed over a longer way back, through other pages", () => {
+      const v = view("/a");
+      v.setOpen(true);
+      for (const path of ["/b", "/c", "/a", "/b", "/a"]) {
+        v.goTo(path);
+        expect(v.open(), path).toBe(false);
+      }
+    });
+
+    it("opens again from the button on the page it came back to, and then a navigation closes it again", () => {
+      const v = view("/a");
+      v.setOpen(true);
+      v.goTo("/b");
+      v.goTo("/a");
+      v.setOpen(true);
+      v.goTo("/a");
+      expect(v.open()).toBe(true);
+      v.goTo("/b");
+      expect(v.open()).toBe(false);
+    });
+
+    it("is not opened by the drawer being closed by hand before the way back", () => {
+      const v = view("/a");
+      v.setOpen(true);
+      v.setOpen(false);
+      v.goTo("/b");
+      v.goTo("/a");
+      expect(v.open()).toBe(false);
+    });
+  });
 });
 
 describe("the shell below lg", () => {
@@ -244,6 +308,30 @@ describe("the drawer closes when the window reaches lg", () => {
     shellMount.unmount();
     expect(query.spies.removeEventListener).toHaveBeenCalledTimes(1);
     expect(query.listeners).toHaveLength(0);
+  });
+});
+
+describe("the shell's drawer after a way back to the page it was opened on", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    nav.pathname = "/admin/health";
+  });
+
+  it("stays closed when the page comes back to the path the drawer was opened on", () => {
+    vi.stubGlobal("window", { matchMedia: vi.fn(() => fakeQuery().mql) });
+    nav.pathname = "/admin/health";
+    const shellMount = mountWithHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en);
+    const sheetOf = () => els(shellMount.tree).find((e) => e.type === Sheet)!;
+    (sheetOf().props.onOpenChange as (open: boolean) => void)(true);
+    shellMount.render();
+    expect(sheetOf().props.open).toBe(true);
+    // A link in the drawer, then the Back button: the shell stays mounted in the layout and only the path changes.
+    nav.pathname = "/admin/hosts";
+    shellMount.render();
+    expect(sheetOf().props.open).toBe(false);
+    nav.pathname = "/admin/health";
+    shellMount.render();
+    expect(sheetOf().props.open).toBe(false);
   });
 });
 
