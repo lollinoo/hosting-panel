@@ -163,6 +163,22 @@ describe("the Updates page's header and panels", () => {
     expect(out.indexOf(t.pins)).toBeGreaterThan(out.indexOf(`>${t.components.title}</h2>`));
   });
 
+  it("keeps that description to one sentence, and says the second as the body's first line, above the table", async () => {
+    for (const [, m] of LOCALES) {
+      const x = m.admin.updates;
+      // One sentence each: the description ends at its full stop, and the second is not part of it.
+      expect(x.pins.match(/\./g), x.pins).toHaveLength(1);
+      expect(x.pins.endsWith(".")).toBe(true);
+      expect(x.pinsNewer.match(/\./g), x.pinsNewer).toHaveLength(1);
+      const containers = section(await page(updates(), pkgs(), m), x.components.title);
+      const bodyAt = containers.indexOf('<div class="[&_tr');
+      expect(containers.slice(0, bodyAt)).not.toContain(x.pinsNewer);
+      expect(containers.slice(bodyAt)).toMatch(new RegExp(`^<div class="[^"]*"><p class="px-5 py-4 text-body text-muted">${esc(x.pinsNewer)}</p>`));
+      expect(containers.indexOf(x.pinsNewer)).toBeLessThan(containers.indexOf("<table"));
+      expect(containers.split(x.pinsNewer)).toHaveLength(2);
+    }
+  });
+
   it("titles the tab Updates in both languages, then the panel's name", async () => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } });
     expect(await generateMetadata()).toEqual({ title: { absolute: "Updates - Studio Rossi" } });
@@ -514,6 +530,7 @@ describe("a read that failed", () => {
     expect(alertSaying(out, t.loadFailed)).toBe(true);
     expect([...out.matchAll(/<h2[^>]*>([^<]*)<\/h2>/g)].map((h) => h[1])).toEqual([t.packages.title, t.packages.otherTitle]);
     expect(out).not.toContain(t.pins);
+    expect(out).not.toContain(t.pinsNewer);
   });
 
   it("says both when neither can be read", async () => {

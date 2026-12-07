@@ -1934,7 +1934,8 @@ export const en: Messages = {
       title: "Updates",
       subtitle: "The panel's version, the images it uses and the operating system's packages.",
       loadFailed: "Updates could not be loaded. Reload the page; if it persists, type on the server, over SSH: systemctl status hp-api.",
-      pins: "The images of the containers and sites are those pinned by this version of the panel: no registry is asked. Newer images arrive with a newer version of the panel.",
+      pins: "The images of the containers and sites are those pinned by this version of the panel: no registry is asked.",
+      pinsNewer: "Newer images arrive with a newer version of the panel.",
       actionsFor: "Actions for {name}",
       errors: {
         siteWork: "A backup, a restore, a WordPress update or an import of a site is running, and this job must not run at the same time. Wait for it to end, then try again.",

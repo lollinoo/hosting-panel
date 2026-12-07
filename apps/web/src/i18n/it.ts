@@ -1959,7 +1959,8 @@ export const it = {
       title: "Aggiornamenti",
       subtitle: "La versione del pannello, le immagini che usa e i pacchetti del sistema operativo.",
       loadFailed: "Non è stato possibile caricare gli aggiornamenti. Ricarica la pagina; se persiste, scrivi sul server, via SSH: systemctl status hp-api.",
-      pins: "Le immagini dei container e dei siti sono quelle fissate da questa versione del pannello: non si interroga nessun registro. Immagini più nuove arrivano con una nuova versione del pannello.",
+      pins: "Le immagini dei container e dei siti sono quelle fissate da questa versione del pannello: non si interroga nessun registro.",
+      pinsNewer: "Immagini più nuove arrivano con una nuova versione del pannello.",
       actionsFor: "Azioni per {name}",
       errors: {
         siteWork: "È in corso il backup, il ripristino, l'aggiornamento di WordPress o l'importazione di un sito, e questo lavoro non deve partire nello stesso momento. Aspetta che finisca, poi riprova.",

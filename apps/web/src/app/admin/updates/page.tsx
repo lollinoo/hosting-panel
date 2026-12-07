@@ -127,41 +127,44 @@ export default async function AdminUpdatesPage() {
           </Panel>
 
           <Panel title={t.components.title} description={t.pins}>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.components.colComponent}</TableHead>
-                  <TableHead>{t.components.colState}</TableHead>
-                  {componentsMenu ? <TableHead className={ACTIONS_COLUMN}><span className="sr-only">{h.colActions}</span></TableHead> : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {u.components.map((c) => {
-                  const name = h.components[c.component];
-                  const state = c.expected === false ? <StatusPill tone="idle">{h.states.not_in_use}</StatusPill>
-                    : c.imageCurrent === true ? <StatusPill tone="ok">{t.components.current}</StatusPill>
-                    : c.imageCurrent === false ? <StatusPill tone="warn">{t.components.behind}</StatusPill>
-                    : <StatusPill tone="idle">{t.components.unknown}</StatusPill>;
-                  return (
-                    <TableRow key={c.component}>
-                      <TableCell>{name}</TableCell>
-                      {hasMenu(c) ? (
-                        <ConfirmRowCells state={state} menuLabel={format(t.actionsFor, { name })} label={t.components.apply} icon="apply"
-                          csrfToken={csrf} name={`updates:component:${c.component}`} url={`/api/admin/updates/components/${c.component}/apply`}
-                          errors="updates" runningOperationId={c.runningOperationId}
-                          dialog={{ title: format(t.components.applyTitle, { name }), body: `${restartWarning(m, { kind: "part", component: c.component })} ${t.components.applyExtra}`, confirm: t.components.apply }}
-                          follow={{ ms: JOB_FOLLOW_MS, running: t.components.running, done: format(t.components.done, { name }), failed: format(t.components.failed, { name }), unknown: format(t.components.unknown2, { name }) }} />
-                      ) : (
-                        <>
-                          <TableCell>{state}</TableCell>
-                          {componentsMenu ? <TableCell className={ACTIONS_COLUMN} /> : null}
-                        </>
-                      )}
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+            <p className="px-5 py-4 text-body text-muted">{t.pinsNewer}</p>
+            <div className="border-t">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t.components.colComponent}</TableHead>
+                    <TableHead>{t.components.colState}</TableHead>
+                    {componentsMenu ? <TableHead className={ACTIONS_COLUMN}><span className="sr-only">{h.colActions}</span></TableHead> : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {u.components.map((c) => {
+                    const name = h.components[c.component];
+                    const state = c.expected === false ? <StatusPill tone="idle">{h.states.not_in_use}</StatusPill>
+                      : c.imageCurrent === true ? <StatusPill tone="ok">{t.components.current}</StatusPill>
+                      : c.imageCurrent === false ? <StatusPill tone="warn">{t.components.behind}</StatusPill>
+                      : <StatusPill tone="idle">{t.components.unknown}</StatusPill>;
+                    return (
+                      <TableRow key={c.component}>
+                        <TableCell>{name}</TableCell>
+                        {hasMenu(c) ? (
+                          <ConfirmRowCells state={state} menuLabel={format(t.actionsFor, { name })} label={t.components.apply} icon="apply"
+                            csrfToken={csrf} name={`updates:component:${c.component}`} url={`/api/admin/updates/components/${c.component}/apply`}
+                            errors="updates" runningOperationId={c.runningOperationId}
+                            dialog={{ title: format(t.components.applyTitle, { name }), body: `${restartWarning(m, { kind: "part", component: c.component })} ${t.components.applyExtra}`, confirm: t.components.apply }}
+                            follow={{ ms: JOB_FOLLOW_MS, running: t.components.running, done: format(t.components.done, { name }), failed: format(t.components.failed, { name }), unknown: format(t.components.unknown2, { name }) }} />
+                        ) : (
+                          <>
+                            <TableCell>{state}</TableCell>
+                            {componentsMenu ? <TableCell className={ACTIONS_COLUMN} /> : null}
+                          </>
+                        )}
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           </Panel>
 
           <Panel title={t.sites.title} description={t.sites.intro}>
