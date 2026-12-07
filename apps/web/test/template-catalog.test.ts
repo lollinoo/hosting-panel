@@ -223,6 +223,18 @@ describe("TemplateCatalog", () => {
     }
   });
 
+  it.each(locales)("a name link takes the panel's focus ring, as the hosts page's does (%s)", (_l, m) => {
+    const out = html(m, createElement(TemplateCatalog, { sites: SITES, apps: APPS, m }));
+    const links = [...out.matchAll(/<a\b[^>]*>/g)].map((x) => x[0]);
+    expect(links).toHaveLength(SITES.length + APPS.length);
+    for (const link of links) {
+      expect(link).toContain("hover:underline");
+      expect(link).toContain("focus-visible:outline-2");
+      expect(link).toContain("focus-visible:outline-ring");
+      expect(link).not.toContain("outline-none");
+    }
+  });
+
   it.each(locales)("right-aligns the installation count in its head and in every cell, in tabular figures (%s)", (_l, m) => {
     const out = html(m, createElement(TemplateCatalog, { sites: SITES, apps: APPS, m }));
     const head = out.slice(out.indexOf("<thead"), out.indexOf("</thead>"));

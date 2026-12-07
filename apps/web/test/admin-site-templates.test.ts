@@ -245,6 +245,17 @@ describe("SiteTemplateDetail", () => {
     expect(cells[3]).toContain("w-12 text-right");
   });
 
+  it("gives a version's link the focus ring beside the underline", () => {
+    const out = mount(detail(CUSTOM));
+    const links = [...out.matchAll(/<a\b[^>]*href="\/admin\/templates\/stpl_custom\/edit\?version=[^"]*"[^>]*>v\d<\/a>/g)].map((x) => x[0]);
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link).toContain("hover:underline");
+      expect(link).toContain("focus-visible:outline-2");
+      expect(link).not.toContain("outline-none");
+    }
+  });
+
   it("right-aligns the date column, head and cells, with tabular digits", () => {
     const out = mount(detail(CUSTOM));
     const created = [...out.matchAll(/<th class="([^"]*)"[^>]*>Created<\/th>/g)].map((x) => x[1]!);

@@ -1,12 +1,14 @@
 import Link from "next/link";
 import type { AdminAppTemplateSummaryDto, AdminSiteTemplateSummaryDto } from "@hosting-panel/contracts";
 import { Badge, Tag } from "@/components/ui/badge";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { Panel } from "@/components/ui/panel";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { APP_TEMPLATE_STATE_TONE } from "@/components/admin/app-template-list";
 import { TemplateStatusLabel, groupByModule, templateStatusKeys } from "@/components/admin/site-template-list";
 import { format, type Messages } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 export type TemplateCatalogRow =
   | { kind: "site"; template: AdminSiteTemplateSummaryDto }
@@ -53,7 +55,7 @@ export function TemplateCatalog({ sites, apps, m }: { sites: AdminSiteTemplateSu
             row.kind === "site" ? (
               <TableRow key={row.template.id} className={row.template.archivedAt !== null ? "opacity-60" : undefined}>
                 <TableCell className="font-medium">
-                  <Link href={`/admin/templates/${encodeURIComponent(row.template.id)}`} className="hover:underline">{row.template.name}</Link>
+                  <Link href={`/admin/templates/${encodeURIComponent(row.template.id)}`} className={cn("hover:underline", FOCUS_RING)}>{row.template.name}</Link>
                 </TableCell>
                 <TableCell className="hidden sm:table-cell">{moduleNames[row.template.module] ?? row.template.module}</TableCell>
                 <TableCell>
@@ -69,7 +71,7 @@ export function TemplateCatalog({ sites, apps, m }: { sites: AdminSiteTemplateSu
             ) : (
               <TableRow key={row.template.id} className={row.template.state === "archived" ? "opacity-60" : undefined}>
                 <TableCell className="font-medium">
-                  <Link href={`/admin/templates/apps/${encodeURIComponent(row.template.id)}`} className="hover:underline">{row.template.name}</Link>
+                  <Link href={`/admin/templates/apps/${encodeURIComponent(row.template.id)}`} className={cn("hover:underline", FOCUS_RING)}>{row.template.name}</Link>
                 </TableCell>
                 <TableCell className="hidden sm:table-cell">{a.tabs.apps}</TableCell>
                 <TableCell>

@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Facts } from "@/components/ui/facts";
 import { FieldRow, FieldRowField } from "@/components/ui/field-row";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { PageHeader } from "@/components/ui/page-header";
@@ -30,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { cn } from "@/lib/utils";
 import { appTemplateRefusalText, isStoredVersionRefusal } from "@/components/admin/app-template-text";
 
 /** A built-in template is part of the product and an archived one is already gone from the catalog. */
@@ -277,7 +279,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
               return (
                 <TableRow key={v.id}>
                   <TableCell className="font-medium">
-                    <Link href={editHref(v.id)} className="hover:underline">{name}</Link>
+                    <Link href={editHref(v.id)} className={cn("hover:underline", FOCUS_RING)}>{name}</Link>
                     {isDefault && <Tag className="ml-2">{t.detail.isDefault}</Tag>}
                   </TableCell>
                   <TableCell className="hidden text-right tabular-nums sm:table-cell">

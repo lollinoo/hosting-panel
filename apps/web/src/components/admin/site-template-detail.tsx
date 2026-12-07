@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Facts } from "@/components/ui/facts";
 import { FieldRow, FieldRowField } from "@/components/ui/field-row";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
@@ -22,6 +23,7 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { siteChangeErrorMessage } from "@/lib/site-delete";
+import { cn } from "@/lib/utils";
 
 const BASE = "/api/admin/site-templates";
 
@@ -208,7 +210,7 @@ export function SiteTemplateDetail({ template, csrfToken }: { template: AdminSit
               return (
                 <TableRow key={v.id}>
                   <TableCell className="font-medium">
-                    <Link href={editHref(v.id)} className="hover:underline">{name}</Link>
+                    <Link href={editHref(v.id)} className={cn("hover:underline", FOCUS_RING)}>{name}</Link>
                     {isDefault && <Tag className="ml-2">{t.default}</Tag>}
                   </TableCell>
                   <TableCell className="hidden text-right tabular-nums sm:table-cell">

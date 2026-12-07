@@ -323,6 +323,17 @@ describe("AppTemplateDetail", () => {
     expect(cells(head)[3]).toContain("w-12 text-right");
   });
 
+  it("gives a version's link the focus ring beside the underline", () => {
+    const out = mount(detail(BOARD));
+    const links = [...out.matchAll(/<a\b[^>]*href="\/admin\/templates\/apps\/atpl_board\/edit\?version=[^"]*"[^>]*>v\d<\/a>/g)].map((x) => x[0]);
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link).toContain("hover:underline");
+      expect(link).toContain("focus-visible:outline-2");
+      expect(link).not.toContain("outline-none");
+    }
+  });
+
   it("formats the date in the browser and says so to React, since the server's time zone may differ", () => {
     const { tree } = callHooks(AppTemplateDetail, { template: detail(BOARD), usage: USAGE, csrfToken: "csrf" }, en);
     const times = els(tree).filter((e) => e.type === "time");
