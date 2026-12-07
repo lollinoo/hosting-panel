@@ -36,6 +36,7 @@ export * from "./app-stack-alerts-repository.js";
 export * from "./app-stack-tasks-repository.js";
 export * from "./domains-repository.js";
 export * from "./mail-relay-repository.js";
+export * from "./panel-branding-repository.js";
 export * from "./notifications-repository.js";
 export * from "./dns-provider-repository.js";
 export * from "./registry-logins-repository.js";
