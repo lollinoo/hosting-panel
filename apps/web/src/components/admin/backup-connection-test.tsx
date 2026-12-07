@@ -2,8 +2,9 @@
 
 import type { BackupTestResultDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Panel } from "@/components/ui/panel";
 import { useMessages } from "@/i18n/provider";
 import { backupProblemText } from "@/components/admin/backup-settings-lib";
 
@@ -27,45 +28,33 @@ export function BackupConnectionTest({
 }) {
   const t = useMessages().admin.backups;
 
+  const TestIcon = ACTION_ICON.test;
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t.testTitle}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {!configured ? (
-          <p className="text-sm text-muted-foreground">{t.testSaveFirst}</p>
-        ) : (
-          <>
-              <p className="text-sm text-muted-foreground">{t.testHelp}</p>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={onRun}
-              >
-                {testing ? t.testing : t.testButton}
-              </Button>
-              {result && (
-                <Alert
-                  variant={result.outcome === "ok" ? "default" : "destructive"}
-                  role={result.outcome === "ok" ? "status" : "alert"}
-                >
-                  <AlertDescription>
-                    {result.outcome === "ok"
-                      ? t.outcome.ok
-                      : backupProblemText(t, result.problem)}
-                  </AlertDescription>
-                </Alert>
-              )}
-              {error && (
-                <Alert variant="destructive" role="alert">
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              )}
-          </>
+    <Panel
+      title={t.testTitle}
+      actions={
+        configured ? (
+          <Button type="button" variant="outline" disabled={busy} onClick={onRun}>
+            <TestIcon aria-hidden />
+            {testing ? t.testing : t.testButton}
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className="space-y-3 px-5 py-4">
+        <p className="text-body text-muted">{configured ? t.testHelp : t.testSaveFirst}</p>
+        {configured && result && (
+          <Alert variant={result.outcome === "ok" ? "default" : "destructive"} role={result.outcome === "ok" ? "status" : "alert"}>
+            <AlertDescription>{result.outcome === "ok" ? t.outcome.ok : backupProblemText(t, result.problem)}</AlertDescription>
+          </Alert>
         )}
-      </CardContent>
-    </Card>
+        {configured && error && (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+      </div>
+    </Panel>
   );
 }

@@ -2594,7 +2594,11 @@ export const it = {
       title: "Backup",
       subtitle: "Dove e quando salvare i backup notturni dei siti.",
       keyWarning:
-        "La chiave che cifra i backup è il file /etc/hosting-panel/backup.key su questo server. Copiala subito in un posto sicuro fuori dal server: se il server va perso senza questa chiave, nessun backup potrà più essere letto, da nessuno. Anche la copia del pannello è cifrata con questa chiave: senza di essa il pannello non può essere riportato su un nuovo server. La copia del pannello contiene anche la chiave di tutte le password salvate: chi ha questo file e l'accesso allo storage può leggerle, quindi tieni il file segreto come una password.",
+        "Copia subito il file della chiave /etc/hosting-panel/backup.key in un posto sicuro fuori da questo server: senza, nessun backup potrà più essere letto.",
+      keyWarningMoreLabel: "Perché è importante",
+      keyWarningMore:
+        "Se il server va perso senza questa chiave, nessun backup potrà più essere letto, da nessuno. Anche la copia del pannello è cifrata con questa chiave: senza di essa il pannello non può essere riportato su un nuovo server. La copia del pannello contiene anche la chiave di tutte le password salvate: chi ha questo file e l'accesso allo storage può leggerle, quindi tieni il file segreto come una password.",
+      s3Title: "Destinazione S3",
       panel: {
         never: "Copia del pannello (account, siti e impostazioni): non ancora fatta. Viene fatta ogni notte dopo i backup dei siti.",
         made: 'Copia del pannello (account, siti e impostazioni): fatta il {date}. Se questo server va perso, la sezione "Il server è perso" del README spiega come riportare il pannello con questa copia.',
@@ -2616,6 +2620,19 @@ export const it = {
           "Durante la copia sul server è finito lo spazio libero su disco; viene rifatta da sola la notte successiva, quindi libera spazio sul disco prima di allora (df -h).",
       },
       state: {
+        title: "Stato",
+        siteBackups: "Backup dei siti",
+        panelCopy: "Copia del pannello",
+        pill: {
+          working: "Attivi",
+          notSetUp: "Non configurati",
+          localOnly: "Solo locale",
+          testFailed: "Test fallito",
+          made: "Fatta",
+          failed: "Non riuscita",
+          never: "Non ancora fatta",
+        },
+        notAvailableTitle: "I backup non sono disponibili qui",
         notAvailable:
           "I backup non sono disponibili su questo tipo di installazione: servono un server installato con l'installer Linux (systemd).",
         neverSetUp:
@@ -2897,6 +2914,7 @@ export const it = {
       removeCancel: "Annulla",
       removeAction: "Rimuovi",
       removed: "Destinazione rimossa.",
+      actionsFor: "Azioni per {name}",
       sitesTitle: "Stato per sito",
       sitesEmpty: "Nessun sito.",
       sitesTotal: "Ultimi backup di tutti i siti insieme: {size}.",

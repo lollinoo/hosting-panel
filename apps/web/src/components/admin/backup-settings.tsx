@@ -11,7 +11,13 @@ import type {
   BackupSettingsInput,
   BackupTestResultDto,
 } from "@hosting-panel/contracts";
+import { ArchiveX } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Facts, type Fact } from "@/components/ui/facts";
+import { Panel } from "@/components/ui/panel";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
+import { StatusPill } from "@/components/ui/status-pill";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { format } from "@/i18n";
@@ -39,6 +45,7 @@ import {
   type BackupFieldErrors,
   type BackupFormDraft,
 } from "@/components/admin/backup-settings-lib";
+import { BackupKeyNotice } from "@/components/admin/backup-key-notice";
 import { BackupConnectionTest } from "@/components/admin/backup-connection-test";
 import { BackupS3Form, ConfirmTargetChangeBody, RemoveBackupTargetBody } from "@/components/admin/backup-s3-form";
 import { BackupSiteStatus } from "@/components/admin/backup-site-status";
@@ -379,91 +386,91 @@ export function BackupSettings({
   const destinations = backupDestinationState(targets, data.configured);
   const panelDestinations = panelBackupDestinationState(targets, data.configured);
 
-  const renderStateBanner = () => {
-    if (!data.available) {
-      return (
-        <Alert variant="warning" role="alert">
-          <AlertDescription>{t.state.notAvailable}</AlertDescription>
-        </Alert>
-      );
-    }
+  // Where the backups stand, as two facts: the sites' nightly backups and the panel's own copy. Each has a pill, and the
+  // sentence that says what to do (or what happened) under it.
+  const siteFact = (): Fact => {
+    const pill = t.state.pill;
+    const label = t.state.siteBackups;
     if (destinations === "none") {
       // With the list read, a panel destination means the nightly panel copy is still made: only the sites have none.
-      return (
-        <Alert role="status">
-          <AlertDescription>{targets && panelDestinations !== "none" ? t.state.sitesNoDestination : t.state.neverSetUp}</AlertDescription>
-        </Alert>
-      );
+      return {
+        label,
+        value: <StatusPill tone="idle">{pill.notSetUp}</StatusPill>,
+        context: targets && panelDestinations !== "none" ? t.state.sitesNoDestination : t.state.neverSetUp,
+      };
     }
-    if (destinations === "localOnly") {
-      return (
-        <Alert role="status">
-          <AlertDescription>{t.state.localOnly}</AlertDescription>
-        </Alert>
-      );
-    }
+    if (destinations === "localOnly") return { label, value: <StatusPill tone="warn">{pill.localOnly}</StatusPill>, context: t.state.localOnly };
     if (data.lastTest?.outcome === "failed") {
-      return (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription className="space-y-1">
-            <p>{format(t.state.lastTestFailed, { when: formatDateTime(data.lastTest.at, locale) })}</p>
-            <p>{backupProblemText(t, data.lastTest.problem)}</p>
-          </AlertDescription>
-        </Alert>
-      );
+      return {
+        label,
+        value: <StatusPill tone="down">{pill.testFailed}</StatusPill>,
+        context: (
+          <span suppressHydrationWarning>
+            {format(t.state.lastTestFailed, { when: formatDateTime(data.lastTest.at, locale) })} {backupProblemText(t, data.lastTest.problem)}
+          </span>
+        ),
+      };
     }
-    return (
-      <Alert role="status">
-        <AlertDescription>
+    return {
+      label,
+      value: <StatusPill tone="ok">{pill.working}</StatusPill>,
+      context: (
+        <span suppressHydrationWarning>
           {format(t.state.working, {
             utc: formatUtcHour(data.scheduleHourUtc),
             local: formatLocalHour(data.scheduleHourUtc, locale),
             date: formatNightlyDate(data.lastNightlyRunOn, locale, t.state.nightlyNever),
           })}
-        </AlertDescription>
-      </Alert>
-    );
+        </span>
+      ),
+    };
   };
 
-  const renderPanelLine = () => {
+  const panelFact = (): Fact | null => {
     // The panel copy goes to whichever usable destination the panel policy names, S3 or local, with or without site backups.
-    if (!data.available || panelDestinations === "none") return null;
+    if (panelDestinations === "none") return null;
+    const pill = t.state.pill;
+    const label = t.state.panelCopy;
     const line = data.lastPanelBackup;
     if (line?.status === "failed") {
       const panelProblem = t.panelProblem as Partial<Record<BackupProblem, string>>;
-      return (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription className="space-y-1">
-            <p>{format(t.panel.failed, { date: formatDateTime(line.at, locale) })}</p>
-            <p>{panelProblem[line.problem ?? "other"] ?? backupProblemText(t, line.problem)}</p>
-          </AlertDescription>
-        </Alert>
-      );
+      return {
+        label,
+        value: <StatusPill tone="down">{pill.failed}</StatusPill>,
+        context: (
+          <span suppressHydrationWarning>
+            {`${format(t.panel.failed, { date: formatDateTime(line.at, locale) })} ${panelProblem[line.problem ?? "other"] ?? backupProblemText(t, line.problem)}`}
+          </span>
+        ),
+      };
     }
-    return (
-      <Alert role="status">
-        <AlertDescription>
+    return {
+      label,
+      value: <StatusPill tone={line ? "ok" : "idle"}>{line ? pill.made : pill.never}</StatusPill>,
+      context: (
+        <span suppressHydrationWarning>
           {line
             ? format(panelDestinations === "localOnly" ? t.panel.madeLocal : t.panel.made, { date: formatDateTime(line.at, locale) })
             : t.panel.never}
-        </AlertDescription>
-      </Alert>
-    );
+        </span>
+      ),
+    };
   };
 
   const targetChanged = isBackupTargetChanged(data, draft);
 
   return (
     <div className="space-y-6">
-      <Alert variant="destructive" role="alert">
-        <AlertDescription>{t.keyWarning}</AlertDescription>
-      </Alert>
+      <BackupKeyNotice />
 
-      {renderStateBanner()}
-      {renderPanelLine()}
+      {!data.available && <EmptyState icon={ArchiveX} title={t.state.notAvailableTitle} body={t.state.notAvailable} />}
 
       {data.available && (
         <>
+          <Panel title={t.state.title}>
+            <Facts items={[siteFact(), panelFact()].filter((x): x is Fact => x !== null)} />
+          </Panel>
+
           {error && (
             <Alert variant="destructive" role="alert">
               <AlertDescription>{error}</AlertDescription>
@@ -515,6 +522,7 @@ export function BackupSettings({
             }}
             onConfirm={handleConfirmRestore}
             texts={t.restore}
+            onCloseAutoFocus={returnFocusToRowActions}
           />
 
           <Dialog

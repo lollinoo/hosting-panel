@@ -41,6 +41,7 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itCatalog } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { siteMenus } from "./backup-menus";
 import { MAX_BFF_BODY_BYTES } from "@/lib/bff-files";
 import { formatSize } from "@/lib/file-browser";
 
@@ -156,12 +157,6 @@ function newAdminTexts(m: Messages): Array<[string, string]> {
     ["columns.size", t.columns.size],
     ...NEW_PROBLEMS.map((p): [string, string] => [`problem.${p}`, t.problem[p]]),
   ];
-}
-
-// Matches a <button> carrying the aria-label and the disabled attribute in any order.
-function disabledButton(label: string): RegExp {
-  const l = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`<button(?=[^>]*aria-label="${l}")(?=[^>]*disabled="")[^>]*>`);
 }
 
 describe("QA M3c web: admin restore BFF route", () => {
@@ -281,7 +276,8 @@ describe("QA M3c web: page logic", () => {
       const failed = format(m.admin.backups.panel.failed, { date: formatDateTime(AT, locale) });
       for (const problem of ["interrupted", "other", "repository_locked", "timeout", "files_unreadable", "no_space"] as const) {
         const html = renderPage(m, settings({ lastPanelBackup: { at: AT, status: "failed", problem } }), []);
-        const text = html.split(`${failed}</p><p>`)[1]?.split("</p>")[0] ?? "";
+        // The sentence about the problem follows the failed sentence in the same line of the status panel.
+        const text = html.split(`${failed} `)[1]?.split("</span>")[0] ?? "";
         expect(text.length, `${locale} ${problem}`).toBeGreaterThan(20);
         expect(text, `${locale} ${problem}`).not.toMatch(rules[locale].banned);
         expect(text, `${locale} ${problem}`).toMatch(rules[locale].again);
@@ -290,10 +286,11 @@ describe("QA M3c web: page logic", () => {
   });
 
   it("the key warning says the key also opens every stored password with the storage access", () => {
-    expect(en.admin.backups.keyWarning).toMatch(/all stored passwords/i);
-    expect(en.admin.backups.keyWarning).toMatch(/as secret as a password/i);
-    expect(itCatalog.admin.backups.keyWarning).toMatch(/tutte le password salvate/i);
-    expect(itCatalog.admin.backups.keyWarning).toMatch(/segreto come una password/i);
+    // It is the longer text under the notice's "Why it matters": the notice itself is the sentence about the file.
+    expect(en.admin.backups.keyWarningMore).toMatch(/all stored passwords/i);
+    expect(en.admin.backups.keyWarningMore).toMatch(/as secret as a password/i);
+    expect(itCatalog.admin.backups.keyWarningMore).toMatch(/tutte le password salvate/i);
+    expect(itCatalog.admin.backups.keyWarningMore).toMatch(/segreto come una password/i);
   });
 
   it("the four new problems have texts in both languages wherever problems are shown, each with a next step", () => {
@@ -357,22 +354,29 @@ describe("QA M3c web: page logic", () => {
     }
   });
 
-  it("restore button only with a succeeded copy; disabled while a backup or a restore runs", () => {
+  it("restore only with a succeeded copy; disabled while a backup or a restore runs", () => {
     const t = en.admin.backups;
-    const label = (n: string) => `${t.restore.button} ${n}`;
-    const html = renderPage(en, settings(), [
-      row({ siteId: "a", siteName: "QA Ready" }),
-      row({ siteId: "b", siteName: "QA None", lastSuccessAt: null, lastSuccessBackupId: null, lastSuccessSizeBytes: null, lastStatus: null }),
-      row({ siteId: "c", siteName: "QA Failed Only", lastSuccessAt: null, lastSuccessBackupId: null, lastStatus: "failed", problem: "unreachable" }),
-      row({ siteId: "d", siteName: "QA Backing", lastStatus: "running", runningOperationId: "op_1" }),
-      row({ siteId: "e", siteName: "QA Restoring", lastRestore: restore("running") }),
-    ]);
-    expect(html).toContain(`aria-label="${label("QA Ready")}"`);
-    expect(html).not.toMatch(disabledButton(label("QA Ready")));
-    expect(html).not.toContain(`aria-label="${label("QA None")}"`);
-    expect(html).not.toContain(`aria-label="${label("QA Failed Only")}"`);
-    expect(html).toMatch(disabledButton(label("QA Backing")));
-    expect(html).toMatch(disabledButton(label("QA Restoring")));
+    const menus = siteMenus(
+      {
+        csrfToken: CSRF,
+        initial: settings(),
+        sites: [
+          row({ siteId: "a", siteName: "QA Ready" }),
+          row({ siteId: "b", siteName: "QA None", lastSuccessAt: null, lastSuccessBackupId: null, lastSuccessSizeBytes: null, lastStatus: null }),
+          row({ siteId: "c", siteName: "QA Failed Only", lastSuccessAt: null, lastSuccessBackupId: null, lastStatus: "failed", problem: "unreachable" }),
+          row({ siteId: "d", siteName: "QA Backing", lastStatus: "running", runningOperationId: "op_1" }),
+          row({ siteId: "e", siteName: "QA Restoring", lastRestore: restore("running") }),
+        ],
+      },
+      en,
+    );
+    const menu = (name: string) => menus.find((m) => m.who === format(t.actionsFor, { name }))!;
+    expect(menu("QA Ready").entries).toContain(`${t.restore.button}!`);
+    expect(menu("QA Ready").disabled).not.toContain(t.restore.button);
+    expect(menu("QA None").entries.join()).not.toContain(t.restore.button);
+    expect(menu("QA Failed Only").entries.join()).not.toContain(t.restore.button);
+    expect(menu("QA Backing").disabled).toContain(t.restore.button);
+    expect(menu("QA Restoring").disabled).toContain(t.restore.button);
   });
 
   it("the restore request carries the row's backupId and the site's kept key (issue #303); the form guards double clicks (source check)", () => {

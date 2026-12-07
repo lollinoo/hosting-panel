@@ -22,7 +22,7 @@ import {
 } from "@hosting-panel/contracts";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
-import type { Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 
 const fetchUpstream = vi.fn();
@@ -48,6 +48,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { BackupSettings } from "@/components/admin/backup-settings";
+import { siteMenus } from "./backup-menus";
 import { BackupPolicyForm, policyPatch, toggleTarget } from "@/components/admin/backup-policy";
 import { SiteBackups, backupErrorText } from "@/components/customer/site-backups";
 import { bothChoiceIds, statusView } from "@/lib/backup-copies";
@@ -255,8 +256,11 @@ describe("partial without colour: admin sites list", () => {
     });
 
     it(`[${locale}] the admin list keeps a restore action for a partial row that has a good copy`, () => {
-      const out = html(locale, createElement(BackupSettings, { csrfToken: "csrf", initial: settings(), sites: [siteRow({ lastStatus: "partial", problem: "unreachable" })] }));
-      expect(out).toContain(`aria-label="${MSGS[locale].admin.backups.restore.button} Alpha"`);
+      const t = MSGS[locale].admin.backups;
+      const [menu] = siteMenus({ csrfToken: "csrf", initial: settings(), sites: [siteRow({ lastStatus: "partial", problem: "unreachable" })] }, MSGS[locale]);
+      expect(menu!.who).toBe(format(t.actionsFor, { name: "Alpha" }));
+      expect(menu!.entries).toContain(`${t.restore.button}!`);
+      expect(menu!.disabled).not.toContain(t.restore.button);
     });
   }
 });

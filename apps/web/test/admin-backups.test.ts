@@ -64,6 +64,10 @@ import { RestoreBackupForm } from "@/components/customer/restore-backup-dialog";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { formatDate, formatSize } from "@/lib/file-browser";
 import { Dialog } from "@/components/ui/dialog";
+import { Facts } from "@/components/ui/facts";
+import { TableCell } from "@/components/ui/table";
+import { els, mountWithHooks, textOf } from "./hook-runtime";
+import { siteMenus, siteStatusTree } from "./backup-menus";
 
 const wrap = (m: Messages, child: React.ReactElement) =>
   createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: child });
@@ -274,6 +278,29 @@ describe("admin backups page and component states (d, e, f)", () => {
     }
   });
 
+  it("(d2) the key is one notice, shown once at the top with the rest of it folded, and the page opens on no alert", () => {
+    const states: BackupSettingsDto[] = [
+      makeSettings({ available: false, configured: false, lastTest: null }),
+      makeSettings({ available: true, configured: false, endpoint: null, region: null, bucket: null, prefix: "", accessKeyId: null, secretAccessKeySet: false, lastTest: null }),
+      makeSettings({ available: true, configured: true, lastTest: { outcome: "failed", problem: "auth_failed", at: "2026-11-14T10:00:00Z" } }),
+      makeSettings({ available: true, configured: true, lastTest: null, lastPanelBackup: { at: "2026-11-14T02:30:00Z", status: "failed", problem: "panel_dump_failed" } }),
+    ];
+    for (const m of [en, itMsgs]) {
+      const t = m.admin.backups;
+      for (const dto of states) {
+        const html = decodeHtml(renderToStaticMarkup(wrap(m, createElement(BackupSettings, { csrfToken: "csrf", initial: dto, sites: [makeSiteRow()] }))));
+        expect(html.split(t.keyWarning)).toHaveLength(2);
+        expect(html.split(t.keyWarningMore)).toHaveLength(2);
+        // The notice is the first thing on the page, and what follows its sentence is a closed disclosure.
+        expect(html.indexOf(t.keyWarning)).toBeLessThan(html.indexOf("<form") === -1 ? Infinity : html.indexOf("<form"));
+        expect(html).toMatch(/<details>|<details class="[^"]*">/);
+        expect(html).not.toMatch(/<details[^>]*\sopen/);
+        expect(html).toContain(t.keyWarningMoreLabel);
+        expect(html).not.toContain('role="alert"');
+      }
+    }
+  });
+
   it("(e) renders each state text and hides form, test, remove and table when available:false", () => {
     const notAvailHtml = decodeHtml(
       renderToStaticMarkup(
@@ -293,6 +320,22 @@ describe("admin backups page and component states (d, e, f)", () => {
     expect(notAvailHtml).not.toContain(en.admin.backups.testButton);
     expect(notAvailHtml).not.toContain(en.admin.backups.removeButton);
     expect(notAvailHtml).not.toContain("Hotel Bella Vista");
+
+    // "Not available" is the whole page body: it takes the place of the sections instead of standing above them.
+    for (const m of [en, itMsgs]) {
+      const t = m.admin.backups;
+      const html = decodeHtml(
+        renderToStaticMarkup(
+          wrap(m, createElement(BackupSettings, { csrfToken: "csrf", initial: makeSettings({ available: false, configured: false }), sites: [makeSiteRow()], targets: [] })),
+        ),
+      );
+      expect(html).toContain(t.state.notAvailableTitle);
+      expect(html).toContain(t.state.notAvailable);
+      for (const heading of [t.state.title, t.s3Title, t.sitesTitle]) expect(html).not.toContain(heading);
+      // Beside the key notice, nothing in it is an alert.
+      expect(html).not.toContain('role="alert"');
+      expect(html.split(t.keyWarning)).toHaveLength(2);
+    }
 
     const neverSetUpHtml = decodeHtml(
       renderToStaticMarkup(
@@ -453,8 +496,15 @@ describe("admin backups page and component states (d, e, f)", () => {
     expect(html).toContain(en.admin.backups.siteState.running);
     expect(html).toContain(en.admin.backups.siteState.never);
     expect(html).toContain(en.admin.backups.problem.no_space);
-    expect(html).toContain(en.admin.backups.retry);
-    expect(html).toContain(en.admin.backups.runNow);
+    // Each row's actions are in its menu: a failed site offers Retry where the others offer Back up.
+    const menus = siteMenus({ csrfToken: "csrf", initial: makeSettings(), sites }, en);
+    expect(menus.map((m) => m.who)).toEqual(sites.map((s) => format(en.admin.backups.actionsFor, { name: s.siteName })));
+    expect(menus.map((m) => m.entries[0])).toEqual([
+      en.admin.backups.runNow,
+      en.admin.backups.retry,
+      en.admin.backups.runNow,
+      en.admin.backups.runNow,
+    ]);
 
     const loadFailedHtml = decodeHtml(
       renderToStaticMarkup(
@@ -489,17 +539,21 @@ describe("admin backups page and component states (d, e, f)", () => {
       });
     const page = (m: Messages, settings: BackupSettingsDto, targets: AdminBackupTargetDto[] | null, sites = [makeSiteRow()]) =>
       decodeHtml(renderToStaticMarkup(wrap(m, createElement(BackupSettings, { csrfToken: "csrf", initial: settings, sites, targets }))));
-    const button = (html: string, needle: string) =>
-      (html.match(/<button[^>]*>[\s\S]*?<\/button>/g) ?? []).find((b) => b.includes(needle)) ?? "";
-    const backUp = (html: string, m: Messages = en) => button(html, `>${m.admin.backups.runNow}<`);
-    const restore = (html: string, m: Messages = en) => button(html, `aria-label="${m.admin.backups.restore.button} Hotel Bella Vista"`);
+    // The row's two actions live in its menu, which is not in the markup until it opens: read them from the menu itself.
+    const offer = (word: string, m: Messages, settings: BackupSettingsDto, targets: AdminBackupTargetDto[] | null) => {
+      const menu = siteMenus({ csrfToken: "csrf", initial: settings, sites: [makeSiteRow()], targets }, m)[0]!;
+      const entry = menu.entries.map((e) => e.replace(/!$/, "")).includes(word);
+      return !entry ? "absent" : menu.disabled.includes(word) ? "disabled" : "offered";
+    };
+    const backUp = (m: Messages, settings: BackupSettingsDto, targets: AdminBackupTargetDto[] | null) =>
+      offer(m.admin.backups.runNow, m, settings, targets);
+    const restore = (m: Messages, settings: BackupSettingsDto, targets: AdminBackupTargetDto[] | null) =>
+      offer(m.admin.backups.restore.button, m, settings, targets);
 
     it("offers Back up and Restore and says the copies stay on this server when only a local destination is live", () => {
       const out = page(en, noS3(), [LOCAL]);
-      expect(backUp(out)).not.toBe("");
-      expect(backUp(out)).not.toContain('disabled=""');
-      expect(restore(out)).not.toBe("");
-      expect(restore(out)).not.toContain('disabled=""');
+      expect(backUp(en, noS3(), [LOCAL])).toBe("offered");
+      expect(restore(en, noS3(), [LOCAL])).toBe("offered");
       expect(out).toContain(en.admin.backups.state.localOnly);
       expect(out).not.toContain(en.admin.backups.state.neverSetUp);
       // The S3 form and its test card stay as they are: nothing to test or remove yet.
@@ -509,9 +563,8 @@ describe("admin backups page and component states (d, e, f)", () => {
       const itOut = page(itMsgs, noS3(), [LOCAL]);
       expect(itOut).toContain(itMsgs.admin.backups.state.localOnly);
       expect(itOut).not.toContain(itMsgs.admin.backups.state.neverSetUp);
-      expect(backUp(itOut, itMsgs)).not.toBe("");
-      expect(backUp(itOut, itMsgs)).not.toContain('disabled=""');
-      expect(restore(itOut, itMsgs)).not.toContain('disabled=""');
+      expect(backUp(itMsgs, noS3(), [LOCAL])).toBe("offered");
+      expect(restore(itMsgs, noS3(), [LOCAL])).toBe("offered");
     });
 
     it("keeps the banner and a disabled Back up when no destination of any kind is live, but still offers Restore", () => {
@@ -521,8 +574,8 @@ describe("admin backups page and component states (d, e, f)", () => {
         const out = page(en, noS3(), targets);
         expect(out).toContain(en.admin.backups.state.neverSetUp);
         expect(out).not.toContain(en.admin.backups.state.localOnly);
-        expect(backUp(out)).toContain('disabled=""');
-        expect(restore(out)).not.toContain('disabled=""');
+        expect(backUp(en, noS3(), targets)).toBe("disabled");
+        expect(restore(en, noS3(), targets)).toBe("offered");
       }
     });
 
@@ -531,7 +584,7 @@ describe("admin backups page and component states (d, e, f)", () => {
       expect(out).not.toContain(en.admin.backups.state.localOnly);
       expect(out).not.toContain(en.admin.backups.state.neverSetUp);
       expect(out).toContain(en.admin.backups.state.working.split("{")[0]);
-      expect(backUp(out)).not.toContain('disabled=""');
+      expect(backUp(en, makeSettings(), [S3, LOCAL])).toBe("offered");
     });
 
     it("keeps today's reading of the S3 settings when the destination list could not be read", () => {
@@ -598,8 +651,9 @@ describe("admin backups page and component states (d, e, f)", () => {
           expect(out, label).not.toContain(format(t.panel.made, { date }));
           expect(out, label).not.toContain(format(t.panel.madeLocal, { date }));
           expect(out, label).not.toContain(t.panel.never);
-          expect(backUp(out, m), label).toContain('disabled=""');
-          expect(restore(out, m), label).not.toContain('disabled=""');
+          const lastPanel = { ...settings, lastPanelBackup: { at, status: "succeeded" as const, problem: null } };
+          expect(backUp(m, lastPanel, targets), label).toBe("disabled");
+          expect(restore(m, lastPanel, targets), label).toBe("offered");
         }
       }
     });
@@ -625,8 +679,9 @@ describe("admin backups page and component states (d, e, f)", () => {
           expect(out, label).not.toContain(t.state.working.split("{")[0]);
           expect(out, label).toContain(format(t.panel[line], { date }));
           // Back up stays gated by the sites' destinations; Restore does not need one.
-          expect(backUp(out, m), label).toContain('disabled=""');
-          expect(restore(out, m), label).not.toContain('disabled=""');
+          const lastPanel = { ...settings, lastPanelBackup: { at, status: "succeeded" as const, problem: null } };
+          expect(backUp(m, lastPanel, targets), label).toBe("disabled");
+          expect(restore(m, lastPanel, targets), label).toBe("offered");
           // The panel line without a copy yet.
           expect(page(m, settings, targets), label).toContain(t.panel.never);
         }
@@ -657,7 +712,7 @@ describe("admin backups page and component states (d, e, f)", () => {
       const out = page(en, noS3(), [forSite(LOCAL)]);
       expect(out).toContain(en.admin.backups.state.localOnly);
       expect(out).not.toContain(en.admin.backups.state.neverSetUp);
-      expect(backUp(out)).not.toContain('disabled=""');
+      expect(backUp(en, noS3(), [forSite(LOCAL)])).toBe("offered");
       // The site policy alone says nothing about the panel copy.
       expect(out).not.toContain(en.admin.backups.panel.never);
       expect(page(en, noS3(), [LOCAL_PANEL])).toContain(en.admin.backups.panel.never);
@@ -941,8 +996,9 @@ describe("panel copy line, storage figures and the administrator's restore (C1)"
         expect(html).not.toContain(format(t.panel.made, { date: formatDateTime(at, locale) }));
       }
     }
-    expect(en.admin.backups.keyWarning).toMatch(/panel's own copy/);
-    expect(itMsgs.admin.backups.keyWarning).toMatch(/copia del pannello/);
+    // The rest of the warning is under "Why it matters", for the people who want it.
+    expect(en.admin.backups.keyWarningMore).toMatch(/panel's own copy/);
+    expect(itMsgs.admin.backups.keyWarningMore).toMatch(/copia del pannello/);
   });
 
   it("figures: size column per site (dash without a copy) and the total above the table", () => {
@@ -960,14 +1016,46 @@ describe("panel copy line, storage figures and the administrator's restore (C1)"
     }
   });
 
+  it("the cells that hold a date set suppressHydrationWarning, as the server and the browser do not read the clock alike", () => {
+    const sites = [makeSiteRow({ siteId: "s1", siteName: "Alpha", lastSuccessAt: "2026-11-14T02:05:00Z", lastAttemptAt: "2026-11-15T03:10:00Z" })];
+    const cells = els(siteStatusTree({ csrfToken: "csrf", initial: makeSettings(), sites }, en)).filter((e) => e.type === TableCell);
+    for (const iso of ["2026-11-14T02:05:00Z", "2026-11-15T03:10:00Z"]) {
+      const when = formatDateTime(iso, "en");
+      const cell = cells.find((c) => textOf(c) === when);
+      expect(cell, when).toBeDefined();
+      expect(cell!.props.suppressHydrationWarning, when).toBe(true);
+    }
+  });
+
+  const withPanelPolicy = (t: AdminBackupTargetDto): AdminBackupTargetDto => ({ ...t, usage: { ...t.usage, policies: ["default_site", "panel"] } });
+
+  it("the status panel's lines that hold a date or an hour set suppressHydrationWarning too", () => {
+    const page = mountWithHooks(
+      BackupSettings as (p: object) => never,
+      { csrfToken: "csrf", initial: makeSettings({ lastPanelBackup: { at, status: "succeeded", problem: null } }), sites: [], targets: [withPanelPolicy(makeTarget({ id: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", kind: "s3" }))] },
+      en,
+    );
+    const facts = els(page.tree).filter((e) => e.type === Facts);
+    page.unmount();
+    expect(facts).toHaveLength(1);
+    const items = facts[0]!.props.items as { label: string; context?: { props: Record<string, unknown> } }[];
+    expect(items.length).toBeGreaterThanOrEqual(2);
+    for (const item of items) expect(item.context?.props.suppressHydrationWarning, item.label).toBe(true);
+  });
+
   it("restore button only for a site with a succeeded copy, named with the site, disabled while the site is busy", () => {
     const t = en.admin.backups;
-    const html = render(en, makeSettings(), [
+    const rows = [
       makeSiteRow({ siteId: "s1", siteName: "Alpha", lastSuccessBackupId: `bkp_${"1".repeat(32)}` }),
       makeSiteRow({ siteId: "s2", siteName: "Beta", lastSuccessAt: null, lastStatus: null }),
-    ]);
-    expect(html).toContain(`aria-label="${t.restore.button} Alpha"`);
-    expect(html).not.toContain(`aria-label="${t.restore.button} Beta"`);
+    ];
+    const html = render(en, makeSettings(), rows);
+    const [alpha, beta] = siteMenus({ csrfToken: "csrf", initial: makeSettings(), sites: rows }, en);
+    expect(alpha!.who).toBe(format(t.actionsFor, { name: "Alpha" }));
+    // Restore comes last, after a separator, as the one action that overwrites what the site holds.
+    expect(alpha!.entries).toEqual([t.runNow, "--", `${t.restore.button}!`]);
+    expect(beta!.entries).toEqual([t.runNow]);
+    expect(html).not.toContain(t.restore.button);
 
     const busy = render(en, makeSettings(), [
       makeSiteRow({
@@ -975,7 +1063,20 @@ describe("panel copy line, storage figures and the administrator's restore (C1)"
         lastRestore: { backupId: "bkp_1", backupStartedAt: at, status: "running", finishedAt: null, problem: null },
       }),
     ]);
-    expect(busy).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*aria-label="${t.restore.button} Alpha"|<button[^>]*aria-label="${t.restore.button} Alpha"[^>]*disabled=""`));
+    const [busyMenu] = siteMenus(
+      {
+        csrfToken: "csrf",
+        initial: makeSettings(),
+        sites: [
+          makeSiteRow({
+            siteName: "Alpha",
+            lastRestore: { backupId: "bkp_1", backupStartedAt: at, status: "running", finishedAt: null, problem: null },
+          }),
+        ],
+      },
+      en,
+    );
+    expect(busyMenu!.disabled).toEqual([t.runNow, t.restore.button]);
     expect(busy).toContain(format(t.restore.running, { date: formatDateTime(at, "en") }));
   });
 

@@ -2569,7 +2569,11 @@ export const en: Messages = {
       title: "Backups",
       subtitle: "Where and when to store the sites' nightly backups.",
       keyWarning:
-        "The key that encrypts backups is the file /etc/hosting-panel/backup.key on this server. Copy it somewhere safe off this server now: if the server is lost without this key, no backup can ever be read again, by anyone. The panel's own copy is encrypted with the same key: without it, the panel cannot be brought back on a new server either. The panel's copy also holds the key of all stored passwords: whoever has this key file and access to the storage can read them, so keep the file as secret as a password.",
+        "Copy the key file /etc/hosting-panel/backup.key to a safe place off this server now: without it, no backup can be read again.",
+      keyWarningMoreLabel: "Why it matters",
+      keyWarningMore:
+        "If the server is lost without this key, no backup can ever be read again, by anyone. The panel's own copy is encrypted with the same key: without it, the panel cannot be brought back on a new server either. The panel's copy also holds the key of all stored passwords: whoever has this key file and access to the storage can read them, so keep the file as secret as a password.",
+      s3Title: "S3 destination",
       panel: {
         never: "Copy of the panel (accounts, sites and settings): not made yet. It is made every night after the sites' backups.",
         made: 'Copy of the panel (accounts, sites and settings): made {date}. If this server is lost, the README section "The server is lost" explains how to bring the panel back with it.',
@@ -2591,6 +2595,19 @@ export const en: Messages = {
           "The server ran out of free disk space while making the copy; it is made again by itself next night, so free up disk space before then (df -h).",
       },
       state: {
+        title: "Status",
+        siteBackups: "Site backups",
+        panelCopy: "Panel copy",
+        pill: {
+          working: "Working",
+          notSetUp: "Not set up",
+          localOnly: "Local only",
+          testFailed: "Test failed",
+          made: "Made",
+          failed: "Failed",
+          never: "Not made yet",
+        },
+        notAvailableTitle: "Backups are not available here",
         notAvailable:
           "Backups are not available on this kind of install: they need a server installed with the Linux (systemd) installer.",
         neverSetUp:
@@ -2869,6 +2886,7 @@ export const en: Messages = {
       removeCancel: "Cancel",
       removeAction: "Remove",
       removed: "Destination removed.",
+      actionsFor: "Actions for {name}",
       sitesTitle: "Status per site",
       sitesEmpty: "No sites.",
       sitesTotal: "Newest backups of all sites together: {size}.",

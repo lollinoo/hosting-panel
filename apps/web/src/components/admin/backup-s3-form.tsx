@@ -2,11 +2,13 @@
 
 import type { BackupSettingsDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import {
@@ -98,6 +100,7 @@ export function BackupS3Form({
 }) {
   const t = useMessages().admin.backups;
   const locale = useLocale();
+  const DeleteIcon = ACTION_ICON.delete;
 
   const fieldErrorNode = (key: BackupFieldKey) => {
     const msgKey = fieldErrors[key];
@@ -105,16 +108,26 @@ export function BackupS3Form({
     const text = backupFieldText(t, msgKey);
     if (!text) return null;
     return (
-      <p id={`backup-${key}-err`} className="text-sm text-destructive">
+      <p id={`backup-${key}-err`} className="text-caption text-down">
         {text}
       </p>
     );
   };
 
   return (
-    <Card>
-      <CardContent className="pt-6">
-        <form className="space-y-4" onSubmit={onSubmit} noValidate>
+    <Panel
+      title={t.s3Title}
+      actions={
+        data.configured ? (
+          <Button type="button" variant="outline" disabled={busy !== null} onClick={onRemove}>
+            <DeleteIcon aria-hidden />
+            {t.removeButton}
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className="px-5 py-4">
+        <form className="max-w-2xl space-y-4" onSubmit={onSubmit} noValidate>
           <div className="space-y-1.5">
             <Label htmlFor="backup-endpoint">{t.endpoint}</Label>
             <Input
@@ -129,7 +142,7 @@ export function BackupS3Form({
                   : "backup-endpoint-hint"
               }
             />
-            <p id="backup-endpoint-hint" className="text-xs text-muted-foreground">
+            <p id="backup-endpoint-hint" className="text-caption text-muted">
               {t.endpointHint}
             </p>
             {fieldErrorNode("endpoint")}
@@ -149,7 +162,7 @@ export function BackupS3Form({
                   : "backup-region-hint"
               }
             />
-            <p id="backup-region-hint" className="text-xs text-muted-foreground">
+            <p id="backup-region-hint" className="text-caption text-muted">
               {t.regionHint}
             </p>
             {fieldErrorNode("region")}
@@ -182,7 +195,7 @@ export function BackupS3Form({
                   : "backup-prefix-hint"
               }
             />
-            <p id="backup-prefix-hint" className="text-xs text-muted-foreground">
+            <p id="backup-prefix-hint" className="text-caption text-muted">
               {t.prefixHint}
             </p>
             {fieldErrorNode("prefix")}
@@ -217,7 +230,7 @@ export function BackupS3Form({
                   : "backup-secret-hint"
               }
             />
-            <p id="backup-secret-hint" className="text-xs text-muted-foreground">
+            <p id="backup-secret-hint" className="text-caption text-muted">
               {format(t.secretIs, {
                 state: data.secretAccessKeySet ? t.secretSet : t.secretNotSet,
               })}
@@ -227,15 +240,15 @@ export function BackupS3Form({
 
           <div className="space-y-1.5">
             <Label htmlFor="backup-hour">{t.hour}</Label>
-            <select
+            <NativeSelect
               id="backup-hour"
+              wrapperClassName="max-w-md"
               value={draft.scheduleHourUtc}
               onChange={(e) => onChange({ scheduleHourUtc: Number(e.target.value) })}
               aria-invalid={!!fieldErrors.scheduleHourUtc}
               aria-describedby={
                 fieldErrors.scheduleHourUtc ? "backup-scheduleHourUtc-err" : undefined
               }
-              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
             >
               {Array.from({ length: 24 }, (_, hour) => (
                 <option key={hour} value={hour}>
@@ -245,7 +258,7 @@ export function BackupS3Form({
                   })}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
             {fieldErrorNode("scheduleHourUtc")}
           </div>
 
@@ -266,7 +279,7 @@ export function BackupS3Form({
                   : "backup-retention-hint"
               }
             />
-            <p id="backup-retention-hint" className="text-xs text-muted-foreground">
+            <p id="backup-retention-hint" className="text-caption text-muted">
               {t.retentionHint}
             </p>
             {fieldErrorNode("retentionDays")}
@@ -278,23 +291,13 @@ export function BackupS3Form({
             </Alert>
           )}
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex justify-end">
             <Button type="submit" disabled={busy !== null}>
               {busy === "save" ? t.saving : t.save}
             </Button>
-            {data.configured && (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy !== null}
-                onClick={onRemove}
-              >
-                {t.removeButton}
-              </Button>
-            )}
           </div>
         </form>
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }

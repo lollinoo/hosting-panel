@@ -41,6 +41,7 @@ vi.mock("next/navigation", () => ({
 
 import { en } from "@/i18n/en";
 import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
@@ -167,6 +168,9 @@ type Props = { onClick?: () => unknown; onChange?: (e: unknown) => void; onConfi
 const props = (e: ReactElement) => e.props as Props;
 const click = async (e: ReactElement) => void (await props(e).onClick!());
 const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && props(e).children === text);
+/** The items of a row's menu are not buttons until the menu opens: a choice is the item's `onSelect`. */
+const menuItems = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === RowActionsItem && props(e).children === text);
+const choose = async (e: ReactElement) => void (await (e.props as { onSelect: () => unknown }).onSelect());
 
 describe("the site backups page keeps one Idempotency-Key per action until it is answered (issue #303)", () => {
   const t = en.site.backups;
@@ -323,11 +327,11 @@ describe("the backup settings page keeps one Idempotency-Key per action until it
   };
   const run = async (s: ReturnType<typeof page>, row: number) => {
     s.reload();
-    await click(buttons(s.run(), t.runNow)[row]!);
+    await choose(menuItems(s.run(), t.runNow)[row]!);
   };
   const restore = async (s: ReturnType<typeof page>, row: number, confirmName: string) => {
     s.reload();
-    await click(buttons(s.run(), t.restore.button)[row]!);
+    await choose(menuItems(s.run(), t.restore.button)[row]!);
     await props(s.run().find((e) => e.type === RestoreBackupDialog)!).onConfirm!(confirmName);
   };
 
