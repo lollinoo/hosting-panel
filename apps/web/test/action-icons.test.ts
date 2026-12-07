@@ -14,7 +14,7 @@ const VERBS = [
   "copy", "download", "upload", "import", "backup", "restore",
   "logs", "terminal", "files", "database", "domain", "certificate",
   "password", "twoFactor", "disable", "enable", "owner", "limit", "block", "unblock",
-  "search", "filter", "clear", "test",
+  "details", "search", "filter", "clear", "test",
 ];
 
 describe("ACTION_ICON", () => {
