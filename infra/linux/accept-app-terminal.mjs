@@ -49,9 +49,12 @@ const t0 = performance.now();
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 const exists = (p) => stat(p).then(() => true, () => false);
-const DIST = ["apps/docker-executor/dist/index.js", "packages/policy-engine/dist/index.js", "packages/contracts/dist/index.js"].map((p) =>
-  path.resolve(repoRoot, p),
-);
+const DIST = [
+  "apps/docker-executor/dist/index.js",
+  "packages/policy-engine/dist/index.js",
+  "packages/contracts/dist/index.js",
+  "apps/docker-executor/dist/terminal-prompt.js",
+].map((p) => path.resolve(repoRoot, p));
 const missingDist = [];
 for (const file of DIST) if (!(await exists(file))) missingDist.push(path.relative(repoRoot, file));
 if (missingDist.length > 0) {
@@ -59,7 +62,7 @@ if (missingDist.length > 0) {
   console.log("RESULT 0/1 passed in 0.0s");
   process.exit(1);
 }
-const [executor, policy, contracts] = await Promise.all(DIST.map((file) => import(pathToFileURL(file).href)));
+const [executor, policy, contracts, promptModule] = await Promise.all(DIST.map((file) => import(pathToFileURL(file).href)));
 const {
   APP_STACK_LABELS,
   APP_STACK_TERMINAL_KILL_SCRIPT,
@@ -71,6 +74,7 @@ const {
   appStackVolumeName,
 } = executor;
 const { compileAppStackPlan } = policy;
+const { renderTerminalPrompt, terminalPrompt } = promptModule;
 const { APP_BUILT_IN_TEMPLATES, ApprovedStackPlanSchema } = contracts;
 
 /** Everything this process writes to its output, kept to prove that nothing of a session is ever printed. */
@@ -228,11 +232,23 @@ const identity = (text) =>
 const IDENTITY = "grep -E '^(Uid|Gid|Groups|Cap|NoNewPrivs)' /proc/self/status";
 
 // ---- sessions ----
-/** The prompt the product sets (PS1=$PWD $ ) in the image's working directory. */
-const PROMPT = "/data $ ";
-/** The image's shell asks the terminal where the cursor is after each prompt. */
-const ASK = "\x1b[6n";
-const atPrompt = (out) => (out.endsWith(ASK) ? out.slice(0, -ASK.length) : out).endsWith(PROMPT);
+/** The text of a stream without its escape sequences and without the \x01 and \x02 BusyBox's shell prints around a colour. */
+function stripped(out) {
+  return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x01\x02]/g, "");
+}
+/** What the page sends as `promptName` for a component (the name of the application and the component). */
+const PROMPT_NAME = "web.swarmtest";
+/** The text of the prompt the product sets (ADR-0046) in the image's working directory, the colours taken away. */
+const PROMPT = stripped(renderTerminalPrompt(null, PROMPT_NAME, "/data"));
+/** The colours of the prompt: the name in green and the folder in blue. */
+const GREEN = "\x1b[32m";
+const BLUE = "\x1b[34m";
+/** The image's shell asks the terminal where the cursor is after each prompt (ESC[6n): `stripped` takes it away too. */
+const atPrompt = (out) => {
+  if (!stripped(out).endsWith(PROMPT)) return false;
+  const green = out.lastIndexOf(GREEN);
+  return green !== -1 && out.indexOf(BLUE, green) !== -1;
+};
 const sid = () => `term_${randomBytes(16).toString("hex")}`;
 const state = (id = sid()) => ({ id, cursor: 0, out: "" });
 /** Reads until done(output) or the session's end (returned); only reads keep a session from idling. */
@@ -257,7 +273,7 @@ async function type(a, s, line, timeoutMs = 15_000) {
   return fresh(s.out);
 }
 const openIn = (a, s, stackId, componentKey, organizationId = OWNER.get(stackId)) =>
-  a.openAppStackTerminal({ sessionId: s.id, stackId, organizationId, componentKey });
+  a.openAppStackTerminal({ sessionId: s.id, stackId, organizationId, componentKey, promptName: PROMPT_NAME });
 /** Opens a session, waits for the first prompt, runs fn and closes whatever happened. */
 async function withSession(a, stackId, componentKey, fn) {
   const s = state();
@@ -330,7 +346,7 @@ function execForm(body) {
   if (same(cmd, ["/bin/sh"])) {
     const env = Array.isArray(body.Env) ? body.Env : [];
     const exact =
-      env.length === 3 && env[0] === "TERM=dumb" && env[1] === "PS1=$PWD $ " && /^HP_TERMINAL_SESSION=term_[0-9a-f]{32}$/.test(String(env[2]));
+      env.length === 3 && env[0] === "TERM=xterm" && env[1] === `PS1=${terminalPrompt(null, PROMPT_NAME)}` && /^HP_TERMINAL_SESSION=term_[0-9a-f]{32}$/.test(String(env[2]));
     return exact && body.Tty === true && same(body.ConsoleSize, [24, 80]) ? "shell" : null;
   }
   const kill =
@@ -805,7 +821,7 @@ async function main() {
       const hardened = { Image: SEED_IMAGE, HostConfig: { CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges:true"], ReadonlyRootfs: true, NetworkMode: ownNet } };
       const createWith = (hostConfig, extra = {}) => JSON.stringify({ ...hardened, ...extra, HostConfig: { ...hardened.HostConfig, ...hostConfig } });
       const netBody = (name, role, extra = {}) => JSON.stringify({ Name: name, Driver: "bridge", Internal: true, Labels: { [ROLE_LABEL]: role }, ...extra });
-      const shellEnv = ["TERM=dumb", "PS1=$PWD $ ", `HP_TERMINAL_SESSION=${sid()}`];
+      const shellEnv = ["TERM=xterm", `PS1=${terminalPrompt(null, PROMPT_NAME)}`, `HP_TERMINAL_SESSION=${sid()}`];
       const attach = { AttachStdin: true, AttachStdout: true, AttachStderr: true };
       const shellForm = (over = {}) => JSON.stringify({ Cmd: ["/bin/sh"], Env: shellEnv, ...attach, Tty: true, ConsoleSize: [24, 80], ...over });
       const killForm = (arg, over = {}) => JSON.stringify({ Cmd: ["/bin/sh", "-c", APP_STACK_TERMINAL_KILL_SCRIPT, "sh", arg], ...attach, Tty: false, ...over });
@@ -1143,7 +1159,7 @@ async function main() {
     await step("refuses-what-is-not-that-component", async () => {
       const mark = gateLog.length;
       const refusal = async (stackId, organizationId, componentKey) =>
-        reasonOf((await rejection(adapter.openAppStackTerminal({ sessionId: sid(), stackId, organizationId, componentKey }))) ?? "opened");
+        reasonOf((await rejection(adapter.openAppStackTerminal({ sessionId: sid(), stackId, organizationId, componentKey, promptName: PROMPT_NAME }))) ?? "opened");
       assert((await refusal(C, ORG, "storage")) === "STACK_NAMESPACE_CONFLICT", "an application asked as another customer's is refused", await refusal(C, ORG, "storage"));
       assert((await refusal(A, OTHER_ORG, "worker")) === "STACK_NAMESPACE_CONFLICT", "and the other way round", await refusal(A, OTHER_ORG, "worker"));
       assert((await refusal(A, ORG, "nosuch")) === "NOT_FOUND", "a component the application does not have is not found", await refusal(A, ORG, "nosuch"));
@@ -1205,7 +1221,7 @@ async function main() {
       const name = cName(A, "storage");
       const others = COMPONENTS.filter((n) => n !== name);
       const startedBefore = await Promise.all(COMPONENTS.map(startedAt));
-      const req = { sessionId: sid(), stackId: A, organizationId: ORG, componentKey: "storage" };
+      const req = { sessionId: sid(), stackId: A, organizationId: ORG, componentKey: "storage", promptName: PROMPT_NAME };
       const args = ["--input-type=module", "-e", DYING_EXECUTOR, "--", pathToFileURL(DIST[0]).href, JSON.stringify(adapterOptions), JSON.stringify(req)];
       dying = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
       let childOut = "";
