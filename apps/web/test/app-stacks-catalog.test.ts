@@ -286,14 +286,14 @@ describe("/apps — my applications", () => {
     expect(fetchUpstream).toHaveBeenCalledWith(`v1/organizations/${ORG}/app-stacks?limit=100`, expect.anything());
     expect(h).toContain(`<h1`);
     expect(h).toContain(en.apps.list.title);
-    expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.list.create}</a>`));
+    expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>(<svg.*?</svg>)?${en.apps.list.create}</a>`));
     for (const col of Object.values(en.apps.list.col)) expect(h).toContain(`>${col}</th>`);
     expect(h).toContain('href="/apps/stk_a1"');
     expect(h).toContain('href="/apps/stk_b%2F2"');
     expect(h).toContain("&lt;b&gt;sick&lt;/b&gt;");
     expect(h).toContain(`>${en.apps.status.running}<`);
     expect(h).toContain(`>${en.apps.status.degraded}<`);
-    expect(h).toContain("Notes, version 2");
+    expect(h).toContain("Version 2");
     expect(h).toContain("notes.example.test");
     expect(h).toContain(en.apps.list.noAddress);
     expect(h.match(/needs? attention/g)).toEqual(["needs attention"]);
@@ -305,7 +305,8 @@ describe("/apps — my applications", () => {
   it("an empty list says so and still offers a new application", async () => {
     answer({ [`v1/organizations/${ORG}/app-stacks?limit=100`]: ok([]) });
     const h = await render(AppsPage);
-    expect(h).toContain(`${en.apps.list.empty} ${en.shell.emptyBody}`);
+    expect(h).toContain(en.apps.list.empty);
+    expect(h).toContain(en.shell.emptyBody);
     expect(h).toContain('href="/apps/new"');
     expect(h).not.toContain("<table");
   });
@@ -320,8 +321,8 @@ describe("/apps/new — the catalog", () => {
     expect(fetchUpstream).toHaveBeenCalledWith(`v1/organizations/${ORG}/app-templates`, expect.anything());
     expect(h).not.toContain(en.apps.wizard.stepsLabel);
     expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.catalog.title}</h1>`));
-    const wordpress = h.match(/<a[^>]*href="\/sites\/new"[^>]*>([^<]*)<\/a>/)!;
-    expect(wordpress[1]).toBe(en.apps.catalog.choose);
+    const wordpress = h.match(/<a[^>]*href="\/sites\/new"[^>]*>(.*?)<\/a>/)!;
+    expect(wordpress[1]).toContain(en.apps.list.wordpress);
     expect(wordpress[0]).toContain('aria-label="Choose WordPress"');
     expect(h.indexOf('href="/sites/new"')).toBeLessThan(h.indexOf('href="/apps/new/atpl_notes"'));
     expect(h).toContain(`role="group" aria-label="${en.apps.catalog.filterLabel}"`);
@@ -329,8 +330,8 @@ describe("/apps/new — the catalog", () => {
     expect(h).toMatch(new RegExp(`aria-pressed="false"[^>]*>${en.apps.category.content}<`));
     expect(h).toMatch(/aria-pressed="false"[^>]*>odd-kind</);
 
-    expect(h).toMatch(/<h3[^>]*>Notes<\/h3>/);
-    expect(h).toMatch(/<h3[^>]*>Worker<\/h3>/);
+    expect(h).toMatch(/<span[^>]*>Notes<\/span>/);
+    expect(h).toMatch(/<span[^>]*>Worker<\/span>/);
     expect(h).toContain("Shared notes for the team.");
     expect(h).toContain("2 components");
     expect(h).toContain("CPU 0.5 vCPU · Memory 256 MiB");
@@ -339,12 +340,24 @@ describe("/apps/new — the catalog", () => {
     expect(h).toContain(en.apps.catalog.noData);
     expect(h).toContain(en.apps.catalog.web);
     expect(h).toContain(en.apps.catalog.noWeb);
-    expect(h.split(en.apps.catalog.isolation)).toHaveLength(3);
+    // The sentence is the page's subtitle, said once, not on every card.
+    expect(h.split(en.apps.catalog.isolation)).toHaveLength(2);
     expect(h).toContain("Version 2");
-    const choose = h.match(/<a[^>]*href="\/apps\/new\/atpl_notes"[^>]*>([^<]*)<\/a>/)!;
-    expect(choose[1]).toBe(en.apps.catalog.choose);
+    const choose = h.match(/<a[^>]*href="\/apps\/new\/atpl_notes"[^>]*>(.*?)<\/a>/)!;
     expect(choose[0]).toContain('aria-label="Choose Notes"');
+    expect(choose[1]).toContain("Notes");
     expect(h).toContain('href="/apps/new/atpl_worker"');
+  });
+
+  it("each entry is one card that is the link to its wizard: no button and no second link inside it", async () => {
+    answer({ [`v1/organizations/${ORG}/app-templates`]: ok(CATALOG) });
+    const h = await render(NewAppPage);
+    expect(h).not.toContain(`>${en.apps.catalog.choose}<`);
+    const cards = [...h.matchAll(/<a\s[^>]*href="(\/(?:apps|sites)\/new[^"]*)"[^>]*>(.*?)<\/a>/g)];
+    expect(cards.map((c) => c[1])).toEqual(["/sites/new", "/apps/new/atpl_notes", "/apps/new/atpl_worker"]);
+    for (const c of cards) {
+      expect(c[2]).not.toMatch(/<(a|button)\b/);
+    }
   });
 
   it("an empty catalog with WordPress the only choice goes to the WordPress form", async () => {
@@ -357,13 +370,13 @@ describe("/apps/new — the catalog", () => {
   });
 
   it.each([
-    ["en", en, /\b1 components\b/, "<li>1 component</li>"],
-    ["it", itMsgs, /\b1 componenti\b/, "<li>1 componente</li>"],
+    ["en", en, /\b1 components\b/, "1 component ·"],
+    ["it", itMsgs, /\b1 componenti\b/, "1 componente ·"],
   ] as const)("%s: a template of one component says so in the singular (#108)", (_n, m, plural, singular) => {
     const h = html(createElement(AppCatalog, { entries: [WORKER], categories: ["odd-kind"] }), m);
     expect(h).toContain(singular);
     expect(h).not.toMatch(plural);
-    expect(html(createElement(AppCatalog, { entries: [NOTES], categories: ["content"] }), m)).toContain(`<li>${m.apps.catalog.components.replace("{n}", "2")}</li>`);
+    expect(html(createElement(AppCatalog, { entries: [NOTES], categories: ["content"] }), m)).toContain(`${m.apps.catalog.components.replace("{n}", "2")} ·`);
   });
 
   it("filterCatalog keeps one category, or all of them on null", () => {

@@ -110,7 +110,7 @@ describe("/apps/new — the chooser", () => {
     answer({ [TYPES]: ok({ siteTypes: [type("stpl_a", { name: "Blog", description: "A blog." }), type("stpl_b/x", { name: "Shop" })] }) });
     const h = html(await NewAppPage());
     expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.catalog.title}</h1>`));
-    expect(h).toMatch(/<h3[^>]*>Blog<\/h3>/);
+    expect(h).toMatch(/<span[^>]*>Blog<\/span>/);
     expect(h).toContain("A blog.");
     expect(links(h)).toEqual(["/sites/new?type=stpl_a", "/sites/new?type=stpl_b%2Fx"]);
     expect(h).toContain(`aria-label="${format(en.apps.catalog.chooseNamed, { name: "Shop" })}"`);
@@ -132,8 +132,8 @@ describe("/apps/new — the chooser", () => {
   it("types unreadable: one generic WordPress card to the plain form", async () => {
     answer({ [CATALOG]: catalog([NOTES]) });
     const h = html(await NewAppPage());
-    const card = h.match(/<a[^>]*href="\/sites\/new"[^>]*>([^<]*)<\/a>/)!;
-    expect(card[1]).toBe(en.apps.catalog.choose);
+    const card = h.match(/<a[^>]*href="\/sites\/new"[^>]*>(.*?)<\/a>/)!;
+    expect(card[1]).toContain(en.apps.list.wordpress);
     expect(card[0]).toContain(`aria-label="${format(en.apps.catalog.chooseNamed, { name: en.apps.list.wordpress })}"`);
     expect(links(h)).toEqual(["/sites/new", "/apps/new/atpl_notes"]);
   });

@@ -968,8 +968,8 @@ describe("catalog", () => {
     const h = withState(AppCatalog, { entries: [NOTES, WORKER], categories: [] }, m);
     const named = tagsOf(h).filter((t) => t.name === "a" && t.attrs.href?.startsWith("/apps/new/"));
     expect(named.map((t) => t.attrs["aria-label"])).toEqual([format(m.apps.catalog.chooseNamed, { name: "Notes" }), format(m.apps.catalog.chooseNamed, { name: "Worker" })]);
-    // the visible text is a part of the accessible name (WCAG 2.5.3)
-    for (const t of named) expect(t.attrs["aria-label"]).toContain(m.apps.catalog.choose);
+    // the visible text is a part of the accessible name (WCAG 2.5.3): a card shows the name, the label puts a verb before it
+    for (const t of named) expect(t.attrs["aria-label"]).toContain(m.apps.catalog.chooseNamed.replace("{name}", ""));
   });
 });
 

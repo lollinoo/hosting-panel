@@ -350,7 +350,7 @@ describe("rendered screens use one name, in both languages", () => {
 
     const list = html(await AppsPage());
     expect(list).toMatch(/<h1[^>]*>Le tue applicazioni<\/h1>/);
-    expect(list).toMatch(/<a [^>]*href="\/apps\/new"[^>]*>Nuova applicazione<\/a>/);
+    expect(list).toMatch(/<a [^>]*href="\/apps\/new"[^>]*>(<svg.*?<\/svg>)?Nuova applicazione<\/a>/);
     expect(list).toMatch(/<th[^>]*>Tipo<\/th>/);
     expect(list).not.toMatch(/<th[^>]*>Versione<\/th>/);
   });
