@@ -28,7 +28,7 @@ export const dynamic = "force-dynamic";
 export const generateMetadata = () => pageTitle((m) => m.admin.updates.title);
 
 const Refresh = ACTION_ICON.refresh;
-const Download = ACTION_ICON.download;
+const Update = ACTION_ICON.update;
 const Logs = ACTION_ICON.logs;
 
 /** Below `sm` a table keeps its name and its state; the owner joins at `sm`, the PHP version and the installed version at `md`. */
@@ -101,7 +101,7 @@ export default async function AdminUpdatesPage() {
                 {/* A known end reloads the whole page at once, so done and failed keep the running sentence. */}
                 {canUpdatePanel(u) || u.panel.running ? (
                   <ConfirmAction csrfToken={csrf} name="updates:panel" url="/api/admin/updates/panel/apply" label={t.panel.update}
-                    icon={<Download aria-hidden />} size="default" className={HEADER_ACTION}
+                    icon={<Update aria-hidden />} size="default" className={HEADER_ACTION}
                     variant="default" errors="updates" runningOperationId={u.panel.running?.operationId ?? null}
                     dialog={{ title: format(t.panel.updateTitle, { latest: u.panel.check.latestVersion ?? "" }), body: t.panel.updateFacts, confirm: t.panel.confirm }}
                     follow={{ ms: JOB_FOLLOW_MS, reload: true, running: t.panel.running, done: t.panel.running, failed: t.panel.running, unknown: t.panel.unknown }} />
@@ -202,7 +202,7 @@ export default async function AdminUpdatesPage() {
                             {sitesMenu ? <TableCell className={ACTIONS_COLUMN} /> : null}
                           </>
                         ) : (
-                          <ConfirmRowCells state={<StatusPill tone="warn">{t.sites.behind}</StatusPill>} menuLabel={format(t.actionsFor, { name })} label={t.sites.update} icon="download"
+                          <ConfirmRowCells state={<StatusPill tone="warn">{t.sites.behind}</StatusPill>} menuLabel={format(t.actionsFor, { name })} label={t.sites.update} icon="update"
                             csrfToken={csrf} name={`updates:site:${s.siteId}`} url={`/api/admin/sites/${s.siteId}/image-update`} errors="updates"
                             dialog={{ title: format(t.sites.updateTitle, { name }), body: format(t.sites.updateBody, { name, php: s.phpVersion }), confirm: t.sites.update }}
                             follow={{ ms: JOB_FOLLOW_MS, running: t.sites.running, done: format(t.sites.done, { name }), failed: format(t.sites.failed, { name }), unknown: format(t.sites.unknown, { name }) }} />
@@ -243,7 +243,7 @@ export default async function AdminUpdatesPage() {
                 </Link>
                 {(p.canUpgrade && groups.security.length !== 0) || p.running?.job === "os_upgrade" ? (
                   <ConfirmAction csrfToken={csrf} name="updates:os-upgrade" url="/api/admin/os-packages/upgrade" label={t.packages.install} variant="default"
-                    icon={<Download aria-hidden />} size="default" className={HEADER_ACTION}
+                    icon={<Update aria-hidden />} size="default" className={HEADER_ACTION}
                     errors="updates" disabled={p.running?.job === "os_refresh"} runningOperationId={p.running?.job === "os_upgrade" ? p.running.operationId : null}
                     dialog={{ title: t.packages.installTitle, body: t.packages.installBody, confirm: t.packages.confirm }}
                     follow={pkgFollow(t.packages.installDone)} />

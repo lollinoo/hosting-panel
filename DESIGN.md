@@ -378,6 +378,7 @@ Icons come from `lucide-react`. An icon says what an action is beside its word; 
 | | `retry` | `RotateCcw` | Try again what failed |
 | | `refresh` | `RefreshCw` | Read the state again |
 | | `apply` | `Check` | Apply a change that is ready |
+| | `update` | `CircleArrowUp` | Put a newer version in place: the panel's, the system's packages, a site's image. `download` is for a file only |
 | Data | `copy` | `Copy` | Copy a value |
 | | `download` | `Download` | Download a file |
 | | `upload` | `Upload` | Upload a file |
