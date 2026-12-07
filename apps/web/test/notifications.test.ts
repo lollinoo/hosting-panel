@@ -13,6 +13,7 @@ import {
 } from "@hosting-panel/contracts";
 
 const fetchUpstream = vi.hoisted(() => vi.fn());
+const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({
   accessToken: "tok",
   csrfToken: "csrf",
@@ -28,7 +29,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => session,
   getSessionFromRequest: async () => session,
 }));
-vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
+vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
@@ -64,7 +65,7 @@ import { GET as orgGet } from "@/app/api/bff/orgs/[orgId]/notifications/route";
 import { PUT as orgPut, DELETE as orgDelete } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/route";
 import { POST as orgTest } from "@/app/api/bff/orgs/[orgId]/notifications/channels/[channel]/test/route";
 import AdminNotificationsPage from "@/app/admin/notifications/page";
-import AccountNotificationsPage from "@/app/(customer)/account/notifications/page";
+import AccountNotificationsPage, { generateMetadata as notificationsTitle } from "@/app/(customer)/account/notifications/page";
 import CustomerGroupLayout from "@/app/(customer)/layout";
 import { AccountMenu } from "@/components/layout/account-menu";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
@@ -134,6 +135,7 @@ const values = (over: Partial<NotificationFormValues> = {}): NotificationFormVal
 
 beforeEach(() => {
   fetchUpstream.mockReset();
+  locale.current = "en";
   session.activeConsole = "customer";
   session.user = { name: "Someone", isServerAdmin: false, mustChangePassword: false };
 });
@@ -439,7 +441,7 @@ describe("notification settings", () => {
     for (const m of [en, itMsgs]) {
       const t = m.notifications;
       const h = html(m, createElement(NotificationSettings, { csrfToken: "c", initial: settings(), base: "/api/admin/notifications" }));
-      const rows = h.slice(h.indexOf("<tbody>"), h.indexOf("</tbody>")).split("<tr").slice(1);
+      const rows = h.slice(h.indexOf("<tbody"), h.indexOf("</tbody>")).split("<tr").slice(1);
       expect(rows).toHaveLength(3);
       for (const text of [t.webhook.title, format(t.deliveries.events, { opened: 2, closed: 1 }), t.deliveries.status.failed, t.problem.server_error, format(t.httpStatus, { status: 502 })]) {
         expect(rows[0], text).toContain(text);
@@ -472,7 +474,7 @@ describe("notification settings", () => {
     for (const m of [en, itMsgs]) {
       const t = m.notifications;
       const h = html(m, createElement(NotificationSettings, { csrfToken: "c", initial: changed, base: "/api/admin/notifications" }));
-      const rows = h.slice(h.indexOf("<tbody>"), h.indexOf("</tbody>")).split("<tr").slice(1);
+      const rows = h.slice(h.indexOf("<tbody"), h.indexOf("</tbody>")).split("<tr").slice(1);
       const toCell = (row: string) => row.split("<td")[4]!;
       expect(toCell(rows[0]!)).toContain(`>${t.webhook.title}<`);
       expect(toCell(rows[2]!)).toContain(`>${t.telegram.title}<`);
@@ -535,9 +537,7 @@ describe("notification pages", () => {
     // The page sits in the customer's frame, which reads the person and the applications beside the settings.
     expect(new Set(reads())).toEqual(new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/sites?limit=100`]));
     expect(h.match(/<main/g)).toHaveLength(1);
-    for (const text of [en.notifications.intro, en.notifications.back, 'href="/account"', en.notifications.email.intro.customer]) {
-      expect(h, text).toContain(text);
-    }
+    for (const text of [en.notifications.intro, en.notifications.email.intro.customer]) expect(h, text).toContain(text);
     expect(h).not.toContain(en.admin.notifications.intro);
   });
 
@@ -635,6 +635,169 @@ describe("notification copy", () => {
     for (const m of [en, itMsgs]) {
       expect(m.notifications.testTooSoon).not.toBe(errorMessage(m, "RATE_LIMITED"));
       expect(m.notifications.testNoRecipient).not.toBe(errorMessage(m, "NOT_SUPPORTED"));
+    }
+  });
+});
+
+// The restyle of step 6, group 1 (#505): the customer's page is a page header and one panel for each channel, and the
+// channels' blocks are the same on the administrator's page, which shares them.
+describe("the notification settings, restyled", () => {
+  const tags = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>][^>]*>(.*?)</${tag}>`, "g"))].map((x) => x[1]!.replace(/<[^>]*>/g, ""));
+  const sections = (h: string) => h.split("<section ").slice(1).map((x) => x.slice(0, x.indexOf("</section>")));
+  const withSaved = (m: typeof en) => html(m, createElement(NotificationSettings, { csrfToken: "c", initial: settings(), base: "/x" }));
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: one panel for each channel and one for the latest messages, each named by its h2, no card", (_l, m) => {
+    const t = m.notifications;
+    const h = withSaved(m);
+    expect(tags(h, "h2")).toEqual([t.email.title, t.webhook.title, t.telegram.title, t.deliveries.title]);
+    expect(sections(h)).toHaveLength(4);
+    expect(h).not.toContain("<h3");
+    expect(h).toMatch(/^<div class="space-y-6"><section /);
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: a channel's state is its pill in the panel's header, and its words are the same", (_l, m) => {
+    const t = m.notifications;
+    const channels = sections(withSaved(m)).slice(0, 3);
+    const header = (s: string) => s.slice(0, s.indexOf('<div class="[&amp;_tr'));
+    const body = (s: string) => s.slice(s.indexOf('<div class="[&amp;_tr'));
+    // On, off and on: the saved settings of the three channels.
+    expect(channels.map((s) => /data-tone="(\w+)"[^>]*>.*?<\/span>([^<]*)<\/span>/.exec(header(s))?.slice(1))).toEqual([
+      ["ok", t.state.on],
+      ["idle", t.state.off],
+      ["ok", t.state.on],
+    ]);
+    const none = sections(html(m, createElement(NotificationSettings, { csrfToken: "c", initial: settings({ channels: { email: null, webhook: null, telegram: null } }), base: "/x" })));
+    expect(none.slice(0, 3).map((s) => /data-tone="(\w+)"/.exec(header(s))?.[1])).toEqual(["idle", "idle", "idle"]);
+    for (const s of channels) expect(body(s)).not.toContain("data-tone=");
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: the kinds of alert are a fieldset with a legend, in the look of a label", (_l, m) => {
+    const h = withSaved(m);
+    const fields = [...h.matchAll(/<fieldset[^>]*>(.*?)<\/fieldset>/g)].map((x) => x[1]!);
+    expect(fields).toHaveLength(3);
+    for (const f of fields) expect(f).toMatch(new RegExp(`^<legend class="[^"]*\\btext-label\\b[^"]*">${m.notifications.groupsLegend}</legend>`));
+    expect(h).not.toMatch(/\btext-(xs|sm)\b/);
+    expect(h).not.toMatch(/text-(muted-foreground|destructive)/);
+  });
+
+  it("each help line sits under its own field, before the next field", () => {
+    const h = withSaved(en);
+    const hint = (field: string) => new RegExp(`id="notify-${field}"[^>]*><(?:p|div) id="notify-${field}-hint" class="text-caption text-muted"`);
+    for (const field of ["webhook-url", "webhook-signingKey", "telegram-botToken", "telegram-chat"]) expect(h, field).toMatch(hint(field));
+    // A server's addresses are a textarea, which has its text inside it.
+    expect(h).toMatch(/<textarea[^>]*id="notify-email-recipients"[^>]*>[^<]*<\/textarea><p id="notify-email-recipients-hint" class="text-caption text-muted">/);
+  });
+
+  it("a channel's buttons are at the form's end, the plain Save last, and the test's hint is with them", () => {
+    const t = en.notifications;
+    const form = sections(withSaved(en))[0]!;
+    const buttons = [...form.matchAll(/<button class="[^"]*" type="(\w+)"[^>]*>([^<]*)<\/button>/g)].map((x) => [x[1], x[2]]);
+    expect(buttons).toEqual([
+      ["button", t.test],
+      ["button", t.remove],
+      ["submit", t.save],
+    ]);
+    expect(form).toMatch(new RegExp(`${t.testHint}</p><div class="[^"]*justify-end[^"]*"><button`));
+    // Nothing saved: only Save, and no hint about a test.
+    const bare = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: settings({ channels: { email: null, webhook: null, telegram: null } }), base: "/x" })))[0]!;
+    expect([...bare.matchAll(/<button class="[^"]*" type="(\w+)"[^>]*>([^<]*)<\/button>/g)].map((x) => [x[1], x[2]])).toEqual([["submit", t.save]]);
+    expect(bare).not.toContain(t.testHint);
+  });
+
+  it("the intro of a channel is in the body, as help, and not in the one-line description of the header", () => {
+    const t = en.notifications;
+    const channel = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: settings(), base: "/x" })))[1]!;
+    expect(channel).toContain(`<p class="text-body text-muted">${t.webhook.intro}</p>`);
+    expect(channel.slice(0, channel.indexOf(t.webhook.intro))).toContain("</h2></div>");
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: the latest messages are a panel with the sentence as its description, a pill for the outcome, and the columns a phone keeps", (_l, m) => {
+    const t = m.notifications;
+    const panel = sections(withSaved(m))[3]!;
+    expect(panel).toContain(`<p class="text-caption text-muted">${t.deliveries.hint}</p>`);
+    const rows = panel.slice(panel.indexOf("<tbody"), panel.indexOf("</tbody>")).split("<tr").slice(1);
+    expect(rows.map((r) => /data-tone="(\w+)"[^>]*>.*?<\/span>([^<]*)<\/span>/.exec(r)?.slice(1))).toEqual([
+      ["down", t.deliveries.status.failed],
+      ["ok", t.deliveries.status.sent],
+      ["busy", t.deliveries.status.pending],
+    ]);
+    // Channel and outcome stay below `sm`; when, what and to are hidden together with their heads.
+    const heads = [...panel.matchAll(/<th class="([^"]*)"[^>]*>([^<]*)<\/th>/g)].map((x) => [x[2], /hidden (sm|md):table-cell/.exec(x[1]!)?.[0] ?? null]);
+    expect(heads).toEqual([
+      [t.deliveries.colWhen, "hidden sm:table-cell"],
+      [t.deliveries.colChannel, null],
+      [t.deliveries.colWhat, "hidden md:table-cell"],
+      [t.deliveries.colTo, "hidden sm:table-cell"],
+      [t.deliveries.colOutcome, null],
+    ]);
+    const cells = rows[0]!.split("<td").slice(1).map((c) => /class="([^"]*)"/.exec(c)?.[1] ?? "");
+    expect(cells.map((c) => /hidden (sm|md):table-cell/.exec(c)?.[0] ?? null)).toEqual(["hidden sm:table-cell", null, "hidden md:table-cell", "hidden sm:table-cell", null]);
+    // The time is not lost on a phone: it sits under the channel's name there.
+    expect(rows[0]!.split("<td")[2]).toMatch(/sm:hidden/);
+  });
+
+  it("the empty list says so inside its panel", () => {
+    const panel = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: ofCustomer(), base: "/x" })))[3]!;
+    expect(panel).toContain(en.notifications.deliveries.empty);
+    expect(panel).not.toContain("<table");
+  });
+});
+
+describe("the customer's notifications page, restyled", () => {
+  const tags = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>][^>]*>(.*?)</${tag}>`, "g"))].map((x) => x[1]!.replace(/<[^>]*>/g, ""));
+  const sectionsOf = (h: string) => tags(h, "h2");
+  const read = async (m: typeof en) => {
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: ok(ofCustomer()) });
+    locale.current = m === en ? "en" : "it";
+    return html(m, await AccountNotificationsPage());
+  };
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: a page header with one sentence under it, then the channels, with no way back of its own", async (_l, m) => {
+    const h = await read(m);
+    const t = m.notifications;
+    expect(tags(h, "h1")).toEqual([t.title]);
+    expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${t.intro}</p>`);
+    expect(sectionsOf(h)).toEqual([t.email.title, t.webhook.title, t.telegram.title, t.deliveries.title]);
+    expect(h).not.toMatch(/←|>Back to your account<|>Torna al tuo account</);
+    expect(h).toMatch(/^<div class="max-w-3xl space-y-6"><header/);
+    expect(t).not.toHaveProperty("back");
+  });
+
+  it("keeps the header and its words when the settings cannot be shown", async () => {
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(403, "PERMISSION_DENIED") });
+    const denied = html(en, await AccountNotificationsPage());
+    expect(tags(denied, "h1")).toEqual([en.notifications.title]);
+    expect(denied).toContain(en.notifications.notAllowed);
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(500, "INTERNAL_ERROR") });
+    expect(tags(html(en, await AccountNotificationsPage()), "h1")).toEqual([en.notifications.title]);
+  });
+
+  it("is titled in its tab with the page's name", async () => {
+    expect(await notificationsTitle()).toEqual({ title: { absolute: "Notifications - Hosting Panel" } });
+    locale.current = "it";
+    expect(await notificationsTitle()).toEqual({ title: { absolute: "Notifiche - Hosting Panel" } });
+  });
+
+  it("has an intro of one sentence in both languages, which still names sites and applications", () => {
+    for (const m of [en, itMsgs]) {
+      const text = m.notifications.intro;
+      expect(text.match(/[.!?](\s|$)/g)).toHaveLength(1);
+      expect(text.endsWith(".")).toBe(true);
     }
   });
 });

@@ -3621,8 +3621,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifications",
     intro:
-      "We write to you when one of your sites or applications has a problem and when the problem is solved. Choose where to receive the messages and what for.",
-    back: "Back to your account",
+      "We write to you when one of your sites or applications has a problem and when the problem is solved: choose where to receive the messages and what for.",
     notAllowed: "Only an account owner can set up notifications.",
     mailNotReady: {
       server:

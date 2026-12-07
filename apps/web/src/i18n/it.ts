@@ -3652,8 +3652,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifiche",
     intro:
-      "Ti scriviamo quando uno dei tuoi siti o una delle tue applicazioni ha un problema e quando il problema è risolto. Scegli dove ricevere i messaggi e per che cosa.",
-    back: "Torna al tuo account",
+      "Ti scriviamo quando uno dei tuoi siti o una delle tue applicazioni ha un problema e quando il problema è risolto: scegli dove ricevere i messaggi e per che cosa.",
     notAllowed: "Solo un proprietario dell'account può impostare le notifiche.",
     mailNotReady: {
       server:
