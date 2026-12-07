@@ -54,6 +54,10 @@ export default async function AdminUpdatesPage() {
   const csrf = session.csrfToken;
   const time = (iso: string) => formatZonedDate(iso, m.common.dateLocale);
   const groups = p ? packageGroups(p) : null;
+  // A table draws its actions column only when a row has a menu: a column of empty cells is a gap the table has to carry.
+  const hasMenu = (c: NonNullable<typeof u>["components"][number]) => (c.expected !== false && c.imageCurrent === false) || !!c.runningOperationId;
+  const componentsMenu = !!u && u.components.some(hasMenu);
+  const sitesMenu = !!u && u.sites.some((s) => !s.stopped);
   const pkgTable = (rows: NonNullable<typeof groups>["main"]) => (
     <Table>
       <TableHeader>
@@ -128,13 +132,12 @@ export default async function AdminUpdatesPage() {
                 <TableRow>
                   <TableHead>{t.components.colComponent}</TableHead>
                   <TableHead>{t.components.colState}</TableHead>
-                  <TableHead className={ACTIONS_COLUMN}><span className="sr-only">{h.colActions}</span></TableHead>
+                  {componentsMenu ? <TableHead className={ACTIONS_COLUMN}><span className="sr-only">{h.colActions}</span></TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {u.components.map((c) => {
                   const name = h.components[c.component];
-                  const behind = c.expected !== false && c.imageCurrent === false;
                   const state = c.expected === false ? <StatusPill tone="idle">{h.states.not_in_use}</StatusPill>
                     : c.imageCurrent === true ? <StatusPill tone="ok">{t.components.current}</StatusPill>
                     : c.imageCurrent === false ? <StatusPill tone="warn">{t.components.behind}</StatusPill>
@@ -142,7 +145,7 @@ export default async function AdminUpdatesPage() {
                   return (
                     <TableRow key={c.component}>
                       <TableCell>{name}</TableCell>
-                      {behind || c.runningOperationId ? (
+                      {hasMenu(c) ? (
                         <ConfirmRowCells state={state} menuLabel={format(t.actionsFor, { name })} label={t.components.apply} icon="apply"
                           csrfToken={csrf} name={`updates:component:${c.component}`} url={`/api/admin/updates/components/${c.component}/apply`}
                           errors="updates" runningOperationId={c.runningOperationId}
@@ -151,7 +154,7 @@ export default async function AdminUpdatesPage() {
                       ) : (
                         <>
                           <TableCell>{state}</TableCell>
-                          <TableCell className={ACTIONS_COLUMN} />
+                          {componentsMenu ? <TableCell className={ACTIONS_COLUMN} /> : null}
                         </>
                       )}
                     </TableRow>
@@ -174,7 +177,7 @@ export default async function AdminUpdatesPage() {
                     <TableHead className={FROM_SM}>{t.sites.colOwner}</TableHead>
                     <TableHead className={FROM_MD}>{t.sites.colPhp}</TableHead>
                     <TableHead>{t.sites.colState}</TableHead>
-                    <TableHead className={ACTIONS_COLUMN}><span className="sr-only">{h.colActions}</span></TableHead>
+                    {sitesMenu ? <TableHead className={ACTIONS_COLUMN}><span className="sr-only">{h.colActions}</span></TableHead> : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -193,7 +196,7 @@ export default async function AdminUpdatesPage() {
                                 <p className="text-caption text-muted">{t.sites.stopped}</p>
                               </div>
                             </TableCell>
-                            <TableCell className={ACTIONS_COLUMN} />
+                            {sitesMenu ? <TableCell className={ACTIONS_COLUMN} /> : null}
                           </>
                         ) : (
                           <ConfirmRowCells state={<StatusPill tone="warn">{t.sites.behind}</StatusPill>} menuLabel={format(t.actionsFor, { name })} label={t.sites.update} icon="download"

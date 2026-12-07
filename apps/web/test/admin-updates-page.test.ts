@@ -308,6 +308,60 @@ describe("the containers' table", () => {
   });
 });
 
+describe("the actions column, drawn only when a row has a menu", () => {
+  const t = en.admin.updates;
+  const colActions = en.admin.health.colActions;
+  const allCurrent = (running: (typeof PANEL_CONTAINERS)[number] | null = null) =>
+    updates({}, { components: PANEL_CONTAINERS.map((component) => ({ component, expected: true, imageCurrent: true, runningOperationId: component === running ? "op_c" : null })) });
+
+  it("leaves the containers' table with a name and a state, and no empty column, when none is behind or running", async () => {
+    for (const [, m] of LOCALES) {
+      const out = section(await page(allCurrent(), pkgs(), m), m.admin.updates.components.title);
+      const { head, body } = tableOf(out);
+      expect(head.map((c) => c.text)).toEqual([m.admin.updates.components.colComponent, m.admin.updates.components.colState]);
+      expect(out).not.toContain("sr-only");
+      expect(out).not.toContain("w-12");
+      expect(body).toHaveLength(PANEL_CONTAINERS.length);
+      for (const row of body) expect(row).toHaveLength(2);
+      expect(buttons(out)).toEqual([]);
+    }
+  });
+
+  it("draws the column, its head and one cell in each row, as soon as one container is behind", async () => {
+    const { head, body } = tableOf(section(await page(updates(), pkgs()), t.components.title));
+    expect(head.map((c) => c.text)).toEqual([t.components.colComponent, t.components.colState, colActions]);
+    for (const row of body) expect(row).toHaveLength(3);
+  });
+
+  it("draws the column for a container that only runs an update, with nothing behind", async () => {
+    const { head, body } = tableOf(section(await page(allCurrent("sftp"), pkgs()), t.components.title));
+    expect(head).toHaveLength(3);
+    expect(head[2]!.inner).toContain("sr-only");
+    for (const row of body) expect(row).toHaveLength(3);
+    expect(body[PANEL_CONTAINERS.indexOf("sftp")]![2]!.inner).toContain('aria-haspopup="menu"');
+  });
+
+  it("does the same for the sites' table: no column when every site is stopped, the column when one runs", async () => {
+    const stopped = updates({}, {
+      sites: [
+        { siteId: "s1", siteName: "wp-a.example.test", organizationName: "Acme", phpVersion: "8.3", stopped: true },
+        { siteId: "s2", siteName: "wp-b.example.test", organizationName: null, phpVersion: "8.4", stopped: true },
+      ],
+    });
+    const none = tableOf(section(await page(stopped, pkgs()), t.sites.title));
+    expect(none.head.map((c) => c.text)).toEqual([t.sites.colSite, t.sites.colOwner, t.sites.colPhp, t.sites.colState]);
+    expect(visibility(none.head)).toEqual(["", "hidden sm:table-cell", "hidden md:table-cell", ""]);
+    for (const row of none.body) {
+      expect(row).toHaveLength(4);
+      expect(visibility(row)).toEqual(visibility(none.head));
+    }
+    expect(none.body[0]![3]!.text).toContain(t.sites.stopped);
+    const some = tableOf(section(await page(updates(), pkgs()), t.sites.title));
+    expect(some.head).toHaveLength(5);
+    for (const row of some.body) expect(row).toHaveLength(5);
+  });
+});
+
 describe("the sites' table", () => {
   const t = en.admin.updates;
 
