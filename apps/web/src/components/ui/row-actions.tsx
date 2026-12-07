@@ -99,12 +99,13 @@ export function RowActions({ label, children, align = "end" }: RowActionsProps) 
         }}
       >
         <DropdownMenuTrigger asChild>
+          {/* The row hovers to bg-hover, which is the ghost button's own hover, so the trigger takes the next step: bg-border. */}
           <Button
             ref={triggerRef}
             variant="ghost"
             size="icon"
             aria-label={label}
-            className="-my-1 size-7 data-[state=open]:bg-hover data-[state=open]:text-foreground"
+            className="-my-1 size-7 hover:bg-border data-[state=open]:bg-border data-[state=open]:text-foreground"
           >
             <MoreHorizontal />
           </Button>

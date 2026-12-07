@@ -19,6 +19,7 @@ import { callHooks, els, textOf } from "./hook-runtime";
 import { attrOf, classesOf, openingTag } from "./markup-helpers";
 
 const ROW_ACTIONS = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/row-actions.tsx"), "utf-8");
+const TABLE = fs.readFileSync(path.resolve(__dirname, "../src/components/ui/table.tsx"), "utf-8");
 const GLOBALS = fs.readFileSync(path.resolve(__dirname, "../src/app/globals.css"), "utf-8");
 
 /** `createElement` for a part whose props this file does not want to spell out. */
@@ -61,7 +62,7 @@ describe("the trigger", () => {
 
   it("is a ghost button 28 px square with the button's focus ring and a hover ground", () => {
     const list = classesOf(markup, "button");
-    for (const token of ["size-7", "text-text-2", "hover:bg-hover", "hover:text-foreground", ...FOCUS_RING.split(" ")]) expect(list, token).toContain(token);
+    for (const token of ["size-7", "text-text-2", "hover:bg-border", "hover:text-foreground", ...FOCUS_RING.split(" ")]) expect(list, token).toContain(token);
     // The icon size of the button is 34 px and is not wanted here: a menu button of 28 px is what fits a text line.
     expect(list).not.toContain("size-8.5");
     expect(list).not.toContain("border");
@@ -69,8 +70,18 @@ describe("the trigger", () => {
 
   it("keeps its hover ground while its menu is open, so a person sees which row the menu belongs to", () => {
     const list = classesOf(markup, "button");
-    expect(list).toContain("data-[state=open]:bg-hover");
+    expect(list).toContain("data-[state=open]:bg-border");
     expect(list).toContain("data-[state=open]:text-foreground");
+  });
+
+  it("hovers one step darker than the row it sits in: the row is bg-hover, so the trigger's own ground must be a different token", () => {
+    // A table row hovers to `bg-hover` (DESIGN.md, "Table"); the ghost button's own hover is the same token, so inside a
+    // hovered row the trigger would show no hover at all. `bg-border` is an existing token, so no token is added.
+    const list = classesOf(markup, "button");
+    expect(list).not.toContain("hover:bg-hover");
+    expect(list).not.toContain("data-[state=open]:bg-hover");
+    // The row's own hover is read from the table, so a change of either ground fails here.
+    expect(TABLE).toMatch(/TableRow[\s\S]*?hover:bg-hover/);
   });
 
   it("adds no height to a row: 28 px less 4 px above and below is the 20 px line of a table's text", () => {
