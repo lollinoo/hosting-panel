@@ -40,6 +40,7 @@ import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { SitesTable } from "@/components/admin/sites-table";
 
@@ -71,9 +72,11 @@ function slot(m: Messages) {
   };
 }
 
-type Props = { onClick?: () => unknown; children?: unknown };
+type Props = { onClick?: () => unknown; onSelect?: () => unknown; children?: unknown };
 const props = (e: ReactElement) => e.props as Props;
-const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && props(e).children === text);
+const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => (e.type === Button || e.type === RowActionsItem) && props(e).children === text);
+/** Presses a button, or selects the item of a row menu. */
+const press = (e: ReactElement) => (props(e).onClick ?? props(e).onSelect)!();
 /** Every text a component shows as the plain children of an element. */
 const texts = (tree: ReactElement[]) => tree.map((e) => props(e).children).filter((c): c is string => typeof c === "string");
 
@@ -97,7 +100,7 @@ describe.each([
     refusing("delete_requested");
     const s = slot(m);
     const p = { orgId: "org_1", siteId: "site_1", csrfToken: "csrf", initial: { id: "op_0", status: "failed" as const, steps: [] }, steps: [] };
-    await props(buttons(s.run(SiteProgress, p), m.site.progress.retry)[0]!).onClick!();
+    await press(buttons(s.run(SiteProgress, p), m.site.progress.retry)[0]!);
 
     const shown = texts(s.run(SiteProgress, p));
     expect(shown).toContain(m.site.manage.deleteRequested);
@@ -108,7 +111,7 @@ describe.each([
     refusing(null);
     const s = slot(m);
     const p = { orgId: "org_1", siteId: "site_1", csrfToken: "csrf", initial: { id: "op_0", status: "failed" as const, steps: [] }, steps: [] };
-    await props(buttons(s.run(SiteProgress, p), m.site.progress.retry)[0]!).onClick!();
+    await press(buttons(s.run(SiteProgress, p), m.site.progress.retry)[0]!);
 
     const shown = texts(s.run(SiteProgress, p));
     expect(shown).toContain(m.errors.RESOURCE_LOCKED);
@@ -119,7 +122,7 @@ describe.each([
     refusing("delete_requested");
     const s = slot(m);
     const p = { sites: [degraded], customers: [], csrfToken: "csrf" };
-    await props(buttons(s.run(SitesTable, p), m.admin.sites.retry)[0]!).onClick!();
+    await press(buttons(s.run(SitesTable, p), m.admin.sites.retry)[0]!);
 
     const shown = texts(s.run(SitesTable, p));
     expect(shown).toContain(m.site.manage.deleteRequested);
@@ -130,7 +133,7 @@ describe.each([
     refusing(null);
     const s = slot(m);
     const p = { sites: [degraded], customers: [], csrfToken: "csrf" };
-    await props(buttons(s.run(SitesTable, p), m.admin.sites.retry)[0]!).onClick!();
+    await press(buttons(s.run(SitesTable, p), m.admin.sites.retry)[0]!);
 
     const shown = texts(s.run(SitesTable, p));
     expect(shown).toContain(m.errors.RESOURCE_LOCKED);

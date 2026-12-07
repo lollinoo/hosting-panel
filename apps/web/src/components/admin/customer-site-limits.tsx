@@ -52,13 +52,14 @@ export function CustomerSiteLimits({
   const target = useTargetId();
   const keys = useRef<Record<string, string>>({});
   const [editing, setEditing] = useState<SiteLimitCustomer | null>(null);
-  const [appLimit, setAppLimit] = useState<SiteLimitCustomer | null>(null);
-  const [resources, setResources] = useState<SiteLimitCustomer | null>(null);
-  const [removing, setRemoving] = useState<SiteLimitCustomer | null>(null);
   const [unlimited, setUnlimited] = useState(false);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The other editors come after the site limit's own state: each is a dialog the menu opens.
+  const [appLimit, setAppLimit] = useState<SiteLimitCustomer | null>(null);
+  const [resources, setResources] = useState<SiteLimitCustomer | null>(null);
+  const [removing, setRemoving] = useState<SiteLimitCustomer | null>(null);
   if (customers.length === 0) return null;
 
   const parsed = editing ? parseSiteLimit(value, unlimited) : null;

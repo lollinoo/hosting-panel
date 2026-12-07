@@ -5,7 +5,7 @@ import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TERMINAL_END_REASONS, TERMINAL_REFUSALS, type AdminSiteDto } from "@hosting-panel/contracts";
-import type { Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -49,6 +49,7 @@ import { POST as readRoute } from "@/app/api/admin/terminal/[sessionId]/read/rou
 import { POST as closeRoute } from "@/app/api/admin/terminal/[sessionId]/close/route";
 import { TerminalConsole, TerminalOutput } from "@/components/admin/terminal-console";
 import TerminalPage from "@/app/admin/sites/[siteId]/terminal/page";
+import { callHooks, menusOf } from "./menu-helpers";
 import { SitesTable } from "@/components/admin/sites-table";
 
 const SID = `term_${"ab".repeat(16)}`;
@@ -653,10 +654,11 @@ describe("terminal page and console", () => {
     const mk = (id: string, status: AdminSiteDto["status"]) =>
       ({ id, name: `wp-${id}.example.test`, status, primaryDomain: null, owner: null, phpVersion: "8.4" }) as unknown as AdminSiteDto;
     const sites = [mk("a", "ready"), mk("b", "degraded"), mk("c", "stopped"), mk("d", "deploying"), mk("e", "maintenance")];
-    const html = wrap(en, createElement(SitesTable, { sites, customers: [], csrfToken: "csrf" }));
-    expect(html).toContain('href="/admin/sites/a/terminal"');
-    expect(html).toContain('href="/admin/sites/b/terminal"');
-    for (const id of ["c", "d", "e"]) expect(html).not.toContain(`href="/admin/sites/${id}/terminal"`);
-    expect(html).toContain('aria-label="Open the terminal of wp-a.example.test"');
+    // The link is an item of each row's menu: static markup does not draw a closed menu, so read the tree.
+    const menus = menusOf(callHooks(SitesTable as never, { sites, customers: [], csrfToken: "csrf" }, en).tree);
+    const links = menus.map((menu) => menu.items.find((i) => i.href?.endsWith("/terminal"))?.href);
+    expect(links).toEqual(["/admin/sites/a/terminal", "/admin/sites/b/terminal", undefined, undefined, undefined]);
+    expect(menus[0]!.label).toBe(format(en.admin.sites.actionsFor, { name: "wp-a.example.test" }));
+    expect(menus[0]!.items.find((i) => i.href === "/admin/sites/a/terminal")!.label).toBe(en.admin.terminal.linkLabel);
   });
 });
