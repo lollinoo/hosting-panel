@@ -96,7 +96,8 @@ export function BrandingForm({ csrfToken, initial }: { csrfToken: string; initia
     setProblem(found);
     if (found) {
       // Focus would stay on Save, and a reader would say nothing of the error. On the field it announces the field as
-      // invalid, with its error as the description (the attributes are in place by the time the page is painted).
+      // invalid, with its error as the description (the attributes are in place by the time the page is painted). When
+      // the focus is already there (Enter in the field) focus() moves nothing, so the live region below says it.
       nameInput.current?.focus();
       return;
     }
@@ -149,14 +150,16 @@ export function BrandingForm({ csrfToken, initial }: { csrfToken: string; initia
                 clearOutcome();
               }}
             />
-            <p id={helpId} className="text-caption text-muted">
-              {t.nameHelp}
-            </p>
-            {problem ? (
-              <p id={errorId} className="text-caption text-down">
-                {format(t.nameErrors[problem], { max: BRANDING_NAME_MAX })}
+            <div>
+              <p id={helpId} className="text-caption text-muted">
+                {t.nameHelp}
               </p>
-            ) : null}
+              {/* Rendered empty from the start and only its text changes: a live region that is inserted with its text
+                  already in it is often not announced (WCAG 4.1.3). The field points at it only while it holds an error. */}
+              <p id={errorId} role="status" aria-live="polite" className={cn("text-caption text-down", problem && "mt-1.5")}>
+                {problem ? format(t.nameErrors[problem], { max: BRANDING_NAME_MAX }) : null}
+              </p>
+            </div>
           </div>
 
           <div className="space-y-1.5">

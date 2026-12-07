@@ -266,6 +266,31 @@ describe("the name field", () => {
     expect(focus).toHaveBeenCalledTimes(3);
   });
 
+  // Enter in the name field refuses with the focus already there, so focus() says nothing and the reader depends on the
+  // error line. A live region that is already in the page when its text arrives is announced; one inserted with its text
+  // in it is often not (WCAG 4.1.3). So the line is always rendered, empty, and only its text changes.
+  it("keeps the error line in the page as a polite live region before the refusal, and it holds the error after", async () => {
+    for (const [, m] of locales) {
+      const f = form(m);
+      const regions = () => els(f.tree).filter((e) => e.props["aria-live"] === "polite");
+      expect(regions()).toHaveLength(1);
+      const before = regions()[0]!;
+      expect(textOf(before)).toBe("");
+      expect(String(f.input().props["aria-describedby"])).not.toContain(String(before.props.id));
+      f.type("");
+      await f.submit();
+      expect(regions()).toHaveLength(1);
+      const after = regions()[0]!;
+      expect(after.props.id).toBe(before.props.id);
+      expect(after.type).toBe(before.type);
+      expect(textOf(after)).toBe(format(m.admin.branding.nameErrors.required, { max: BRANDING_NAME_MAX }));
+      expect(String(f.input().props["aria-describedby"])).toContain(String(after.props.id));
+      f.type("S");
+      expect(regions()).toHaveLength(1);
+      expect(textOf(regions()[0])).toBe("");
+    }
+  });
+
   it("leaves the focus where it is when the name is fine, and when nothing was typed yet", async () => {
     const f = form();
     const focus = vi.fn();
