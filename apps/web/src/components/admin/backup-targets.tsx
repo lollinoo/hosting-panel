@@ -160,7 +160,7 @@ export function BackupTargets({
       <Panel title={t.title} description={t.intro}>
         <p className="px-5 py-4 text-body text-muted">{t.introMore}</p>
         {notice && (
-          <div className="px-5 pt-4">
+          <div className="px-5 pb-4">
             <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
               <AlertDescription>{notice.text}</AlertDescription>
             </Alert>
@@ -268,8 +268,8 @@ export function BackupTargets({
             ) : undefined
           }
         >
-          <p className="px-5 pt-4 text-body text-muted">{t.local.introMore}</p>
-          <div className="px-5 pt-4">
+          <p className="px-5 py-4 text-body text-muted">{t.local.introMore}</p>
+          <div className="px-5">
             <Alert role="note">
               <AlertDescription>{m.admin.backups.localWarning}</AlertDescription>
             </Alert>

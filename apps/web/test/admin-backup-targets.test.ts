@@ -159,17 +159,29 @@ describe("BackupTargets (destinations tab)", () => {
       const out = html(m, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }), locale);
       const [destinations = "", local = "", ...rest] = out.split("<section").slice(1);
       expect(rest).toHaveLength(0);
-      for (const [panel, intro, more, pad] of [
-        [destinations, t.intro, t.introMore, "py"],
-        [local, t.local.intro, t.local.introMore, "pt"],
+      for (const [panel, intro, more] of [
+        [destinations, t.intro, t.introMore],
+        [local, t.local.intro, t.local.introMore],
       ] as const) {
         const [head, body] = panel.split(/<\/div><div class="\[&_tr/);
         expect(intro.match(/[.!?]/g), intro).toHaveLength(1);
         expect(head, intro).toContain(`<p class="text-caption text-muted">${intro}</p>`);
         expect(head).not.toContain(more);
-        expect(body, more).toContain(`pr-5"><p class="px-5 ${pad}-4 text-body text-muted">${more}</p>`);
+        expect(body, more).toContain(`pr-5"><p class="px-5 py-4 text-body text-muted">${more}</p>`);
       }
     }
+  });
+
+  it("leaves the same 16 px between the body line and the alert under it in both panels", () => {
+    const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }));
+    const local = out.split("<section")[2] ?? "";
+    // The line owns the space above the warning: the warning's block has no top padding of its own.
+    expect(local).toContain(`${en.admin.backups.targets.local.introMore}</p><div class="px-5"><div role="note"`);
+    const page = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [S3], localRootConfigured: true } }, en);
+    const tree = page.tree;
+    page.unmount();
+    const line = els(tree).find((e) => e.type === "p" && textOf(e) === en.admin.backups.targets.introMore);
+    expect(String(line!.props.className)).toBe("px-5 py-4 text-body text-muted");
   });
 
   it("shows the state of a row as a pill and the last test under it, and the kind as a tag", () => {
