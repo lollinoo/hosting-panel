@@ -2583,8 +2583,11 @@ export const it = {
       running: "In funzione",
       notRunning: "Non in funzione",
       unknown: "Sconosciuto",
+      notSetUp: "Non configurata",
+      statusStarting: "In avvio",
+      statusNotStarted: "Non avviata",
       sentLast24h: "Inviati nelle ultime 24 ore: {count}",
-      notConfigured: "La posta in uscita non è configurata. Inserisci i dati dell'account qui sopra e salva.",
+      notConfigured: "La posta in uscita non è configurata. Inserisci i dati dell'account qui sotto e salva.",
       testTitle: "Invia un'email di prova",
       testTo: "Invia a",
       testSend: "Invia email di prova",
@@ -2624,7 +2627,11 @@ export const it = {
       title: "Backup",
       subtitle: "Dove e quando salvare i backup notturni dei siti.",
       keyWarning:
-        "La chiave che cifra i backup è il file /etc/hosting-panel/backup.key su questo server. Copiala subito in un posto sicuro fuori dal server: se il server va perso senza questa chiave, nessun backup potrà più essere letto, da nessuno. Anche la copia del pannello è cifrata con questa chiave: senza di essa il pannello non può essere riportato su un nuovo server. La copia del pannello contiene anche la chiave di tutte le password salvate: chi ha questo file e l'accesso allo storage può leggerle, quindi tieni il file segreto come una password.",
+        "Copia subito il file della chiave /etc/hosting-panel/backup.key in un posto sicuro fuori da questo server: senza, nessun backup potrà più essere letto.",
+      keyWarningMoreLabel: "Perché è importante",
+      keyWarningMore:
+        "Se il server va perso senza questa chiave, nessun backup potrà più essere letto, da nessuno. Anche la copia del pannello è cifrata con questa chiave: senza di essa il pannello non può essere riportato su un nuovo server. La copia del pannello contiene anche la chiave di tutte le password salvate: chi ha questo file e l'accesso allo storage può leggerle, quindi tieni il file segreto come una password.",
+      s3Title: "Destinazione S3",
       panel: {
         never: "Copia del pannello (account, siti e impostazioni): non ancora fatta. Viene fatta ogni notte dopo i backup dei siti.",
         made: 'Copia del pannello (account, siti e impostazioni): fatta il {date}. Se questo server va perso, la sezione "Il server è perso" del README spiega come riportare il pannello con questa copia.',
@@ -2646,6 +2653,19 @@ export const it = {
           "Durante la copia sul server è finito lo spazio libero su disco; viene rifatta da sola la notte successiva, quindi libera spazio sul disco prima di allora (df -h).",
       },
       state: {
+        title: "Stato",
+        siteBackups: "Backup dei siti",
+        panelCopy: "Copia del pannello",
+        pill: {
+          working: "Attivi",
+          notSetUp: "Non configurati",
+          localOnly: "Solo locale",
+          testFailed: "Test fallito",
+          made: "Fatta",
+          failed: "Non riuscita",
+          never: "Non ancora fatta",
+        },
+        notAvailableTitle: "I backup non sono disponibili qui",
         notAvailable:
           "I backup non sono disponibili su questo tipo di installazione: servono un server installato con l'installer Linux (systemd).",
         neverSetUp:
@@ -2689,8 +2709,8 @@ export const it = {
       },
       targets: {
         title: "Tutte le destinazioni",
-        intro:
-          "Ogni destinazione conserva i propri backup. Archiviarla la toglie dall'uso ma i suoi backup restano leggibili e ripristinabili.",
+        intro: "Ogni destinazione conserva i propri backup.",
+        introMore: "Archiviarla la toglie dall'uso ma i suoi backup restano leggibili e ripristinabili.",
         loadFailed: "Non riusciamo a caricare le destinazioni. Ricarica la pagina.",
         empty: "Nessuna destinazione salvata.",
         columns: { name: "Nome", kind: "Tipo", state: "Stato", backups: "Backup", actions: "Azioni" },
@@ -2747,8 +2767,8 @@ export const it = {
         },
         local: {
           title: "Backup su questo server",
-          intro:
-            "Una cartella gestita dal pannello su questo server, anche su un disco esterno montato. Il percorso lo decide il server, non si inserisce qui.",
+          intro: "Una cartella gestita dal pannello su questo server, anche su un disco esterno montato.",
+          introMore: "Il percorso lo decide il server, non si inserisce qui.",
           add: "Aggiungi destinazione locale",
           adding: "Aggiunta in corso…",
           name: "Nome",
@@ -2757,6 +2777,7 @@ export const it = {
           addFailed: "Non siamo riusciti ad aggiungere la destinazione. Riprova.",
           root: "Cartella gestita dal pannello",
           rootHint: "Sola lettura. Per usare un disco esterno montalo su questa cartella prima di inizializzare.",
+          space: "Spazio",
           initialised: "Inizializzata il {when}",
           notInitialised: "Non ancora inizializzata: i backup su questa destinazione non partono.",
           initialise: "Inizializza",
@@ -2803,8 +2824,8 @@ export const it = {
       },
       recovery: {
         title: "Se il server è perso",
-        intro:
-          "Come riportare il pannello su un server nuovo. Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
+        intro: "Come riportare il pannello su un server nuovo.",
+        introMore: "Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
         key: {
           title: "La chiave di recupero",
           body: "Tutti i backup sono cifrati con il file {backupKeyPath} di questo server. Conservane subito una copia fuori dal server: senza questa chiave nessun backup, dei siti o del pannello, può essere letto.",
@@ -2927,6 +2948,7 @@ export const it = {
       removeCancel: "Annulla",
       removeAction: "Rimuovi",
       removed: "Destinazione rimossa.",
+      actionsFor: "Azioni per {name}",
       sitesTitle: "Stato per sito",
       sitesEmpty: "Nessun sito.",
       sitesTotal: "Ultimi backup di tutti i siti insieme: {size}.",
@@ -3680,7 +3702,7 @@ x-hp-ingress:
     },
     notifications: {
       intro:
-        "Il pannello ti scrive quando un avviso della pagina Stato si apre e quando si chiude. Scegli dove ricevere i messaggi e per quali avvisi.",
+        "Il pannello ti scrive quando un avviso della pagina Stato si apre o si chiude: scegli dove ricevere i messaggi e per quali avvisi.",
     },
   },
   notifications: {

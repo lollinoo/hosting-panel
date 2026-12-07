@@ -1,7 +1,7 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import {
   fetchServerAdminBackupPolicy,
@@ -10,14 +10,19 @@ import {
   fetchServerAdminBackupTargets,
   fetchServerMe,
 } from "@/lib/server-api";
-import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
+import { LinkTabs } from "@/components/ui/tabs";
 import { BackupDisasterRecovery } from "@/components/admin/backup-disaster-recovery";
+import { BackupNotAvailable } from "@/components/admin/backup-not-available";
 import { BackupPolicyForm } from "@/components/admin/backup-policy";
 import { BackupSettings } from "@/components/admin/backup-settings";
 import { BackupTargets } from "@/components/admin/backup-targets";
 
 export const dynamic = "force-dynamic";
+
+/** One title for every tab: the tab is the page the person is on, and its name is on the strip. */
+export const generateMetadata = () => pageTitle((m) => m.admin.backups.title);
 
 const TABS = ["destinations", "policy", "recovery"] as const;
 type Tab = (typeof TABS)[number];
@@ -51,6 +56,10 @@ export default async function AdminBackupsPage({
     </Alert>
   );
 
+  // A server that cannot make backups says so on every tab, and shows nothing else beside the tabs. A read that
+  // failed says nothing about it, so the tab keeps what it can show.
+  const notAvailable = (settings: { available: boolean } | null) => settings?.available === false;
+
   let body;
   if (tab === "destinations") {
     const [settings, sites, targets, me] = await Promise.all([
@@ -59,7 +68,9 @@ export default async function AdminBackupsPage({
       optional(fetchServerAdminBackupTargets()),
       optional(fetchServerMe()),
     ]);
-    body = (
+    body = notAvailable(settings) ? (
+      <BackupNotAvailable t={t} />
+    ) : (
       <>
         {settings ? (
           <BackupSettings csrfToken={session.csrfToken} initial={settings} sites={sites} targets={targets?.targets ?? null} />
@@ -78,43 +89,37 @@ export default async function AdminBackupsPage({
       </>
     );
   } else if (tab === "policy") {
-    const [siteDefault, panel, targets] = await Promise.all([
+    const [siteDefault, panel, targets, settings] = await Promise.all([
       optional(fetchServerAdminBackupPolicy("default")),
       optional(fetchServerAdminBackupPolicy("panel")),
       optional(fetchServerAdminBackupTargets()),
+      optional(fetchServerAdminBackups()),
     ]);
-    body =
-      siteDefault && panel && targets ? (
-        <BackupPolicyForm csrfToken={session.csrfToken} siteDefault={siteDefault} panel={panel} targets={targets.targets} />
-      ) : (
-        failed(t.policy.loadFailed)
-      );
+    body = notAvailable(settings) ? (
+      <BackupNotAvailable t={t} />
+    ) : siteDefault && panel && targets ? (
+      <BackupPolicyForm csrfToken={session.csrfToken} siteDefault={siteDefault} panel={panel} targets={targets.targets} />
+    ) : (
+      failed(t.policy.loadFailed)
+    );
   } else {
-    const targets = await optional(fetchServerAdminBackupTargets());
-    body = targets ? <BackupDisasterRecovery m={m} targets={targets.targets} /> : failed(t.targets.loadFailed);
+    const [targets, settings] = await Promise.all([optional(fetchServerAdminBackupTargets()), optional(fetchServerAdminBackups())]);
+    body = notAvailable(settings) ? (
+      <BackupNotAvailable t={t} />
+    ) : targets ? (
+      <BackupDisasterRecovery m={m} targets={targets.targets} />
+    ) : (
+      failed(t.targets.loadFailed)
+    );
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-        <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-      </div>
-      <nav aria-label={t.tabs.label} className="inline-flex h-9 items-center rounded-lg bg-background p-1 text-muted-foreground">
-        {TABS.map((x) => (
-          <Link
-            key={x}
-            href={`/admin/backups?tab=${x}`}
-            aria-current={x === tab ? "page" : undefined}
-            className={cn(
-              "inline-flex items-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              x === tab && "bg-surface text-foreground shadow",
-            )}
-          >
-            {t.tabs[x]}
-          </Link>
-        ))}
-      </nav>
+      <PageHeader title={t.title} subtitle={t.subtitle} />
+      <LinkTabs
+        label={t.tabs.label}
+        items={TABS.map((x) => ({ href: `/admin/backups?tab=${x}`, label: t.tabs[x], current: x === tab }))}
+      />
       {body}
     </div>
   );
