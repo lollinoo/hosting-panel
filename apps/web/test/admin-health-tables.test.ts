@@ -460,12 +460,10 @@ describe("the dates that the server and the browser may write differently", () =
     expect(dated(row).map((e) => e.props.children)).toEqual([formatZonedDate(T, L)]);
   });
 
-  it("carry it on the time of the check in the top bar too, and on nothing else of the bar", () => {
+  it("are not on the time of the check in the top bar: the bar draws only in the browser, so the server never wrote it", () => {
     const nodes = els(callHooks(HealthTopBar, { checkedAt: T }, en).tree);
-    const marked = nodes.filter((e) => e.props.suppressHydrationWarning === true);
-    expect(marked).toHaveLength(1);
-    expect(marked[0]!.type).toBe("span");
-    expect(marked[0]!.props.children).toBe(en.admin.health.checkedAt.replace("{time}", formatZonedTime(T, L)));
+    expect(nodes.filter((e) => e.props.suppressHydrationWarning !== undefined)).toEqual([]);
+    expect(html(en, createElement(HealthTopBar, { checkedAt: T }))).toBe("");
   });
 
   it("are the only places of the three tables that write a date", () => {
@@ -509,13 +507,27 @@ describe("the top bar of Health", () => {
     expect(itMsgs.admin.health.checkAgain).toBe("Controlla di nuovo");
   });
 
-  it("shows that it is reading again while the page is read: the button is disabled and busy, and is neither otherwise", () => {
+  it("shows that it is reading again while the page is read: the button is aria-disabled and busy, and is neither otherwise", () => {
     const at = (pending: boolean) => els(callHooks(HealthTopBar, props, en, {}, pending).tree).find((e) => e.type === Button)!.props;
-    expect(at(true)).toMatchObject({ disabled: true, "aria-busy": true });
-    expect(at(false).disabled).toBeFalsy();
+    expect(at(true)).toMatchObject({ "aria-disabled": true, "aria-busy": true });
+    expect(at(false)["aria-disabled"]).toBeFalsy();
     expect(at(false)["aria-busy"]).toBeFalsy();
+    // Never the native `disabled`: on the button that has the keyboard's focus it would send the focus to the page's body.
+    expect(at(true).disabled).toBeUndefined();
+    expect(at(false).disabled).toBeUndefined();
+    // It looks disabled all the same, as the Button's own `disabled:` classes do not read aria-disabled.
+    const classes = String(at(true).className).split(/\s+/);
+    expect(classes).toEqual(expect.arrayContaining(["aria-disabled:pointer-events-none", "aria-disabled:opacity-50"]));
     // The name stays the one name, so a screen reader hears "Check again, busy" and not a new name.
     expect(at(true)["aria-label"]).toBe(en.admin.health.checkAgain);
+  });
+
+  it("does nothing when it is clicked while the page is read, and asks for a new reading otherwise", () => {
+    const click = (pending: boolean) => (els(callHooks(HealthTopBar, props, en, {}, pending).tree).find((e) => e.type === Button)!.props.onClick as () => void)();
+    click(true);
+    expect(refresh).not.toHaveBeenCalled();
+    click(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("asks for the new reading inside a transition, so the page reports when it is done", () => {
