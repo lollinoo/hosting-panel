@@ -9,6 +9,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
+import { announceTarget } from "./target-row";
 import { BLANK_GROUPS, byGroup, isSearchShortcut, nextActive, rankResult, RESULT_LIMIT, type SearchGroup, type SearchItem, type SearchRecords } from "./search-index";
 
 /** The id of a row of the list: the input names the active one by it. */
@@ -254,6 +255,7 @@ export function SearchProvider({
 
   const pick = (item: SearchItem) => {
     router.push(item.href);
+    announceTarget(window, item.href);
     for (const listener of [...pickListeners.current]) listener();
     close();
   };

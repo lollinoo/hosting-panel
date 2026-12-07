@@ -40,6 +40,7 @@ import {
 } from "@/components/layout/search-index";
 import { optionId, SearchPanel, SearchProvider, SearchTrigger, searchShortcutHandler, useSearch } from "@/components/layout/search";
 import { adminNavGroups } from "@/components/layout/sidebar-nav";
+import { TARGET_EVENT } from "@/components/layout/target-row";
 
 const SRC = path.resolve(__dirname, "../src");
 const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
@@ -819,7 +820,7 @@ describe("SearchTrigger", () => {
 });
 
 describe("SearchProvider", () => {
-  const win = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const win = { addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() };
   type Props = Parameters<typeof SearchProvider>[0];
   const PAGES = [item("p1", "Backups", "pages", "Services"), item("p2", "Health", "pages")];
   const RECORDS = [item("a1", "Shop Example", "applications"), item("c1", "Example Furniture", "customers", "owner@example.com"), item("a2", "Wiki", "applications", "example.com")];
@@ -847,6 +848,7 @@ describe("SearchProvider", () => {
   beforeEach(() => {
     win.addEventListener.mockReset();
     win.removeEventListener.mockReset();
+    win.dispatchEvent.mockReset();
     router.push.mockReset();
     vi.stubGlobal("window", win);
   });
@@ -1191,6 +1193,26 @@ describe("SearchProvider", () => {
     expect(m.dialog().open).toBe(false);
   });
 
+  it("tells the page which row the address names, after it asks for the page: a pick is a pushState entry, so the browser sets no :target", () => {
+    const m = mount();
+    const withRow = item("u1", "Maria Rossi", "users", "maria@example.com");
+    const order: string[] = [];
+    router.push.mockImplementation(() => order.push("push"));
+    win.dispatchEvent.mockImplementation(() => order.push("announce"));
+    m.open();
+    m.panel().onPick({ ...withRow, href: "/admin/users#user-u1" });
+    m.rerender();
+    expect(order).toEqual(["push", "announce"]);
+    const event = win.dispatchEvent.mock.calls[0]![0] as CustomEvent<string>;
+    expect(event.type).toBe(TARGET_EVENT);
+    expect(event.detail).toBe("user-u1");
+    // An address without a fragment announces an empty id, so the row that was lit goes out.
+    m.open();
+    m.panel().onPick(PAGES[0]!);
+    expect((win.dispatchEvent.mock.calls[1]![0] as CustomEvent<string>).detail).toBe("");
+    router.push.mockReset();
+  });
+
   describe("what a shell hears of a pick", () => {
     const valueOf = (m: ReturnType<typeof mount>) => (els(m.tree)[0]!.props as unknown as { value: { watchPick: (listener: () => void) => () => void } }).value;
 
@@ -1468,7 +1490,7 @@ describe("CustomerSearchProvider", () => {
 });
 
 describe("the search's files", () => {
-  const FILES = ["components/layout/search-index.ts", "components/layout/search.tsx", "components/layout/admin-search.tsx", "components/customer/customer-search.tsx"];
+  const FILES = ["components/layout/search-index.ts", "components/layout/search.tsx", "components/layout/admin-search.tsx", "components/customer/customer-search.tsx", "components/layout/target-row.ts"];
 
   it.each(FILES)("%s names no off-scale size, no shadow, no outline-none and no dark: class", (file) => {
     // The one 16 px class is the field's, which is `text-base md:text-body` so a phone does not zoom into it (pinned above).
