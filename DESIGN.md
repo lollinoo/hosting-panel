@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1, 2, 3, 4 and 5 are done, and step 6, the page groups, has begun: the shared parts for the page groups are built. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Step 3 built the shell: the grouped sidebars of both roles, the switchers, the sidebar footer, the top bar and its breadcrumb, the application's pages in the customer's sidebar (the site tabs are gone), the drawer that opens the sidebar below `lg`, and the Ctrl K search. Step 4 built the branding: the stored name and accent, the Branding page where the administrator sets them with a preview in both themes, `data-accent` written on `<html>` from the stored choice, and the name in the sidebar mark, the sign-in pages and the tab title. Step 5 built the terminal: its palette in the tokens, the coloured prompt and output, and the frame with its title bar, screen and footer. Step 6 begins with the parts every page group uses, so each of the pull requests that follow applies one recipe: the row actions menu, the native select, the field row, the toolbar, the action icons and the panel's actions, with the users table and the firewall block form as the two pilots (see "Rows and alignment" and "Icons"). Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -38,6 +38,11 @@ Where each part lives:
 | Terminal palette (the one place its colours are written) | `terminal` and `TERMINAL_PARTS` in `apps/web/src/theme/tokens.ts` |
 | Terminal component | `apps/web/src/components/admin/terminal-console.tsx` |
 | Terminal tests | `apps/web/test/terminal-console-look.test.ts`, `apps/web/test/terminal-colours.test.ts` |
+| Row actions menu | `apps/web/src/components/ui/row-actions.tsx` (`RowActions`, `RowActionsItem`, `RowActionsSeparator`, `returnFocusToRowActions`), pinned by `apps/web/test/ui-row-actions.test.ts` |
+| Native select | `apps/web/src/components/ui/native-select.tsx`, pinned in `apps/web/test/ui-controls.test.ts` |
+| Field row and toolbar | `apps/web/src/components/ui/field-row.tsx` and `apps/web/src/components/ui/toolbar.tsx`, pinned by `apps/web/test/ui-field-row.test.ts` and `apps/web/test/ui-page-parts.test.ts` |
+| Action icons | `apps/web/src/components/ui/action-icons.ts` (`ACTION_ICON`), pinned by `apps/web/test/action-icons.test.ts` |
+| Layout-rule scan | `apps/web/test/layout-rules.test.ts` |
 
 ## Principles
 
@@ -321,9 +326,80 @@ Status: the radius and the border colour are built in step 1. The control height
   - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
 - **Borders, not shadows.** The only shadows are on menus, dialogs and the drawer, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content and the drawer's content (`sheet.tsx`, built in step 3) keep `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx`, `select.tsx` and `sheet.tsx` names a `shadow-*` class.
 
+## Rows and alignment
+
+Status: written in step 6, with the shared parts built (`RowActions`, `NativeSelect`, `FieldRow`, `Toolbar`, the Panel's `actions`) and two pilots, the users table and the firewall block form. Each page group applies the rules to its pages as it restyles them.
+
+The parts of one row line up, whatever the row is: a line of fields, a toolbar, a row of a table.
+
+- **One control height per row: 34 px** (`h-8.5`, see "Shape and space"). An input, a select (`Select` or `NativeSelect`), a default-size button and an icon button in one row are all 34 px, so their edges line up. The small button (30 px) is for tables and dense lists only, and **never sits beside a field**: it would end 4 px short of it.
+- **A line of controls above a list or a table is a `Toolbar`** (see "Toolbar"). **A row of labelled fields and a button is a `FieldRow`** (see "FieldRow"). A label always sits above its field, never beside it, and the button lines up with the controls, not with the labels or the help under them.
+- **Text and icons in a row are centred on the line** (`items-center`). The Panel's header is `items-center` when it has actions, so a 34 px button sits level with a one-line title, and `items-start` when it has none.
+- **Tables.**
+  - The actions column is narrow and right-aligned, with a visually hidden head (see "Table").
+  - Every row's actions are one `RowActions`, never a `Button` beside the data (see "RowActions"). A row with and a row without a menu are the same height.
+  - A row's own name links to its page when it has one.
+  - Numbers and sizes are right-aligned with `tabular-nums`, so the digits line up.
+- **A section's buttons go in its `Panel` header** (`actions`), **and a page's in its `PageHeader`** (`actions`): not above the table, and not in the body.
+- **Two of these rules are kept by a scan.** `apps/web/test/layout-rules.test.ts` reads every `.tsx` under `src/` except `components/ui/` and keeps two allowlists that only shrink: the files with a hand-made `<select>` (a field is a `NativeSelect`) and the files with a `Button` or a `buttonVariants(` call in a `TableCell` (a row's actions are a `RowActions`). A page group's pull request takes its files off the lists, and a test fails when a file still on a list is clean. The scan reads source text, so it does not see a button that a helper component puts in a cell: the reviewer looks for those.
+
+## Icons
+
+Status: built in step 6. `apps/web/src/components/ui/action-icons.ts`, pinned by `apps/web/test/action-icons.test.ts`.
+
+Icons come from `lucide-react`. An icon says what an action is beside its word; it is never added for looks.
+
+- **Size and place.** 16 px (`size-4`: the button's base sets `[&_svg]:size-4`, and a menu item's icon is `size-4` too), placed before the label, and `aria-hidden` (lucide sets it). The word is the name.
+- **A named action takes its icon from `ACTION_ICON`:** a button or a link that starts one in a page header, a panel header, a toolbar or a menu. One verb has one icon on every page and for both roles, so a page never picks its own.
+- **A form's own submit and cancel have no icon.** Save, Cancel and the confirm button of a dialog carry their words, which is why the map has no `save`. A dialog's destructive confirm is already red.
+- **An icon-only button has an `aria-label`** and, where its meaning is not obvious, a `title`. The three dots of `RowActions` are the example: the label names the row.
+- **No icon is decoration:** one icon per control, and none beside a heading for looks. (The icon of a `TaskTile` is the one mark of the tile, see "TaskTile".)
+- **Where the sidebar has an icon for a thing, the action about that thing reuses it:** `logs` is the sidebar's `ScrollText`, `backup` its `Archive`, `certificate` its `ShieldCheck` and `domain` its `Globe`. A verb has one icon, and an icon one verb. Adding a verb adds a row here and an entry in `action-icons.test.ts`.
+
+| Group | Verb | Icon | For |
+|---|---|---|---|
+| Objects and pages | `add` | `Plus` | Create or add a thing |
+| | `edit` | `Pencil` | Change a thing |
+| | `delete` | `Trash2` | Remove a thing for good |
+| | `unlink` | `Unlink` | Take a thing off another without deleting it, such as a domain from a site |
+| | `open` | `ArrowUpRight` | Go to a page of the panel |
+| | `external` | `ExternalLink` | Open a page in a new tab |
+| | `back` | `ArrowLeft` | Go back |
+| | `settings` | `Settings` | The settings of a thing |
+| Running things | `start` | `Play` | Start |
+| | `stop` | `Square` | Stop |
+| | `restart` | `RotateCw` | Restart |
+| | `retry` | `RotateCcw` | Try again what failed |
+| | `refresh` | `RefreshCw` | Read the state again |
+| | `apply` | `Check` | Apply a change that is ready |
+| Data | `copy` | `Copy` | Copy a value |
+| | `download` | `Download` | Download a file |
+| | `upload` | `Upload` | Upload a file |
+| | `import` | `FileUp` | Import data |
+| | `backup` | `Archive` | Make a backup |
+| | `restore` | `ArchiveRestore` | Restore a backup |
+| Places | `logs` | `ScrollText` | The logs |
+| | `terminal` | `SquareTerminal` | The terminal |
+| | `files` | `Folder` | The files |
+| | `database` | `Database` | A database |
+| | `domain` | `Globe` | A domain |
+| | `certificate` | `ShieldCheck` | A certificate |
+| People and access | `password` | `KeyRound` | Reset or change a password |
+| | `twoFactor` | `Smartphone` | Reset or manage the second factor |
+| | `disable` | `Ban` | Disable an account or a thing |
+| | `enable` | `CircleCheck` | Enable it again |
+| | `owner` | `UserCog` | Change the owner |
+| | `limit` | `Gauge` | Set limits |
+| | `block` | `ShieldBan` | Block an address |
+| | `unblock` | `ShieldOff` | Lift a block |
+| Lists | `search` | `Search` | Search |
+| | `filter` | `Filter` | Filter |
+| | `clear` | `X` | Clear a field or a filter |
+| | `test` | `Send` | Send a test, such as a test message |
+
 ## Components
 
-Status: built in step 2, and the terminal in step 5. Step 4 added `AuthFrame`, `BrandingForm` and `BrandingPreview` (see the table). Step 2 restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
+Status: built in step 2, and the terminal in step 5. Step 4 added `AuthFrame`, `BrandingForm` and `BrandingPreview`, and step 6 added `RowActions`, `NativeSelect`, `FieldRow` and `Toolbar` (see the table). Step 2 restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -334,7 +410,7 @@ Added:
 | StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. The badge and the customer's site and certificate pills render it. | Built in step 2 |
 | Tag | The neutral label of a kind of thing (Primary, Protected, Legacy, Built in): a bordered span with no dot, no ground and no tone. Props: the span's own, and `className?`. It lives in `badge.tsx`. A status is a `Badge`, never a `Tag`. | Built in step 2 |
 | PageHeader | Title, subtitle, actions on the right, an optional status pill. Props: `title`, `subtitle?`, `status?`, `actions?`. | Built in step 2 |
-| Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. Props: `title`, `description?`, `link?` (`{ href, label }`), `children`, `className?`. | Built in step 2 |
+| Panel | A section with a header (title, one-line description, buttons and one link on the right) and a body that holds a table, rows or facts. Props: `title`, `description?`, `actions?`, `link?` (`{ href, label }`), `children`, `className?`. | Built in step 2; `actions` in step 6 |
 | TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. Props: `href`, `icon`, `title`, `description`. | Built in step 2 |
 | Facts | A row of key facts (label, value, one line of context) divided by soft rules. Props: `items` (each with `label`, `value`, `context?`). | Built in step 2 |
 | AlertRow | A status pill, one sentence, and a single "what to do" link. Props: `tone`, `status`, `children`, `action?` (`{ href, label }`). | Built in step 2 |
@@ -348,6 +424,10 @@ Added:
 | BrandingForm | The Branding page's form: the name field, the accent as a radio group of swatches, the preview and the save button. Props: `csrfToken`, `initial`. See "Branding". | Built in step 4 |
 | BrandingPreview | The sample of the name and the accent in the light theme and in the dark one, in two boxes that each set `data-theme` and `data-accent` (see "Theme"). Props: `name`, `accent`. | Built in step 4 |
 | Terminal | The shell session as a terminal: a frame with a title bar, a screen and a footer, drawn in the terminal palette. See "Terminal" and "The terminal palette". | Built in step 5 |
+| RowActions | The actions of a table row as one three-dot button that opens a menu. Parts: `RowActions` (`label`, `children`, `align?`), `RowActionsItem` (`icon`, `children`, `onSelect?`, `href?`, `disabled?`, `tone?`) and `RowActionsSeparator`. See "RowActions". | Built in step 6 |
+| NativeSelect | The browser's own `<select>` with the look of an input and an arrow drawn by the panel. Props: a `<select>`'s own and `wrapperClassName?`. See "NativeSelect". | Built in step 6 |
+| FieldRow | Labelled fields and a button on one line, lined up whatever a field carries. Parts: `FieldRow` (`columns?`), `FieldRowField` (`label`, `htmlFor`, `help?`, `error?`, `helpId?`, `errorId?`) and `FieldRowActions`. See "FieldRow". | Built in step 6 |
+| Toolbar | A line of controls above a list or a table, wrapping on a narrow screen. Props: `children`, `className?`. See "Toolbar". | Built in step 6 |
 
 ### Button
 
@@ -397,6 +477,16 @@ An input, a textarea and a select trigger look the same, so a form reads as one 
 - **The label** is `text-label font-medium text-text-2` (12 px, weight 500), in sentence case. The weight is written beside the size, so a caller that sets its own size does not take the weight away (see "Card"). `peer-disabled` dims it when the field before it, marked `peer`, is disabled. The text of an option beside a checkbox or a radio is not a label: it is `text-body`.
 - **The select's trigger** also holds `[&>span]:line-clamp-1`, so a long value is cut to one line, with a chevron on the right.
 
+### NativeSelect
+
+Status: built in step 6. `apps/web/src/components/ui/native-select.tsx`, pinned in `apps/web/test/ui-controls.test.ts`.
+
+The browser's own `<select>` with the look of a field, for a short list in a form where the browser's list is the right control. The select above, which opens the panel's own menu, is for a list that needs the panel's look.
+
+- **Look.** The input's: `h-8.5 w-full rounded-md border border-input bg-surface pl-3 pr-8 text-base text-foreground md:text-body`, `FIELD_FOCUS`, `aria-invalid:border-down`, half opacity and a `not-allowed` cursor when disabled. The browser's arrow is taken away (`appearance-none`) and a 16 px `ChevronDown` in `muted-2` is drawn on the right of a `relative` wrapper, with `pointer-events-none` so a click on it opens the list. The page's `color-scheme` (see "Theme") makes the browser's list follow the theme.
+- **Props.** A `<select>`'s own, and the ref goes to it. `className` is for the select; `wrapperClassName` is for the wrapper, where a width goes.
+- **A hand-made `<select>` is not allowed outside `components/ui/`.** `apps/web/test/layout-rules.test.ts` lists the files that still have one (see "Rows and alignment"), and each page group converts its own.
+
 ### Card
 
 Status: built in step 2. `apps/web/src/components/ui/card.tsx`.
@@ -441,6 +531,7 @@ A table lists records, one per row, with the same columns in each. `Table` wraps
   - Selected: `data-state="selected"` fills the row with `accent-soft`, the tint of the accent. It marks a choice the person made, so it is the accent's job, and it shows no status.
   - Target: the row that the page is pointed at has `data-target` and takes the same `accent-soft` ground (`data-[target]:bg-accent-soft`), so a person who was taken to a row sees which one it is. The page holds the target, not the address: CSS `:target` would not do, because the browser sets it only on a load or a fragment navigation, and the search sends a pick through the router, which pushes a history entry that does not count as one. So the rows that the search names (`user-<id>` on `/admin/users`, `customer-<id>` on `/admin/sites`) take their props from `targetRow(target, id)` and read the target from `useTargetId()` (`apps/web/src/components/layout/target-row.ts`). The hook is empty on the server and on the first render, then reads the fragment of the address on mount, again at every `hashchange`, and takes the id of the event `hosting-panel:target`, which the search sends after `router.push` with the fragment of the href it picked (empty for an href with none, which puts the light out). So the row is lit on a load with a fragment, after a pick from another page (the table mounts on the new address), and after a pick on the same page, where a pick of B puts A out. A new row that the search can name takes its id and its mark from the same two functions. The ground is there or not, with no animation of its own and so no `motion-safe:` variant. It paints a ground only, so a control inside the row keeps its focus ring (the accent, held to 4.5:1 on `accent-soft` in both themes, see "Contrast rules"), and the text, the muted text and the accent on `accent-soft` are tested in both themes.
 - **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text. In a Panel the first and the last cell of a row sit 20 px from the edge (`pl-5`, `pr-5`), so the table lines up with the panel's header, its facts and its alert rows. The Panel's body sets that, as `[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5`; the table's own cell stays `px-3`, so a table outside a panel is unchanged.
+- **The actions column.** A row's actions are one `RowActions` (see "RowActions") in a column that is narrow and right-aligned, with a head that is visually hidden: `<TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>`, the word from the console's texts. A screen reader still has the column's name, and the column takes no room for a word the three dots already say. No `Button` and no `buttonVariants(` goes in a `TableCell`; `apps/web/test/layout-rules.test.ts` lists the files that still have one.
 - **Text.** The table is `text-table`, 13.5 px, and a cell takes it from the table. A head is `text-label`. The caption is `text-caption` in `muted`, under the table (`caption-bottom`).
 - **Footer.** A footer row sits on `surface-2` at full strength, with a `border-t`, in weight 500.
 
@@ -596,7 +687,7 @@ A menu floats above the page, so it is the one place besides a dialog that carri
 
 Status: built in step 2. `apps/web/src/components/ui/dropdown-menu.tsx`.
 
-A dropdown menu lists the actions of one thing, such as the row actions of a table or the user menu. It opens from a trigger and closes when one is chosen. It takes the menu recipe above, so it looks the same as the select's menu.
+A dropdown menu lists the actions of one thing, such as the row actions of a table or the user menu. It opens from a trigger and closes when one is chosen. It takes the menu recipe above, so it looks the same as the select's menu. The row actions of a table are always `RowActions` (see below), which is the dropdown menu's row form.
 
 | Part | Classes |
 |---|---|
@@ -611,6 +702,24 @@ A dropdown menu lists the actions of one thing, such as the row actions of a tab
 - **Radius.** The content is `rounded-lg`, like the select's content and every panel. The items are `rounded-md`, so they sit inside it with their own softer corner, and nothing in the file is `rounded-sm`.
 - **Text.** The label is `text-label` with `font-medium` beside it, for the reason given under "Card". The shortcut is `text-caption` in `muted-2` and has no opacity on top, because an opacity would thin it below 4.5:1.
 - **The shadow** is `shadow-md` on the content and on the sub-content, and nowhere else in the file.
+
+### RowActions
+
+Status: built in step 6. `apps/web/src/components/ui/row-actions.tsx` (a client component), pinned by `apps/web/test/ui-row-actions.test.ts`.
+
+The actions of a table row, as one three-dot button that opens a menu. It is the dropdown menu's row form and takes its look unchanged.
+
+| Part | Job |
+|---|---|
+| `RowActions` | The trigger and the menu. Props: `label`, the accessible name the caller builds ("Actions for shop.example.com"); `children`; `align?`, `"end"` by default or `"start"`: the side of the trigger the menu lines up with and the side of its cell the trigger sits on. |
+| `RowActionsItem` | One action. Props: `icon` (a lucide component, from `ACTION_ICON`), `children` (the label), `onSelect?`, `href?` (the item is a link, through `asChild`), `disabled?`, `tone?` (`"default"` or `"destructive"`). |
+| `RowActionsSeparator` | The rule before the destructive items. |
+
+- **The trigger** is a ghost icon button with `MoreHorizontal` (16 px), 28 px square (`size-7`) with `-my-1`. Its margin box is 20 px, which is the line of a table's text (`text-table` has a 20 px line), and it sits in a block of its own (`flex items-center`), because in a line of text the strut and the baseline would add height. So a row with the menu is exactly as tall as a row without one: a 20 px line and `py-2.5` in the cell. While its menu is open it keeps `bg-hover`, so a person sees which row the menu belongs to.
+- **Items.** An icon (16 px, `muted-2`) before the label. A destructive item is `text-down` with `focus:bg-down-bg focus:text-down`, and its icon takes the text colour. A disabled item cannot be chosen, and a disabled link is not a link.
+- **Order rule: destructive items come last, after a separator.** Outside production, `RowActions` throws when a destructive item is followed by another item, or follows an item with no `RowActionsSeparator` between them. Fragments and conditions that leave nothing are read through. A menu with destructive items only needs no separator.
+- **A dialog from an item.** An item that asks for confirmation sets the caller's state in `onSelect`, and the `Dialog` lives outside the menu, controlled by that state. The menu closes on the choice, and the dialog has no trigger of its own, so Radix would send focus to the page's `body` when it closes. The dialog's `DialogContent` takes `onCloseAutoFocus={returnFocusToRowActions}` (exported from the same file): it stops that and focuses the three dots of the row whose menu opened last, which `RowActions` remembers when a menu opens, and it does nothing when that row is gone (an action that removed it). The menu is modal, and no other setting is needed. So focus is in the dialog when it opens, goes back to that row's three dots when it closes, and the page stays clickable. A second dialog that follows the first (a confirmation, then a temporary password) takes the same handler.
+- **A row's own page stays a link in its row.** `RowActionsItem` with `href` is for another page; a name that leads to the row's own page is a link in its cell.
 
 ### Terminal
 
@@ -628,7 +737,7 @@ A dropdown menu lists the actions of one thing, such as the row actions of a tab
 
 ## Page parts
 
-Status: built in step 2. Seven small parts in `apps/web/src/components/ui/`, one file each: `page-header.tsx`, `panel.tsx`, `task-tile.tsx`, `facts.tsx`, `alert-row.tsx`, `kbd.tsx` and `meter.tsx`. The pages of the later steps are composed from them. `apps/web/test/ui-page-parts.test.ts` pins their markup and classes.
+Status: built in step 2, and `FieldRow` and `Toolbar` in step 6. Seven small parts in `apps/web/src/components/ui/`, one file each: `page-header.tsx`, `panel.tsx`, `task-tile.tsx`, `facts.tsx`, `alert-row.tsx`, `kbd.tsx` and `meter.tsx`; step 6 added `field-row.tsx` and `toolbar.tsx`. The pages of the later steps are composed from them. `apps/web/test/ui-page-parts.test.ts` pins their markup and classes, and `apps/web/test/ui-field-row.test.ts` pins the field row's.
 
 - **Server components.** None has `"use client"` or state. The panel's `useId`, which names its title for a screen reader, works in a server component.
 - **No words of their own.** Every word comes from the caller, who takes it from the console's texts (`src/i18n`). A part takes a `ReactNode` where the caller may need markup (a title, a value) and a `string` for a name that is only text (a label, a status word).
@@ -656,13 +765,15 @@ A section of a page: a header over a body. It is a `section` named by its `h2` (
 
 | Part | Classes |
 |---|---|
-| Header | `flex items-start justify-between gap-4 border-b px-5 py-3.5` |
+| Header | `flex justify-between gap-4 border-b px-5 py-3.5`, with `items-start`, or `items-center` when the panel has actions |
 | Title, an `h2` | `text-section font-semibold text-foreground` |
 | Description, a `p` | `text-caption text-muted` |
+| Actions, on the right | `flex items-center gap-2`, holding the actions and then the link |
 | Link, a `next/link` | `text-body font-medium text-accent hover:underline`, and `FOCUS_RING` |
 
 - **The body is unpadded.** It is a plain `div`, so a table or a row of facts reaches the panel's edges, and a caller that holds text pads it itself.
 - **One link, optional.** It sits on the right of the header and goes to the place that shows more (all sites, the full list). The description is optional and is one line.
+- **Actions, optional.** `actions` are the buttons of the section (Add, Refresh), on the right of the header and before the link. Each is a 34 px button with its icon from `ACTION_ICON` (see "Icons"). They are not above the table or in the body. With actions the header is `items-center`, so a 34 px button sits level with a one-line title; without them it stays `items-start`, as before.
 - **States.** Only the link has any: hover underlines it and the keyboard shows `FOCUS_RING`.
 - **`ACTION_LINK`,** exported from `panel.tsx`, is the link's classes, so the alert row's link looks the same.
 
@@ -739,6 +850,32 @@ A thin bar for a **level**: how full a disk is, how much memory is in use. Progr
 - **A status colour is a threshold, not a state.** The fill goes `warn` and `down` by value, so it says the level is high in colour, and the percent beside it says the number. It never uses `busy` or the accent.
 - **States.** None: a meter is a reading.
 - **Contrast.** Each fill on the track is held to 3:1 in both themes (see "Contrast rules").
+
+### FieldRow
+
+Status: built in step 6. `apps/web/src/components/ui/field-row.tsx`, pinned by `apps/web/test/ui-field-row.test.ts`. First user: the firewall's block form.
+
+Labelled fields and a button on one line.
+
+| Part | Job |
+|---|---|
+| `FieldRow` | The grid. Props: `children`, `className?`, `columns?`, the template from `sm` up (such as `"2fr 1fr auto"`); by default one `1fr` for each `FieldRowField` and `auto` for the `FieldRowActions`. |
+| `FieldRowField` | One field: the `Label` above its control, then the help or the error. Props: `label`, `htmlFor`, `help?`, `error?`, `helpId?`, `errorId?`, `children` (the control, which carries the `id` that `htmlFor` names). |
+| `FieldRowActions` | The button of the row. Props: `children`. |
+
+- **From `sm` up** the row is a grid with three rows (label, control, help: `sm:grid-rows-[auto_auto_auto]`) and 12 px between columns. Each field takes all three through a subgrid (`sm:row-span-3 sm:grid-rows-subgrid`), so the controls line up whatever a field carries above or below its control. `FieldRowActions` sits in the control row (`sm:row-start-2`) and in the last column, so its 34 px button lines up with the 34 px controls. **Below `sm`** the row is one column: each field is a block, then the button, 12 px apart. `sm` is the viewport's breakpoint, not the row's width.
+- **No row gap.** The 6 px between label, control and help are margins (`mb-1.5` on the label, `mt-1.5` on the help), not a gap: with no help anywhere the third row is empty, and a row gap would add space under the controls for nothing.
+- **Help and error.** The help is `text-caption text-muted`. The error is `text-caption text-down` and replaces the help; the two are never shown together, and neither is drawn when empty. Their ids are `${htmlFor}-help` and `${htmlFor}-error`, for the control's `aria-describedby`. A field that moves here with ids of its own passes them as `helpId` and `errorId`, so nothing that points at them breaks (the firewall's note keeps `firewall-block-note-hint`).
+- **The control belongs to the caller,** with its `id`, `name`, value and the rest. The row has no role: it groups nothing a screen reader should announce.
+
+### Toolbar
+
+Status: built in step 6. `apps/web/src/components/ui/toolbar.tsx`, pinned by `apps/web/test/ui-page-parts.test.ts`.
+
+A line of controls above a list or a table: a search field, filters, a button. `flex flex-wrap items-center gap-2`, so it wraps on a narrow screen and its controls are centred on the line. Props: `children`, `className?`.
+
+- **It sets no height.** Every control inside is 34 px: inputs, `NativeSelect`, `Select`, default-size buttons. **A small button never sits beside a field** (see "Rows and alignment").
+- **No `toolbar` role.** The role promises arrow-key moves between the controls, which this part does not do: each control is a tab stop of its own.
 
 ## States
 
