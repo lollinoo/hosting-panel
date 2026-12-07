@@ -13,21 +13,29 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
+/** The row's trigger, which the menu hands to its items so that an item knows which row it is in. */
+const TriggerContext = React.createContext<React.RefObject<HTMLElement | null> | null>(null);
+
 /**
- * The trigger of the menu that opened last. A dialog that an item opens is controlled by the caller, so it has no trigger
- * of its own and Radix has nowhere to send focus when it closes: `returnFocusToRowActions` sends it here. It is set when a
- * menu opens, which is before any item is chosen, and one menu is open at a time, so it is always the row the person is on.
+ * The trigger of the row whose item was chosen last. A dialog that an item opens is controlled by the caller, so it has no
+ * trigger of its own and Radix has nowhere to send focus when it closes: `returnFocusToRowActions` sends it here. It is set
+ * when an item is chosen, not when a menu opens, so a menu that was opened and dismissed leaves nothing behind, and it is
+ * cleared by the first close that reads it.
  */
 let opener: HTMLElement | null = null;
 
 /**
- * For the `onCloseAutoFocus` of a `DialogContent` that an item of `RowActions` opens: focus goes back to that row's three
- * dots. It takes the event so that Radix does not send focus to the page's body, and does nothing when the row is gone
- * (an action that removed it).
+ * For the `onCloseAutoFocus` of a `DialogContent` that an item of `RowActions` opens: focus goes back to the three dots of
+ * the row whose item was chosen. It acts only when an item was chosen and the row is still there; otherwise it does nothing,
+ * so Radix's own return runs (to the `DialogTrigger` of a dialog that a header button opened, for one). That is what makes it
+ * safe on a dialog that other triggers also open.
  */
 export function returnFocusToRowActions(event: Event) {
+  const trigger = opener;
+  opener = null;
+  if (!trigger?.isConnected) return;
   event.preventDefault();
-  if (opener?.isConnected) opener.focus();
+  trigger.focus();
 }
 
 export interface RowActionsProps {
@@ -93,25 +101,23 @@ export function RowActions({ label, children, align = "end" }: RowActionsProps) 
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   return (
     <div className={cn("flex items-center", align === "end" ? "justify-end" : "justify-start")}>
-      <DropdownMenu
-        onOpenChange={(open) => {
-          if (open) opener = triggerRef.current;
-        }}
-      >
-        <DropdownMenuTrigger asChild>
-          {/* The row hovers to bg-hover, which is the ghost button's own hover, so the trigger takes the next step: bg-border. */}
-          <Button
-            ref={triggerRef}
-            variant="ghost"
-            size="icon"
-            aria-label={label}
-            className="-my-1 size-7 hover:bg-border data-[state=open]:bg-border data-[state=open]:text-foreground"
-          >
-            <MoreHorizontal />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align={align}>{children}</DropdownMenuContent>
-      </DropdownMenu>
+      <TriggerContext.Provider value={triggerRef}>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            {/* The row hovers to bg-hover, which is the ghost button's own hover, so the trigger takes the next step: bg-border. */}
+            <Button
+              ref={triggerRef}
+              variant="ghost"
+              size="icon"
+              aria-label={label}
+              className="-my-1 size-7 hover:bg-border data-[state=open]:bg-border data-[state=open]:text-foreground"
+            >
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align={align}>{children}</DropdownMenuContent>
+        </DropdownMenu>
+      </TriggerContext.Provider>
     </div>
   );
 }
@@ -121,6 +127,15 @@ export function RowActions({ label, children, align = "end" }: RowActionsProps) 
  * the other icons are muted. Only the item's own classes are set here: the menu's look is the dropdown menu's.
  */
 export function RowActionsItem({ icon: Icon, children, onSelect, href, disabled, tone = "default" }: RowActionsItemProps) {
+  const trigger = React.useContext(TriggerContext);
+  // Recorded just before the caller's handler runs, so a dialog that closes at once still finds its row. A link and an item
+  // with no handler open no dialog, so they record nothing.
+  const choose = onSelect
+    ? () => {
+        opener = trigger?.current ?? null;
+        onSelect();
+      }
+    : undefined;
   const className = tone === "destructive" ? "text-down focus:bg-down-bg focus:text-down" : undefined;
   const icon = <Icon aria-hidden className={tone === "destructive" ? undefined : "text-muted-2"} />;
   // A disabled link would still navigate on a click that reaches it, so a disabled item is never one.
@@ -135,7 +150,7 @@ export function RowActionsItem({ icon: Icon, children, onSelect, href, disabled,
     );
   }
   return (
-    <DropdownMenuItem disabled={disabled} onSelect={onSelect} className={className}>
+    <DropdownMenuItem disabled={disabled} onSelect={choose} className={className}>
       {icon}
       {children}
     </DropdownMenuItem>

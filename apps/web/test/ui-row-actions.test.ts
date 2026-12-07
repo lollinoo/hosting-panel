@@ -5,7 +5,8 @@
 // that an item opened closes; that handler is tested below, and the round trip with the real menu and dialog needs a browser.
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as React from "react";
 import { createElement, Fragment, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Link from "next/link";
@@ -32,8 +33,21 @@ const item = (props: object = {}, text = "Reset password") => h(RowActionsItem, 
 const destructive = (text = "Disable") => h(RowActionsItem, { icon: Trash2, tone: "destructive" }, text);
 const rowActions = (...children: ReactNode[]) => h(RowActions, { label: LABEL }, ...children);
 
-/** What an item hands to the menu item under it: the call is a plain function, so the element it returns can be read. */
-const itemElement = (props: object, text = "Reset password") => RowActionsItem({ icon: KeyRound, children: text, ...props }) as El;
+const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
+/**
+ * What an item hands to the menu item under it: the call is a plain function, so the element it returns can be read. The
+ * item reads its row's trigger from a context, which `trigger` stands in for (null outside a row's menu).
+ */
+const itemIn = (trigger: unknown, props: object, text = "Reset password") => {
+  const previous = internals.H;
+  internals.H = { useContext: () => trigger };
+  try {
+    return RowActionsItem({ icon: KeyRound, children: text, ...props }) as El;
+  } finally {
+    internals.H = previous;
+  }
+};
+const itemElement = (props: object, text = "Reset password") => itemIn(null, props, text);
 const classOf = (el: El) => String(el.props.className ?? "").split(/\s+/);
 /** The classes the menu item ends with, after `cn` has merged the item's own over the dropdown menu's base. */
 const mergedClasses = (el: El) => {
@@ -216,45 +230,116 @@ describe("the menu and the dialog an item opens", () => {
     expect(RowActionsSeparator().type).toBe(DropdownMenuSeparator);
   });
 
-  /** A row as the page renders it, with a stand-in for its trigger in the ref the button carries and the opening of its menu. */
+  /**
+   * A row as the page renders it: a stand-in for its trigger in the ref the button carries, the opening and the closing of its
+   * menu, and a way to choose an item of it. The ref is the one the menu hands its items through the context.
+   */
   function row() {
     const tree = callHooks(RowActions as (p: { label: string; children: ReactNode }) => ReactNode, { label: LABEL, children: item() }, en).tree;
     const focus = vi.fn();
-    (els(tree).find((e) => e.type === Button)!.props.ref as { current: unknown }).current = { isConnected: true, focus };
-    const open = els(tree).find((e) => e.type === DropdownMenu)!.props.onOpenChange as (open: boolean) => void;
-    return { focus, open, gone: () => ((els(tree).find((e) => e.type === Button)!.props.ref as { current: { isConnected: boolean } }).current.isConnected = false) };
+    const trigger = { isConnected: true, focus };
+    const button = els(tree).find((e) => e.type === Button)!;
+    (button.props.ref as { current: unknown }).current = trigger;
+    // The context provider is the one element of the row with a `value`: what it holds is what every item of the menu reads.
+    const ref = els(tree).find((e) => "value" in e.props)!.props.value;
+    return {
+      focus,
+      ref,
+      button,
+      open: (open: boolean) => (els(tree).find((e) => e.type === DropdownMenu)!.props.onOpenChange as ((open: boolean) => void) | undefined)?.(open),
+      /** The person chooses an item of this row's menu. */
+      choose: (props: object = {}) => (itemIn(ref, { onSelect: () => {}, ...props }).props.onSelect as (() => void) | undefined)?.(),
+      gone: () => (trigger.isConnected = false),
+    };
   }
   const closing = () => ({ preventDefault: vi.fn() });
+  const close = () => {
+    const event = closing();
+    returnFocusToRowActions(event as unknown as Event);
+    return event;
+  };
+  // The reference is module-level, so a test that leaves one set would hand it to the next: each starts and ends clear.
+  beforeEach(() => void close());
+  afterEach(() => void close());
 
-  it("focuses the trigger of the row again when the dialog closes, and of the row whose menu opened last", () => {
+  it("hands its items its trigger through a context, so an item knows which row it is in", () => {
+    const a = row();
+    expect(a.ref).toBe(a.button.props.ref);
+    expect((a.ref as { current: unknown }).current).toBeDefined();
+  });
+
+  it("records the trigger when an item is chosen, and the dialog's close returns focus to that trigger", () => {
     const [a, b] = [row(), row()];
-    a.open(true);
-    b.open(true);
+    a.choose();
     const event = closing();
     returnFocusToRowActions(event as unknown as Event);
     // The dialog is controlled and has no trigger of its own, so Radix would focus nothing: this decides where focus goes.
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(a.focus).toHaveBeenCalledTimes(1);
+    expect(b.focus).not.toHaveBeenCalled();
+  });
+
+  it("records the row of the last choice, so two tables on a page return to the row the person used", () => {
+    const [a, b] = [row(), row()];
+    a.choose();
+    b.choose();
+    close();
     expect(b.focus).toHaveBeenCalledTimes(1);
     expect(a.focus).not.toHaveBeenCalled();
   });
 
-  it("leaves focus alone when the row is gone, such as a row the action removed", () => {
+  it("records the trigger just before the caller's onSelect runs, so a handler that closes a dialog at once finds it", () => {
     const a = row();
-    a.open(true);
-    a.gone();
-    const event = closing();
-    returnFocusToRowActions(event as unknown as Event);
-    expect(a.focus).not.toHaveBeenCalled();
-    // It still takes the event: Radix's own return would send focus to the body, which is no better.
-    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    let seen = 0;
+    a.choose({ onSelect: () => (seen = close().preventDefault.mock.calls.length) });
+    expect(seen).toBe(1);
+    expect(a.focus).toHaveBeenCalledTimes(1);
   });
 
-  it("remembers a menu only when it opens, not when it closes", () => {
-    const [a, b] = [row(), row()];
+  it("leaves nothing recorded when a menu is opened and dismissed without a choice, so Radix returns focus on its own", () => {
+    const a = row();
     a.open(true);
-    b.open(false);
-    returnFocusToRowActions(closing() as unknown as Event);
+    a.open(false);
+    const event = close();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(a.focus).not.toHaveBeenCalled();
+  });
+
+  it("does not record a choice that is a link, or an item with no handler: nothing opens a dialog from them", () => {
+    const a = row();
+    a.choose({ href: "/admin/sites/site_1", onSelect: vi.fn() });
+    a.choose({ onSelect: undefined });
+    const event = close();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(a.focus).not.toHaveBeenCalled();
+  });
+
+  it("clears the record after one return, and does not prevent the default when none is set", () => {
+    const a = row();
+    a.choose();
+    close();
     expect(a.focus).toHaveBeenCalledTimes(1);
-    expect(b.focus).not.toHaveBeenCalled();
+    // Another dialog that closes now, such as one a header button opened, gets Radix's own return to its trigger.
+    const event = close();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(a.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves focus to Radix when the row is gone, such as a row the action removed, and still clears the record", () => {
+    const a = row();
+    a.choose();
+    a.gone();
+    const event = close();
+    expect(a.focus).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    // The record is cleared, not kept for a later dialog.
+    a.choose();
+    expect(close().preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("does not record when the item is outside a row's menu, so a stray item cannot send focus anywhere", () => {
+    const [handler] = [itemIn(null, { onSelect: () => {} }).props.onSelect as () => void];
+    handler();
+    expect(close().preventDefault).not.toHaveBeenCalled();
   });
 });
