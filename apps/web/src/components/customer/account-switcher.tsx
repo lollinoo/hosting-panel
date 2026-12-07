@@ -27,16 +27,17 @@ export function switcherCount(m: Messages, n: number): string {
 }
 
 /**
- * The items of the menu that lists the applications: the label, each application with its kind and a mark on the one the
- * person is in, then "New application". With no application there is only the last. It goes inside a `DropdownMenuContent`.
+ * The items of the menu that lists the applications: the label ("Applications" in a support visit, "Your applications"
+ * otherwise), each application with its kind and a mark on the one the person is in, then "New application". With no
+ * application there is only the last. It goes inside a `DropdownMenuContent`.
  */
-export function AppMenuItems({ apps, current }: { apps: readonly AppLink[]; current: AppLink | undefined }) {
+export function AppMenuItems({ apps, current, visit = false }: { apps: readonly AppLink[]; current: AppLink | undefined; visit?: boolean }) {
   const m = useMessages();
   return (
     <>
       {apps.length > 0 ? (
         <>
-          <DropdownMenuLabel>{m.shell.yourSites}</DropdownMenuLabel>
+          <DropdownMenuLabel>{visit ? m.apps.nav : m.shell.yourSites}</DropdownMenuLabel>
           <DropdownMenuSeparator />
           {apps.map((a) => (
             <DropdownMenuItem key={`${a.kind}:${a.id}`} asChild>
@@ -109,7 +110,7 @@ export function CustomerSwitcher({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
-          <AppMenuItems apps={apps} current={current} />
+          <AppMenuItems apps={apps} current={current} visit={support !== null} />
           {support ? (
             <>
               <DropdownMenuSeparator />

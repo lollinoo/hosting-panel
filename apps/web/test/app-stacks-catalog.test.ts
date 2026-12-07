@@ -33,6 +33,7 @@ import AppsNotFound from "@/app/(customer)/apps/not-found";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import SitesLayout from "@/app/sites/layout";
+import { CustomerSearchProvider } from "@/components/customer/customer-search";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
 import { AppCatalog, categoryLabel, filterCatalog } from "@/components/app-stacks/app-catalog";
 import { HealthBadge, StackStatusBadge } from "@/components/app-stacks/app-stack-status";
@@ -165,6 +166,16 @@ describe("navigation entry", () => {
     }
   });
 
+  it("the layout tells the search whether it is a visit, so its list row reads «Applications» there and «Your applications» otherwise", async () => {
+    for (const [over, visitFlag] of [[{}, false], [{ support: visit }, true]] as const) {
+      mockData.getCustomerContext.mockResolvedValue(context(over));
+      const root = (await CustomerGroupLayout({ children: null })) as ReactElement<{ visit?: boolean; notifications?: boolean }>;
+      expect(root.type).toBe(CustomerSearchProvider);
+      expect(root.props.visit, JSON.stringify(over)).toBe(visitFlag);
+      expect(root.props.notifications, JSON.stringify(over)).toBe(!visitFlag);
+    }
+  });
+
   it("the sites layout leads back to the list from a site's page (the way back, not marked); with the flag off it still shows it, reads nothing and the switcher's mark is no link", async () => {
     nav.pathname = "/sites/s1";
     nav.params = { siteId: "s1" };
@@ -197,7 +208,10 @@ describe("gate", () => {
       mockData.getCustomerContext.mockResolvedValue(context(over));
       const h = await render(AppsPage);
       expect(h).not.toContain(en.apps.unavailable.title);
-      expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
+      // a visit is to the customer's applications, not "yours": the title reads «Applications» there, as the sidebar does
+      const title = "support" in over ? en.apps.nav : en.apps.list.title;
+      expect(h, JSON.stringify(over)).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
+      expect(h).not.toContain(`>${"support" in over ? en.apps.list.title : en.apps.nav}</h1>`);
       expect(h).toContain('href="/apps/new"');
     }
     expect(appReads()).toEqual([]);

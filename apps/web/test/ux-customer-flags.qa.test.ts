@@ -301,7 +301,8 @@ describe("/apps with the flag off or in a support visit", () => {
     expect(h).not.toContain(BAIT_STACK);
     expect(h).not.toContain(en.apps.list.partial);
     expect(h).not.toContain(en.shell.loadErrorTitle);
-    expect(h).toContain(`>${en.apps.list.title}</h1>`);
+    // a visit is to the customer's applications, not "yours": the title reads «Applications» there, as the sidebar does
+    expect(h).toContain(`>${cell === customer ? en.apps.list.title : en.apps.nav}</h1>`);
     expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.list.create}</a>`));
     expect(content(h)).toEqual(["/apps/new", "/sites/s1"]);
     expect(h).toContain("blog.example.test");

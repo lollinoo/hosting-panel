@@ -355,6 +355,13 @@ describe("the switcher", () => {
     expect(found.some((l) => l.current)).toBe(false);
   });
 
+  it("labels the list «Your applications» outside a visit", () => {
+    const menu = markup().split("data-menu")[1]!;
+    expect(menu).toContain(en.shell.yourSites);
+    expect(menu).not.toContain(`>${en.apps.nav}<`);
+    expect(html(itMsgs, createElement(CustomerSwitcher, switcherProps)).split("data-menu")[1]).toContain(itMsgs.shell.yourSites);
+  });
+
   it("marks the application the person is in", () => {
     params = { siteId: "s1" };
     expect(links(markup().split("data-menu")[1]!).filter((l) => l.current).map((l) => l.href)).toEqual(["/sites/s1"]);
@@ -393,6 +400,15 @@ describe("the switcher during a support visit", () => {
     expect(markup).toContain('aria-label="Switch application: Visited Co"');
     expect(markup).toContain('title="Visited Co"');
     expect(markup).not.toContain("Example Furniture");
+  });
+
+  it("labels the list «Applications», as the sidebar and the path do, and not «Your applications»", () => {
+    for (const [m, label, own] of [[en, en.apps.nav, en.shell.yourSites], [itMsgs, itMsgs.apps.nav, itMsgs.shell.yourSites]] as const) {
+      const menu = html(m, createElement(CustomerSwitcher, { ...props, apps })).split("data-menu")[1]!;
+      expect(menu.indexOf(label), m.apps.nav).toBeGreaterThan(-1);
+      expect(menu).not.toContain(own);
+      expect(menu.indexOf(label)).toBeLessThan(menu.indexOf('href="/sites/s1"'));
+    }
   });
 
   it("names applications with no customer for the holding organisation", () => {

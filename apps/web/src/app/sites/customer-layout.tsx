@@ -34,7 +34,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
   const { csrfToken, user } = ctx.session;
 
   return (
-    <CustomerSearchProvider apps={apps} notifications={!ctx.support}>
+    <CustomerSearchProvider apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
       <AppShell
         sidebar={
           <Sidebar

@@ -375,6 +375,17 @@ describe("customerSearchItems", () => {
     expect(visit).toHaveLength(items.length - 1);
   });
 
+  it("names the list «Applications» in a support visit, as the sidebar and the path do, and «Your applications» otherwise", () => {
+    const label = (m: Messages, visit?: boolean) => customerSearchItems(m, apps, { visit })[0]!;
+    expect(label(en, true)).toEqual({ id: "page:/apps", label: en.apps.nav, detail: null, href: "/apps", group: "pages" });
+    expect(label(en, false).label).toBe(en.shell.yourSites);
+    expect(label(en).label).toBe(en.shell.yourSites);
+    expect(label(itMsgs, true).label).toBe(itMsgs.apps.nav);
+    expect(label(itMsgs, false).label).toBe(itMsgs.shell.yourSites);
+    // Only that row is renamed: the same rows, in the same order, with the same addresses.
+    expect(customerSearchItems(en, apps, { visit: true }).map((i) => i.href)).toEqual(items.map((i) => i.href));
+  });
+
   it("is empty of applications when there are none, and speaks the language it is given", () => {
     expect(customerSearchItems(en, [])).toHaveLength(4);
     expect(customerSearchItems(itMsgs, []).map((i) => i.label)).toContain(itMsgs.shell.yourSites);
@@ -1486,6 +1497,17 @@ describe("CustomerSearchProvider", () => {
     const m = mountWithHooks(CustomerSearchProvider as (p: { apps: AppLink[]; notifications: boolean; children: ReactNode }) => ReactNode, { apps, notifications: false, children: null }, en);
     const tree = m.tree as unknown as { props: Parameters<typeof SearchProvider>[0] };
     expect(tree.props.items.map((i) => i.href)).not.toContain("/account/notifications");
+  });
+
+  it("names the list «Applications» in a support visit, and «Your applications» outside one", () => {
+    type P = { apps: AppLink[]; visit?: boolean; children: ReactNode };
+    const label = (visit?: boolean) => {
+      const m = mountWithHooks(CustomerSearchProvider as (p: P) => ReactNode, { apps, visit, children: null }, en);
+      return (m.tree as unknown as { props: Parameters<typeof SearchProvider>[0] }).props.items.find((i) => i.href === "/apps")!.label;
+    };
+    expect(label(true)).toBe(en.apps.nav);
+    expect(label(false)).toBe(en.shell.yourSites);
+    expect(label()).toBe(en.shell.yourSites);
   });
 });
 

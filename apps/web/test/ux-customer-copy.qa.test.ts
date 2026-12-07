@@ -315,7 +315,8 @@ const SCREENS: Screen[] = [
       mockData.getCustomerContext.mockResolvedValue(context({ support: supportOf(ORG) }));
       return html(await CustomerLayout({ children: createElement("p", null, "child") }));
     },
-    mustSay: (m) => [m.shell.yourSites, m.shell.newSite, m.shell.support.leave],
+    // the list is the customer's, not the administrator's own: «Applications», not «Your applications»
+    mustSay: (m) => [m.apps.nav, m.shell.newSite, m.shell.support.leave],
   },
 ];
 

@@ -10,12 +10,23 @@ const BLANK: readonly SearchGroup[] = ["pages", "applications"];
 
 /**
  * The customer's search: their pages and their own applications, from the list their layout already read. It reads
- * nothing more. `notifications` is false where the sidebar has no notifications page (a support visit). An empty query lists
- * the pages and the applications, so a customer sees what they can open before typing.
+ * nothing more. `notifications` is false where the sidebar has no notifications page, and `visit` is true, in a support visit,
+ * where the list is "Applications" and not "Your applications" (DESIGN.md, "Customer frame"). An empty query lists the pages
+ * and the applications, so a customer sees what they can open before typing.
  */
-export function CustomerSearchProvider({ apps, notifications = true, children }: { apps: readonly AppLink[]; notifications?: boolean; children: ReactNode }) {
+export function CustomerSearchProvider({
+  apps,
+  notifications = true,
+  visit = false,
+  children,
+}: {
+  apps: readonly AppLink[];
+  notifications?: boolean;
+  visit?: boolean;
+  children: ReactNode;
+}) {
   const m = useMessages();
-  const items = useMemo(() => customerSearchItems(m, apps, { notifications }), [m, apps, notifications]);
+  const items = useMemo(() => customerSearchItems(m, apps, { notifications, visit }), [m, apps, notifications, visit]);
   return (
     <SearchProvider items={items} blankGroups={BLANK}>
       {children}
