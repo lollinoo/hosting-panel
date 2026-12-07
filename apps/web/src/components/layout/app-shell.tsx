@@ -71,7 +71,9 @@ export function AppShell({
   useEffect(() => closeWhenWide(window.matchMedia(LG_UP), () => closeDrawer.current(false)), []);
   // A link to another page closes the drawer through the path, which changes. A link to the page that is already open changes
   // nothing, so a click on any link inside the content closes it here: one handler, which also covers a link added later.
+  // A click that opens the link elsewhere (a modifier key held, a button other than the main one) leaves this page where it is, so it leaves the drawer open.
   const closeOnLink = (event: MouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if ((event.target as Element).closest("a[href]")) setOpen(false);
   };
   return (

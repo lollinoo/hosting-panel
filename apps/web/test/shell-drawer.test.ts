@@ -312,8 +312,15 @@ describe("the drawer closes when the window reaches lg", () => {
 });
 
 describe("the drawer closes on a click on any link in it", () => {
-  /** What a click on an element looks like to the handler: `closest` answers for the selectors the element is inside of. */
-  const clickOn = (inside: string[]) => ({
+  /** What a click on an element looks like to the handler: `closest` answers for the selectors the element is inside of. A plain click is the main button with no key held. */
+  const clickOn = (inside: string[], click: Record<string, unknown> = {}) => ({
+    defaultPrevented: false,
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...click,
     target: { closest: (selector: string) => (inside.includes(selector) ? {} : null) },
   });
   const mountOpen = () => {
@@ -350,6 +357,25 @@ describe("the drawer closes on a click on any link in it", () => {
     const run = mountOpen();
     for (const inside of [[], ["button"], ["input"]]) (contentOf(run.tree).props.onClick as (event: unknown) => void)(clickOn(inside));
     expect(run.sets).toEqual([]);
+  });
+
+  it("stays open for a click that opens the link elsewhere and leaves this page where it is", () => {
+    const run = mountOpen();
+    const click = contentOf(run.tree).props.onClick as (event: unknown) => void;
+    for (const how of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }, { defaultPrevented: true }]) {
+      click(clickOn(["a[href]"], how));
+    }
+    expect(run.sets).toEqual([]);
+  });
+
+  it("still closes for a plain click on the main button, after those that stayed", () => {
+    const run = mountOpen();
+    const click = contentOf(run.tree).props.onClick as (event: unknown) => void;
+    click(clickOn(["a[href]"], { ctrlKey: true }));
+    click(clickOn(["a[href]"], { button: 1 }));
+    expect(run.sets).toEqual([]);
+    click(clickOn(["a[href]"]));
+    expect(run.sets).toEqual([null]);
   });
 
   it("asks for a link by its href, so an anchor that is not a link does not count", () => {
