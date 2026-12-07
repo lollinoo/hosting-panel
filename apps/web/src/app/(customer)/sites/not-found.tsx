@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 
-// Renders inside the sites layout (its <main> and the support banner); the root page would drop both.
+// Renders inside the shared customer layout (its <main> and the support banner); the root page would drop both.
 export default async function SitesNotFound() {
   const t = getMessages(await getRequestLocale()).notFound;
   return (

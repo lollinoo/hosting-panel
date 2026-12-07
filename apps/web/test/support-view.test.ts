@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createElement, type ReactElement } from "react";
+import { createElement, type ReactElement, type ReactNode } from "react";
 import { PLATFORM_OPS_ORG_ID, type MeDto } from "@hosting-panel/contracts";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -35,6 +35,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
+import CustomerGroupLayout from "@/app/(customer)/layout";
 import SitesLayout from "@/app/(customer)/sites/layout";
 import AdminSitesPage from "@/app/admin/sites/page";
 import { POST as openSupport } from "@/app/api/admin/sites/[siteId]/support-access/route";
@@ -72,6 +73,8 @@ const req = (method: string, headers: Record<string, string> = {}) =>
     headers: { Host: "localhost:3000", Origin: "http://localhost:3000", "X-CSRF-Token": "csrf", ...headers },
   });
 const params = (siteId: string) => ({ params: Promise.resolve({ siteId }) });
+/** A site page as the router serves it: the sites layout's guards around the page, inside the shared layout that holds the frame. */
+const inFrame = async (page: ReactNode) => CustomerGroupLayout({ children: await SitesLayout({ children: page }) });
 
 beforeEach(() => {
   for (const f of [getServerSession, fetchServerMe, fetchServerOrgSites, fetchServerOrgSite, fetchServerAdminSites, fetchUpstream]) f.mockReset();
@@ -133,11 +136,11 @@ describe("getCustomerContext", () => {
   });
 });
 
-describe("sites layout", () => {
+describe("sites layout, in the shared customer layout", () => {
   it("shows the banner only to an administrator in a visit", async () => {
     getServerSession.mockResolvedValue(session({ isServerAdmin: true }));
     fetchServerMe.mockResolvedValue(me({ supportAccess: visit }));
-    const html = render(await SitesLayout({ children: null }));
+    const html = render(await inFrame(null));
     expect(html).toContain("Support view: you are seeing the applications of Customer A until");
     expect(fetchServerOrgSites).toHaveBeenCalledWith(ORG_A);
     // the banner sits in the frame's notice row, before and outside the page's `main`; the switcher names the visited customer
@@ -149,16 +152,16 @@ describe("sites layout", () => {
 
     getServerSession.mockResolvedValue(session());
     fetchServerMe.mockResolvedValue(me({ memberships: [membership(ORG_B)], supportAccess: visit }));
-    expect(render(await SitesLayout({ children: null }))).not.toContain("Support view");
+    expect(render(await inFrame(null))).not.toContain("Support view");
   });
 });
 
 describe("sites not-found page", () => {
-  it("renders inside the sites layout: the banner stays during a visit, and only then", async () => {
+  it("renders inside the shared customer layout: the banner stays during a visit, and only then", async () => {
     const { default: SitesNotFound } = await import("@/app/(customer)/sites/not-found");
     getServerSession.mockResolvedValue(session({ isServerAdmin: true }));
     fetchServerMe.mockResolvedValue(me({ supportAccess: visit }));
-    const html = render(await SitesLayout({ children: await SitesNotFound() }));
+    const html = render(await inFrame(await SitesNotFound()));
     expect(html).toContain("Support view: you are seeing the applications of Customer A until");
     expect(html).toContain(en.shell.support.leave);
     expect(html).toContain(en.notFound.title);
@@ -169,7 +172,7 @@ describe("sites not-found page", () => {
 
     getServerSession.mockResolvedValue(session());
     fetchServerMe.mockResolvedValue(me({ memberships: [membership(ORG_B)] }));
-    const plain = render(await SitesLayout({ children: await SitesNotFound() }));
+    const plain = render(await inFrame(await SitesNotFound()));
     expect(plain).toContain(en.notFound.title);
     expect(plain).not.toContain("Support view");
   });

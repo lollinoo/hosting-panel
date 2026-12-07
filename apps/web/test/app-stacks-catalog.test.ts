@@ -176,17 +176,17 @@ describe("navigation entry", () => {
     }
   });
 
-  it("the sites layout leads back to the list from a site's page (the way back, not marked); with the flag off it still shows it, reads nothing and the switcher's mark is no link", async () => {
+  it("the frame around a site's page (the shared layout, past the sites layout) leads back to the list (the way back, not marked); with the flag off it still shows it, reads nothing and the switcher's mark is no link", async () => {
     nav.pathname = "/sites/s1";
     nav.params = { siteId: "s1" };
     answer({ [STACKS]: ok([STACK]) });
-    const on = html(await SitesLayout({ children: null }));
+    const on = html(await CustomerGroupLayout({ children: await SitesLayout({ children: null }) }));
     expect(appsLink(on).text).toBe(en.shell.yourSites);
     expect(appsLink(on).tag).not.toContain("aria-current");
 
     fetchUpstream.mockClear();
     mockData.getCustomerContext.mockResolvedValue(context({ capabilities: {} }));
-    const off = html(await SitesLayout({ children: null }));
+    const off = html(await CustomerGroupLayout({ children: await SitesLayout({ children: null }) }));
     expect(appsLink(off).text).toBe(en.shell.yourSites);
     // the switcher's mark (the name falls back to the product's): hidden from assistive technology, and not inside a link
     expect(off).toMatch(/<span aria-hidden="true"[^>]*>HP<\/span>/);
