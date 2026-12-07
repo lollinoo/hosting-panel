@@ -15215,6 +15215,9 @@ components:
           type: string
         message:
           type: string
+        variable:
+          type: string
+          description: Only for `INTERP_UNKNOWN_VARIABLE`. The variable's name as the check clipped it (at most 64 characters), so the console can name it without reading `message`.
 
     SiteTemplatePreview:
       type: object
