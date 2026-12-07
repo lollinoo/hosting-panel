@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,22 @@ import { cn } from "@/lib/utils";
 export function useRouteBoundOpen(pathname: string): [open: boolean, setOpen: (open: boolean) => void] {
   const [openAt, setOpenAt] = useState<string | null>(null);
   return [openAt === pathname, (open) => setOpenAt(open ? pathname : null)];
+}
+
+/** Tailwind's `lg` breakpoint, from which the sidebar is on the page and the drawer is hidden. The app sets no override of it. */
+const LG_UP = "(min-width: 64rem)";
+
+/**
+ * Calls `close` when the media query starts to match, and returns the function that stops listening. The drawer is hidden
+ * from `lg` up while its dialog would stay open, with the page inert behind it and the focus held inside a hidden panel,
+ * so a window that grows past `lg` (a tablet turned to landscape) closes it.
+ */
+export function closeWhenWide(mql: Pick<MediaQueryList, "matches" | "addEventListener" | "removeEventListener">, close: () => void): () => void {
+  const onChange = () => {
+    if (mql.matches) close();
+  };
+  mql.addEventListener("change", onChange);
+  return () => mql.removeEventListener("change", onChange);
 }
 
 /**
@@ -44,6 +60,12 @@ export function AppShell({
 }) {
   const m = useMessages();
   const [open, setOpen] = useRouteBoundOpen(usePathname());
+  // The effect that listens runs once; `setOpen` is a new function on every render, so it reaches the listener through a ref.
+  const closeDrawer = useRef(setOpen);
+  useEffect(() => {
+    closeDrawer.current = setOpen;
+  });
+  useEffect(() => closeWhenWide(window.matchMedia(LG_UP), () => closeDrawer.current(false)), []);
   return (
     <>
       <a

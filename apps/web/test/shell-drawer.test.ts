@@ -3,7 +3,7 @@
 // what is pinned here is what the panel adds: the open state tied to the path, the classes, the words and the shadow rule.
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FOCUS_RING } from "@/components/ui/focus";
@@ -11,7 +11,7 @@ import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import { callHooks, els, textOf } from "./hook-runtime";
+import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
 
 const nav = vi.hoisted(() => ({ pathname: "/admin/health" }));
 
@@ -31,7 +31,7 @@ vi.mock("@/components/ui/sheet", async () => {
   };
 });
 
-import { AppShell, useRouteBoundOpen } from "@/components/layout/app-shell";
+import { AppShell, closeWhenWide, useRouteBoundOpen } from "@/components/layout/app-shell";
 import { Sheet } from "@/components/ui/sheet";
 
 const SRC = path.resolve(__dirname, "../src");
@@ -155,6 +155,95 @@ describe("the shell below lg", () => {
     const { tree } = callHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, itMsgs);
     const text = textOf(tree);
     expect(text).toContain(itMsgs.shell.navigation);
+  });
+});
+
+/** A stand-in for the `MediaQueryList` of a window: `change(next)` flips `matches` and tells every listener, as a resize does. */
+const fakeQuery = (matches = false) => {
+  const listeners: ((event: { matches: boolean }) => void)[] = [];
+  const mql = {
+    matches,
+    addEventListener: vi.fn((_type: string, listener: (event: { matches: boolean }) => void) => void listeners.push(listener)),
+    removeEventListener: vi.fn((_type: string, listener: (event: { matches: boolean }) => void) => {
+      const at = listeners.indexOf(listener);
+      if (at >= 0) listeners.splice(at, 1);
+    }),
+  };
+  return {
+    mql: mql as unknown as Pick<MediaQueryList, "matches" | "addEventListener" | "removeEventListener">,
+    spies: mql,
+    listeners,
+    change(next: boolean) {
+      mql.matches = next;
+      for (const listener of [...listeners]) listener({ matches: next });
+    },
+  };
+};
+
+describe("the drawer closes when the window reaches lg", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("calls close once when the query starts to match", () => {
+    const query = fakeQuery();
+    const close = vi.fn();
+    closeWhenWide(query.mql, close);
+    expect(query.spies.addEventListener).toHaveBeenCalledTimes(1);
+    expect(query.spies.addEventListener.mock.calls[0]![0]).toBe("change");
+    query.change(true);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call close when the query stops matching", () => {
+    const query = fakeQuery(true);
+    const close = vi.fn();
+    closeWhenWide(query.mql, close);
+    query.change(false);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("returns the function that removes the same listener", () => {
+    const query = fakeQuery();
+    const close = vi.fn();
+    const stop = closeWhenWide(query.mql, close);
+    const added = query.spies.addEventListener.mock.calls[0]!;
+    stop();
+    expect(query.spies.removeEventListener).toHaveBeenCalledTimes(1);
+    expect(query.spies.removeEventListener).toHaveBeenCalledWith(added[0], added[1]);
+    expect(query.listeners).toHaveLength(0);
+    query.change(true);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("uses the query of Tailwind's lg, which this app does not override", () => {
+    expect(source("app/globals.css")).not.toContain("--breakpoint");
+    const query = fakeQuery();
+    vi.stubGlobal("window", { matchMedia: vi.fn(() => query.mql) });
+    mountWithHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en);
+    expect((window.matchMedia as ReturnType<typeof vi.fn>).mock.calls).toEqual([["(min-width: 64rem)"]]);
+  });
+
+  it("is wired by the shell: it subscribes once, closes an open drawer when the window widens, and unsubscribes on unmount", () => {
+    const query = fakeQuery();
+    vi.stubGlobal("window", { matchMedia: vi.fn(() => query.mql) });
+    nav.pathname = "/admin/health";
+    const shellMount = mountWithHooks(AppShell, { sidebar: null, breadcrumb: null, children: null }, en);
+    const sheetOf = () => els(shellMount.tree).find((e) => e.type === Sheet)!;
+    // The drawer is opened below lg, and the shell renders again: neither renders a new subscription.
+    (sheetOf().props.onOpenChange as (open: boolean) => void)(true);
+    shellMount.render();
+    shellMount.render();
+    expect(sheetOf().props.open).toBe(true);
+    expect(window.matchMedia).toHaveBeenCalledTimes(1);
+    expect(query.spies.addEventListener).toHaveBeenCalledTimes(1);
+    expect(query.spies.removeEventListener).not.toHaveBeenCalled();
+    // The window reaches lg: the drawer is closed.
+    query.change(true);
+    shellMount.render();
+    expect(sheetOf().props.open).toBe(false);
+    expect(window.matchMedia).toHaveBeenCalledTimes(1);
+    shellMount.unmount();
+    expect(query.spies.removeEventListener).toHaveBeenCalledTimes(1);
+    expect(query.listeners).toHaveLength(0);
   });
 });
 
