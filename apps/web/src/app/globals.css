@@ -4,7 +4,10 @@
 
 @layer base {
   *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--hp-border); }
-  /* The top bar is sticky and 56 px tall: a link to a place on the page (a hash) lands below it, not under it. */
+}
+
+/* The top bar is sticky and 56 px tall: a link to a place on the page (a hash) lands below it, not under it. */
+@layer base {
   html { scroll-padding-top: 3.5rem; }
 }
 
