@@ -52,6 +52,7 @@ import TerminalPage from "@/app/admin/sites/[siteId]/terminal/page";
 import { SitesTable } from "@/components/admin/sites-table";
 
 const SID = `term_${"ab".repeat(16)}`;
+const SUBJECT = { user: "www-data", place: "wp-a.example.test" };
 const all = (chunks: string[], serverDropped = false): TerminalText =>
   chunks.reduce((s, c) => feed(s, c, serverDropped), emptyText());
 // The lines and the line in progress as plain text: colours are the business of terminal-colours.test.ts.
@@ -510,7 +511,7 @@ describe("terminal page and console", () => {
     const win = Object.assign(new EventTarget(), { location: { reload } });
     vi.stubGlobal("window", win);
     try {
-      const cleanup = withHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf" }).effects[0]!();
+      const cleanup = withHooks(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT }).effects[0]!();
       const show = (persisted: boolean) => win.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
       show(false);
       expect(reload).not.toHaveBeenCalled();
@@ -568,9 +569,11 @@ describe("terminal page and console", () => {
 
   it("the console starts on the code field with every sentence of the page, in both languages", () => {
     for (const m of [en, itMsgs] as Messages[]) {
-      const html = wrap(m, createElement(TerminalConsole, { siteId: "s1", csrfToken: "csrf" })).replaceAll("&#x27;", "'");
-      for (const s of [m.admin.terminal.intro, m.admin.terminal.limits, m.admin.terminal.codeOnce, m.admin.terminal.open, m.login.totp])
+      const html = wrap(m, createElement(TerminalConsole, { siteId: "s1", csrfToken: "csrf", subject: SUBJECT })).replaceAll("&#x27;", "'");
+      for (const s of [m.admin.terminal.limits, m.admin.terminal.codeOnce, m.admin.terminal.open, m.login.totp, m.admin.terminal.hintKeys, m.admin.terminal.hintLine])
         expect(html).toContain(s);
+      // The intro is the page's, above the frame; the console no longer says it.
+      expect(html).not.toContain(m.admin.terminal.intro);
       expect(html).toContain('autoComplete="one-time-code"');
       expect(html).toContain('inputMode="numeric"');
       expect(html).not.toContain('role="log"');
@@ -582,10 +585,24 @@ describe("terminal page and console", () => {
     fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test" }], customers: [], certificateAlerts: [] });
     const el = await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) });
     expect(isValidElement(el)).toBe(true);
-    const html = wrap(en, el as ReactElement);
+    const html = wrap(en, el as ReactElement).replaceAll("&#x27;", "'");
     expect(html).toContain("Terminal: wp-a.example.test");
     expect(html).toContain('href="/admin/sites"');
     expect(html).toContain(en.admin.terminal.back);
+    // One intro sentence above the frame, then the frame named after the place and the user in its title bar.
+    expect(html.indexOf(en.admin.terminal.intro)).toBeGreaterThan(-1);
+    expect(html.indexOf(en.admin.terminal.intro)).toBeLessThan(html.indexOf("<section"));
+    expect(html).toContain('<section aria-label="Terminal of wp-a.example.test"');
+    expect(html).toContain("www-data in wp-a.example.test");
+
+    // The place is the site's primary address when it has one: the name the prompt shows.
+    fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test", primaryDomain: "shop.example.com" }], customers: [], certificateAlerts: [] });
+    const named = wrap(en, (await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) })) as ReactElement);
+    expect(named).toContain("Terminal: shop.example.com");
+    expect(named).toContain('<section aria-label="Terminal of shop.example.com"');
+    expect(named).toContain("www-data in shop.example.com");
+    expect(named).not.toContain("wp-a.example.test");
+    fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test" }], customers: [], certificateAlerts: [] });
 
     notFound.mockImplementation(() => { throw new Error("NEXT_NOT_FOUND"); });
     await expect(TerminalPage({ params: Promise.resolve({ siteId: "s2" }) })).rejects.toThrow("NEXT_NOT_FOUND");

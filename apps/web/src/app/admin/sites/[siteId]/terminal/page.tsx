@@ -18,15 +18,18 @@ export default async function AdminSiteTerminalPage({ params }: { params: Promis
   if (!list) return <LoadError m={m} />;
   const site = list.sites.find((s) => s.id === siteId);
   if (!site) notFound();
+  // What the prompt names: the primary address, else the name of the site (ADR-0046). "www-data" is always the site's user (ADR-0027).
+  const place = site.primaryDomain ?? site.name;
   return (
     <div className="space-y-6">
       <div>
         <Link href="/admin/sites" className="text-sm text-muted-foreground hover:underline">
           {m.admin.terminal.back}
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">{format(m.admin.terminal.title, { site: site.name })}</h1>
+        <h1 className="text-2xl font-bold tracking-tight">{format(m.admin.terminal.title, { site: place })}</h1>
       </div>
-      <TerminalConsole siteId={siteId} csrfToken={session.csrfToken} />
+      <p className="max-w-3xl text-sm text-muted-foreground">{m.admin.terminal.intro}</p>
+      <TerminalConsole siteId={siteId} csrfToken={session.csrfToken} subject={{ user: "www-data", place }} />
     </div>
   );
 }
