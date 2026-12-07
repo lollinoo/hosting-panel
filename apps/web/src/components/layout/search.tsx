@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FIELD_FOCUS, FOCUS_RING } from "@/components/ui/focus";
 import { Kbd } from "@/components/ui/kbd";
 import { useMessages } from "@/i18n/provider";
+import { cn } from "@/lib/utils";
 import { byGroup, isSearchShortcut, nextActive, rankItems, type SearchItem, type SearchRecords } from "./search-index";
 
 /** The id of a row of the list: the input names the active one by it. */
@@ -47,9 +48,10 @@ const TRIGGER_VARIANT = {
 
 /**
  * The button that opens the search. `field` is the administrator's, a full-width field in the sidebar; `compact` is the
- * customer's, an icon button that becomes a 280 px field from `sm`, with its word and its shortcut only there.
+ * customer's, an icon button that becomes a 280 px field from `sm`, with its word and its shortcut only there. The
+ * administrator's top bar holds a `compact` one too, with `lg:hidden` in `className`, for the widths where the sidebar is a drawer.
  */
-export function SearchTrigger({ variant = "field" }: { variant?: "field" | "compact" }) {
+export function SearchTrigger({ variant = "field", className }: { variant?: "field" | "compact"; className?: string }) {
   const m = useMessages();
   const { openSearch } = useSearch();
   const compact = variant === "compact";
@@ -59,7 +61,7 @@ export function SearchTrigger({ variant = "field" }: { variant?: "field" | "comp
       aria-label={m.shell.search.label}
       aria-keyshortcuts="Control+K Meta+K"
       onClick={() => openSearch()}
-      className={`${TRIGGER_VARIANT[variant]} ${TRIGGER_BASE}`}
+      className={cn(TRIGGER_VARIANT[variant], TRIGGER_BASE, className)}
     >
       <Search aria-hidden="true" className="size-4 shrink-0" />
       <span className={compact ? "hidden truncate sm:inline" : "truncate"}>{m.shell.search.placeholder}</span>

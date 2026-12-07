@@ -702,6 +702,12 @@ describe("SearchTrigger", () => {
     expect(h).toContain(`aria-label="${en.shell.search.label}"`);
   });
 
+  it("takes a className that goes on top of the variant's own, so the administrator's top bar can hide its copy from lg", () => {
+    const h = html(en, createElement(SearchProvider, { items: [], children: createElement(SearchTrigger, { variant: "compact", className: "lg:hidden" }) }));
+    const classes = attrsOf(/<button [^>]*>/.exec(h)![0]).class!.split(/\s+/);
+    expect(classes).toEqual(expect.arrayContaining(["lg:hidden", "inline-flex", "size-8.5", "sm:w-70", "border-input"]));
+  });
+
   it("draws the search icon hidden from assistive technology, and speaks Italian", () => {
     const h = trigger("field", itMsgs);
     const svg = attrsOf(/<svg [^>]*>/.exec(h)![0]);

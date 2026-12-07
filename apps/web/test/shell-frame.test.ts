@@ -553,13 +553,33 @@ describe("the admin layout", () => {
     expect(within(h, "PAGE", aside)).toBe(false);
   });
 
-  it("puts the search trigger in the sidebar under the switcher and above the navigation, and not in the top bar", async () => {
+  it("puts the search field in the sidebar under the switcher and above the navigation", async () => {
     const h = html(en, await AdminLayout({ children: p("PAGE") }));
-    expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(1);
-    expect(within(h, "aria-keyshortcuts=", range(h, "<aside", "</aside>"))).toBe(true);
-    expect(within(h, "aria-keyshortcuts=", range(h, "<header", "</header>"))).toBe(false);
-    expect(h.indexOf("aria-keyshortcuts=")).toBeGreaterThan(h.indexOf("203.0.113.10"));
-    expect(h.indexOf("aria-keyshortcuts=")).toBeLessThan(h.indexOf('<nav aria-label="Administration"'));
+    const aside = range(h, "<aside", "</aside>");
+    const at = h.indexOf("aria-keyshortcuts=");
+    expect(at).toBeGreaterThan(aside[0]);
+    expect(at).toBeLessThan(aside[1]);
+    expect(at).toBeGreaterThan(h.indexOf("203.0.113.10"));
+    expect(at).toBeLessThan(h.indexOf('<nav aria-label="Administration"'));
+    // The field is the full-width one, and it is on the page from lg up, where the sidebar is.
+    const field = /<button [^>]*aria-keyshortcuts=[^>]*>/.exec(h)![0];
+    expect(field).toContain("w-full");
+    expect(field).not.toContain("lg:hidden");
+  });
+
+  it("also puts the compact trigger in the top bar, after the crumbs and before the actions, and hides it from lg", async () => {
+    const h = html(en, await AdminLayout({ children: p("PAGE") }));
+    expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(2);
+    const header = range(h, "<header", "</header>");
+    const triggers = [...h.matchAll(/<button [^>]*aria-keyshortcuts=[^>]*>/g)];
+    const bar = triggers.find((t) => t.index > header[0] && t.index < header[1]);
+    expect(bar, "a trigger inside the top bar").toBeDefined();
+    const classes = /class="([^"]*)"/.exec(bar![0])![1]!.split(/\s+/);
+    for (const c of ["size-8.5", "sm:w-70", "lg:hidden"]) expect(classes).toContain(c);
+    expect(classes).not.toContain("w-full");
+    expect(bar!.index).toBeGreaterThan(h.indexOf('<nav aria-label="Breadcrumb"'));
+    expect(bar!.index).toBeLessThan(h.indexOf('data-slot="top-bar-actions"'));
+    expect(bar![0]).toContain(`aria-label="${en.shell.search.label}"`);
   });
 
   it("a header that is not a host name never reaches the markup", async () => {
