@@ -78,6 +78,7 @@ export const en: Messages = {
   },
   account: {
     title: "My account",
+    subtitle: "Your password, two-step verification and language.",
     changePasswordTitle: "Choose a new password",
     changePasswordHint: "To continue you need to replace the temporary password with your own.",
     currentPassword: "Current password",
@@ -104,7 +105,7 @@ export const en: Messages = {
     totpAdminRequired: "As an administrator you must always keep it on.",
     totpAlreadyOn: "Two-step verification is already on. Reload the page.",
     languageTitle: "Language",
-    back: "Back",
+    languageLabel: "Panel language",
     loadError: "We couldn't load your security settings. Reload the page in a minute; if it keeps happening, contact your administrator.",
   },
   shell: {
@@ -3621,8 +3622,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifications",
     intro:
-      "We write to you when one of your sites or applications has a problem and when the problem is solved. Choose where to receive the messages and what for.",
-    back: "Back to your account",
+      "We write to you when one of your sites or applications has a problem and when the problem is solved: choose where to receive the messages and what for.",
     notAllowed: "Only an account owner can set up notifications.",
     mailNotReady: {
       server:

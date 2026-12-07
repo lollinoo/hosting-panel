@@ -136,6 +136,19 @@ describe("Panel", () => {
     expectFocusRing(list);
   });
 
+  it("with no children is its header alone: no body, and no rule under the header (it would double the section's edge)", () => {
+    const bare = render(h(Panel, { title: "Sites", description: "Everything that is online" }));
+    expect(bare).toMatch(/<section[^>]*><div class="[^"]*"><div class="min-w-0">/);
+    expect(classesOf(bare.slice(bare.indexOf("<div")), "div")).not.toContain("border-b");
+    expect(bare.match(/<div/g)).toHaveLength(2);
+    for (const none of [null, undefined, false, ""]) {
+      expect(render(h(Panel, { title: "Sites" }, none as never)), JSON.stringify(none)).not.toContain("border-b");
+    }
+    // A body, even a plain 0, keeps its rule and its wrapper.
+    expect(render(h(Panel, { title: "Sites" }, 0 as never))).toContain("border-b");
+    expect(full).toContain("border-b");
+  });
+
   it("renders no link without one, and no description", () => {
     const bare = panel();
     expect(bare).not.toContain("<a");

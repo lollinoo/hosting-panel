@@ -4,20 +4,25 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Panel } from "@/components/ui/panel";
 import { errorMessage } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
-/** Change-password fields; `onDone` runs after the server accepted the new password. */
+/**
+ * Change-password fields; `onDone` runs after the server accepted the new password. The button is its own width at the
+ * form's end; a sign-in card passes `fullWidth` for the button across the card.
+ */
 export function PasswordForm({
   csrfToken,
   onDone,
   autoFocus,
+  fullWidth = false,
 }: {
   csrfToken: string;
   onDone: () => void;
   autoFocus?: boolean;
+  fullWidth?: boolean;
 }) {
   const m = useMessages();
   const [currentPassword, setCurrentPassword] = useState("");
@@ -63,7 +68,7 @@ export function PasswordForm({
 
   return (
     <form onSubmit={submit} className="space-y-4">
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="current">{m.account.currentPassword}</Label>
         <Input
           id="current"
@@ -75,7 +80,7 @@ export function PasswordForm({
           autoFocus={autoFocus}
         />
       </div>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="new">{m.account.newPassword}</Label>
         <Input
           id="new"
@@ -87,11 +92,11 @@ export function PasswordForm({
           aria-describedby="new-hint"
           required
         />
-        <p id="new-hint" className="text-xs text-muted-foreground">
+        <p id="new-hint" className="text-caption text-muted">
           {m.account.passwordRule}
         </p>
       </div>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="confirm">{m.account.confirmPassword}</Label>
         <Input
           id="confirm"
@@ -103,33 +108,39 @@ export function PasswordForm({
         />
       </div>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-caption text-down">
           {error}
         </p>
       )}
-      <Button type="submit" className="w-full" disabled={busy}>
-        {m.account.changePasswordSubmit}
-      </Button>
+      {fullWidth ? (
+        <Button type="submit" className="w-full" disabled={busy}>
+          {m.account.changePasswordSubmit}
+        </Button>
+      ) : (
+        <div className="flex justify-end">
+          <Button type="submit" disabled={busy}>
+            {m.account.changePasswordSubmit}
+          </Button>
+        </div>
+      )}
     </form>
   );
 }
 
-export function AccountPasswordCard({ csrfToken }: { csrfToken: string }) {
+/** The account page's password section: the form, and a line that says it was saved. */
+export function AccountPasswordPanel({ csrfToken }: { csrfToken: string }) {
   const m = useMessages();
   const [saved, setSaved] = useState(false);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{m.account.passwordTitle}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <Panel title={m.account.passwordTitle}>
+      <div className="space-y-4 p-5">
         <PasswordForm csrfToken={csrfToken} onDone={() => setSaved(true)} />
         {saved && (
-          <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
+          <p role="status" className="text-body text-ok">
             {m.account.passwordSaved}
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }

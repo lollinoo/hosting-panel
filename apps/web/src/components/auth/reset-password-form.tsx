@@ -57,7 +57,9 @@ export function ResetPasswordView({
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>{t.title}</CardTitle>
+        <CardTitle asChild>
+          <h1>{t.title}</h1>
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         {done ? (
@@ -71,7 +73,7 @@ export function ResetPasswordView({
           </>
         ) : token === "" ? (
           <>
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-caption text-down">
               {m.errors.PASSWORD_RESET_INVALID}
             </p>
             <Link href="/forgot-password" className={linkClass}>
@@ -80,7 +82,7 @@ export function ResetPasswordView({
           </>
         ) : token !== null ? (
           <form onSubmit={onSubmit} className="space-y-4">
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="reset-new">{m.account.newPassword}</Label>
               <Input
                 id="reset-new"
@@ -92,16 +94,16 @@ export function ResetPasswordView({
                 required
                 autoFocus
               />
-              <p id="reset-hint" className="text-xs text-muted-foreground">
+              <p id="reset-hint" className="text-caption text-muted">
                 {m.account.passwordRule}
               </p>
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="reset-confirm">{m.account.confirmPassword}</Label>
               <Input id="reset-confirm" name="confirm" type="password" autoComplete="new-password" required />
             </div>
             {error && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="text-caption text-down">
                 {error}
               </p>
             )}
