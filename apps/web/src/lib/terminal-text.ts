@@ -1,5 +1,7 @@
 export const TERMINAL_LINE_MAX = 1000;
 export const TERMINAL_LINES_KEPT = 2000;
+/** A line is drawn in at most this many runs; past it, more characters join the last run (a style change on every character would make a span each). */
+export const TERMINAL_RUNS_MAX = 64;
 const SEQ_MAX = 256;
 
 /**
@@ -11,7 +13,7 @@ export interface TerminalStyle {
   readonly bold: boolean;
   readonly dim: boolean;
 }
-/** A stretch of a line in one style; adjacent runs of a line never share a style. */
+/** A stretch of a line in one style; adjacent runs of a line never share a style (the last of a line at the limit may hold other styles' text). */
 export type TerminalRun = { readonly text: string } & TerminalStyle;
 
 /** What the console shows: finished lines as runs (key of lines[i] is base + i), the line in progress, and its cursor. */
@@ -49,7 +51,9 @@ function toRuns(cells: readonly Cell[]): TerminalRun[] {
   for (let k = 1; k <= cells.length; k++) {
     if (k < cells.length && sameStyle(cells[k]!.style, cells[start]!.style)) continue;
     const { fg, bold, dim } = cells[start]!.style;
-    runs.push({ text: cells.slice(start, k).map((c) => c.ch).join(""), fg, bold, dim });
+    const text = cells.slice(start, k).map((c) => c.ch).join("");
+    if (runs.length < TERMINAL_RUNS_MAX) runs.push({ text, fg, bold, dim });
+    else runs[TERMINAL_RUNS_MAX - 1] = { ...runs[TERMINAL_RUNS_MAX - 1]!, text: runs[TERMINAL_RUNS_MAX - 1]!.text + text };
     start = k;
   }
   return runs;

@@ -21,13 +21,21 @@ export function runClass(style: TerminalStyle): string | undefined {
   return classes.length > 0 ? classes.join(" ") : undefined;
 }
 
-// Not a component: the spans stay in the tree of the one that calls it.
+// Not a component: the spans stay in the tree of the one that calls it (a finished line is `TerminalLine` below).
 const runSpans = (runs: readonly TerminalRun[]) =>
   runs.map((r, i) => (
     <span key={i} className={runClass(r)}>
       {r.text}
     </span>
   ));
+
+/**
+ * A finished line never changes (feed makes a new array for a line it changes and keeps the others), so a read that adds
+ * lines leaves the old ones alone: memo skips a line whose runs are the same array.
+ */
+const TerminalLine = React.memo(function TerminalLine({ runs }: { runs: readonly TerminalRun[] }) {
+  return <div>{lineText(runs) === "" ? "\u00a0" : runSpans(runs)}</div>;
+});
 
 /** What is typed and not yet sent, with the caret in it: `caret` null is the end of the line. */
 export interface TerminalMirror {
@@ -92,7 +100,7 @@ export function TerminalOutput({
       <div role="log" aria-live="polite" aria-relevant="additions" aria-label={label}>
         {head && <div className="text-term-dim">{head}</div>}
         {text.lines.map((l, i) => (
-          <div key={text.base + i}>{lineText(l) === "" ? "\u00a0" : runSpans(l)}</div>
+          <TerminalLine key={text.base + i} runs={l} />
         ))}
       </div>
       <div>

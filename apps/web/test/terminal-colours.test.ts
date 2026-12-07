@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { emptyText, feed, lineText, TERMINAL_LINE_MAX, TERMINAL_LINES_KEPT, type TerminalRun, type TerminalText } from "@/lib/terminal-text";
+import {
+  emptyText,
+  feed,
+  lineText,
+  TERMINAL_LINE_MAX,
+  TERMINAL_LINES_KEPT,
+  TERMINAL_RUNS_MAX,
+  type TerminalRun,
+  type TerminalText,
+} from "@/lib/terminal-text";
 
 // ADR-0046 C5: the page keeps reset, bold, dim and the 16 basic foreground colours, and nothing else a program sends.
 // The byte strings below are what the shells and programs printed in the trial of ADR-0046 C4, a line written at a time
@@ -126,11 +135,43 @@ describe("terminal text: the colours the page keeps", () => {
     expect(many.lines[0]).toEqual([run("5", 1)]);
   });
 
-  it("8b. the worst case, a style change on every character, is one run per character and no more than the limit", () => {
-    const s = all([Array.from({ length: TERMINAL_LINE_MAX + 50 }, (_, i) => `${ESC}[3${i % 2 === 0 ? "1" : "2"}mx`).join("")]);
+  it("8b. the worst case, a style change on every character, is cut at the limit of characters and of runs, and keeps every character", () => {
+    const text = Array.from({ length: TERMINAL_LINE_MAX + 50 }, (_, i) => `${ESC}[3${i % 2 === 0 ? "1" : "2"}m${String(i % 10)}`).join("");
+    const s = all([text]);
     expect(s.lines).toHaveLength(1);
-    expect(s.lines[0]).toHaveLength(TERMINAL_LINE_MAX);
+    expect(lineText(s.lines[0]!)).toHaveLength(TERMINAL_LINE_MAX);
+    expect(s.lines[0]).toHaveLength(TERMINAL_RUNS_MAX);
+    expect(lineText(s.current)).toHaveLength(50);
     expect(s.current).toHaveLength(50);
+  });
+
+  it("8c. past the limit of runs a line makes no new run: its next characters join the last one, in its style", () => {
+    expect(TERMINAL_RUNS_MAX).toBe(64);
+    // Each character in its own style: colour 1 for the even ones and 2 for the odd ones.
+    const chars = Array.from({ length: 200 }, (_, i) => String.fromCharCode(97 + (i % 26)));
+    const alternating = chars.map((c, i) => `${ESC}[3${i % 2 === 0 ? "1" : "2"}m${c}`).join("");
+    const s = all([`${alternating}\r\n`]);
+    const runs = s.lines[0]!;
+    expect(runs).toHaveLength(TERMINAL_RUNS_MAX);
+    expect(lineText(runs)).toBe(chars.join(""));
+    // The first 63 runs are single characters in their own colour; the 64th (odd, colour 2) holds the other 137.
+    expect(runs.slice(0, 63).map((r) => [r.text, r.fg])).toEqual(chars.slice(0, 63).map((c, i) => [c, i % 2 === 0 ? 1 : 2]));
+    expect(runs[63]).toEqual(run(chars.slice(63).join(""), 2));
+    // Exactly at the limit: nothing is merged.
+    const exact = all([chars.slice(0, TERMINAL_RUNS_MAX).map((c, i) => `${ESC}[3${i % 2 === 0 ? "1" : "2"}m${c}`).join("")]);
+    expect(exact.current).toHaveLength(TERMINAL_RUNS_MAX);
+    expect(exact.current.every((r) => r.text.length === 1)).toBe(true);
+    // The line in progress keeps the limit across reads (it is rebuilt from its runs at each one), in reads of 5 bytes too.
+    const chunks = Array.from({ length: Math.ceil(alternating.length / 5) }, (_, i) => alternating.slice(i * 5, (i + 1) * 5));
+    const piecemeal = all(chunks);
+    expect(piecemeal.current).toEqual(all([alternating]).current);
+    expect(piecemeal.current).toHaveLength(TERMINAL_RUNS_MAX);
+    expect(lineText(piecemeal.current)).toBe(chars.join(""));
+    // A new style after the limit is no new run either, and a reset at the end of the line starts the next one plain.
+    const after = all([`${alternating}${ESC}[1;34mZ${ESC}[0m\r\nok`]);
+    expect(after.lines[0]).toHaveLength(TERMINAL_RUNS_MAX);
+    expect(lineText(after.lines[0]!)).toBe(`${chars.join("")}Z`);
+    expect(after.current).toEqual([run("ok")]);
   });
 
   it("9. direction characters inside a coloured run are removed and the run stays whole", () => {

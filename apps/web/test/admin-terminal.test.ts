@@ -31,7 +31,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/sites",
 }));
 
-import { emptyText, feed, lineText, type TerminalText } from "@/lib/terminal-text";
+import { emptyText, feed, lineText, TERMINAL_LINES_KEPT, type TerminalText } from "@/lib/terminal-text";
 import {
   TERMINAL_PAGE_LOST_MS,
   classifyRead,
@@ -565,6 +565,37 @@ describe("terminal page and console", () => {
     expect(log?.[0]).toContain(`aria-label="${en.admin.terminal.outputLabel}"`);
     expect(log?.[0]).not.toContain("&lt;b&gt;bold");
     expect(html).toContain("&lt;b&gt;bold&lt;/b&gt; $ ");
+  });
+
+  it("each finished line is a memoised element keyed by its running number: a read leaves the old lines alone, whatever is dropped", () => {
+    const lineElements = (text: TerminalText) => {
+      const found: ReactElement<{ runs: unknown }>[] = [];
+      const walk = (node: unknown): void => {
+        if (Array.isArray(node)) return void node.forEach(walk);
+        if (!isValidElement(node)) return;
+        const props = node.props as { runs?: unknown; children?: unknown };
+        if (props.runs !== undefined) found.push(node as ReactElement<{ runs: unknown }>);
+        walk(props.children);
+      };
+      walk(withHooks(TerminalOutput, { text, label: "Output" }).tree);
+      return found;
+    };
+    const first = all([Array.from({ length: TERMINAL_LINES_KEPT + 3 }, (_, i) => `\x1b[3${String(i % 8)}m${String(i)}\x1b[0m\r\n`).join("")]);
+    const second = feed(first, "a\r\nb\r\n"); // two lines more, so the two oldest are dropped
+    const before = lineElements(first);
+    const after = lineElements(second);
+    expect(before).toHaveLength(TERMINAL_LINES_KEPT);
+    expect(after).toHaveLength(TERMINAL_LINES_KEPT);
+    // The key is the line's running number (the base of the kept text plus its place), never its place alone.
+    expect(before.map((e) => e.key).slice(0, 2)).toEqual(["3", "4"]);
+    expect(after.map((e) => e.key).slice(0, 2)).toEqual(["5", "6"]);
+    expect(new Set(after.map((e) => e.key)).size).toBe(TERMINAL_LINES_KEPT);
+    // A line both reads show has the same key and the very same runs, so the memo skips it.
+    const was = new Map(before.map((e) => [e.key, e.props.runs]));
+    const shared = after.filter((e) => was.has(e.key));
+    expect(shared).toHaveLength(TERMINAL_LINES_KEPT - 2);
+    for (const e of shared) expect(e.props.runs).toBe(was.get(e.key));
+    expect((before[0]!.type as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
   });
 
   it("the console starts on the code field with every sentence of the page, in both languages", () => {
