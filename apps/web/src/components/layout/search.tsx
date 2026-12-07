@@ -23,12 +23,18 @@ export function searchShortcutHandler(open: () => void): (e: KeyboardEvent) => v
 
 interface SearchContextValue {
   openSearch: () => void;
+  /**
+   * Calls `listener` at every pick, after the page has been asked for, and returns what stops it. The shell listens, so its
+   * drawer closes for a pick however the search was opened, and also when the pick changes no path (a place on the page that is
+   * already open), which is the only change the drawer reads on its own.
+   */
+  watchPick: (listener: () => void) => () => void;
 }
 
-// Outside a provider a trigger is a button that does nothing, so a page rendered alone (a test, a story) does not fail.
-const SearchContext = createContext<SearchContextValue>({ openSearch: () => {} });
+// Outside a provider a trigger is a button that does nothing, and a listener hears nothing, so a page rendered alone (a test, a story) does not fail.
+const SearchContext = createContext<SearchContextValue>({ openSearch: () => {}, watchPick: () => () => {} });
 
-/** What a trigger calls to open the search. */
+/** What a trigger calls to open the search, and what the shell calls to hear of a pick. */
 export function useSearch(): SearchContextValue {
   return useContext(SearchContext);
 }
@@ -177,6 +183,14 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
   // The function whose read settled the records: another function, a later one, is read at the next open.
   const doneFor = useRef<LoadRecords | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const pickListeners = useRef(new Set<() => void>());
+
+  const watchPick = useCallback((listener: () => void) => {
+    pickListeners.current.add(listener);
+    return () => {
+      pickListeners.current.delete(listener);
+    };
+  }, []);
 
   const load = useCallback(() => {
     if (!loadRecords || reading.current || doneFor.current === loadRecords) return;
@@ -216,6 +230,7 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
 
   const pick = (item: SearchItem) => {
     router.push(item.href);
+    for (const listener of [...pickListeners.current]) listener();
     close();
   };
 
@@ -249,7 +264,7 @@ export function SearchProvider({ items, loadRecords, children }: { items: readon
     (target?.isConnected ? target : document.getElementById("main"))?.focus();
   }
 
-  const value = useMemo(() => ({ openSearch: show }), [show]);
+  const value = useMemo(() => ({ openSearch: show, watchPick }), [show, watchPick]);
 
   return (
     <SearchContext.Provider value={value}>

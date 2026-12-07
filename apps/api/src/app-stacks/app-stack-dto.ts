@@ -309,10 +309,25 @@ export function appStackBackupDto(
   };
 }
 
-export function appStackAcceptedEnvelope(organizationId: string, r: AppStackWriteResult): AppStackAcceptedEnvelope {
+/**
+ * `announceReplay` is for the routes whose page keeps a key after a lost reply (the backup and the restore): a key the
+ * API already knew answers the first request again, and the answer says so, as `idempotentReplay`. Every other route
+ * answers a replay with the first answer's own fields (issue #460).
+ */
+export function appStackAcceptedEnvelope(
+  organizationId: string,
+  r: AppStackWriteResult,
+  options: { readonly announceReplay?: boolean } = {},
+): AppStackAcceptedEnvelope {
   const operationId = r.operation?.id ?? null;
   return {
-    data: { stackId: r.stack.id, operationId, deploymentId: r.deployment?.id ?? null, status: r.stack.status },
+    data: {
+      stackId: r.stack.id,
+      operationId,
+      deploymentId: r.deployment?.id ?? null,
+      status: r.stack.status,
+      ...(options.announceReplay && r.idempotentReplay ? { idempotentReplay: true } : {}),
+    },
     links: {
       stack: `/v1/organizations/${organizationId}/app-stacks/${r.stack.id}`,
       operation: operationId === null ? null : `/v1/organizations/${organizationId}/operations/${operationId}`,

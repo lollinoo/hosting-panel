@@ -374,9 +374,15 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect(await h.counts()).toEqual(before);
     expect((await stackRow(stackId)).status).toBe("running");
 
-    const res = await restore(stackId, backupId, "ricette");
+    const key = randomUUID();
+    const res = await restore(stackId, backupId, "ricette", h.a.token, key);
     expect(res.status, res.raw).toBe(202);
     expect(res.body.data).toMatchObject({ stackId, deploymentId: null, status: "stopping" });
+    expect(res.body.data).not.toHaveProperty("idempotentReplay");
+    // The same request sent again answers the first operation and says it is the earlier request again (issue #460).
+    const again = await restore(stackId, backupId, "ricette", h.a.token, key);
+    expect(again.status, again.raw).toBe(202);
+    expect(again.body.data).toMatchObject({ stackId, operationId: res.body.data.operationId, idempotentReplay: true });
     const queued = (await list(stackId)).body.data.backups as Json[];
     expect(queued.map((b) => [b.kind, b.status])).toEqual([
       ["pre_restore", "running"],
@@ -475,6 +481,9 @@ describe("application backups HTTP API (ADR-0038)", () => {
     const again = await backup(stackId, h.a.token, key);
     expect(again.status, again.raw).toBe(202);
     expect(again.body.data.operationId).toBe(first.body.data.operationId);
+    // The replay says it is the earlier request again; the first answer does not.
+    expect(again.body.data.idempotentReplay).toBe(true);
+    expect(first.body.data).not.toHaveProperty("idempotentReplay");
     expect(await rowsOf(stackId)).toHaveLength(1);
     expect(await audits("app.stack.backup.create", stackId)).toHaveLength(1);
 

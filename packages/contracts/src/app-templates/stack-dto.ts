@@ -166,6 +166,9 @@ export const AppStackAcceptedDtoSchema = z.object({
   operationId: OperationIdSchema.nullable(), // null only for a draft create
   deploymentId: AppEntityIdSchema.nullable(),
   status: AppStackStatusSchema, // the stack status after the request (replay: the current one)
+  // true only when the route that asks for it (the backup and the restore) answers a key it already knew: the answer is
+  // the first request's again and nothing was queued; absent for a first request (issue #460)
+  idempotentReplay: z.boolean().optional(),
 });
 export const AppStackAcceptedEnvelopeSchema = z.object({
   data: AppStackAcceptedDtoSchema,

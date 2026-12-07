@@ -366,7 +366,7 @@ export class AppStacksController {
     const ctx = this.#context(auth, req, orgId, requireIdempotencyKey(headersOf(req)));
     const stack = await this.stacks.require(orgId, stackId);
     const limited = !(auth.principal.globalRoles ?? []).includes("infrastructure_admin");
-    return this.#accepted(orgId, await run(ctx, stack, { limited }));
+    return this.#accepted(orgId, await run(ctx, stack, { limited }), { announceReplay: true });
   }
 
   /** The permission the backup routes ask, decided as their guard decides (a suspended organization has none). */
@@ -408,10 +408,10 @@ export class AppStacksController {
     };
   }
 
-  /** After commit: a replay or a draft queues nothing new. */
-  #accepted(orgId: string, r: AppStackWriteResult): AppStackAcceptedEnvelope {
+  /** After commit: a replay or a draft queues nothing new. `announceReplay`: see `appStackAcceptedEnvelope`. */
+  #accepted(orgId: string, r: AppStackWriteResult, options: { readonly announceReplay?: boolean } = {}): AppStackAcceptedEnvelope {
     if (!r.idempotentReplay && r.operation) this.outboxWorker.triggerAsync();
-    return appStackAcceptedEnvelope(orgId, r);
+    return appStackAcceptedEnvelope(orgId, r, options);
   }
 
   async #listed<T>(

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
-import { appStackChangeRefusalText, appStackRefusalText } from "@/components/app-stacks/app-stack-view";
+import { appStackChangeRefusalText, appStackRefusalText, wasReplay } from "@/components/app-stacks/app-stack-view";
 import { targetErrorText } from "@/components/admin/backup-targets";
 import { adminSiteErrorText } from "@/components/admin/change-owner-dialog";
 import { importErrorText } from "@/components/customer/tls-import-dialog";
@@ -126,5 +126,20 @@ describe("keyedSend after a refusal that names fields", () => {
     answers(refusal("VALIDATION_ERROR", []), { status: 500, body: null });
     expect(await send()).toMatchObject({ ok: false, code: "VALIDATION_ERROR", fields: [] });
     expect(await send()).toMatchObject({ ok: false, fields: [] });
+  });
+});
+
+describe("wasReplay: an accepted answer that is the earlier request's own again (issue #460)", () => {
+  it("is true only for the flag the API sets in the answer's data", () => {
+    expect(wasReplay({ data: { operationId: "op_1", idempotentReplay: true } })).toBe(true);
+    for (const data of [{ data: { operationId: "op_1" } }, { data: { idempotentReplay: false } }, { data: { idempotentReplay: "true" } }, { idempotentReplay: true }, { data: null }, { data: "x" }, {}, null, undefined, "x", 1]) {
+      expect(wasReplay(data), JSON.stringify(data)).toBe(false);
+    }
+  });
+
+  it("reads what keyedSend returns for a 2xx", async () => {
+    answers({ status: 202, body: { data: { operationId: "op_1", idempotentReplay: true } } });
+    const sent = await send();
+    expect(sent.ok && wasReplay(sent.data)).toBe(true);
   });
 });

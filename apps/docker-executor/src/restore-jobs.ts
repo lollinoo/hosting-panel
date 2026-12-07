@@ -234,7 +234,8 @@ export function buildRestoreDbScript(t: ExecutorSiteType): string {
   "wait_db() {",
   // A key that cannot be read is no database that is still starting: no wait, and no path in the message.
   `  rk=$(cat "$MARIADB_ROOT_FILE" 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\\n' >&2; exit ${RESTORE_EXIT_DB_UNREACHABLE}; }`,
-  '  printf \'[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n\' "$rk" > /tmp/c.cnf',
+  // The option file holds the root key: owner only, whatever the umask of the container.
+  '  (umask 077; printf \'[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n\' "$rk" > /tmp/c.cnf)',
   "  n=0",
   '  until mariadb --defaults-extra-file=/tmp/c.cnf --default-character-set=utf8mb4 --init-command="SET SESSION lock_wait_timeout=$HP_LOCK_S" -N -B -e \'SELECT 1\' >/dev/null 2>&1; do',
   `    n=$((n+1)); [ "$n" -ge 30 ] && exit ${RESTORE_EXIT_DB_UNREACHABLE}; sleep 2`,

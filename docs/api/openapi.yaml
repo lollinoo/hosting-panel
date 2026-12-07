@@ -7758,7 +7758,9 @@ paths:
         (`details[0].reason: no_data`) or the server has no usable destination (`no_destination`). A customer starts
         at most six backups and restores per application per hour: beyond that the answer is 409 `QUOTA_EXCEEDED`,
         with the time to retry from in `details[0].message` (`field: retryAt`) and in the `Retry-After` header.
-        Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) on a server that makes no backups, and while the
+        A key the API already knows answers the first request again, whatever happened since, and queues nothing: the
+        answer says so with `data.idempotentReplay: true`, which a first request never carries. Returns 422
+        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) on a server that makes no backups, and while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7890,6 +7892,8 @@ paths:
         recorded no web address open to all when it began, or nothing, as a backup of an earlier release) is refused with
         409 `RESOURCE_LOCKED` (`details[0].field: backupId`, `details[0].reason: protection_required`) while any web address of
         the application is open to all; nothing is written. Put a password on every address, then restore.
+        A key the API already knows answers the first request again, whatever happened since, and queues nothing: the
+        answer says so with `data.idempotentReplay: true`, which a first request never carries.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) on a server that makes no backups, and while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
@@ -8467,7 +8471,9 @@ paths:
         command ends with code 0. One run of an application waits or runs at a time. A run that waits for its turn does
         not hold the application (a stop, an update or a delete is accepted meanwhile); it holds it from when it begins
         until it ends. A run that finds the application busy or stopped when its turn comes ends as `not_started`
-        (problem `busy` or `component_not_running`). Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE)
+        (problem `busy` or `component_not_running`). A key the API already knows answers the first request again,
+        whatever happened since, and queues no run: the answer says so with `data.idempotentReplay: true`, which a
+        first request never carries. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE)
         while the capability flag `applicationStacksAvailable` is false, and when the executor of this server has no
         task calls.
       parameters:
@@ -16718,6 +16724,11 @@ components:
             - $ref: "#/components/schemas/AppEntityId"
         status:
           $ref: "#/components/schemas/AppStackStatus"
+        idempotentReplay:
+          type: boolean
+          description: >-
+            `true` only on the answer of a backup or a restore (never of another route) sent with an Idempotency-Key the
+            API already knew: the answer is the first request's again and nothing was queued. Absent otherwise.
 
     AppStackAcceptedEnvelope:
       type: object
@@ -17914,6 +17925,11 @@ components:
               maxLength: 128
             status:
               $ref: "#/components/schemas/AppStackTaskRunStatus"
+            idempotentReplay:
+              type: boolean
+              description: >-
+                `true` only when the Idempotency-Key was already known: the answer is the first request's again and no
+                run was queued. Absent for a first request.
         links:
           type: object
           required: [runs, operation]

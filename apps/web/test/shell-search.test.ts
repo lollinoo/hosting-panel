@@ -1066,6 +1066,70 @@ describe("SearchProvider", () => {
     expect(m.dialog().open).toBe(false);
   });
 
+  describe("what a shell hears of a pick", () => {
+    const valueOf = (m: ReturnType<typeof mount>) => (els(m.tree)[0]!.props as unknown as { value: { watchPick: (listener: () => void) => () => void } }).value;
+
+    it("calls each listener once for a pick, from a click and from Enter, after the page has been asked for", () => {
+      const m = mount();
+      const heard: string[] = [];
+      const a = vi.fn(() => heard.push(`a after ${router.push.mock.calls.length} push`));
+      const b = vi.fn();
+      valueOf(m).watchPick(a);
+      valueOf(m).watchPick(b);
+      m.open();
+      m.panel().onPick(PAGES[0]!);
+      m.rerender();
+      expect(a).toHaveBeenCalledTimes(1);
+      expect(b).toHaveBeenCalledTimes(1);
+      expect(heard).toEqual(["a after 1 push"]);
+      m.open();
+      m.panel().onKey(arrow("Enter") as never);
+      expect(a).toHaveBeenCalledTimes(2);
+      expect(b).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not call a listener when the search opens or closes without a pick", () => {
+      const m = mount();
+      const listener = vi.fn();
+      valueOf(m).watchPick(listener);
+      m.open();
+      m.panel().onQuery("hea");
+      m.rerender();
+      m.panel().onKey(arrow("ArrowDown") as never);
+      m.panel().onKey(arrow("Enter", { nativeEvent: { isComposing: true } }) as never);
+      m.dialog().onOpenChange(false);
+      m.rerender();
+      m.panel().onQuery("zzz");
+      m.rerender();
+      m.panel().onKey(arrow("Enter") as never);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("stops calling a listener that was removed, and keeps the others", () => {
+      const m = mount();
+      const gone = vi.fn();
+      const kept = vi.fn();
+      const stop = valueOf(m).watchPick(gone);
+      valueOf(m).watchPick(kept);
+      stop();
+      m.open();
+      m.panel().onPick(PAGES[1]!);
+      expect(gone).not.toHaveBeenCalled();
+      expect(kept).toHaveBeenCalledTimes(1);
+    });
+
+    it("is a function that listens to nothing outside a provider", () => {
+      let outside: ((listener: () => void) => () => void) | undefined;
+      const Probe = () => {
+        outside = useSearch().watchPick;
+        return null;
+      };
+      renderToStaticMarkup(createElement(Probe));
+      expect(outside).toBeTypeOf("function");
+      expect(() => outside!(() => {})()).not.toThrow();
+    });
+  });
+
   it("does nothing on Enter when nothing is found, or while an input method is composing", () => {
     const m = mount();
     m.open();

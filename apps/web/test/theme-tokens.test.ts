@@ -29,6 +29,36 @@ const sourceFiles = () => walk(path.join(webRoot, "src")).map((f) => path.relati
 // bg-accent with a state in front and no opacity after it: shadcn's old hover ground. `bg-accent` and `hover:bg-accent/90` stay.
 const RETIRED_STATE_ACCENT = /(?:hover|focus|focus-visible|aria-[\w-]+|data-\[[^\]]+\]|\[[^\]]+\]):bg-accent(?![\w/-])/;
 
+/** The bodies of the `@layer <name> { ... }` blocks of a stylesheet. Braces are matched, so a rule inside a block does not end it. */
+function layerBodies(css: string, name: string): string[] {
+  const bodies: string[] = [];
+  for (const opening of css.matchAll(new RegExp(`@layer\\s+${name}\\s*\\{`, "g"))) {
+    const from = opening.index + opening[0].length;
+    let depth = 1;
+    let at = from;
+    for (; at < css.length && depth > 0; at++) depth += css[at] === "{" ? 1 : css[at] === "}" ? -1 : 0;
+    bodies.push(css.slice(from, at - 1));
+  }
+  return bodies;
+}
+
+// The reset that gives every box and pseudo-element the panel's border colour: one rule of its own, with these selectors in any order.
+const BORDER_SELECTORS = ["*", "::after", "::before", "::backdrop", "::file-selector-button"].sort();
+// A rule that starts the block or follows another one, and whose only declaration is the border colour (its last `;` is optional).
+const BORDER_DECLARATION = /(?<=^|\})\s*([^{}]+?)\s*\{\s*border-color:\s*var\(--hp-border\)\s*;?\s*\}/g;
+
+/** The selectors of a rule, one by one and sorted, so the order they were written in does not matter. */
+const selectorsOf = (list: string): string[] => list.split(",").map((selector) => selector.trim()).sort();
+
+/**
+ * Whether a base layer holds the border rule. Other rules beside it, other base layers and comments (those first, so a brace
+ * in one does not end a block, and a rule inside one does not count) do not matter.
+ */
+const paintsBorders = (css: string): boolean =>
+  layerBodies(css.replace(/\/\*[\s\S]*?\*\//g, ""), "base").some((body) =>
+    [...body.matchAll(BORDER_DECLARATION)].some(([, list]) => selectorsOf(list!).join("\n") === BORDER_SELECTORS.join("\n")),
+  );
+
 function rule(selector: string, media?: string) {
   const found = tokenRules().find((r) => r.selector === selector && r.media === media);
   if (!found) throw new Error(`no rule for ${selector}${media ? ` in ${media}` : ""}`);
@@ -45,10 +75,59 @@ describe("the generated token CSS", () => {
   });
 
   it("paints a plain border with --hp-border, which Tailwind 4 would leave to the text colour", () => {
-    const css = read("src/app/globals.css");
-    expect(css).toMatch(
-      /@layer base\s*\{\s*\*,\s*::after,\s*::before,\s*::backdrop,\s*::file-selector-button\s*\{\s*border-color:\s*var\(--hp-border\);\s*\}\s*\}/,
-    );
+    expect(paintsBorders(read("src/app/globals.css"))).toBe(true);
+  });
+
+  describe("the check of that rule", () => {
+    const BORDER = "*, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--hp-border); }";
+    const base = (...rules: string[]) => `@layer base {\n  ${rules.join("\n  ")}\n}`;
+
+    it("holds with other rules in the same layer, before or after it, and with another base layer", () => {
+      expect(paintsBorders(base(BORDER))).toBe(true);
+      expect(paintsBorders(base(BORDER, "html { scroll-padding-top: 3.5rem; }"))).toBe(true);
+      expect(paintsBorders(base("html { scroll-padding-top: 3.5rem; }", BORDER))).toBe(true);
+      expect(paintsBorders(`${base("html { color: red; }")}\n${base(BORDER)}`)).toBe(true);
+    });
+
+    it("holds with a comment before it, inside it or after it, even one that holds a brace", () => {
+      expect(paintsBorders(base("/* Tailwind 4 leaves borders to currentcolor. */", BORDER))).toBe(true);
+      expect(paintsBorders(base(BORDER, "/* the reset above is the panel's */"))).toBe(true);
+      expect(paintsBorders(base("/* a note with a } and a { in it */", BORDER))).toBe(true);
+      expect(paintsBorders(base(BORDER.replace("{ ", "{ /* the colour */ ")))).toBe(true);
+      expect(paintsBorders(base("html { scroll-padding-top: 3.5rem; } /* kept */", BORDER))).toBe(true);
+    });
+
+    it("holds with the selectors in another order, and without the last semicolon", () => {
+      const selectors = ["*", "::after", "::before", "::backdrop", "::file-selector-button"];
+      const reordered = [[...selectors].reverse(), [...selectors.slice(1), selectors[0]!], ["::before", "::after", "*", "::file-selector-button", "::backdrop"]];
+      for (const order of reordered) expect(paintsBorders(base(`${order.join(", ")} { border-color: var(--hp-border); }`)), order.join()).toBe(true);
+      expect(paintsBorders(base(BORDER.replace("; }", " }")))).toBe(true);
+      expect(paintsBorders(base(`/* both */ ${BORDER.replace("*, ::after", "::after, *").replace("; }", " }")}`))).toBe(true);
+      expect(paintsBorders(base("*,::after,::before,::backdrop,::file-selector-button{border-color:var(--hp-border)}"))).toBe(true);
+    });
+
+    it("fails when the rule is gone, or is not the rule it was", () => {
+      expect(paintsBorders(base("html { scroll-padding-top: 3.5rem; }"))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("var(--hp-border)", "currentcolor")))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("var(--hp-border)", "var(--hp-muted)")))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("::backdrop, ", "")))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("border-color", "outline-color")))).toBe(false);
+    });
+
+    it("fails when the rule is only in a comment, or holds other selectors, or paints another colour without the semicolon", () => {
+      expect(paintsBorders(base(`/* ${BORDER} */`))).toBe(false);
+      expect(paintsBorders(base(".card * { border-color: var(--hp-border); }"))).toBe(false);
+      expect(paintsBorders(base("/* the reset */", ".card *, ::after { border-color: var(--hp-border); }"))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("*, ", "*, .card, ")))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("*, ", "")))).toBe(false);
+      expect(paintsBorders(base(BORDER.replace("var(--hp-border); }", "currentcolor }")))).toBe(false);
+    });
+
+    it("fails when the rule is outside a base layer, or in another layer", () => {
+      expect(paintsBorders(`${BORDER}\n${base("html { color: red; }")}`)).toBe(false);
+      expect(paintsBorders(`@layer components {\n  ${BORDER}\n}`)).toBe(false);
+      expect(paintsBorders(base(`.card ${BORDER}`))).toBe(false);
+    });
   });
 
   it.each([...TOKEN_NAMES, "accent", "on-accent", "accent-soft"])("%s is a Tailwind colour", (n) => {

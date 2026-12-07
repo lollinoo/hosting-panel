@@ -349,6 +349,8 @@ export const AppStackTaskRunAcceptedDtoSchema = z.object({
   runId: AppStackTaskRunIdSchema,
   operationId: OperationIdSchema,
   status: AppStackTaskRunStatusSchema, // replay: the current one
+  // true only when the key was already known: the answer is the first request's again and no run was queued (issue #460)
+  idempotentReplay: z.boolean().optional(),
 });
 export const AppStackTaskRunAcceptedEnvelopeSchema = z.object({
   data: AppStackTaskRunAcceptedDtoSchema,

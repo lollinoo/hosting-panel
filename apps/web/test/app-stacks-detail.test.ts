@@ -219,12 +219,16 @@ const page = async () => html(await AppStackPage({ params: Promise.resolve({ sta
 const respond = (status: number, body: unknown) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-/** Calls a client component once with stand-in hooks; `state` presets useState slots by index, `refs` keeps useRef slots across calls (a re-render). */
+/**
+ * Calls a client component once with stand-in hooks; `state` presets useState slots by index, `refs` keeps useRef slots across calls (a re-render).
+ * `deps` holds the dependency list each effect was given (undefined: it asked for none), in the order of `effects`.
+ */
 function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, state: Record<number, unknown> = {}, refs: Array<{ current: unknown }> = []) {
   let s = 0;
   let r = 0;
   const sets: Array<[number, unknown]> = [];
   const effects: Array<() => unknown> = [];
+  const deps: Array<readonly unknown[] | undefined> = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
   const prev = internals.H;
   internals.H = {
@@ -233,11 +237,11 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, state:
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
     useRef: (v: unknown) => (refs[r++] ??= { current: v }),
-    useEffect: (f: () => unknown) => void effects.push(f),
+    useEffect: (f: () => unknown, d?: readonly unknown[]) => void (effects.push(f), deps.push(d)),
     useContext: () => ctx,
   };
   try {
-    return { out: C(props), sets, effects };
+    return { out: C(props), sets, effects, deps };
   } finally {
     internals.H = prev;
   }
@@ -3562,6 +3566,150 @@ describe("scheduled tasks", () => {
     expect(keyedSend.mock.calls[0]!.slice(1)).toEqual(["csrf", "run:count", "POST", `${BASE}/tasks/count/runs`, {}]);
     expect(sets).toContainEqual([3, en.apps.tasks.accepted]);
     expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a run asked after a lost reply (issue #460)", () => {
+    /**
+     * One mounted panel: the refs live on from render to render, and an effect runs on the first render and whenever
+     * its dependencies changed, as React does. `keyedSend` keeps a key after a lost reply and drops it after an
+     * answer, as the real one; `used` lists the key of every send and `holders` the object of kept keys each send was
+     * given. `refresh` renders the panel again without a click; `start` clicks without waiting for the answer.
+     */
+    function mountedPanel() {
+      const refs: Array<{ current: unknown }> = [];
+      const used: string[] = [];
+      const holders: Array<Record<string, string>> = [];
+      let reply: unknown = { ok: false, code: "" };
+      keyedSend.mockImplementation(async (keys: Record<string, string>, _csrf: string, name: string) => {
+        holders.push(keys);
+        used.push((keys[name] ??= `key-${used.length}`));
+        if ((reply as { ok: boolean }).ok) delete keys[name];
+        return reply;
+      });
+      let before: Array<readonly unknown[] | undefined> | null = null;
+      const refresh = (initial: AppStackTaskDto[] = TASKS) => {
+        const called = callHooks(AppStackTasks, { ...props, initial }, en, {}, refs);
+        called.effects.forEach((f, i) => {
+          const was = before?.[i];
+          const now = called.deps[i];
+          if (before === null || now === undefined || was === undefined || now.some((d, j) => !Object.is(d, was[j]))) f();
+        });
+        before = called.deps;
+        return called;
+      };
+      const start = (task: number, initial: AppStackTaskDto[] = TASKS) =>
+        (buttons(refresh(initial).out, en.apps.tasks.runNow)[task]!.props.onClick as () => Promise<void>)();
+      const click = async (task: number, initial: AppStackTaskDto[] = TASKS) => {
+        await start(task, initial);
+      };
+      return { click, start, refresh, used, holders, answer: (r: unknown) => void (reply = r) };
+    }
+    const NEWER = "srun_bbbbbbbbbbbbbbbbbbbbbbbb";
+    const withRuns = (save: AppStackTaskDto["lastRun"], count: AppStackTaskDto["lastRun"]): AppStackTaskDto[] => [
+      { ...TASKS[0]!, lastRun: save },
+      { ...TASKS[1]!, lastRun: count },
+    ];
+    const moved = [
+      ["the task has a newer run", withRuns({ ...TASKS[0]!.lastRun!, id: NEWER }, null)],
+      ["the task has its first run", withRuns(TASKS[0]!.lastRun, { ...TASKS[0]!.lastRun!, id: NEWER, taskKey: "count" })],
+    ] as const;
+    afterEach(() => keyedSend.mockReset());
+
+    it("a retry right after a lost reply sends the same key, and so does one after a refresh that shows nothing new", async () => {
+      const panel = mountedPanel();
+      await panel.click(1);
+      await panel.click(1);
+      await panel.click(1, TASKS.map((task) => ({ ...task })));
+      expect(panel.used).toHaveLength(3);
+      expect(new Set(panel.used).size).toBe(1);
+    });
+
+    it.each(moved)("a run asked again once %s sends a key of its own, not the one the page kept", async (_what, refreshed) => {
+      const panel = mountedPanel();
+      await panel.click(1);
+      await panel.click(1, [...refreshed]);
+      expect(panel.used).toHaveLength(2);
+      expect(panel.used[1]).not.toBe(panel.used[0]);
+      // The key sent again is kept once more for a retry of it.
+      await panel.click(1, [...refreshed]);
+      expect(panel.used[2]).toBe(panel.used[1]);
+    });
+
+    it("a task keeps a key of its own: the other task's retry is not the first's", async () => {
+      const panel = mountedPanel();
+      await panel.click(0);
+      await panel.click(1);
+      await panel.click(0);
+      expect(panel.used[2]).toBe(panel.used[0]);
+      expect(panel.used[1]).not.toBe(panel.used[0]);
+    });
+
+    it("clearing the kept keys empties the one holder, so a send already out settles in the holder the next send reads", async () => {
+      const panel = mountedPanel();
+      await panel.click(1);
+      await panel.click(1, [...moved[0][1]]);
+      expect(panel.holders[1]).toBe(panel.holders[0]);
+      expect(panel.used[1]).not.toBe(panel.used[0]);
+      expect(Object.keys(panel.holders[0]!)).toEqual(["run:count"]);
+    });
+
+    it("a refresh that lands while a run is being asked and shows nothing new keeps the key for the retry after a lost reply", async () => {
+      const panel = mountedPanel();
+      let lose!: (r: unknown) => void;
+      panel.answer(new Promise((resolve) => (lose = resolve)));
+      const out = panel.start(1);
+      panel.refresh(TASKS.map((task) => ({ ...task })));
+      lose({ ok: false, code: "" });
+      await out;
+      panel.answer({ ok: false, code: "" });
+      await panel.click(1);
+      expect(panel.used).toHaveLength(2);
+      expect(panel.used[1]).toBe(panel.used[0]);
+    });
+
+    it("a refresh that lands while a run is being asked and shows a newer run ends the retry window: the retry is a new request", async () => {
+      const panel = mountedPanel();
+      let lose!: (r: unknown) => void;
+      panel.answer(new Promise((resolve) => (lose = resolve)));
+      const out = panel.start(1);
+      panel.refresh([...moved[0][1]]);
+      lose({ ok: false, code: "" });
+      await out;
+      panel.answer({ ok: false, code: "" });
+      await panel.click(1, [...moved[0][1]]);
+      expect(panel.used).toHaveLength(2);
+      expect(panel.used[1]).not.toBe(panel.used[0]);
+    });
+
+    it.each([
+      ["en", en],
+      ["it", itMsgs],
+    ] as const)("%s: a reply that says the earlier request was already accepted says so, not that the task started, and reads the page again", async (_n, m) => {
+      keyedSend.mockResolvedValue({ ok: true, data: { data: { runId: RUN_ID, operationId: "op_1", status: "succeeded", idempotentReplay: true } } });
+      const { out, sets } = callHooks(AppStackTasks, props, m);
+      await (buttons(out, m.apps.tasks.runNow)[1]!.props.onClick as () => Promise<void>)();
+      expect(sets).toContainEqual([3, m.apps.tasks.alreadyAccepted]);
+      expect(sets).not.toContainEqual([3, m.apps.tasks.accepted]);
+      expect(sets).not.toContainEqual([2, expect.anything()]);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      expect(html(callHooks(AppStackTasks, props, m, { 3: m.apps.tasks.alreadyAccepted }).out, m)).toContain(m.apps.tasks.alreadyAccepted);
+    });
+
+    it("an answer that is not a replay still says the task started", async () => {
+      for (const data of [{ data: { runId: RUN_ID } }, { data: { runId: RUN_ID, idempotentReplay: false } }, {}, null]) {
+        keyedSend.mockResolvedValue({ ok: true, data });
+        const { out, sets } = callHooks(AppStackTasks, props);
+        await (buttons(out, en.apps.tasks.runNow)[1]!.props.onClick as () => Promise<void>)();
+        expect(sets, JSON.stringify(data)).toContainEqual([3, en.apps.tasks.accepted]);
+        expect(sets, JSON.stringify(data)).not.toContainEqual([3, en.apps.tasks.alreadyAccepted]);
+      }
+    });
+
+    it("the sentence is the agreed one in English, in customer words in both languages", () => {
+      expect(en.apps.tasks.alreadyAccepted).toBe("Your earlier request was already accepted.");
+      for (const m of [en, itMsgs]) expect(m.apps.tasks.alreadyAccepted).not.toMatch(/idempoten|\bkey\b|chiave|replay/i);
+      expect(itMsgs.apps.tasks.alreadyAccepted).not.toBe(en.apps.tasks.alreadyAccepted);
+    });
   });
 
   it("a refused run reads as a sentence, and nothing is sent while another request is going", async () => {

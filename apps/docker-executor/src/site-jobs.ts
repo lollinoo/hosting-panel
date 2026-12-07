@@ -52,10 +52,11 @@ case "$pw" in *[!0-9a-f]*) exit 64;; esac
 
 /**
  * hp_mariadb "running" is not "ready" right after its first init: retry for up to ~60 s. A root key that cannot be read is
- * not that: the key is read first and its failure ends the job at once, with no path in the message.
+ * not that: the key is read first and its failure ends the job at once, with no path in the message. The option file holds the
+ * key: owner only, whatever the umask of the container.
  */
 const DB_CONNECT_PREAMBLE = `rk=$(cat /run/secrets/mariadb-root 2>/dev/null) && [ -n "$rk" ] || { printf 'root key unreadable\\n' >&2; exit 11; }
-printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$rk" > /tmp/c.cnf
+(umask 077; printf '[client]\\nuser=root\\nhost=hp-mariadb\\npassword=%s\\n' "$rk" > /tmp/c.cnf)
 i=0; until mariadb --defaults-extra-file=/tmp/c.cnf -e 'SELECT 1' >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge 30 ] && exit 11; sleep 2; done`;
 
 export const DB_PROVISION_SCRIPT = `set -eu
@@ -370,14 +371,15 @@ exit($rc === "0" && !in_array("failed", array_column($out, "status"), true) ? 0 
 `;
 
 // Loads no site code: removes the marker a killed update leaves behind; given the site's database
-// password (a move, C1), writes it into wp-config.php. printf is a builtin: the secret never reaches argv.
+// password (a move, C1), writes it into wp-config.php. printf is a builtin: the secret never reaches argv, and the sed file that
+// holds it is owner only.
 export const WORDPRESS_SETTLE_SCRIPT = `set -eu
 rm -f /var/www/html/.maintenance
 [ -f /run/secrets/HP_DB_PASSWORD ] || exit 0
 ${DB_PASSWORD_CHECK}
 d="define( *['\\"]DB_PASSWORD['\\"] *, *['\\"][^'\\"]*['\\"] *)"
 [ "$(grep -c "$d" /var/www/html/wp-config.php)" -eq 1 ] || exit 20
-printf "s/%s/define( 'DB_PASSWORD', '%s' )/\\n" "$d" "$pw" > /tmp/hp-db.sed
+(umask 077; printf "s/%s/define( 'DB_PASSWORD', '%s' )/\\n" "$d" "$pw" > /tmp/hp-db.sed)
 sed -i -f /tmp/hp-db.sed /var/www/html/wp-config.php
 `;
 
