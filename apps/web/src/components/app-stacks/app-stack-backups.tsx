@@ -135,8 +135,9 @@ export function AppStackBackups({
   // from: once the status or the list shows work done (a backup that began or ended, a restore that ended), the next
   // request is a new one and sends a new key (issue #460). The same list again, as a refresh gives it, changes nothing.
   const progress = backups?.backups.map((b) => `${b.id}.${b.status}.${b.restore?.status ?? ""}`).join(" ") ?? "";
+  // Emptied, not replaced: a send already out settles in the holder the next send reads.
   useEffect(() => {
-    keys.current = {};
+    for (const name of Object.keys(keys.current)) delete keys.current[name];
   }, [status, progress]);
 
   if (backups === null) return <p className={muted}>{m.apps.detail.sectionError}</p>;

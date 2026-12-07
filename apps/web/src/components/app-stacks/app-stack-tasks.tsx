@@ -145,8 +145,9 @@ export function AppStackTasks({
   // from: once the rows show another newest run (the earlier request's own, or any other), the next request is a new one and
   // sends a new key (issue #460). The same rows again, as a refresh gives them, change nothing.
   const newestRuns = initial.map((task) => `${task.key}:${task.lastRun?.id ?? ""}`).join(" ");
+  // Emptied, not replaced: a send already out settles in the holder the next send reads.
   useEffect(() => {
-    keys.current = {};
+    for (const name of Object.keys(keys.current)) delete keys.current[name];
   }, [newestRuns]);
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/tasks`;
   // The rule of the other panels: UTC and named on the server and in the browser's first render, then the reader's zone.

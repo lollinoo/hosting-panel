@@ -743,13 +743,15 @@ describe("a request after a lost reply (issue #460)", () => {
   /**
    * One mounted panel: the refs live on from render to render, and an effect runs on the first render and whenever its
    * dependencies changed, as React does. `keyedSend` keeps a key after a lost reply and drops it after an answer, as
-   * the real one; `used` lists the key of every send.
+   * the real one; `used` lists the key of every send and `holders` the object of kept keys each send was given.
    */
   function mounted() {
     const refs: Array<{ current: unknown }> = [];
     const used: string[] = [];
+    const holders: Array<Record<string, string>> = [];
     let reply: unknown = { ok: false, code: "" };
     keyedSend.mockImplementation(async (keys: Record<string, string>, _csrf: string, name: string) => {
+      holders.push(keys);
       used.push((keys[name] ??= `key-${used.length}`));
       if ((reply as { ok: boolean }).ok) delete keys[name];
       return reply;
@@ -764,7 +766,7 @@ describe("a request after a lost reply (issue #460)", () => {
       shown = called.effects.map((e) => e.deps);
       return called;
     };
-    return { render, used, answer: (r: unknown) => void (reply = r) };
+    return { render, used, holders, answer: (r: unknown) => void (reply = r) };
   }
   const create = (page: ReturnType<typeof mounted>, over: Parameters<typeof props>[0] = {}) => submit(forms(page.render(over, { 0: true }).out)[0]);
   const restore = (page: ReturnType<typeof mounted>, over: Parameters<typeof props>[0] = {}) =>
@@ -817,6 +819,46 @@ describe("a request after a lost reply (issue #460)", () => {
     await restore(page, { backups: list(GOOD, PARTIAL) });
     expect(page.used).toHaveLength(3);
     expect(page.used[2]).toBe(page.used[0]);
+    expect(page.used[1]).not.toBe(page.used[0]);
+  });
+
+  it("clearing the kept keys empties the one holder, so a send already out settles in the holder the next send reads", async () => {
+    const page = mounted();
+    await create(page);
+    await create(page, { status: "stopped" });
+    expect(page.holders[1]).toBe(page.holders[0]);
+    expect(page.used[1]).not.toBe(page.used[0]);
+    await restore(page);
+    await restore(page, { backups: list(RUNNING, GOOD) });
+    expect(page.holders[3]).toBe(page.holders[0]);
+    expect(Object.keys(page.holders[0]!)).toEqual([`restore:${GOOD.id}`]);
+  });
+
+  it("a refresh that lands while a send is out and changes nothing keeps the key for the retry after a lost reply", async () => {
+    const page = mounted();
+    let lose!: (r: unknown) => void;
+    page.answer(new Promise((resolve) => (lose = resolve)));
+    const out = create(page);
+    page.render({ backups: list(GOOD) });
+    lose({ ok: false, code: "" });
+    await out;
+    page.answer({ ok: false, code: "" });
+    await create(page);
+    expect(page.used).toHaveLength(2);
+    expect(page.used[1]).toBe(page.used[0]);
+  });
+
+  it("a refresh that lands while a send is out and shows work done ends the retry window: the retry is a new request", async () => {
+    const page = mounted();
+    let lose!: (r: unknown) => void;
+    page.answer(new Promise((resolve) => (lose = resolve)));
+    const out = create(page);
+    page.render({ backups: list(RUNNING, GOOD) });
+    lose({ ok: false, code: "" });
+    await out;
+    page.answer({ ok: false, code: "" });
+    await create(page, { backups: list(RUNNING, GOOD) });
+    expect(page.used).toHaveLength(2);
     expect(page.used[1]).not.toBe(page.used[0]);
   });
 

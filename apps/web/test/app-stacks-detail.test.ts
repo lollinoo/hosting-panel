@@ -3572,19 +3572,22 @@ describe("scheduled tasks", () => {
     /**
      * One mounted panel: the refs live on from render to render, and an effect runs on the first render and whenever
      * its dependencies changed, as React does. `keyedSend` keeps a key after a lost reply and drops it after an
-     * answer, as the real one; `used` lists the key of every send.
+     * answer, as the real one; `used` lists the key of every send and `holders` the object of kept keys each send was
+     * given. `refresh` renders the panel again without a click; `start` clicks without waiting for the answer.
      */
     function mountedPanel() {
       const refs: Array<{ current: unknown }> = [];
       const used: string[] = [];
+      const holders: Array<Record<string, string>> = [];
       let reply: unknown = { ok: false, code: "" };
       keyedSend.mockImplementation(async (keys: Record<string, string>, _csrf: string, name: string) => {
+        holders.push(keys);
         used.push((keys[name] ??= `key-${used.length}`));
         if ((reply as { ok: boolean }).ok) delete keys[name];
         return reply;
       });
       let before: Array<readonly unknown[] | undefined> | null = null;
-      const click = async (task: number, initial: AppStackTaskDto[] = TASKS) => {
+      const refresh = (initial: AppStackTaskDto[] = TASKS) => {
         const called = callHooks(AppStackTasks, { ...props, initial }, en, {}, refs);
         called.effects.forEach((f, i) => {
           const was = before?.[i];
@@ -3592,9 +3595,14 @@ describe("scheduled tasks", () => {
           if (before === null || now === undefined || was === undefined || now.some((d, j) => !Object.is(d, was[j]))) f();
         });
         before = called.deps;
-        await (buttons(called.out, en.apps.tasks.runNow)[task]!.props.onClick as () => Promise<void>)();
+        return called;
       };
-      return { click, used, answer: (r: unknown) => void (reply = r) };
+      const start = (task: number, initial: AppStackTaskDto[] = TASKS) =>
+        (buttons(refresh(initial).out, en.apps.tasks.runNow)[task]!.props.onClick as () => Promise<void>)();
+      const click = async (task: number, initial: AppStackTaskDto[] = TASKS) => {
+        await start(task, initial);
+      };
+      return { click, start, refresh, used, holders, answer: (r: unknown) => void (reply = r) };
     }
     const NEWER = "srun_bbbbbbbbbbbbbbbbbbbbbbbb";
     const withRuns = (save: AppStackTaskDto["lastRun"], count: AppStackTaskDto["lastRun"]): AppStackTaskDto[] => [
@@ -3633,6 +3641,43 @@ describe("scheduled tasks", () => {
       await panel.click(1);
       await panel.click(0);
       expect(panel.used[2]).toBe(panel.used[0]);
+      expect(panel.used[1]).not.toBe(panel.used[0]);
+    });
+
+    it("clearing the kept keys empties the one holder, so a send already out settles in the holder the next send reads", async () => {
+      const panel = mountedPanel();
+      await panel.click(1);
+      await panel.click(1, [...moved[0][1]]);
+      expect(panel.holders[1]).toBe(panel.holders[0]);
+      expect(panel.used[1]).not.toBe(panel.used[0]);
+      expect(Object.keys(panel.holders[0]!)).toEqual(["run:count"]);
+    });
+
+    it("a refresh that lands while a run is being asked and shows nothing new keeps the key for the retry after a lost reply", async () => {
+      const panel = mountedPanel();
+      let lose!: (r: unknown) => void;
+      panel.answer(new Promise((resolve) => (lose = resolve)));
+      const out = panel.start(1);
+      panel.refresh(TASKS.map((task) => ({ ...task })));
+      lose({ ok: false, code: "" });
+      await out;
+      panel.answer({ ok: false, code: "" });
+      await panel.click(1);
+      expect(panel.used).toHaveLength(2);
+      expect(panel.used[1]).toBe(panel.used[0]);
+    });
+
+    it("a refresh that lands while a run is being asked and shows a newer run ends the retry window: the retry is a new request", async () => {
+      const panel = mountedPanel();
+      let lose!: (r: unknown) => void;
+      panel.answer(new Promise((resolve) => (lose = resolve)));
+      const out = panel.start(1);
+      panel.refresh([...moved[0][1]]);
+      lose({ ok: false, code: "" });
+      await out;
+      panel.answer({ ok: false, code: "" });
+      await panel.click(1, [...moved[0][1]]);
+      expect(panel.used).toHaveLength(2);
       expect(panel.used[1]).not.toBe(panel.used[0]);
     });
 
