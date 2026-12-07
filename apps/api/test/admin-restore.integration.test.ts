@@ -513,6 +513,90 @@ describe("administrator's restore of a site where nothing may exist", () => {
     expect(s.row.restoreStatus).toBe("succeeded");
   });
 
+  // #459: the answer to the start's deploy is lost while the executor still pulls and builds: there is no container to
+  // be seen, so asking for the site's state would send the deploy again under the one that runs.
+  describe("a start whose deploy answer is lost and that has no container yet (#459)", () => {
+    const lost = () => Object.assign(new Error("lost"), { code: "OPERATION_AMBIGUOUS", ambiguousOutcome: true });
+    const idle = { markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 0 };
+
+    /** The first deploy goes on in the simulator, held at its hook, while its answer to the API is lost. */
+    function firstDeployLosesItsAnswer() {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      let held = false;
+      sim.onDeploy = async () => {
+        log.push("deploy");
+        // Only the first deploy is held: one sent again must end, so a test that sends it fails by its count, not by a hang.
+        if (held) return;
+        held = true;
+        await opened;
+      };
+      const real = sim.deployService.bind(sim);
+      let running: Promise<unknown> = Promise.resolve();
+      vi.spyOn(sim, "deployService").mockImplementationOnce(async (spec) => {
+        running = real(spec).catch(() => undefined);
+        throw lost();
+      });
+      return {
+        /** The executor ends the deploy and the container is there. */
+        end: async () => {
+          open();
+          await running;
+          sim.backupState.setSiteState(svcId, { filesVolume: true, container: true });
+        },
+      };
+    }
+
+    it("is left pending while the deploy runs, sends no second deploy, and finds the container once it ended", async () => {
+      sim.backupState.setSiteState(svcId, { filesVolume: true, container: false });
+      const first = firstDeployLosesItsAnswer();
+      const { operationId, backupId } = await startRestore();
+      await app.outboxWorker.processPendingOnce();
+      expect((await stateOf(operationId, backupId)).op.status).toBe("unknown");
+      // The step is not over: parking the operation marks what ran as unknown, and recovery runs it again.
+      expect((await stateOf(operationId, backupId)).steps.start_site).toBe("unknown");
+      expect(log.filter((l) => l === "deploy")).toHaveLength(1);
+
+      // The deploy still runs: the passes read and leave the step as it is. Nothing is sent, not even the site's state.
+      log.length = 0;
+      for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+      expect(log).toEqual([]);
+      const waiting = await stateOf(operationId, backupId);
+      expect(waiting.op).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+      expect(waiting.steps.start_site).toBe("running");
+      expect(waiting.row.restoreStatus).toBe("running");
+
+      await first.end();
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedSucceeded: 1 });
+      expect(log).not.toContain("deploy");
+      const s = await stateOf(operationId, backupId);
+      expect(s.steps.start_site).toBe("skipped");
+      expect(s.op.status).toBe("succeeded");
+      expect(s.row.restoreStatus).toBe("succeeded");
+    });
+
+    it("deploys as before when nothing runs any more and there is still no container", async () => {
+      sim.backupState.setSiteState(svcId, { filesVolume: true, container: false });
+      let sent = 0;
+      sim.onDeploy = async () => {
+        log.push("deploy");
+        sent += 1;
+        if (sent === 1) throw lost();
+      };
+      const { operationId, backupId } = await startRestore();
+      await app.outboxWorker.processPendingOnce();
+      expect((await stateOf(operationId, backupId)).op.status).toBe("unknown");
+
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedSucceeded: 1 });
+      expect(log.filter((l) => l === "deploy")).toHaveLength(2);
+      const s = await stateOf(operationId, backupId);
+      expect(s.steps.start_site).toBe("succeeded");
+      expect(s.op.status).toBe("succeeded");
+    });
+  });
+
   it("a failed file-access step leaves the operation succeeded; without the service it is skipped", async () => {
     if (applier.sftp) {
       vi.spyOn(applier.sftp, "ensureApplied").mockRejectedValueOnce(new Error("host agent down"));

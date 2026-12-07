@@ -698,6 +698,101 @@ describe("managed WordPress sites API", () => {
       expect(audit).toHaveLength(1);
       expect(sim.jobs).toHaveLength(sent);
     });
+
+    // #459: a site job and the purge of a site are no service's own call, so the read that names the service did not see
+    // them. Recovery names the site too, and the executor answers for its jobs and its purges as for a deploy.
+    describe("a site job or a purge whose answer is lost is waited for too (#459)", () => {
+      /** The install job goes on in the simulator, held at its hook, while its answer to the API is lost. */
+      function installLosesItsAnswer() {
+        let open!: () => void;
+        const opened = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+        sim.onJob = async (req) => {
+          if (req.kind === "wordpress.install") await opened;
+        };
+        const real = sim.runSiteJob.bind(sim);
+        let running: Promise<unknown> = Promise.resolve();
+        vi.spyOn(sim, "runSiteJob").mockImplementation(async (req) => {
+          if (req.kind !== "wordpress.install") return real(req);
+          running = real(req).catch(() => undefined);
+          throw lost();
+        });
+        return {
+          /** The executor ends the job. */
+          end: async () => {
+            open();
+            await running;
+          },
+        };
+      }
+
+      /** The executor says the site is busy while `busy.running`, and only to a read that names the site. */
+      function siteBusy(siteId: string) {
+        const busy = { running: true };
+        const real = sim.getObservedState.bind(sim);
+        const read = vi.spyOn(sim, "getObservedState").mockImplementation(async (serviceInstanceId, named) =>
+          busy.running && named === siteId
+            ? {
+                serviceInstanceId,
+                observedStatus: "missing",
+                observedRevisionHash: null,
+                outOfBandModified: false,
+                observedAt: new Date().toISOString(),
+                restartCount: 0,
+                changing: true,
+              }
+            : real(serviceInstanceId, named),
+        );
+        return { busy, read };
+      }
+
+      it("a setup whose install job answer is lost stays unknown with its lock while the job runs, and the first read after it ended fails it", async () => {
+        const job = installLosesItsAnswer();
+        const { siteId, operationId } = await createAndRun();
+
+        expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+        expect((await siteRow(siteId)).status).toBe("deploying");
+        expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision", "wordpress.install"]);
+
+        // The job still runs in the executor: every pass reads and leaves it, and sends nothing.
+        for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+        expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+        expect((await siteRow(siteId)).status).toBe("deploying");
+
+        await job.end();
+        expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+        expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect((await stepStatuses(operationId)).filter((st) => st === "unknown" || st === "running" || st === "pending")).toEqual([]);
+        expect((await siteRow(siteId)).status).toBe("degraded");
+        expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision", "wordpress.install"]);
+      });
+
+      it("a delete whose purge answer is lost stays unknown with its lock while the purge runs, and the first read after it ended fails it", async () => {
+        const { siteId } = await createAndRun();
+        const service = await webService(siteId);
+        const purge = vi.spyOn(sim, "purgeSite").mockRejectedValueOnce(lost());
+        const { busy, read } = siteBusy(siteId);
+        const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+        expect(res.status).toBe(202);
+        const operationId = res.body.data.operationId as string;
+        await run();
+
+        expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+        expect((await siteRow(siteId)).status).toBe("maintenance");
+
+        for (let pass = 0; pass < 3; pass += 1) expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+        expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+        expect(read).toHaveBeenCalledWith(service.id, siteId);
+        expect(purge).toHaveBeenCalledTimes(1);
+
+        busy.running = false;
+        expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+        expect(await getOp(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect((await siteRow(siteId)).status).toBe("degraded");
+        expect(purge).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   it("customer without site.create gets 403", async () => {

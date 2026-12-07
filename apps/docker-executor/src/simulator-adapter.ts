@@ -251,6 +251,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   private readonly expectedByServiceId = new Map<string, ExpectedManagedServiceMetadata>();
   /** Services with a deploy, restart or stop in flight, with how many, as the real adapter keeps them (#331). */
   private readonly changingServices = new Map<string, number>();
+  /** Sites with a purge in flight, with how many, as the real adapter keeps them (#459). */
+  private readonly purgingSites = new Map<string, number>();
   private readonly virtualSecretFiles = new Map<string, Set<string>>();
   private readonly virtualSiteRoutes = new Map<string, Map<string, SiteIngressRouteEntry>>();
   private readonly serviceToSite = new Map<string, string>();
@@ -827,15 +829,22 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async purgeSite(siteId: string): Promise<void> {
     this.assertEngineAvailable();
     assertSafeIdentifier(siteId, "siteId");
-    for (const [serviceId, expected] of [...this.expectedByServiceId]) {
-      if (expected.siteId === siteId) {
-        await this.deleteService(serviceId);
+    this.purgingSites.set(siteId, (this.purgingSites.get(siteId) ?? 0) + 1);
+    try {
+      for (const [serviceId, expected] of [...this.expectedByServiceId]) {
+        if (expected.siteId === siteId) {
+          await this.deleteService(serviceId);
+        }
       }
+      for (const serviceId of this.siteServices.get(siteId) ?? []) {
+        this.files.drop(serviceId);
+      }
+      this.siteServices.delete(siteId);
+    } finally {
+      const left = (this.purgingSites.get(siteId) ?? 1) - 1;
+      if (left > 0) this.purgingSites.set(siteId, left);
+      else this.purgingSites.delete(siteId);
     }
-    for (const serviceId of this.siteServices.get(siteId) ?? []) {
-      this.files.drop(serviceId);
-    }
-    this.siteServices.delete(siteId);
   }
 
   public async applySiteRoutes(req: SiteRoutesRequest): Promise<void> {
@@ -1326,12 +1335,19 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
 
   public async getObservedState(
     serviceInstanceId: string,
+    siteId?: string,
   ): Promise<ExecutorObservedServiceState | null> {
     this.assertEngineAvailable();
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
+    // A call of the site, not of a service: a site job or a purge, seen only by a read that names the site (#459).
+    const changing =
+      this.changingServices.has(serviceInstanceId) ||
+      (siteId !== undefined &&
+        (this.purgingSites.has(siteId) || [...this.runningSiteJobs].some((key) => key.startsWith(`${siteId}:`))));
     const inspect = this.getSimulatedContainerInspect(serviceInstanceId);
     if (!inspect) {
-      return observedStateOfMissingContainer(serviceInstanceId, this.changingServices.has(serviceInstanceId));
+      return observedStateOfMissingContainer(serviceInstanceId, changing);
     }
 
     const expected = this.expectedByServiceId.get(serviceInstanceId);
@@ -1351,7 +1367,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       observedAt: new Date().toISOString(),
       restartCount: inspect.RestartCount ?? 0,
       internalDockerRef: inspect.Id,
-      changing: this.changingServices.has(serviceInstanceId),
+      changing,
     };
   }
 
