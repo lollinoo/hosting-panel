@@ -189,16 +189,16 @@ describe("(e) SiteLogs", () => {
   const fetchSpy = vi.fn();
   vi.stubGlobal("fetch", (...a: unknown[]) => fetchSpy(...a));
   // Renders, runs the load effect, waits for it, renders again.
-  const run = async (el: ReactElement) => {
+  const run = async (el: ReactElement, locale: "en" | "it" = "en") => {
     hooks.on = true;
     hooks.slots = [];
     hooks.effects = [];
     hooks.i = 0;
-    render(el);
+    render(el, locale);
     hooks.effects.forEach((f) => f());
     for (let n = 0; n < 5; n++) await new Promise((r) => setTimeout(r, 0));
     hooks.i = 0;
-    const html = render(el);
+    const html = render(el, locale);
     hooks.on = false;
     return html;
   };
@@ -238,12 +238,130 @@ describe("(e) SiteLogs", () => {
     expect(one).toContain("Started job");
     expect(one).not.toContain(en.admin.logs.viewer.visits);
     expect(one).not.toContain(en.admin.logs.viewer.errors);
-    expect(one.match(/<pre/g)).toHaveLength(1);
+    expect(one.match(/role="region"/g)).toHaveLength(1);
+    expect(one).not.toContain("<pre");
     answer(503, null);
     const down = decode(await run(createElement(SiteLogs, { url: "/u", admin: true, journal: true })));
     expect(down).toContain(en.admin.logs.viewer.journalUnavailable);
     expect(down).not.toContain(en.admin.logs.viewer.unavailable);
     expect(down).toContain('role="alert"');
+  });
+
+  it("each log is a terminal screen: named by its title, the title in its bar, no card and no pre", async () => {
+    answer(200, { data: [{ at: null, stream: "stdout", text: "GET /" }, { at: null, stream: "stderr", text: "boom" }] });
+    const html = await run(createElement(SiteLogs, { url: "/u", admin: true }));
+    const t = en.admin.logs.viewer;
+    expect(html).not.toContain("<pre");
+    const screens = [...html.matchAll(/<div tabindex="0" role="region" aria-label="([^"]*)" class="([^"]*)"/g)];
+    expect(screens.map((m) => m[1])).toEqual([t.visits, t.errors]);
+    for (const [, , classes] of screens) for (const c of ["bg-term-ground", "overflow-auto", "whitespace-pre-wrap", "break-all"]) expect(classes, c).toContain(c);
+    // The title is in the bar over each screen, on the terminal's chrome.
+    for (const title of [t.visits, t.errors]) expect(html).toContain(`<span class="min-w-0 break-all">${title}</span>`);
+    expect(html.match(/<div class="[^"]*bg-term-chrome/g)).toHaveLength(2);
+    expect(html).not.toMatch(/\bbg-card\b|\btext-card-foreground\b|\btext-muted-foreground\b/);
+  });
+
+  it("a time stamp is dimmed in the terminal's colour, inside the line", async () => {
+    answer(200, { data: [{ at: "2026-01-02T10:00:00.000Z", stream: "stdout", text: "GET /" }] });
+    const html = await run(createElement(SiteLogs, { url: "/u" }));
+    expect(html).toMatch(/<div><time dateTime="2026-01-02T10:00:00.000Z" class="text-term-dim">[^<]+ <\/time>GET \/<\/div>/);
+  });
+
+  it("an empty log says so in the dim colour of the screen; nothing is said before the first load ends", async () => {
+    answer(200, { data: [{ at: null, stream: "stdout", text: "GET /" }] });
+    const html = await run(createElement(SiteLogs, { url: "/u" }));
+    expect(html).toMatch(new RegExp(`<p class="text-term-dim">${en.site.logs.empty}</p>`));
+    expect(html.match(new RegExp(en.site.logs.empty, "g"))).toHaveLength(1); // the errors screen only
+    hooks.on = true;
+    hooks.slots = [];
+    hooks.effects = [];
+    hooks.i = 0;
+    const first = render(createElement(SiteLogs, { url: "/u" })); // no effect run: still loading
+    hooks.on = false;
+    expect(first).not.toContain(en.site.logs.empty);
+  });
+
+  it("the reload button is a default-size button with the refresh icon, and says what it does", async () => {
+    answer(200, { data: [] });
+    const html = await run(createElement(SiteLogs, { url: "/u" }));
+    const button = /<button[^>]*>[\s\S]*?<\/button>/.exec(html)![0];
+    expect(button).toContain(en.site.logs.reload);
+    expect(button).toMatch(/<svg[^>]*lucide-refresh-cw/);
+    expect(button).toContain("h-8.5");
+    expect(button).not.toContain("h-7.5");
+  });
+
+  it("reads Reload and Ricarica, never the word of an update, in both groups of texts", async () => {
+    expect([en.site.logs.reload, en.admin.logs.viewer.reload]).toEqual(["Reload", "Reload"]);
+    expect([itMsgs.site.logs.reload, itMsgs.admin.logs.viewer.reload]).toEqual(["Ricarica", "Ricarica"]);
+    answer(200, { data: [] });
+    for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
+      for (const admin of [false, true]) {
+        const button = /<button[^>]*>[\s\S]*?<\/button>/.exec(await run(createElement(SiteLogs, { url: "/u", admin }), locale))![0];
+        expect(button).toContain((admin ? m.admin.logs.viewer : m.site.logs).reload);
+        expect(button).not.toMatch(/Aggiorna|Refresh|Update/);
+      }
+    }
+  });
+
+  describe("with a heading", () => {
+    const html = async (props: Record<string, unknown>, locale: "en" | "it" = "en") => {
+      answer(200, { data: [{ at: null, stream: "stdout", text: "Started job" }, { at: null, stream: "stderr", text: "boom" }] });
+      return decode(await run(createElement(SiteLogs, { url: "/u", heading: "Latest lines", ...props }), locale));
+    };
+    const ROW = /<div class="flex items-center justify-between gap-3">([\s\S]*?)<\/div>/;
+
+    it("draws one row: the heading on the left, the reload on the right, level with it", async () => {
+      for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
+        const out = await html({ admin: true, journal: true }, locale);
+        const row = ROW.exec(out)![1]!;
+        expect(row).toMatch(/^<h3 class="text-body font-medium text-foreground">Latest lines<\/h3><button/);
+        expect(row).toMatch(/<\/button>$/);
+        expect(row).toContain(m.admin.logs.viewer.reload);
+        expect(out.match(/<button/g)).toHaveLength(1);
+        expect(out.match(/<h3/g)).toHaveLength(1);
+        // The row is not the right-aligned line a viewer without a heading draws.
+        expect(out).not.toContain('<div class="flex justify-end">');
+      }
+    });
+
+    it("with one stream, leaves the frame no title bar: the heading is its title", async () => {
+      for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
+        const out = await html({ admin: true, journal: true }, locale);
+        // Said once as text; the screen carries it as its name.
+        expect(out.match(/>Latest lines</g)).toHaveLength(1);
+        expect(out).not.toContain("bg-term-chrome");
+        expect(out).not.toContain(`>${m.admin.logs.viewer.journal}<`);
+        // The screen is named by the heading a reader sees, not by a word shown nowhere.
+        expect(out).toContain('role="region" aria-label="Latest lines"');
+        expect(out).not.toContain(`aria-label="${m.admin.logs.viewer.journal}"`);
+        expect(out).toContain("Started job");
+      }
+    });
+
+    it("with several streams, keeps each frame's own name in its bar", async () => {
+      const out = await html({ admin: true });
+      const t = en.admin.logs.viewer;
+      for (const title of [t.visits, t.errors]) expect(out).toContain(`<span class="min-w-0 break-all">${title}</span>`);
+      expect(out.match(/<div class="[^"]*bg-term-chrome/g)).toHaveLength(2);
+      // With several frames the heading is the block's, so each screen keeps its stream's name.
+      for (const title of [t.visits, t.errors]) expect(out).toContain(`role="region" aria-label="${title}"`);
+      expect(out).not.toContain('aria-label="Latest lines"');
+      expect(out.match(/<h3/g)).toHaveLength(1);
+      expect(ROW.exec(out)![1]).toMatch(/^<h3 [^>]*>Latest lines<\/h3><button/);
+      // The two frames are side by side at the recipe's grid gap, 20 px.
+      expect(out).toContain('<div class="grid gap-5 lg:grid-cols-2">');
+    });
+
+    it("without one, the viewer is drawn as before: the button alone on the right, no h3, the journal's own title", async () => {
+      answer(200, { data: [{ at: null, stream: "stdout", text: "Started job" }] });
+      const out = decode(await run(createElement(SiteLogs, { url: "/u", admin: true, journal: true })));
+      expect(out).toContain('<div class="flex justify-end"><button');
+      expect(out).not.toContain("<h3");
+      expect(out).toContain(`<span class="min-w-0 break-all">${en.admin.logs.viewer.journal}</span>`);
+      expect(out).toContain(`role="region" aria-label="${en.admin.logs.viewer.journal}"`);
+      expect(out).not.toContain("justify-between");
+    });
   });
 
   it("R186 2.3: the status line says the load ended, in both languages and both text groups; not after a failure", async () => {

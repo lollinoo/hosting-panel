@@ -88,10 +88,12 @@ export function mountWithHooks<P>(C: (p: P) => ReactNode, first: P, m: Messages)
 }
 
 type El = ReactElement<Record<string, unknown>>;
+// A part that keeps a slot of its own in a prop (a panel's `actions`) is walked through that prop as well as its children.
 export const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.actions), ...els(props.children)];
 };
 export const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -102,8 +104,9 @@ export const textOf = (node: unknown): string =>
         ? textOf((node.props as Record<string, unknown>).children)
         : "";
 
-// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` sets the first value of a slot.
-export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
+// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` sets the first value of a slot,
+// and `pending` is what `useTransition` reports (its `startTransition` runs the callback at once).
+export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}, pending = false) {
   let s = 0;
   const sets: unknown[] = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
@@ -119,6 +122,7 @@ export function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, stat
     useMemo: (f: () => unknown) => f(),
     useCallback: (f: unknown) => f,
     useId: () => "id",
+    useTransition: () => [pending, (run: () => void) => run()],
   };
   try {
     return { tree: C(props), sets };

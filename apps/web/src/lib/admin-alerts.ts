@@ -9,6 +9,13 @@ export function formatZonedDate(iso: string, locale: string): string {
   return d.toLocaleString(locale, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
 }
 
+/** The time of day with its zone, for a line that says when something was checked; an unreadable date is shown as it came. */
+export function formatZonedTime(iso: string, locale: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+}
+
 /** The highest severity among the alerts, or null when there are none. */
 export const worstSeverity = (alerts: readonly AdminAlertDto[]): AlertSeverity | null =>
   alerts.length === 0 ? null : alerts.some((a) => a.severity === "critical") ? "critical" : "warning";

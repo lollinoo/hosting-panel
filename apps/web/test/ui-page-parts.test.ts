@@ -115,9 +115,30 @@ describe("Panel", () => {
   it("has a header with a rule under it, holding the title and the description", () => {
     const header = full.slice(full.indexOf("<div"));
     const list = classesOf(header, "div");
-    for (const token of ["flex", "items-start", "justify-between", "gap-4", "border-b", "px-5", "py-3.5"]) {
+    for (const token of ["flex", "flex-col", "items-start", "gap-4", "sm:flex-row", "border-b", "px-5", "py-3.5"]) {
       expect(list, token).toContain(token);
     }
+  });
+
+  it("stacks the header only below sm: the title, then the actions under it, so a phone never scrolls sideways", () => {
+    const withActions = panel({ actions: h("button", { type: "button" }, "Add site"), link: { href: "/sites", label: "All sites" } });
+    for (const markup of [full, withActions]) {
+      const header = classesOf(markup.slice(markup.indexOf("<div")), "div");
+      expect(header).toContain("flex-col");
+      expect(header).toContain("sm:flex-row");
+      // It does not wrap by itself: a wrapped header put the buttons under the title on a wide screen as well.
+      expect(header).not.toContain("flex-wrap");
+    }
+  });
+
+  it("from sm the title takes the room and the actions stay on its right, whole", () => {
+    const withActions = panel({ description: "Everything that is online", actions: h("button", { type: "button" }, "Add site"), link: { href: "/sites", label: "All sites" } });
+    const title = /<div class="([^"]*)"><h2/.exec(withActions)?.[1]?.split(/\s+/) ?? [];
+    for (const token of ["min-w-0", "sm:flex-1"]) expect(title, token).toContain(token);
+    const wrapper = /<div[^>]*>(?=<button)/.exec(withActions)?.[0] ?? "";
+    for (const token of ["flex-wrap", "sm:shrink-0"]) expect(classesOf(wrapper, "div"), token).toContain(token);
+    // With a link and no actions, the link is the one that does not shrink.
+    expect(classesOf(full, "a")).toContain("sm:shrink-0");
   });
 
   it("sets the title at the section size with its weight beside it, and the description as a muted caption", () => {
@@ -134,6 +155,19 @@ describe("Panel", () => {
     const list = classesOf(full, "a");
     for (const token of ["text-body", "font-medium", "text-accent", "hover:underline"]) expect(list, token).toContain(token);
     expectFocusRing(list);
+  });
+
+  it("with no children is its header alone: no body, and no rule under the header (it would double the section's edge)", () => {
+    const bare = render(h(Panel, { title: "Sites", description: "Everything that is online" }));
+    expect(bare).toMatch(/<section[^>]*><div class="[^"]*"><div class="min-w-0 sm:flex-1">/);
+    expect(classesOf(bare.slice(bare.indexOf("<div")), "div")).not.toContain("border-b");
+    expect(bare.match(/<div/g)).toHaveLength(2);
+    for (const none of [null, undefined, false, ""]) {
+      expect(render(h(Panel, { title: "Sites" }, none as never)), JSON.stringify(none)).not.toContain("border-b");
+    }
+    // A body, even a plain 0, keeps its rule and its wrapper.
+    expect(render(h(Panel, { title: "Sites" }, 0 as never))).toContain("border-b");
+    expect(full).toContain("border-b");
   });
 
   it("renders no link without one, and no description", () => {
@@ -157,9 +191,10 @@ describe("Panel", () => {
 
     it("centres the header on the line, so a 34 px button sits beside a one-line title", () => {
       const header = classesOf(withActions.slice(withActions.indexOf("<div")), "div");
-      expect(header).toContain("items-center");
-      expect(header).not.toContain("items-start");
-      for (const token of ["flex", "justify-between", "gap-4", "border-b", "px-5", "py-3.5"]) expect(header, token).toContain(token);
+      expect(header).toContain("sm:items-center");
+      // Below sm the header is a column, and its rows start at the left.
+      expect(header).toContain("items-start");
+      for (const token of ["flex", "gap-4", "border-b", "px-5", "py-3.5"]) expect(header, token).toContain(token);
     });
 
     it("draws the actions before the link when there are both", () => {
@@ -171,7 +206,9 @@ describe("Panel", () => {
     it("draws neither a wrapper nor the centring without actions, or with actions that hold nothing", () => {
       for (const empty of [undefined, null, false, ""]) {
         const markup = panel({ actions: empty });
-        expect(classesOf(markup.slice(markup.indexOf("<div")), "div")).toContain("items-start");
+        const header = classesOf(markup.slice(markup.indexOf("<div")), "div");
+        expect(header).toContain("items-start");
+        expect(header).not.toContain("sm:items-center");
         expect(markup).not.toContain("gap-2");
       }
     });

@@ -16,6 +16,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
 
 import { isCurrentPath } from "@/components/layout/nav-row";
 import { adminNavGroups, SidebarNav } from "@/components/layout/sidebar-nav";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 
 const SRC = path.resolve(__dirname, "../src/components/layout");
 const source = (file: string) => fs.readFileSync(path.join(SRC, file), "utf-8");
@@ -81,6 +82,11 @@ describe("the groups, in the spec's order", () => {
       people: ["users", "audit", "logs"],
       panel: ["updates", "branding"],
     });
+  });
+
+  it("draws the Updates entry with the update verb's icon, so the page and its action read as one", () => {
+    const updates = adminNavGroups(true).flatMap((g) => g.items).find((i) => i.key === "updates");
+    expect(updates?.icon).toBe(ACTION_ICON.update);
   });
 });
 

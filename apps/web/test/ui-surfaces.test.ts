@@ -78,6 +78,16 @@ describe("the card sits on a border, with no shadow", () => {
     expect(list).toContain("text-section");
   });
 
+  it("gives its look to the one child it is asked to wrap, so a page's card can title the page with an h1", () => {
+    const markup = renderToStaticMarkup(h(CardTitle, { asChild: true, className: "text-down" }, h("h1", { id: "t" }, "T")));
+    expect(markup).toMatch(/^<h1 /);
+    expect(markup).not.toContain("<h3");
+    expect(markup).toContain('id="t"');
+    const list = classesOf(markup, "h1");
+    for (const c of ["text-section", "font-semibold", "text-down"]) expect(list).toContain(c);
+    expect(list).not.toContain("text-foreground");
+  });
+
   // `cn` reads text-section as a size, so a caller's size drops it, and the weight it carries goes with it.
   it("keeps the title's weight when a caller sets another size", () => {
     const list = classesOf(renderToStaticMarkup(h(CardTitle, { className: "text-base" }, "T")), "h3");
@@ -224,6 +234,12 @@ describe("the tabs", () => {
     const list = classesWith(markup, 'role="tablist"');
     for (const token of ["bg-background", "p-1", "text-muted", "rounded-lg"]) expect(list, token).toContain(token);
     expect(list).not.toContain("text-muted-foreground");
+  });
+
+  it("keeps to its row and scrolls inside itself on a phone: no centring that would cut the first trigger, and no width of its own", () => {
+    const list = classesWith(markup, 'role="tablist"');
+    for (const token of ["max-w-full", "overflow-x-auto", "justify-start"]) expect(list, token).toContain(token);
+    expect(list).not.toContain("justify-center");
   });
 
   it("has a trigger that is a transparent-edged chip, which takes the surface and a border when active", () => {

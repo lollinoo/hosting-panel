@@ -23,12 +23,14 @@ export function ChangePasswordForm({ csrfToken }: { csrfToken: string }) {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>{m.account.changePasswordTitle}</CardTitle>
+        <CardTitle asChild>
+          <h1>{m.account.changePasswordTitle}</h1>
+        </CardTitle>
         <CardDescription>{m.account.changePasswordHint}</CardDescription>
       </CardHeader>
       <CardContent>
         {/* Hard navigation: the root layout (and its locale) must re-render with the updated session. */}
-        <PasswordForm csrfToken={csrfToken} autoFocus onDone={() => window.location.assign("/")} />
+        <PasswordForm csrfToken={csrfToken} autoFocus fullWidth onDone={() => window.location.assign("/")} />
         <Button type="button" variant="ghost" className="mt-4 w-full" onClick={logout} disabled={leaving}>
           {m.common.logout}
         </Button>

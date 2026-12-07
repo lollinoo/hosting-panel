@@ -42,6 +42,10 @@ vi.mock("next/navigation", () => ({
 
 import AdminUpdatesPage from "@/app/admin/updates/page";
 import { ConfirmAction, useConfirmAction } from "@/components/admin/confirm-action";
+import { ConfirmRowCells } from "@/components/admin/confirm-row-cells";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
+import { TableCell } from "@/components/ui/table";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Button } from "@/components/ui/button";
@@ -202,12 +206,14 @@ describe("the Updates page", () => {
   const fill = (s: string, v: Record<string, string | number>) => Object.entries(v).reduce((a, [k, x]) => a.replaceAll(`{${k}}`, String(x)), s);
   const updateButton = `>${t.panel.update}</button>`;
 
-  it("the cards in their order, the installed version, pins and the updater's lines", async () => {
+  it("the panels in their order, the installed version, pins and the updater's lines", async () => {
     const h = await page(updates(), pkgs());
-    const order = [t.pins, t.panel.title, t.components.title, t.sites.title, t.packages.title].map((s) => h.indexOf(s));
+    // The pins sentence sits under the title of the containers' panel, the one it explains.
+    const order = [t.panel.title, t.components.title, t.pins, t.sites.title, t.packages.title].map((s) => h.indexOf(s));
     expect(order.every((v) => v >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(h).toContain(fill(t.panel.installed, { version: "1.4.0" }));
+    expect(h).toContain(`>${t.panel.factInstalled}</dt>`);
+    expect(h).toContain(">1.4.0</dd>");
     expect(h).toContain(t.panel.linesTitle);
     expect(h).not.toMatch(/sha256|ghcr\.io|:\d+\.\d+-/);
   });
@@ -233,14 +239,15 @@ describe("the Updates page", () => {
   it("a running update is followed again: its sentence, no second Update", async () => {
     const h = await page(updates({ running: { operationId: "op7" } }, { sites: [], sitesTotal: 0 }), pkgs());
     expect(h).toContain(t.panel.running);
-    expect(h).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${t.panel.update}</button>`));
+    expect(h).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>(?:<svg[\\s\\S]*?</svg>)?${t.panel.update}</button>`));
   });
 
   it("panel parts: badge from imageCurrent, Apply only when behind, not in use without Apply, no image name", async () => {
     const h = await page(updates(), pkgs());
     const name = (c: (typeof PANEL_CONTAINERS)[number]) => en.admin.health.components[c];
-    expect(h).toContain(`aria-label="${fill(t.components.applyLabel, { name: name("sftp") })}"`);
-    for (const c of PANEL_CONTAINERS.filter((c) => c !== "sftp")) expect(h).not.toContain(`aria-label="${fill(t.components.applyLabel, { name: name(c) })}"`);
+    // The one that is behind has the three dots; the others have no menu, so nothing can apply an image to them.
+    expect(h).toContain(`aria-label="${fill(t.actionsFor, { name: name("sftp") })}"`);
+    for (const c of PANEL_CONTAINERS.filter((c) => c !== "sftp")) expect(h).not.toContain(`aria-label="${fill(t.actionsFor, { name: name(c) })}"`);
     expect(h).toContain(`>${t.components.behind}<`);
     expect(h).toContain(`>${t.components.unknown}<`);
     expect(h).toContain(`>${t.components.current}<`);
@@ -250,8 +257,8 @@ describe("the Updates page", () => {
 
   it("sites behind: Update for a running one, the stopped sentence and no button for a stopped one, and more", async () => {
     const h = await page(updates({}, { sitesTotal: 9 }), pkgs());
-    expect(h).toContain(`aria-label="${fill(t.sites.updateLabel, { name: "wp-a.example.test" })}"`);
-    expect(h).not.toContain(`aria-label="${fill(t.sites.updateLabel, { name: "wp-b.example.test" })}"`);
+    expect(h).toContain(`aria-label="${fill(t.actionsFor, { name: "wp-a.example.test" })}"`);
+    expect(h).not.toContain(`aria-label="${fill(t.actionsFor, { name: "wp-b.example.test" })}"`);
     expect(h).toContain(t.sites.stopped);
     expect(h).toContain(fill(t.sites.more, { count: 7 }));
     expect(h).toContain(en.admin.health.unassigned);
@@ -406,6 +413,93 @@ describe("useConfirmAction", () => {
     expect(els(tree).find((e) => e.type === DialogContent)!.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
     expect(els(tree).find((e) => e.props.role === "status")!.props.children).toBe("R");
     expect(els(tree).find((e) => e.type === Button)!.props.disabled).toBe(true);
+  });
+});
+
+describe("ConfirmAction's size, icon and class", () => {
+  const base = { csrfToken: "csrf", name: "n", url: "/api/admin/os-packages/refresh", label: "Go", errors: "updates" as const };
+
+  it("keeps the small button and the plain wrapper when nothing is asked, as the firewall's and the other callers' did", () => {
+    const { tree } = withHooks(ConfirmAction, base);
+    expect(els(tree).find((e) => e.type === Button)!.props.size).toBe("sm");
+    expect((tree as El).props.className).toBe("space-y-1");
+  });
+
+  it("takes the size a page header's button has, an icon before the label, and a class for its wrapper", () => {
+    const icon = createElement("i", { id: "ic" });
+    const { tree } = withHooks(ConfirmAction, { ...base, size: "default", icon, className: "self-start" });
+    const button = els(tree).find((e) => e.type === Button)!;
+    expect(button.props.size).toBe("default");
+    expect(button.props.children).toEqual([icon, "Go"]);
+    expect((tree as El).props.className).toBe("space-y-1 self-start");
+  });
+});
+
+describe("ConfirmRowCells", () => {
+  // The row recipe of DESIGN.md: the state cell holds the pill and the action's status line; the actions cell holds the
+  // three dots with the one item that starts the action, and the dialog after the menu.
+  const dialog = { title: "Apply", body: "Apply the image?", confirm: "Apply" };
+  const follow = { ms: JOB_FOLLOW_MS, running: "R", done: "D", failed: "F", unknown: "U" };
+  const pill = createElement("span", { id: "pill" }, "Earlier image");
+  const props = {
+    csrfToken: "csrf",
+    name: "updates:component:sftp",
+    url: "/api/admin/updates/components/sftp/apply",
+    errors: "updates" as const,
+    dialog,
+    follow,
+    state: pill,
+    menuLabel: "Actions for SFTP",
+    label: "Apply the image",
+    icon: "apply" as const,
+  };
+  const cellsOf = (extra: Partial<typeof props> & { disabled?: boolean; runningOperationId?: string | null } = {}) => {
+    const run = withHooks(ConfirmRowCells, { ...props, ...extra });
+    const cells = els(run.tree).filter((e) => e.type === TableCell);
+    return { ...run, state: cells[0]!, actions: cells[1]!, cells };
+  };
+
+  it("is two cells: the state and the actions column, which is as narrow as the three dots", () => {
+    const { cells, actions } = cellsOf();
+    expect(cells).toHaveLength(2);
+    expect(actions.props.className).toBe("w-12 text-right");
+  });
+
+  it("puts the pill, then the action's status line, in the state cell", () => {
+    const { state } = cellsOf({ runningOperationId: "op9" });
+    const inside = els(state);
+    const at = (pick: (e: El) => boolean) => inside.findIndex(pick);
+    expect(at((e) => e.props.id === "pill")).toBeGreaterThan(-1);
+    expect(at((e) => e.props.role === "status")).toBeGreaterThan(at((e) => e.props.id === "pill"));
+    expect(inside.find((e) => e.props.role === "status")!.props.children).toBe("R");
+  });
+
+  it("puts the three dots with one item in the actions cell, the item with the verb's icon, and the dialog after the menu", () => {
+    const { actions } = cellsOf();
+    const inside = els(actions);
+    const menu = inside.findIndex((e) => e.type === RowActions);
+    const items = inside.filter((e) => e.type === RowActionsItem);
+    expect(inside[menu]!.props.label).toBe("Actions for SFTP");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.props.icon).toBe(ACTION_ICON.apply);
+    expect(items[0]!.props.children).toBe("Apply the image");
+    expect(inside.findIndex((e) => e.type === Dialog)).toBeGreaterThan(menu);
+  });
+
+  it("holds the item at rest only when the caller says so, and while the operation it started is followed", () => {
+    const item = (extra?: Parameters<typeof cellsOf>[0]) => els(cellsOf(extra).actions).find((e) => e.type === RowActionsItem)!;
+    expect(item().props.disabled).toBe(false);
+    expect(item({ disabled: true }).props.disabled).toBe(true);
+    expect(item({ runningOperationId: "op9" }).props.disabled).toBe(true);
+  });
+
+  it("starts the action from the item: with a dialog it opens it, and sends nothing yet", () => {
+    const fetchFn = vi.fn();
+    vi.stubGlobal("fetch", fetchFn);
+    const { actions, sets } = cellsOf();
+    (els(actions).find((e) => e.type === RowActionsItem)!.props.onSelect as () => void)();
+    expect(sets).toContainEqual([0, true]);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 

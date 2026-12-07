@@ -1,30 +1,30 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { HOST_SERVICE_UNIT, PANEL_CONTAINERS, type HealthState } from "@hosting-panel/contracts";
+import { Users } from "lucide-react";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminAlerts, fetchServerAdminHealth } from "@/lib/server-api";
-import { alertLink, alertText, formatZonedDate } from "@/lib/admin-alerts";
-import { canOpenTerminal, canRestartPart } from "@/lib/admin-restart";
-import { RestartButton } from "@/components/admin/restart-dialog";
+import { alertLink, alertText } from "@/lib/admin-alerts";
 import { formatSize } from "@/lib/file-browser";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { HealthTopBar } from "@/components/admin/health-top-bar";
+import { PartsTable, ServicesTable, SitesTable } from "@/components/admin/health-tables";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { AlertRow } from "@/components/ui/alert-row";
 import { Meter } from "@/components/ui/meter";
-import type { Tone } from "@/components/ui/status-pill";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PageHeader } from "@/components/ui/page-header";
+import { Panel } from "@/components/ui/panel";
+import { EmptyState, ErrorState } from "@/components/ui/states";
+import { TaskTile } from "@/components/ui/task-tile";
 
 export const dynamic = "force-dynamic";
 
-/** The tone of each panel part's health. Not in use is at rest; a part that could not be read is a warning, as for an application's components. */
-const HEALTH_TONE: Readonly<Record<HealthState, Tone>> = {
-  ok: "ok", degraded: "warn", down: "down", not_in_use: "idle", unknown: "warn",
-};
-const isContainer = (c: string) => (PANEL_CONTAINERS as readonly string[]).includes(c);
+export const generateMetadata = () => pageTitle((m) => m.admin.health.title);
 
-/** The administrator's Health page: alerts, panel parts, site containers and disks. */
+/**
+ * The administrator's Health page: the three things an administrator does next, then the alerts and the disks, then the panel's
+ * parts, the host's services and each site's container. The time of the check and the button to check again are in the top bar.
+ */
 export default async function AdminHealthPage() {
   const session = await getServerSession();
   if (!session) redirect("/login");
@@ -35,197 +35,99 @@ export default async function AdminHealthPage() {
   ]);
   const t = m.admin.health;
   const L = m.common.dateLocale;
-  const seen = (iso: string | null) => (iso ? formatZonedDate(iso, L) : t.never);
+  const csrfToken = session.csrfToken;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-        <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
+      <PageHeader title={t.title} subtitle={t.subtitle} />
+      <HealthTopBar checkedAt={health?.generatedAt ?? null} />
+      <div className="grid gap-3 md:grid-cols-3">
+        <TaskTile href="/admin/sites" icon={ACTION_ICON.domain} title={t.tasks.newApp.title} description={t.tasks.newApp.description} />
+        <TaskTile href="/admin/users" icon={Users} title={t.tasks.users.title} description={t.tasks.users.description} />
+        <TaskTile href="/admin/certificates" icon={ACTION_ICON.certificate} title={t.tasks.certificates.title} description={t.tasks.certificates.description} />
       </div>
       {!health ? (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{t.loadFailed}</AlertDescription>
-        </Alert>
+        <ErrorState title={t.loadFailed} body={t.loadFailedBody} />
       ) : (
         <>
-          <Card>
-            <CardHeader><CardTitle>{t.alertsTitle}</CardTitle></CardHeader>
-            <CardContent>
+          <div className="grid gap-5 lg:grid-cols-3">
+            <Panel title={t.alertsTitle} className="lg:col-span-2">
               {!alerts ? (
-                <Alert variant="destructive" role="alert"><AlertDescription>{t.alertsFailed}</AlertDescription></Alert>
+                <div className="p-5">
+                  <ErrorState title={t.alertsFailed} body={t.alertsFailedBody} />
+                </div>
               ) : alerts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t.noAlerts}</p>
+                <div className="p-5">
+                  <EmptyState title={t.noAlerts} />
+                </div>
               ) : (
-                <ul className="space-y-3">
+                <div className="divide-y divide-border-soft">
                   {alerts.map((a, i) => {
                     const link = alertLink(a);
                     return (
-                      <li key={`${a.kind}:${a.subject}:${i}`} className="text-sm">
-                        <Badge variant={a.severity === "critical" ? "destructive" : "warning"} className="mr-2">
-                          {m.admin.alertLine.severity[a.severity]}
-                        </Badge>
+                      <AlertRow
+                        key={`${a.kind}:${a.subject}:${i}`}
+                        tone={a.severity === "critical" ? "down" : "warn"}
+                        status={t.severity[a.severity]}
+                        action={link ? { href: link.href, label: t[link.label] } : undefined}
+                      >
                         {alertText(m, a)}
-                        {link ? <> <Link href={link.href} className="underline">{t[link.label]}</Link></> : null}
+                      </AlertRow>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+
+            <Panel title={t.disksTitle}>
+              {health.disks.length === 0 ? (
+                <div className="p-5">
+                  <EmptyState title={t.noDisks} body={t.noDisksBody} />
+                </div>
+              ) : (
+                <ul className="divide-y divide-border-soft">
+                  {health.disks.map((d) => {
+                    const names = d.paths.map((p) => t.disks[p]).join(", ");
+                    return (
+                      <li key={d.paths.join("+")} className="space-y-2 px-5 py-3">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                          <span className="min-w-0 text-body text-foreground">{names}</span>
+                          <span className="whitespace-nowrap text-caption text-muted tabular-nums">
+                            {format(m.admin.host.usedOf, { used: formatSize(Number(d.usedBytes), L), total: formatSize(Number(d.totalBytes), L) })}
+                          </span>
+                        </div>
+                        <Meter value={d.usedPercent} label={names} />
                       </li>
                     );
                   })}
                 </ul>
               )}
-            </CardContent>
-          </Card>
+            </Panel>
+          </div>
 
-          <Card>
-            <CardHeader><CardTitle>{t.partsTitle}</CardTitle></CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t.colPart}</TableHead><TableHead>{t.colState}</TableHead>
-                    <TableHead>{t.colWhy}</TableHead><TableHead>{t.colSeen}</TableHead><TableHead>{t.colLog}</TableHead>
-                    <TableHead>{t.colActions}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {health.components.map((c) => (
-                    <TableRow key={c.component}>
-                      <TableCell>{t.components[c.component]}</TableCell>
-                      <TableCell><Badge variant={HEALTH_TONE[c.state]}>{t.states[c.state]}</Badge></TableCell>
-                      <TableCell>{c.reason ? t.reasons[c.reason] : ""}</TableCell>
-                      <TableCell>{seen(c.observedAt)}</TableCell>
-                      <TableCell>
-                        {isContainer(c.component) ? (
-                          <Link href={`/admin/logs?source=${c.component}`} className="underline"
-                            aria-label={format(t.openLogOf, { name: t.components[c.component] })}>{t.openLog}</Link>
-                        ) : null}
-                      </TableCell>
-                      <TableCell>
-                        {canRestartPart(c) ? <RestartButton target={{ kind: "part", component: c.component }} csrfToken={session.csrfToken} /> : null}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+          <Panel title={t.partsTitle}>
+            <PartsTable parts={health.components} csrfToken={csrfToken} />
+          </Panel>
 
-          <Card>
-            <CardHeader><CardTitle>{t.services.title}</CardTitle></CardHeader>
-            <CardContent>
-              {!health.hostServices ? (
-                <p className="text-sm text-muted-foreground">{t.services.unreadable}</p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t.colPart}</TableHead><TableHead>{t.colState}</TableHead><TableHead>{t.services.colSince}</TableHead>
-                      <TableHead>{t.colRestarts}</TableHead><TableHead>{t.colLog}</TableHead><TableHead>{t.colActions}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {health.hostServices.map((s) => (
-                      <TableRow key={s.service}>
-                        <TableCell>{t.components[s.service]}</TableCell>
-                        <TableCell>
-                          <Badge variant={s.active ? "success" : "destructive"}>
-                            {s.active ? t.services.running : format(t.services.stopped, { state: s.activeState })}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>{seen(s.since)}</TableCell>
-                        <TableCell>{s.restarts}</TableCell>
-                        <TableCell>
-                          <Link href={`/admin/logs?source=${HOST_SERVICE_UNIT[s.service]}`} className="underline"
-                            aria-label={format(t.openLogOf, { name: t.components[s.service] })}>{t.openLog}</Link>
-                        </TableCell>
-                        <TableCell>
-                          <RestartButton target={{ kind: "service", service: s.service }} csrfToken={session.csrfToken} />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
+          <Panel title={t.services.title}>
+            {!health.hostServices ? (
+              <div className="p-5">
+                <ErrorState title={t.services.unreadable} body={t.services.unreadableBody} />
+              </div>
+            ) : (
+              <ServicesTable services={health.hostServices} csrfToken={csrfToken} />
+            )}
+          </Panel>
 
-          <Card>
-            <CardHeader><CardTitle>{t.sitesTitle}</CardTitle></CardHeader>
-            <CardContent>
-              {health.siteContainers.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t.noSites}</p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t.colSite}</TableHead><TableHead>{t.colOwner}</TableHead><TableHead>{t.colWanted}</TableHead>
-                      <TableHead>{t.colObserved}</TableHead><TableHead>{t.colDrift}</TableHead><TableHead>{t.colRestarts}</TableHead>
-                      <TableHead>{t.colSeen}</TableHead><TableHead>{t.colLog}</TableHead><TableHead>{t.colActions}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {health.siteContainers.map((s) => (
-                      <TableRow key={s.siteId}>
-                        <TableCell>{s.siteName}</TableCell>
-                        <TableCell>{s.organizationName ?? t.unassigned}</TableCell>
-                        <TableCell>{t.wanted[s.desired]}</TableCell>
-                        <TableCell>{t.seen[s.observed]}</TableCell>
-                        <TableCell>{s.driftReason ? t.drift[s.driftReason] : t.noDrift}</TableCell>
-                        <TableCell>{s.restartCount ?? "—"}</TableCell>
-                        <TableCell>
-                          {seen(s.observedAt)}
-                          {s.stale ? <p className="text-xs text-muted-foreground">{t.stale}</p> : null}
-                        </TableCell>
-                        <TableCell>
-                          <Link href={`/admin/logs?source=site:${s.siteId}`} className="underline"
-                            aria-label={format(t.openLogOf, { name: s.siteName })}>{t.openLog}</Link>
-                        </TableCell>
-                        <TableCell className="space-y-1">
-                          {canOpenTerminal(s.observed) ? (
-                            <Link href={`/admin/sites/${s.siteId}/terminal`} className="underline block"
-                              aria-label={format(m.admin.terminal.linkAria, { site: s.siteName })}>{m.admin.terminal.linkLabel}</Link>
-                          ) : null}
-                          <RestartButton target={{ kind: "site", siteId: s.siteId, siteName: s.siteName, desired: s.desired }} csrfToken={session.csrfToken} />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader><CardTitle>{t.disksTitle}</CardTitle></CardHeader>
-            <CardContent>
-              {health.disks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t.noDisks}</p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow><TableHead>{t.colDisk}</TableHead><TableHead>{t.colUsed}</TableHead></TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {health.disks.map((d) => {
-                      const names = d.paths.map((p) => t.disks[p]).join(", ");
-                      return (
-                        <TableRow key={d.paths.join("+")}>
-                          <TableCell>{names}</TableCell>
-                          <TableCell className="w-56 space-y-1">
-                            <Meter value={d.usedPercent} label={names} />
-                            <p className="whitespace-nowrap text-caption text-muted">
-                              {format(m.admin.host.usedOf, { used: formatSize(Number(d.usedBytes), L), total: formatSize(Number(d.totalBytes), L) })}
-                            </p>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-
-          <p className="text-xs text-muted-foreground">{format(t.checkedAt, { time: formatZonedDate(health.generatedAt, L) })}</p>
+          <Panel title={t.sitesTitle}>
+            {health.siteContainers.length === 0 ? (
+              <div className="p-5">
+                <EmptyState title={t.noSites} />
+              </div>
+            ) : (
+              <SitesTable sites={health.siteContainers} csrfToken={csrfToken} />
+            )}
+          </Panel>
         </>
       )}
     </div>

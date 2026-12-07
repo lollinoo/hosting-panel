@@ -132,8 +132,8 @@ describe("the frame's order and its one main", () => {
     expect(html(itMsgs, createElement(AppShell, { sidebar: null, breadcrumb: null, children: null }))).toContain(`>${itMsgs.shell.skipToContent}</a>`);
   });
 
-  it("is skip link, aside, header (crumbs, search, actions), notice, then the main with the page", () => {
-    inOrder(shell(), ['<a href="#main"', "<aside", "SIDE", "<header", "CRUMBS", "FIND", 'data-slot="top-bar-actions"', "NOTE", '<main id="main" tabindex="-1"', "PAGE"]);
+  it("is skip link, aside, header (crumbs, actions, search), notice, then the main with the page", () => {
+    inOrder(shell(), ['<a href="#main"', "<aside", "SIDE", "<header", "CRUMBS", 'data-slot="top-bar-actions"', "FIND", "NOTE", '<main id="main" tabindex="-1"', "PAGE"]);
   });
 
   it("has exactly one main, and the notice, the crumbs and the search are outside it", () => {
@@ -167,12 +167,14 @@ describe("the frame's measures", () => {
     for (const c of ["w-60", "shrink-0", "border-r", "bg-chrome", "sticky", "top-0", "h-dvh"]) expect(classes).toContain(c);
   });
 
-  it("the top bar is 56 px, full width, on the chrome ground, with an edge, and the actions region is empty and last", () => {
+  it("the top bar is 56 px, full width, on the chrome ground, with an edge, and the actions region is empty and before the search", () => {
     const classes = classesOf(h, "<header");
     for (const c of ["h-14", "border-b", "bg-chrome", "shrink-0"]) expect(classes).toContain(c);
     // The padding is in the row inside, which has the page's box: the bar itself has none, so its ground and edge reach both sides.
     for (const c of ["px-4", "lg:px-8", "sm:px-8", "max-w-290", "mx-auto"]) expect(classes).not.toContain(c);
-    expect(h).toMatch(/<div data-slot="top-bar-actions"[^>]*><\/div><\/div><\/div><\/header>/);
+    // The region comes first in the cluster at the right and the search last, so the search keeps its place at the edge of the bar
+    // when a page fills the region after it has mounted.
+    expect(h).toMatch(/<div data-slot="top-bar-actions"[^>]*><\/div><p>FIND<\/p><\/div><\/div><\/header>/);
   });
 
   it("the top bar stays in reach: sticky at the top of the column, over the page and under the overlays", () => {
@@ -190,11 +192,11 @@ describe("the frame's measures", () => {
     expect(row).not.toContain("lg:px-8");
     const main = classesOf(h, "<main");
     for (const c of ["mx-auto", "w-full", "max-w-290", "px-4", "sm:px-8"]) expect(main).toContain(c);
-    // The menu button, the crumbs, the search and the actions are all inside that row, in that order.
+    // The menu button, the crumbs, the actions and the search are all inside that row, in that order.
     const header = range(h, "<header", "</header>");
     const rowAt = h.indexOf('<div class="mx-auto flex h-full');
     expect(rowAt).toBeGreaterThan(header[0]);
-    for (const part of [`aria-label="${en.shell.openMenu}"`, "CRUMBS", "FIND", 'data-slot="top-bar-actions"']) expect(h.indexOf(part), part).toBeGreaterThan(rowAt);
+    for (const part of [`aria-label="${en.shell.openMenu}"`, "CRUMBS", 'data-slot="top-bar-actions"', "FIND"]) expect(h.indexOf(part), part).toBeGreaterThan(rowAt);
   });
 
   it("the actions region takes no room while it is empty", () => {
@@ -692,7 +694,7 @@ describe("the admin layout", () => {
     expect(field).not.toContain("lg:hidden");
   });
 
-  it("also puts the compact trigger in the top bar, after the crumbs and before the actions, and hides it from lg", async () => {
+  it("also puts the compact trigger in the top bar, after the crumbs and the actions, and hides it from lg", async () => {
     const h = html(en, await AdminLayout({ children: p("PAGE") }));
     expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(2);
     const header = range(h, "<header", "</header>");
@@ -703,7 +705,7 @@ describe("the admin layout", () => {
     for (const c of ["size-8.5", "sm:w-70", "lg:hidden"]) expect(classes).toContain(c);
     expect(classes).not.toContain("w-full");
     expect(bar!.index).toBeGreaterThan(h.indexOf('<nav aria-label="Breadcrumb"'));
-    expect(bar!.index).toBeLessThan(h.indexOf('data-slot="top-bar-actions"'));
+    expect(bar!.index).toBeGreaterThan(h.indexOf('data-slot="top-bar-actions"'));
     expect(bar![0]).toContain(`aria-label="${en.shell.search.label}"`);
   });
 
@@ -773,7 +775,8 @@ describe("an administrator who is also a member, on /account", () => {
     expect(h).toContain(en.shell.roleAdmin);
     expect(h).not.toContain(en.shell.switchSite);
     expect(h).not.toContain("Own Co");
-    expect(h).toContain('href="/"');
+    // The page has no way back of its own: the breadcrumb and the sidebar carry it.
+    expect(h).not.toContain('href="/"');
     expect(h).toContain(en.account.totpTitle);
   });
 
@@ -782,7 +785,7 @@ describe("an administrator who is also a member, on /account", () => {
     const h = html(en, await account());
     const main = range(h, "<main", "</main>");
     expect(within(h, en.account.title, main)).toBe(true);
-    expect(within(h, 'href="/"', main)).toBe(true);
+    expect(within(h, 'href="/"', main)).toBe(false);
     const start = h.indexOf('<nav aria-label="Breadcrumb"');
     expect(h.slice(start, h.indexOf("</nav>", start)).replace(/<[^>]*>/g, "")).toBe("Administration/Account");
   });

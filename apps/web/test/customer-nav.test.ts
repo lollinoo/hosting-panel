@@ -393,7 +393,7 @@ describe("customer layout", () => {
     expect(reads(), "a visit reads no stack").toEqual([]);
   });
 
-  it("puts the search trigger in the top bar after the breadcrumb and before the actions, and not in the sidebar", async () => {
+  it("puts the search trigger in the top bar after the breadcrumb and the actions, and not in the sidebar", async () => {
     const h = html(await CustomerLayout({ children: child }));
     const at = h.indexOf("aria-keyshortcuts=");
     expect(h.match(/aria-keyshortcuts=/g)).toHaveLength(1);
@@ -403,7 +403,7 @@ describe("customer layout", () => {
     expect(at).toBeLessThan(header[1]!);
     expect(at > aside[0]! && at < aside[1]!).toBe(false);
     expect(at).toBeGreaterThan(h.indexOf('<nav aria-label="Breadcrumb"'));
-    expect(at).toBeLessThan(h.indexOf('data-slot="top-bar-actions"'));
+    expect(at).toBeGreaterThan(h.indexOf('data-slot="top-bar-actions"'));
     // The compact trigger: its name is the label, and the placeholder shows from sm up.
     expect(h).toContain(`aria-label="${en.shell.search.label}"`);
     expect(h).toContain("sm:w-70");
@@ -551,7 +551,8 @@ describe("the apps, the sites and the account pages share one layout", () => {
     for (const page of [AccountPage, AccountNotificationsPage]) {
       const h = html(await page());
       expect(h).not.toContain("<aside");
-      expect(h).not.toContain("<header");
+      // The top bar is the shell's `header`; the page's own header (its title and sentence) is not it.
+      expect(h).not.toMatch(/<header[^>]*\bh-14\b/);
       expect(h).not.toContain("<main");
     }
   });

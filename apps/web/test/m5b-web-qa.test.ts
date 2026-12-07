@@ -384,8 +384,8 @@ describe("3. hostile values are text", () => {
     expect(h).toContain("&lt;script&gt;");
     expect(h).toContain("red\u001b[0m tail-marker");
     expect(h).toContain(long);
-    expect(h).toMatch(/<pre class="[^"]*overflow-auto[^"]*whitespace-pre-wrap[^"]*break-all/);
-    expect(h).toContain("</pre>");
+    expect(h).toMatch(/<div tabindex="0" role="region" aria-label="[^"]*" class="[^"]*overflow-auto[^"]*whitespace-pre-wrap[^"]*break-all/);
+    expect(h).not.toContain("<pre");
   });
 
   it("the audit table: actor, action, target and details are text", () => {
@@ -407,6 +407,7 @@ describe("3. hostile values are text", () => {
       "app/admin/health/page.tsx", "app/admin/logs/page.tsx", "app/admin/audit/page.tsx", "app/admin/layout.tsx",
       "app/api/admin/alerts/route.ts", "app/api/admin/logs/[component]/route.ts", "app/api/admin/sites/[siteId]/logs/route.ts",
       "components/admin/alert-line.tsx", "components/admin/audit-table.tsx", "components/admin/audit-filters.tsx",
+      "components/admin/health-tables.tsx", "components/admin/health-top-bar.tsx",
       "components/customer/site-logs.tsx", "components/ui/progress.tsx", "lib/admin-alerts.ts", "lib/admin-address.ts",
     ];
     for (const f of files) expect(read(`apps/web/src/${f}`), f).not.toMatch(/dangerouslySetInnerHTML|innerHTML|__html/);
@@ -613,7 +614,6 @@ describe("6. the texts", () => {
     expect(same).toEqual([
       "admin.health.alerts.app_stack_down",
       "admin.health.alerts.component_down",
-      "admin.health.colLog",
       "admin.health.components.api",
       "admin.health.components.docker_engine",
       "admin.health.components.ingress_proxy",
@@ -701,7 +701,8 @@ describe("8. the screen and the routes fit together", () => {
 
   it("the fields the pages read exist in the contract", () => {
     const shape = AdminHealthDtoSchema.shape;
-    const page = read("apps/web/src/app/admin/health/page.tsx");
+    // The page reads the disks and the time of the check; the tables read each row.
+    const page = read("apps/web/src/app/admin/health/page.tsx") + read("apps/web/src/components/admin/health-tables.tsx");
     const fields = {
       siteContainers: ["siteId", "siteName", "organizationName", "desired", "observed", "driftReason", "restartCount", "observedAt", "stale"],
       disks: ["paths", "usedBytes", "totalBytes", "usedPercent"],
