@@ -60,7 +60,8 @@ export function useOperationPoll(orgId: string, operationId: string): { operatio
   return { operation, outcome, pollError };
 }
 
-export function AppStackProgress({ orgId, operationId }: { orgId: string; operationId: string }) {
+/** `tasksHref` is the page whose history holds the reason of a failure: the panel links to it when the operation failed. */
+export function AppStackProgress({ orgId, operationId, tasksHref }: { orgId: string; operationId: string; tasksHref?: string }) {
   const m = useMessages();
   const t = m.apps.progress;
   const { operation, outcome, pollError } = useOperationPoll(orgId, operationId);
@@ -112,6 +113,13 @@ export function AppStackProgress({ orgId, operationId }: { orgId: string; operat
           <Alert variant="destructive" role="alert">
             <AlertDescription>{failed}</AlertDescription>
           </Alert>
+        )}
+        {(status === "failed" || status === "cancelled") && tasksHref && failed === (isTask ? t.taskFailed : t.failed) && (
+          <p className="text-sm">
+            <Link href={tasksHref} className="underline">
+              {t.openTasks}
+            </Link>
+          </p>
         )}
         {status === "unknown" && (
           <Alert variant="warning" role="status">

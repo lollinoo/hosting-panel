@@ -3853,7 +3853,7 @@ x-hp-ingress:
   },
   apps: {
     nav: "Applicazioni",
-    pages: { overview: "Panoramica", logs: "Log", domains: "Indirizzi web", data: "Dati e backup", tasks: "Attività", settings: "Impostazioni" },
+    pages: { overview: "Panoramica", domains: "Indirizzi web", data: "Dati e backup", tasks: "Attività", settings: "Impostazioni", logs: "Log" },
     unavailable: {
       title: "Pagina non disponibile",
       off: "Questo tipo di applicazione non è ancora attivo su questo server.",
@@ -4014,9 +4014,10 @@ x-hp-ingress:
         task: "Attività in esecuzione",
         recreate_component: "Ricreazione di un componente",
       },
-      taskFailed: "L'attività non è riuscita: il motivo è nella sezione «Attività programmate».",
+      taskFailed: "L'attività non è riuscita: il motivo è nella pagina Attività.",
+      openTasks: "Apri la pagina Attività",
       succeeded: "Completato.",
-      failed: "Non riuscito. Il motivo è nello storico qui sotto; i dati sono conservati.",
+      failed: "Non riuscito. Il motivo è nella pagina Attività; i dati sono conservati.",
       backupFailed: "Il backup non è riuscito: il motivo è nell'elenco dei backup. I dati dell'applicazione non sono cambiati.",
       restoreFailed:
         "Il ripristino non è riuscito: il motivo è nell'elenco dei backup. Se i dati sono rimasti incompleti, l'elenco dice quale backup ripristinare per tornare a com'erano.",
@@ -4046,7 +4047,7 @@ x-hp-ingress:
       sectionError: "Questa parte non è stata caricata. Ricarica la pagina.",
       section: {
         components: "Componenti",
-        logs: "Registri",
+        logs: "Log",
         tasks: "Attività programmate",
         settings: "Impostazioni",
         links: "Database",
@@ -4279,6 +4280,7 @@ x-hp-ingress:
     },
     logs: {
       component: "Componente",
+      noComponents: "Questa applicazione non ha componenti di cui leggere i log.",
       load: "Mostra i registri",
       refresh: "Aggiorna",
       loading: "Caricamento dei registri…",
@@ -4291,6 +4293,7 @@ x-hp-ingress:
       zone: "Gli orari sono nel fuso {zone}.",
     },
     tasks: {
+      none: "Questa applicazione non ha attività programmate.",
       intro: "Operazioni previste da questa applicazione: si possono eseguire subito o programmare perché partano da sole.",
       runNow: "Esegui ora",
       runOff: {

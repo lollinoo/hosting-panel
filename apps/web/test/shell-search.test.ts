@@ -376,11 +376,11 @@ describe("customerSearchItems", () => {
   it("finds each page of an application that is a stack by its name, under the application, and not on an empty query", () => {
     const pages = items.slice(7);
     expect(pages.map((i) => [i.label, i.detail, i.href])).toEqual([
-      ["Logs", "Notes board", "/apps/k%201/logs"],
       ["Web addresses", "Notes board", "/apps/k%201/domains"],
       ["Data and backups", "Notes board", "/apps/k%201/data"],
       ["Tasks", "Notes board", "/apps/k%201/tasks"],
       ["Settings", "Notes board", "/apps/k%201/settings"],
+      ["Logs", "Notes board", "/apps/k%201/logs"],
     ]);
     expect(rankItems(items, "backups").map((i) => i.href)).toEqual(["/apps/k%201/data"]);
     expect(rankItems(items, "notes board").map((i) => i.href)).toContain("/apps/k%201/logs");

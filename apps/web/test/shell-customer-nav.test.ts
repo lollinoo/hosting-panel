@@ -292,11 +292,11 @@ describe("the sidebar inside an application", () => {
     const list = between(markup, '<ul aria-label="Application sections"', "</ul>");
     expect(links(list)).toEqual([
       expect.objectContaining({ href: "/apps/st1", text: "Overview", current: true }),
-      expect.objectContaining({ href: "/apps/st1/logs", text: "Logs", current: false }),
       expect.objectContaining({ href: "/apps/st1/domains", text: "Web addresses", current: false }),
       expect.objectContaining({ href: "/apps/st1/data", text: "Data and backups", current: false }),
       expect.objectContaining({ href: "/apps/st1/tasks", text: "Tasks", current: false }),
       expect.objectContaining({ href: "/apps/st1/settings", text: "Settings", current: false }),
+      expect.objectContaining({ href: "/apps/st1/logs", text: "Logs", current: false }),
     ]);
     const card = between(markup, '<div class="rounded-lg border bg-surface', "</div>");
     expect(card).toMatch(/>Wiki<\/span>/);
@@ -312,11 +312,11 @@ describe("the sidebar on a page of an application", () => {
     const list = between(sidebar(itMsgs), '<ul aria-label="Sezioni dell&#x27;applicazione"', "</ul>");
     expect(links(list).map((l) => [l.text, l.current])).toEqual([
       ["Panoramica", false],
-      ["Log", false],
       ["Indirizzi web", false],
       ["Dati e backup", true],
       ["Attività", false],
       ["Impostazioni", false],
+      ["Log", false],
     ]);
   });
 });

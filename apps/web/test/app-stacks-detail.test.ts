@@ -1,3 +1,4 @@
+import { inOneRequest } from "./request-cache";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -551,7 +552,7 @@ describe("detail page", () => {
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
     expect(h).toContain(format(en.apps.detail.releaseLine, { n: 3 }));
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.logs, s.domains, s.data, s.backups, s.history, s.settings, s.danger]);
+    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
     expect(h).toContain("orders-db");
     for (const id of [...h.matchAll(/aria-labelledby="([^"]+)"/g)].map((x) => x[1])) expect(h).toContain(`id="${id}"`);
     // the backups section: its explanation once, the button, one row with a restore button, no address of a route
@@ -653,7 +654,7 @@ describe("detail page", () => {
   it("a failed history, address, backup or database read shows the section error and the page still renders", async () => {
     answer({ [UP]: ok(DETAIL) });
     const h = await page();
-    expect(h.split(en.apps.detail.sectionError)).toHaveLength(5);
+    expect(h.split(en.apps.detail.sectionError)).toHaveLength(6);
     expect(h2s(h)).toContain(en.apps.detail.section.links);
     expect(h).not.toContain(en.apps.backups.create);
     expect(h).toContain(en.apps.detail.section.danger);
@@ -3318,16 +3319,17 @@ describe("scheduled tasks", () => {
     return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(d);
   };
 
-  it("the tasks page shows its section before the history only when the installed version has tasks", async () => {
+  it("the tasks page shows its section before the history, with a line of its own when the installed version has no tasks", async () => {
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
     const h = await page();
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.logs, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger]);
+    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
     expect(h).toContain(en.apps.tasks.runNow);
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
-    expect(h2s(await page())).not.toContain(s.tasks);
+    expect(h2s(await page())).toContain(s.tasks);
+    expect(await page()).toContain(en.apps.tasks.none);
   });
 
   it("the page tells each panel what the caller may do, from the detail: update for the values, the databases and the addresses, control for the tasks (#217)", async () => {
@@ -4030,6 +4032,57 @@ describe("an application's pages", () => {
     expect(off).toContain(en.apps.unavailable.off);
     expect(off).not.toContain("inside");
     expect(await AppStackLogsPage(params)).toBeNull();
+  });
+
+  // One page through the layout, as a visit shows it: never the six together, which would put the overview beside every page.
+  const through = (page: (p: typeof params) => Promise<ReactNode>) =>
+    inOneRequest(async () => html(await AppStackLayout({ ...params, children: await page(params) }), en));
+  const ALL = {
+    [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
+    [`${UP}/domains`]: ok([DOMAIN]),
+    [`${UP}/backups`]: ok(BACKUPS),
+    [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: null, canChange: true }),
+    [`${UP}/links`]: ok(LINKS),
+    [`${UP}/tasks`]: ok({ tasks: [TASK], run: { allowed: true, reason: null } }),
+  };
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  it("an operation started on any page is followed there: the progress panel is the layout's, once per page", async () => {
+    answer({ [UP]: ok({ ...DETAIL, status: "running", activeOperationId: "op_1" }), ...ALL, [`${UP}/deployments?limit=20`]: ok([]) });
+    const title = en.apps.progress.title.deploy;
+    for (const page of [AppStackOverviewPage, AppStackDataPage, AppStackTasksPage, AppStackLogsPage, AppStackDomainsPage, AppStackSettingsPage]) {
+      expect(count(await through(page), `>${title}<`), page.name).toBe(1);
+    }
+    answer({ [UP]: ok(DETAIL), ...ALL });
+    expect(await through(AppStackDataPage)).not.toContain(`>${title}<`);
+  });
+
+  it("the state alerts are told on every page, between the heading and the progress", async () => {
+    answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true, platformWork: "backups_cleanup", activeOperationId: "op_1" }), ...ALL });
+    const page = await through(AppStackDataPage);
+    const at = [en.apps.status.unknown + "</", en.apps.detail.unknownBody, en.apps.detail.platformWork.backups_cleanup, `>${en.apps.progress.title.deploy}<`].map((t) => page.indexOf(t));
+    expect(at.every((i) => i > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(page.indexOf("</h1>")).toBeLessThan(at[0]!);
+    expect(count(await through(AppStackOverviewPage), en.apps.detail.platformWork.backups_cleanup)).toBe(1);
+    answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true }), ...ALL });
+    expect(await through(AppStackTasksPage)).toContain(en.apps.detail.unconfirmedBody);
+  });
+
+  it("the tasks page says so when there is no task, and when the tasks could not be read", async () => {
+    answer({ [UP]: ok(DETAIL), ...ALL, [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
+    const none = await through(AppStackTasksPage);
+    expect(none).toContain(en.apps.tasks.none);
+    expect(none).toContain(`>${s.tasks}<`);
+    answer({ [UP]: ok(DETAIL), ...ALL, [`${UP}/tasks`]: fail(500, "INTERNAL") });
+    expect(await through(AppStackTasksPage)).toContain(en.apps.detail.sectionError);
+  });
+
+  it("the logs page, with no component to read from, says so in one sentence", async () => {
+    answer({ [UP]: ok({ ...DETAIL, components: [] }), ...ALL });
+    const page = await through(AppStackLogsPage);
+    expect(page).toContain(en.apps.logs.noComponents);
+    expect(page).not.toContain("<select");
   });
 
   it("each page's tab is titled with the page's own name, in the language in force", async () => {

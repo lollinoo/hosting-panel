@@ -15,11 +15,15 @@ export default async function AppStackTasksPage({ params }: { params: Promise<{ 
   const d = m.apps.detail;
   return (
     <div className="space-y-8">
-      {tasks !== null && tasks.tasks.length > 0 && (
-        <Section id="tasks" title={d.section.tasks}>
+      <Section id="tasks" title={d.section.tasks}>
+        {tasks === null ? (
+          <p className="text-sm text-muted-foreground">{d.sectionError}</p>
+        ) : tasks.tasks.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{m.apps.tasks.none}</p>
+        ) : (
           <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} canControl={s.can.control} />
-        </Section>
-      )}
+        )}
+      </Section>
       <Section id="history" title={d.section.history}>
         <AppStackHistory deployments={deployments} m={m} locale={locale} />
       </Section>

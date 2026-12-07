@@ -13,7 +13,7 @@ type Props = { params: Promise<{ stackId: string }> };
 
 /** The layout around every page, each one read in turn. A layout that fails or throws answers for all of them, as it does in the panel. */
 export default async function AppStackAllPages(props: Props) {
-  const pages = [AppStackPage, AppStackLogsPage, AppStackDomainsPage, AppStackDataPage, AppStackTasksPage, AppStackSettingsPage];
+  const pages = [AppStackPage, AppStackDomainsPage, AppStackDataPage, AppStackTasksPage, AppStackSettingsPage, AppStackLogsPage];
   return inOneRequest(async () => {
     const children = await Promise.all(pages.map((page) => page(props)));
     return AppStackLayout({ ...props, children: h(Fragment, null, ...children) });
