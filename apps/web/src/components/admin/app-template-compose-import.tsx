@@ -144,7 +144,7 @@ export function ComposeReport({ report }: { report: readonly ComposeImportNoteDt
   return (
     <div className="space-y-3">
       {composeReportGroups(report).map(({ level, notes }) => (
-        <div key={level} className="space-y-1">
+        <div key={level} className="space-y-1.5">
           <p className="text-body font-medium">{format(i.level[level], { n: notes.length })}</p>
           <ul className="list-disc space-y-1 pl-5 text-body">
             {notes.map((note, index) => (

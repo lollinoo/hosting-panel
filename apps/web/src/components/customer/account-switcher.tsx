@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Check, ChevronsUpDown, LogOut, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, LogOut } from "lucide-react";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { PLATFORM_OPS_ORG_ID, type SupportAccessDto } from "@hosting-panel/contracts";
 import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
 import {
@@ -56,7 +57,7 @@ export function AppMenuItems({ apps, current, visit = false }: { apps: readonly 
       ) : null}
       <DropdownMenuItem asChild>
         <Link href="/apps/new">
-          <Plus aria-hidden className="size-4" />
+          <ACTION_ICON.add aria-hidden />
           {m.shell.newSite}
         </Link>
       </DropdownMenuItem>

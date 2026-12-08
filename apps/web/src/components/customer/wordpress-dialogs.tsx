@@ -49,8 +49,8 @@ function Header({ title, body, inDialog }: { title: string; body: string; inDial
   if (!inDialog) {
     return (
       <div className="space-y-1.5">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        <p className="text-sm text-muted-foreground">{body}</p>
+        <h2 className="text-section">{title}</h2>
+        <p className="text-body text-muted">{body}</p>
       </div>
     );
   }
@@ -79,7 +79,7 @@ export function UpdateConfirmView({
   return (
     <>
       <Header title={title} body={body} inDialog={inDialog} />
-      <div className="space-y-2 text-sm text-muted-foreground">
+      <div className="space-y-2 text-body text-muted">
         <p>{t.update.downtime}</p>
         <p>{backupsConfigured ? t.update.backupTaken : t.update.backupNone}</p>
         <p>{t.update.noAutoRestore}</p>
@@ -94,7 +94,7 @@ export function ResetConfirmView({ login, inDialog }: { login: string; inDialog?
   return (
     <>
       <Header title={format(t.title, { login })} body={format(t.body, { login })} inDialog={inDialog} />
-      <p className="text-sm text-muted-foreground">{t.once}</p>
+      <p className="text-body text-muted">{t.once}</p>
     </>
   );
 }

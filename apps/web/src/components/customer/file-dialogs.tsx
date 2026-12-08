@@ -85,7 +85,7 @@ export function NameDialogForm({
           <DialogDescription className="sr-only">{label}</DialogDescription>
         )}
       </DialogHeader>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor={inputId}>{label}</Label>
         <Input
           id={inputId}
@@ -287,7 +287,7 @@ export function MoveDialogForm({
       <FileBreadcrumb path={dest} onOpen={(next) => !busy && setDest(next)} />
 
       {loading ? (
-        <p role="status" className="py-4 text-sm text-muted-foreground">
+        <p role="status" className="py-4 text-body text-muted">
           {t.loading}
         </p>
       ) : loadError ? (
@@ -300,9 +300,9 @@ export function MoveDialogForm({
           </AlertDescription>
         </Alert>
       ) : folders.length === 0 ? (
-        <p className="rounded-md border py-6 text-center text-sm text-muted-foreground">{t.move.noFolders}</p>
+        <p className="rounded-md border py-6 text-center text-body text-muted">{t.move.noFolders}</p>
       ) : (
-        <ul className="max-h-60 divide-y overflow-y-auto rounded-md border">
+        <ul className="max-h-60 divide-y divide-border-soft overflow-y-auto rounded-md border">
           {folders.map((f) => (
             <li key={f.name}>
               <button
@@ -310,9 +310,9 @@ export function MoveDialogForm({
                 disabled={busy}
                 onClick={() => setDest(joinPath(dest, f.name))}
                 aria-label={format(t.move.open, { name: f.name })}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-body hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <Folder aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <Folder aria-hidden className="size-4 shrink-0 text-muted" />
                 <span>{f.name}</span>
               </button>
             </li>
@@ -325,7 +325,7 @@ export function MoveDialogForm({
           <AlertDescription>{t.move.intoItself}</AlertDescription>
         </Alert>
       )}
-      {problem === "sameFolder" && <p className="text-xs text-muted-foreground">{t.move.sameFolder}</p>}
+      {problem === "sameFolder" && <p className="text-caption text-muted">{t.move.sameFolder}</p>}
       {moveError && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{moveError}</AlertDescription>
