@@ -101,6 +101,8 @@ export interface RowActionsItemProps {
   href?: string;
   disabled?: boolean;
   tone?: "default" | "destructive";
+  /** The id of the visible text that says why the item is off, so a screen reader reads it with the item. */
+  "aria-describedby"?: string;
 }
 
 type Kind = "item" | "destructive" | "separator";
@@ -170,7 +172,7 @@ export function RowActions({ label, children, align = "end" }: RowActionsProps) 
  * One action. A destructive one is `text-down` with the tinted down ground on focus, and its icon takes the text colour;
  * the other icons are muted. Only the item's own classes are set here: the menu's look is the dropdown menu's.
  */
-export function RowActionsItem({ icon: Icon, children, onSelect, href, disabled, tone = "default" }: RowActionsItemProps) {
+export function RowActionsItem({ icon: Icon, children, onSelect, href, disabled, tone = "default", "aria-describedby": describedBy }: RowActionsItemProps) {
   const trigger = React.useContext(TriggerContext);
   // Recorded just before the caller's handler runs, so a dialog that closes at once still finds its row, and checked two
   // frames later, so an item that opened none leaves nothing. A link and an item with no handler open no dialog, so they
@@ -197,7 +199,7 @@ export function RowActionsItem({ icon: Icon, children, onSelect, href, disabled,
     );
   }
   return (
-    <DropdownMenuItem disabled={disabled} onSelect={choose} className={className}>
+    <DropdownMenuItem disabled={disabled} onSelect={choose} className={className} aria-describedby={describedBy}>
       {icon}
       {children}
     </DropdownMenuItem>

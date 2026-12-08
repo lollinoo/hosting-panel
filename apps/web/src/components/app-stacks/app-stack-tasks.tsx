@@ -15,11 +15,12 @@ import { Badge } from "@/components/ui/badge";
 import type { Tone } from "@/components/ui/status-pill";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Label } from "@/components/ui/label";
+import { Toolbar } from "@/components/ui/toolbar";
 import { formatTime, useReaderZone, zoneShown } from "@/components/shared/local-time";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
@@ -224,9 +225,21 @@ export function AppStackTasks({
     const own = last?.status === "queued" || last?.status === "running";
     const offReason = run.reason === null || (run.reason === "busy" && own) ? null : t.runOff[run.reason];
     const open = (canControl && editing === task.key) || shown === task.key;
+    const nextAndSkipped = (
+      <>
+        {task.nextRunAt && <p className="text-muted">{format(t.next, { date: when(task.nextRunAt) })}</p>}
+        {task.skipped && (
+          <p className="text-muted">
+            {format(task.skipped.pending && task.skipped.reason !== "missed" ? t.waiting[task.skipped.reason] : t.skipped[task.skipped.reason], {
+              date: when(task.skipped.at),
+            })}
+          </p>
+        )}
+      </>
+    );
     return {
       row: (
-        <TableRow key={task.key} className={open ? "border-b-0" : undefined}>
+        <TableRow key={task.key}>
           <TableCell>
             <div className="space-y-1">
               <h3 className="font-medium">{task.label}</h3>
@@ -236,20 +249,16 @@ export function AppStackTasks({
                   {offReason}
                 </p>
               )}
-              <p className="text-muted sm:hidden">{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
+              <div className="space-y-1 sm:hidden">
+                <p className="text-muted">{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
+                {nextAndSkipped}
+              </div>
             </div>
           </TableCell>
           <TableCell className="hidden sm:table-cell">
             <div className="space-y-1">
               <p>{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
-              {task.nextRunAt && <p className="text-muted">{format(t.next, { date: when(task.nextRunAt) })}</p>}
-              {task.skipped && (
-                <p className="text-muted">
-                  {format(task.skipped.pending && task.skipped.reason !== "missed" ? t.waiting[task.skipped.reason] : t.skipped[task.skipped.reason], {
-                    date: when(task.skipped.at),
-                  })}
-                </p>
-              )}
+              {nextAndSkipped}
             </div>
           </TableCell>
           <TableCell>
@@ -267,7 +276,12 @@ export function AppStackTasks({
           <TableCell className="w-12 text-right">
             <RowActions label={format(t.actionsFor, { name: task.label })}>
               {canControl && (
-                <RowActionsItem icon={ACTION_ICON.start} disabled={busy || !run.allowed} onSelect={() => runNow(task.key)}>
+                <RowActionsItem
+                  icon={ACTION_ICON.start}
+                  disabled={busy || !run.allowed}
+                  aria-describedby={offReason !== null ? `${id}-run-off` : undefined}
+                  onSelect={() => runNow(task.key)}
+                >
                   {t.runNow}
                 </RowActionsItem>
               )}
@@ -286,63 +300,74 @@ export function AppStackTasks({
       detail: open ? (
         <div key={task.key} className="space-y-3 border-t border-border-soft px-5 py-4">
           {canControl && editing === task.key && (
-            <form onSubmit={(e) => save(e, task.key)} className="flex flex-wrap items-end gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor={`${id}-frequency`}>{t.schedule.frequency}</Label>
-                <NativeSelect
-                  id={`${id}-frequency`}
-                  value={draft.frequency}
-                  onChange={(e) => setDraft({ ...draft, frequency: e.target.value as Frequency })}
-                >
-                  {FREQUENCIES.map((f) => (
-                    <option key={f} value={f}>
-                      {t.schedule.option[f]}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-              {draft.frequency === "weekly" && (
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${id}-weekday`}>{t.schedule.weekday}</Label>
-                  <NativeSelect
-                    id={`${id}-weekday`}
-                    value={draft.weekday}
-                    onChange={(e) => setDraft({ ...draft, weekday: Number(e.target.value) })}
-                  >
-                    {WEEKDAYS.map((day) => (
-                      <option key={day} value={day}>
-                        {weekdayName(m, day)}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </div>
-              )}
-              {(draft.frequency === "daily" || draft.frequency === "weekly") && (
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${id}-hour`}>{t.schedule.hour}</Label>
-                  <NativeSelect
-                    id={`${id}-hour`}
-                    value={draft.hourUtc}
-                    onChange={(e) => setDraft({ ...draft, hourUtc: Number(e.target.value) })}
-                  >
-                    {Array.from({ length: 24 }, (_, h) => (
-                      <option key={h} value={h}>
-                        {hourOptionText(t.schedule, h, locale, mounted)}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </div>
-              )}
-              <Button type="submit" disabled={busy}>
-                {t.schedule.save}
-              </Button>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>
-                {m.apps.actions.cancel}
-              </Button>
-            </form>
+            <section aria-labelledby={`${id}-schedule-title`} className="space-y-3">
+              <h3 id={`${id}-schedule-title`} className="text-label">
+                {format(t.schedule.title, { name: task.label })}
+              </h3>
+              <form onSubmit={(e) => save(e, task.key)} aria-labelledby={`${id}-schedule-title`}>
+                <FieldRow>
+                  <FieldRowField label={t.schedule.frequency} htmlFor={`${id}-frequency`}>
+                    <NativeSelect
+                      id={`${id}-frequency`}
+                      value={draft.frequency}
+                      onChange={(e) => setDraft({ ...draft, frequency: e.target.value as Frequency })}
+                    >
+                      {FREQUENCIES.map((f) => (
+                        <option key={f} value={f}>
+                          {t.schedule.option[f]}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FieldRowField>
+                  {draft.frequency === "weekly" && (
+                    <FieldRowField label={t.schedule.weekday} htmlFor={`${id}-weekday`}>
+                      <NativeSelect
+                        id={`${id}-weekday`}
+                        value={draft.weekday}
+                        onChange={(e) => setDraft({ ...draft, weekday: Number(e.target.value) })}
+                      >
+                        {WEEKDAYS.map((day) => (
+                          <option key={day} value={day}>
+                            {weekdayName(m, day)}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </FieldRowField>
+                  )}
+                  {(draft.frequency === "daily" || draft.frequency === "weekly") && (
+                    <FieldRowField label={t.schedule.hour} htmlFor={`${id}-hour`}>
+                      <NativeSelect
+                        id={`${id}-hour`}
+                        value={draft.hourUtc}
+                        onChange={(e) => setDraft({ ...draft, hourUtc: Number(e.target.value) })}
+                      >
+                        {Array.from({ length: 24 }, (_, h) => (
+                          <option key={h} value={h}>
+                            {hourOptionText(t.schedule, h, locale, mounted)}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </FieldRowField>
+                  )}
+                  <FieldRowActions>
+                    <Toolbar>
+                      <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>
+                        {m.apps.actions.cancel}
+                      </Button>
+                      <Button type="submit" disabled={busy}>
+                        {t.schedule.save}
+                      </Button>
+                    </Toolbar>
+                  </FieldRowActions>
+                </FieldRow>
+              </form>
+            </section>
           )}
           {shown === task.key && (
-            <div className="space-y-2">
+            <section aria-labelledby={`${id}-runs-title`} className="space-y-2">
+              <h3 id={`${id}-runs-title`} className="text-label">
+                {format(t.runs.title, { name: task.label })}
+              </h3>
               {runsError && (
                 <Alert variant="destructive" role="alert">
                   <AlertDescription>{runsError}</AlertDescription>
@@ -381,7 +406,7 @@ export function AppStackTasks({
                   ))}
                 </ol>
               )}
-            </div>
+            </section>
           )}
         </div>
       ) : null,

@@ -4223,6 +4223,7 @@ x-hp-ingress:
         resources: "Resources",
         history: "History",
         danger: "Danger zone",
+        dangerHint: "Deleting an application cannot be undone.",
       },
     },
     components: {
@@ -4496,6 +4497,7 @@ x-hp-ingress:
         // Before the page is mounted in the browser the reader's zone is not known: the UTC hour alone (#108).
         dailyUtc: "It runs by itself every day at {utc} UTC.",
         weeklyUtc: "It runs by itself every {day} at {utc} UTC.",
+        title: "Schedule of “{name}”",
         change: "Change when it runs",
         frequency: "When it runs by itself",
         option: { never: "Never", hourly: "Every hour", daily: "Every day", weekly: "Every week" },
@@ -4538,6 +4540,7 @@ x-hp-ingress:
       },
       trigger: { manual: "started by hand", schedule: "scheduled" },
       runs: {
+        title: "Runs of “{name}”",
         show: "Show the last runs",
         hide: "Hide the runs",
         loading: "Loading the runs…",

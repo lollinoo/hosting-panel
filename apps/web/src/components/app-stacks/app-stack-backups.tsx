@@ -338,7 +338,12 @@ export function AppStackBackups({
                     <TableCell className="w-12 text-right">
                       {b.restorable && (
                         <RowActions label={format(t.actionsFor, { date: timeText(b.startedAt) })}>
-                          <RowActionsItem icon={ACTION_ICON.restore} disabled={restoreBlock !== null} onSelect={() => show(b.id)}>
+                          <RowActionsItem
+                            icon={ACTION_ICON.restore}
+                            disabled={restoreBlock !== null}
+                            aria-describedby={restoreBlock !== null ? "app-backup-block" : undefined}
+                            onSelect={() => show(b.id)}
+                          >
                             {t.restore}
                           </RowActionsItem>
                         </RowActions>

@@ -4254,6 +4254,7 @@ x-hp-ingress:
         resources: "Risorse",
         history: "Storico",
         danger: "Zona pericolosa",
+        dangerHint: "L'eliminazione di un'applicazione non si può annullare.",
       },
     },
     components: {
@@ -4527,6 +4528,7 @@ x-hp-ingress:
         // Prima che la pagina sia nel browser il fuso di chi legge non è noto: solo l'ora UTC (#108).
         dailyUtc: "Parte da sola ogni giorno alle {utc} UTC.",
         weeklyUtc: "Parte da sola ogni {day} alle {utc} UTC.",
+        title: "Pianificazione di «{name}»",
         change: "Cambia quando parte",
         frequency: "Quando parte da sola",
         option: { never: "Mai", hourly: "Ogni ora", daily: "Ogni giorno", weekly: "Ogni settimana" },
@@ -4569,6 +4571,7 @@ x-hp-ingress:
       },
       trigger: { manual: "avviata a mano", schedule: "programmata" },
       runs: {
+        title: "Esecuzioni di «{name}»",
         show: "Mostra le ultime esecuzioni",
         hide: "Nascondi le esecuzioni",
         loading: "Caricamento delle esecuzioni…",
