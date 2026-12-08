@@ -78,7 +78,6 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
   return (
     <>
       <div className="space-y-4 p-5">
-      <p className="text-caption text-muted">{t.introMore}</p>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -86,9 +85,9 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
           if (address.trim()) setConfirming(true);
         }}>
         <FieldRow>
-          <FieldRowField label={t.address} htmlFor="firewall-block-address">
+          <FieldRowField label={t.address} htmlFor="firewall-block-address" help={t.introMore} helpId="firewall-block-address-hint">
             <Input id="firewall-block-address" name="address" value={address} onChange={(e) => setAddress(e.target.value)}
-              maxLength={FIREWALL_ADDRESS_MAX} required disabled={disabled} autoComplete="off" spellCheck={false} />
+              maxLength={FIREWALL_ADDRESS_MAX} required disabled={disabled} autoComplete="off" spellCheck={false} aria-describedby="firewall-block-address-hint" />
           </FieldRowField>
           <FieldRowField label={format(t.note, { max: FIREWALL_NOTE_MAX })} htmlFor="firewall-block-note" help={t.noteHint} helpId="firewall-block-note-hint">
             <Input id="firewall-block-note" name="note" value={note} onChange={(e) => setNote(e.target.value)}
