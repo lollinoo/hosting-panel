@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   appStackTaskPrintedButNotKept,
@@ -13,7 +13,12 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import type { Tone } from "@/components/ui/status-pill";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Label } from "@/components/ui/label";
 import { formatTime, useReaderZone, zoneShown } from "@/components/shared/local-time";
 import { format, type Messages } from "@/i18n";
@@ -23,7 +28,6 @@ import { appStackReadRefusalText, appStackRefusalText, wasReplay } from "./app-s
 
 type Frequency = AppStackTaskSchedule["frequency"];
 const FREQUENCIES: readonly Frequency[] = ["never", "hourly", "daily", "weekly"];
-const SELECT = "flex h-9 rounded-md border border-input bg-transparent px-3 text-sm";
 /** The tone of a run: waiting and running are work in progress; a run whose answer was lost is unknown, so a warning. */
 export const RUN_STATUS_TONE: Readonly<Record<AppStackTaskRunDto["status"], Tone>> = {
   succeeded: "ok",
@@ -213,182 +217,211 @@ export function AppStackTasks({
     }
   }
 
+  const colSpan = 4;
   return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">{t.intro}</p>
-      <ul className="divide-y rounded-md border text-sm">
-        {tasks.map((task) => {
-          const id = `app-task-${task.key}`;
-          const last = task.lastRun;
-          // Busy because of a run of its own, queued or running, is already told by its status: no second sentence.
-          const own = last?.status === "queued" || last?.status === "running";
-          const offReason = run.reason === null || (run.reason === "busy" && own) ? null : t.runOff[run.reason];
-          return (
-            <li key={task.key} className="space-y-2 p-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="space-y-1">
-                  <h3 className="font-medium">{task.label}</h3>
-                  {task.description !== "" && <p className="text-muted-foreground">{task.description}</p>}
-                </div>
-                {canControl && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy || !run.allowed}
-                    aria-describedby={offReason === null ? undefined : `${id}-run-off`}
-                    onClick={() => runNow(task.key)}
-                  >
-                    {t.runNow}
-                  </Button>
-                )}
-              </div>
-              {canControl && offReason !== null && (
-                <p id={`${id}-run-off`} className="text-muted-foreground">
-                  {offReason}
-                </p>
-              )}
-              <p>{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
-              {task.nextRunAt && <p className="text-muted-foreground">{format(t.next, { date: when(task.nextRunAt) })}</p>}
-              {task.skipped && (
-                <p className="text-muted-foreground">
-                  {format(task.skipped.pending && task.skipped.reason !== "missed" ? t.waiting[task.skipped.reason] : t.skipped[task.skipped.reason], {
-                    date: when(task.skipped.at),
-                  })}
-                </p>
-              )}
-              {last === null ? (
-                <p className="text-muted-foreground">{t.never}</p>
-              ) : (
-                <p className="flex flex-wrap items-center gap-2">
-                  <Badge variant={RUN_STATUS_TONE[last.status]}>{t.status[last.status]}</Badge>
-                  <span className="text-muted-foreground">
-                    {format(t.last, { status: t.trigger[last.trigger], date: when(last.endedAt ?? last.startedAt ?? last.requestedAt) })}
-                  </span>
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {canControl && (
-                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => (editing === task.key ? setEditing(null) : edit(task))}>
-                    {t.schedule.change}
-                  </Button>
-                )}
-                <Button type="button" variant="outline" size="sm" aria-expanded={shown === task.key} onClick={() => toggleRuns(task.key)}>
-                  {shown === task.key ? t.runs.hide : t.runs.show}
-                </Button>
-              </div>
-              {canControl && editing === task.key && (
-                <form onSubmit={(e) => save(e, task.key)} className="flex flex-wrap items-end gap-2">
-                  <div className="space-y-1">
-                    <Label htmlFor={`${id}-frequency`}>{t.schedule.frequency}</Label>
-                    <select
-                      id={`${id}-frequency`}
-                      value={draft.frequency}
-                      onChange={(e) => setDraft({ ...draft, frequency: e.target.value as Frequency })}
-                      className={SELECT}
-                    >
-                      {FREQUENCIES.map((f) => (
-                        <option key={f} value={f}>
-                          {t.schedule.option[f]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {draft.frequency === "weekly" && (
+    <Panel title={m.apps.detail.section.tasks} description={t.intro}>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t.colTask}</TableHead>
+            <TableHead className="hidden sm:table-cell">{t.colSchedule}</TableHead>
+            <TableHead>{t.colLast}</TableHead>
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {tasks.map((task) => {
+            const id = `app-task-${task.key}`;
+            const last = task.lastRun;
+            // Busy because of a run of its own, queued or running, is already told by its status: no second sentence.
+            const own = last?.status === "queued" || last?.status === "running";
+            const offReason = run.reason === null || (run.reason === "busy" && own) ? null : t.runOff[run.reason];
+            const open = (canControl && editing === task.key) || shown === task.key;
+            return (
+              <Fragment key={task.key}>
+                <TableRow className={open ? "border-b-0" : undefined}>
+                  <TableCell>
                     <div className="space-y-1">
-                      <Label htmlFor={`${id}-weekday`}>{t.schedule.weekday}</Label>
-                      <select
-                        id={`${id}-weekday`}
-                        value={draft.weekday}
-                        onChange={(e) => setDraft({ ...draft, weekday: Number(e.target.value) })}
-                        className={SELECT}
-                      >
-                        {WEEKDAYS.map((day) => (
-                          <option key={day} value={day}>
-                            {weekdayName(m, day)}
-                          </option>
-                        ))}
-                      </select>
+                      <h3 className="font-medium">{task.label}</h3>
+                      {task.description !== "" && <p className="text-muted">{task.description}</p>}
+                      {canControl && offReason !== null && (
+                        <p id={`${id}-run-off`} className="text-muted">
+                          {offReason}
+                        </p>
+                      )}
+                      <p className="text-muted sm:hidden">{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
                     </div>
-                  )}
-                  {(draft.frequency === "daily" || draft.frequency === "weekly") && (
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     <div className="space-y-1">
-                      <Label htmlFor={`${id}-hour`}>{t.schedule.hour}</Label>
-                      <select
-                        id={`${id}-hour`}
-                        value={draft.hourUtc}
-                        onChange={(e) => setDraft({ ...draft, hourUtc: Number(e.target.value) })}
-                        className={SELECT}
-                      >
-                        {Array.from({ length: 24 }, (_, h) => (
-                          <option key={h} value={h}>
-                            {hourOptionText(t.schedule, h, locale, mounted)}
-                          </option>
-                        ))}
-                      </select>
+                      <p>{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
+                      {task.nextRunAt && <p className="text-muted">{format(t.next, { date: when(task.nextRunAt) })}</p>}
+                      {task.skipped && (
+                        <p className="text-muted">
+                          {format(task.skipped.pending && task.skipped.reason !== "missed" ? t.waiting[task.skipped.reason] : t.skipped[task.skipped.reason], {
+                            date: when(task.skipped.at),
+                          })}
+                        </p>
+                      )}
                     </div>
-                  )}
-                  <Button type="submit" disabled={busy}>
-                    {t.schedule.save}
-                  </Button>
-                  <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>
-                    {m.apps.actions.cancel}
-                  </Button>
-                </form>
-              )}
-              {shown === task.key && (
-                <div className="space-y-2">
-                  {runsError && (
-                    <Alert variant="destructive" role="alert">
-                      <AlertDescription>{runsError}</AlertDescription>
-                    </Alert>
-                  )}
-                  {runs === null && !runsError && (
-                    <p role="status" className="text-muted-foreground">
-                      {t.runs.loading}
-                    </p>
-                  )}
-                  {runs !== null && runs.length === 0 && <p className="text-muted-foreground">{t.runs.empty}</p>}
-                  {runs !== null && runs.length > 0 && (
-                    <ol className="space-y-2">
-                      {runs.map((run) => (
-                        <li key={run.id} className="space-y-1 rounded-md border p-2">
-                          <p className="flex flex-wrap items-center gap-2">
-                            <Badge variant={RUN_STATUS_TONE[run.status]}>{t.status[run.status]}</Badge>
-                            <time dateTime={run.requestedAt}>{when(run.requestedAt)}</time>
-                            <span className="text-muted-foreground">{t.trigger[run.trigger]}</span>
-                          </p>
-                          {run.problem && <p>{t.problem[run.problem]}</p>}
-                          {appStackTaskPrintedButNotKept(run) ? (
-                            <p className="text-muted-foreground">{t.runs.notKept}</p>
-                          ) : run.output !== "" ? (
-                            <>
-                              <p className="text-muted-foreground">{t.runs.output}</p>
-                              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-2 p-2 font-mono text-xs">{run.output}</pre>
-                              {run.outputTruncated && <p className="text-xs text-muted-foreground">{t.runs.truncated}</p>}
-                            </>
-                          ) : (
-                            run.endedAt !== null && run.status !== "not_started" && <p className="text-muted-foreground">{t.runs.noOutput}</p>
-                          )}
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {notice && (
-        <p role="status" className="text-sm">
-          {notice}
-        </p>
+                  </TableCell>
+                  <TableCell>
+                    {last === null ? (
+                      <p className="text-muted">{t.never}</p>
+                    ) : (
+                      <div className="space-y-1">
+                        <Badge variant={RUN_STATUS_TONE[last.status]}>{t.status[last.status]}</Badge>
+                        <p className="text-muted tabular-nums">
+                          {format(t.last, { status: t.trigger[last.trigger], date: when(last.endedAt ?? last.startedAt ?? last.requestedAt) })}
+                        </p>
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="w-12 text-right">
+                    <RowActions label={format(t.actionsFor, { name: task.label })}>
+                      {canControl && (
+                        <RowActionsItem icon={ACTION_ICON.start} disabled={busy || !run.allowed} onSelect={() => void runNow(task.key)}>
+                          {t.runNow}
+                        </RowActionsItem>
+                      )}
+                      {canControl && (
+                        <RowActionsItem icon={ACTION_ICON.edit} disabled={busy} onSelect={() => (editing === task.key ? setEditing(null) : edit(task))}>
+                          {t.schedule.change}
+                        </RowActionsItem>
+                      )}
+                      <RowActionsItem icon={ACTION_ICON.logs} onSelect={() => void toggleRuns(task.key)}>
+                        {shown === task.key ? t.runs.hide : t.runs.show}
+                      </RowActionsItem>
+                    </RowActions>
+                  </TableCell>
+                </TableRow>
+                {open && (
+                  <TableRow>
+                    <TableCell colSpan={colSpan}>
+                      <div className="space-y-3">
+                        {canControl && editing === task.key && (
+                          <form onSubmit={(e) => save(e, task.key)} className="flex flex-wrap items-end gap-3">
+                            <div className="space-y-1.5">
+                              <Label htmlFor={`${id}-frequency`}>{t.schedule.frequency}</Label>
+                              <NativeSelect
+                                id={`${id}-frequency`}
+                                value={draft.frequency}
+                                onChange={(e) => setDraft({ ...draft, frequency: e.target.value as Frequency })}
+                              >
+                                {FREQUENCIES.map((f) => (
+                                  <option key={f} value={f}>
+                                    {t.schedule.option[f]}
+                                  </option>
+                                ))}
+                              </NativeSelect>
+                            </div>
+                            {draft.frequency === "weekly" && (
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`${id}-weekday`}>{t.schedule.weekday}</Label>
+                                <NativeSelect
+                                  id={`${id}-weekday`}
+                                  value={draft.weekday}
+                                  onChange={(e) => setDraft({ ...draft, weekday: Number(e.target.value) })}
+                                >
+                                  {WEEKDAYS.map((day) => (
+                                    <option key={day} value={day}>
+                                      {weekdayName(m, day)}
+                                    </option>
+                                  ))}
+                                </NativeSelect>
+                              </div>
+                            )}
+                            {(draft.frequency === "daily" || draft.frequency === "weekly") && (
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`${id}-hour`}>{t.schedule.hour}</Label>
+                                <NativeSelect
+                                  id={`${id}-hour`}
+                                  value={draft.hourUtc}
+                                  onChange={(e) => setDraft({ ...draft, hourUtc: Number(e.target.value) })}
+                                >
+                                  {Array.from({ length: 24 }, (_, h) => (
+                                    <option key={h} value={h}>
+                                      {hourOptionText(t.schedule, h, locale, mounted)}
+                                    </option>
+                                  ))}
+                                </NativeSelect>
+                              </div>
+                            )}
+                            <Button type="submit" disabled={busy}>
+                              {t.schedule.save}
+                            </Button>
+                            <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>
+                              {m.apps.actions.cancel}
+                            </Button>
+                          </form>
+                        )}
+                        {shown === task.key && (
+                          <div className="space-y-2">
+                            {runsError && (
+                              <Alert variant="destructive" role="alert">
+                                <AlertDescription>{runsError}</AlertDescription>
+                              </Alert>
+                            )}
+                            {runs === null && !runsError && (
+                              <p role="status" className="text-muted">
+                                {t.runs.loading}
+                              </p>
+                            )}
+                            {runs !== null && runs.length === 0 && <p className="text-muted">{t.runs.empty}</p>}
+                            {runs !== null && runs.length > 0 && (
+                              <ol className="space-y-2">
+                                {runs.map((run) => (
+                                  <li key={run.id} className="space-y-1 rounded-md border p-2">
+                                    <p className="flex flex-wrap items-center gap-2">
+                                      <Badge variant={RUN_STATUS_TONE[run.status]}>{t.status[run.status]}</Badge>
+                                      <time dateTime={run.requestedAt} className="tabular-nums">
+                                        {when(run.requestedAt)}
+                                      </time>
+                                      <span className="text-muted">{t.trigger[run.trigger]}</span>
+                                    </p>
+                                    {run.problem && <p>{t.problem[run.problem]}</p>}
+                                    {appStackTaskPrintedButNotKept(run) ? (
+                                      <p className="text-muted">{t.runs.notKept}</p>
+                                    ) : run.output !== "" ? (
+                                      <>
+                                        <p className="text-muted">{t.runs.output}</p>
+                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-2 p-2 font-mono text-caption">{run.output}</pre>
+                                        {run.outputTruncated && <p className="text-caption text-muted">{t.runs.truncated}</p>}
+                                      </>
+                                    ) : (
+                                      run.endedAt !== null && run.status !== "not_started" && <p className="text-muted">{t.runs.noOutput}</p>
+                                    )}
+                                  </li>
+                                ))}
+                              </ol>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
+            );
+          })}
+        </TableBody>
+      </Table>
+      {(notice || error) && (
+        <div className="space-y-2 border-t border-border-soft px-5 py-3">
+          {notice && (
+            <p role="status" className="text-body">
+              {notice}
+            </p>
+          )}
+          {error && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+        </div>
       )}
-      {error && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-    </div>
+    </Panel>
   );
 }

@@ -14,7 +14,11 @@ import {
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Tone } from "@/components/ui/status-pill";
 import { LocalTime, useTimeText } from "@/components/shared/local-time";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -33,7 +37,9 @@ export const APP_STACK_BACKUP_STATUS_TONE: Readonly<Record<AppStackBackupDto["st
   failed: "down",
 };
 
-const muted = "text-sm text-muted-foreground";
+const muted = "text-body text-muted";
+/** The padding of a panel body that holds text rather than a table. */
+const BODY = "px-5 py-4";
 
 /** The night of a skip is a day of the run, not a moment: the same date in every zone, with no time. */
 export function appStackBackupNightText(night: string, locale: string): string {
@@ -140,9 +146,12 @@ export function AppStackBackups({
     for (const name of Object.keys(keys.current)) delete keys.current[name];
   }, [status, progress]);
 
-  if (backups === null) return <p className={muted}>{m.apps.detail.sectionError}</p>;
+  const title = m.apps.detail.section.backups;
+  if (backups === null) return <Panel title={title}><p className={`${BODY} ${muted}`}>{m.apps.detail.sectionError}</p></Panel>;
   // Nothing to list and nothing to offer: one sentence says why.
-  if (backups.unavailableReason !== null && backups.backups.length === 0) return <p className={muted}>{t.unavailable[backups.unavailableReason]}</p>;
+  if (backups.unavailableReason !== null && backups.backups.length === 0) {
+    return <Panel title={title}><p className={`${BODY} ${muted}`}>{t.unavailable[backups.unavailableReason]}</p></Panel>;
+  }
 
   const when = (iso: string) => <LocalTime iso={iso} locale={locale} />;
   // A database's own page never says it: its data are in its own backups.
@@ -218,111 +227,133 @@ export function AppStackBackups({
     </Alert>
   );
 
+  const withMenu = backups.backups.some((b) => b.restorable);
   return (
-    <div className="space-y-3">
-      <p className={muted}>{`${t.intro}${otherData}`}</p>
-      <p className={muted}>{database ? t.stopNoteDatabase : t.stopNote}</p>
-      <div className="space-y-2">
+    <Panel
+      title={title}
+      actions={
         <Button type="button" disabled={block !== null} aria-describedby={block !== null ? "app-backup-block" : undefined} onClick={() => show(null)}>
+          <ACTION_ICON.backup aria-hidden />
           {t.create}
         </Button>
+      }
+    >
+      <div className={`space-y-3 ${BODY}`}>
+        <p className={muted}>{`${t.intro}${otherData}`}</p>
+        <p className={muted}>{database ? t.stopNoteDatabase : t.stopNote}</p>
         {line !== null && (
           <p id="app-backup-block" className={muted}>
             {line}
           </p>
         )}
         {notice !== null && (
-          <p role="status" className="text-sm">
+          <p role="status" className="text-body">
             {notice}
           </p>
         )}
-      </div>
-      {schedule !== null && (
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <input
-              id="app-backup-schedule"
-              type="checkbox"
-              checked={schedule.enabled}
-              disabled={!schedule.canChange || busy}
-              aria-describedby="app-backup-schedule-note"
-              onChange={(e) => void changeSchedule(e.target.checked)}
-            />
-            <Label htmlFor="app-backup-schedule">{t.schedule.label}</Label>
-          </div>
-          <p id="app-backup-schedule-note" className={muted}>
-            {schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
-          </p>
-          {!schedule.canChange && <p className={muted}>{t.schedule.notAllowed}</p>}
-          {schedule.lastSkip !== null && (
-            <p className={muted}>
-              {format(t.schedule.lastSkip, { night: appStackBackupNightText(schedule.lastSkip.night, locale), reason: t.schedule.skip[schedule.lastSkip.reason] })}
+        {schedule !== null && (
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <input
+                id="app-backup-schedule"
+                type="checkbox"
+                checked={schedule.enabled}
+                disabled={!schedule.canChange || busy}
+                aria-describedby="app-backup-schedule-note"
+                onChange={(e) => void changeSchedule(e.target.checked)}
+              />
+              <Label htmlFor="app-backup-schedule">{t.schedule.label}</Label>
+            </div>
+            <p id="app-backup-schedule-note" className={muted}>
+              {schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
             </p>
-          )}
-          {scheduleError && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{scheduleError}</AlertDescription>
-            </Alert>
-          )}
-        </div>
-      )}
-      {goBack && (
-        <Alert variant="warning" role="status">
-          <AlertDescription>{format(t.restoreFailedNote, { date: timeText(goBack.startedAt) })}</AlertDescription>
-        </Alert>
-      )}
-      {backups.backups.length === 0 ? (
-        <p className={muted}>{t.none}</p>
-      ) : (
-        <ul className="divide-y rounded-md border text-sm">
-          {backups.backups.map((b) => {
-            const good = b.copies.filter((c) => c.status === "succeeded").length;
-            const failedCopy = b.copies.find((c) => c.status === "failed");
-            return (
-              <li key={b.id} className="space-y-1 p-3">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="font-medium">{when(b.startedAt)}</span>
-                  <span>{t.kind[b.kind]}</span>
-                  <Badge variant={APP_STACK_BACKUP_STATUS_TONE[b.status]}>{t.status[b.status]}</Badge>
-                  {b.sizeBytes !== null && <span className="text-muted-foreground">{formatSize(b.sizeBytes, locale)}</span>}
-                  {b.restorable && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="ml-auto"
-                      disabled={restoreBlock !== null}
-                      aria-describedby={restoreBlock !== null ? "app-backup-block" : undefined}
-                      aria-label={format(t.restoreNamed, { date: timeText(b.startedAt) })}
-                      onClick={() => show(b.id)}
-                    >
-                      {t.restore}
-                    </Button>
+            {!schedule.canChange && <p className={muted}>{t.schedule.notAllowed}</p>}
+            {schedule.lastSkip !== null && (
+              <p className={muted}>
+                {format(t.schedule.lastSkip, { night: appStackBackupNightText(schedule.lastSkip.night, locale), reason: t.schedule.skip[schedule.lastSkip.reason] })}
+              </p>
+            )}
+            {scheduleError && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{scheduleError}</AlertDescription>
+              </Alert>
+            )}
+          </div>
+        )}
+        {goBack && (
+          <Alert variant="warning" role="status">
+            <AlertDescription>{format(t.restoreFailedNote, { date: timeText(goBack.startedAt) })}</AlertDescription>
+          </Alert>
+        )}
+        {backups.backups.length === 0 && <p className={muted}>{t.none}</p>}
+      </div>
+      {backups.backups.length > 0 && (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-right">{t.colWhen}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t.colKind}</TableHead>
+              <TableHead>{t.colStatus}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{t.colSize}</TableHead>
+              {withMenu && (
+                <TableHead className="w-12 text-right">
+                  <span className="sr-only">{t.colActions}</span>
+                </TableHead>
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {backups.backups.map((b) => {
+              const good = b.copies.filter((c) => c.status === "succeeded").length;
+              const failedCopy = b.copies.find((c) => c.status === "failed");
+              return (
+                <TableRow key={b.id}>
+                  <TableCell className="text-right tabular-nums">
+                    <span className="font-medium">{when(b.startedAt)}</span>
+                    <span className="block text-muted sm:hidden">{t.kind[b.kind]}</span>
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell">{t.kind[b.kind]}</TableCell>
+                  <TableCell>
+                    <div className="space-y-1">
+                      <Badge variant={APP_STACK_BACKUP_STATUS_TONE[b.status]}>{t.status[b.status]}</Badge>
+                      {b.copies.length > 1 && <p className="text-muted">{format(t.copies, { good, total: b.copies.length })}</p>}
+                      {b.incompleteData && <p className="text-muted">{t.incompleteNote}</p>}
+                      {b.status === "failed" && <p className="text-down">{appStackBackupProblemText(m, b.problem)}</p>}
+                      {b.status === "partial" && (
+                        <p className="text-muted">
+                          {t.partialNote} {appStackBackupProblemText(m, failedCopy?.problem ?? b.problem)}
+                        </p>
+                      )}
+                      {b.restore && (
+                        <p className={b.restore.status === "failed" ? "text-down" : "text-muted"}>
+                          {t.lastRestore[b.restore.status]}
+                          {b.restore.at && <> · {when(b.restore.at)}</>}
+                        </p>
+                      )}
+                      {b.restore?.status === "failed" && <p className="text-muted">{appStackBackupProblemText(m, b.restore.problem)}</p>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">{b.sizeBytes !== null && formatSize(b.sizeBytes, locale)}</TableCell>
+                  {withMenu && (
+                    <TableCell className="w-12 text-right">
+                      {b.restorable && (
+                        <RowActions label={format(t.actionsFor, { date: timeText(b.startedAt) })}>
+                          <RowActionsItem icon={ACTION_ICON.restore} disabled={restoreBlock !== null} onSelect={() => show(b.id)}>
+                            {t.restore}
+                          </RowActionsItem>
+                        </RowActions>
+                      )}
+                    </TableCell>
                   )}
-                </div>
-                {b.copies.length > 1 && <p className="text-muted-foreground">{format(t.copies, { good, total: b.copies.length })}</p>}
-                {b.incompleteData && <p className="text-muted-foreground">{t.incompleteNote}</p>}
-                {b.status === "failed" && <p className="text-destructive">{appStackBackupProblemText(m, b.problem)}</p>}
-                {b.status === "partial" && (
-                  <p className="text-muted-foreground">
-                    {t.partialNote} {appStackBackupProblemText(m, failedCopy?.problem ?? b.problem)}
-                  </p>
-                )}
-                {b.restore && (
-                  <p className={b.restore.status === "failed" ? "text-destructive" : "text-muted-foreground"}>
-                    {t.lastRestore[b.restore.status]}
-                    {b.restore.at && <> · {when(b.restore.at)}</>}
-                  </p>
-                )}
-                {b.restore?.status === "failed" && <p className="text-muted-foreground">{appStackBackupProblemText(m, b.restore.problem)}</p>}
-              </li>
-            );
-          })}
-        </ul>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
       )}
-      <p className={muted}>{format(t.keptNote, { kept: MANUAL_BACKUPS_KEPT, safety: APP_STACK_PRE_RESTORE_BACKUPS_KEPT })}</p>
+      <p className={`border-t border-border-soft ${BODY} ${muted}`}>{format(t.keptNote, { kept: MANUAL_BACKUPS_KEPT, safety: APP_STACK_PRE_RESTORE_BACKUPS_KEPT })}</p>
       <Dialog open={creating} onOpenChange={(o) => !o && close()}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <form onSubmit={create} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{t.createTitle}</DialogTitle>
@@ -341,7 +372,7 @@ export function AppStackBackups({
         </DialogContent>
       </Dialog>
       <Dialog open={source !== undefined} onOpenChange={(o) => !o && close()}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           {source && (
             <form onSubmit={restore} className="space-y-4">
               <DialogHeader>
@@ -371,6 +402,6 @@ export function AppStackBackups({
           )}
         </DialogContent>
       </Dialog>
-    </div>
+    </Panel>
   );
 }

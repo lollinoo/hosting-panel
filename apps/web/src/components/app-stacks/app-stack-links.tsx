@@ -13,10 +13,15 @@ import {
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { Facts, type Fact } from "@/components/ui/facts";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
+import { NativeSelect } from "@/components/ui/native-select";
+import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Tone } from "@/components/ui/status-pill";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
@@ -31,8 +36,23 @@ const tone = (s: AppStackLinkDto["state"]): Tone => (s === "active" ? "ok" : "bu
  * names them, the database and the user to use, each with a button that copies it (#68). The password is never here: it
  * is the one the customer set at the install, and the panel cannot show it.
  */
+function connectionFacts(connection: AppStackLinkConnectionDto, t: Messages["apps"]["links"]): Fact[] {
+  const value = (v: string | number, copy: boolean, label: string) => (
+    <span className="flex flex-wrap items-center gap-2 text-body font-normal">
+      <code className="select-all font-mono">{v}</code>
+      {copy && <CopyValue value={String(v)} label={label} />}
+    </span>
+  );
+  return [
+    { label: t.host, value: value(connection.host, false, t.host) },
+    { label: t.port, value: value(connection.port, false, t.port) },
+    ...(connection.database === null ? [] : [{ label: t.database, value: value(connection.database, true, t.database) }]),
+    ...(connection.user === null ? [] : [{ label: t.user, value: value(connection.user, true, t.user) }]),
+  ];
+}
+
 function Address({ connection, t, owner }: { connection: AppStackLinkConnectionDto | null; t: Messages["apps"]["links"]; owner?: string }) {
-  if (connection === null) return <p className="text-muted-foreground">{t.noAddress}</p>;
+  if (connection === null) return <p className="text-muted">{t.noAddress}</p>;
   const names = [
     { label: t.database, value: connection.database },
     { label: t.user, value: connection.user },
@@ -40,13 +60,13 @@ function Address({ connection, t, owner }: { connection: AppStackLinkConnectionD
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-1">
       <div className="flex gap-2">
-        <dt className="text-muted-foreground">{t.host}</dt>
+        <dt className="text-muted">{t.host}</dt>
         <dd>
           <code className="select-all font-mono">{connection.host}</code>
         </dd>
       </div>
       <div className="flex gap-2">
-        <dt className="text-muted-foreground">{t.port}</dt>
+        <dt className="text-muted">{t.port}</dt>
         <dd>
           <code className="select-all font-mono">{connection.port}</code>
         </dd>
@@ -54,7 +74,7 @@ function Address({ connection, t, owner }: { connection: AppStackLinkConnectionD
       {names.map(({ label, value }) =>
         value === null ? null : (
           <div key={label} className="flex flex-wrap items-center gap-2">
-            <dt className="text-muted-foreground">{label}</dt>
+            <dt className="text-muted">{label}</dt>
             <dd className="flex flex-wrap items-center gap-2">
               <code className="select-all font-mono">{value}</code>
               <CopyValue value={value} label={label} owner={owner} />
@@ -100,7 +120,7 @@ export function AppStackLinks({
   }, [initial]);
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/links`;
 
-  if (initial === null || data === null) return <p className="text-sm text-muted-foreground">{m.apps.detail.sectionError}</p>;
+  if (initial === null || data === null) return <p className="px-5 py-4 text-body text-muted">{m.apps.detail.sectionError}</p>;
 
   const { links, candidates } = data;
   const isDatabase = data.role === "database";
@@ -145,105 +165,128 @@ export function AppStackLinks({
     setRemoving(null);
   }
 
+  const withMenu = canUpdate && links.some((l) => l.state !== "removing");
   const rows = (
-    <ul className="divide-y rounded-md border text-sm">
-      {links.map((l) => (
-        <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-          <div className="space-y-1">
-            <p className="font-medium">
-              <Link href={appHref("stack", isDatabase ? l.applicationStackId : l.databaseStackId)} className="underline-offset-4 hover:underline">
-                {isDatabase ? l.applicationName : l.databaseName}
-              </Link>
-            </p>
-            {!isDatabase && (
-              <>
-                <p className="text-muted-foreground">{l.databaseKind}</p>
-                <Address connection={l.connection} t={t} owner={l.databaseName} />
-              </>
-            )}
-            <Badge variant={tone(l.state)}>{t.state[l.state]}</Badge>
-          </div>
-          {canUpdate && l.state !== "removing" && (
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(l.id)}>
-              {t.disconnect}
-            </Button>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>{isDatabase ? t.colApplication : t.colName}</TableHead>
+          <TableHead>{t.colState}</TableHead>
+          {withMenu && (
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
           )}
-        </li>
-      ))}
-    </ul>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {links.map((l) => (
+          <TableRow key={l.id}>
+            <TableCell>
+              <div className="space-y-1">
+                <p className="font-medium">
+                  <Link href={appHref("stack", isDatabase ? l.applicationStackId : l.databaseStackId)} className="underline-offset-4 hover:underline">
+                    {isDatabase ? l.applicationName : l.databaseName}
+                  </Link>
+                </p>
+                {!isDatabase && (
+                  <>
+                    <p className="text-muted">{l.databaseKind}</p>
+                    <Address connection={l.connection} t={t} owner={l.databaseName} />
+                  </>
+                )}
+              </div>
+            </TableCell>
+            <TableCell>
+              <Badge variant={tone(l.state)}>{t.state[l.state]}</Badge>
+            </TableCell>
+            {withMenu && (
+              <TableCell className="w-12 text-right">
+                {l.state !== "removing" && (
+                  <RowActions label={format(t.actionsFor, { name: isDatabase ? l.applicationName : l.databaseName })}>
+                    <RowActionsItem icon={ACTION_ICON.unlink} tone="destructive" disabled={busy} onSelect={() => setRemoving(l.id)}>
+                      {t.disconnect}
+                    </RowActionsItem>
+                  </RowActions>
+                )}
+              </TableCell>
+            )}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
+  const note = "px-5 py-3 text-body text-muted";
 
   return (
-    <div className="space-y-3">
+    <div className="divide-y divide-border-soft">
       {isDatabase ? (
         <>
-          <div className="space-y-2 text-sm">
-            <h3 className="font-medium">{t.addressTitle}</h3>
+          <div className="space-y-2 py-1">
+            <h3 className="px-5 pt-3 text-body font-medium">{t.addressTitle}</h3>
             {data.connection === null ? (
-              <p className="text-muted-foreground">{t.notLinkable}</p>
+              <p className={note}>{t.notLinkable}</p>
             ) : (
               <>
-                <Address connection={data.connection} t={t} />
-                <p className="text-muted-foreground">{data.connection.database === null && data.connection.user === null ? t.addressHintNoNames : t.addressHint}</p>
+                <Facts items={connectionFacts(data.connection, t)} />
+                <p className={note}>{data.connection.database === null && data.connection.user === null ? t.addressHintNoNames : t.addressHint}</p>
               </>
             )}
           </div>
-          <div className="space-y-2">
-            <h3 className="text-sm font-medium">{t.usedByTitle}</h3>
-            {links.length === 0 ? <p className="text-sm text-muted-foreground">{t.usedByNone}</p> : rows}
-            {canUpdate && <p className="text-sm text-muted-foreground">{t.usedByHint}</p>}
+          <div className="space-y-2 pt-3">
+            <h3 className="px-5 text-body font-medium">{t.usedByTitle}</h3>
+            {links.length === 0 ? <p className={note}>{t.usedByNone}</p> : rows}
+            {canUpdate && <p className={note}>{t.usedByHint}</p>}
           </div>
         </>
       ) : (
         <>
-          {links.length === 0 ? <p className="text-sm text-muted-foreground">{t.none}</p> : rows}
+          {links.length === 0 ? <p className={note}>{t.none}</p> : rows}
           {!canUpdate ? null : links.length >= data.limit ? (
-            <p className="text-sm text-muted-foreground">{format(t.limit, { n: data.limit })}</p>
+            <p className={note}>{format(t.limit, { n: data.limit })}</p>
           ) : candidates.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
+            <p className={note}>
               {t.noCandidates}{" "}
               <Link href="/apps/new" className="underline">
                 {t.catalog}
               </Link>
             </p>
           ) : (
-            <form onSubmit={connect} className="flex flex-wrap items-end gap-2">
-              <div className="space-y-1">
-                <Label htmlFor="app-link-database">{t.choose}</Label>
-                <select
-                  id="app-link-database"
-                  value={chosen}
-                  onChange={(e) => setChoice(e.target.value)}
-                  disabled={busy}
-                  aria-describedby="app-link-hint"
-                  className="flex h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-                >
-                  {candidates.map((c) => (
-                    <option key={c.stackId} value={c.stackId}>
-                      {format(t.candidate, { name: c.name, kind: c.kind })}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <Button type="submit" disabled={busy}>
-                {t.connect}
-              </Button>
+            <form onSubmit={connect} className="px-5 py-4">
+              <FieldRow columns="minmax(0,24rem) auto">
+                <FieldRowField label={t.choose} htmlFor="app-link-database">
+                  <NativeSelect id="app-link-database" value={chosen} onChange={(e) => setChoice(e.target.value)} disabled={busy} aria-describedby="app-link-hint">
+                    {candidates.map((c) => (
+                      <option key={c.stackId} value={c.stackId}>
+                        {format(t.candidate, { name: c.name, kind: c.kind })}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </FieldRowField>
+                <FieldRowActions>
+                  <Button type="submit" disabled={busy}>
+                    {t.connect}
+                  </Button>
+                </FieldRowActions>
+              </FieldRow>
             </form>
           )}
-          <p id="app-link-hint" className="text-sm text-muted-foreground">
+          <p id="app-link-hint" className={note}>
             {t.connectHint}
           </p>
         </>
       )}
-      {links.some((l) => l.state === "pending") && <p className="text-sm text-muted-foreground">{t.pendingHint}</p>}
+      {links.some((l) => l.state === "pending") && <p className={note}>{t.pendingHint}</p>}
       {error && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+        <div className="px-5 py-3">
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        </div>
       )}
       {canUpdate && (
         <Dialog open={confirming !== undefined} onOpenChange={(o) => !o && !busy && setRemoving(null)}>
-          <DialogContent>
+          <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
             <DialogHeader>
               <DialogTitle>{t.disconnectTitle}</DialogTitle>
               <DialogDescription>

@@ -10,7 +10,11 @@ import {
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { LocalTime } from "@/components/shared/local-time";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -93,42 +97,64 @@ export function AppStackSecrets({
     else setError(appStackRefusalText(m, sent.code, sent.reason));
   }
 
+  const withMenu = canUpdate;
   return (
-    <div className="space-y-3">
-      <h3 className="text-base font-semibold">{t.title}</h3>
-      <ul className="divide-y rounded-md border text-sm">
-        {secrets.map((s) => (
-          <li key={s.key} className="flex flex-wrap items-center justify-between gap-2 p-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">{s.label}</span>
-                <Badge variant={s.isSet ? "success" : "warning"}>{s.isSet ? t.set : t.unset}</Badge>
-                {s.required && <span className="text-muted-foreground">{t.required}</span>}
-              </div>
-              {s.forUpgradeVersion !== undefined && <p className="text-muted-foreground">{format(t.forUpgrade, { n: s.forUpgradeVersion })}</p>}
-              {(s.version !== null || s.setAt) && (
-                <p className="flex flex-wrap gap-x-3 text-muted-foreground">
-                  {s.version !== null && <span>{format(m.apps.catalog.version, { n: s.version })}</span>}
-                  {s.setAt && <LocalTime iso={s.setAt} locale={locale} />}
-                </p>
-              )}
-            </div>
-            {canUpdate && (
-              <Button type="button" variant="outline" size="sm" aria-label={format(t.replaceNamed, { label: s.label })} onClick={() => open(s.key)}>
-                {s.isSet ? t.replace : t.setNow}
-              </Button>
+    <Panel title={t.title}>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t.colName}</TableHead>
+            <TableHead>{t.colState}</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">{t.colChanged}</TableHead>
+            {withMenu && (
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.colActions}</span>
+              </TableHead>
             )}
-          </li>
-        ))}
-      </ul>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {secrets.map((s) => (
+            <TableRow key={s.key}>
+              <TableCell>
+                <div className="space-y-1">
+                  <span className="font-medium">{s.label}</span>
+                  {s.required && <span className="ml-2 text-muted">{t.required}</span>}
+                  {s.forUpgradeVersion !== undefined && <p className="text-muted">{format(t.forUpgrade, { n: s.forUpgradeVersion })}</p>}
+                </div>
+              </TableCell>
+              <TableCell>
+                <Badge variant={s.isSet ? "ok" : "warn"}>{s.isSet ? t.set : t.unset}</Badge>
+              </TableCell>
+              <TableCell className="hidden text-right tabular-nums sm:table-cell">
+                {(s.version !== null || s.setAt) && (
+                  <span className="inline-flex flex-wrap justify-end gap-x-3 text-muted">
+                    {s.version !== null && <span>{format(m.apps.catalog.version, { n: s.version })}</span>}
+                    {s.setAt && <LocalTime iso={s.setAt} locale={locale} />}
+                  </span>
+                )}
+              </TableCell>
+              {withMenu && (
+                <TableCell className="w-12 text-right">
+                  <RowActions label={format(t.actionsFor, { label: s.label })}>
+                    <RowActionsItem icon={ACTION_ICON.edit} onSelect={() => open(s.key)}>
+                      {s.isSet ? t.replace : t.setNow}
+                    </RowActionsItem>
+                  </RowActions>
+                </TableCell>
+              )}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
       {notice && (
-        <p role="status" className="text-sm">
+        <p role="status" className="border-t border-border-soft px-5 py-3 text-body">
           {notice}
         </p>
       )}
       {canUpdate && (
         <Dialog open={row !== undefined} onOpenChange={(o) => !o && !busy && setEditing(null)}>
-          <DialogContent>
+          <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
             {row && (
               <form onSubmit={submit} className="space-y-4">
                 <DialogHeader>
@@ -157,16 +183,16 @@ export function AppStackSecrets({
                       onSuggest={() => setFieldError(null)}
                     />
                   )}
-                  <p id="app-secret-value-note" className="text-sm text-muted-foreground">
+                  <p id="app-secret-value-note" className="text-body text-muted">
                     {t.writeOnly}
                   </p>
                   {database && (
-                    <p id="app-secret-database-note" className="text-sm text-muted-foreground">
+                    <p id="app-secret-database-note" className="text-body text-muted">
                       {t.databaseNote}
                     </p>
                   )}
                   {fieldError && (
-                    <p role="alert" className="text-sm text-destructive">
+                    <p role="alert" className="text-body text-down">
                       {fieldError}
                     </p>
                   )}
@@ -189,6 +215,6 @@ export function AppStackSecrets({
           </DialogContent>
         </Dialog>
       )}
-    </div>
+    </Panel>
   );
 }

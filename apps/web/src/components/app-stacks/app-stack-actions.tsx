@@ -11,9 +11,10 @@ import {
   type AppStackPlanDiffDto,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, type LucideIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -94,8 +95,9 @@ export function AppStackActions({
     return sent;
   }
 
-  const button = (action: QueuedAction, label: string, onClick: () => unknown) => (
+  const button = (action: QueuedAction, label: string, Icon: LucideIcon, onClick: () => unknown) => (
     <Button type="button" variant="outline" disabled={busy !== null || !stackActionEnabled(action, actions)} onClick={onClick}>
+      <Icon aria-hidden />
       {label}
     </Button>
   );
@@ -103,16 +105,16 @@ export function AppStackActions({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        {button("start", t.start, () => run("start", {}))}
-        {button("stop", t.stop, () => setStopping(true))}
-        {button("restart", t.restart, () => run("restart", {}))}
-        {button("deploy", status === "draft" ? t.install : t.reinstall, () => run("deploy", {}))}
-        {upgrade && button("upgrade", format(m.apps.upgrade.open, { n: upgrade.versionNumber }), () => setPlan("upgrade"))}
-        {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), () => setPlan("rollback"))}
+        {button("start", t.start, ACTION_ICON.start, () => run("start", {}))}
+        {button("stop", t.stop, ACTION_ICON.stop, () => setStopping(true))}
+        {button("restart", t.restart, ACTION_ICON.restart, () => run("restart", {}))}
+        {button("deploy", status === "draft" ? t.install : t.reinstall, ACTION_ICON.apply, () => run("deploy", {}))}
+        {upgrade && button("upgrade", format(m.apps.upgrade.open, { n: upgrade.versionNumber }), ACTION_ICON.update, () => setPlan("upgrade"))}
+        {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), ACTION_ICON.restore, () => setPlan("rollback"))}
       </div>
       <div aria-live="polite">
         {notice && (
-          <p role="status" className="text-sm">
+          <p role="status" className="text-body">
             {notice}
           </p>
         )}
@@ -272,7 +274,7 @@ function PlanDialog({
           {mode === "rollback" && <DialogDescription>{m.apps.rollback.body}</DialogDescription>}
         </DialogHeader>
         {(loading || (!diff && !error)) && (
-          <p role="status" className="text-sm text-muted-foreground">
+          <p role="status" className="text-body text-muted">
             {m.apps.upgrade.loading}
           </p>
         )}
@@ -284,8 +286,8 @@ function PlanDialog({
         {diff && !loading && <PlanDiff diff={diff} m={m} mode={mode} />}
         {asked.length > 0 && (
           <fieldset className="space-y-3">
-            <legend className="text-sm font-medium">{m.apps.upgrade.secretsTitle}</legend>
-            <p className="text-sm text-muted-foreground">{m.apps.upgrade.secretsHint}</p>
+            <legend className="text-body font-medium">{m.apps.upgrade.secretsTitle}</legend>
+            <p className="text-body text-muted">{m.apps.upgrade.secretsHint}</p>
             {asked.map((wanted) => {
               const id = `app-upgrade-secret-${wanted.key}`;
               const fieldError = fieldErrors[wanted.key];
@@ -293,7 +295,7 @@ function PlanDialog({
                 <div key={wanted.key} className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Label htmlFor={id}>{wanted.label}</Label>
-                    <span className="text-sm text-muted-foreground">{m.apps.secrets.required}</span>
+                    <span className="text-body text-muted">{m.apps.secrets.required}</span>
                   </div>
                   <Input
                     id={id}
@@ -310,11 +312,11 @@ function PlanDialog({
                     aria-describedby={`${id}-note`}
                     aria-invalid={fieldError !== undefined || undefined}
                   />
-                  <p id={`${id}-note`} className="text-sm text-muted-foreground">
+                  <p id={`${id}-note`} className="text-body text-muted">
                     {m.apps.wizard.secretHint}
                   </p>
                   {fieldError && (
-                    <p role="alert" className="text-sm text-destructive">
+                    <p role="alert" className="text-body text-down">
                       {fieldError}
                     </p>
                   )}
@@ -363,13 +365,13 @@ function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; m
   const list = (title: string, rows: { key: string; text?: string; change: keyof typeof t.change; note?: string }[]) =>
     rows.length > 0 && (
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{title}</h3>
-        <ul className="space-y-1 text-sm">
+        <h3 className="text-body font-medium">{title}</h3>
+        <ul className="space-y-1 text-body">
           {rows.map((r) => (
             <li key={r.key} className="flex flex-wrap items-center gap-2">
               <span className="font-mono">{r.text ?? r.key}</span>
               <Tag>{t.change[r.change]}</Tag>
-              {r.note && <span className="text-muted-foreground">{r.note}</span>}
+              {r.note && <span className="text-muted">{r.note}</span>}
             </li>
           ))}
         </ul>
@@ -403,8 +405,8 @@ function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; m
         </Alert>
       )}
       {/* An update replaces the programs, never the data the application keeps (issue #178); going back is not an update. */}
-      {mode === "upgrade" && diff.components.some((c) => c.change === "updated") && <p className="text-sm text-muted-foreground">{t.dataKept}</p>}
-      <p className="text-sm text-muted-foreground">{t.dataWarning}</p>
+      {mode === "upgrade" && diff.components.some((c) => c.change === "updated") && <p className="text-body text-muted">{t.dataKept}</p>}
+      <p className="text-body text-muted">{t.dataWarning}</p>
     </div>
   );
 }

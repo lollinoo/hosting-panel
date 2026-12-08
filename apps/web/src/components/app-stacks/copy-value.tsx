@@ -29,7 +29,7 @@ export function CopyValue({ value, label, owner }: { value: string; label: strin
       <Button type="button" variant="outline" size="sm" aria-label={owner === undefined ? format(t.copyNamed, { label }) : format(t.copyNamedOf, { label, name: owner })} onClick={copyIt}>
         {t.copy}
       </Button>
-      <span role="status" className="text-xs text-muted-foreground">
+      <span role="status" className="text-caption text-muted">
         {copy === "copied" ? t.copied : copy === "failed" ? t.copyFailed : null}
       </span>
     </>
