@@ -6,7 +6,6 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FOCUS_RING } from "@/components/ui/focus";
-import { Panel } from "@/components/ui/panel";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Locale, type Messages } from "@/i18n";
@@ -63,7 +62,7 @@ export function AppStackList({
   const showAddress = rows.some((e) => addressOf(e, siteAddresses) !== null);
   const updated = (e: AppEntry) => (e.kind === "stack" ? e.stack : e.site).updatedAt;
   return (
-    <Panel title={m.apps.nav}>
+    <section aria-label={t.title} className="overflow-hidden rounded-lg border bg-surface">
       <Table>
         <TableHeader>
           <TableRow>
@@ -127,6 +126,6 @@ export function AppStackList({
           })}
         </TableBody>
       </Table>
-    </Panel>
+    </section>
   );
 }

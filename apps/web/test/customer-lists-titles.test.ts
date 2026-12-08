@@ -24,7 +24,7 @@ describe("the customer's list and creation pages name their tab", () => {
     ["it", itMsgs],
   ] as const)("%s", async (l, m) => {
     locale.current = l;
-    expect(await apps()).toEqual({ title: { absolute: `${m.apps.nav} - Studio Rossi` } });
+    expect(await apps()).toEqual({ title: { absolute: `${m.apps.list.title} - Studio Rossi` } });
     expect(await catalogue()).toEqual({ title: { absolute: `${m.apps.catalog.title} - Studio Rossi` } });
     expect(await wizard()).toEqual({ title: { absolute: `${m.apps.catalog.title} - Studio Rossi` } });
     expect(await newSite()).toEqual({ title: { absolute: `${m.site.create.title} - Studio Rossi` } });

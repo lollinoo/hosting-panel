@@ -144,7 +144,9 @@ describe("the list of both kinds", () => {
 
   it("the table sits in a panel; on a phone it keeps the name and the status", () => {
     const h = list({ sites: [BLOG], stacks: [NOTES], siteAddresses: { site_b: "blog.example.test" } });
-    expect(h).toContain("<section");
+    // named by the page's own title, not by a second heading that repeats the page header
+    expect(h).toContain(`<section aria-label="${en.apps.list.title}"`);
+    expect(h).not.toContain("<h2");
     const heads = [...h.matchAll(/<th\s[^>]*class="([^"]*)"[^>]*>/g)].map((x) => x[1]!);
     expect(heads.filter((c) => !c.includes("hidden"))).toHaveLength(2);
   });

@@ -14,7 +14,7 @@ import { getCustomerContext, getSites } from "@/app/(customer)/sites/data";
 
 const Add = ACTION_ICON.add;
 
-export const generateMetadata = () => pageTitle((m) => m.apps.nav);
+export const generateMetadata = () => pageTitle((m) => m.apps.list.title);
 
 export default async function AppsPage() {
   const ctx = await getCustomerContext();
