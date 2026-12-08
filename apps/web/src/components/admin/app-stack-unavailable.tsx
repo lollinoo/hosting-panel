@@ -1,7 +1,7 @@
 import type { Messages } from "@/i18n";
 import { PageHeader } from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/states";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 
 /** In place of an administrator's page of an application that could not be read: applications are off here, or the read failed. */
 export function AppStackUnavailable({ m, code }: { m: Messages; code?: string }) {
@@ -12,5 +12,5 @@ export function AppStackUnavailable({ m, code }: { m: Messages; code?: string })
         <EmptyState title={m.admin.appStack.notAvailable} />
       </div>
     );
-  return <LoadError m={m} />;
+  return <PageLoadError title={m.admin.appStack.title} m={m} />;
 }

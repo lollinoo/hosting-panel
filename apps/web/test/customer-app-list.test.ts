@@ -248,6 +248,7 @@ describe("/apps — the page", () => {
     mockData.getSites.mockResolvedValue(null);
     answer({ [STACKS]: fail(500, "INTERNAL_ERROR") });
     expect(await page()).toContain(en.shell.loadErrorTitle);
+    expect(await page()).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
 
     mockData.getCustomerContext.mockResolvedValue(context({ capabilities: {} }));
     expect(await page()).toContain(en.shell.loadErrorTitle);

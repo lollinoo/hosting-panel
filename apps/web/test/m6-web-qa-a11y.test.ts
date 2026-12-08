@@ -532,8 +532,8 @@ const adminDetail = (m: Messages, tpl: AdminAppTemplateDetailDto, usage: AdminAp
 
 const SCENARIOS: Scenario[] = [
   // ---- customer shell, list, catalog
-  { name: "apps unavailable (flag off)", render: (m) => html(createElement(AppsUnavailable, { m, reason: "off" }), m) },
-  { name: "apps unavailable (support visit)", render: (m) => html(createElement(AppsUnavailable, { m, reason: "support" }), m) },
+  { name: "apps unavailable (flag off)", render: (m) => html(createElement(AppsUnavailable, { m, reason: "off", title: m.apps.nav }), m) },
+  { name: "apps unavailable (support visit)", render: (m) => html(createElement(AppsUnavailable, { m, reason: "support", title: m.apps.nav }), m) },
   { name: "application list", render: (m) => html(createElement(AppStackList, { stacks: STACKS, m, locale: localeOf(m) }), m) },
   { name: "application list, empty", render: (m) => html(createElement(AppStackList, { stacks: [], m, locale: localeOf(m) }), m) },
   { name: "catalog", render: (m) => withState(AppCatalog, { entries: [NOTES, WORKER], categories: ["content", "odd-kind"] }, m) },
@@ -833,7 +833,7 @@ describe("live regions", () => {
     const saved = adminDetail(m, tdetail(TEMPLATES[0]!), USAGE, { 1: { ok: true, text: m.admin.appTemplates.detail.saved } });
     expect(withRole(saved, "status")).toContain(m.admin.appTemplates.detail.saved);
     expect(withRole(saved, "alert")).toEqual([]);
-    const unavailable = html(createElement(AppsUnavailable, { m, reason: "off" }), m);
+    const unavailable = html(createElement(AppsUnavailable, { m, reason: "off", title: m.apps.nav }), m);
     expect(withRole(unavailable, "status").join(" ")).toContain(m.apps.unavailable.off);
     expect(withRole(unavailable, "alert")).toEqual([]);
     const valid = editor(m, VERSION, { 1: VALID });
@@ -1261,7 +1261,7 @@ describe("admin pages", () => {
 describe("gates", () => {
   it.each(LOCALES)("%s · the unavailable notice is a status under the page's heading, and names why", (_l, m) => {
     for (const reason of ["off", "support"] as const) {
-      const h = html(createElement(AppsUnavailable, { m, reason }), m);
+      const h = html(createElement(AppsUnavailable, { m, reason, title: m.apps.nav }), m);
       expect(withRole(h, "status").join(" ")).toContain(m.apps.unavailable[reason]);
       expect(inner(h, "h1")).toEqual([m.apps.nav]);
       expect(tagsOf(h).filter((t) => t.name === "a")).toEqual([]);

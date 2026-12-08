@@ -352,6 +352,7 @@ describe("the page of one application", () => {
     serve({ stack: fail(500, "INTERNAL_ERROR") });
     const failed = await page(m);
     expect(failed).toContain(m.shell.loadErrorTitle);
+    expect(failed).toMatch(new RegExp(`<h1[^>]*>${m.admin.appStack.title}</h1>`));
     expect(failed).not.toContain(m.admin.appStack.notAvailable);
     // An application that is not on this server asks for nothing more: one read each.
     expect(fetchUpstream).toHaveBeenCalledTimes(2);

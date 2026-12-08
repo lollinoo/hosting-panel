@@ -115,6 +115,7 @@ describe("the server list", () => {
     route({ "v1/hosts": failure(status) });
     const out = html((await AdminHostsPage()) as ReactElement);
     expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.hosts.title}</h1>`));
     expect(out).not.toContain(en.admin.hosts.empty);
     expect(out).not.toContain(en.admin.hosts.total);
   });
@@ -141,6 +142,7 @@ describe("the user list", () => {
     route({ "v1/admin/users": failure(status) });
     const out = html((await AdminUsersPage()) as ReactElement);
     expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.users.title}</h1>`));
     expect(out).not.toContain(en.admin.users.empty);
     expect(out).not.toContain(en.admin.users.create);
     expect(out).not.toContain("<button");

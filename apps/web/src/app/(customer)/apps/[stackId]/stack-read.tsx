@@ -2,7 +2,7 @@ import { cache } from "react";
 import { notFound } from "next/navigation";
 import { APP_STACK_BUSY_STATUSES, type AppStackDetailDto } from "@hosting-panel/contracts";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { getMessages, type Messages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerOrgAppStack } from "@/lib/server-api";
@@ -20,16 +20,18 @@ export async function loadStack(stackId: string) {
   const ctx = await getCustomerContext();
   const locale = await getRequestLocale();
   const m: Messages = getMessages(locale);
+  // One header for the layout's failures, as the apps list has it: a failed read and a feature that is off share one `h1`.
+  const title = ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title;
   const fail = (node: React.ReactNode) => ({ ok: false as const, fail: node });
-  if (ctx.loadError) return fail(<LoadError m={m} />);
+  if (ctx.loadError) return fail(<PageLoadError title={title} m={m} />);
   const gate = appsGate(ctx);
-  if (gate) return fail(<AppsUnavailable m={m} reason={gate} />);
-  if (!ctx.orgId) return fail(<LoadError m={m} />);
+  if (gate) return fail(<AppsUnavailable m={m} reason={gate} title={title} />);
+  if (!ctx.orgId) return fail(<PageLoadError title={title} m={m} />);
   const orgId = ctx.orgId;
   const r = await readStack(orgId, stackId);
   if (!r.ok) {
     if (r.outcome === "notFound") notFound();
-    return fail(r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" /> : <LoadError m={m} />);
+    return fail(r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" title={title} /> : <PageLoadError title={title} m={m} />);
   }
   const s: AppStackDetailDto = r.data;
   const ids = { orgId, stackId, csrfToken: ctx.session.csrfToken };

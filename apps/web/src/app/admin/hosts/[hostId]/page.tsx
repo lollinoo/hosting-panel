@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
@@ -80,7 +81,7 @@ export default async function AdminHostDetailPage({
   // Only a 404 is a missing host: a timeout or a 5xx is a failed read and says so.
   if (!hostRead.ok) {
     if (hostRead.outcome === "notFound") notFound();
-    return <LoadError m={m} />;
+    return <PageLoadError title={m.admin.hosts.title} m={m} />;
   }
   const host = hostRead.data;
 

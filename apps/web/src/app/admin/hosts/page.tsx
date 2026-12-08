@@ -5,7 +5,7 @@ import { fetchServerHosts } from "@/lib/server-api";
 import { hostModeLabel, hostStatusView } from "@/lib/host-status";
 import { pageTitle } from "@/lib/page-title";
 import { cn } from "@/lib/utils";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { Facts } from "@/components/ui/facts";
@@ -27,7 +27,7 @@ export default async function AdminHostsPage() {
   const [m, hosts] = await Promise.all([getRequestLocale().then(getMessages), fetchServerHosts()]);
   const t = m.admin.hosts;
   // A failed read is not "no server": no count, no empty row, until the list is read.
-  if (hosts === null) return <LoadError m={m} />;
+  if (hosts === null) return <PageLoadError title={t.title} m={m} />;
 
   return (
     <div className="space-y-6">

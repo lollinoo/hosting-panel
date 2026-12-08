@@ -322,8 +322,11 @@ describe("detail page", () => {
 
     answer({ [UP]: fail(500, "INTERNAL") });
     expect(await page()).toContain(en.shell.loadErrorTitle);
+    expect(await page()).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
     answer({ [UP]: fail(422, "NOT_SUPPORTED") });
-    expect(await page()).toContain(en.apps.unavailable.off);
+    const off = await page();
+    expect(off).toContain(en.apps.unavailable.off);
+    expect(off).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
   });
 
   it("with the flag off, in a support visit or without an organisation it reads no application", async () => {
@@ -333,7 +336,11 @@ describe("detail page", () => {
       [{ orgId: null }, en.shell.loadErrorTitle],
     ] as const) {
       mockData.getCustomerContext.mockResolvedValue(context(over));
-      expect(await page()).toContain(text);
+      const out = await page();
+      expect(out).toContain(text);
+      // the failed read and the notices share the one header of the applications list
+      expect(out.match(/<h1/g)).toHaveLength(1);
+      expect(out).toMatch(new RegExp(`<h1[^>]*>${"support" in over ? en.apps.nav : en.apps.list.title}</h1>`));
     }
     expect(reads()).toEqual([]);
   });
@@ -342,6 +349,7 @@ describe("detail page", () => {
     mockData.getCustomerContext.mockResolvedValue(context({ loadError: true, orgId: null, capabilities: null }));
     const h = await page();
     expect(h).toContain(en.shell.loadErrorTitle);
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
     expect(h).not.toContain(en.apps.unavailable.off);
     expect(reads()).toEqual([]);
   });

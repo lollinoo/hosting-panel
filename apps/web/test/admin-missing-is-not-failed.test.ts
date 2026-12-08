@@ -67,6 +67,7 @@ describe("the host page tells a missing host from a failed read", () => {
     const out = html(await page());
     expect(notFound).not.toHaveBeenCalled();
     expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.hosts.title}</h1>`));
     // The page stops at the failed read: it asks for nothing else about a host it could not read.
     expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual(["v1/hosts/host_1"]);
   });
@@ -91,6 +92,7 @@ describe("the site's domains page tells a missing site from a failed read", () =
     const out = html(await page());
     expect(notFound).not.toHaveBeenCalled();
     expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${en.admin.sites.domains}</h1>`));
   });
 });
 

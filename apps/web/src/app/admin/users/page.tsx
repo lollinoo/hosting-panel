@@ -3,7 +3,7 @@ import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminUsers } from "@/lib/server-api";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { pageTitle } from "@/lib/page-title";
@@ -20,7 +20,7 @@ export default async function AdminUsersPage() {
   const [m, users] = await Promise.all([getRequestLocale().then(getMessages), fetchServerAdminUsers()]);
   const t = m.admin.users;
   // A failed read is not "no user": "Create customer" is offered only for a list that was read and has no customer.
-  if (users === null) return <LoadError m={m} />;
+  if (users === null) return <PageLoadError title={t.title} m={m} />;
   // A removed customer leaves its people listed as disabled customers: the one that counts belongs to a live customer.
   const hasCustomer = users.some((u) => u.role === "customer" && u.organizationId !== null);
 

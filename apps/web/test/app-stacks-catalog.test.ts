@@ -271,7 +271,7 @@ describe("gate", () => {
   });
 
   it("the notice reads in Italian too", () => {
-    const h = html(createElement(AppsUnavailable, { m: itMsgs, reason: "support" }), itMsgs);
+    const h = html(createElement(AppsUnavailable, { m: itMsgs, reason: "support", title: itMsgs.apps.nav }), itMsgs);
     expect(h).toContain(itMsgs.apps.nav);
     expect(h).toContain(itMsgs.apps.unavailable.support);
   });

@@ -1,5 +1,5 @@
 import { notFound, redirect } from "next/navigation";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageTitle } from "@/lib/page-title";
@@ -30,7 +30,7 @@ export default async function AdminSiteDomainsPage({ params }: { params: Promise
   // Only a 404 is a missing site: a timeout or a 5xx is a failed read and says so.
   if (!domainsRead.ok) {
     if (domainsRead.outcome === "notFound") notFound();
-    return <LoadError m={m} />;
+    return <PageLoadError title={m.admin.sites.domains} m={m} />;
   }
   const initial = domainsRead.data;
   return (

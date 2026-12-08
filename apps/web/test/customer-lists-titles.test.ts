@@ -8,8 +8,10 @@ vi.mock("@/lib/upstream", () => ({
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => null, getSessionFromRequest: async () => null }));
 vi.mock("@/lib/server-api", () => ({}));
-const ctx = vi.hoisted(() => ({ support: null as unknown }));
-vi.mock("@/app/(customer)/sites/data", () => ({ getCustomerContext: async () => ({ support: ctx.support }) }));
+const ctx = vi.hoisted(() => ({ support: null as unknown, isServerAdmin: false }));
+vi.mock("@/app/(customer)/sites/data", () => ({
+  getCustomerContext: async () => ({ support: ctx.support, session: { user: { isServerAdmin: ctx.isServerAdmin } } }),
+}));
 vi.mock("next/navigation", () => ({ redirect: vi.fn(), notFound: vi.fn(), useRouter: () => ({}) }));
 
 import { generateMetadata as apps } from "@/app/(customer)/apps/page";
@@ -40,5 +42,15 @@ describe("the customer's list and creation pages name their tab", () => {
     expect(await apps()).toEqual({ title: { absolute: `${m.apps.nav} - Studio Rossi` } });
     ctx.support = null;
     expect(await apps()).toEqual({ title: { absolute: `${m.apps.list.title} - Studio Rossi` } });
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: an administrator's tab reads Applications, as the header of a failed read does", async (l, m) => {
+    locale.current = l;
+    ctx.isServerAdmin = true;
+    expect(await apps()).toEqual({ title: { absolute: `${m.apps.nav} - Studio Rossi` } });
+    ctx.isServerAdmin = false;
   });
 });

@@ -384,8 +384,8 @@ describe.each([
     cell.setup(caps);
     const h = html(await run());
     const other = cell.reason === "off" ? "support" : "off";
-    // the header carries the title the tab uses: the wizard's is the catalogue's, the application's is the applications'
-    const title = _name.startsWith("/apps/new") ? en.apps.catalog.title : en.apps.nav;
+    // the wizard's header is the catalogue's; the application's is the list's name, "Applications" in a support visit
+    const title = _name.startsWith("/apps/new") ? en.apps.catalog.title : cell.reason === "support" ? en.apps.nav : en.apps.list.title;
     expect(h).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
     expect(h).toContain(en.apps.unavailable[cell.reason]);
     expect(h).not.toContain(en.apps.unavailable[other]);

@@ -330,6 +330,7 @@ describe("customer layout", () => {
     const h = html(await CustomerLayout({ children: child }));
     expect(h).toContain("<aside");
     expect(inMain(h)).toContain(en.shell.loadErrorTitle);
+    expect(inMain(h).match(/<h1/g)).toHaveLength(1);
     expect(beforeMain(h)).not.toContain(en.shell.loadErrorTitle);
     expect(h).not.toContain("<p>child</p>");
     expectHome(h);
@@ -453,8 +454,10 @@ describe("the sites layout", () => {
     mockData.getCustomerContext.mockResolvedValue(context({ orgId: null, loadError: true, capabilities: null }));
     const alone = html(await SitesLayout({ children: child }));
     expect(alone).toContain(en.shell.loadErrorTitle);
+    expect(alone.match(/<h1/g)).toHaveLength(1);
+    expect(alone).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
     expect(alone).not.toContain("<p>child</p>");
-    expect(alone).not.toMatch(/<aside|<header|<main/);
+    expect(alone).not.toMatch(/<aside|<main/); // the header is the page's own, not the frame's top bar
     const h = html(await CustomerGroupLayout({ children: await SitesLayout({ children: child }) }));
     expect(h).toContain("<aside");
     expect(h.match(/<main/g)).toHaveLength(1);
@@ -643,6 +646,30 @@ describe("the site layout", () => {
     expect(h).toContain("<p>child</p>");
     expect(h).not.toContain(`aria-label="${en.site.tabsLabel}"`);
     expect(h).not.toContain('href="/sites/s1/domains"');
+  });
+
+  it("names the page when the site could not be read: the list's name, one h1, no site header", async () => {
+    mockData.getSite.mockResolvedValue({ ok: false, outcome: "error" });
+    const h = html((await SiteLayout({ children: createElement("p", null, "child"), params: Promise.resolve({ siteId: "s1" }) })) as ReactNode);
+    expect(h.match(/<h1/g)).toHaveLength(1);
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
+    expect(h).toContain(en.shell.loadErrorTitle);
+    expect(h).not.toContain("<p>child</p>");
+  });
+
+  it("names the page 'Applications' in a support visit when the site could not be read", async () => {
+    mockData.getCustomerContext.mockResolvedValue(context({ support: { organizationId: ORG, organizationName: "Customer A", expiresAt: NOW } }));
+    mockData.getSite.mockResolvedValue({ ok: false, outcome: "error" });
+    const h = html((await SiteLayout({ children: null, params: Promise.resolve({ siteId: "s1" }) })) as ReactNode);
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
+  });
+
+  it("names the failed sites layout 'Applications' for an administrator's session", async () => {
+    mockData.getCustomerContext.mockResolvedValue(
+      context({ orgId: null, loadError: true, capabilities: null, session: { csrfToken: "csrf", user: { name: "Admin", isServerAdmin: true } } }),
+    );
+    const h = html(await SitesLayout({ children: null }));
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
   });
 });
 

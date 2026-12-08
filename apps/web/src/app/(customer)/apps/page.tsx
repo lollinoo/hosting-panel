@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { AppStackList } from "@/components/app-stacks/app-stack-list";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,20 +17,20 @@ const Add = ACTION_ICON.add;
 // The tab says what the header says, so a support visit reads the visit too (DESIGN.md, "Applications during a visit"); the context is cached per request.
 export async function generateMetadata() {
   const ctx = await getCustomerContext();
-  return pageTitle((m) => (ctx.support ? m.apps.nav : m.apps.list.title));
+  return pageTitle((m) => (ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title));
 }
 
 export default async function AppsPage() {
   const ctx = await getCustomerContext();
   const locale = await getRequestLocale();
   const m = getMessages(locale);
-  if (ctx.loadError || !ctx.orgId) return <LoadError m={m} />;
+  if (ctx.loadError || !ctx.orgId) return <PageLoadError title={ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title} m={m} />;
   const [sites, r, siteAddresses] = await Promise.all([
     getSites(ctx.orgId),
     appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null,
     getSiteAddresses(ctx.orgId),
   ]);
-  if (sites === null && !r?.ok) return <LoadError m={m} />;
+  if (sites === null && !r?.ok) return <PageLoadError title={ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title} m={m} />;
   const stacks = r?.ok ? r.data : [];
   const partial = sites === null || (r !== null && !r.ok && r.code !== "NOT_SUPPORTED");
 

@@ -1,5 +1,5 @@
 import { getCustomerContext } from "@/app/(customer)/sites/data";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 
@@ -13,6 +13,10 @@ export const dynamic = "force-dynamic";
  */
 export default async function SitesLayout({ children }: { children: React.ReactNode }) {
   const ctx = await getCustomerContext(); // the login, password and support guards run before anything renders
-  if (ctx.loadError) return <LoadError m={getMessages(await getRequestLocale())} />;
+  if (ctx.loadError) {
+    const m = getMessages(await getRequestLocale());
+    // The list's name: no site page is known, and /apps shows the same on this failure. An administrator is only here in a visit, which names it "Applications".
+    return <PageLoadError title={ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title} m={m} />;
+  }
   return children;
 }
