@@ -29,8 +29,6 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "components/admin/certificate-inventory.tsx",
-  "components/admin/dns-provider-form.tsx",
   "components/app-stacks/app-stack-domain-options.tsx",
   "components/app-stacks/app-stack-domains.tsx",
   "components/app-stacks/app-stack-links.tsx",
@@ -39,12 +37,9 @@ const HAND_MADE_SELECT: string[] = [
 
 /**
  * Files with a `Button`, `buttonVariants(` or `ConfirmAction` in a `TableCell`; each step that moves a table to `RowActions`
- * removes its own. The firewall's blocks table holds `ConfirmAction`s, which its page group moves into `RowActions` with
- * `useConfirmAction`.
+ * removes its own.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
-  "components/admin/firewall-blocks.tsx",
-  "components/admin/registry-logins.tsx",
 ];
 
 // Comments are prose: a rule's own name can be written there. `//` is a comment in TS but can be part of a URL.
