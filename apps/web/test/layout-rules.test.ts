@@ -9,6 +9,9 @@
 //      `TableCell` is a button beside the data. A `ConfirmAction` in a row moves into `RowActions` as an item that starts
 //      `useConfirmAction` (DESIGN.md, "Table").
 //
+//   3. A page that returns a bare `LoadError` for its whole read has no page header, so no `h1`: it returns `PageLoadError`
+//      (DESIGN.md, "LoadError"). A bare one stays only under a layout that draws the `h1` (a site's pages).
+//
 // What the scan sees is source text, so it has limits:
 //   - It reads each file, with its comments removed, and does not follow imports. A `TableCell` that a helper component
 //     returns is judged where the helper is written; a button a helper puts in a cell is not seen.
@@ -143,5 +146,32 @@ describe("a table cell holds no button", () => {
     "<TableCell>{useConfirmAction(p).status}</TableCell>",
   ])("lets %s through", (src) => {
     expect(buttonInTableCell(src)).toBe(false);
+  });
+});
+
+/** The folders whose layout draws the page's `h1`, so a bare `LoadError` in their pages sits under it (DESIGN.md, "LoadError"). */
+const UNDER_HEADER = ["app/(customer)/sites/[siteId]/"];
+/** Pages that return a bare `LoadError` and have no header: their title names a record the failed read would have given. */
+const BARE_LOAD_ERROR: string[] = ["app/admin/sites/[siteId]/terminal/page.tsx"];
+
+const BARE_RETURN = /\breturn\s+<LoadError(?=[\s/>])|[?:]\s*<LoadError(?=[\s/>])|&&\s*<LoadError(?=[\s/>])/;
+const bareLoadError = (src: string): boolean => BARE_RETURN.test(stripComments(src));
+const bare = offenders(bareLoadError).filter((f) => /^app\/.*\/page\.tsx$/.test(f) && !UNDER_HEADER.some((d) => f.startsWith(d)));
+
+describe("a whole-page load error has its page header", () => {
+  it("finds no page returning a bare LoadError outside a layout that draws the h1", () => {
+    expect(
+      bare.filter((f) => !BARE_LOAD_ERROR.includes(f)),
+      "return PageLoadError from components/shared/page-notice with the page's title; see DESIGN.md, 'LoadError'",
+    ).toEqual([]);
+  });
+  it("keeps no allowlist entry whose file is now clean, so the list only shrinks", () => {
+    expect(BARE_LOAD_ERROR.filter((f) => !bare.includes(f))).toEqual([]);
+  });
+  it.each(["if (!r) return <LoadError m={m} />;", "return r.ok ? <A /> : <LoadError m={m} />;", "x && <LoadError m={m} />"])("catches %s", (src) => {
+    expect(bareLoadError(src)).toBe(true);
+  });
+  it.each(["return <PageLoadError title={t} m={m} />;", "<Panel><LoadError m={m} /></Panel>", "// return <LoadError m={m} />"])("lets %s through", (src) => {
+    expect(bareLoadError(src)).toBe(false);
   });
 });

@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { AppCatalog } from "@/components/app-stacks/app-catalog";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { SiteTypeCards } from "@/components/customer/site-type-cards";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
@@ -17,7 +17,7 @@ export const generateMetadata = () => pageTitle((m) => m.apps.catalog.title);
 export default async function NewAppPage() {
   const ctx = await getCustomerContext();
   const m = getMessages(await getRequestLocale());
-  if (ctx.loadError || !ctx.orgId) return <LoadError m={m} />;
+  if (ctx.loadError || !ctx.orgId) return <PageLoadError title={m.apps.catalog.title} m={m} />;
   // A support visit offers WordPress only: the form skips the customer's own reads.
   if (ctx.support !== null) redirect("/sites/new");
   const [types, org, catalog] = await Promise.all([
