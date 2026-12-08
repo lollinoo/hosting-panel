@@ -679,7 +679,7 @@ describe("8. accessibility in the markup", () => {
 
   it("a disabled Change version has its reason on screen as text", () => {
     for (const m of [en, itMsgs]) {
-      const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", phpVersion: "8.3", csrfToken: "csrf" };
+      const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", statusHint: "", phpVersion: "8.3", csrfToken: "csrf" };
       const change = (status: "stopped" | "ready") => {
         const { tree } = callHooks(SiteActions, { ...props, status }, m, { 2: "8.4" });
         return { b: button(tree, m.site.manage.phpApply)!, text: textOf(tree) };
@@ -759,7 +759,7 @@ describe("9. the screen and the routes fit together", () => {
 describe("10. the customer's side did not change, except Change version", () => {
   it("the customer's Start, Stop and Restart send the requests they sent before", async () => {
     fetchMock.mockImplementation(async () => answer({ status: 409, body: err("RESOURCE_LOCKED") }));
-    const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", phpVersion: "8.3", csrfToken: "csrf" };
+    const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", statusHint: "", phpVersion: "8.3", csrfToken: "csrf" };
     for (const [status, action] of [["stopped", "start"], ["ready", "stop"], ["ready", "restart"]] as const) {
       fetchMock.mockClear();
       const { tree } = callHooks(SiteActions, { ...props, status }, en);
@@ -773,13 +773,14 @@ describe("10. the customer's side did not change, except Change version", () => 
       expect(Object.keys(init.headers as object).sort()).toEqual(["Content-Type", "Idempotency-Key", "X-CSRF-Token"]);
     }
     const stopped = callHooks(SiteActions, { ...props, status: "stopped" }, en).tree;
-    expect(button(stopped, en.site.manage.stop)!.props.disabled).toBe(true);
-    expect(button(stopped, en.site.manage.restart)!.props.disabled).toBe(true);
+    // A stopped site is offered Start only: an action the state does not allow is left out, not shown disabled.
+    expect(button(stopped, en.site.manage.stop)).toBeUndefined();
+    expect(button(stopped, en.site.manage.restart)).toBeUndefined();
   });
 
   // Issue #274: Change version offers what the site's own template accepts, and says so when it still refuses.
   describe("Change version offers the versions of the site", () => {
-    const base = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", status: "ready" as const, csrfToken: "csrf" };
+    const base = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", statusHint: "", status: "ready" as const, csrfToken: "csrf" };
     const offered = (props: Record<string, unknown>) =>
       els(callHooks(SiteActions, { ...base, ...props } as never, en).tree)
         .filter((e) => e.type === "option")
@@ -845,7 +846,7 @@ describe("10. the customer's side did not change, except Change version", () => 
 
   it("a stale token reads as a page to reload on Start and on the delete, and a plain refusal keeps the permission text (#249)", async () => {
     const stale = err("PERMISSION_DENIED", [{ field: "X-CSRF-Token", message: "m", reason: "csrf_token_stale" }]);
-    const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", phpVersion: "8.3", csrfToken: "csrf", status: "stopped" as const };
+    const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", statusHint: "", phpVersion: "8.3", csrfToken: "csrf", status: "stopped" as const };
     for (const m of [en, itMsgs]) {
       for (const [body, want] of [[stale, m.errors.csrfStale], [err("PERMISSION_DENIED"), m.errors.PERMISSION_DENIED]] as const) {
         fetchMock.mockImplementation(async () => answer({ status: 403, body }));

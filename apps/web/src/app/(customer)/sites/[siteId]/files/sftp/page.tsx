@@ -3,7 +3,6 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SftpAccess } from "@/components/customer/sftp-access";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { PageHeader } from "@/components/ui/page-header";
 import { pageTitle } from "@/lib/page-title";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -33,7 +32,6 @@ export default async function SiteSftpPage({
   const t = m.site.files.sftp;
   return (
     <div className="space-y-6">
-      <PageHeader title={t.title} />
       {sftpRes.ok ? (
         <SftpAccess
           basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/sftp`}

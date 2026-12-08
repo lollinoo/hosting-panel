@@ -7,7 +7,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerSiteBackupPolicy, serverGet } from "@/lib/server-api";
-import { PageHeader } from "@/components/ui/page-header";
 
 // The destination chooser is optional: any failure to read the policy simply hides it.
 async function loadPolicy(orgId: string, siteId: string): Promise<SiteBackupPolicyDto | null> {
@@ -76,7 +75,7 @@ export async function SiteBackupsPage({
 
     return (
       <div className="space-y-4">
-        <PageHeader title={m.site.backups.title} />
+        <h2 className="text-section font-semibold text-foreground">{m.site.backups.title}</h2>
         <Alert variant={(backupsRes.status ?? 0) >= 500 ? "destructive" : "default"}>
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -89,7 +88,7 @@ export async function SiteBackupsPage({
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
     <div className="space-y-4">
-      <PageHeader title={m.site.backups.title} />
+      <h2 className="text-section font-semibold text-foreground">{m.site.backups.title}</h2>
       <SiteBackups
         basePath={basePath}
         initial={backupsRes.data}

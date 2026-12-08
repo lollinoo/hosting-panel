@@ -1,6 +1,5 @@
 import { SiteLogs } from "@/components/customer/site-logs";
 import { LoadError } from "@/components/shared/load-error";
-import { PageHeader } from "@/components/ui/page-header";
 import { pageTitle } from "@/lib/page-title";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -17,8 +16,7 @@ export default async function SiteLogsPage({ params }: { params: Promise<{ siteI
   const m = getMessages(await getRequestLocale());
   return (
     <div className="space-y-6">
-      <PageHeader title={m.site.tabs.logs} />
-      <SiteLogs url={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/logs?tail=200`} />
+      <SiteLogs heading={m.site.tabs.logs} url={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/logs?tail=200`} />
     </div>
   );
 }

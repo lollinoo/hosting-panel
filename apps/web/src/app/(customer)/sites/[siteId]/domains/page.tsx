@@ -1,5 +1,4 @@
 import { LoadError } from "@/components/shared/load-error";
-import { PageHeader } from "@/components/ui/page-header";
 import { pageTitle } from "@/lib/page-title";
 import { DomainsPanel } from "@/components/customer/domains-panel";
 import { getMessages } from "@/i18n";
@@ -23,7 +22,6 @@ export default async function SiteDomainsPage({ params }: { params: Promise<{ si
   const m = getMessages(await getRequestLocale());
   return (
     <div className="space-y-6">
-      <PageHeader title={m.site.domains.title} />
       <DomainsPanel
         basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/domains`}
         csrfToken={session.csrfToken}

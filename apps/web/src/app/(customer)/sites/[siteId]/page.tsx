@@ -2,16 +2,10 @@ import type { OperationDto, OperationKind, OperationStatus } from "@hosting-pane
 import { format, getMessages, type Messages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerOrgOperations } from "@/lib/server-api";
-import { ACTION_ICON } from "@/components/ui/action-icons";
-import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
-import { CertificatePill } from "@/components/customer/certificate-pill";
-import { fetchServerSiteDomains } from "@/lib/server-api";
-import { siteHeaderView } from "@/lib/domain-view";
 import { pageTitle } from "@/lib/page-title";
 import { SiteProgress } from "@/components/customer/site-progress";
-import { StatusPill, toSiteStatusView } from "@/components/customer/status-pill";
+import { toSiteStatusView } from "@/components/customer/status-pill";
 import { SiteActions } from "@/components/customer/site-actions";
 import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
@@ -71,103 +65,65 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   const { labelKey } = toSiteStatusView(site.status, site.driftSummary);
   const card = type?.OverviewCard && type.available(capabilities) ? await type.OverviewCard({ orgId, siteId: site.id, m, locale }) : null;
 
-  const primary = site.domains.find((d) => d.isPrimary) ?? site.domains[0];
-  const domains = await fetchServerSiteDomains(orgId, site.id); // null: the pills are left out, the page still works
-  const now = new Date();
-  const { main: mainDomain, secure, dnsWaiting } = siteHeaderView(domains?.domains ?? [], now);
-  const origin = primary ? `${secure ? "https" : "http"}://${primary.hostname}` : null;
-  const action = type && site.status === "ready" && origin ? type.headerAction(origin) : null;
-  const External = ACTION_ICON.external;
-  const newTab = <span className="sr-only"> {m.site.opensNewTab}</span>;
-  const links = (
-    <>
-      {action && (
-        <Button asChild>
-          <a href={action.href} target="_blank" rel="noopener noreferrer">
-            <External aria-hidden />
-            {m.site[action.label]}
-            {newTab}
-          </a>
-        </Button>
+  const progressCard = showProgress ? (
+    <SiteProgress
+      orgId={orgId}
+      siteId={site.id}
+      csrfToken={session.csrfToken}
+      initial={provision ? { id: provision.id, status: provision.status, steps: provision.steps, errorCode: provision.errorCode } : null}
+      steps={type.progressSteps}
+    />
+  ) : null;
+  const domainsPanel = (
+    <Panel title={m.site.overview.domainsTitle} link={{ href: `/sites/${site.id}/domains`, label: m.site.overview.manageDomains }}>
+      {site.domains.length === 0 ? (
+        <p className="px-5 py-4 text-body text-muted">{m.site.overview.noDomains}</p>
+      ) : (
+        <ul className="divide-y divide-border-soft text-body">
+          {site.domains.map((d) => (
+            <li key={d.id} className="flex items-center justify-between gap-4 px-5 py-2.5">
+              <span className="truncate font-medium">{d.hostname}</span>
+              <span className="shrink-0 text-muted">{m.site.domainStatus[d.status]}</span>
+            </li>
+          ))}
+        </ul>
       )}
-      {origin && (
-        <Button asChild variant="outline">
-          <a href={origin} target="_blank" rel="noopener noreferrer">
-            <External aria-hidden />
-            {m.site.visit}
-            {newTab}
-          </a>
-        </Button>
+    </Panel>
+  );
+  const activity = (
+    <Panel title={m.site.overview.activityTitle}>
+      {operations === null ? (
+        <p role="alert" className="px-5 py-4 text-body text-down">{m.site.overview.activityLoadError}</p>
+      ) : recent.length === 0 ? (
+        <p className="px-5 py-4 text-body text-muted">{m.site.overview.noActivity}</p>
+      ) : (
+        <ul className="divide-y divide-border-soft text-body">
+          {recent.map((op) => (
+            <li key={op.id} className="flex items-center justify-between gap-4 px-5 py-2.5">
+              <span>{format(m.site.activity[outcome(op.status)], { action: m.site.activity[ACTIVITY[op.kind]!] })}</span>
+              <LocalTime iso={op.submittedAt} locale={locale} className="shrink-0 text-muted" />
+            </li>
+          ))}
+        </ul>
       )}
-    </>
+    </Panel>
   );
-  const pills = (
-    <>
-      <StatusPill status={site.status} driftSummary={site.driftSummary} labels={m.site.status} />
-      {mainDomain && <CertificatePill domain={mainDomain} primary={mainDomain} m={m} locale={locale} now={now} />}
-      {mainDomain && dnsWaiting && <CertificatePill domain={dnsWaiting} primary={mainDomain} m={m} locale={locale} now={now} />}
-    </>
-  );
+  const statusHint = m.site.statusHint[labelKey];
 
-  const body = (
-    <div className="space-y-6">
-      {showProgress && (
-        <SiteProgress
-          orgId={orgId}
-          siteId={site.id}
-          csrfToken={session.csrfToken}
-          initial={provision ? { id: provision.id, status: provision.status, steps: provision.steps, errorCode: provision.errorCode } : null}
-          steps={type.progressSteps}
-        />
-      )}
-      <div className="grid gap-5 md:grid-cols-2">
-        <Panel title={m.site.overview.statusTitle}>
-          <p className="px-5 py-4 text-body text-muted">{m.site.statusHint[labelKey]}</p>
-        </Panel>
-
-        <Panel title={m.site.overview.domainsTitle} link={{ href: `/sites/${site.id}/domains`, label: m.site.overview.manageDomains }}>
-          {site.domains.length === 0 ? (
-            <p className="px-5 py-4 text-body text-muted">{m.site.overview.noDomains}</p>
-          ) : (
-            <ul className="divide-y divide-border-soft text-body">
-              {site.domains.map((d) => (
-                <li key={d.id} className="flex items-center justify-between gap-4 px-5 py-2.5">
-                  <span className="truncate font-medium">{d.hostname}</span>
-                  <span className="shrink-0 text-muted">{m.site.domainStatus[d.status]}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
-
-        {card}
-      </div>
-      <Panel title={m.site.overview.activityTitle}>
-        {operations === null ? (
-          <p role="alert" className="px-5 py-4 text-body text-down">{m.site.overview.activityLoadError}</p>
-        ) : recent.length === 0 ? (
-          <p className="px-5 py-4 text-body text-muted">{m.site.overview.noActivity}</p>
-        ) : (
-          <ul className="divide-y divide-border-soft text-body">
-            {recent.map((op) => (
-              <li key={op.id} className="flex items-center justify-between gap-4 px-5 py-2.5">
-                <span>{format(m.site.activity[outcome(op.status)], { action: m.site.activity[ACTIVITY[op.kind]!] })}</span>
-                <LocalTime iso={op.submittedAt} locale={locale} className="shrink-0 text-muted" />
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
-    </div>
-  );
-
-  // The actions and the settings share state (one change at a time, one outcome), so one component draws the header and
-  // the settings around the page. A site that has no PHP (no runtime) has neither.
+  // The power actions sit in the "Stato" panel and share state with the settings (one change at a time, one outcome), so
+  // one component draws them around the page. A site that has no PHP (no runtime) has neither.
   if (site.phpVersion === null) {
     return (
       <div className="space-y-6">
-        <PageHeader title={site.name} status={pills} actions={links} />
-        {body}
+        {progressCard}
+        <div className="grid gap-5 md:grid-cols-2">
+          <Panel title={m.site.overview.statusTitle}>
+            <p className="px-5 py-4 text-body text-muted">{statusHint}</p>
+          </Panel>
+          {domainsPanel}
+          {card}
+        </div>
+        {activity}
       </div>
     );
   }
@@ -180,10 +136,12 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
       phpVersion={site.phpVersion}
       phpVersions={site.phpVersions}
       csrfToken={session.csrfToken}
-      pills={pills}
-      links={links}
+      statusHint={statusHint}
+      progress={progressCard}
+      activity={activity}
     >
-      {body}
+      {domainsPanel}
+      {card}
     </SiteActions>
   );
 }

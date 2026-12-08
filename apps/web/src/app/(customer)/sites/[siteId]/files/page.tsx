@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { FilesNotReady, FilesPanel } from "@/components/customer/files-panel";
 import { LoadError } from "@/components/shared/load-error";
-import { PageHeader } from "@/components/ui/page-header";
 import { pageTitle } from "@/lib/page-title";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -23,7 +22,6 @@ export default async function SiteFilesPage({
   const m = getMessages(await getRequestLocale());
   return (
     <div className="space-y-6">
-      <PageHeader title={m.site.tabs.files} />
       {result.data.status === "deploying" ? (
         <FilesNotReady />
       ) : (

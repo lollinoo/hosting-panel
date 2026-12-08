@@ -8,7 +8,6 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { NativeSelect } from "@/components/ui/native-select";
-import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { useMessages } from "@/i18n/provider";
@@ -33,9 +32,10 @@ export function SiteActions({
   phpVersion,
   phpVersions,
   csrfToken,
-  pills,
-  links,
+  statusHint,
+  progress,
   children,
+  activity,
 }: {
   orgId: string;
   siteId: string;
@@ -45,11 +45,14 @@ export function SiteActions({
   // What the site's own template accepts; an API that does not send it (older) leaves the supported versions.
   phpVersions?: readonly string[];
   csrfToken: string;
-  /** The page's header names the site; these are its status and certificate pills and the links to the site itself. */
-  pills?: ReactNode;
-  links?: ReactNode;
-  /** The page between the header and the settings: this component holds the state the header's buttons share with them. */
+  /** What the "Stato" panel says about the site's state: that panel holds the power actions, which share state with the settings. */
+  statusHint: string;
+  /** The setup's progress, above the panels. */
+  progress?: ReactNode;
+  /** The panels beside "Stato" in the grid. */
   children?: ReactNode;
+  /** The recent activity, full width under the grid. */
+  activity?: ReactNode;
 }) {
   const m = useMessages();
   const t = m.site.manage;
@@ -162,15 +165,11 @@ export function SiteActions({
     return null;
   }
 
-  const power = (action: "start" | "stop" | "restart", enabled: boolean) => {
+  // Only the actions the site's state allows are shown; while one runs, the others wait.
+  const power = (action: "start" | "stop" | "restart") => {
     const Icon = ACTION_ICON[action];
     return (
-      <Button
-        type="button"
-        variant="outline"
-        disabled={!enabled || busy !== null}
-        onClick={() => run(action, "POST", `${base}/actions`, { action })}
-      >
+      <Button type="button" variant="outline" disabled={busy !== null} onClick={() => run(action, "POST", `${base}/actions`, { action })}>
         <Icon aria-hidden />
         {busy === action ? t.working : t[action]}
       </Button>
@@ -179,18 +178,7 @@ export function SiteActions({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={siteName}
-        status={pills}
-        actions={
-          <>
-            {power("start", canStart)}
-            {power("stop", canStopOrRestart)}
-            {power("restart", canStopOrRestart)}
-            {links}
-          </>
-        }
-      />
+      {progress}
       <div aria-live="polite">
         {outcome && (
           <Alert variant={outcome.tone === "error" ? "destructive" : "default"} role={outcome.tone === "error" ? "alert" : "status"}>
@@ -198,7 +186,24 @@ export function SiteActions({
           </Alert>
         )}
       </div>
-      {children}
+      <div className="grid gap-5 md:grid-cols-2">
+        <Panel
+          title={m.site.overview.statusTitle}
+          actions={
+            canStart || canStopOrRestart ? (
+              <>
+                {canStart && power("start")}
+                {canStopOrRestart && power("restart")}
+                {canStopOrRestart && power("stop")}
+              </>
+            ) : undefined
+          }
+        >
+          <p className="px-5 py-4 text-body text-muted">{statusHint}</p>
+        </Panel>
+        {children}
+      </div>
+      {activity}
       <Panel title={t.title}>
         <div className="space-y-3 px-5 py-4">
           <p className="text-caption text-muted">{status === "stopped" ? t.phpStopped : t.phpHint}</p>
@@ -225,14 +230,17 @@ export function SiteActions({
           </FieldRow>
         </div>
       </Panel>
-      <Panel title={t.dangerTitle} description={t.dangerHint} className="border-down/40">
-        <div className="px-5 py-4">
+      <Panel
+        title={t.dangerTitle}
+        description={t.dangerHint}
+        className="border-down/30"
+        actions={
           <Button type="button" variant="destructive" onClick={() => setDeleting(true)} disabled={busy !== null}>
             <ACTION_ICON.delete aria-hidden />
             {t.delete}
           </Button>
-        </div>
-      </Panel>
+        }
+      />
       <DeleteSiteDialog siteName={siteName} open={deleting} onOpenChange={setDeleting} onConfirm={confirmDelete} />
     </div>
   );

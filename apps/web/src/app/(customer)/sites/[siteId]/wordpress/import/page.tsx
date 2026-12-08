@@ -7,7 +7,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { serverGet } from "@/lib/server-api";
-import { PageHeader } from "@/components/ui/page-header";
 
 // Render the WordPress import wizard, rebuilt on every load from the stored import state.
 export default async function SiteWordpressImportPage({ params }: { params: Promise<{ siteId: string }> }) {
@@ -29,7 +28,7 @@ export default async function SiteWordpressImportPage({ params }: { params: Prom
 
   const notice = (message: string, destructive = false) => (
     <div className="space-y-4">
-      <PageHeader title={t.import.title} />
+      <h2 className="text-section font-semibold text-foreground">{t.import.title}</h2>
       <Alert variant={destructive ? "destructive" : "default"}>
         <AlertDescription>{message}</AlertDescription>
       </Alert>
