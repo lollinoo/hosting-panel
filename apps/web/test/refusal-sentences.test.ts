@@ -429,6 +429,10 @@ describe("the backup destinations page (#311)", () => {
   const page = (m: Messages, targets: unknown[]) =>
     callHooks(BackupTargets, { csrfToken: "csrf", initial: { targets, localRootConfigured: true }, localAvailable: true } as never, m);
 
+  // The Test button is in the header of the local destination's panel.
+  const testButton = (tree: unknown, m: Messages) =>
+    els(tree).find((e) => e.type === Button && textOf(e) === m.admin.backups.targets.test.button)!;
+
   it.each(locales)("%s: a local destination that appeared meanwhile says it exists and to reload", async (_name, m) => {
     const own = m.admin.backups.targets.local.alreadyExists;
     expect(targetErrorText(m, "VALIDATION_ERROR", "local_target_exists")).toBe(own);
@@ -448,21 +452,20 @@ describe("the backup destinations page (#311)", () => {
     for (const [status, code] of [[502, "OPERATION_AMBIGUOUS"]] as const) {
       refuseWith(status, code);
       const { tree, sets } = page(m, [LOCAL]);
-      const row = els(tree).find((e) => typeof e.props.onTest === "function")!;
-      (row.props.onTest as () => void)();
+      (testButton(tree, m).props.onClick as () => void)();
       await vi.waitFor(() => expect(sets).toContainEqual([NOTICE, { ok: false, text: m.admin.backups.targets.test.ambiguous }]));
     }
     // a lost answer, as before
     fetchMock.mockRejectedValue(new Error("network"));
     const lost = page(m, [LOCAL]);
-    (els(lost.tree).find((e) => typeof e.props.onTest === "function")!.props.onTest as () => void)();
+    (testButton(lost.tree, m).props.onClick as () => void)();
     await vi.waitFor(() => expect(lost.sets).toContainEqual([NOTICE, { ok: false, text: m.admin.backups.targets.test.ambiguous }]));
   });
 
   it.each(locales)("%s: another refusal of the test keeps its sentence", async (_name, m) => {
     refuseWith(409, "RESOURCE_LOCKED");
     const { tree, sets } = page(m, [LOCAL]);
-    (els(tree).find((e) => typeof e.props.onTest === "function")!.props.onTest as () => void)();
+    (testButton(tree, m).props.onClick as () => void)();
     await vi.waitFor(() => expect(sets).toContainEqual([NOTICE, { ok: false, text: m.errors.RESOURCE_LOCKED }]));
   });
 });

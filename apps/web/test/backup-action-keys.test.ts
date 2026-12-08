@@ -41,22 +41,28 @@ vi.mock("next/navigation", () => ({
 
 import { en } from "@/i18n/en";
 import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import { BackupSettings } from "@/components/admin/backup-settings";
+import { BackupSiteStatus } from "@/components/admin/backup-site-status";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function walk(node: ReactNode, out: ReactElement[] = []): ReactElement[] {
-  if (Array.isArray(node)) node.forEach((n) => walk(n as ReactNode, out));
+function walk(node: ReactNode, out: ReactElement[] = [], expand: unknown[] = []): ReactElement[] {
+  if (Array.isArray(node)) node.forEach((n) => walk(n as ReactNode, out, expand));
   else if (isValidElement(node)) {
     out.push(node);
-    // A Panel's header buttons are its `actions` prop, drawn before its body.
-    const props = node.props as { actions?: ReactNode; children?: ReactNode };
-    walk(props.actions, out);
-    walk(props.children, out);
+    // A section the page hands its rows to is a component of its own: it is called here, so its output is part of the page.
+    if (expand.includes(node.type)) walk((node.type as (p: unknown) => ReactNode)(node.props), out, expand);
+    else {
+      // A Panel's header buttons are its `actions` prop, drawn before its body.
+      const props = node.props as { actions?: ReactNode; children?: ReactNode };
+      walk(props.actions, out, expand);
+      walk(props.children, out, expand);
+    }
   }
   return out;
 }
@@ -67,12 +73,12 @@ function slot() {
   return {
     /** A fresh page load: the state starts again from the props, the refs (the kept keys) stay. */
     reload: () => void (h.state.length = 0),
-    run<P>(component: (p: P) => ReactNode, props: P): ReactElement[] {
+    run<P>(component: (p: P) => ReactNode, props: P, expand: unknown[] = []): ReactElement[] {
       hooks.active = h;
       h.i = 0;
       h.r = 0;
       try {
-        return walk(component(props));
+        return walk(component(props), [], expand);
       } finally {
         hooks.active = null;
       }
@@ -167,6 +173,9 @@ type Props = { onClick?: () => unknown; onChange?: (e: unknown) => void; onConfi
 const props = (e: ReactElement) => e.props as Props;
 const click = async (e: ReactElement) => void (await props(e).onClick!());
 const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && props(e).children === text);
+/** The items of a row's menu are not buttons until the menu opens: a choice is the item's `onSelect`. */
+const menuItems = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === RowActionsItem && props(e).children === text);
+const choose = async (e: ReactElement) => void (await (e.props as { onSelect: () => unknown }).onSelect());
 
 describe("the site backups page keeps one Idempotency-Key per action until it is answered (issue #303)", () => {
   const t = en.site.backups;
@@ -317,17 +326,17 @@ describe("the backup settings page keeps one Idempotency-Key per action until it
   const page = (sites: () => AdminSiteBackupStatusDto[]) => {
     const s = slot();
     return {
-      run: () => s.run(BackupSettings, { csrfToken: "csrf-1", initial: settings, sites: sites() }),
+      run: () => s.run(BackupSettings, { csrfToken: "csrf-1", initial: settings, sites: sites() }, [BackupSiteStatus]),
       reload: s.reload,
     };
   };
   const run = async (s: ReturnType<typeof page>, row: number) => {
     s.reload();
-    await click(buttons(s.run(), t.runNow)[row]!);
+    await choose(menuItems(s.run(), t.runNow)[row]!);
   };
   const restore = async (s: ReturnType<typeof page>, row: number, confirmName: string) => {
     s.reload();
-    await click(buttons(s.run(), t.restore.button)[row]!);
+    await choose(menuItems(s.run(), t.restore.button)[row]!);
     await props(s.run().find((e) => e.type === RestoreBackupDialog)!).onConfirm!(confirmName);
   };
 

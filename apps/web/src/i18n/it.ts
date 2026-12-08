@@ -2298,8 +2298,9 @@ export const it = {
     },
     templates: {
       title: "Modelli",
-      subtitle:
-        "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio. Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
+      subtitle: "I modelli da cui nascono le applicazioni: WordPress e, se attivi, i modelli multi-servizio.",
+      catalog: "Catalogo",
+      catalogNote: "Ogni modifica del contenuto crea una nuova versione; le applicazioni esistenti restano sulla loro.",
       create: "Nuovo modello",
       loadError: "Non è stato possibile caricare i modelli. Ricarica la pagina tra un minuto.",
       empty: "Nessun modello per ora.",
@@ -2326,6 +2327,7 @@ export const it = {
         builtIn: "Di sistema",
       },
       detail: {
+        detailsTitle: "Dettagli",
         versionsTitle: "Versioni",
         sitesTotal: "{count} applicazioni usano questo modello",
         default: "Predefinita",
@@ -2334,8 +2336,11 @@ export const it = {
         newVersion: "Nuova versione",
         duplicate: "Duplica",
         enabledLabel: "Offri ai clienti",
+        withdraw: "Non offrire più",
+        actionsFor: "Azioni per {name}",
         enabledHint: "I clienti lo vedono quando creano un'applicazione. Quelle già create non cambiano.",
         editDetails: "Modifica nome e descrizione",
+        editDetailsButton: "Modifica dettagli",
         name: "Nome",
         description: "Descrizione",
         save: "Salva",
@@ -2429,8 +2434,9 @@ export const it = {
       },
       editor: {
         newTitle: "Nuovo modello",
+        newSubtitle: "Dagli un nome e scrivi la definizione: creandolo salvi il modello con la sua prima versione.",
         versionTitle: "Nuova versione di {name}",
-        baseVersion: "Parti dalla versione v{version}. Salvando ne crei una nuova; quella di partenza non cambia.",
+        baseVersion: "Parti dalla versione v{version}: salvando ne crei una nuova e quella di partenza non cambia.",
         duplicateName: "{name} (copia)",
         name: "Nome",
         description: "Descrizione (facoltativa)",
@@ -2588,8 +2594,11 @@ export const it = {
       running: "In funzione",
       notRunning: "Non in funzione",
       unknown: "Sconosciuto",
+      notSetUp: "Non configurata",
+      statusStarting: "In avvio",
+      statusNotStarted: "Non avviata",
       sentLast24h: "Inviati nelle ultime 24 ore: {count}",
-      notConfigured: "La posta in uscita non è configurata. Inserisci i dati dell'account qui sopra e salva.",
+      notConfigured: "La posta in uscita non è configurata. Inserisci i dati dell'account qui sotto e salva.",
       testTitle: "Invia un'email di prova",
       testTo: "Invia a",
       testSend: "Invia email di prova",
@@ -2629,7 +2638,11 @@ export const it = {
       title: "Backup",
       subtitle: "Dove e quando salvare i backup notturni dei siti.",
       keyWarning:
-        "La chiave che cifra i backup è il file /etc/hosting-panel/backup.key su questo server. Copiala subito in un posto sicuro fuori dal server: se il server va perso senza questa chiave, nessun backup potrà più essere letto, da nessuno. Anche la copia del pannello è cifrata con questa chiave: senza di essa il pannello non può essere riportato su un nuovo server. La copia del pannello contiene anche la chiave di tutte le password salvate: chi ha questo file e l'accesso allo storage può leggerle, quindi tieni il file segreto come una password.",
+        "Copia subito il file della chiave /etc/hosting-panel/backup.key in un posto sicuro fuori da questo server: senza, nessun backup potrà più essere letto.",
+      keyWarningMoreLabel: "Perché è importante",
+      keyWarningMore:
+        "Se il server va perso senza questa chiave, nessun backup potrà più essere letto, da nessuno. Anche la copia del pannello è cifrata con questa chiave: senza di essa il pannello non può essere riportato su un nuovo server. La copia del pannello contiene anche la chiave di tutte le password salvate: chi ha questo file e l'accesso allo storage può leggerle, quindi tieni il file segreto come una password.",
+      s3Title: "Destinazione S3",
       panel: {
         never: "Copia del pannello (account, siti e impostazioni): non ancora fatta. Viene fatta ogni notte dopo i backup dei siti.",
         made: 'Copia del pannello (account, siti e impostazioni): fatta il {date}. Se questo server va perso, la sezione "Il server è perso" del README spiega come riportare il pannello con questa copia.',
@@ -2651,6 +2664,19 @@ export const it = {
           "Durante la copia sul server è finito lo spazio libero su disco; viene rifatta da sola la notte successiva, quindi libera spazio sul disco prima di allora (df -h).",
       },
       state: {
+        title: "Stato",
+        siteBackups: "Backup dei siti",
+        panelCopy: "Copia del pannello",
+        pill: {
+          working: "Attivi",
+          notSetUp: "Non configurati",
+          localOnly: "Solo locale",
+          testFailed: "Test fallito",
+          made: "Fatta",
+          failed: "Non riuscita",
+          never: "Non ancora fatta",
+        },
+        notAvailableTitle: "I backup non sono disponibili qui",
         notAvailable:
           "I backup non sono disponibili su questo tipo di installazione: servono un server installato con l'installer Linux (systemd).",
         neverSetUp:
@@ -2694,8 +2720,8 @@ export const it = {
       },
       targets: {
         title: "Tutte le destinazioni",
-        intro:
-          "Ogni destinazione conserva i propri backup. Archiviarla la toglie dall'uso ma i suoi backup restano leggibili e ripristinabili.",
+        intro: "Ogni destinazione conserva i propri backup.",
+        introMore: "Archiviarla la toglie dall'uso ma i suoi backup restano leggibili e ripristinabili.",
         loadFailed: "Non riusciamo a caricare le destinazioni. Ricarica la pagina.",
         empty: "Nessuna destinazione salvata.",
         columns: { name: "Nome", kind: "Tipo", state: "Stato", backups: "Backup", actions: "Azioni" },
@@ -2752,8 +2778,8 @@ export const it = {
         },
         local: {
           title: "Backup su questo server",
-          intro:
-            "Una cartella gestita dal pannello su questo server, anche su un disco esterno montato. Il percorso lo decide il server, non si inserisce qui.",
+          intro: "Una cartella gestita dal pannello su questo server, anche su un disco esterno montato.",
+          introMore: "Il percorso lo decide il server, non si inserisce qui.",
           add: "Aggiungi destinazione locale",
           adding: "Aggiunta in corso…",
           name: "Nome",
@@ -2762,6 +2788,7 @@ export const it = {
           addFailed: "Non siamo riusciti ad aggiungere la destinazione. Riprova.",
           root: "Cartella gestita dal pannello",
           rootHint: "Sola lettura. Per usare un disco esterno montalo su questa cartella prima di inizializzare.",
+          space: "Spazio",
           initialised: "Inizializzata il {when}",
           notInitialised: "Non ancora inizializzata: i backup su questa destinazione non partono.",
           initialise: "Inizializza",
@@ -2808,8 +2835,8 @@ export const it = {
       },
       recovery: {
         title: "Se il server è perso",
-        intro:
-          "Come riportare il pannello su un server nuovo. Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
+        intro: "Come riportare il pannello su un server nuovo.",
+        introMore: "Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
         key: {
           title: "La chiave di recupero",
           body: "Tutti i backup sono cifrati con il file {backupKeyPath} di questo server. Conservane subito una copia fuori dal server: senza questa chiave nessun backup, dei siti o del pannello, può essere letto.",
@@ -2932,6 +2959,7 @@ export const it = {
       removeCancel: "Annulla",
       removeAction: "Rimuovi",
       removed: "Destinazione rimossa.",
+      actionsFor: "Azioni per {name}",
       sitesTitle: "Stato per sito",
       sitesEmpty: "Nessun sito.",
       sitesTotal: "Ultimi backup di tutti i siti insieme: {size}.",
@@ -3250,7 +3278,8 @@ export const it = {
       imageForm: {
         title: "Nuovo modello da un'immagine",
         intro:
-          "Compila i campi: il pannello scrive il modello di un'applicazione con un solo componente e lo apre nell'editor, dove lo controlli e lo salvi. Qui non viene salvato nulla.",
+          "Compila i campi: il pannello scrive il modello di un'applicazione con un solo componente e lo apre nell'editor, dove lo controlli e lo salvi.",
+        introNote: "Qui non viene salvato nulla.",
         section: { about: "Presentazione", software: "Software", network: "Rete", settings: "Impostazioni", resources: "Dati e risorse" },
         name: "Nome dell'applicazione",
         category: "Categoria",
@@ -3324,7 +3353,7 @@ export const it = {
       loadError: "Non è stato possibile caricare i modelli multi-servizio. Ricarica la pagina tra un minuto.",
       empty: "Nessun modello applicazione.",
       back: "Torna ai modelli",
-      notAvailable: "I modelli multi-servizio non sono attivi su questo server (flag applicationTemplatesAvailable = false).",
+      notAvailable: "I modelli multi-servizio non sono attivi su questo server.",
       col: {
         name: "Nome",
         category: "Categoria",
@@ -3366,7 +3395,8 @@ export const it = {
         delete_failed: "Eliminazione non riuscita",
       },
       detail: {
-        enabled: "Offerto ai clienti",
+        offer: "Offri ai clienti",
+        withdraw: "Non offrire più",
         enabledHint: "Solo la versione predefinita di un modello pubblicato e non archiviato è installabile.",
         versions: "Versioni",
         makeDefault: "Rendi predefinita",
@@ -3388,6 +3418,7 @@ export const it = {
         saved: "Modifica salvata.",
         working: "Salvataggio…",
         editDetails: "Modifica nome, descrizione e categoria",
+        editDetailsButton: "Modifica dettagli",
         detailsHint: "I clienti vedono questo nome, questa descrizione e questa categoria. Le nuove versioni non li cambiano: si modificano solo qui.",
         editContent: "Modifica contenuto",
         editContentHint: "Si apre la versione predefinita. Salvando crei una nuova versione: quelle esistenti e le applicazioni già installate non cambiano.",
@@ -3555,6 +3586,7 @@ export const it = {
         PLAN_TOO_LARGE: "Il piano dell'applicazione supererebbe {planKiB} KiB. Accorcia il modello o i valori.",
       },
       editor: {
+        newSubtitle: "Parti dallo schema, controlla il sorgente e crea il modello con la sua prima versione.",
         source: "Sorgente del modello",
         sourceHint:
           "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo {sourceKiB} KiB. La regola sul nome giudica il programma che un comando avvia: ferma gli errori e le forme ovvie di una shell, anche con la versione, ma non una con la versione nominata più avanti nel comando. Il confine è il profilo di esecuzione, e gli interpreti di altri linguaggi (python, node, perl) non sono coperti.",
@@ -3616,7 +3648,8 @@ x-hp-ingress:
       importer: {
         title: "Importa da Compose",
         subtitle:
-          "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo. Finché non crei il modello non viene salvato nulla.",
+          "Incolla un file Docker Compose: la piattaforma ne ricava la bozza di un modello, che controlli e correggi prima di crearlo.",
+        introNote: "Finché non crei il modello non viene salvato nulla.",
         compose: "File Compose",
         composeHint:
           "Un solo documento YAML, massimo {sourceKiB} KiB. Le password che l'importatore riconosce non finiscono nella bozza: diventano valori generati dalla piattaforma. Controlla comunque che nella bozza non resti nessun segreto.",
@@ -3685,7 +3718,7 @@ x-hp-ingress:
     },
     notifications: {
       intro:
-        "Il pannello ti scrive quando un avviso della pagina Stato si apre e quando si chiude. Scegli dove ricevere i messaggi e per quali avvisi.",
+        "Il pannello ti scrive quando un avviso della pagina Stato si apre o si chiude: scegli dove ricevere i messaggi e per quali avvisi.",
     },
   },
   notifications: {

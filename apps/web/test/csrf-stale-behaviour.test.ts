@@ -4,7 +4,7 @@
 // switch and the host actions, each in both languages. The source-tree scan in csrf-stale-senders.test.ts names the rest.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
-import type { AdminUserDto, SupportAccessDto } from "@hosting-panel/contracts";
+import type { AdminSiteBackupStatusDto, AdminUserDto, BackupSettingsDto, SupportAccessDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -27,7 +27,12 @@ import { PasswordForm } from "@/components/account/password-form";
 import { TotpCard } from "@/components/account/totp-card";
 import { UsersTable } from "@/components/admin/users-table";
 import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
-import { backupApiErrorText } from "@/components/admin/backup-settings";
+import { BackupSettings, RemoveBackupTargetBody, backupApiErrorText } from "@/components/admin/backup-settings";
+import { draftFromSettings } from "@/components/admin/backup-settings-lib";
+import { BackupS3Form } from "@/components/admin/backup-s3-form";
+import { BackupConnectionTest } from "@/components/admin/backup-connection-test";
+import { BackupSiteStatus } from "@/components/admin/backup-site-status";
+import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
 import { LanguageSwitch } from "@/components/shared/language-switch";
 import { terminalErrorText } from "@/lib/terminal-session";
@@ -187,6 +192,77 @@ describe("an administrator page (#256)", () => {
     for (const scope of ["settings", "test", "sites"] as const) {
       expect(backupApiErrorText(m, 403, STALE, scope)).toBe(m.errors.csrfStale);
       expect(backupApiErrorText(m, 403, DENIED, scope)).toBe(m.errors.PERMISSION_DENIED);
+    }
+  });
+});
+
+describe("the backup settings sends (#256)", () => {
+  // backup-settings.tsx writes the CSRF header itself, so each of its five sends is driven here: the answer of every one is read
+  // by backupApiErrorText (backup-settings-lib.ts), which maps the stale token. The save reads the code a first time, for the
+  // field errors of a VALIDATION_ERROR, and leaves any other answer to that function.
+  const settings: BackupSettingsDto = {
+    available: true,
+    configured: true,
+    endpoint: "https://s3.example.com",
+    region: "eu-south-1",
+    bucket: "hosting-backups",
+    prefix: "panel/prod",
+    accessKeyId: "AKIAEXAMPLE123",
+    secretAccessKeySet: true,
+    scheduleHourUtc: 2,
+    retentionDays: 14,
+    lastNightlyRunOn: null,
+    lastTest: null,
+    updatedAt: "2026-11-14T09:00:00Z",
+    lastPanelBackup: null,
+    newestBackupsTotalBytes: 0,
+  };
+  const row: AdminSiteBackupStatusDto = {
+    siteId: "s1",
+    siteName: "Hotel Bella Vista",
+    organizationId: "org1",
+    organizationName: "Acme SRL",
+    lastSuccessAt: "2026-11-14T02:05:00Z",
+    lastAttemptAt: "2026-11-14T02:05:00Z",
+    lastStatus: "succeeded",
+    problem: null,
+    runningOperationId: null,
+    lastSuccessBackupId: null,
+    lastSuccessSizeBytes: null,
+    lastRestore: null,
+  };
+  const props = { csrfToken: "t", initial: settings, sites: [row] };
+  /** The slots of `useState` that hold the form's draft (the page's 2nd state) and the row the restore dialog is for (its 14th). `callHooks` does not run a lazy initialiser. */
+  const DRAFT_SLOT = 1;
+  const RESTORE_ROW_SLOT = 13;
+  const draft = { [DRAFT_SLOT]: draftFromSettings(settings) };
+  const of = (tree: unknown, type: unknown) => {
+    const found = els(tree).find((e) => e.type === type);
+    if (!found) throw new Error("not in the page");
+    return found;
+  };
+
+  it.each(locales)("show the reload text for a stale token, and the answer's own message otherwise (%s)", async (_l, m) => {
+    // Each send, how to start it, and where its text lands: the page's error, the test's error, the sites' error or the dialog's return.
+    const sends = [
+      { name: "save", run: async (tree: unknown) => void (await (of(tree, BackupS3Form).props.onSubmit as (e: unknown) => unknown)(submitEvent)) },
+      { name: "remove", run: async (tree: unknown) => void (await (of(tree, RemoveBackupTargetBody).props.onConfirm as () => unknown)()) },
+      { name: "test", run: async (tree: unknown) => void (await (of(tree, BackupConnectionTest).props.onRun as () => unknown)()) },
+      { name: "site backup", run: async (tree: unknown) => void (await (of(tree, BackupSiteStatus).props.onRun as (id: string) => unknown)("s1")) },
+    ];
+    for (const [, body, want, other] of cases(m, m.errors.PERMISSION_DENIED)) {
+      for (const send of sends) {
+        answers(body);
+        const { tree, sets } = callHooks(BackupSettings as (p: object) => never, props, m, draft);
+        await send.run(tree);
+        expect(sets, send.name).toContain(want);
+        expect(sets, send.name).not.toContain(other);
+      }
+      // The restore returns its text to the dialog.
+      answers(body);
+      const { tree } = callHooks(BackupSettings as (p: object) => never, props, m, { ...draft, [RESTORE_ROW_SLOT]: row });
+      const text = await (of(tree, RestoreBackupDialog).props.onConfirm as (name: string) => Promise<unknown>)(row.siteName);
+      expect(text).toBe(want);
     }
   });
 });

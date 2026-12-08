@@ -11,17 +11,18 @@ import {
   Database,
   Download,
   ExternalLink,
-  FileArchive,
   FileUp,
   Filter,
   Folder,
+  FolderArchive,
   FolderInput,
-  FolderPlus,
   Gauge,
   Globe,
   KeyRound,
+  Package,
   PackageOpen,
   Pencil,
+  PlugZap,
   Play,
   Plus,
   RefreshCw,
@@ -81,14 +82,8 @@ export const ACTION_ICON = {
   import: FileUp,
   backup: Archive,
   restore: ArchiveRestore,
-  // Files
-  newFolder: FolderPlus,
-  move: FolderInput,
-  /** Change a name; `edit` changes what is inside a file. */
-  rename: TextCursorInput,
-  /** Zip the selection; `extract` unzips an archive. */
-  compress: FileArchive,
-  extract: PackageOpen,
+  FolderArchive,
+  FolderInput,
   // Places
   logs: ScrollText,
   terminal: SquareTerminal,
@@ -112,4 +107,6 @@ export const ACTION_ICON = {
   clear: X,
   /** Send a test message. A page that checks a connection adds its own verb (`check`, `PlugZap`). */
   test: Send,
+  /** Check that a connection works (a backup destination, a mail relay's server): `Send` is for sending a test message. */
+  check: PlugZap,
 } as const satisfies Record<string, LucideIcon>;

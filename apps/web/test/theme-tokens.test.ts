@@ -290,13 +290,16 @@ describe("the generated token CSS", () => {
     for (const f of ["button", "dialog", "alert"]) expect(read(`src/components/ui/${f}.tsx`), f).not.toMatch(ground);
   });
 
-  it("lifts the selected tab chip above its track, in the tab primitive and in the backups tabs", () => {
+  it("lifts the selected tab chip above its track, in the tab primitive and in the link tabs that share its classes", () => {
     const tabs = read("src/components/ui/tabs.tsx");
     expect(tabs).toContain("bg-background p-1");
     expect(tabs).toContain("data-[state=active]:bg-surface ");
+    expect(tabs).toContain("aria-[current=page]:bg-surface");
+    // The backups tabs are LinkTabs: the page draws no chip of its own, so there is one look to keep.
     const backups = read("src/app/admin/backups/page.tsx");
-    expect(backups).toContain("bg-background p-1");
-    expect(backups).toContain('"bg-surface text-foreground shadow"');
+    expect(backups).toContain("<LinkTabs");
+    expect(backups).not.toContain("bg-background p-1");
+    expect(backups).not.toContain("bg-surface");
   });
 });
 
