@@ -73,7 +73,7 @@ function slot(m: Messages) {
 
 type Props = { onClick?: () => unknown; children?: unknown };
 const props = (e: ReactElement) => e.props as Props;
-const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && props(e).children === text);
+const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && (props(e).children === text || (Array.isArray(props(e).children) && (props(e).children as unknown[]).at(-1) === text)));
 /** Every text a component shows as the plain children of an element. */
 const texts = (tree: ReactElement[]) => tree.map((e) => props(e).children).filter((c): c is string => typeof c === "string");
 

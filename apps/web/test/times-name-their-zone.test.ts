@@ -197,8 +197,10 @@ describe("the site overview names the zone of its times (issue #318)", () => {
   it("once the page is mounted, both times are in the reader's zone, with its name, and are the same instants", async () => {
     const page = (await SiteOverviewPage({ params: siteParams })) as ReactElement;
     const times = localTimes(page);
-    expect(times.map((e) => (e.props as { iso: string }).iso)).toEqual([CHECK_AT, OP_AT]);
-    const [check, activity] = times as [ReactElement, ReactElement];
+    // The order of the two follows the page's layout, which is not what this is about: they are told apart by their instant.
+    expect(times.map((e) => (e.props as { iso: string }).iso).sort()).toEqual([CHECK_AT, OP_AT].sort());
+    const at = (iso: string) => times.find((e) => (e.props as { iso: string }).iso === iso) as ReactElement;
+    const [check, activity] = [at(CHECK_AT), at(OP_AT)];
     expect(mountedIn(activity, "Europe/Rome")).toBe(`<time dateTime="${OP_AT}" class="shrink-0 text-muted">Nov 22, 2026, 11:00 AM GMT+1</time>`);
     expect(textOf(mountedIn(check, "Europe/Rome"))).toBe("Up to date (checked Nov 22, 2026, 11:05 AM GMT+1).");
   });

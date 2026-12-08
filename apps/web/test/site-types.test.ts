@@ -56,12 +56,11 @@ async function layoutOf(site: SiteDetailDto, tools: boolean) {
   mockApi.fetchServerSiteDomains.mockResolvedValue(null);
   mockApi.fetchServerOrgOperations.mockResolvedValue([]);
   mockApi.serverGet.mockResolvedValue({ ok: false, outcome: "error" });
-  // The header with the type's button and the visit link is the overview's own now; the layout keeps the guards.
-  const layout = render((await SiteLayout({ children: null, params })) as ReactElement);
-  const html = render((await SiteOverviewPage({ params })) as ReactElement);
+  // The header with the type's button and the visit link is the layout's: one header for every page under the site.
+  const html = render((await SiteLayout({ children: null, params })) as ReactElement);
   // The pages of a site are the sidebar's: the customer layout works them out from the site's type and hands them over as data.
   const tabs = sitePagesFor(site, { wordpressToolsAvailable: tools } as never).map((p) => p.href);
-  return { html, tabs, inLayout: [...layout.matchAll(/href="(\/sites\/[^"]+)"/g)].map((m) => m[1]) };
+  return { html, tabs, inLayout: [...html.matchAll(/href="(\/sites\/[^"]+)"/g)].map((m) => m[1]) };
 }
 
 const GENERAL = ["/sites/site_t1/domains", "/sites/site_t1/files", "/sites/site_t1/database", "/sites/site_t1/backups", "/sites/site_t1/logs"];
