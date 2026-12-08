@@ -356,9 +356,16 @@ export function DomainsPanel({
     ) : null;
 
   const External = ACTION_ICON.external;
+  const dialogOpen = certFor !== null || pending !== null;
+  const dialogError = error && (
+    <Alert variant="destructive" role="alert">
+      <AlertDescription>{error}</AlertDescription>
+    </Alert>
+  );
   return (
     <div className="space-y-6">
-      {error && (
+      {/* While a dialog is open the refusal is shown inside it, where the person is looking, and not twice. */}
+      {error && !dialogOpen && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
@@ -472,9 +479,12 @@ export function DomainsPanel({
                             {t.makeMain}
                           </RowActionsItem>
                         )}
-                        <RowActionsItem icon={ACTION_ICON.certificate} disabled={busy !== null} onSelect={() => setCertFor(d.id)}>
-                          {t.certificateItem}
-                        </RowActionsItem>
+                        {/* Only where the dialog holds a control: with just the read-only sentence the row's badge and progress already say it. */}
+                        {(manualOn || challenge) && (
+                          <RowActionsItem icon={ACTION_ICON.certificate} disabled={busy !== null} onSelect={() => setCertFor(d.id)}>
+                            {t.certificateItem}
+                          </RowActionsItem>
+                        )}
                         <RowActionsItem icon={ACTION_ICON.refresh} disabled={busy !== null} onSelect={() => send(`check:${d.id}`, "POST", `${basePath}/${d.id}/check`)}>
                           {busy === `check:${d.id}` ? t.checking : t.checkNow}
                         </RowActionsItem>
@@ -538,6 +548,7 @@ export function DomainsPanel({
                   <DialogTitle>{format(t.certificateTitle, { host: d.hostname })}</DialogTitle>
                   <DialogDescription>{t.certificateIntro}</DialogDescription>
                 </DialogHeader>
+                {dialogError}
                 {notes(d, challenge && manualOn ? evictionOffer(d, certificates) : null)}
                 <div className="flex justify-end">
                   <Button type="button" variant="outline" onClick={() => setCertFor(null)}>
@@ -551,7 +562,7 @@ export function DomainsPanel({
       </Dialog>
 
       <Dialog open={pending !== null} onOpenChange={(o) => !o && busy === null && setPending(null)}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <DialogHeader>
             <DialogTitle>{format(pending?.mode === "manual" && pending.evict ? m.admin.sites.tlsEvict.title : t.tls.confirmTitle, { host: pending?.domain.hostname ?? "" })}</DialogTitle>
             <DialogDescription>
@@ -562,6 +573,7 @@ export function DomainsPanel({
                 : format(t.tls.confirmBodyAcme, { host: pending?.domain.hostname ?? "" })}
             </DialogDescription>
           </DialogHeader>
+          {pending !== null && dialogError}
           {pending?.mode === "manual" && pending.evict && (
             <div className="space-y-2">
               <Label htmlFor="tls-evict-confirm">{format(m.admin.sites.tlsEvict.type, { host: pending.domain.hostname })}</Label>
@@ -596,6 +608,7 @@ export function DomainsPanel({
             void refreshCertificates();
           }}
           onClose={() => setImporting(null)}
+          onCloseAutoFocus={returnFocusToRowActions}
         />
       )}
 

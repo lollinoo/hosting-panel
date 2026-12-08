@@ -120,7 +120,9 @@ describe("DomainsPanel without the manual feature", () => {
     const admin = dialogs(d, { certificates: [cert()], manualAvailable: false }, { dnsAvailable: true });
     expect(admin).toMatch(/<select[^>]*id="challenge-d1"/);
     expect(admin).toContain(en.admin.sites.challenge["dns-01"]);
-    expect(dialogs(d)).toContain(en.site.domains.challenge["http-01"]);
+    // A customer without the manual feature has nothing to change: the row has no Certificate item, so no dialog.
+    expect(certificateDialogs({ basePath: BASE, csrfToken: "csrf", initial: d })).toBeNull();
+    expect(dialogs(d, { certificates: [], manualAvailable: true })).toContain(en.site.domains.challenge["http-01"]);
   });
 });
 

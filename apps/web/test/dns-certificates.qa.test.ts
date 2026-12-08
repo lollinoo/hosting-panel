@@ -582,7 +582,7 @@ describe("admin pages", () => {
 describe("customer domains panel", () => {
   it("shows the method of every domain as plain text and offers no challenge control or admin text", () => {
     for (const m of [en, itMsgs]) {
-      const html = (certificateDialogs({ basePath: "/b", csrfToken: "c", initial: domains(dom("hotel.it"), dom("dns.hotel.it", "dns-01")) }, m === en ? "en" : "it") ?? "").replaceAll("&#x27;", "'");
+      const html = (certificateDialogs({ basePath: "/b", csrfToken: "c", initial: domains(dom("hotel.it"), dom("dns.hotel.it", "dns-01")), tls: { certificates: [], manualAvailable: true } }, m === en ? "en" : "it") ?? "").replaceAll("&#x27;", "'");
       expect(html).not.toContain("<select");
       expect(html).not.toContain("<option");
       expect(html).not.toContain('id="challenge-');

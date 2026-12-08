@@ -423,6 +423,7 @@ export function TlsImportDialog({
   domains,
   onDone,
   onClose,
+  onCloseAutoFocus,
 }: {
   /** `/api/bff/orgs/:org/managed-sites/:site` (customer) or `/api/admin/sites/:site` (administrator). */
   basePath: string;
@@ -436,6 +437,8 @@ export function TlsImportDialog({
   /** Something changed on the server (a certificate was kept or sent): the host refreshes. */
   onDone: (d: SiteDomainsDto | null) => void;
   onClose: () => void;
+  /** Where focus goes when the dialog closes; the default is the control that opened it. */
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const m = useMessages();
   const locale = useLocale();
@@ -549,7 +552,7 @@ export function TlsImportDialog({
 
   return (
     <Dialog open onOpenChange={guardDialogClose(() => busy !== null, (open) => (open ? undefined : dismiss()))}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{step === "review" ? w.reviewTitle : step === "done" ? w.doneTitle : title}</DialogTitle>
           <DialogDescription>{stepLabel}</DialogDescription>

@@ -105,7 +105,7 @@ const initial: SiteDomainsDto = {
 describe("domain challenge UI", () => {
   it("customer panel shows the method read-only", () => {
     for (const m of [en, itMsgs]) {
-      const html = un(certificateDialogs({ basePath: "/b", csrfToken: "c", initial }, m === en ? "en" : "it") ?? "");
+      const html = un(certificateDialogs({ basePath: "/b", csrfToken: "c", initial, tls: { certificates: [], manualAvailable: true } }, m === en ? "en" : "it") ?? "");
       expect(html).not.toContain("<select");
       expect(html).toContain(m.site.domains.challenge["http-01"]);
       expect(html).toContain(m.site.domains.challenge["dns-01"]);

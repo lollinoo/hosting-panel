@@ -16,7 +16,7 @@ export default async function SiteLogsPage({ params }: { params: Promise<{ siteI
   const m = getMessages(await getRequestLocale());
   return (
     <div className="space-y-6">
-      <SiteLogs heading={m.site.tabs.logs} url={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/logs?tail=200`} />
+      <SiteLogs heading={m.site.tabs.logs} headingLevel={2} url={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/logs?tail=200`} />
     </div>
   );
 }

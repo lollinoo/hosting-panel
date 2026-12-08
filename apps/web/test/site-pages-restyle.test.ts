@@ -24,7 +24,8 @@ import SiteLayout from "@/app/(customer)/sites/[siteId]/layout";
 import { generateMetadata as overviewTitle } from "@/app/(customer)/sites/[siteId]/page";
 import { generateMetadata as domainsTitle } from "@/app/(customer)/sites/[siteId]/domains/page";
 import { generateMetadata as filesTitle } from "@/app/(customer)/sites/[siteId]/files/page";
-import { generateMetadata as logsTitle } from "@/app/(customer)/sites/[siteId]/logs/page";
+import { generateMetadata as sftpTitle } from "@/app/(customer)/sites/[siteId]/files/sftp/page";
+import SiteLogsPage, { generateMetadata as logsTitle } from "@/app/(customer)/sites/[siteId]/logs/page";
 import { CopyValue } from "@/components/app-stacks/copy-value";
 import { DomainsPanel } from "@/components/customer/domains-panel";
 import { SftpAccess } from "@/components/customer/sftp-access";
@@ -33,7 +34,9 @@ import { SiteActions } from "@/components/customer/site-actions";
 import { Button } from "@/components/ui/button";
 import { Facts } from "@/components/ui/facts";
 import { Panel } from "@/components/ui/panel";
-import { RowActionsItem, RowActionsSeparator } from "@/components/ui/row-actions";
+import { RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Alert } from "@/components/ui/alert";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
 import { els, mountWithHooks, textOf } from "./hook-runtime";
@@ -54,8 +57,8 @@ const dom = (over: Partial<SiteDomainDto> = {}): SiteDomainDto => ({
 const list = (...domains: SiteDomainDto[]): SiteDomainsDto => ({ domains, serverIpv4: "203.0.113.5", routesPending: false, mail: { configured: false, fromAddress: null } });
 
 describe("the domains row menu", () => {
-  const menu = (initial: SiteDomainsDto) =>
-    els(mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial }, en).tree)
+  const menu = (initial: SiteDomainsDto, extra: object = { tls: { certificates: [], manualAvailable: true } }) =>
+    els(mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial, ...extra }, en).tree)
       .filter((e) => e.type === RowActionsItem || e.type === RowActionsSeparator)
       .map((e) => (e.type === RowActionsSeparator ? "|" : textOf(e)));
   const d = en.site.domains;
@@ -67,6 +70,35 @@ describe("the domains row menu", () => {
     expect(rows.at(-1)).toBe(d.remove);
     expect(rows.at(-2)).toBe("|");
     expect(menu(list(dom()))).not.toContain(d.remove);
+  });
+
+  it("the Certificate item is there only when its dialog holds a control", () => {
+    expect(menu(list(dom()), {})).not.toContain(d.certificateItem); // a customer with nothing to change
+    expect(menu(list(dom()))).toContain(d.certificateItem); // the customer's source choice
+    expect(menu(list(dom()), { challenge: { dnsAvailable: true } })).toContain(d.certificateItem); // the administrator's challenge
+  });
+
+  it("a refused challenge change is shown inside the dialog, once, and the select keeps its old value", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "VALIDATION_ERROR", details: [{ reason: "dns_provider_missing" }] } }), { status: 422, headers: { "content-type": "application/json" } })));
+    const mount = mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: list(dom()), challenge: { dnsAvailable: true } }, en);
+    const item = els(mount.tree).find((e) => e.type === RowActionsItem && textOf(e) === d.certificateItem)!;
+    (item.props.onSelect as () => void)();
+    const select = (t: unknown) => els(t).find((e) => e.props.id === "challenge-d1")!;
+    await (select(mount.render()).props.onChange as (e: unknown) => Promise<void>)({ target: { value: "dns-01" } });
+    const tree = mount.render();
+    const alerts = els(tree).filter((e) => e.type === Alert && e.props.role === "alert");
+    expect(alerts.map(textOf)).toEqual([en.admin.sites.challenge.noProvider]);
+    const content = els(tree).find((e) => e.type === DialogContent && els(e.props.children).includes(alerts[0]!));
+    expect(content, "the alert is in the certificate dialog, not on the page behind it").toBeDefined();
+    expect(select(tree).props.value).toBe("http-01");
+    vi.unstubAllGlobals();
+  });
+
+  it("the dialogs the certificate dialog hands over to put focus back on the row's menu", () => {
+    const mount = mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: list(dom()), tls: { certificates: [], manualAvailable: true } }, en);
+    const contents = els(mount.tree).filter((e) => e.type === DialogContent);
+    expect(contents.length).toBeGreaterThanOrEqual(3);
+    for (const c of contents) expect(c.props.onCloseAutoFocus).toBe(returnFocusToRowActions);
   });
 });
 
@@ -82,6 +114,17 @@ describe("the overview's actions", () => {
     expect(power("stopped")).toEqual([en.site.manage.start]);
     expect(power("ready").sort()).toEqual([en.site.manage.restart, en.site.manage.stop].sort());
     expect(power("deploying")).toEqual([]);
+  });
+
+  it("an action in progress disables every button, the delete one too", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    const mount = mountWithHooks(SiteActions, { ...props, status: "ready" as const }, en);
+    const restart = els(mount.tree).find((e) => e.type === Button && textOf(e) === en.site.manage.restart)!;
+    void (restart.props.onClick as () => Promise<void>)();
+    const buttons = els(mount.render()).filter((e) => e.type === Button);
+    expect(buttons.length).toBeGreaterThanOrEqual(4);
+    expect(buttons.filter((b) => !b.props.disabled).map(textOf)).toEqual([]);
+    vi.unstubAllGlobals();
   });
 
   it("the power actions sit in the status panel and Delete alone in the danger panel", () => {
@@ -136,6 +179,7 @@ describe("the tab titles", () => {
     ["web addresses", domainsTitle, en.site.domains.title],
     ["files", filesTitle, en.site.tabs.files],
     ["logs", logsTitle, en.site.tabs.logs],
+    ["SFTP", sftpTitle, en.site.files.sftp.title],
   ] as const)("the %s page is titled with its own name and the panel's", async (_n, meta, name) => {
     expect(await meta()).toEqual({ title: { absolute: `${name} - Studio Rossi` } });
   });
@@ -147,5 +191,15 @@ describe("the logs page", () => {
     expect(html).toContain(`>${en.site.tabs.logs}</h3>`);
     // Loading on first paint, so the button says so; there is one of it.
     expect(html.match(/<button/g)).toHaveLength(1);
+  });
+});
+
+describe("the logs page heading", () => {
+  it("is an h2 under the layout's h1", async () => {
+    data.getCustomerContext.mockResolvedValue({ orgId: "o1", session: { csrfToken: "c" }, loadError: false });
+    data.getSite.mockResolvedValue({ ok: true, data: { id: "s1" } });
+    const html = render((await SiteLogsPage({ params: Promise.resolve({ siteId: "s1" }) })) as ReactElement);
+    expect(html).toContain(`<h2 class="text-body font-medium text-foreground">${en.site.tabs.logs}</h2>`);
+    expect(html).not.toContain("<h3");
   });
 });
