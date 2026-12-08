@@ -74,7 +74,7 @@ function slot(m: Messages) {
 
 type Props = { onClick?: () => unknown; onSelect?: () => unknown; children?: unknown };
 const props = (e: ReactElement) => e.props as Props;
-const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => (e.type === Button || e.type === RowActionsItem) && props(e).children === text);
+const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => (e.type === Button || e.type === RowActionsItem) && (props(e).children === text || (Array.isArray(props(e).children) && (props(e).children as unknown[]).at(-1) === text)));
 /** Presses a button, or selects the item of a row menu. */
 const press = (e: ReactElement) => (props(e).onClick ?? props(e).onSelect)!();
 /** Every text a component shows as the plain children of an element. */

@@ -30,7 +30,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   if (capabilities?.wordpressToolsAvailable !== true) {
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{t.title}</h2>
+        <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
         <Alert>
           <AlertDescription>{t.notAvailable}</AlertDescription>
         </Alert>
@@ -58,7 +58,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   if (importState?.runningOperation) {
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{t.title}</h2>
+        <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
         {card}
       </div>
     );
@@ -73,7 +73,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
     if (!message) return <LoadError m={m} />;
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{t.title}</h2>
+        <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
         <Alert variant={(res.status ?? 0) >= 500 ? "destructive" : "default"}>
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -84,7 +84,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress`;
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-medium">{t.title}</h2>
+      <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
       {card}
       <SiteWordpress basePath={basePath} initial={res.data} csrfToken={session.csrfToken} />
     </div>

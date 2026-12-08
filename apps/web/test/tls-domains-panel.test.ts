@@ -5,6 +5,7 @@ import type { SiteDomainDto, SiteDomainsDto, TlsCertificateDto } from "@hosting-
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { certificateDialogs } from "./certificate-dialog";
 
 const fetchCerts = vi.fn();
 const fetchAdminCerts = vi.fn();
@@ -97,6 +98,10 @@ const other = cert({
 
 const render = (node: ReactNode, locale: "en" | "it" = "en") =>
   renderToStaticMarkup(createElement(I18nProvider, { locale, messages: locale === "en" ? en : itMsgs, children: node }));
+const BASE = "/api/bff/orgs/o1/managed-sites/s1/domains";
+/** What the certificate dialog of each row holds. */
+const dialogs = (initial: SiteDomainsDto, tls?: { certificates: TlsCertificateDto[] | null; manualAvailable: boolean }, challenge?: { dnsAvailable: boolean }, locale: "en" | "it" = "en") =>
+  certificateDialogs({ basePath: BASE, csrfToken: "csrf", initial, tls, challenge }, locale) ?? "";
 const panel = (initial: SiteDomainsDto, tls?: { certificates: TlsCertificateDto[] | null; manualAvailable: boolean }, challenge?: { dnsAvailable: boolean }) =>
   createElement(DomainsPanel, { basePath: "/api/bff/orgs/o1/managed-sites/s1/domains", csrfToken: "csrf", initial, tls, challenge });
 
@@ -112,10 +117,12 @@ describe("DomainsPanel without the manual feature", () => {
 
   it("keeps the admin challenge select and the customer read-only text", () => {
     const d = data(dom());
-    const admin = render(panel(d, { certificates: [cert()], manualAvailable: false }, { dnsAvailable: true }));
-    expect(admin).toContain('<select id="challenge-d1"');
+    const admin = dialogs(d, { certificates: [cert()], manualAvailable: false }, { dnsAvailable: true });
+    expect(admin).toMatch(/<select[^>]*id="challenge-d1"/);
     expect(admin).toContain(en.admin.sites.challenge["dns-01"]);
-    expect(render(panel(d))).toContain(en.site.domains.challenge["http-01"]);
+    // A customer without the manual feature has nothing to change: the row has no Certificate item, so no dialog.
+    expect(certificateDialogs({ basePath: BASE, csrfToken: "csrf", initial: d })).toBeNull();
+    expect(dialogs(d, { certificates: [], manualAvailable: true })).toContain(en.site.domains.challenge["http-01"]);
   });
 });
 
@@ -123,7 +130,7 @@ describe("DomainsPanel with manual certificates", () => {
   const tls = { certificates: [cert(), other], manualAvailable: true };
 
   it("renders a fieldset with two radios per row", () => {
-    const html = render(panel(data(dom()), tls));
+    const html = dialogs(data(dom()), tls);
     expect(html).toContain("<fieldset");
     expect(html).toContain(`<legend`);
     expect(html).toContain(en.site.domains.tls.sourceLegend);
@@ -136,7 +143,7 @@ describe("DomainsPanel with manual certificates", () => {
 
   it("shows only the covering certificates with the expiry on a manual row", () => {
     const d = dom({ tls: { mode: "manual", certificateId: "cti_1", versionId: VID, state: "active", problem: null } });
-    const html = render(panel(data(d), tls));
+    const html = dialogs(data(d), tls);
     expect(html).toMatch(/id="tls-mode-d1-manual"[^>]*checked/);
     expect(html).toContain('id="tls-cert-d1"');
     expect(html).toContain("Shop wildcard");
@@ -148,18 +155,18 @@ describe("DomainsPanel with manual certificates", () => {
 
   it("says so when no certificate covers the address", () => {
     const d = dom({ tls: { mode: "manual", certificateId: "cti_1", versionId: VID, state: "active", problem: null } });
-    const html = render(panel(data(d), { certificates: [other], manualAvailable: true }));
+    const html = dialogs(data(d), { certificates: [other], manualAvailable: true });
     expect(html).toContain(en.site.domains.tls.noCovering);
   });
 
   it("renders in Italian", () => {
-    expect(render(panel(data(dom()), tls), "it")).toContain(itMsgs.site.domains.tls.sourceLegend);
+    expect(dialogs(data(dom()), tls, undefined, "it")).toContain(itMsgs.site.domains.tls.sourceLegend);
   });
 
   it("hides the challenge control of an imported row but keeps it on an automatic one", () => {
     const d1 = dom({ tls: { mode: "manual", certificateId: "cti_1", versionId: VID, state: "active", problem: null } });
     const d2 = dom({ id: "d2", hostname: "www.example.com", isPrimary: false });
-    const html = render(panel(data(d1, d2), tls, { dnsAvailable: true }));
+    const html = dialogs(data(d1, d2), tls, { dnsAvailable: true });
     expect(html).not.toContain('id="challenge-d1"');
     expect(html).toContain('id="challenge-d2"');
   });
@@ -233,10 +240,10 @@ describe("administrator eviction of the automatic certificate", () => {
 
   it.each(["en", "it"] as const)("%s: only the administrator panel offers the cleanup, with the brief proxy restart said in the dialog text", (locale) => {
     const d = data(dom());
-    const adminOut = render(panel(d, tls, { dnsAvailable: true }), locale);
+    const adminOut = dialogs(d, tls, { dnsAvailable: true }, locale);
     const m = locale === "en" ? en : itMsgs;
     expect(adminOut).toContain(m.admin.sites.tlsEvict.open);
-    expect(render(panel(d, tls), locale)).not.toContain(m.admin.sites.tlsEvict.open);
+    expect(dialogs(d, tls, undefined, locale)).not.toContain(m.admin.sites.tlsEvict.open);
     expect(m.admin.sites.tlsEvict.body).toMatch(/\{host\}/);
     expect(m.admin.sites.tlsEvict.body.length).toBeGreaterThan(80);
   });
@@ -312,20 +319,20 @@ describe("domains pages pass tls", () => {
     fetchCerts.mockResolvedValue([cert()]);
     const el = await SiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
     expect(fetchCerts).toHaveBeenCalledWith("o1", "s1");
-    expect(props(el).tls).toEqual({ certificates: [cert()], manualAvailable: true });
+    expect(find(el)?.tls).toEqual({ certificates: [cert()], manualAvailable: true });
   });
 
   it("customer page: capability missing or false disables; a failed load is false and null", async () => {
     getContext.mockResolvedValue({ orgId: "o1", session: { csrfToken: "csrf" }, capabilities: null });
     fetchCerts.mockResolvedValue(null);
     const el = await SiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
-    expect(props(el).tls).toEqual({ certificates: null, manualAvailable: false });
+    expect(find(el)?.tls).toEqual({ certificates: null, manualAvailable: false });
   });
 
   it("customer page: the certificate list failing disables the feature even when the flag is on", async () => {
     fetchCerts.mockResolvedValue(null);
     const el = await SiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
-    expect(props(el).tls).toEqual({ certificates: null, manualAvailable: false });
+    expect(find(el)?.tls).toEqual({ certificates: null, manualAvailable: false });
   });
 
   it("admin page: uses the admin fetchers and the capability from /v1/me", async () => {

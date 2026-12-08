@@ -57,6 +57,8 @@ import {
   toAddSftpUserError,
 } from "@/components/customer/sftp-access";
 import { Dialog } from "@/components/ui/dialog";
+import { RowActionsItem } from "@/components/ui/row-actions";
+import { els, mountWithHooks, textOf } from "./hook-runtime";
 
 const realServerApi = await vi.importActual<typeof import("@/lib/server-api")>("@/lib/server-api");
 
@@ -104,7 +106,7 @@ describe("SftpAccess rendering and state matrix", () => {
         ),
       ).replaceAll("&#x27;", "'");
 
-      expect(html).toContain(m.site.files.sftp.intro);
+      expect(html).not.toContain(m.site.files.sftp.intro);
       expect(html).toContain(m.site.files.sftp.unavailable);
       expect(html).not.toContain(m.site.files.sftp.add);
       expect(html).not.toContain("<button");
@@ -196,8 +198,19 @@ describe("SftpAccess rendering and state matrix", () => {
     expect(tableHtml).toContain(en.site.files.sftp.createdAt);
     expect(tableHtml).toContain(en.site.files.sftp.passwordChanged);
     expect(tableHtml).toContain(en.site.files.sftp.actions);
-    expect(tableHtml).toContain(en.site.files.sftp.reset.action);
-    expect(tableHtml).toContain(en.site.files.sftp.remove.action);
+    // The row's menu is closed, so its items are read from the tree: the password first, the delete after a separator.
+    const { tree } = mountWithHooks(
+      SftpAccess,
+      { basePath: "/api/bff/orgs/o1/managed-sites/s1/sftp", csrfToken: "csrf", initial: makeSftp({ users: twoUsers }) },
+      en,
+    );
+    const items = els(tree).filter((e) => e.type === RowActionsItem).map((e) => textOf(e));
+    expect(items).toEqual([
+      en.site.files.sftp.reset.action,
+      en.site.files.sftp.remove.action,
+      en.site.files.sftp.reset.action,
+      en.site.files.sftp.remove.action,
+    ]);
     expect(tableHtml).not.toContain(en.site.files.sftp.empty);
 
     const tenUsers = Array.from({ length: SITE_SFTP_MAX_USERS }, (_, idx) => makeUser(idx + 1));
@@ -551,7 +564,7 @@ describe("SiteSftpPage server component", () => {
       const el = await SiteSftpPage({ params: Promise.resolve({ siteId: "s1" }) });
       const html = renderToStaticMarkup(wrap(m, el!)).replaceAll("&#x27;", "'");
       expect(html).toContain(m.errors.PERMISSION_DENIED);
-      expect(html).toContain('href="/sites/s1/files"');
+      expect(html).not.toContain('href="/sites/s1/files"');
       expect(html).not.toContain(m.shell.loadErrorTitle);
       expect(html).not.toContain(m.shell.loadErrorBody);
     }
@@ -571,21 +584,20 @@ describe("SiteSftpPage server component", () => {
       expect(html).toContain(m.site.files.sftp.errors.ORGANIZATION_SUSPENDED);
       expect(html).not.toContain(m.errors.PERMISSION_DENIED);
       expect(html).not.toMatch(/administrator|amministratore/i);
-      expect(html).toContain('href="/sites/s1/files"');
+      expect(html).not.toContain('href="/sites/s1/files"');
       expect(html).not.toContain(m.shell.loadErrorTitle);
     }
   });
 
-  it("renders back link to files and SftpAccess with R12 20s timeout when upstream SFTP fetch succeeds", async () => {
+  it("renders SftpAccess without a back link with R12 20s timeout when upstream SFTP fetch succeeds", async () => {
     serverGet.mockResolvedValue({ ok: true, data: makeSftp() });
     const el = await SiteSftpPage({ params: Promise.resolve({ siteId: "s1" }) });
     const html = renderToStaticMarkup(wrap(en, el!)).replaceAll("&#x27;", "'");
     expect(serverGet).toHaveBeenCalledWith("v1/organizations/org-1/managed-sites/s1/sftp", {
       timeoutMs: 20_000,
     });
-    expect(html).toContain('href="/sites/s1/files"');
-    expect(html).toContain(en.site.files.sftp.back);
-    expect(html).toContain(en.site.files.sftp.title);
+    expect(html).not.toContain('href="/sites/s1/files"');
+    expect(html).toContain(en.site.files.sftp.details);
     expect(html).toContain("sftp.example.com");
   });
 });

@@ -6,7 +6,8 @@ import { isTerminalOperationStatus, type OperationDto } from "@hosting-panel/con
 import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Panel } from "@/components/ui/panel";
 import type { Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { followOperation } from "@/lib/follow-operation";
@@ -100,12 +101,9 @@ export function SiteProgress({
   const stepStatus = (key: string) => op?.steps.find((s) => s.key === key)?.status;
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{m.site.progress.title}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <ol className="space-y-2 text-sm" aria-live="polite">
+    <Panel title={m.site.progress.title}>
+      <div className="space-y-4 px-5 py-4">
+        <ol className="space-y-2 text-body" aria-live="polite">
           {steps.map((key) => {
             const s = stepStatus(key);
             const running = s === "running" || (s === "unknown" && unsettled);
@@ -114,21 +112,21 @@ export function SiteProgress({
               <li key={key} className="flex items-center gap-2" aria-current={running ? "step" : undefined}>
                 <Icon
                   aria-hidden
-                  className={`h-4 w-4 ${running ? "animate-spin" : ""} ${s === "failed" ? "text-destructive" : s === "succeeded" ? "text-green-600" : "text-muted-foreground"}`}
+                  className={`h-4 w-4 ${running ? "animate-spin" : ""} ${s === "failed" ? "text-down" : s === "succeeded" ? "text-ok" : "text-muted-2"}`}
                 />
-                <span className={s ? "" : "text-muted-foreground"}>{m.site.progress[key]}</span>
+                <span className={s ? "" : "text-muted"}>{m.site.progress[key]}</span>
               </li>
             );
           })}
         </ol>
         {/* Not once the card has stopped reading: its note then says to reload, and "the page updates by itself" would be false. */}
         {unsettled && pollNote !== "stopped" && pollNote !== "signedOut" && (
-          <p role="status" className="text-sm">
+          <p role="status" className="text-body">
             {m.site.progress.checking}
           </p>
         )}
         {pollNote && !done && (
-          <p role="status" className="text-xs text-muted-foreground">
+          <p role="status" className="text-caption text-muted">
             {pollNote === "retrying" ? m.site.progress.pollError : pollNote === "signedOut" ? m.errors.UNAUTHENTICATED : m.site.progress.pollStopped}
           </p>
         )}
@@ -138,13 +136,14 @@ export function SiteProgress({
               {/* Closed without knowing how it ended (the panel gave up reading it, or an administrator closed it by hand): the site may be fine or half built, so the card asks to look first (issue #201). */}
               <p>{op?.errorCode === "OPERATION_AMBIGUOUS" ? m.site.progress.unconfirmed : m.site.progress.failed}</p>
               {error && <p>{error}</p>}
-              <Button type="button" size="sm" onClick={retry} disabled={retrying}>
+              <Button type="button" onClick={retry} disabled={retrying}>
+                <ACTION_ICON.retry aria-hidden />
                 {retrying ? m.site.progress.retrying : m.site.progress.retry}
               </Button>
             </AlertDescription>
           </Alert>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }

@@ -35,8 +35,6 @@ const HAND_MADE_SELECT: string[] = [
   "components/app-stacks/app-stack-domains.tsx",
   "components/app-stacks/app-stack-links.tsx",
   "components/app-stacks/app-stack-tasks.tsx",
-  "components/customer/domains-panel.tsx",
-  "components/customer/site-actions.tsx",
   "components/customer/site-backups.tsx",
 ];
 
@@ -48,7 +46,6 @@ const HAND_MADE_SELECT: string[] = [
 const BUTTON_IN_TABLE_CELL: string[] = [
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",
-  "components/customer/sftp-access.tsx",
   "components/customer/site-backups.tsx",
   "components/customer/site-databases.tsx",
   "components/customer/site-wordpress.tsx",

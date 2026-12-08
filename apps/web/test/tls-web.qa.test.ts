@@ -39,6 +39,8 @@ import AdminSiteDomainsPage from "@/app/admin/sites/[siteId]/domains/page";
 import AdminCertificatesPage from "@/app/admin/certificates/page";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { DomainsPanel } from "@/components/customer/domains-panel";
+import { certificateDialogs } from "./certificate-dialog";
+import { els } from "./hook-runtime";
 import { ImportFormStep, ReviewStep, reviewDomains, reviewRows, TlsImportDialog, EMPTY_PEM } from "@/components/customer/tls-import-dialog";
 import { TlsAlerts } from "@/components/admin/tls-alerts";
 import { domainView } from "@/lib/domain-view";
@@ -157,7 +159,10 @@ describe("server-rendered pages carry no PEM or key material", () => {
         await AdminCertificatesPage({ searchParams: Promise.resolve({ site: "s1" }) }),
       ];
       for (const page of pages) {
-        const out = html(locale, (await expand(page)) as ReactElement);
+        const expanded = (await expand(page)) as ReactElement;
+        // The certificate select of a domains page is in the row's dialog, which a render of the page does not draw.
+        const panel = els(expanded).find((e) => e.type === DomainsPanel);
+        const out = html(locale, expanded) + (panel ? (certificateDialogs(panel.props as Parameters<typeof certificateDialogs>[0], locale) ?? "") : "");
         expect(out.length).toBeGreaterThan(500); // a real render, not an empty shell
         expect(out).toContain("Shop wildcard"); // the poisoned certificate was rendered, only its safe fields
         expect(out).not.toMatch(leaks);
@@ -263,7 +268,7 @@ describe("applying and failed are announced and written, not only coloured", () 
     expect(applying).toMatch(/<p[^>]*role="status"[^>]*>[^<]*\S[^<]*<\/p>/);
     expect(applying).toContain(m.site.domains.state.applyingCertificate.replace("'", "&#x27;"));
     const failed = html(locale, panel(manual("failed", "sni_mismatch")));
-    const alert = failed.match(/<div[^>]*role="alert"[^>]*>([\s\S]*?)<\/div><\/div>|<div[^>]*role="alert"[^>]*>([\s\S]*?)<\/div>/);
+    const alert = failed.match(/<p[^>]*role="alert"[^>]*>([\s\S]*?)<\/p>/);
     expect(alert, "role=alert present").not.toBeNull();
     const text = (alert![1] ?? alert![2] ?? "").replace(/<[^>]*>/g, "").trim();
     expect(text.length).toBeGreaterThan(20);

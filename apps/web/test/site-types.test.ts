@@ -54,6 +54,9 @@ async function layoutOf(site: SiteDetailDto, tools: boolean) {
   });
   mockData.getSite.mockResolvedValue({ ok: true, data: site });
   mockApi.fetchServerSiteDomains.mockResolvedValue(null);
+  mockApi.fetchServerOrgOperations.mockResolvedValue([]);
+  mockApi.serverGet.mockResolvedValue({ ok: false, outcome: "error" });
+  // The header with the type's button and the visit link is the layout's: one header for every page under the site.
   const html = render((await SiteLayout({ children: null, params })) as ReactElement);
   // The pages of a site are the sidebar's: the customer layout works them out from the site's type and hands them over as data.
   const tabs = sitePagesFor(site, { wordpressToolsAvailable: tools } as never).map((p) => p.href);

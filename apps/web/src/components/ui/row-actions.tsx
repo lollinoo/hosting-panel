@@ -77,6 +77,11 @@ export function returnFocusToRowActions(event: Event) {
   trigger.focus();
 }
 
+/** Clears the record of the row whose item was chosen last, for a dialog whose close does not send focus back to it (a deletion). */
+export function forgetRowActionsOpener() {
+  opener = null;
+}
+
 export interface RowActionsProps {
   /** The accessible name of the three dots, built by the caller: "Actions for shop.example.com". */
   label: string;
