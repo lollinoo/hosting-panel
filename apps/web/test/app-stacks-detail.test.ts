@@ -4289,7 +4289,7 @@ describe("the menus of an application's tables (page group 11b)", () => {
       expect(b).toMatch(/^<div class="p-5 [^"]*"><p class="text-body text-muted">/);
       expect(b).not.toContain("<button");
       // the live region follows the line with its own margin, which collapses while it is empty
-      expect(b).toContain('<div aria-live="polite" class="mt-3 empty:mt-0"></div>');
+      expect(b).toContain('<div aria-live="polite"></div>');
     });
 
     it("with an action the toolbar is the first line of the body, above the release line", async () => {

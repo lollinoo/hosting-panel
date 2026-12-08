@@ -141,18 +141,18 @@ export function AppStackActions({
               </Toolbar>
             )}
             {children}
-        <div aria-live="polite" className="mt-3 empty:mt-0">
-          {notice && (
-            <p role="status" className="text-body">
-              {notice}
-            </p>
-          )}
-          {error && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-        </div>
+            <div aria-live="polite">
+              {notice && (
+                <p role="status" className="text-body">
+                  {notice}
+                </p>
+              )}
+              {error && (
+                <Alert variant="destructive" role="alert">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+            </div>
           </div>
         ) : null}
       </Panel>
