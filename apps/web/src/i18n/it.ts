@@ -1173,6 +1173,7 @@ export const it = {
         version: "WordPress {version}",
         versionUnknown: "Versione di WordPress non nota",
         checkedAt: "Ultimo controllo: {date}",
+        checkedLabel: "Ultimo controllo",
         notChecked: "Non ancora controllato",
         checkNow: "Controlla ora",
         checking: "Controllo in corso…",
@@ -1210,6 +1211,7 @@ export const it = {
         emptyPlugins: "Nessun plugin installato.",
         emptyThemes: "Nessun tema installato.",
         update: "Aggiorna",
+        actionsFor: "Azioni per {name}",
         updateLabel: "Aggiorna {name} alla versione {version}",
         updateAll: "Aggiorna tutto ({count})",
       },
@@ -1226,6 +1228,7 @@ export const it = {
         login: "Nome utente",
         empty: "Nessun amministratore trovato.",
         reset: "Reimposta password",
+        actionsFor: "Azioni per l'amministratore {login}",
         resetLabel: "Reimposta la password di {login}",
       },
       update: {

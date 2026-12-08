@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import path from "node:path";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -126,6 +128,8 @@ function walk(node: ReactNode, out: ReactElement[] = []): ReactElement[] {
   else if (isValidElement(node)) {
     out.push(node);
     walk((node.props as { children?: ReactNode }).children, out);
+    // A panel keeps its buttons in a prop of its own.
+    walk((node.props as { actions?: ReactNode }).actions, out);
   }
   return out;
 }
@@ -146,6 +150,8 @@ function slot(messages: Messages = en) {
     },
   };
 }
+// A button may lead with its icon, so its words are the last child.
+const lastChild = (c: unknown) => (Array.isArray(c) ? c[c.length - 1] : c);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("B1. the catalogs", () => {
@@ -240,7 +246,7 @@ describe("B2. untrusted text renders escaped", () => {
     expect(html).toContain("&lt;b&gt;boss&lt;/b&gt;");
     expect(html).toContain("1.0&quot;onmouseover=&quot;x");
     // The admin's reset button names the hostile login inside aria-label, escaped.
-    expect(html).toContain(`aria-label="${format(en.site.wordpress.admins.resetLabel, { login: "&lt;b&gt;boss&lt;/b&gt;" })}"`);
+    expect(html).toContain(`aria-label="${format(en.site.wordpress.admins.actionsFor, { login: "&lt;b&gt;boss&lt;/b&gt;" })}"`);
   });
 
   it("dialog views and the last update keep hostile text as text", () => {
@@ -268,11 +274,21 @@ describe("B2. untrusted text renders escaped", () => {
 
   it("a name that does not fit the pattern gets no Update button", () => {
     expect(WORDPRESS_ITEM_NAME_PATTERN.test(STATE.themes[0]!.name)).toBe(false);
-    const labels = [...html.matchAll(/aria-label="Update ([^"]*)"/g)].map((m) => m[1]);
-    // Core, akismet and classic-editor; the theme with the hostile name has an update but no button.
-    expect(labels).toHaveLength(3);
+    const core = [...html.matchAll(/aria-label="Update ([^"]*)"/g)].map((m) => m[1]);
+    const rows = [...html.matchAll(/aria-label="Actions for (?!the administrator)([^"]*)"/g)].map((m) => m[1]);
+    const labels = [...core, ...rows];
+    // Core has its button; akismet and classic-editor have a menu. The theme with the hostile name has an update but no menu.
+    expect([core.length, rows.length]).toEqual([1, 2]);
     expect(labels.join("|")).not.toContain("script");
     expect(html).toContain(format(en.site.wordpress.tables.updateAll, { count: 4 }));
+  });
+
+  it("the administrators' row menu offers Reset password (the update menus are covered by the static render)", () => {
+    const items = slot()
+      .run(SiteWordpress, { basePath: BASE, initial: dto(), csrfToken: "c" })
+      .filter((e) => e.type === RowActionsItem)
+      .map((e) => (e.props as { children?: unknown }).children);
+    expect(items).toEqual([en.site.wordpress.admins.reset]);
   });
 
   it("no source file of the tab writes raw HTML", () => {
@@ -451,8 +467,8 @@ describe("B5. the password is shown once; an unseen end says the outcome is unkn
     );
     const tab = slot();
     const props = { basePath: BASE, initial: dto(), csrfToken: "c" };
-    const reset = tab.run(SiteWordpress, props).find((e) => (e.props as { "aria-label"?: string })["aria-label"]?.startsWith("Reset the password"))!;
-    (reset.props as { onClick: () => void }).onClick();
+    const reset = tab.run(SiteWordpress, props).find((e) => e.type === RowActionsItem && (e.props as { children?: unknown }).children === en.site.wordpress.admins.reset)!;
+    (reset.props as { onSelect: () => void }).onSelect();
     const dialog = tab.run(SiteWordpress, props).find((e) => e.type === WordpressResetDialog)!;
     const onConfirm = (dialog.props as { onConfirm: () => Promise<unknown> }).onConfirm;
 
@@ -578,7 +594,7 @@ describe("B7. a check or an update keeps its Idempotency-Key until an answer com
     const tab = slot();
     const labels: unknown[] = [en.site.wordpress.header.checkNow, en.site.wordpress.header.checking];
     for (let i = 0; i < 4; i++) {
-      const button = tab.run(SiteWordpress, props).find((e) => labels.includes((e.props as { children?: unknown }).children))!;
+      const button = tab.run(SiteWordpress, props).find((e) => e.type === Button && labels.includes(lastChild((e.props as { children?: unknown }).children)))!;
       (button.props as { onClick: () => void }).onClick();
       await settle();
     }
@@ -605,7 +621,7 @@ describe("B7. a check or an update keeps its Idempotency-Key until an answer com
     const tab = slot();
     const labels: unknown[] = [en.site.wordpress.header.checkNow, en.site.wordpress.header.checking];
     const checkNow = async () => {
-      const button = tab.run(SiteWordpress, props).find((e) => labels.includes((e.props as { children?: unknown }).children))!;
+      const button = tab.run(SiteWordpress, props).find((e) => e.type === Button && labels.includes(lastChild((e.props as { children?: unknown }).children)))!;
       (button.props as { onClick: () => void }).onClick();
       await settle();
     };

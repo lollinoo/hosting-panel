@@ -1159,6 +1159,7 @@ export const en: Messages = {
         version: "WordPress {version}",
         versionUnknown: "WordPress version not known",
         checkedAt: "Last checked {date}",
+        checkedLabel: "Last checked",
         notChecked: "Not checked yet",
         checkNow: "Check now",
         checking: "Checking…",
@@ -1195,6 +1196,7 @@ export const en: Messages = {
         emptyPlugins: "No plugins installed.",
         emptyThemes: "No themes installed.",
         update: "Update",
+        actionsFor: "Actions for {name}",
         updateLabel: "Update {name} to version {version}",
         updateAll: "Update everything ({count})",
       },
@@ -1211,6 +1213,7 @@ export const en: Messages = {
         login: "User name",
         empty: "No administrators found.",
         reset: "Reset password",
+        actionsFor: "Actions for the administrator {login}",
         resetLabel: "Reset the password of {login}",
       },
       update: {

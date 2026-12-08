@@ -59,7 +59,6 @@ const BUTTON_IN_TABLE_CELL: string[] = [
   "components/admin/sites-table.tsx",
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/customer/sftp-access.tsx",
-  "components/customer/site-wordpress.tsx",
 ];
 
 // Comments are prose: a rule's own name can be written there. `//` is a comment in TS but can be part of a URL.

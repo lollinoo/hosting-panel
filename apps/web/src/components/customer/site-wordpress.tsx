@@ -20,7 +20,11 @@ import {
 } from "@/components/customer/wordpress-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Facts } from "@/components/ui/facts";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
@@ -124,10 +128,9 @@ export function WordpressProgress({ operation, following = true }: { operation: 
   // waiting (issue #449). `stepWord` stays as it is for the other lists.
   const unsettled = operation.status === "unknown" || operation.steps.some((s) => s.status === "unknown");
   return (
-    <Card>
-      <CardContent className="space-y-3 pt-6">
-        {operation.kind === "site.wordpress.update" && <h3 className="font-medium">{t.progress.title}</h3>}
-        <ol className="space-y-2 text-sm" aria-live="polite">
+    <Panel title={operation.kind === "site.wordpress.update" ? t.progress.title : t.header.checking}>
+      <div className="space-y-3 p-5">
+        <ol className="space-y-2 text-body" aria-live="polite">
           {keys.map((key) => {
             const status = operation.steps.find((s) => s.key === key)?.status ?? "pending";
             const word = unsettled && status === "unknown" ? "running" : stepWord(status);
@@ -142,9 +145,9 @@ export function WordpressProgress({ operation, following = true }: { operation: 
           })}
         </ol>
         {/* Only while the tab still reads the operation: once it stopped, "the page updates by itself" would be false. */}
-        {unsettled && following && <p className="text-sm">{t.progress.checking}</p>}
-      </CardContent>
-    </Card>
+        {unsettled && following && <p className="text-body">{t.progress.checking}</p>}
+      </div>
+    </Panel>
   );
 }
 
@@ -154,16 +157,20 @@ export function WordpressLastUpdate({ last }: { last: SiteWordpressLastUpdateDto
   const t = m.site.wordpress;
   const unknown = t.tables.unknown;
   return (
-    <Card>
-      <CardContent className="space-y-3 pt-6">
-        <h3 className="font-medium">{t.outcome.title}</h3>
-        <p className="text-sm text-muted-foreground">
+    <Panel
+      title={t.outcome.title}
+      description={
+        <span suppressHydrationWarning>
           {format(t.outcome.finishedAt, { date: formatDate(last.finishedAt, m.common.dateLocale) })}
-        </p>
-        <p className="text-sm">{t.outcome[wordpressOutcomeKey(last)]}</p>
-        {last.backup === "taken" && <p className="text-sm">{t.outcome.backupTaken}</p>}
-        {last.backup === "skipped" && <p className="text-sm">{t.outcome.backupSkipped}</p>}
-        {last.items.length > 0 && (
+        </span>
+      }
+    >
+      <div className="space-y-2 p-5 text-body">
+        <p>{t.outcome[wordpressOutcomeKey(last)]}</p>
+        {last.backup === "taken" && <p>{t.outcome.backupTaken}</p>}
+        {last.backup === "skipped" && <p>{t.outcome.backupSkipped}</p>}
+      </div>
+      {last.items.length > 0 && (
           <Table>
             <TableCaption className="sr-only">{t.outcome.title}</TableCaption>
             <TableHeader>
@@ -178,7 +185,7 @@ export function WordpressLastUpdate({ last }: { last: SiteWordpressLastUpdateDto
               {last.items.map((item, i) => (
                 <TableRow key={`${item.type}-${item.name}-${i}`}>
                   <TableCell>
-                    <span className="text-muted-foreground">{t.outcome.type[item.type]}</span> {item.name}
+                    <span className="text-muted">{t.outcome.type[item.type]}</span> {item.name}
                   </TableCell>
                   <TableCell>{item.oldVersion ?? unknown}</TableCell>
                   <TableCell>{item.newVersion ?? unknown}</TableCell>
@@ -187,13 +194,12 @@ export function WordpressLastUpdate({ last }: { last: SiteWordpressLastUpdateDto
               ))}
             </TableBody>
           </Table>
-        )}
-      </CardContent>
-    </Card>
+      )}
+    </Panel>
   );
 }
 
-// One table of plugins or themes; the Update button only for a known update and a valid name.
+// One panel of plugins or themes; the Update item only for a known update and a valid name.
 function ItemTable(props: {
   caption: string;
   empty: string;
@@ -203,54 +209,63 @@ function ItemTable(props: {
   onUpdate: (name: string) => void;
 }) {
   const t = useMessages().site.wordpress;
+  const canUpdate = (item: Item) => props.known && item.updateVersion !== null && WORDPRESS_ITEM_NAME_PATTERN.test(item.name);
+  const showActions = props.items.some(canUpdate);
   return (
-    <Table>
-      <TableCaption className="sr-only">{props.caption}</TableCaption>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t.tables.name}</TableHead>
-          <TableHead>{t.tables.status}</TableHead>
-          <TableHead>{t.tables.installed}</TableHead>
-          <TableHead>{t.tables.available}</TableHead>
-          <TableHead>{t.tables.actions}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {props.items.length === 0 ? (
-          <TableRow>
-            <TableCell colSpan={5} className="text-muted-foreground">
-              {props.empty}
-            </TableCell>
-          </TableRow>
-        ) : (
-          props.items.map((item) => {
-            const label = item.title || item.name;
-            return (
-              <TableRow key={item.name}>
-                <TableCell className="font-medium">{label}</TableCell>
-                <TableCell>{t.status[wordpressStatusKey(item.status)]}</TableCell>
-                <TableCell>{item.version ?? t.tables.unknown}</TableCell>
-                <TableCell>{props.known ? (item.updateVersion ?? t.tables.current) : t.tables.unknown}</TableCell>
-                <TableCell>
-                  {props.known && item.updateVersion !== null && WORDPRESS_ITEM_NAME_PATTERN.test(item.name) && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={props.locked}
-                      aria-label={format(t.tables.updateLabel, { name: label, version: item.updateVersion })}
-                      onClick={() => props.onUpdate(item.name)}
-                    >
-                      {t.tables.update}
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            );
-          })
-        )}
-      </TableBody>
-    </Table>
+    <Panel title={props.caption}>
+      {props.items.length === 0 ? (
+        <div className="p-5">
+          <EmptyState title={props.empty} />
+        </div>
+      ) : (
+        <Table>
+          <TableCaption className="sr-only">{props.caption}</TableCaption>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t.tables.name}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t.tables.status}</TableHead>
+              <TableHead>{t.tables.installed}</TableHead>
+              <TableHead>{t.tables.available}</TableHead>
+              {showActions ? (
+                <TableHead className="w-12 text-right">
+                  <span className="sr-only">{t.tables.actions}</span>
+                </TableHead>
+              ) : null}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {props.items.map((item) => {
+              const label = item.title || item.name;
+              return (
+                <TableRow key={item.name}>
+                  <TableCell className="font-medium">{label}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{t.status[wordpressStatusKey(item.status)]}</TableCell>
+                  <TableCell className="tabular-nums">{item.version ?? t.tables.unknown}</TableCell>
+                  <TableCell className="tabular-nums">
+                    {props.known ? (item.updateVersion ?? t.tables.current) : t.tables.unknown}
+                  </TableCell>
+                  {showActions ? (
+                    <TableCell className="w-12 text-right">
+                      {canUpdate(item) ? (
+                        <RowActions label={format(t.tables.actionsFor, { name: label })}>
+                          <RowActionsItem
+                            icon={ACTION_ICON.update}
+                            disabled={props.locked}
+                            onSelect={() => props.onUpdate(item.name)}
+                          >
+                            {t.tables.update}
+                          </RowActionsItem>
+                        </RowActions>
+                      ) : null}
+                    </TableCell>
+                  ) : null}
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+    </Panel>
   );
 }
 
@@ -361,7 +376,12 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
   }, [initial, startCheck]);
 
   function openDialog(next: Dialog) {
-    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+    // A menu item is gone once the menu closes: the row's own trigger gets focus back (returnFocusToRowActions).
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      !document.activeElement.closest('[role="menu"]')
+    ) {
       returnFocusRef.current = document.activeElement;
     }
     setDialog(next);
@@ -402,20 +422,10 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
     </Alert>
   );
 
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="font-medium">
-          {state?.coreVersion ? format(t.header.version, { version: state.coreVersion }) : t.header.versionUnknown}
-        </p>
-        <p className="text-sm text-muted-foreground">
-          {state ? format(t.header.checkedAt, { date: formatDate(state.checkedAt, m.common.dateLocale) }) : t.header.notChecked}
-        </p>
-        <Button type="button" variant="outline" className="ml-auto" disabled={locked} onClick={() => void startCheck(false)}>
-          {checking || op?.kind === "site.wordpress.inspect" ? t.header.checking : t.header.checkNow}
-        </Button>
-      </div>
+  const coreUpdate = known && state.coreUpdate !== null ? state.coreUpdate : null;
 
+  return (
+    <div className="space-y-6">
       {pageError && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{pageError}</AlertDescription>
@@ -426,50 +436,64 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
       {op?.kind === "site.wordpress.update" && <WordpressProgress operation={op} following={!pollStopped} />}
       {state === null && !running && status(t.notices.notCheckedYet)}
       {state?.problem && status(t.problem[wordpressStateProblemKey(state.problem)])}
+      {state && state.problem === null && !state.updatesKnown ? status(t.notices.updatesUnknown) : null}
+      {state && state.problem === null && state.updatesKnown && count === 0 ? status(t.notices.upToDate) : null}
+
+      <Panel
+        title={t.title}
+        actions={
+          <>
+            <Button type="button" variant="outline" disabled={locked} onClick={() => void startCheck(false)}>
+              <ACTION_ICON.refresh aria-hidden />
+              {checking || op?.kind === "site.wordpress.inspect" ? t.header.checking : t.header.checkNow}
+            </Button>
+            {known && count > 0 ? (
+              <Button type="button" disabled={locked} onClick={() => openDialog({ kind: "update", target: { scope: "all" } })}>
+                <ACTION_ICON.update aria-hidden />
+                {format(t.tables.updateAll, { count })}
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        <Facts
+          items={[
+            {
+              label: t.tables.core,
+              value: state?.coreVersion ?? t.tables.unknown,
+            },
+            {
+              label: t.tables.available,
+              value: state && known ? (state.coreUpdate ?? t.tables.current) : t.tables.unknown,
+            },
+            {
+              label: t.header.checkedLabel,
+              value: (
+                <span suppressHydrationWarning>
+                  {state ? formatDate(state.checkedAt, m.common.dateLocale) : t.header.notChecked}
+                </span>
+              ),
+            },
+          ]}
+        />
+        {coreUpdate !== null && state ? (
+          <div className="flex justify-end border-t border-border-soft px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={locked}
+              aria-label={format(t.tables.updateLabel, { name: t.tables.core, version: coreUpdate })}
+              onClick={() => openDialog({ kind: "update", target: { scope: "core" } })}
+            >
+              <ACTION_ICON.update aria-hidden />
+              {t.tables.update}
+            </Button>
+          </div>
+        ) : null}
+      </Panel>
 
       {state && state.problem === null && (
         <>
-          {!state.updatesKnown ? status(t.notices.updatesUnknown) : count === 0 ? status(t.notices.upToDate) : null}
-          {known && count > 0 && (
-            <Button type="button" disabled={locked} onClick={() => openDialog({ kind: "update", target: { scope: "all" } })}>
-              {format(t.tables.updateAll, { count })}
-            </Button>
-          )}
-
-          <Table>
-            <TableCaption className="sr-only">{t.tables.core}</TableCaption>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t.tables.name}</TableHead>
-                <TableHead>{t.tables.installed}</TableHead>
-                <TableHead>{t.tables.available}</TableHead>
-                <TableHead>{t.tables.actions}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow>
-                <TableCell className="font-medium">{t.tables.core}</TableCell>
-                <TableCell>{state.coreVersion ?? t.tables.unknown}</TableCell>
-                <TableCell>{known ? (state.coreUpdate ?? t.tables.current) : t.tables.unknown}</TableCell>
-                <TableCell>
-                  {known && state.coreUpdate !== null && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={locked}
-                      aria-label={format(t.tables.updateLabel, { name: t.tables.core, version: state.coreUpdate })}
-                      onClick={() => openDialog({ kind: "update", target: { scope: "core" } })}
-                    >
-                      {t.tables.update}
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-
-          <h3 className="font-medium">{t.tables.plugins}</h3>
           <ItemTable
             caption={t.tables.plugins}
             empty={t.tables.emptyPlugins}
@@ -478,7 +502,6 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
             locked={locked}
             onUpdate={(name) => openDialog({ kind: "update", target: { scope: "plugin", name } })}
           />
-          <h3 className="font-medium">{t.tables.themes}</h3>
           <ItemTable
             caption={t.tables.themes}
             empty={t.tables.emptyThemes}
@@ -488,43 +511,43 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
             onUpdate={(name) => openDialog({ kind: "update", target: { scope: "theme", name } })}
           />
 
-          <h3 className="font-medium">{t.admins.title}</h3>
-          <Table>
-            <TableCaption className="sr-only">{t.admins.title}</TableCaption>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t.admins.login}</TableHead>
-                <TableHead>{t.tables.actions}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {state.administrators.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={2} className="text-muted-foreground">
-                    {t.admins.empty}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                state.administrators.map((admin) => (
-                  <TableRow key={admin.id}>
-                    <TableCell className="font-medium">{admin.login}</TableCell>
-                    <TableCell>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={locked}
-                        aria-label={format(t.admins.resetLabel, { login: admin.login })}
-                        onClick={() => openDialog({ kind: "reset", id: admin.id, login: admin.login })}
-                      >
-                        {t.admins.reset}
-                      </Button>
-                    </TableCell>
+          <Panel title={t.admins.title}>
+            {state.administrators.length === 0 ? (
+              <div className="p-5">
+                <EmptyState title={t.admins.empty} />
+              </div>
+            ) : (
+              <Table>
+                <TableCaption className="sr-only">{t.admins.title}</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t.admins.login}</TableHead>
+                    <TableHead className="w-12 text-right">
+                      <span className="sr-only">{t.tables.actions}</span>
+                    </TableHead>
                   </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
+                </TableHeader>
+                <TableBody>
+                  {state.administrators.map((admin) => (
+                    <TableRow key={admin.id}>
+                      <TableCell className="font-medium">{admin.login}</TableCell>
+                      <TableCell className="w-12 text-right">
+                        <RowActions label={format(t.admins.actionsFor, { login: admin.login })}>
+                          <RowActionsItem
+                            icon={ACTION_ICON.password}
+                            disabled={locked}
+                            onSelect={() => openDialog({ kind: "reset", id: admin.id, login: admin.login })}
+                          >
+                            {t.admins.reset}
+                          </RowActionsItem>
+                        </RowActions>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </Panel>
         </>
       )}
 
@@ -533,6 +556,7 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
       {dialog?.kind === "update" && state && (
         <WordpressUpdateDialog
           open
+          onCloseAutoFocus={returnFocusToRowActions}
           onOpenChange={(open) => !open && closeDialog()}
           target={dialog.target}
           state={state}
@@ -543,6 +567,7 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
       {dialog?.kind === "reset" && (
         <WordpressResetDialog
           open
+          onCloseAutoFocus={returnFocusToRowActions}
           onOpenChange={(open) => !open && closeDialog()}
           login={dialog.login}
           onConfirm={() => confirmReset(dialog.id)}

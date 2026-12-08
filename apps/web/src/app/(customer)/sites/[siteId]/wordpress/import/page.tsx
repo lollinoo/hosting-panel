@@ -4,9 +4,13 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { WordpressImport } from "@/components/customer/wordpress-import";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Panel } from "@/components/ui/panel";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { serverGet } from "@/lib/server-api";
+
+export const generateMetadata = () => pageTitle((m) => m.site.wordpress.import.title);
 
 // Render the WordPress import wizard, rebuilt on every load from the stored import state.
 export default async function SiteWordpressImportPage({ params }: { params: Promise<{ siteId: string }> }) {
@@ -27,12 +31,13 @@ export default async function SiteWordpressImportPage({ params }: { params: Prom
   if (loadError || !orgId || !session) return <LoadError m={m} />;
 
   const notice = (message: string, destructive = false) => (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{t.import.title}</h2>
-      <Alert variant={destructive ? "destructive" : "default"}>
-        <AlertDescription>{message}</AlertDescription>
-      </Alert>
-    </div>
+    <Panel title={t.import.title}>
+      <div className="p-5">
+        <Alert variant={destructive ? "destructive" : "default"}>
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      </div>
+    </Panel>
   );
   if (capabilities?.wordpressToolsAvailable !== true) return notice(t.notAvailable);
 

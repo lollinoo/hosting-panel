@@ -20,6 +20,9 @@ import { BACKUP_POLL_INTERVAL_MS, BACKUP_POLL_LIMIT_MS, resolveQuotaRetryIso } f
 import { STEP_ICON, postJson, stepWord, wordpressErrorText } from "@/components/customer/site-wordpress";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
+import { Panel } from "@/components/ui/panel";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -177,7 +180,7 @@ export function ImportProgress({ operation }: { operation: RunningImport }) {
   const unsettled = operation.status === "unknown" || operation.steps.some((s) => s.status === "unknown");
   return (
     <div className="space-y-3">
-      <ol className="space-y-2 text-sm" aria-live="polite">
+      <ol className="space-y-2 text-body" aria-live="polite">
         {WORDPRESS_IMPORT_STEP_KEYS.map((key) => {
           const status = operation.steps.find((s) => s.key === key)?.status ?? "pending";
           const plain = stepWord(status);
@@ -192,7 +195,7 @@ export function ImportProgress({ operation }: { operation: RunningImport }) {
           );
         })}
       </ol>
-      {unsettled && <p className="text-sm">{t.progress.unsettled}</p>}
+      {unsettled && <p className="text-body">{t.progress.unsettled}</p>}
     </div>
   );
 }
@@ -219,7 +222,7 @@ export function ImportOutcome({ last, backupsHref }: { last: SiteWordpressLastIm
       <Icon aria-hidden className="h-4 w-4" />
       <AlertTitle>{t.outcome.title}</AlertTitle>
       <AlertDescription className="space-y-1">
-        <p className="text-muted-foreground">{format(t.outcome.finishedAt, { date })}</p>
+        <p className="text-muted">{format(t.outcome.finishedAt, { date })}</p>
         <p>{headline}</p>
         {last.reason && <p>{importReasonText(t, last.reason, last)}</p>}
         {/* The API keeps these after a failed switch; only an imported site really has them (R170.1). */}
@@ -251,7 +254,7 @@ export function ImportConfirmView(props: {
   const [before, after] = t.typeLabel.split("{name}");
   const ok = canConfirmRestore(props.typed, props.siteName);
   return (
-    <div className="space-y-3 text-sm">
+    <div className="space-y-3 text-body">
       <ul className="list-disc space-y-1 pl-5">
         <li>{t.replaces}</li>
         <li>{t.downtime}</li>
@@ -285,7 +288,7 @@ export function ImportConfirmView(props: {
         </Alert>
       )}
       {!ok && (
-        <p id="import-confirm-hint" className="text-muted-foreground">
+        <p id="import-confirm-hint" className="text-muted">
           {t.typeHint}
         </p>
       )}
@@ -325,12 +328,12 @@ export function ImportDiscardView(props: {
         </Button>
       )}
       {props.hasFiles && sending && (
-        <p id="import-discard-hint" className="text-sm text-muted-foreground">
+        <p id="import-discard-hint" className="text-caption text-muted">
           {t.discardBusy}
         </p>
       )}
       {note && (
-        <p role={note.failed ? "alert" : "status"} className={`text-sm ${note.failed ? "text-destructive" : ""}`}>
+        <p role={note.failed ? "alert" : "status"} className={`text-caption ${note.failed ? "text-down" : "text-muted"}`}>
           {note.text}
         </p>
       )}
@@ -417,7 +420,7 @@ function ImportSlot(props: {
   const ids = { file: `import-file-${slot}`, pick: `import-pick-${slot}`, warn: `import-sftp-${slot}` };
   return (
     <div className="space-y-3">
-      <p className="text-sm">
+      <p className="text-body">
         {state.state === "complete"
           ? format(t.slot.filled, { size: formatSize(state.size, locale) })
           : state.state === "partial"
@@ -445,27 +448,27 @@ function ImportSlot(props: {
         onCancelAll={queue.cancelAll}
         onDismiss={queue.dismissDone}
       />
-      <div className="space-y-1">
-        <Label htmlFor={ids.pick}>{t.pick.label}</Label>
-        <div className="flex gap-2">
-          <Input
-            id={ids.pick}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            aria-describedby={ids.warn}
-            autoComplete="off"
-            disabled={locked}
-          />
-          <Button type="button" variant="outline" disabled={locked || path.trim() === ""} onClick={() => void pick()}>
-            {t.pick.use}
-          </Button>
-        </div>
-        <p id={ids.warn} className="text-xs text-muted-foreground">
-          {t.pick.sftpWarning}
-        </p>
-      </div>
+      <Disclosure summary={t.pick.label}>
+        <FieldRow className="mt-3">
+          <FieldRowField label={t.pick.label} htmlFor={ids.pick} help={t.pick.sftpWarning} helpId={ids.warn}>
+            <Input
+              id={ids.pick}
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              aria-describedby={ids.warn}
+              autoComplete="off"
+              disabled={locked}
+            />
+          </FieldRowField>
+          <FieldRowActions>
+            <Button type="button" variant="outline" disabled={locked || path.trim() === ""} onClick={() => void pick()}>
+              {t.pick.use}
+            </Button>
+          </FieldRowActions>
+        </FieldRow>
+      </Disclosure>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-caption text-down">
           {error}
         </p>
       )}
@@ -482,12 +485,13 @@ export function WordpressImport({ initial, ...props }: WizardProps & { initial: 
   const message = !parsed.success ? m.site.wordpress.import.loadFailed : !parsed.data.available ? m.site.wordpress.notAvailable : null;
   if (parsed.success && message === null) return <Wizard {...props} initial={parsed.data} />;
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.wordpress.import.title}</h2>
-      <Alert variant={parsed.success ? "default" : "destructive"}>
-        <AlertDescription>{message}</AlertDescription>
-      </Alert>
-    </div>
+    <Panel title={m.site.wordpress.import.title}>
+      <div className="p-5">
+        <Alert variant={parsed.success ? "default" : "destructive"}>
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      </div>
+    </Panel>
   );
 }
 
@@ -577,13 +581,13 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
     <section
       aria-labelledby={`import-step-${n}`}
       aria-current={current === n ? "step" : undefined}
-      className="space-y-3 rounded-lg border p-4"
+      className="space-y-3 rounded-lg border bg-surface p-5"
     >
       <h3
         id={`import-step-${n}`}
         ref={n === 5 ? runHeadingRef : undefined}
         tabIndex={n === 5 ? -1 : undefined}
-        className="font-medium outline-none"
+        className="text-section font-semibold outline-none"
       >
         {`${format(t.stepOf, { n: String(n) })} · ${title}`}
       </h3>
@@ -605,8 +609,8 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
     );
 
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{t.title}</h2>
+    <div className="max-w-3xl space-y-6">
+      <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
       {pageError && (
         <Alert variant="destructive">
           <AlertDescription>{pageError}</AlertDescription>
@@ -632,9 +636,9 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
           5,
           t.steps.run,
           <>
-            <p className="text-sm">{t.progress.title}</p>
+            <p className="text-body">{t.progress.title}</p>
             <ImportProgress operation={op} />
-            {slow && <p className="text-sm text-muted-foreground">{t.progress.slow}</p>}
+            {slow && <p className="text-caption text-muted">{t.progress.slow}</p>}
           </>,
         )
       ) : (
@@ -642,7 +646,7 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
           {step(
             1,
             t.steps.intro,
-            <div className="space-y-2 text-sm">
+            <div className="space-y-2 text-body">
               <p>{t.intro.body}</p>
               <p>{t.intro.what}</p>
             </div>,
@@ -667,7 +671,7 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
                 4,
                 t.steps.confirm,
                 data.earlierImportUnfinished ? (
-                  <p className="text-sm">{t.reasons.earlier_import_unfinished}</p>
+                  <p className="text-body">{t.reasons.earlier_import_unfinished}</p>
                 ) : bothComplete ? (
                   <ImportConfirmView
                     backupsConfigured={data.backupsConfigured}
@@ -679,7 +683,7 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
                     onConfirm={() => void start()}
                   />
                 ) : (
-                  <p className="text-sm text-muted-foreground">{t.confirm.filesIncomplete}</p>
+                  <p className="text-caption text-muted">{t.confirm.filesIncomplete}</p>
                 ),
               )}
             </>
