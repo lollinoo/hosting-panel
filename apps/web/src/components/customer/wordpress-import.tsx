@@ -444,6 +444,7 @@ function ImportSlot(props: {
         />
       </div>
       <UploadList
+        headingLevel={4}
         items={queue.items}
         onCancel={queue.cancel}
         onRetry={(id) => void queue.retry(id)}

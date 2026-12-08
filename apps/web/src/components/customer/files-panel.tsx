@@ -13,6 +13,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Toolbar } from "@/components/ui/toolbar";
 import { ACTION_LINK, Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, RowActionsSeparator } from "@/components/ui/row-actions";
 import { EmptyState, LoadingState } from "@/components/ui/states";
@@ -810,24 +811,28 @@ export function FilesPanel({
 
       {notice ? (
         <Alert role="status">
-          <AlertDescription className="flex items-center justify-between gap-2">
-            <span>{notice}</span>
-            <Button type="button" variant="ghost" onClick={() => setNotice(null)}>
-              <ACTION_ICON.clear aria-hidden />
-              {m.site.files.upload.dismiss}
-            </Button>
+          <AlertDescription className="space-y-3">
+            <p>{notice}</p>
+            <Toolbar>
+              <Button type="button" variant="outline" onClick={() => setNotice(null)}>
+                <ACTION_ICON.clear aria-hidden />
+                {m.site.files.upload.dismiss}
+              </Button>
+            </Toolbar>
           </AlertDescription>
         </Alert>
       ) : null}
 
       {actionError ? (
         <Alert variant="destructive">
-          <AlertDescription className="flex items-center justify-between gap-2">
-            <span>{actionError}</span>
-            <Button type="button" variant="ghost" onClick={() => setActionError(null)}>
-              <ACTION_ICON.clear aria-hidden />
-              {m.site.files.upload.dismiss}
-            </Button>
+          <AlertDescription className="space-y-3">
+            <p>{actionError}</p>
+            <Toolbar>
+              <Button type="button" variant="outline" onClick={() => setActionError(null)}>
+                <ACTION_ICON.clear aria-hidden />
+                {m.site.files.upload.dismiss}
+              </Button>
+            </Toolbar>
           </AlertDescription>
         </Alert>
       ) : null}

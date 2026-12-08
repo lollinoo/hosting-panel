@@ -4,7 +4,12 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SiteFileEntryDto } from "@hosting-panel/contracts";
 import { Folder } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { FOCUS_RING } from "@/components/ui/focus";
+import { EmptyState } from "@/components/ui/states";
+import { Toolbar } from "@/components/ui/toolbar";
+import { cn } from "@/lib/utils";
 import { forgetRowActionsOpener, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -292,15 +297,18 @@ export function MoveDialogForm({
         </p>
       ) : loadError ? (
         <Alert variant="destructive" role="alert">
-          <AlertDescription className="space-y-2">
+          <AlertDescription className="space-y-3">
             <p>{loadError}</p>
-            <Button type="button" variant="outline" size="sm" onClick={() => void folderLoader.load(dest)}>
-              {t.retry}
-            </Button>
+            <Toolbar>
+              <Button type="button" variant="outline" onClick={() => void folderLoader.load(dest)}>
+                <ACTION_ICON.retry aria-hidden />
+                {t.retry}
+              </Button>
+            </Toolbar>
           </AlertDescription>
         </Alert>
       ) : folders.length === 0 ? (
-        <p className="rounded-md border py-6 text-center text-body text-muted">{t.move.noFolders}</p>
+        <EmptyState title={t.move.noFolders} />
       ) : (
         <ul className="max-h-60 divide-y divide-border-soft overflow-y-auto rounded-md border">
           {folders.map((f) => (
@@ -310,7 +318,7 @@ export function MoveDialogForm({
                 disabled={busy}
                 onClick={() => setDest(joinPath(dest, f.name))}
                 aria-label={format(t.move.open, { name: f.name })}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-body hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-body hover:bg-hover", FOCUS_RING, "focus-visible:-outline-offset-2")}
               >
                 <Folder aria-hidden className="size-4 shrink-0 text-muted" />
                 <span>{f.name}</span>

@@ -580,8 +580,7 @@ export const en: Messages = {
         done: "Uploaded",
         failed: "Not uploaded",
         cancelled: "Cancelled",
-        cancelOne: "Cancel upload of {name}",
-        retryOne: "Try again to upload {name}",
+        actionsFor: "Actions for the upload of {name}",
         cancelAll: "Cancel all",
         dismiss: "Close",
         largeHint:
@@ -739,7 +738,7 @@ export const en: Messages = {
         },
         created: {
           title: "User added",
-          tempFor: "Password for {name}:",
+          tempFor: "Password for {name}",
           copy: "Copy",
           copied: "Copied",
           copyUnavailable:
@@ -841,7 +840,7 @@ export const en: Messages = {
         },
         created: {
           title: "User added",
-          tempFor: "Password for {name}:",
+          tempFor: "Password for {name}",
           copy: "Copy",
           copied: "Copied",
           copyUnavailable:
@@ -1286,7 +1285,7 @@ export const en: Messages = {
         doneTitle: "Password reset",
         done: "Done",
         created: {
-          tempFor: "Password for {name}:",
+          tempFor: "Password for {name}",
           copy: "Copy",
           copied: "Copied",
           copyUnavailable: "Copying isn't available here. Select the password and copy it by hand.",

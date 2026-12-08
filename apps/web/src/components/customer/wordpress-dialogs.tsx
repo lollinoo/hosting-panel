@@ -49,7 +49,7 @@ function Header({ title, body, inDialog }: { title: string; body: string; inDial
   if (!inDialog) {
     return (
       <div className="space-y-1.5">
-        <h2 className="text-section">{title}</h2>
+        <h2 className="text-section font-semibold text-foreground">{title}</h2>
         <p className="text-body text-muted">{body}</p>
       </div>
     );

@@ -468,9 +468,11 @@ interface UploadListProps {
   onRetry: (id: string) => void;
   onCancelAll: () => void;
   onDismiss: () => void;
+  /** The level of the title: 2 on the Files page, 4 inside a step of the import (whose own title is an `h3`). */
+  headingLevel?: 2 | 3 | 4;
 }
 
-export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss }: UploadListProps) {
+export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss, headingLevel }: UploadListProps) {
   const m = useMessages();
   const locale = useLocale();
   if (items.length === 0) return null;
@@ -486,6 +488,7 @@ export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss }:
   return (
     <Panel
       title={m.site.files.upload.title}
+      headingLevel={headingLevel}
       description={
         <span aria-live="polite">
           {format(m.site.files.upload.summary, {
@@ -508,7 +511,7 @@ export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss }:
         )
       }
     >
-      {hasLargeActive ? <p className="border-b border-border-soft px-5 py-3 text-body text-muted">{m.site.files.upload.largeHint}</p> : null}
+      {hasLargeActive ? <p className="border-b px-5 py-4 text-body text-muted">{m.site.files.upload.largeHint}</p> : null}
       <ul className="divide-y divide-border-soft">
         {items.map((item) => {
           const total = item.file.size;
@@ -534,7 +537,7 @@ export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss }:
                   </p>
                 </div>
                 {canCancel || canRetry ? (
-                  <RowActions label={format(m.site.files.list.actionsFor, { name: item.file.name })}>
+                  <RowActions label={format(m.site.files.upload.actionsFor, { name: item.file.name })}>
                     {canCancel ? (
                       <RowActionsItem icon={ACTION_ICON.stop} onSelect={() => onCancel(item.id)}>
                         {m.site.files.cancel}

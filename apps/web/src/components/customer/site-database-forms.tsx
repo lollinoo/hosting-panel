@@ -72,7 +72,7 @@ export function AddDatabaseNameFormView({
     >
       <div className="space-y-1.5">
         <Label htmlFor={inputId}>{copy.label}</Label>
-        <div className="flex h-8.5 items-stretch overflow-hidden rounded-md border border-input bg-surface focus-within:border-ring focus-within:ring-1 focus-within:ring-ring has-aria-invalid:border-down">
+        <div className="flex h-8.5 items-stretch overflow-hidden rounded-md border border-input bg-surface focus-within:border-ring focus-within:ring-1 focus-within:ring-ring has-aria-invalid:border-down has-disabled:cursor-not-allowed has-disabled:opacity-50">
           <span className="inline-flex items-center border-r border-input bg-surface-2/50 px-3 font-mono text-caption text-muted select-none">
             {prefix}_
           </span>
@@ -86,7 +86,7 @@ export function AddDatabaseNameFormView({
             spellCheck={false}
             aria-describedby={describedBy}
             aria-invalid={isNameInvalid ? "true" : undefined}
-            className="h-full rounded-none border-0 font-mono shadow-none focus-visible:ring-0"
+            className="h-full rounded-none border-0 font-mono shadow-none focus-visible:ring-0 disabled:opacity-100"
           />
         </div>
         <p id={hintId} className="text-caption text-muted">
@@ -378,7 +378,7 @@ export function DatabaseAccessForm({
       className="space-y-4"
     >
       <fieldset disabled={busy} className="space-y-2.5">
-        <legend className="text-body text-muted">
+        <legend className="text-label font-medium text-text-2">
           {format(m.site.database.users.grants.hint, { name: userName })}
         </legend>
         {databases.length === 0 ? (
