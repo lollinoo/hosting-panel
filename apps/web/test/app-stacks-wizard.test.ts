@@ -1308,6 +1308,7 @@ describe("wizard page", () => {
     expect(html(await page())).toContain(en.apps.unavailable.off);
     fetchUpstream.mockResolvedValue(fail(500, "INTERNAL"));
     expect(html(await page())).toContain(en.shell.loadErrorTitle);
+    expect(html(await page())).toMatch(new RegExp(`<h1[^>]*>${en.apps.catalog.title}</h1>`));
     fetchUpstream.mockClear();
     mockData.getCustomerContext.mockResolvedValue({ session: { csrfToken: "csrf" }, orgId: ORG, loadError: false, capabilities: null, support: null });
     expect(html(await page())).toContain(en.apps.unavailable.off);

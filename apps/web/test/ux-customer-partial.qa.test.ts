@@ -137,7 +137,9 @@ describe("/apps — every combination of the site read and the stack read", () =
     // the flag decides the stack read; the 422 of a server with applications off is not a warning
     expect(reads().includes(STACKS)).toBe(k !== "off");
     if (nothingRead) {
-      expect(h).not.toContain(en.apps.list.title);
+      // the page keeps its header, so it is still named; no list and no create button
+      expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
+      expect(hrefs(h)).not.toContain("/apps/new");
       return;
     }
 
