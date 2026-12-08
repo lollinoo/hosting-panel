@@ -1,15 +1,16 @@
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminSiteTemplate } from "@/lib/server-api";
-import { LoadError } from "@/components/shared/load-error";
-import { TemplateStatusLabel, templateStatusKeys } from "@/components/admin/site-template-list";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { SiteTemplateDetail } from "@/components/admin/site-template-detail";
 
 export const dynamic = "force-dynamic";
+
+/** A record page is named by its section: the template's own name is the page's heading. */
+export const generateMetadata = () => pageTitle((m) => m.admin.templates.title);
 
 export default async function AdminTemplatePage({ params }: { params: Promise<{ templateId: string }> }) {
   const session = await getServerSession();
@@ -18,27 +19,7 @@ export default async function AdminTemplatePage({ params }: { params: Promise<{ 
   const [m, res] = await Promise.all([getRequestLocale().then(getMessages), fetchServerAdminSiteTemplate(templateId)]);
   if (!res.ok) {
     if (res.outcome === "notFound") notFound();
-    return <LoadError m={m} />;
+    return <PageLoadError title={m.admin.templates.title} m={m} />;
   }
-  const template = res.data;
-  const t = m.admin.templates;
-
-  return (
-    <div className="space-y-6">
-      <Link href="/admin/templates" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeft aria-hidden className="h-4 w-4" />
-        {t.back}
-      </Link>
-      <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-bold tracking-tight">{template.name}</h1>
-          {templateStatusKeys(template).map((key) => (
-            <TemplateStatusLabel key={key} statusKey={key}>{t.status[key]}</TemplateStatusLabel>
-          ))}
-        </div>
-        {template.description && <p className="text-sm text-muted-foreground mt-1">{template.description}</p>}
-      </div>
-      <SiteTemplateDetail template={template} csrfToken={session.csrfToken} />
-    </div>
-  );
+  return <SiteTemplateDetail template={res.data} csrfToken={session.csrfToken} />;
 }

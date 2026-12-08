@@ -3,13 +3,19 @@
 import { useEffect, useRef, useState } from "react";
 import { MAIL_RELAY_PORTS, MailRelaySettingsInputSchema } from "@hosting-panel/contracts";
 import type { MailFailureDto, MailRelaySettingsDto, MailTestResult } from "@hosting-panel/contracts";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Facts, type Fact } from "@/components/ui/facts";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { EmptyState } from "@/components/ui/states";
+import { StatusPill, type Tone } from "@/components/ui/status-pill";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
@@ -19,6 +25,26 @@ const EXAMPLE_HOST = "smtp.example.com"; // examples, not copy
 const EXAMPLE_DOMAIN = "hotel.it";
 const BASE = "/api/admin/mail-relay";
 type FieldErrors = Partial<Record<"host" | "port" | "username" | "password" | "senderDomain", string>>;
+
+/** The tone of a failed message: queued will be tried again, refused will not. */
+const FAILURE_TONE: Record<MailFailureDto["status"], Tone> = { deferred: "warn", bounced: "down" };
+
+/** A time in the person's own language, written the way the browser writes it. */
+export function formatFailureTime(iso: string, locale: string): string {
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+}
+
+/**
+ * A failure's time. The server writes it in its own time zone and the browser in the person's, so the two texts can
+ * differ: the element whose only text is the date says so (`suppressHydrationWarning`), as the support banner does.
+ */
+export function FailureTime({ at, locale, className }: { at: string; locale: string; className?: string }) {
+  return (
+    <time dateTime={at} className={className} suppressHydrationWarning>
+      {formatFailureTime(at, locale)}
+    </time>
+  );
+}
 
 export function MailRelayForm({
   csrfToken,
@@ -173,9 +199,37 @@ export function MailRelayForm({
   }
 
   const problemText = (p: MailFailureDto["problem"]) => format(t.problem[p], { host: data.host ?? "", port: data.port ?? "" });
-  const when = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
   const running = data.relayRunning === null ? t.unknown : data.relayRunning ? t.running : t.notRunning;
-  const err = (k: keyof FieldErrors) => (fieldErrors[k] ? <p id={`mail-${k}-err`} className="text-sm text-destructive">{fieldText(fieldErrors[k]!)}</p> : null);
+  const err = (k: keyof FieldErrors) =>
+    fieldErrors[k] ? (
+      <p id={`mail-${k}-err`} className="text-caption text-down">
+        {fieldText(fieldErrors[k]!)}
+      </p>
+    ) : null;
+  const hint = "text-caption text-muted";
+  const DeleteIcon = ACTION_ICON.delete;
+
+  // What the server is doing at the top of the account panel: its state, and how many messages did not go out.
+  const problems: Fact = { label: t.failuresTitle, value: data.failures.length };
+  const facts: Fact[] = !data.configured
+    ? [{ label: t.statusTitle, value: <StatusPill tone="idle">{t.notSetUp}</StatusPill>, context: t.notConfigured }]
+    : data.applied
+      ? [
+          {
+            label: t.statusTitle,
+            value: <StatusPill tone={data.relayRunning === null ? "idle" : data.relayRunning ? "ok" : "down"}>{running}</StatusPill>,
+            context: data.sentLast24h !== null ? format(t.sentLast24h, { count: data.sentLast24h }) : undefined,
+          },
+          problems,
+        ]
+      : [
+          {
+            label: t.statusTitle,
+            value: <StatusPill tone={gaveUp ? "warn" : "busy"}>{gaveUp ? t.statusNotStarted : t.statusStarting}</StatusPill>,
+            context: <span role="status">{gaveUp ? t.notStarted : t.starting}</span>,
+          },
+          problems,
+        ];
 
   return (
     <div className="space-y-6">
@@ -190,12 +244,20 @@ export function MailRelayForm({
         </Alert>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.settingsTitle}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form className="space-y-4" onSubmit={save} noValidate>
+      <Panel
+        title={t.settingsTitle}
+        actions={
+          data.configured ? (
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
+              <DeleteIcon aria-hidden />
+              {t.remove}
+            </Button>
+          ) : undefined
+        }
+      >
+        <Facts items={facts} />
+        <div className="border-t px-5 py-4">
+          <form className="max-w-2xl space-y-4" onSubmit={save} noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="mail-host">{t.host}</Label>
               <Input id="mail-host" value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" placeholder={EXAMPLE_HOST} aria-invalid={!!fieldErrors.host} aria-describedby={fieldErrors.host ? "mail-host-err" : undefined} />
@@ -203,18 +265,13 @@ export function MailRelayForm({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="mail-port">{t.port}</Label>
-              <select
-                id="mail-port"
-                value={port}
-                onChange={(e) => setPort(Number(e.target.value))}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
-              >
+              <NativeSelect id="mail-port" wrapperClassName="max-w-xs" value={port} onChange={(e) => setPort(Number(e.target.value))}>
                 {MAIL_RELAY_PORTS.map((p) => (
                   <option key={p} value={p}>
                     {p}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="mail-user">{t.username}</Label>
@@ -233,111 +290,96 @@ export function MailRelayForm({
                 aria-invalid={!!fieldErrors.password}
                 aria-describedby={fieldErrors.password ? "mail-password-hint mail-password-err" : "mail-password-hint"}
               />
-              <p id="mail-password-hint" className="text-xs text-muted-foreground">{format(t.passwordIs, { state: data.passwordSet ? t.passwordSet : t.passwordNotSet })}</p>
+              <p id="mail-password-hint" className={hint}>{format(t.passwordIs, { state: data.passwordSet ? t.passwordSet : t.passwordNotSet })}</p>
               {err("password")}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="mail-domain">{t.senderDomain}</Label>
               <Input id="mail-domain" value={senderDomain} onChange={(e) => setSenderDomain(e.target.value)} autoComplete="off" placeholder={EXAMPLE_DOMAIN} aria-invalid={!!fieldErrors.senderDomain} aria-describedby={fieldErrors.senderDomain ? "mail-senderDomain-err" : undefined} />
-              <p className="text-xs text-muted-foreground">{t.senderHint}</p>
+              <p className={hint}>{t.senderHint}</p>
               {err("senderDomain")}
-              {senderDomain.trim() && <p className="text-sm text-muted-foreground">{format(t.domainHint, { domain: senderDomain.trim() })}</p>}
+              {senderDomain.trim() && <p className="text-body text-muted">{format(t.domainHint, { domain: senderDomain.trim() })}</p>}
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex justify-end">
               <Button type="submit" disabled={busy !== null}>
                 {busy === "save" ? t.saving : t.save}
               </Button>
-              {data.configured && (
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
-                  {t.remove}
+            </div>
+          </form>
+        </div>
+      </Panel>
+
+      <Panel title={t.testTitle}>
+        <div className="px-5 py-4">
+          <form className="max-w-2xl" onSubmit={sendTest}>
+            <FieldRow>
+              <FieldRowField label={t.testTo} htmlFor="mail-to">
+                <Input id="mail-to" type="email" required value={to} onChange={(e) => setTo(e.target.value)} />
+              </FieldRowField>
+              <FieldRowActions>
+                <Button type="submit" disabled={busy !== null || !data.applied}>
+                  {busy === "test" ? t.testSending : t.testSend}
                 </Button>
-              )}
-            </div>
+              </FieldRowActions>
+            </FieldRow>
           </form>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.statusTitle}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1 text-sm">
-          {!data.configured ? (
-            <p>{t.notConfigured}</p>
-          ) : data.applied ? (
-            <>
-              <p>
-                <Badge variant={data.relayRunning ? "ok" : "idle"}>{running}</Badge>
-              </p>
-              {data.sentLast24h !== null && <p>{format(t.sentLast24h, { count: data.sentLast24h })}</p>}
-            </>
-          ) : (
-            <p role="status">{gaveUp ? t.notStarted : t.starting}</p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.testTitle}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form className="space-y-3" onSubmit={sendTest}>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-to">{t.testTo}</Label>
-              <Input id="mail-to" type="email" required value={to} onChange={(e) => setTo(e.target.value)} />
-            </div>
-            <Button type="submit" disabled={busy !== null || !data.applied}>
-              {busy === "test" ? t.testSending : t.testSend}
-            </Button>
-          </form>
-          <div role="status" className="mt-3 space-y-1 text-sm">
+          <div role="status" className="mt-3 space-y-1 text-body empty:mt-0">
             {testResult && (
               <>
                 <p>{format(t.outcome[testResult.outcome], { to: testResult.to })}</p>
                 {testResult.problem && <p>{problemText(testResult.problem)}</p>}
-                {testResult.detail && <p className="font-mono text-xs text-muted-foreground">{testResult.detail}</p>}
+                {testResult.detail && <p className="font-mono text-caption text-muted">{testResult.detail}</p>}
               </>
             )}
-            {testError && <p className="text-destructive">{testError}</p>}
+            {testError && <p className="text-down">{testError}</p>}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </Panel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.failuresTitle}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {data.failures.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.noFailures}</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-muted-foreground">
-                  <th className="py-1 pr-4 font-medium">{t.colWhen}</th>
-                  <th className="py-1 pr-4 font-medium">{t.colTo}</th>
-                  <th className="py-1 pr-4 font-medium">{t.colState}</th>
-                  <th className="py-1 font-medium">{t.colProblem}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.failures.map((f, i) => (
-                  <tr key={`${f.at}-${i}`} className="border-t align-top">
-                    <td className="py-2 pr-4 whitespace-nowrap">{when(f.at)}</td>
-                    <td className="py-2 pr-4">{f.recipient}</td>
-                    <td className="py-2 pr-4">{t.state[f.status]}</td>
-                    <td className="py-2">
-                      <p>{problemText(f.problem)}</p>
-                      {f.detail && <p className="font-mono text-xs text-muted-foreground">{f.detail}</p>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </CardContent>
-      </Card>
+      <Panel title={t.failuresTitle}>
+        {data.failures.length === 0 ? (
+          <div className="p-5">
+            <EmptyState title={t.noFailures} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="hidden sm:table-cell">{t.colWhen}</TableHead>
+                <TableHead>{t.colTo}</TableHead>
+                <TableHead>{t.colState}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.colProblem}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.failures.map((f, i) => (
+                <TableRow key={`${f.at}-${i}`} className="align-top">
+                  <TableCell className="hidden whitespace-nowrap sm:table-cell">
+                    <FailureTime at={f.at} locale={locale} />
+                  </TableCell>
+                  <TableCell className="break-all">
+                    {f.recipient}
+                    {/* The time stays with the recipient where the column of its own is hidden. */}
+                    <FailureTime at={f.at} locale={locale} className="block text-caption text-muted sm:hidden" />
+                  </TableCell>
+                  <TableCell>
+                    <StatusPill tone={FAILURE_TONE[f.status]}>{t.state[f.status]}</StatusPill>
+                    {/* The problem stays with the state where the column of its own is hidden. */}
+                    <div className="mt-1 sm:hidden">
+                      <p className="text-caption text-muted">{problemText(f.problem)}</p>
+                      {f.detail && <p className="font-mono text-caption text-muted">{f.detail}</p>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    <p>{problemText(f.problem)}</p>
+                    {f.detail && <p className="font-mono text-caption text-muted">{f.detail}</p>}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
       <Dialog open={removing} onOpenChange={(o) => !o && setRemoving(false)}>
         <DialogContent>
@@ -345,14 +387,14 @@ export function MailRelayForm({
             <DialogTitle>{t.removeTitle}</DialogTitle>
             <DialogDescription>{t.removeConfirm}</DialogDescription>
           </DialogHeader>
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setRemoving(false)}>
               {t.cancel}
             </Button>
             <Button type="button" variant="destructive" disabled={busy !== null} onClick={remove}>
               {busy === "remove" ? t.removing : t.remove}
             </Button>
-          </div>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

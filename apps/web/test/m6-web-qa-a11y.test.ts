@@ -176,7 +176,11 @@ function expectAccessible(h: string, what: string) {
       expect(t.attrs.value, `${what}: a value on a password field`).toBeUndefined();
     }
   }
-  for (const text of inner(h, "button")) expect(text, `${what}: a <button> without text`).not.toBe("");
+  // a button is named by its text or, for an icon-only one such as a row's menu, by its aria-label
+  for (const b of h.matchAll(/<button\b((?:[^>"]|"[^"]*")*)>([\s\S]*?)<\/button>/g)) {
+    const named = /\saria-label="[^"]+"/.test(b[1]!) || strip(b[2]!) !== "";
+    expect(named, `${what}: a <button> without text`).toBe(true);
+  }
   for (const text of inner(h, "a")) expect(text, `${what}: a link without text`).not.toBe("");
   for (const text of inner(h, "label")) expect(text, `${what}: an empty <label>`).not.toBe("");
   for (const level of ["h1", "h2", "h3"]) for (const text of inner(h, level)) expect(text, `${what}: an empty <${level}>`).not.toBe("");
@@ -720,12 +724,12 @@ const SCENARIOS: Scenario[] = [
   // ---- admin
   { name: "admin · template list", render: (m) => html(createElement(TemplateCatalog, { sites: [], apps: TEMPLATES, m }), m) },
   { name: "admin · template list, empty", render: (m) => html(createElement(TemplateCatalog, { sites: [], apps: [], m }), m) },
-  { name: "admin · template detail", ids: ["app-template-enabled"], render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), USAGE) },
-  { name: "admin · built-in template detail", ids: ["app-template-enabled"], render: (m) => adminDetail(m, tdetail(TEMPLATES[1]!), { ...USAGE, stacks: [], truncated: false }) },
-  { name: "admin · archived template detail", ids: ["app-template-enabled"], render: (m) => adminDetail(m, tdetail(TEMPLATES[3]!), null) },
-  { name: "admin · template detail, archive dialog", ids: ["app-template-enabled"], render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), USAGE, { 2: true }) },
-  { name: "admin · template detail, saved notice", ids: ["app-template-enabled"], render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), USAGE, { 1: { ok: true, text: m.admin.appTemplates.detail.saved } }) },
-  { name: "admin · template detail, refused", ids: ["app-template-enabled"], alerts: 2, render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), null, { 1: { ok: false, text: m.admin.appTemplates.reasons.slug_taken } }) },
+  { name: "admin · template detail", render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), USAGE) },
+  { name: "admin · built-in template detail", render: (m) => adminDetail(m, tdetail(TEMPLATES[1]!), { ...USAGE, stacks: [], truncated: false }) },
+  { name: "admin · archived template detail", render: (m) => adminDetail(m, tdetail(TEMPLATES[3]!), null) },
+  { name: "admin · template detail, archive dialog", render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), USAGE, { 2: true }) },
+  { name: "admin · template detail, saved notice", render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), USAGE, { 1: { ok: true, text: m.admin.appTemplates.detail.saved } }) },
+  { name: "admin · template detail, refused", alerts: 2, render: (m) => adminDetail(m, tdetail(TEMPLATES[0]!), null, { 1: { ok: false, text: m.admin.appTemplates.reasons.slug_taken } }) },
   { name: "admin · editor, create", ids: ["app-template-slug", "app-template-source"], render: (m) => editor(m, CREATE) },
   { name: "admin · editor, create with a bad slug", ids: ["app-template-slug", "app-template-source"], render: (m) => editor(m, CREATE, { 5: "-x" }) },
   { name: "admin · editor, slug taken", ids: ["app-template-slug", "app-template-source"], alerts: 1, render: (m) => editor(m, CREATE, { 2: m.admin.appTemplates.reasons.slug_taken, 5: "notes" }) },
@@ -797,7 +801,7 @@ describe("accessibility rules on every component, in Italian and English", () =>
 
   it("an `id` of arch-web §7.1 the page never renders is a gap in the scenarios, not in the UI", () => {
     const wanted = [
-      "app-template-source", "app-template-enabled", "app-name", "app-param-title", "app-domain-0", "app-logs-component", "app-secret-value",
+      "app-template-source", "app-name", "app-param-title", "app-domain-0", "app-logs-component", "app-secret-value",
       "app-delete-name", "app-delete-data", "app-restore-name",
     ];
     const seen = new Set(SCENARIOS.flatMap((s) => s.ids ?? []));
@@ -1205,17 +1209,23 @@ describe("dates", () => {
 });
 
 describe("admin pages", () => {
-  it.each(LOCALES)("%s · the enable switch is a labelled role=switch with a hint", (_l, m) => {
+  it.each(LOCALES)("%s · the offer is a named button in the header, with a hint under details", (_l, m) => {
+    const d = m.admin.appTemplates.detail;
     const h = adminDetail(m, tdetail(TEMPLATES[0]!), USAGE);
-    const sw = controls(h).find((c) => c.attrs.id === "app-template-enabled")!;
-    expect(sw.attrs.role).toBe("switch");
-    expect(sw.attrs["aria-describedby"]).toBe("app-template-enabled-hint");
-    expect(inner(h, "label")).toContain(m.admin.appTemplates.detail.enabled);
-    expect(h).toContain(m.admin.appTemplates.detail.enabledHint);
-    // a built-in template has no archive button; an archived or default-less one cannot be switched
-    expect(inner(adminDetail(m, tdetail(TEMPLATES[1]!), USAGE), "button")).not.toContain(m.admin.appTemplates.detail.archive);
-    expect(inner(h, "button")).toContain(m.admin.appTemplates.detail.archive);
-    expect(controls(adminDetail(m, tdetail(TEMPLATES[3]!), USAGE)).find((c) => c.attrs.id === "app-template-enabled")!.attrs.disabled).toBe("");
+    // an offered template is withdrawn; a switch no longer stands in for the button
+    expect(inner(h, "button")).toContain(d.withdraw);
+    expect(inner(h, "button")).not.toContain(d.offer);
+    expect(tagsOf(h).filter((t) => t.attrs.role === "switch")).toEqual([]);
+    expect(h).toContain(d.enabledHint);
+    // a built-in template has no archive button; an archived one can neither be offered nor withdrawn; a draft without a default version cannot be offered
+    expect(inner(adminDetail(m, tdetail(TEMPLATES[1]!), USAGE), "button")).not.toContain(d.archive);
+    expect(inner(h, "button")).toContain(d.archive);
+    const archived = inner(adminDetail(m, tdetail(TEMPLATES[3]!), USAGE), "button");
+    expect(archived).not.toContain(d.offer);
+    expect(archived).not.toContain(d.withdraw);
+    const draft = adminDetail(m, tdetail(TEMPLATES[2]!), USAGE);
+    expect(inner(draft, "button")).toContain(d.offer);
+    expect(draft).toMatch(new RegExp(`<button[^>]* disabled=""[^>]*>(?:<svg[^>]*>(?:(?!</svg>).)*</svg>)?${d.offer}</button>`));
   });
 
   it.each(LOCALES)("%s · the editor's text area is labelled, described, and flags the lines it marks", (_l, m) => {
@@ -1230,9 +1240,9 @@ describe("admin pages", () => {
     const archived = editor(m, ARCHIVED);
     expect(tagsOf(archived).find((t) => t.name === "textarea")!.attrs.readonly).toBe("");
     expect(withRole(archived, "status")).toContain(m.admin.appTemplates.editor.archived);
-    // a slug that is taken is reported once, tied to the field
+    // a slug that is taken is reported once, tied to the field: the error takes the help's place, so the field points at it alone
     const taken = editor(m, CREATE, { 2: m.admin.appTemplates.reasons.slug_taken, 5: "notes" });
-    expect(tagsOf(taken).find((t) => t.attrs.id === "app-template-slug")!.attrs["aria-describedby"]).toBe("app-template-slug-hint app-template-slug-error");
+    expect(tagsOf(taken).find((t) => t.attrs.id === "app-template-slug")!.attrs["aria-describedby"]).toBe("app-template-slug-error");
     expect(withRole(taken, "alert")).toEqual([m.admin.appTemplates.reasons.slug_taken]);
   });
 

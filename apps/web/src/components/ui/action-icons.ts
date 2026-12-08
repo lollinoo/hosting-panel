@@ -11,13 +11,16 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileText,
   FileUp,
   Filter,
   Folder,
+  FolderArchive,
   Gauge,
   Globe,
   KeyRound,
   Pencil,
+  PlugZap,
   Play,
   Plus,
   RefreshCw,
@@ -76,6 +79,8 @@ export const ACTION_ICON = {
   import: FileUp,
   backup: Archive,
   restore: ArchiveRestore,
+  /** Retiring a thing that other things still point at, such as a backup destination: it stays, and nothing new goes to it. */
+  archive: FolderArchive,
   // Places
   logs: ScrollText,
   terminal: SquareTerminal,
@@ -93,10 +98,14 @@ export const ACTION_ICON = {
   limit: Gauge,
   block: ShieldBan,
   unblock: ShieldOff,
+  /** Reading the whole record of a row: an event's details. */
+  details: FileText,
   // Lists
   search: Search,
   filter: Filter,
   clear: X,
   /** Send a test message. A page that checks a connection adds its own verb (`check`, `PlugZap`). */
   test: Send,
+  /** Check that a connection works (a backup destination, a mail relay's server): `Send` is for sending a test message. */
+  check: PlugZap,
 } as const satisfies Record<string, LucideIcon>;

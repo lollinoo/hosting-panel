@@ -25,6 +25,8 @@ const EXCEPTIONS: Record<string, string> = {
   "components/layout/account-menu.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/auth/change-password-form.tsx": "only signs out, and the sign-out route checks the Origin only",
   "components/admin/terminal-console.tsx": "its texts come from `terminalErrorText` in lib/terminal-session.ts",
+  "components/admin/backup-settings.tsx":
+    "maps the refusal through `backupApiErrorText` in backup-settings-lib.ts for every send (csrf-stale-behaviour.test.ts drives each)",
   "components/customer/file-editor.tsx": "its texts come from `mutationErrorFromResponse` in lib/file-browser.ts",
   "components/customer/files-panel.tsx": "its texts come from `mutationErrorFromResponse` in lib/file-browser.ts",
   "components/customer/file-uploads.tsx":

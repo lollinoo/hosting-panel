@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import type { CreateAdministratorResultDto } from "@hosting-panel/contracts";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,6 +21,8 @@ import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { TotpKey } from "@/components/account/totp-card";
 import { TempPasswordBody } from "./create-customer-dialog";
+
+const Add = ACTION_ICON.add;
 
 /** The temporary password and the two-factor key of a new administrator, shown once. */
 export function AdministratorCreatedBody({ result, name }: { result: CreateAdministratorResultDto; name: string }) {
@@ -91,7 +94,8 @@ export function CreateAdministratorDialog({ csrfToken }: { csrfToken: string }) 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button variant="outline">
+          <Add aria-hidden />
           {a.create}
         </Button>
       </DialogTrigger>
