@@ -4,12 +4,15 @@ import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminUsers } from "@/lib/server-api";
 import { LoadError } from "@/components/shared/load-error";
-import { Card, CardContent } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { Panel } from "@/components/ui/panel";
+import { pageTitle } from "@/lib/page-title";
 import { UsersTable } from "@/components/admin/users-table";
 import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
 import { CreateAdministratorDialog } from "@/components/admin/create-administrator-dialog";
 
 export const dynamic = "force-dynamic";
+export const generateMetadata = () => pageTitle((m) => m.admin.users.title);
 
 export default async function AdminUsersPage() {
   const session = await getServerSession();
@@ -23,21 +26,19 @@ export default async function AdminUsersPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <CreateAdministratorDialog csrfToken={session.csrfToken} />
-          {!hasCustomer && <CreateCustomerDialog csrfToken={session.csrfToken} />}
-        </div>
-      </div>
-      <Card>
-        <CardContent className="pt-6">
-          <UsersTable users={users} csrfToken={session.csrfToken} currentUserId={session.user.id} />
-        </CardContent>
-      </Card>
+      <PageHeader
+        title={t.title}
+        subtitle={t.subtitle}
+        actions={
+          <>
+            <CreateAdministratorDialog csrfToken={session.csrfToken} />
+            {!hasCustomer && <CreateCustomerDialog csrfToken={session.csrfToken} />}
+          </>
+        }
+      />
+      <Panel title={t.listTitle}>
+        <UsersTable users={users} csrfToken={session.csrfToken} currentUserId={session.user.id} />
+      </Panel>
     </div>
   );
 }

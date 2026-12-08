@@ -21,7 +21,6 @@ const RULES = {
 
 // The files that still set colours by hand after step 1 of the redesign. Each later PR removes its own.
 const ALLOWLIST = [
-  "app/admin/audit/page.tsx",
   "components/admin/customer-app-limit.tsx",
   "components/admin/customer-resource-limits.tsx",
   "components/admin/customer-site-limits.tsx",
