@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { siteBackupMenus } from "./backup-menus";
+import { siteBackupDescribedBy, siteBackupMenus } from "./backup-menus";
 import {
   BACKUP_PROBLEMS,
   type SiteBackupDto,
@@ -2019,7 +2019,33 @@ describe("SiteBackups restore and download (C1)", () => {
     expect(readyHtml).toContain(en.site.backups.download.warning);
     const onlyOneMatches = readyHtml.match(new RegExp(en.site.backups.download.onlyOne, "g"));
     expect(onlyOneMatches).toHaveLength(1);
-    // A menu item takes no description yet: the sentence is the first line of the panel body.
+    // The Prepare item points at the sentence that says only one download is kept; the line has the id it names.
+    const described = siteBackupDescribedBy(
+      {
+        basePath,
+        initial: makeBackupsDto({
+          backups: [
+            makeBackupRow({ id: "bak_ready", archive: { status: "ready", readyUntil, problem: null } }),
+            makeBackupRow({ id: "bak_other", archive: null }),
+          ],
+        }),
+        csrfToken: "csrf",
+        siteName: "Demo",
+      },
+      en,
+    );
+    expect(described[1]![en.site.backups.download.prepare]).toBe("site-backup-only-one");
+    expect(described[0]).toEqual({});
+    expect(readyHtml).toContain('id="site-backup-only-one"');
+    // With no ready archive there is no "only one" line, so no item points at one and the id is not drawn.
+    const noReady = {
+      basePath,
+      initial: makeBackupsDto({ backups: [makeBackupRow({ id: "bak_a", archive: null }), makeBackupRow({ id: "bak_b", archive: null })] }),
+      csrfToken: "csrf",
+      siteName: "Demo",
+    };
+    expect(siteBackupDescribedBy(noReady, en)).toEqual([{}, {}]);
+    expect(renderWithLocale("en", createElement(SiteBackups, noReady))).not.toContain('id="site-backup-only-one"');
     expect(backupDownloadHref("/b", "bak_ready")).toBe("/b/bak_ready/download");
 
     // A ready archive is judged by the server (it drops an expired one from the list); the browser's clock does not

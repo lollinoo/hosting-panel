@@ -477,8 +477,10 @@ interface Scenario {
 }
 
 const actionProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", status: "running" as const, actions: DETAIL.allowedActions, upgrade: DETAIL.upgrade, rollback: DETAIL.rollback };
+/** The Status panel the actions draw: its title and its line come from the page, in the language shown. */
+const panelProps = (m: Messages) => ({ ...actionProps, title: m.apps.detail.section.status, description: m.apps.detail.section.status });
 const planDialog = (m: Messages, plan: "upgrade" | "rollback", diffState: Record<number, unknown>) => {
-  const tree = callHooks(AppStackActions, actionProps, m, { 4: plan });
+  const tree = callHooks(AppStackActions, panelProps(m), m, { 4: plan });
   const dialog = els(tree).find((e) => typeof e.type === "function" && (e.type as { name?: string }).name === "PlanDialog");
   if (!dialog) throw new Error("no plan dialog in the tree");
   return html(callHooks(dialog.type as (p: unknown) => ReactNode, dialog.props, m, diffState), m);
@@ -587,11 +589,11 @@ const SCENARIOS: Scenario[] = [
   },
   ...WIZARD_STEPS.map((step) => ({ name: `wizard steps · ${step}`, render: (m: Messages) => withState(WizardSteps, { current: step }, m) })),
   // ---- detail page parts
-  { name: "actions", render: (m) => withState(AppStackActions, actionProps, m) },
-  { name: "actions, draft", render: (m) => withState(AppStackActions, { ...actionProps, status: "draft" as const, upgrade: null, rollback: null }, m) },
-  { name: "actions, accepted notice", render: (m) => withState(AppStackActions, actionProps, m, { 1: m.apps.actions.accepted }) },
-  { name: "actions, refused", alerts: 1, render: (m) => withState(AppStackActions, actionProps, m, { 2: m.apps.reasons.plan_changed }) },
-  { name: "actions · stop dialog", render: (m) => withState(AppStackActions, actionProps, m, { 3: true }) },
+  { name: "actions", render: (m) => withState(AppStackActions, panelProps(m), m) },
+  { name: "actions, draft", render: (m) => withState(AppStackActions, { ...panelProps(m), status: "draft" as const, upgrade: null, rollback: null }, m) },
+  { name: "actions, accepted notice", render: (m) => withState(AppStackActions, panelProps(m), m, { 1: m.apps.actions.accepted }) },
+  { name: "actions, refused", alerts: 1, render: (m) => withState(AppStackActions, panelProps(m), m, { 2: m.apps.reasons.plan_changed }) },
+  { name: "actions · stop dialog", render: (m) => withState(AppStackActions, panelProps(m), m, { 3: true }) },
   { name: "actions · upgrade dialog loading", render: (m) => planDialog(m, "upgrade", {}) },
   { name: "actions · upgrade dialog with the plan", ids: ["app-plan-ack"], render: (m) => planDialog(m, "upgrade", { 0: DIFF }) },
   { name: "actions · rollback dialog with the plan", ids: ["app-plan-ack"], render: (m) => planDialog(m, "rollback", { 0: { ...DIFF, downtime: false, volumes: [] } }) },
@@ -811,11 +813,11 @@ describe("accessibility rules on every component, in Italian and English", () =>
 
 describe("live regions", () => {
   it.each(LOCALES)("%s · notices are status, failures are alerts, never the other way round", (_l, m) => {
-    const notice = withState(AppStackActions, actionProps, m, { 1: m.apps.actions.accepted });
+    const notice = withState(AppStackActions, panelProps(m), m, { 1: m.apps.actions.accepted });
     expect(withRole(notice, "status")).toContain(m.apps.actions.accepted);
     expect(withRole(notice, "alert")).toEqual([]);
 
-    const refused = withState(AppStackActions, actionProps, m, { 2: m.apps.reasons.plan_changed });
+    const refused = withState(AppStackActions, panelProps(m), m, { 2: m.apps.reasons.plan_changed });
     expect(withRole(refused, "alert")).toContain(m.apps.reasons.plan_changed);
     expect(withRole(refused, "status")).not.toContain(m.apps.reasons.plan_changed);
 
@@ -855,7 +857,7 @@ describe("live regions", () => {
   });
 
   it.each(LOCALES)("%s · the action result region is polite", (_l, m) => {
-    const h = withState(AppStackActions, actionProps, m, { 1: m.apps.actions.accepted });
+    const h = withState(AppStackActions, panelProps(m), m, { 1: m.apps.actions.accepted });
     expect(tagsOf(h).some((t) => t.name === "div" && t.attrs["aria-live"] === "polite")).toBe(true);
     const wiz = wizard(m, { 0: "install", 7: true });
     expect(tagsOf(wiz).some((t) => t.name === "p" && t.attrs["aria-live"] === "polite")).toBe(true);
@@ -986,7 +988,7 @@ describe("destructive actions name the action in words", () => {
 
   it.each(LOCALES)("%s · stop, delete, archive, remove, upgrade and rollback confirm buttons", (_l, m) => {
     const cases: [string, string, string[]][] = [
-      ["stop", withState(AppStackActions, actionProps, m, { 3: true }), [m.apps.actions.stopConfirm]],
+      ["stop", withState(AppStackActions, panelProps(m), m, { 3: true }), [m.apps.actions.stopConfirm]],
       ["delete", withState(AppStackDelete, deleteProps, m, { 0: true }), [m.apps.delete.confirm]],
       ["delete with data", withState(AppStackDelete, deleteProps, m, { 0: true, 2: true }), [m.apps.delete.confirmWithData]],
       ["domain remove", withState(AppStackDomains, domainsProps, m, { 5: "sdom_1" }), [m.apps.domains.remove]],
@@ -1122,12 +1124,14 @@ describe("words, not colours", () => {
     expectAccessible(h, "detail page");
     expect(inner(h, "h1")).toEqual(["team-notes"].map((n) => n));
     expect(inner(h, "h2")).toEqual(
-      ["components", "links", "resources", "domains", "data", "backups", "tasks", "history", "settings", "danger", "logs"].map((k) => (m.apps.detail.section as Record<string, string>)[k]),
+      ["status", "components", "links", "resources", "domains", "data", "secrets", "backups", "tasks", "history", "settings", "danger", "logs"].map((k) =>
+        k === "secrets" ? m.apps.secrets.title : (m.apps.detail.section as Record<string, string>)[k],
+      ),
     );
     // every section is a region named by its own heading
     const sections = tagsOf(h).filter((t) => t.name === "section");
     const headings = new Set(tagsOf(h).filter((t) => t.name === "h1" || t.name === "h2").map((t) => t.attrs.id));
-    expect(sections.length).toBe(12);
+    expect(sections.length).toBe(13);
     for (const s of sections) expect(headings.has(s.attrs["aria-labelledby"]!), s.attrs["aria-labelledby"]).toBe(true);
     expect(h).toContain(`>${m.apps.status.degraded}<`);
     for (const t of tagsOf(h).filter((x) => x.name === "time")) expect(t.attrs.datetime).toMatch(/^\d{4}-\d{2}-\d{2}T/);
@@ -1364,7 +1368,7 @@ describe("Italian and English", () => {
   });
 
   it.each(LOCALES)("%s · refusal sentences are in the page language", (_l, m) => {
-    const h = withState(AppStackActions, actionProps, m, { 2: m.apps.reasons.plan_changed });
+    const h = withState(AppStackActions, panelProps(m), m, { 2: m.apps.reasons.plan_changed });
     expect(h).toContain(m.apps.reasons.plan_changed);
     const other = m === en ? itMsgs : en;
     expect(h).not.toContain(other.apps.reasons.plan_changed);

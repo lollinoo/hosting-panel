@@ -57,6 +57,7 @@ export interface MenuItem {
   disabled: boolean;
   tone: string | undefined;
   onSelect: (() => unknown) | undefined;
+  describedBy: string | undefined;
 }
 
 /** Each row menu of the tree: the label of its three dots and its items in order. */
@@ -75,6 +76,7 @@ export function menusOf(tree: unknown): Array<{ label: string; items: MenuItem[]
           disabled: Boolean(i.props.disabled),
           tone: i.props.tone as string | undefined,
           onSelect: i.props.onSelect as (() => unknown) | undefined,
+          describedBy: i.props["aria-describedby"] as string | undefined,
         })),
     }));
 }

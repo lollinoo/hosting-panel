@@ -1,8 +1,9 @@
 import { AppStackTasks } from "@/components/app-stacks/app-stack-tasks";
 import { AppStackHistory } from "@/components/app-stacks/app-stack-sections";
 import { fetchServerOrgAppStackDeployments, fetchServerOrgAppStackTasks } from "@/lib/server-api";
+import { Panel } from "@/components/ui/panel";
 import { pageTitle } from "@/lib/page-title";
-import { loadStack, Section } from "../stack-read";
+import { loadStack } from "../stack-read";
 
 export const generateMetadata = () => pageTitle((m) => m.apps.pages.tasks);
 
@@ -14,19 +15,19 @@ export default async function AppStackTasksPage({ params }: { params: Promise<{ 
   const [deployments, tasks] = await Promise.all([fetchServerOrgAppStackDeployments(orgId, stackId), fetchServerOrgAppStackTasks(orgId, stackId)]);
   const d = m.apps.detail;
   return (
-    <div className="space-y-8">
-      <Section id="tasks" title={d.section.tasks}>
-        {tasks === null ? (
-          <p className="text-sm text-muted-foreground">{d.sectionError}</p>
-        ) : tasks.tasks.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{m.apps.tasks.none}</p>
-        ) : (
-          <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} canControl={s.can.control} />
-        )}
-      </Section>
-      <Section id="history" title={d.section.history}>
-        <AppStackHistory deployments={deployments} m={m} locale={locale} />
-      </Section>
+    <div className="space-y-6">
+      {tasks === null ? (
+        <Panel title={d.section.tasks}>
+          <p className="px-5 py-4 text-body text-muted">{d.sectionError}</p>
+        </Panel>
+      ) : tasks.tasks.length === 0 ? (
+        <Panel title={d.section.tasks}>
+          <p className="px-5 py-4 text-body text-muted">{m.apps.tasks.none}</p>
+        </Panel>
+      ) : (
+        <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} canControl={s.can.control} />
+      )}
+      <AppStackHistory deployments={deployments} m={m} locale={locale} />
     </div>
   );
 }

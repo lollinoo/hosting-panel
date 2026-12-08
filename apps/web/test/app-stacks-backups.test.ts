@@ -39,6 +39,7 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 import { Button } from "@/components/ui/button";
+import { menusOf } from "./menu-helpers";
 import { Dialog } from "@/components/ui/dialog";
 import { TONES } from "@/components/ui/status-pill";
 import { format, type Messages } from "@/i18n";
@@ -176,7 +177,8 @@ type El = ReactElement<Record<string, unknown>>;
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node as El).props.children)];
+  // A `Panel` carries its header buttons in `actions`.
+  return [node as El, ...els((node as El).props.actions), ...els((node as El).props.children)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -195,6 +197,10 @@ const run = (over: Parameters<typeof props>[0] = {}, m: Messages = en, state: Re
   return { ...called, markup: html(called.out, m) };
 };
 const count = (markup: string, part: string) => markup.split(part).length - 1;
+/** The restore items of the rows' menus, in row order: a closed menu draws nothing, so they are read from the tree. */
+const restoreItems = (out: unknown, m: Messages = en) => menusOf(out).flatMap((menu) => menu.items.filter((i) => i.label === m.apps.backups.restore));
+/** The rows of the table: its `tr` elements less the head. */
+const rowCount = (markup: string) => count(markup, "<tr") - 1;
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -227,12 +233,12 @@ describe("backups of an application: the list", () => {
     expect(markup).toContain(`>${t.status.succeeded}<`);
     expect(markup).toContain(formatSize(5 * MIB, m === en ? "en" : "it"));
     expect(markup).not.toContain(t.none);
-    expect(count(markup, "<li")).toBe(1);
+    expect(rowCount(markup)).toBe(1);
   });
 
   it.each(locales)("%s: a row is in the order the server gave, one per backup", (_n, m) => {
     const { markup } = run({ backups: list(RUNNING, GOOD, PARTIAL, FAILED) }, m);
-    expect(count(markup, "<li")).toBe(4);
+    expect(rowCount(markup)).toBe(4);
     const at = [RUNNING, GOOD, PARTIAL, FAILED].map((b) => markup.search(new RegExp(`<time datetime="${b.startedAt}"`, "i")));
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -242,11 +248,12 @@ describe("backups of an application: the list", () => {
 
   it.each(locales)("%s: only a backup that can be restored has the button, named with its date", (_n, m) => {
     const t = m.apps.backups;
-    const { out, markup } = run({ backups: list(RUNNING, GOOD, FAILED) }, m);
-    expect(count(markup, `>${t.restore}</button>`)).toBe(1);
-    expect(markup).toContain(`aria-label="${format(t.restoreNamed, { date: dateOf(m, NOW) })}"`);
-    expect(buttons(out, t.restore)).toHaveLength(1);
-    expect(buttons(out, t.restore)[0]!.props.disabled).toBe(false);
+    const { out } = run({ backups: list(RUNNING, GOOD, FAILED) }, m);
+    const menus = menusOf(out);
+    expect(menus).toHaveLength(1);
+    expect(menus[0]!.label).toBe(format(t.actionsFor, { date: dateOf(m, NOW) }));
+    expect(restoreItems(out, m)).toHaveLength(1);
+    expect(restoreItems(out, m)[0]!.disabled).toBe(false);
   });
 
   it.each(locales)("%s: with more than one copy it says how many succeeded; with one it says nothing", (_n, m) => {
@@ -264,7 +271,7 @@ describe("backups of an application: the list", () => {
     const partial = run({ backups: list(PARTIAL) }, m).markup;
     expect(partial).toContain(t.partialNote);
     expect(partial).toContain(m.site.backups.problem.unreachable);
-    expect(partial).toContain(`>${t.restore}</button>`);
+    expect(restoreItems(run({ backups: list(PARTIAL) }, m).out, m)).toHaveLength(1);
     const good = run({}, m).markup;
     for (const text of [t.partialNote, t.problem.other, t.problem.timeout]) expect(good).not.toContain(text);
   });
@@ -347,7 +354,8 @@ describe("backups of an application: when one cannot be asked", () => {
     const { out, markup } = run({ backups: null }, m);
     expect(markup).toContain(m.apps.detail.sectionError);
     expect(markup).not.toContain("<button");
-    expect(els(out)).toHaveLength(1);
+    expect(markup).not.toContain("<table");
+    expect(menusOf(out)).toHaveLength(0);
   });
 
   it.each(locales.flatMap(([n, m]) => APP_STACK_BACKUP_UNAVAILABLE_REASONS.map((r) => [n, r, m] as const)))(
@@ -357,20 +365,23 @@ describe("backups of an application: when one cannot be asked", () => {
       expect(count(markup, m.apps.backups.unavailable[reason])).toBe(1);
       expect(markup).not.toContain("<button");
       expect(markup).not.toContain(m.apps.backups.intro);
-      expect(els(out)).toHaveLength(1);
+      expect(markup).not.toContain("<table");
+      expect(menusOf(out)).toHaveLength(0);
     },
   );
 
   it.each(locales)("%s: backups kept from before stay in the list, but none can be made or restored, and it says why", (_n, m) => {
     const t = m.apps.backups;
     const { out, markup } = run({ backups: { backups: [GOOD], unavailableReason: "no_destination", goBackTo: null } }, m);
-    expect(count(markup, "<li")).toBe(1);
+    expect(rowCount(markup)).toBe(1);
     const create = buttons(out, t.create)[0]!;
     expect(create.props.disabled).toBe(true);
     expect(create.props["aria-describedby"]).toBe("app-backup-block");
     expect(textOf(byId(out, "app-backup-block"))).toBe(t.unavailable.no_destination);
-    expect(buttons(out, t.restore)[0]!.props.disabled).toBe(true);
+    expect(restoreItems(out, m)[0]!.disabled).toBe(true);
     expect(markup).toMatch(/<button[^>]*disabled[^>]*aria-describedby="app-backup-block"|<button[^>]*aria-describedby="app-backup-block"[^>]*disabled/);
+    // The restore item points at the same reason.
+    expect(menusOf(out).flatMap((menu) => menu.items).find((i) => i.label === t.restore)!.describedBy).toBe("app-backup-block");
   });
 
   it.each(locales)("%s: the buttons follow what the detail lists for the stored status, and a refusing status is said in words", (_n, m) => {
@@ -383,13 +394,13 @@ describe("backups of an application: when one cannot be asked", () => {
         expect(create.props.disabled, status).toBe(true);
         expect(create.props["aria-describedby"], status).toBe("app-backup-block");
         expect(textOf(byId(out, "app-backup-block")), status).toBe(format(m.apps.reasons.status, { status: m.apps.status[status] }));
-        expect(buttons(out, t.restore)[0]!.props.disabled, status).toBe(true);
+        expect(restoreItems(out, m)[0]!.disabled, status).toBe(true);
       } else {
         free.push(status);
         expect(create.props.disabled, status).toBe(false);
         expect(create.props["aria-describedby"], status).toBeUndefined();
         expect(byId(out, "app-backup-block"), status).toBeUndefined();
-        expect(buttons(out, t.restore)[0]!.props.disabled, status).toBe(false);
+        expect(restoreItems(out, m)[0]!.disabled, status).toBe(false);
       }
     }
     expect([...free].sort()).toEqual(["degraded", "failed", "running", "stopped"]);
@@ -400,7 +411,7 @@ describe("backups of an application: when one cannot be asked", () => {
     const { out } = run({ status: "unknown", stale: true, actions: OFFERED }, m);
     expect(buttons(out, t.create)[0]!.props.disabled).toBe(false);
     expect(byId(out, "app-backup-block")).toBeUndefined();
-    expect(buttons(out, t.restore)[0]!.props.disabled).toBe(false);
+    expect(restoreItems(out, m)[0]!.disabled).toBe(false);
   });
 
   it.each(locales)("%s: issue #106: while an operation holds a running application neither is offered, and the line says it is busy", (_n, m) => {
@@ -410,7 +421,7 @@ describe("backups of an application: when one cannot be asked", () => {
     expect(create.props.disabled).toBe(true);
     expect(create.props["aria-describedby"]).toBe("app-backup-block");
     expect(textOf(byId(out, "app-backup-block"))).toBe(t.busy);
-    expect(buttons(out, t.restore)[0]!.props.disabled).toBe(true);
+    expect(restoreItems(out, m)[0]!.disabled).toBe(true);
     // Never a status the application is not in.
     expect(markup).not.toContain(format(m.apps.reasons.status, { status: m.apps.status.running }));
   });
@@ -551,7 +562,7 @@ describe("backups of an application: restoring one", () => {
   it("the button of a row opens the dialog of that backup with nothing typed", () => {
     const { out, sets, markup } = run({ backups: list(GOOD, PARTIAL) }, en, { 2: NAME, 4: "old error" });
     expect(markup).not.toContain(en.apps.backups.restoreTitle);
-    (buttons(out, en.apps.backups.restore)[1]!.props.onClick as () => void)();
+    restoreItems(out)[1]!.onSelect!();
     expect(sets).toEqual([
       [2, ""],
       [4, null],

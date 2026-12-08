@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { AppStackAllowedAction, AppStackStatus } from "@hosting-panel/contracts";
 import { AlertTriangle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -76,6 +77,7 @@ export function AppStackDelete({
   return (
     <>
       <Button type="button" variant="destructive" disabled={!actions?.includes("stack.delete")} onClick={show}>
+        <ACTION_ICON.delete aria-hidden />
         {t.open}
       </Button>
       <Dialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
@@ -106,17 +108,17 @@ export function AppStackDelete({
                   />
                   <Label htmlFor="app-delete-data">{t.destroyData}</Label>
                 </div>
-                <p id="app-delete-data-note" className="text-sm text-muted-foreground">
+                <p id="app-delete-data-note" className="text-body text-muted">
                   {t.keepNote}
                 </p>
                 {destroyData && (
                   <>
-                    <p role="status" className="flex items-center gap-2 text-sm font-medium text-destructive">
+                    <p role="status" className="flex items-center gap-2 text-body font-medium text-down">
                       <AlertTriangle aria-hidden className="h-4 w-4 shrink-0" />
                       {t.destroyWarning}
                     </p>
                     {/* The backups of a deleted application stay until the retention period is over (ADR-0038 K7). */}
-                    <p className="text-sm text-muted-foreground">{t.destroyBackupsNote}</p>
+                    <p className="text-body text-muted">{t.destroyBackupsNote}</p>
                   </>
                 )}
               </div>

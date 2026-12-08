@@ -13,11 +13,14 @@ import {
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { RoutePasswordSuggest } from "./route-password-suggest";
 
 /** A path as the form holds it: the target is `component:port`, so a target the application no longer has stays visible. */
@@ -30,7 +33,6 @@ export interface PathDraft {
 type Problem = "username" | "password" | "weakPassword" | "passwordRequired" | "path" | "pathTwice";
 
 const targetKey = (to: { componentKey: string; port: number }) => `${to.componentKey}:${String(to.port)}`;
-const SELECT = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
 
 /**
  * What the form sends, or the fields to correct. The same rules as UpdateAppStackDomainInputSchema, checked here
@@ -126,7 +128,7 @@ export function AppStackDomainOptions({
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         <form onSubmit={submit} className="space-y-4" noValidate>
           <DialogHeader>
             <DialogTitle>{format(t.title, { hostname: domain.hostname })}</DialogTitle>
@@ -136,19 +138,18 @@ export function AppStackDomainOptions({
           <div className="space-y-1">
             {isDestination || destinations.length === 0 ? (
               <>
-                <p className="text-sm font-medium">{t.redirect}</p>
-                <p className="text-sm text-muted-foreground">{isDestination ? t.redirectIsTarget : t.redirectNoTarget}</p>
+                <p className="text-body font-medium">{t.redirect}</p>
+                <p className="text-body text-muted">{isDestination ? t.redirectIsTarget : t.redirectNoTarget}</p>
               </>
             ) : (
               <>
                 <Label htmlFor="app-domain-redirect">{t.redirect}</Label>
-                <select
+                <NativeSelect
                   id="app-domain-redirect"
                   value={redirectTo}
                   onChange={(e) => setRedirectTo(e.target.value)}
                   disabled={busy}
                   aria-describedby="app-domain-redirect-note"
-                  className={SELECT}
                 >
                   <option value="">{t.redirectNone}</option>
                   {destinations.map((r) => (
@@ -156,8 +157,8 @@ export function AppStackDomainOptions({
                       {r.hostname}
                     </option>
                   ))}
-                </select>
-                <p id="app-domain-redirect-note" className="text-sm text-muted-foreground">
+                </NativeSelect>
+                <p id="app-domain-redirect-note" className="text-body text-muted">
                   {redirecting ? t.redirectOn : t.redirectHint}
                 </p>
               </>
@@ -178,7 +179,7 @@ export function AppStackDomainOptions({
                   />
                   <Label htmlFor="app-domain-protect">{t.protect}</Label>
                 </div>
-                <p id="app-domain-protect-note" className="text-sm text-muted-foreground">
+                <p id="app-domain-protect-note" className="text-body text-muted">
                   {t.protectHint} {t.protectSelfCalls}
                 </p>
                 {protect && (
@@ -197,7 +198,7 @@ export function AppStackDomainOptions({
                         aria-describedby={problems.username ? "app-domain-username-problem" : undefined}
                       />
                       {problem("username") && (
-                        <p id="app-domain-username-problem" role="alert" className="text-sm text-destructive">
+                        <p id="app-domain-username-problem" role="alert" className="text-body text-down">
                           {problem("username")}
                         </p>
                       )}
@@ -215,7 +216,7 @@ export function AppStackDomainOptions({
                         aria-invalid={problems.password !== undefined || undefined}
                         aria-describedby={`app-domain-password-note${problems.password ? " app-domain-password-problem" : ""}`}
                       />
-                      <p id="app-domain-password-note" className="text-sm text-muted-foreground">
+                      <p id="app-domain-password-note" className="text-body text-muted">
                         {hasPassword ? t.passwordKeep : t.passwordNew}
                       </p>
                       <RoutePasswordSuggest
@@ -225,13 +226,13 @@ export function AppStackDomainOptions({
                         onSuggest={() => setProblems(Object.fromEntries(Object.entries(problems).filter(([field]) => field !== "password")))}
                       />
                       {problem("password") && (
-                        <p id="app-domain-password-problem" role="alert" className="text-sm text-destructive">
+                        <p id="app-domain-password-problem" role="alert" className="text-body text-down">
                           {problem("password")}
                         </p>
                       )}
                     </div>
                     {domain.certificateStatus !== "active" && (
-                      <p role="status" className="text-sm font-medium sm:col-span-2">
+                      <p role="status" className="text-body font-medium sm:col-span-2">
                         {t.insecure}
                       </p>
                     )}
@@ -251,15 +252,14 @@ export function AppStackDomainOptions({
                   />
                   <Label htmlFor="app-domain-compression">{t.compression}</Label>
                 </div>
-                <p id="app-domain-compression-note" className="text-sm text-muted-foreground">
+                <p id="app-domain-compression-note" className="text-body text-muted">
                   {t.compressionHint}
                 </p>
               </div>
 
               {targets.length > 0 && (
-                <details open={domain.pathRoutes.length > 0 || undefined} className="space-y-3 rounded-md border p-3 text-sm">
-                  <summary className="cursor-pointer font-medium">{t.pathsAdvanced}</summary>
-                  <p id="app-domain-paths-note" className="mt-2 text-muted-foreground">
+                <Disclosure summary={t.pathsAdvanced} defaultOpen={domain.pathRoutes.length > 0} className="rounded-md border p-3">
+                  <p id="app-domain-paths-note" className="text-body text-muted">
                     {t.pathsHint}
                   </p>
                   {paths.map((path, i) => {
@@ -285,12 +285,11 @@ export function AppStackDomainOptions({
                           </div>
                           <div className="space-y-1">
                             <Label htmlFor={`${id}-target`}>{format(t.pathTarget, { n })}</Label>
-                            <select
+                            <NativeSelect
                               id={`${id}-target`}
                               value={path.target}
                               onChange={(e) => setPath(i, { ...path, target: e.target.value })}
                               disabled={busy}
-                              className={SELECT}
                             >
                               {!known && <option value={path.target}>{t.pathTargetGone}</option>}
                               {targets.map((to) => (
@@ -298,11 +297,11 @@ export function AppStackDomainOptions({
                                   {to.text}
                                 </option>
                               ))}
-                            </select>
+                            </NativeSelect>
                           </div>
                         </div>
                         {problem(`path:${String(i)}`) && (
-                          <p id={`${id}-problem`} role="alert" className="text-destructive">
+                          <p id={`${id}-problem`} role="alert" className="text-down">
                             {problem(`path:${String(i)}`)}
                           </p>
                         )}
@@ -346,7 +345,7 @@ export function AppStackDomainOptions({
                       {t.pathAdd}
                     </Button>
                   )}
-                </details>
+                </Disclosure>
               )}
             </>
           )}

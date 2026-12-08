@@ -41,6 +41,7 @@ import {
   SquareTerminal,
   TextCursorInput,
   Trash2,
+  Undo2,
   Unlink,
   Upload,
   UserPen,
@@ -83,6 +84,8 @@ export const ACTION_ICON = {
   import: FileUp,
   backup: Archive,
   restore: ArchiveRestore,
+  /** Going back to an earlier release of an application: a version, not a backup. */
+  rollback: Undo2,
   /** Retiring a thing that other things still point at, such as a backup destination: it stays, and nothing new goes to it. */
   archive: FolderArchive,
   // Files

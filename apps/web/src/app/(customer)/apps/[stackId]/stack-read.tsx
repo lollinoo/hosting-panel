@@ -42,15 +42,3 @@ export async function loadStack(stackId: string) {
   const canChange = s.can.update && s.status !== "deleting" && s.status !== "delete_failed";
   return { ok: true as const, s, m, locale, orgId, stackId, ids, stale, changing, canChange };
 }
-
-/** A section of a page of an application: its heading and what it holds. */
-export function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
-  return (
-    <section aria-labelledby={`app-section-${id}`} className="space-y-3">
-      <h2 id={`app-section-${id}`} className="text-lg font-semibold">
-        {title}
-      </h2>
-      {children}
-    </section>
-  );
-}
