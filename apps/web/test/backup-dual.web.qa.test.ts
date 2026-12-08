@@ -48,7 +48,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { BackupSettings } from "@/components/admin/backup-settings";
-import { siteMenus } from "./backup-menus";
+import { siteBackupMenus, siteMenus } from "./backup-menus";
 import { BackupPolicyForm, policyPatch, toggleTarget } from "@/components/admin/backup-policy";
 import { SiteBackups, backupErrorText } from "@/components/customer/site-backups";
 import { bothChoiceIds, statusView } from "@/lib/backup-copies";
@@ -579,7 +579,8 @@ describe("no .zip.age in the web while the encrypted export is refused", () => {
         row({ id: "bak_prep", archive: { status: "preparing", readyUntil: null, problem: null } }),
       ];
       const out = customerPage(locale, rows, policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [S3A, LOCAL]));
-      expect(out).toContain(MSGS[locale].site.backups.download.fetch); // a download is really on the page
+      const menus = siteBackupMenus({ basePath: BASE, initial: dto(rows), csrfToken: "csrf", siteName: "shop", policy: policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [S3A, LOCAL]) }, MSGS[locale]);
+      expect(menus.flatMap((m) => m.entries)).toContain(MSGS[locale].site.backups.download.fetch); // a download is really on the page
       expect(out).not.toMatch(LEAK_AGE);
       expect(out).not.toMatch(/<textarea|<select[^>]*name="format"/);
       expect(out.match(/<input[^>]*type="(text|password|file)"/g)).toBeNull();

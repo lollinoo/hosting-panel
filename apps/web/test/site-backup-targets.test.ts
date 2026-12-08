@@ -9,6 +9,7 @@ vi.mock("@/lib/server-api", () => ({
 }));
 
 import { en } from "@/i18n/en";
+import { siteBackupMenus } from "./backup-menus";
 import { it as itCatalog } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import {
@@ -230,12 +231,10 @@ describe("rows with copies", () => {
   it("enables restore and download on a partial row with a restorable copy, not on a fully failed one", () => {
     const partial = row({ status: "partial", copies: [copy(S3A, "s3", "failed"), copy(LOCAL, "local", "succeeded")] });
     const failed = row({ id: "bak_f", status: "failed", copies: [copy(S3A, "s3", "failed")] });
-    const withPartial = page([partial]);
-    expect(withPartial).toContain(`>${T.restore.button}<`);
-    expect(withPartial).toContain(`>${T.download.prepare}<`);
-    const withFailed = page([failed]);
-    expect(withFailed).not.toContain(`>${T.restore.button}<`);
-    expect(withFailed).not.toContain(`>${T.download.prepare}<`);
+    const menus = (backups: SiteBackupDto[]) =>
+      siteBackupMenus({ basePath: BASE, initial: dto(backups), csrfToken: "csrf", siteName: "shop" }, en).flatMap((m) => m.entries);
+    expect(menus([partial])).toEqual([T.download.prepare, T.restore.button]);
+    expect(menus([failed])).toEqual([]);
   });
 
   it("offers a download source select only when more than one copy is restorable", () => {

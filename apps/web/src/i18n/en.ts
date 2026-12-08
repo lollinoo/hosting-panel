@@ -917,6 +917,7 @@ export const en: Messages = {
         "Backups are not active on this server yet: the administrator must first choose where to store them. Contact your hosting provider.",
       loadFailed: "We can't load your backups right now. Wait a minute and reload the page.",
       backupNow: "Back up now",
+      actionsFor: "Actions for the backup of {date}",
       backupNowHint:
         "We keep the last {kept} backups made by hand: when a new one succeeds, the oldest one made by hand is deleted.",
       running: "Backup in progress\u2026 Your site stays online and you can leave this page.",

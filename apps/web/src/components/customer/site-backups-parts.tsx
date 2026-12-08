@@ -6,7 +6,7 @@ import type { SiteBackupPolicyDto } from "@hosting-panel/contracts";
 import { saveSiteBackupPolicy } from "@/components/customer/site-backups-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Panel } from "@/components/ui/panel";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import {
@@ -35,7 +35,7 @@ export function StatusIcon({ icon }: { icon: StatusView["icon"] }) {
 /** One line per copy: where, its state (text and icon), its size and, when it failed, what to do. */
 export function CopiesList({ copies, t, locale }: { copies: BackupCopy[]; t: Messages["site"]["backups"]; locale: string }) {
   return (
-    <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground" aria-label={t.copies.title}>
+    <ul className="mt-1 space-y-0.5 text-caption text-muted" aria-label={t.copies.title}>
       {labelledCopies(t.target, copies).map((c) => {
         const view = statusView(c.status);
         const status = t.copies.status[view.textKey as keyof typeof t.copies.status];
@@ -50,7 +50,7 @@ export function CopiesList({ copies, t, locale }: { copies: BackupCopy[]; t: Mes
               <StatusIcon icon={view.icon} />
               {text}
             </span>
-            {problem ? <span className="block pl-5 text-destructive">{problem}</span> : null}
+            {problem ? <span className="block pl-5 text-down">{problem}</span> : null}
           </li>
         );
       })}
@@ -95,17 +95,17 @@ export function BackupTargetChooser({
   }
 
   return (
-    <Card>
-      <CardContent className="space-y-3 p-4">
+    <Panel title={t.title}>
+      <div className="space-y-4 p-5">
         <fieldset className="space-y-2" disabled={state === "saving"}>
-          <legend className="text-sm font-medium">{t.title}</legend>
-          <p className="text-xs text-muted-foreground">{t.intro}</p>
+          <legend className="sr-only">{t.title}</legend>
+          <p className="text-caption text-muted">{t.intro}</p>
           {[
             { id: "inherit", label: t.inherit },
             ...policy.choices.map((c, i) => ({ id: c.id, label: labels[i] })),
             ...(both ? [{ id: "both", label: t.both }] : []),
           ].map((o) => (
-            <label key={o.id} className="flex items-center gap-2 text-sm">
+            <label key={o.id} className="flex items-center gap-2 text-body">
               <input
                 type="radio"
                 name="backup-target"
@@ -119,7 +119,7 @@ export function BackupTargetChooser({
               {o.label}
             </label>
           ))}
-          {both ? <p className="text-xs text-muted-foreground">{t.bothHelp}</p> : null}
+          {both ? <p className="text-caption text-muted">{t.bothHelp}</p> : null}
         </fieldset>
         {hasLocal ? (
           <Alert variant="warning">
@@ -127,22 +127,22 @@ export function BackupTargetChooser({
           </Alert>
         ) : null}
         <div className="flex items-center gap-3">
-          <Button type="button" size="sm" disabled={state === "saving" || selected === saved} onClick={() => void save()}>
+          <Button type="button" disabled={state === "saving" || selected === saved} onClick={() => void save()}>
             {state === "saving" ? t.saving : t.save}
           </Button>
           {state === "saved" ? (
-            <p className="text-sm text-muted-foreground" role="status">
+            <p className="text-caption text-muted" role="status">
               {t.saved}
             </p>
           ) : null}
           {state === "failed" ? (
-            <p className="text-sm text-destructive" role="alert">
+            <p className="text-caption text-down" role="alert">
               {t.failed}
             </p>
           ) : null}
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }
 

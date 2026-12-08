@@ -41,6 +41,7 @@ vi.mock("next/navigation", () => ({
 
 import { en } from "@/i18n/en";
 import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { RowActionsItem } from "@/components/ui/row-actions";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { SiteProgress } from "@/components/customer/site-progress";
@@ -172,7 +173,9 @@ const backupsDto = (backups: SiteBackupDto[]): SiteBackupsDto => ({
 type Props = { onClick?: () => unknown; onChange?: (e: unknown) => void; onConfirm?: (n: string, t?: string) => Promise<unknown>; children?: unknown };
 const props = (e: ReactElement) => e.props as Props;
 const click = async (e: ReactElement) => void (await props(e).onClick!());
-const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && props(e).children === text);
+// A button may lead with its icon, so the words are the last child.
+const wordsOf = (children: unknown) => (Array.isArray(children) ? children[children.length - 1] : children);
+const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && wordsOf(props(e).children) === text);
 /** The items of a row's menu are not buttons until the menu opens: a choice is the item's `onSelect`. */
 const menuItems = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === RowActionsItem && props(e).children === text);
 const choose = async (e: ReactElement) => void (await (e.props as { onSelect: () => unknown }).onSelect());
@@ -199,10 +202,10 @@ describe("the site backups page keeps one Idempotency-Key per action until it is
     const sent = await expectKeptUntilAnswered(async (p) => {
       s.reload();
       if (p === "b") {
-        const select = s.run().find((e) => e.type === "select")!;
+        const select = s.run().find((e) => e.type === NativeSelect)!;
         props(select).onChange!({ target: { value: LOCAL } });
       }
-      await click(buttons(s.run(), t.download.prepare)[0]!);
+      await choose(menuItems(s.run(), t.download.prepare)[0]!);
     }, withAChange);
     expect(sent.map((x) => x.url)).toEqual(Array(7).fill(`${BASE}/bak_1/download`));
     expect(JSON.parse(sent[5]!.body)).toEqual({ targetId: LOCAL });
@@ -213,7 +216,7 @@ describe("the site backups page keeps one Idempotency-Key per action until it is
     const sent = answering(["lost", "lost", "lost"]);
     for (const row of [0, 1, 0]) {
       s.reload();
-      await click(buttons(s.run(), t.download.prepare)[row]!);
+      await choose(menuItems(s.run(), t.download.prepare)[row]!);
     }
     expect(sent.map((x) => x.url.split("/").slice(-2, -1)[0])).toEqual(["bak_1", "bak_2", "bak_1"]);
     expect(sent[1]!.key).not.toBe(sent[0]!.key);
@@ -223,7 +226,7 @@ describe("the site backups page keeps one Idempotency-Key per action until it is
   /** Opens the restore dialog of backup `row` and confirms with `confirmName` (and `targetId`). */
   const restore = async (s: ReturnType<typeof page>, row: number, confirmName: string, targetId?: string) => {
     s.reload();
-    await click(buttons(s.run(), t.restore.button)[row]!);
+    await choose(menuItems(s.run(), t.restore.button)[row]!);
     const dialog = s.run().find((e) => e.type === RestoreBackupDialog)!;
     await props(dialog).onConfirm!(confirmName, targetId);
   };

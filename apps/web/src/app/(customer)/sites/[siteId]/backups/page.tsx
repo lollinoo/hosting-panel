@@ -4,8 +4,10 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Panel } from "@/components/ui/panel";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { fetchServerSiteBackupPolicy, serverGet } from "@/lib/server-api";
 
 // The destination chooser is optional: any failure to read the policy simply hides it.
@@ -16,6 +18,8 @@ async function loadPolicy(orgId: string, siteId: string): Promise<SiteBackupPoli
     return null;
   }
 }
+
+export const generateMetadata = () => pageTitle((m) => m.site.tabs.backups);
 
 // Render the customer site Backups tab by loading site ownership and backup state server-side.
 export async function SiteBackupsPage({
@@ -74,12 +78,13 @@ export async function SiteBackupsPage({
     }
 
     return (
-      <div className="space-y-4">
-        <h2 className="text-lg font-medium">{m.site.backups.title}</h2>
-        <Alert variant={(backupsRes.status ?? 0) >= 500 ? "destructive" : "default"}>
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
-      </div>
+      <Panel title={m.site.backups.title}>
+        <div className="p-5">
+          <Alert variant={(backupsRes.status ?? 0) >= 500 ? "destructive" : "default"}>
+            <AlertDescription>{message}</AlertDescription>
+          </Alert>
+        </div>
+      </Panel>
     );
   }
 
@@ -87,8 +92,7 @@ export async function SiteBackupsPage({
   const policy = await policyPromise;
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.backups.title}</h2>
+    <>
       <SiteBackups
         basePath={basePath}
         initial={backupsRes.data}
@@ -97,7 +101,7 @@ export async function SiteBackupsPage({
         initialDownloadError={initialDownloadError}
         policy={policy}
       />
-    </div>
+    </>
   );
 }
 

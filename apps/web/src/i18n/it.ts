@@ -926,6 +926,7 @@ export const it = {
       loadFailed:
         "Non riusciamo a caricare i backup in questo momento. Attendi un minuto e ricarica la pagina.",
       backupNow: "Fai un backup adesso",
+      actionsFor: "Azioni per il backup del {date}",
       backupNowHint:
         "Teniamo gli ultimi {kept} backup fatti a mano: quando uno nuovo riesce, il più vecchio fatto a mano viene eliminato.",
       running: "Backup in corso\u2026 Il sito resta online e puoi lasciare questa pagina.",

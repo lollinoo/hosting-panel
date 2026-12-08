@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { SiteBackupDto, SiteBackupPolicyDto, SiteBackupsDto } from "@hosting-panel/contracts";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import {
@@ -23,8 +23,12 @@ import {
 import { BackupTargetChooser, CopiesList, StatusIcon } from "@/components/customer/site-backups-parts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
@@ -33,6 +37,16 @@ import { formatDate, formatSize } from "@/lib/file-browser";
 import type { KeptKeys } from "@/lib/keyed-send";
 
 export * from "@/components/customer/site-backups-api";
+
+// The archive is a file: a click on a link built here starts one request, where a router link would fetch the page first.
+function downloadArchive(href: string) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = "";
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
 
 export interface SiteBackupsProps {
   basePath: string;
@@ -96,17 +110,25 @@ export function SiteBackups({
 
   if (!data.available) {
     return (
-      <Alert>
-        <AlertDescription>{t.notAvailable}</AlertDescription>
-      </Alert>
+      <Panel title={t.title}>
+        <div className="p-5">
+          <Alert>
+            <AlertDescription>{t.notAvailable}</AlertDescription>
+          </Alert>
+        </div>
+      </Panel>
     );
   }
 
   if (!data.configured) {
     return (
-      <Alert>
-        <AlertDescription>{t.notSetUp}</AlertDescription>
-      </Alert>
+      <Panel title={t.title}>
+        <div className="p-5">
+          <Alert>
+            <AlertDescription>{t.notSetUp}</AlertDescription>
+          </Alert>
+        </div>
+      </Panel>
     );
   }
 
@@ -224,32 +246,14 @@ export function SiteBackups({
   const restoreSources = restoreTarget ? labelledCopies(t.target, restorableCopies(restoreTarget)) : [];
   const restoreOptions = restoreSources.length > 0 ? restoreSources : undefined;
 
+  const hasMenu = (row: SiteBackupDto) => {
+    if (!hasRestorableCopy(row)) return false;
+    return !busy || isArchiveReady(row.archive);
+  };
+  const showActions = data.backups.some(hasMenu);
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <p className="text-sm text-muted-foreground">
-            {format(t.subtitle, { days: data.retentionDays })}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {format(t.backupNowHint, { kept: data.manualKept })}
-          </p>
-        </div>
-        <Button type="button" onClick={handleBackupNow} disabled={submitting || busy}>
-          {t.backupNow}
-        </Button>
-      </div>
-
-      {policy && policy.choices.length > 0 ? (
-        <BackupTargetChooser policy={policy} policyPath={policyPath} csrfToken={csrfToken} />
-      ) : null}
-
-      {isBackupRunning ? (
-        <p className="text-sm text-muted-foreground" role="status">
-          {t.running}
-        </p>
-      ) : null}
-
+    <div className="space-y-6">
       {currentRestoreBanner ? (
         <Alert variant={currentRestoreBanner.variant} role={currentRestoreBanner.role}>
           <AlertDescription>{currentRestoreBanner.text}</AlertDescription>
@@ -270,194 +274,195 @@ export function SiteBackups({
         </Alert>
       ) : null}
 
-      <Card>
-        <CardContent className="p-0">
-          {data.backups.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">{t.empty}</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.columns.date}</TableHead>
-                  <TableHead>{t.columns.kind}</TableHead>
-                  <TableHead>{t.columns.size}</TableHead>
-                  <TableHead>{t.columns.status}</TableHead>
-                  <TableHead>{t.columns.expires}</TableHead>
-                  <TableHead>{t.columns.actions}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.backups.map((row) => {
-                  const expiry = backupExpiry(row, data.retentionDays, now);
-                  const expiryText =
-                    expiry === null
-                      ? "—"
-                      : expiry === "keptLatest"
-                        ? t.keptLatest
-                        : formatExpiryDate(expiry, locale);
-                  const sizeText = row.sizeBytes === null ? "—" : formatSize(row.sizeBytes, locale);
-                  const view = statusView(row.status);
-                  const copies = row.copies ?? [];
-                  const sources = restorableCopies(row);
-                  const canUse = hasRestorableCopy(row);
-                  // One succeeded off-server copy is the pre-existing single destination: nothing new to say.
-                  const only = copies.length === 1 ? copies[0] : undefined;
-                  const showCopies = copies.length > 1 || (only !== undefined && (only.kind !== "s3" || only.status !== "succeeded"));
-                  const problemText =
-                    row.status === "failed" && row.problem
-                      ? Object.hasOwn(t.problem, row.problem)
-                        ? t.problem[row.problem]
-                        : t.problem.other
-                      : null;
+      <Panel
+        title={t.title}
+        description={format(t.subtitle, { days: data.retentionDays })}
+        actions={
+          <Button type="button" onClick={handleBackupNow} disabled={submitting || busy}>
+            <ACTION_ICON.backup aria-hidden />
+            {t.backupNow}
+          </Button>
+        }
+      >
+        <div className="space-y-1 px-5 py-3 text-caption text-muted">
+          <p>{format(t.backupNowHint, { kept: data.manualKept })}</p>
+          {isBackupRunning ? (
+            <p role="status">{t.running}</p>
+          ) : null}
+        </div>
+        {data.backups.length === 0 ? (
+          <div className="p-5">
+            <EmptyState title={t.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-right">{t.columns.date}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.columns.kind}</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">{t.columns.size}</TableHead>
+                <TableHead>{t.columns.status}</TableHead>
+                <TableHead className="hidden text-right md:table-cell">{t.columns.expires}</TableHead>
+                {showActions ? (
+                  <TableHead className="w-12 text-right">
+                    <span className="sr-only">{t.columns.actions}</span>
+                  </TableHead>
+                ) : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.backups.map((row) => {
+                const expiry = backupExpiry(row, data.retentionDays, now);
+                const expiryText =
+                  expiry === null
+                    ? "—"
+                    : expiry === "keptLatest"
+                      ? t.keptLatest
+                      : formatExpiryDate(expiry, locale);
+                const sizeText = row.sizeBytes === null ? "—" : formatSize(row.sizeBytes, locale);
+                const view = statusView(row.status);
+                const copies = row.copies ?? [];
+                const sources = restorableCopies(row);
+                // One succeeded off-server copy is the pre-existing single destination: nothing new to say.
+                const only = copies.length === 1 ? copies[0] : undefined;
+                const showCopies = copies.length > 1 || (only !== undefined && (only.kind !== "s3" || only.status !== "succeeded"));
+                const problemText =
+                  row.status === "failed" && row.problem
+                    ? Object.hasOwn(t.problem, row.problem)
+                      ? t.problem[row.problem]
+                      : t.problem.other
+                    : null;
 
-                  const archive = row.archive;
-                  const rowReady = isArchiveReady(archive);
-                  const rowPreparing = archive?.status === "preparing";
-                  const rowArchiveProblem =
-                    archive?.status === "failed"
-                      ? archive.problem && Object.hasOwn(t.copyProblem, archive.problem)
-                        ? t.copyProblem[archive.problem]
-                        : t.copyProblem.other
-                      : null;
+                const archive = row.archive;
+                const rowReady = isArchiveReady(archive);
+                const rowPreparing = archive?.status === "preparing";
+                const rowArchiveProblem =
+                  archive?.status === "failed"
+                    ? archive.problem && Object.hasOwn(t.copyProblem, archive.problem)
+                      ? t.copyProblem[archive.problem]
+                      : t.copyProblem.other
+                    : null;
 
-                  const showPrepare = canUse && !busy && !rowReady && !rowPreparing;
-                  const showRestore = canUse && !busy;
+                const canUse = hasRestorableCopy(row);
+                const showPrepare = canUse && !busy && !rowReady && !rowPreparing;
+                const showRestore = canUse && !busy;
+                const downloadHref = `${basePath}/${encodeURIComponent(row.id)}/download`;
 
-                  return (
-                    <Fragment key={row.id}>
-                      <TableRow className={problemText ? "border-b-0" : undefined}>
-                        <TableCell>{formatDate(row.startedAt, locale)}</TableCell>
-                        <TableCell>{t.kind[row.kind]}</TableCell>
-                        <TableCell>{sizeText}</TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={view.variant}
-                            title={view.textKey === "partial" ? t.status.partialLong : undefined}
-                          >
-                            <StatusIcon icon={view.icon} />
-                            {t.status[view.textKey as keyof typeof t.status]}
-                          </Badge>
-                          {showCopies ? (
-                            <>
-                              <CopiesList copies={copies} t={t} locale={locale} />
-                              {view.textKey === "partial" ? (
-                                <p className="mt-1 text-xs text-muted-foreground">{t.copies.partialHelp}</p>
-                              ) : null}
-                            </>
+                return (
+                  <TableRow key={row.id}>
+                    <TableCell className="text-right tabular-nums" suppressHydrationWarning>
+                      {formatDate(row.startedAt, locale)}
+                    </TableCell>
+                    <TableCell className="hidden sm:table-cell">{t.kind[row.kind]}</TableCell>
+                    <TableCell className="hidden text-right tabular-nums sm:table-cell">{sizeText}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={view.variant}
+                        title={view.textKey === "partial" ? t.status.partialLong : undefined}
+                      >
+                        <StatusIcon icon={view.icon} />
+                        {t.status[view.textKey as keyof typeof t.status]}
+                      </Badge>
+                      {showCopies ? (
+                        <>
+                          <CopiesList copies={copies} t={t} locale={locale} />
+                          {view.textKey === "partial" ? (
+                            <p className="mt-1 text-caption text-muted">{t.copies.partialHelp}</p>
                           ) : null}
-                        </TableCell>
-                        <TableCell>{expiryText}</TableCell>
-                        <TableCell>
-                          {!canUse ? (
-                            "—"
-                          ) : (
-                            <div className="space-y-1.5">
-                              {rowPreparing ? (
-                                <p className="text-sm text-muted-foreground" role="status">
-                                  {t.download.preparing}
-                                </p>
-                              ) : null}
-
-                              {rowReady ? (
-                                <div className="space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <a
-                                      href={`${basePath}/${encodeURIComponent(row.id)}/download`}
-                                      download
-                                      className={buttonVariants({ variant: "outline", size: "sm" })}
-                                    >
-                                      {t.download.fetch}
-                                    </a>
-                                    {archive?.readyUntil ? (
-                                      <span className="text-xs text-muted-foreground">
-                                        {format(t.download.readyUntil, {
-                                          time: formatDate(archive.readyUntil, locale),
-                                        })}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  <p className="text-xs text-muted-foreground">
-                                    {t.download.warning}
-                                  </p>
-                                </div>
-                              ) : null}
-
-                              {rowArchiveProblem ? (
-                                <p className="text-xs text-destructive">
-                                  {`${t.download.failed} ${rowArchiveProblem}`}
-                                </p>
-                              ) : null}
-
-                              {showPrepare || showRestore ? (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {showPrepare && sources.length > 1 ? (
-                                    <select
-                                      aria-label={t.restore.fromLabel}
-                                      className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-                                      disabled={submitting}
-                                      value={downloadSource[row.id] ?? sources[0]?.targetId}
-                                      onChange={(e) =>
-                                        setDownloadSource((prev) => ({ ...prev, [row.id]: e.target.value }))
-                                      }
-                                    >
-                                      {labelledCopies(t.target, sources).map((c) => (
-                                        <option key={c.targetId} value={c.targetId}>
-                                          {c.label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : null}
-                                  {showPrepare ? (
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      disabled={submitting}
-                                      aria-describedby={hasReadyArchive ? onlyOneHintId : undefined}
-                                      onClick={() => void handlePrepareDownload(row)}
-                                    >
-                                      {t.download.prepare}
-                                    </Button>
-                                  ) : null}
-                                  {showRestore ? (
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      disabled={submitting}
-                                      onClick={() => setRestoreTarget(row)}
-                                    >
-                                      {t.restore.button}
-                                    </Button>
-                                  ) : null}
-                                </div>
-                              ) : !rowPreparing && !rowReady && !rowArchiveProblem ? (
-                                "—"
-                              ) : null}
-                            </div>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                      {problemText ? (
-                        <TableRow>
-                          <TableCell colSpan={6} className="border-t-0 pt-0 text-sm text-destructive">
-                            {problemText}
-                          </TableCell>
-                        </TableRow>
+                        </>
                       ) : null}
-                    </Fragment>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                      {problemText ? <p className="mt-1 text-caption text-down">{problemText}</p> : null}
+                      {canUse && rowPreparing ? (
+                        <p className="mt-1 text-caption text-muted" role="status">
+                          {t.download.preparing}
+                        </p>
+                      ) : null}
+                      {canUse && rowReady ? (
+                        <div className="mt-1 space-y-0.5 text-caption text-muted">
+                          {archive?.readyUntil ? (
+                            <p suppressHydrationWarning>
+                              {format(t.download.readyUntil, { time: formatDate(archive.readyUntil, locale) })}
+                            </p>
+                          ) : null}
+                          <p>{t.download.warning}</p>
+                        </div>
+                      ) : null}
+                      {canUse && rowArchiveProblem ? (
+                        <p className="mt-1 text-caption text-down">{`${t.download.failed} ${rowArchiveProblem}`}</p>
+                      ) : null}
+                      {showPrepare && sources.length > 1 ? (
+                        <NativeSelect
+                          aria-label={t.restore.fromLabel}
+                          wrapperClassName="mt-2 max-w-56"
+                          disabled={submitting}
+                          value={downloadSource[row.id] ?? sources[0]?.targetId}
+                          onChange={(e) => setDownloadSource((prev) => ({ ...prev, [row.id]: e.target.value }))}
+                        >
+                          {labelledCopies(t.target, sources).map((c) => (
+                            <option key={c.targetId} value={c.targetId}>
+                              {c.label}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      ) : null}
+                      <span className="mt-1 block text-caption text-muted md:hidden" suppressHydrationWarning>
+                        {t.columns.expires}: {expiryText}
+                      </span>
+                    </TableCell>
+                    <TableCell className="hidden text-right tabular-nums md:table-cell" suppressHydrationWarning>
+                      {expiryText}
+                    </TableCell>
+                    {showActions ? (
+                      <TableCell className="w-12 text-right">
+                        {hasMenu(row) ? (
+                          <RowActions label={format(t.actionsFor, { date: formatDate(row.startedAt, locale) })}>
+                            {rowReady ? (
+                              <RowActionsItem
+                                icon={ACTION_ICON.download}
+                                disabled={submitting}
+                                onSelect={() => downloadArchive(downloadHref)}
+                              >
+                                {t.download.fetch}
+                              </RowActionsItem>
+                            ) : null}
+                            {showPrepare ? (
+                              <RowActionsItem
+                                icon={ACTION_ICON.download}
+                                disabled={submitting}
+                                onSelect={() => void handlePrepareDownload(row)}
+                              >
+                                {t.download.prepare}
+                              </RowActionsItem>
+                            ) : null}
+                            {showRestore ? (
+                              <RowActionsItem
+                                icon={ACTION_ICON.restore}
+                                disabled={submitting}
+                                onSelect={() => setRestoreTarget(row)}
+                              >
+                                {t.restore.button}
+                              </RowActionsItem>
+                            ) : null}
+                          </RowActions>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
       {hasReadyArchive ? (
-        <p id={onlyOneHintId} className="text-xs text-muted-foreground">
+        <p id={onlyOneHintId} className="text-caption text-muted">
           {t.download.onlyOne}
         </p>
+      ) : null}
+
+      {policy && policy.choices.length > 0 ? (
+        <BackupTargetChooser policy={policy} policyPath={policyPath} csrfToken={csrfToken} />
       ) : null}
 
       <RestoreBackupDialog
@@ -468,6 +473,7 @@ export function SiteBackups({
           if (!open) setRestoreTarget(null);
         }}
         onConfirm={handleConfirmRestore}
+        onCloseAutoFocus={returnFocusToRowActions}
         copies={restoreOptions}
       />
     </div>
