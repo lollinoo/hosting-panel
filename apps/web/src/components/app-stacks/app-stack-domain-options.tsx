@@ -12,7 +12,9 @@ import {
   type UpdateAppStackDomainInput,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Disclosure } from "@/components/ui/disclosure";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -135,7 +137,7 @@ export function AppStackDomainOptions({
             <DialogDescription>{t.intro}</DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             {isDestination || destinations.length === 0 ? (
               <>
                 <p className="text-body font-medium">{t.redirect}</p>
@@ -184,7 +186,7 @@ export function AppStackDomainOptions({
                 </p>
                 {protect && (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <Label htmlFor="app-domain-username">{t.username}</Label>
                       <Input
                         id="app-domain-username"
@@ -203,7 +205,7 @@ export function AppStackDomainOptions({
                         </p>
                       )}
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <Label htmlFor="app-domain-password">{t.password}</Label>
                       <Input
                         id="app-domain-password"
@@ -240,7 +242,7 @@ export function AppStackDomainOptions({
                 )}
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <input
                     id="app-domain-compression"
@@ -262,50 +264,64 @@ export function AppStackDomainOptions({
                   <p id="app-domain-paths-note" className="text-body text-muted">
                     {t.pathsHint}
                   </p>
-                  {paths.map((path, i) => {
-                    const id = `app-domain-path-${String(i)}`;
-                    const n = i + 1;
-                    const known = targets.some((to) => to.key === path.target);
-                    return (
-                      <div key={i} className="mt-3 space-y-2 rounded-md border p-3">
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <div className="space-y-1">
-                            <Label htmlFor={id}>{format(t.path, { n })}</Label>
-                            <Input
-                              id={id}
-                              value={path.pathPrefix}
-                              onChange={(e) => setPath(i, { ...path, pathPrefix: e.target.value })}
-                              autoComplete="off"
-                              spellCheck={false}
-                              maxLength={APP_ROUTE_PATH_PREFIX_MAX}
-                              readOnly={busy}
-                              aria-invalid={problems[`path:${String(i)}`] !== undefined || undefined}
-                              aria-describedby={`app-domain-paths-note${problems[`path:${String(i)}`] ? ` ${id}-problem` : ""}`}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label htmlFor={`${id}-target`}>{format(t.pathTarget, { n })}</Label>
-                            <NativeSelect
-                              id={`${id}-target`}
-                              value={path.target}
-                              onChange={(e) => setPath(i, { ...path, target: e.target.value })}
-                              disabled={busy}
-                            >
-                              {!known && <option value={path.target}>{t.pathTargetGone}</option>}
-                              {targets.map((to) => (
-                                <option key={to.key} value={to.key}>
-                                  {to.text}
-                                </option>
-                              ))}
-                            </NativeSelect>
-                          </div>
-                        </div>
-                        {problem(`path:${String(i)}`) && (
-                          <p id={`${id}-problem`} role="alert" className="text-down">
-                            {problem(`path:${String(i)}`)}
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="mt-3 space-y-4">
+                    {paths.map((path, i) => {
+                      const id = `app-domain-path-${String(i)}`;
+                      const n = i + 1;
+                      const known = targets.some((to) => to.key === path.target);
+                      return (
+                        <div key={i} className="space-y-2">
+                          <FieldRow columns="1fr 1fr auto">
+                            <FieldRowField label={format(t.path, { n })} htmlFor={id}>
+                              <Input
+                                id={id}
+                                value={path.pathPrefix}
+                                onChange={(e) => setPath(i, { ...path, pathPrefix: e.target.value })}
+                                autoComplete="off"
+                                spellCheck={false}
+                                maxLength={APP_ROUTE_PATH_PREFIX_MAX}
+                                readOnly={busy}
+                                aria-invalid={problems[`path:${String(i)}`] !== undefined || undefined}
+                                aria-describedby={`app-domain-paths-note${problems[`path:${String(i)}`] ? ` ${id}-problem` : ""}`}
+                              />
+                            </FieldRowField>
+                            <FieldRowField label={format(t.pathTarget, { n })} htmlFor={`${id}-target`}>
+                              <NativeSelect
+                                id={`${id}-target`}
+                                value={path.target}
+                                onChange={(e) => setPath(i, { ...path, target: e.target.value })}
+                                disabled={busy}
+                              >
+                                {!known && <option value={path.target}>{t.pathTargetGone}</option>}
+                                {targets.map((to) => (
+                                  <option key={to.key} value={to.key}>
+                                    {to.text}
+                                  </option>
+                                ))}
+                              </NativeSelect>
+                            </FieldRowField>
+                            <FieldRowActions>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                disabled={busy}
+                                aria-label={format(t.pathRemove, { n })}
+                                title={format(t.pathRemove, { n })}
+                                onClick={() => {
+                                  setPaths(paths.filter((_, j) => j !== i));
+                                  setProblems({});
+                                }}
+                              >
+                                <ACTION_ICON.delete aria-hidden />
+                              </Button>
+                            </FieldRowActions>
+                          </FieldRow>
+                          {problem(`path:${String(i)}`) && (
+                            <p id={`${id}-problem`} role="alert" className="text-body text-down">
+                              {problem(`path:${String(i)}`)}
+                            </p>
+                          )}
                           <div className="flex items-center gap-2">
                             <input
                               id={`${id}-strip`}
@@ -316,35 +332,21 @@ export function AppStackDomainOptions({
                             />
                             <Label htmlFor={`${id}-strip`}>{format(t.pathStrip, { n })}</Label>
                           </div>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busy}
-                            aria-label={format(t.pathRemove, { n })}
-                            onClick={() => {
-                              setPaths(paths.filter((_, j) => j !== i));
-                              setProblems({});
-                            }}
-                          >
-                            {m.apps.domains.remove}
-                          </Button>
                         </div>
-                      </div>
-                    );
-                  })}
-                  {paths.length < MAX_APP_ROUTE_PATHS && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="mt-3"
-                      disabled={busy}
-                      onClick={() => setPaths([...paths, { pathPrefix: "", target: firstTarget, stripPrefix: false }])}
-                    >
-                      {t.pathAdd}
-                    </Button>
-                  )}
+                      );
+                    })}
+                    {paths.length < MAX_APP_ROUTE_PATHS && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => setPaths([...paths, { pathPrefix: "", target: firstTarget, stripPrefix: false }])}
+                      >
+                        <ACTION_ICON.add aria-hidden />
+                        {t.pathAdd}
+                      </Button>
+                    )}
+                  </div>
                 </Disclosure>
               )}
             </>

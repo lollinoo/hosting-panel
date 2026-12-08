@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -41,6 +42,7 @@ export function TempPasswordBody({
   const defaultT = useMessages().admin.users;
   const t = customT ?? defaultT;
   const [copy, setCopy] = React.useState<"idle" | "done" | "unavailable">("idle");
+  const fieldId = React.useId();
 
   async function copyPassword() {
     try {
@@ -53,23 +55,21 @@ export function TempPasswordBody({
 
   return (
     <div className="space-y-3">
-      <p className="text-sm">{format(t.tempFor, { name: who })}</p>
-      <div className="flex items-center gap-2">
-        <code
-          data-testid="temp-password"
-          className="flex-1 select-all break-all rounded-md border bg-surface-2 px-3 py-2 font-mono text-sm"
-        >
-          {password}
-        </code>
-        <Button type="button" variant="outline" onClick={copyPassword}>
-          {copy === "done" ? <Check aria-hidden /> : <CopyIcon aria-hidden />}
-          {copy === "done" ? t.copied : t.copy}
-        </Button>
-      </div>
-      <p role="status" className="text-xs text-destructive">
+      <FieldRow columns="1fr auto">
+        <FieldRowField label={format(t.tempFor, { name: who })} htmlFor={fieldId}>
+          <Input id={fieldId} data-testid="temp-password" readOnly value={password} className="select-all font-mono" />
+        </FieldRowField>
+        <FieldRowActions>
+          <Button type="button" variant="outline" onClick={copyPassword}>
+            {copy === "done" ? <Check aria-hidden /> : <CopyIcon aria-hidden />}
+            {copy === "done" ? t.copied : t.copy}
+          </Button>
+        </FieldRowActions>
+      </FieldRow>
+      <p role="status" className="text-caption text-down">
         {copy === "unavailable" ? t.copyUnavailable : ""}
       </p>
-      <p className="text-sm text-muted-foreground">
+      <p className="text-body text-muted">
         {t.tempNote} {t.tempOnce}
       </p>
     </div>
@@ -165,7 +165,7 @@ export function CreateCustomerDialog({ csrfToken }: { csrfToken: string }) {
               <Input id="cc-email" type="email" required value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} />
             </div>
             {error && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="text-body text-down">
                 {error}
               </p>
             )}
