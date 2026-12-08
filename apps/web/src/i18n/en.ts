@@ -283,6 +283,10 @@ export const en: Messages = {
       colUse: "Use",
       actions: "Actions",
       actionsFor: "Actions for {host}",
+      certificateItem: "Certificate…",
+      certificateTitle: "Certificate of {host}",
+      certificateIntro: "How this address is secured with HTTPS.",
+      close: "Close",
       valueFor: "the address for {host}",
       mainAddress: "Main address",
       redirectsTo: "Redirects to {host}",
@@ -704,7 +708,7 @@ export const en: Messages = {
         title: "SFTP access",
         back: "Back to files",
         intro:
-          "With an SFTP program such as FileZilla or WinSCP, you or your web developer can work on this site's files from a computer. Each person gets their own user name and password, and can reach only this site's files.",
+          "Work on this site's files from a computer with an SFTP program such as FileZilla or WinSCP: each person gets their own user name and password, and can reach only this site's files.",
         unavailable:
           "SFTP access isn't available on this server yet. You can still manage your files in the Files tab.",
         details: "Connection details",

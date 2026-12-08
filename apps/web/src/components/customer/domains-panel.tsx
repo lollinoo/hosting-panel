@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminSetDomainTlsRequest, SiteDomainDto, SiteDomainsDto, TlsCertificateDto } from "@hosting-panel/contracts";
 import { SiteDomainsDtoSchema, suggestWwwPair, wwwPartner } from "@hosting-panel/contracts";
@@ -85,6 +85,8 @@ export function DomainsPanel({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<SiteDomainDto | null>(null);
+  // The address whose certificate dialog is open (read from the list again on each render, so a poll updates it).
+  const [certFor, setCertFor] = useState<string | null>(null);
   const [hostname, setHostname] = useState("");
   const [www, setWww] = useState<boolean | null>(null); // null = follow the suggestion
   const router = useRouter();
@@ -269,22 +271,9 @@ export function DomainsPanel({
     void refreshCertificates();
   };
 
-  /** What sits under a row: its hint, the certificate's progress and the controls that change how it is secured. */
-  const notes = (d: SiteDomainDto, hint: string | null, offer: ReturnType<typeof evictionOffer>) => (
-    <>
-            {hint && <p className="text-caption">{hint}</p>}
-            {manualOn && d.tls.state === "applying" && (
-              <p role="status" className="text-caption">
-                {t.tls.applying}
-              </p>
-            )}
-            {manualOn && d.tls.state === "failed" && (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription>
-                  {t.tls.failed} {(d.tls.problem && Object.hasOwn(t.tls.problem, d.tls.problem) ? (t.tls.problem as Record<string, string>)[d.tls.problem] : t.tls.problem.other)}
-                </AlertDescription>
-              </Alert>
-            )}
+  /** What the certificate dialog of one address holds: how it is secured, the progress of a change and the way out of a refusal. */
+  const notes = (d: SiteDomainDto, offer: ReturnType<typeof evictionOffer>) => (
+    <div className="space-y-3">
             {offer && (
               <Alert variant="warning" role="alert">
                 <AlertDescription className="space-y-2">
@@ -295,6 +284,7 @@ export function DomainsPanel({
                     disabled={busy !== null}
                     onClick={() => {
                       setTyped("");
+                      setCertFor(null);
                       setPending({ domain: d, mode: "manual", certificate: offer.certificate, versionId: offer.versionId, evict: true });
                     }}
                   >
@@ -311,15 +301,24 @@ export function DomainsPanel({
                 disabled={busy !== null}
                 when={now}
                 onAcme={() => {
-                  if (d.tls.mode === "manual") setPending({ domain: d, mode: "acme" });
+                  if (d.tls.mode === "manual") {
+                    setCertFor(null);
+                    setPending({ domain: d, mode: "acme" });
+                  }
                   else setChoosing((c) => (c.delete(d.id), new Set(c)));
                 }}
                 onManual={() => setChoosing((c) => new Set(c).add(d.id))}
                 onPick={(c) => {
                   const v = usableVersion(c);
-                  if (v && c.id !== d.tls.certificateId) setPending({ domain: d, mode: "manual", certificate: c, versionId: v.id });
+                  if (v && c.id !== d.tls.certificateId) {
+                    setCertFor(null);
+                    setPending({ domain: d, mode: "manual", certificate: c, versionId: v.id });
+                  }
                 }}
-                onImport={(c) => setImporting({ domain: d, certificate: c })}
+                onImport={(c) => {
+                  setCertFor(null);
+                  setImporting({ domain: d, certificate: c });
+                }}
               />
             )}
             {manualOn && d.tls.mode === "manual" ? null : challenge ? (
@@ -341,8 +340,20 @@ export function DomainsPanel({
             ) : (
               <p className="text-caption">{t.challenge[d.challenge]}</p>
             )}
-    </>
+    </div>
   );
+
+  /** The lines under an address that say what is going on with its certificate: they are not controls. */
+  const progress = (d: SiteDomainDto) =>
+    manualOn && d.tls.state === "applying" ? (
+      <p role="status" className="text-caption text-muted">
+        {t.tls.applying}
+      </p>
+    ) : manualOn && d.tls.state === "failed" ? (
+      <p role="alert" className="text-caption text-down">
+        {t.tls.failed} {d.tls.problem && Object.hasOwn(t.tls.problem, d.tls.problem) ? (t.tls.problem as Record<string, string>)[d.tls.problem] : t.tls.problem.other}
+      </p>
+    ) : null;
 
   const External = ACTION_ICON.external;
   return (
@@ -432,10 +443,8 @@ export function DomainsPanel({
               const v = views.get(d.id)!;
               const hint = hintText(d);
               const canMakeMain = !d.isPrimary && (v.label === "secure" || onHttp);
-              const offer = challenge && manualOn ? evictionOffer(d, certificates) : null;
               return (
-                <Fragment key={d.id}>
-                  <TableRow className="border-b-0">
+                <TableRow key={d.id}>
                     <TableCell className="font-medium">
                       <a
                         href={`${v.label === "secure" ? "https" : "http"}://${d.hostname}`}
@@ -447,6 +456,8 @@ export function DomainsPanel({
                         <External aria-hidden className="size-3.5 text-muted-2" />
                         <span className="sr-only"> {m.site.opensNewTab}</span>
                       </a>
+                      {hint && <p className="mt-0.5 text-caption font-normal text-muted">{hint}</p>}
+                      {progress(d)}
                     </TableCell>
                     <TableCell>
                       <Badge variant={DOMAIN_TONE[v.tone]}>{t.state[v.label]}</Badge>
@@ -461,6 +472,9 @@ export function DomainsPanel({
                             {t.makeMain}
                           </RowActionsItem>
                         )}
+                        <RowActionsItem icon={ACTION_ICON.certificate} disabled={busy !== null} onSelect={() => setCertFor(d.id)}>
+                          {t.certificateItem}
+                        </RowActionsItem>
                         <RowActionsItem icon={ACTION_ICON.refresh} disabled={busy !== null} onSelect={() => send(`check:${d.id}`, "POST", `${basePath}/${d.id}/check`)}>
                           {busy === `check:${d.id}` ? t.checking : t.checkNow}
                         </RowActionsItem>
@@ -472,13 +486,7 @@ export function DomainsPanel({
                         )}
                       </RowActions>
                     </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell colSpan={4} className="space-y-2 pt-0 text-muted">
-                      {notes(d, hint, offer)}
-                    </TableCell>
-                  </TableRow>
-                </Fragment>
+                </TableRow>
               );
             })}
           </TableBody>
@@ -518,6 +526,29 @@ export function DomainsPanel({
             : t.mail.notConfigured}
         </AlertDescription>
       </Alert>
+
+      <Dialog open={certFor !== null} onOpenChange={(o) => !o && setCertFor(null)}>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
+          {(() => {
+            const d = data.domains.find((x) => x.id === certFor);
+            if (!d) return null;
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>{format(t.certificateTitle, { host: d.hostname })}</DialogTitle>
+                  <DialogDescription>{t.certificateIntro}</DialogDescription>
+                </DialogHeader>
+                {notes(d, challenge && manualOn ? evictionOffer(d, certificates) : null)}
+                <div className="flex justify-end">
+                  <Button type="button" variant="outline" onClick={() => setCertFor(null)}>
+                    {t.close}
+                  </Button>
+                </div>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={pending !== null} onOpenChange={(o) => !o && busy === null && setPending(null)}>
         <DialogContent>

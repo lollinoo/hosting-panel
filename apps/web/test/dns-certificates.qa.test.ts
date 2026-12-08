@@ -79,6 +79,8 @@ import AdminCertificatesPage from "@/app/admin/certificates/page";
 import AdminSiteDomainsPage from "@/app/admin/sites/[siteId]/domains/page";
 import { DnsProviderForm } from "@/components/admin/dns-provider-form";
 import { DomainsPanel } from "@/components/customer/domains-panel";
+import { RowActionsItem } from "@/components/ui/row-actions";
+import { certificateDialogs } from "./certificate-dialog";
 import { I18nProvider } from "@/i18n/provider";
 
 // ---------- helpers ----------
@@ -460,24 +462,30 @@ describe("domain challenge BFF guard", () => {
 describe("admin challenge control", () => {
   const panel = (m: typeof en, d: SiteDomainsDto, challenge?: { dnsAvailable: boolean }) =>
     markup(m, createElement(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: d, challenge }));
+  /** What the certificate dialog of each row holds (the challenge select is there). */
+  const dialogs = (m: typeof en, d: SiteDomainsDto, challenge?: { dnsAvailable: boolean }) =>
+    (certificateDialogs({ basePath: "/b", csrfToken: "c", initial: d, challenge }, m === en ? "en" : "it") ?? "").replaceAll("&#x27;", "'");
 
   it("without a provider the dns-01 option is disabled and noProvider is explained once, in both languages", () => {
     for (const m of [en, itMsgs]) {
-      const html = panel(m, domains(dom("hotel.it"), dom("www.hotel.it")), { dnsAvailable: false });
+      const d = domains(dom("hotel.it"), dom("www.hotel.it"));
+      const html = dialogs(m, d, { dnsAvailable: false });
       expect(html.split(`<option value="dns-01" disabled="">`).length - 1).toBe(2);
       expect(html).not.toContain(`<option value="http-01" disabled`);
-      expect(html.split(m.admin.sites.challenge.noProvider).length - 1).toBe(1);
+      expect(html).not.toContain(m.admin.sites.challenge.noProvider);
+      expect(panel(m, d, { dnsAvailable: false }).split(m.admin.sites.challenge.noProvider).length - 1).toBe(1); // the note is the page's, once
     }
   });
 
   it("a domain that already uses dns-01 keeps its option enabled and selected even when the provider is unavailable", () => {
-    const html = panel(en, domains(dom("hotel.it", "dns-01")), { dnsAvailable: false });
+    const html = dialogs(en, domains(dom("hotel.it", "dns-01")), { dnsAvailable: false });
     expect(html).toMatch(/<option value="dns-01" selected="">/);
     expect(html).not.toContain(`<option value="dns-01" disabled`);
   });
 
   it("with a provider no note is shown and each row has its own labelled select", () => {
-    const html = panel(en, domains(dom("hotel.it"), dom("www.hotel.it", "dns-01")), { dnsAvailable: true });
+    const html = dialogs(en, domains(dom("hotel.it"), dom("www.hotel.it", "dns-01")), { dnsAvailable: true });
+    expect(panel(en, domains(dom("hotel.it")), { dnsAvailable: true })).not.toContain(en.admin.sites.challenge.noProvider);
     expect(html).not.toContain(en.admin.sites.challenge.noProvider);
     for (const id of ["hotel.it", "www.hotel.it"]) expect(html).toContain(`for="challenge-${id}"`);
     expect(html).toContain('id="challenge-www.hotel.it"');
@@ -489,8 +497,12 @@ describe("admin challenge control", () => {
       fetchMock.mockReset();
       vi.stubGlobal("fetch", fetchMock);
     });
+    const openCertificate = (f: ReturnType<typeof mount>) => {
+      find(f.render(), (n) => n.type === RowActionsItem && text(n) === en.site.domains.certificateItem)[0]!.props.onSelect();
+    };
     const change = async (value: string) => {
       const f = mount(DomainsPanel, { basePath: "/api/admin/sites/s1/domains", csrfToken: "c", initial: domains(dom("hotel.it")), challenge: { dnsAvailable: true } });
+      openCertificate(f);
       await byId(f.render(), "challenge-hotel.it")!.props.onChange({ target: { value } });
       return f.render();
     };
@@ -570,14 +582,14 @@ describe("admin pages", () => {
 describe("customer domains panel", () => {
   it("shows the method of every domain as plain text and offers no challenge control or admin text", () => {
     for (const m of [en, itMsgs]) {
-      const html = markup(m, createElement(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: domains(dom("hotel.it"), dom("dns.hotel.it", "dns-01")) }));
+      const html = (certificateDialogs({ basePath: "/b", csrfToken: "c", initial: domains(dom("hotel.it"), dom("dns.hotel.it", "dns-01")) }, m === en ? "en" : "it") ?? "").replaceAll("&#x27;", "'");
       expect(html).not.toContain("<select");
       expect(html).not.toContain("<option");
       expect(html).not.toContain('id="challenge-');
       expect(html).not.toContain(m.admin.sites.challenge.noProvider);
       expect(html).not.toContain(`>${m.admin.sites.challenge.label}</label>`);
-      expect(html).toContain(`<p class="text-caption">${m.site.domains.challenge["http-01"]}</p>`);
-      expect(html).toContain(`<p class="text-caption">${m.site.domains.challenge["dns-01"]}</p>`);
+      expect(html).toContain(m.site.domains.challenge["http-01"]);
+      expect(html).toContain(m.site.domains.challenge["dns-01"]);
     }
   });
 

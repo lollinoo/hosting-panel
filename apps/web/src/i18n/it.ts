@@ -284,6 +284,10 @@ export const it = {
       colUse: "Uso",
       actions: "Azioni",
       actionsFor: "Azioni per {host}",
+      certificateItem: "Certificato…",
+      certificateTitle: "Certificato di {host}",
+      certificateIntro: "Come questo indirizzo è protetto con HTTPS.",
+      close: "Chiudi",
       valueFor: "l'indirizzo per {host}",
       mainAddress: "Indirizzo principale",
       redirectsTo: "Reindirizza a {host}",
@@ -706,7 +710,7 @@ export const it = {
         title: "Accesso SFTP",
         back: "Torna ai file",
         intro:
-          "Con un programma SFTP come FileZilla o WinSCP, tu o il tuo sviluppatore potete lavorare sui file di questo sito dal computer. Ogni persona ha il proprio nome utente e la propria password e può accedere solo ai file di questo sito.",
+          "Lavora sui file di questo sito dal computer con un programma SFTP come FileZilla o WinSCP: ogni persona ha il proprio nome utente e la propria password e accede solo ai file di questo sito.",
         unavailable:
           "L'accesso SFTP non è ancora disponibile su questo server. Puoi comunque gestire i file nella scheda File.",
         details: "Dati di connessione",

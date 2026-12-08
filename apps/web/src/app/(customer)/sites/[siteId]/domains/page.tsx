@@ -19,7 +19,6 @@ export default async function SiteDomainsPage({ params }: { params: Promise<{ si
     fetchServerSiteTlsCertificates(orgId, result.data.id),
   ]);
   if (!initial) return <LoadError m={getMessages(await getRequestLocale())} />;
-  const m = getMessages(await getRequestLocale());
   return (
     <div className="space-y-6">
       <DomainsPanel
