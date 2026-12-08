@@ -785,8 +785,7 @@ export const en: Messages = {
       primaryNote:
         "Your site needs this database and its user to work, so you can't delete them or change them here.",
       connection: {
-        heading: "Connection details",
-        intro: "What a program needs to use your site's database. The password is shown only when it is created.",
+        heading: "The site's database",
         database: "Database",
         user: "User",
       },
@@ -1156,9 +1155,6 @@ export const en: Messages = {
       notAvailable: "WordPress tools are not available on this server. Ask your administrator.",
       loadFailed: "We couldn't load the WordPress details. Reload the page in a moment.",
       header: {
-        version: "WordPress {version}",
-        versionUnknown: "WordPress version not known",
-        checkedAt: "Last checked {date}",
         checkedLabel: "Last checked",
         notChecked: "Not checked yet",
         checkNow: "Check now",
@@ -1214,7 +1210,6 @@ export const en: Messages = {
         empty: "No administrators found.",
         reset: "Reset password",
         actionsFor: "Actions for the administrator {login}",
-        resetLabel: "Reset the password of {login}",
       },
       update: {
         titleOne: "Update {name}?",
@@ -1331,6 +1326,7 @@ export const en: Messages = {
           },
         },
         stepOf: "Step {n} of 5",
+        stepDone: "done",
         steps: {
           intro: "Before you start",
           archive: "Site files (.zip)",

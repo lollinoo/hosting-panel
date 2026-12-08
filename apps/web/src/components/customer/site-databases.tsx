@@ -53,8 +53,36 @@ import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 
-export * from "@/components/customer/site-databases-api";
-export * from "@/components/customer/site-database-forms";
+export {
+  PHPMYADMIN_OPEN_TIMEOUT_MS,
+  databaseErrorText,
+  diffDatabaseAccess,
+  fetchSiteDatabasesState,
+  isValidDatabaseSuffix,
+  openPhpMyAdmin,
+  postDatabaseName,
+  requestJson,
+  resolveDatabaseFailureText,
+  setDatabaseAccess,
+  toAddDatabaseNameError,
+} from "@/components/customer/site-databases-api";
+export type {
+  DatabaseKind,
+  DatabaseRequestResult,
+  PhpMyAdminWindowHandle,
+} from "@/components/customer/site-databases-api";
+export {
+  AddDatabaseNameForm,
+  AddDatabaseNameFormView,
+  DatabaseAccessForm,
+  DatabasePasswordResult,
+  DeleteDatabaseForm,
+  DeleteDatabaseUserForm,
+  ResetDatabasePasswordForm,
+} from "@/components/customer/site-database-forms";
+export type {
+  AddDatabaseNameFormViewProps,
+} from "@/components/customer/site-database-forms";
 
 type ModalState =
   | { kind: "addDatabase" }
@@ -293,12 +321,6 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
 
   return (
     <div className="space-y-6">
-      <div className="space-y-1 text-body text-muted">
-        <p>{m.site.database.intro}</p>
-        <p>{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
-        <p>{m.site.database.primaryNote}</p>
-      </div>
-
       {pageError ? (
         <Alert variant="destructive">
           <AlertDescription>{pageError}</AlertDescription>
@@ -306,7 +328,8 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
       ) : null}
 
       {primaryDb || primaryUser ? (
-        <Panel title={connection.heading} description={connection.intro}>
+        <Panel title={connection.heading} description={m.site.database.intro}>
+          <p className="px-5 pt-3 text-caption text-muted">{m.site.database.primaryNote}</p>
           <Facts
             items={[
               ...(primaryDb
@@ -358,6 +381,7 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
           </Button>
         }
       >
+        <p className="px-5 pt-3 text-caption text-muted">{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
         {atDbLimit ? (
           <p className="px-5 py-3 text-caption text-muted">
             {format(m.site.database.databases.limit, { max: state.limits.databases })}
@@ -531,7 +555,7 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
       >
         <div className="space-y-3 px-5 py-4">
           <p className="text-body text-muted">{m.site.database.phpmyadmin.body}</p>
-          <Alert variant="warning">
+          <Alert variant="warn">
             <AlertDescription>{m.site.database.phpmyadmin.warning}</AlertDescription>
           </Alert>
           <p className="text-caption text-muted">{m.site.database.phpmyadmin.importNote}</p>

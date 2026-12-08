@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Facts } from "@/components/ui/facts";
 import { Panel } from "@/components/ui/panel";
+import { Toolbar } from "@/components/ui/toolbar";
 import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -176,9 +177,9 @@ export function WordpressLastUpdate({ last }: { last: SiteWordpressLastUpdateDto
             <TableHeader>
               <TableRow>
                 <TableHead>{t.outcome.item}</TableHead>
-                <TableHead>{t.outcome.before}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.outcome.before}</TableHead>
                 <TableHead>{t.outcome.after}</TableHead>
-                <TableHead>{t.outcome.result}</TableHead>
+                <TableHead className="hidden sm:table-cell">{t.outcome.result}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -186,10 +187,15 @@ export function WordpressLastUpdate({ last }: { last: SiteWordpressLastUpdateDto
                 <TableRow key={`${item.type}-${item.name}-${i}`}>
                   <TableCell>
                     <span className="text-muted">{t.outcome.type[item.type]}</span> {item.name}
+                    <span className="block text-caption text-muted sm:hidden">
+                      {item.status === "updated" ? t.outcome.updated : t.outcome.notUpdated}
+                    </span>
                   </TableCell>
-                  <TableCell>{item.oldVersion ?? unknown}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{item.oldVersion ?? unknown}</TableCell>
                   <TableCell>{item.newVersion ?? unknown}</TableCell>
-                  <TableCell>{item.status === "updated" ? t.outcome.updated : t.outcome.notUpdated}</TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    {item.status === "updated" ? t.outcome.updated : t.outcome.notUpdated}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -224,8 +230,8 @@ function ItemTable(props: {
             <TableRow>
               <TableHead>{t.tables.name}</TableHead>
               <TableHead className="hidden sm:table-cell">{t.tables.status}</TableHead>
-              <TableHead>{t.tables.installed}</TableHead>
-              <TableHead>{t.tables.available}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t.tables.installed}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t.tables.available}</TableHead>
               {showActions ? (
                 <TableHead className="w-12 text-right">
                   <span className="sr-only">{t.tables.actions}</span>
@@ -238,10 +244,17 @@ function ItemTable(props: {
               const label = item.title || item.name;
               return (
                 <TableRow key={item.name}>
-                  <TableCell className="font-medium">{label}</TableCell>
+                  <TableCell className="font-medium">
+                    {label}
+                    <span className="block text-caption font-normal tabular-nums text-muted sm:hidden">
+                      {props.known && item.updateVersion
+                        ? `${item.version ?? t.tables.unknown} → ${item.updateVersion}`
+                        : (item.version ?? t.tables.unknown)}
+                    </span>
+                  </TableCell>
                   <TableCell className="hidden sm:table-cell">{t.status[wordpressStatusKey(item.status)]}</TableCell>
-                  <TableCell className="tabular-nums">{item.version ?? t.tables.unknown}</TableCell>
-                  <TableCell className="tabular-nums">
+                  <TableCell className="hidden tabular-nums sm:table-cell">{item.version ?? t.tables.unknown}</TableCell>
+                  <TableCell className="hidden tabular-nums sm:table-cell">
                     {props.known ? (item.updateVersion ?? t.tables.current) : t.tables.unknown}
                   </TableCell>
                   {showActions ? (
@@ -456,6 +469,20 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
           </>
         }
       >
+        {coreUpdate !== null && state ? (
+          <Toolbar className="border-b border-border-soft px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={locked}
+              aria-label={format(t.tables.updateLabel, { name: t.tables.core, version: coreUpdate })}
+              onClick={() => openDialog({ kind: "update", target: { scope: "core" } })}
+            >
+              <ACTION_ICON.update aria-hidden />
+              {t.tables.update}
+            </Button>
+          </Toolbar>
+        ) : null}
         <Facts
           items={[
             {
@@ -476,20 +503,6 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
             },
           ]}
         />
-        {coreUpdate !== null && state ? (
-          <div className="flex justify-end border-t border-border-soft px-5 py-3">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={locked}
-              aria-label={format(t.tables.updateLabel, { name: t.tables.core, version: coreUpdate })}
-              onClick={() => openDialog({ kind: "update", target: { scope: "core" } })}
-            >
-              <ACTION_ICON.update aria-hidden />
-              {t.tables.update}
-            </Button>
-          </div>
-        ) : null}
       </Panel>
 
       {state && state.problem === null && (

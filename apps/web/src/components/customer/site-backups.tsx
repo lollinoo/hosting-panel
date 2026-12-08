@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SiteBackupDto, SiteBackupPolicyDto, SiteBackupsDto } from "@hosting-panel/contracts";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import {
@@ -36,7 +36,41 @@ import { hasRestorableCopy, labelledCopies, restorableCopies, statusView } from 
 import { formatDate, formatSize } from "@/lib/file-browser";
 import type { KeptKeys } from "@/lib/keyed-send";
 
-export * from "@/components/customer/site-backups-api";
+export {
+  BACKUP_POLL_INTERVAL_MS,
+  BACKUP_POLL_LIMIT_MS,
+  applyArchivePreparing,
+  applyRestoreStarted,
+  backupErrorText,
+  backupExpiry,
+  backupGiveUpText,
+  formatExpiryDate,
+  isArchiveReady,
+  isBackupRunningDto,
+  resolveQuotaRetryIso,
+  restoreBanner,
+  saveSiteBackupPolicy,
+  siteBackupsBusy,
+  startBackupPolling,
+  submitPrepareDownload,
+  submitRestoreBackup,
+  submitSiteBackup,
+  triggerPrepareDownload,
+  triggerRestoreBackup,
+  triggerSiteBackup,
+} from "@/components/customer/site-backups-api";
+export type {
+  BackupActionKind,
+  BackupErrorResult,
+  BackupExpiry,
+  RestoreBannerModel,
+  SiteBackupTriggerOutcome,
+} from "@/components/customer/site-backups-api";
+
+/** The address of a ready archive, one request on the backup's id. */
+export function backupDownloadHref(basePath: string, backupId: string): string {
+  return `${basePath}/${encodeURIComponent(backupId)}/download`;
+}
 
 // The archive is a file: a click on a link built here starts one request, where a router link would fetch the page first.
 function downloadArchive(href: string) {
@@ -70,7 +104,6 @@ export function SiteBackups({
   const m = useMessages();
   const locale = useLocale();
   const t = m.site.backups;
-  const onlyOneHintId = useId();
 
   const [data, setData] = useState<SiteBackupsDto>(initial);
   const [submitting, setSubmitting] = useState(false);
@@ -285,6 +318,7 @@ export function SiteBackups({
         }
       >
         <div className="space-y-1 px-5 py-3 text-caption text-muted">
+          {hasReadyArchive ? <p>{t.download.onlyOne}</p> : null}
           <p>{format(t.backupNowHint, { kept: data.manualKept })}</p>
           {isBackupRunning ? (
             <p role="status">{t.running}</p>
@@ -346,7 +380,7 @@ export function SiteBackups({
                 const canUse = hasRestorableCopy(row);
                 const showPrepare = canUse && !busy && !rowReady && !rowPreparing;
                 const showRestore = canUse && !busy;
-                const downloadHref = `${basePath}/${encodeURIComponent(row.id)}/download`;
+                const downloadHref = backupDownloadHref(basePath, row.id);
 
                 return (
                   <TableRow key={row.id}>
@@ -419,7 +453,6 @@ export function SiteBackups({
                             {rowReady ? (
                               <RowActionsItem
                                 icon={ACTION_ICON.download}
-                                disabled={submitting}
                                 onSelect={() => downloadArchive(downloadHref)}
                               >
                                 {t.download.fetch}
@@ -454,12 +487,6 @@ export function SiteBackups({
           </Table>
         )}
       </Panel>
-
-      {hasReadyArchive ? (
-        <p id={onlyOneHintId} className="text-caption text-muted">
-          {t.download.onlyOne}
-        </p>
-      ) : null}
 
       {policy && policy.choices.length > 0 ? (
         <BackupTargetChooser policy={policy} policyPath={policyPath} csrfToken={csrfToken} />

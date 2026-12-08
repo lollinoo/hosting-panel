@@ -83,6 +83,7 @@ import {
   SiteBackups,
   applyArchivePreparing,
   applyRestoreStarted,
+  backupDownloadHref,
   backupErrorText,
   backupExpiry,
   backupGiveUpText,
@@ -2002,7 +2003,7 @@ describe("SiteBackups restore and download (C1)", () => {
       },
       en,
     );
-    // The ready row offers the download; the other row offers neither while one archive is kept.
+    // The ready row offers the download; the other row offers prepare and restore.
     expect(readyMenus.map((m) => m.entries)).toEqual([
       [en.site.backups.download.fetch, en.site.backups.restore.button],
       [en.site.backups.download.prepare, en.site.backups.restore.button],
@@ -2011,9 +2012,8 @@ describe("SiteBackups restore and download (C1)", () => {
     expect(readyHtml).toContain(en.site.backups.download.warning);
     const onlyOneMatches = readyHtml.match(new RegExp(en.site.backups.download.onlyOne, "g"));
     expect(onlyOneMatches).toHaveLength(1);
-    const idMatch = readyHtml.match(/<p id="([^"]+)"[^>]*>Only one download is kept per site/);
-    expect(idMatch?.[1]).toBeTruthy();
-    // A menu item takes no description: the sentence sits under the table, in plain reach of a screen reader.
+    // A menu item takes no description yet: the sentence is the first line of the panel body.
+    expect(backupDownloadHref("/b", "bak_ready")).toBe("/b/bak_ready/download");
 
     // A ready archive is judged by the server (it drops an expired one from the list); the browser's clock does not
     // decide it, so a clock set far ahead still shows the link and no "gone" sentence (issue #316).

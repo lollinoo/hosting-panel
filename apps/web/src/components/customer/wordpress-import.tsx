@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { CheckCircle2, XCircle } from "lucide-react";
@@ -577,22 +578,32 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
     }
   }
 
+  // A numbered list as the "Wizards" rule says: a ring number, a tick with a hidden word for a done step, the current one marked.
   const step = (n: 1 | 2 | 3 | 4 | 5, title: string, children: ReactNode) => (
-    <section
-      aria-labelledby={`import-step-${n}`}
-      aria-current={current === n ? "step" : undefined}
-      className="space-y-3 rounded-lg border bg-surface p-5"
-    >
-      <h3
-        id={`import-step-${n}`}
-        ref={n === 5 ? runHeadingRef : undefined}
-        tabIndex={n === 5 ? -1 : undefined}
-        className="text-section font-semibold outline-none"
+    <li key={n} aria-current={current === n ? "step" : undefined} className="flex gap-3">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-caption tabular-nums",
+          current === n ? "border-accent bg-accent text-on-accent" : n < current ? "border-accent text-accent" : "text-muted",
+        )}
       >
-        {`${format(t.stepOf, { n: String(n) })} · ${title}`}
-      </h3>
-      {children}
-    </section>
+        {n < current ? "✓" : n}
+      </span>
+      <div className="min-w-0 flex-1 space-y-3">
+        <h3
+          id={`import-step-${n}`}
+          ref={n === 5 ? runHeadingRef : undefined}
+          tabIndex={n === 5 ? -1 : undefined}
+          className="text-section font-semibold outline-none"
+        >
+          <span className="sr-only">{`${format(t.stepOf, { n: String(n) })} · `}</span>
+          {title}
+          {n < current ? <span className="sr-only">{` (${t.stepDone})`}</span> : null}
+        </h3>
+        {children}
+      </div>
+    </li>
   );
 
   const slot = (name: WordpressImportSlot) =>
@@ -617,7 +628,7 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
         </Alert>
       )}
       {!op && data.earlierImportUnfinished && (
-        <Alert variant="warning">
+        <Alert variant="warn">
           <AlertDescription className="space-y-1">
             <p>{t.reasons.earlier_import_unfinished}</p>
             <Link href={backupsHref} className="underline">
@@ -631,66 +642,78 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
           <ImportOutcome last={data.lastImport} backupsHref={backupsHref} />
         </div>
       )}
-      {op ? (
-        step(
-          5,
-          t.steps.run,
-          <>
-            <p className="text-body">{t.progress.title}</p>
-            <ImportProgress operation={op} />
-            {slow && <p className="text-caption text-muted">{t.progress.slow}</p>}
-          </>,
-        )
-      ) : (
-        <>
-          {step(
-            1,
-            t.steps.intro,
-            <div className="space-y-2 text-body">
-              <p>{t.intro.body}</p>
-              <p>{t.intro.what}</p>
-            </div>,
-          )}
-          {!slots ? (
-            <Alert variant="destructive">
-              <AlertDescription>{t.filesUnknown}</AlertDescription>
-            </Alert>
-          ) : (
+      <ol aria-label={t.title} className="space-y-6">
+        {op ? (
+          step(
+            5,
+            t.steps.run,
             <>
-              {step(2, t.steps.archive, slot("archive"))}
-              {step(3, t.steps.dump, slot("dump"))}
-              {(slots.archive.state !== "empty" || slots.dump.state !== "empty" || filesNote) && (
-                <ImportDiscardView
-                  hasFiles={slots.archive.state !== "empty" || slots.dump.state !== "empty"}
-                  sending={sendingSlots.archive || sendingSlots.dump || busy}
-                  note={filesNote}
-                  onDiscard={() => void discard()}
-                />
-              )}
-              {step(
-                4,
-                t.steps.confirm,
-                data.earlierImportUnfinished ? (
-                  <p className="text-body">{t.reasons.earlier_import_unfinished}</p>
-                ) : bothComplete ? (
-                  <ImportConfirmView
-                    backupsConfigured={data.backupsConfigured}
-                    siteName={siteName}
-                    typed={typed}
-                    busy={busy}
-                    error={error}
-                    onTyped={setTyped}
-                    onConfirm={() => void start()}
-                  />
-                ) : (
-                  <p className="text-caption text-muted">{t.confirm.filesIncomplete}</p>
-                ),
-              )}
-            </>
-          )}
-          {step(5, t.steps.run, null)}
-        </>
-      )}
+              <p className="text-body">{t.progress.title}</p>
+              <ImportProgress operation={op} />
+              {slow && <p className="text-caption text-muted">{t.progress.slow}</p>}
+            </>,
+          )
+        ) : (
+          <>
+            {step(
+              1,
+              t.steps.intro,
+              <div className="space-y-2 text-body">
+                <p>{t.intro.body}</p>
+                <p>{t.intro.what}</p>
+              </div>,
+            )}
+            {!slots ? (
+              step(
+                2,
+                t.steps.archive,
+                <Alert variant="destructive">
+                  <AlertDescription>{t.filesUnknown}</AlertDescription>
+                </Alert>,
+              )
+            ) : (
+              <>
+                {step(2, t.steps.archive, slot("archive"))}
+                {step(
+                  3,
+                  t.steps.dump,
+                  <>
+                    {slot("dump")}
+                    {(slots.archive.state !== "empty" || slots.dump.state !== "empty" || filesNote) && (
+                      <ImportDiscardView
+                        hasFiles={slots.archive.state !== "empty" || slots.dump.state !== "empty"}
+                        sending={sendingSlots.archive || sendingSlots.dump || busy}
+                        note={filesNote}
+                        onDiscard={() => void discard()}
+                      />
+                    )}
+                  </>,
+                )}
+                {step(
+                  4,
+                  t.steps.confirm,
+                  data.earlierImportUnfinished ? (
+                    <p className="text-body">{t.reasons.earlier_import_unfinished}</p>
+                  ) : bothComplete ? (
+                    <ImportConfirmView
+                      backupsConfigured={data.backupsConfigured}
+                      siteName={siteName}
+                      typed={typed}
+                      busy={busy}
+                      error={error}
+                      onTyped={setTyped}
+                      onConfirm={() => void start()}
+                    />
+                  ) : (
+                    <p className="text-caption text-muted">{t.confirm.filesIncomplete}</p>
+                  ),
+                )}
+              </>
+            )}
+            {step(5, t.steps.run, null)}
+          </>
+        )}
+      </ol>
     </div>
   );
 }

@@ -122,11 +122,11 @@ export function BackupTargetChooser({
           {both ? <p className="text-caption text-muted">{t.bothHelp}</p> : null}
         </fieldset>
         {hasLocal ? (
-          <Alert variant="warning">
+          <Alert variant="warn">
             <AlertDescription>{t.localWarning}</AlertDescription>
           </Alert>
         ) : null}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center justify-end gap-3">
           <Button type="button" disabled={state === "saving" || selected === saved} onClick={() => void save()}>
             {state === "saving" ? t.saving : t.save}
           </Button>

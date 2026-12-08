@@ -58,7 +58,7 @@ describe("site database menus", () => {
       createElement(I18nProvider, { locale: "en", messages: en, children: createElement(SiteDatabases, props) })
     );
     const c = en.site.database.connection;
-    expect(html).toContain(c.heading);
+    expect(html).toContain(c.heading.replaceAll("'", "&#x27;"));
     expect(html).toContain(`aria-label="Copy ${c.database}"`);
     expect(html).toContain(`aria-label="Copy ${c.user}"`);
     expect(html).not.toContain("csrf-secret");

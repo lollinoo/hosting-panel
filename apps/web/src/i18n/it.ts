@@ -788,8 +788,7 @@ export const it = {
       primaryNote:
         "Il sito ha bisogno di questo database e del suo utente per funzionare, quindi non puoi eliminarli né modificarli qui.",
       connection: {
-        heading: "Dati di connessione",
-        intro: "Quello che serve a un programma per usare il database del sito. La password si mostra solo quando viene creata.",
+        heading: "Il database del sito",
         database: "Database",
         user: "Utente",
       },
@@ -1170,9 +1169,6 @@ export const it = {
       notAvailable: "Gli strumenti per WordPress non sono disponibili su questo server. Chiedi al tuo amministratore.",
       loadFailed: "Non siamo riusciti a caricare i dettagli di WordPress. Ricarica la pagina tra poco.",
       header: {
-        version: "WordPress {version}",
-        versionUnknown: "Versione di WordPress non nota",
-        checkedAt: "Ultimo controllo: {date}",
         checkedLabel: "Ultimo controllo",
         notChecked: "Non ancora controllato",
         checkNow: "Controlla ora",
@@ -1229,7 +1225,6 @@ export const it = {
         empty: "Nessun amministratore trovato.",
         reset: "Reimposta password",
         actionsFor: "Azioni per l'amministratore {login}",
-        resetLabel: "Reimposta la password di {login}",
       },
       update: {
         titleOne: "Aggiornare {name}?",
@@ -1351,6 +1346,7 @@ export const it = {
           },
         },
         stepOf: "Passo {n} di 5",
+        stepDone: "completato",
         steps: {
           intro: "Prima di iniziare",
           archive: "File del sito (.zip)",
