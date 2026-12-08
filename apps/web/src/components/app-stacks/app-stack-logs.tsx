@@ -75,6 +75,8 @@ export function AppStackLogs({
     setError(null);
   }
 
+  if (componentKeys.length === 0) return <p className="text-sm text-muted-foreground">{t.noComponents}</p>;
+
   return (
     <div className="space-y-3">
       <Toolbar className="items-end">

@@ -64,7 +64,14 @@ describe("M6 web guards: the scans really see the new files", () => {
     expect(routeFiles.length).toBe(EXPECTED_ROUTES.length);
     expect(appsPages.map(rel).sort()).toEqual(
       [
+        "app/(customer)/apps/[stackId]/data/page.tsx",
+        "app/(customer)/apps/[stackId]/domains/page.tsx",
+        "app/(customer)/apps/[stackId]/layout.tsx",
+        "app/(customer)/apps/[stackId]/logs/page.tsx",
         "app/(customer)/apps/[stackId]/page.tsx",
+        "app/(customer)/apps/[stackId]/settings/page.tsx",
+        "app/(customer)/apps/[stackId]/stack-read.tsx",
+        "app/(customer)/apps/[stackId]/tasks/page.tsx",
         "app/(customer)/apps/new/[templateId]/page.tsx",
         "app/(customer)/apps/new/page.tsx",
         "app/(customer)/apps/not-found.tsx",
@@ -610,7 +617,8 @@ describe("M6 web guards: the organisation never comes from the URL", () => {
       expect(c, r).not.toMatch(/params\b[^\n;]*\b(orgId|organizationId|orgSlug)\b|\b(orgId|organizationId|orgSlug)\b[^\n;]*=\s*await\s+(params|searchParams)/i);
       expect(r.includes("[org"), r).toBe(false);
       expect(c, r).not.toMatch(/searchParams/);
-      if (/\borgId\b/.test(c)) expect(c, r).toMatch(/getCustomerContext\(\)/);
+      // `loadStack` (stack-read.tsx) is where an application's pages ask for the context; its own check is below.
+      if (/\borgId\b/.test(c)) expect(c, r).toMatch(/getCustomerContext\(\)|loadStack\(/);
       expect([...c.matchAll(/cookies\(\)\)?\.get\(([^)]+)\)/g)], r).toEqual([]);
     }
   });
@@ -623,8 +631,9 @@ describe("M6 web guards: the organisation never comes from the URL", () => {
 
   it("every /apps page runs through the customer context (the shell does the login and support guards)", () => {
     for (const f of appsFiles.filter((p) => /(page|layout)\.tsx$/.test(p))) {
-      expect(code(f), rel(f)).toMatch(/getCustomerContext\(\)/);
+      expect(code(f), rel(f)).toMatch(/getCustomerContext\(\)|loadStack\(/);
     }
+    expect(code(path.join(src, "app/(customer)/apps/[stackId]/stack-read.tsx"))).toMatch(/getCustomerContext\(\)/);
   });
 });
 
