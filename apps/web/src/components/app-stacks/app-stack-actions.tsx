@@ -111,8 +111,8 @@ export function AppStackActions({
       {anyAction && (
       <Toolbar>
         {button("start", t.start, ACTION_ICON.start, () => run("start", {}))}
-        {button("stop", t.stop, ACTION_ICON.stop, () => setStopping(true))}
         {button("restart", t.restart, ACTION_ICON.restart, () => run("restart", {}))}
+        {button("stop", t.stop, ACTION_ICON.stop, () => setStopping(true))}
         {button("deploy", status === "draft" ? t.install : t.reinstall, ACTION_ICON.update, () => run("deploy", {}))}
         {upgrade && button("upgrade", format(m.apps.upgrade.open, { n: upgrade.versionNumber }), ACTION_ICON.update, () => setPlan("upgrade"))}
         {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), ACTION_ICON.rollback, () => setPlan("rollback"))}

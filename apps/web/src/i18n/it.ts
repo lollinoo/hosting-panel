@@ -4369,7 +4369,7 @@ x-hp-ingress:
       partialNote: "Una copia non è riuscita: puoi comunque ripristinare da quella riuscita.",
       restore: "Ripristina",
       restoreNamed: "Ripristina il backup del {date}",
-      colWhen: "Data",
+      colWhen: "Quando",
       colKind: "Tipo",
       colStatus: "Stato",
       colSize: "Dimensione",

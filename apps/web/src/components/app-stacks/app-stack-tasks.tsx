@@ -301,7 +301,7 @@ export function AppStackTasks({
         <div key={task.key} className="space-y-3 border-t border-border-soft px-5 py-4">
           {canControl && editing === task.key && (
             <section aria-labelledby={`${id}-schedule-title`} className="space-y-3">
-              <h3 id={`${id}-schedule-title`} className="text-label">
+              <h3 id={`${id}-schedule-title`} className="text-body font-medium">
                 {format(t.schedule.title, { name: task.label })}
               </h3>
               <form onSubmit={(e) => save(e, task.key)} aria-labelledby={`${id}-schedule-title`}>
@@ -365,7 +365,7 @@ export function AppStackTasks({
           )}
           {shown === task.key && (
             <section aria-labelledby={`${id}-runs-title`} className="space-y-2">
-              <h3 id={`${id}-runs-title`} className="text-label">
+              <h3 id={`${id}-runs-title`} className="text-body font-medium">
                 {format(t.runs.title, { name: task.label })}
               </h3>
               {runsError && (
