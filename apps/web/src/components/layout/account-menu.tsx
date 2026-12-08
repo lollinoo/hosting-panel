@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Bell, LogOut, UserCog } from "lucide-react";
+import { Bell, UserCog } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,6 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { useMessages } from "@/i18n/provider";
 import { initials } from "@/lib/initials";
@@ -96,7 +97,7 @@ export function AccountMenu({
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={logout}>
-          <LogOut aria-hidden className="h-4 w-4" />
+          <ACTION_ICON.leave aria-hidden className="h-4 w-4" />
           {m.common.logout}
         </DropdownMenuItem>
       </DropdownMenuContent>

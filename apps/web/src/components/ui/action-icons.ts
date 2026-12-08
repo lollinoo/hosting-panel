@@ -20,6 +20,7 @@ import {
   Gauge,
   Globe,
   KeyRound,
+  LogOut,
   Package,
   PackageOpen,
   Pencil,
@@ -112,6 +113,8 @@ export const ACTION_ICON = {
   limit: Gauge,
   block: ShieldBan,
   unblock: ShieldOff,
+  /** Signing out, or ending a support visit: leaving a place the person entered. */
+  leave: LogOut,
   /** Reading the whole record of a row: an event's details. */
   details: FileText,
   // Lists
