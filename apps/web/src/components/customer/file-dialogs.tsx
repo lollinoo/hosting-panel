@@ -5,7 +5,7 @@ import type { SiteFileEntryDto } from "@hosting-panel/contracts";
 import { Folder } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { returnFocusToRowActions } from "@/components/ui/row-actions";
+import { forgetRowActionsOpener, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -481,6 +481,7 @@ export function DeleteFilesDialog({
           if (deletedRef.current && onAfterDelete) {
             e.preventDefault();
             deletedRef.current = false;
+            forgetRowActionsOpener();
             onAfterDelete();
             return;
           }

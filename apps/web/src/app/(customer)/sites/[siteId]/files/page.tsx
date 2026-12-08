@@ -19,7 +19,6 @@ export default async function SiteFilesPage({
   if (!result.ok) return result.outcome === "error" ? <LoadError m={getMessages(await getRequestLocale())} /> : null; // a 404 is the layout's page
   if (!session || !orgId) return null;
 
-  const m = getMessages(await getRequestLocale());
   return (
     <div className="space-y-6">
       {result.data.status === "deploying" ? (

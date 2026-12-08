@@ -4,7 +4,9 @@ import type { ReactNode, RefObject } from "react";
 import type { SiteFileEntryDto } from "@hosting-panel/contracts";
 import { ChevronRight, File, FileArchive, FileText, Folder, Link2, Lock } from "lucide-react";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { format } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { useMessages } from "@/i18n/provider";
 import { crumbs, formatDate, formatSize, isEditable, isZip } from "@/lib/file-browser";
 
@@ -41,7 +43,7 @@ export function FileBreadcrumb({
             <button
               type="button"
               onClick={() => onOpen("")}
-              className="text-muted underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
+              className={cn("text-muted underline-offset-4 hover:text-foreground hover:underline rounded-sm", FOCUS_RING)}
             >
               {root}
             </button>
@@ -65,7 +67,7 @@ export function FileBreadcrumb({
                 <button
                   type="button"
                   onClick={() => onOpen(c.path)}
-                  className="text-muted underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
+                  className={cn("text-muted underline-offset-4 hover:text-foreground hover:underline rounded-sm", FOCUS_RING)}
                 >
                   {c.name}
                 </button>
@@ -141,7 +143,7 @@ export function FileTable({
           </TableHead>
           <TableHead>{t.list.name}</TableHead>
           <TableHead className="hidden w-32 text-right sm:table-cell">{t.list.size}</TableHead>
-          <TableHead className="hidden w-44 sm:table-cell">{t.list.changed}</TableHead>
+          <TableHead className="hidden w-44 text-right sm:table-cell">{t.list.changed}</TableHead>
           {hasMenus && (
             <TableHead className="w-12 text-right">
               <span className="sr-only">{t.list.actions}</span>
@@ -170,7 +172,7 @@ export function FileTable({
                     <button
                       type="button"
                       onClick={() => onOpen(entry)}
-                      className="text-left hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
+                      className={cn("text-left hover:underline rounded-sm", FOCUS_RING)}
                     >
                       {entry.name}
                       {entry.kind === "dir" && <span className="sr-only"> ({t.list.folder})</span>}
@@ -192,7 +194,7 @@ export function FileTable({
               <TableCell className="hidden text-right tabular-nums text-muted sm:table-cell">
                 {entry.kind === "file" ? formatSize(entry.size, locale) : "—"}
               </TableCell>
-              <TableCell className="hidden text-muted sm:table-cell">{formatDate(entry.modifiedAt, locale)}</TableCell>
+              <TableCell className="hidden text-right tabular-nums text-muted sm:table-cell">{formatDate(entry.modifiedAt, locale)}</TableCell>
               {hasMenus && <TableCell className="w-12 text-right">{menus.get(entry.name)}</TableCell>}
             </TableRow>
           );

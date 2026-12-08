@@ -279,6 +279,8 @@ export function FilesPanel({
   const [compressOpen, setCompressOpen] = useState(false);
   const [extractTarget, setExtractTarget] = useState<SiteFileEntryDto | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // The entry a row's own Delete acts on; null when the toolbar's Delete acts on the selection.
+  const [deleteTarget, setDeleteTarget] = useState<SiteFileEntryDto | null>(null);
   const [editingEntry, setEditingEntry] = useState<SiteFileEntryDto | null>(null);
   const [pendingConflicts, setPendingConflicts] = useState<PendingConflicts | null>(null);
 
@@ -610,7 +612,7 @@ export function FilesPanel({
         icon={ACTION_ICON.delete}
         tone="destructive"
         onSelect={() => {
-          setSelected(new Set([entry.name]));
+          setDeleteTarget(entry);
           setDeleteOpen(true);
         }}
       >
@@ -762,7 +764,14 @@ export function FilesPanel({
         ) : null}
 
         {canDelete ? (
-          <Button type="button" variant="destructive" onClick={() => setDeleteOpen(true)}>
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => {
+              setDeleteTarget(null);
+              setDeleteOpen(true);
+            }}
+          >
             <ACTION_ICON.delete aria-hidden />
             {m.site.files.actions.delete}
           </Button>
@@ -1009,14 +1018,15 @@ export function FilesPanel({
       <DeleteFilesDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        items={selectedEntries}
+        items={deleteTarget ? [deleteTarget] : selectedEntries}
         onAfterDelete={() => requestAnimationFrame(() => firstToolbarBtnRef.current?.focus())}
         onConfirm={async () => {
           const result = await postJson("files/delete", {
-            paths: selectedEntries.map((e) => joinPath(folder, e.name)),
+            paths: (deleteTarget ? [deleteTarget] : selectedEntries).map((e) => joinPath(folder, e.name)),
           });
           if (!result.ok) return result.error;
-          setSelected(new Set());
+          // A row's own delete leaves the rest of the selection as it was.
+          setSelected(deleteTarget ? new Set([...selected].filter((n) => n !== deleteTarget.name)) : new Set());
           refresh();
           return null;
         }}
