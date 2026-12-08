@@ -35,7 +35,7 @@ import { Button } from "@/components/ui/button";
 import { Facts } from "@/components/ui/facts";
 import { Panel } from "@/components/ui/panel";
 import { RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { DialogContent } from "@/components/ui/dialog";
 import { Alert } from "@/components/ui/alert";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
