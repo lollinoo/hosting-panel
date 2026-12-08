@@ -283,6 +283,8 @@ describe("the console inside the frame", () => {
     const frame = page.slice(page.indexOf("<section"));
     for (const id of ['id="terminal-code"', 'id="terminal-code-hint"', 'for="terminal-code"', 'type="submit"']) expect(frame).toContain(id);
     expect(frame).toContain(m.admin.terminal.limits);
+    // The limits line says what is logged too, so it keeps a reading measure.
+    expect(frame).toContain('class="max-w-[80ch] text-term-dim"');
     expect(frame).not.toContain('role="region"');
     expect(frame).not.toContain('id="terminal-input"');
   });

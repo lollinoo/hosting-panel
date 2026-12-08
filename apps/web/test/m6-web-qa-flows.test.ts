@@ -235,7 +235,8 @@ const els = (node: unknown): El[] => {
   if (!isValidElement(node)) return [];
   const e = node as El;
   if (e.type === Dialog && !e.props.open) return [e];
-  return [e, ...els(e.props.children)];
+  // A Panel carries its header buttons in `actions`.
+  return [e, ...els(e.props.actions), ...els(e.props.children)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -599,6 +600,8 @@ describe("A19: upgrade and rollback", () => {
     dataRisk: true,
   };
   const actionProps = (status: AppStackDetailDto["status"]) => ({
+    title: "Status",
+    description: "Notes, version 2",
     orgId: ORG,
     stackId: "stk_web",
     csrfToken: "csrf",
@@ -649,8 +652,9 @@ describe("A19: upgrade and rollback", () => {
   it("a stack that is stopping, deleting or deleted cannot be upgraded or rolled back", () => {
     for (const status of ["deleting", "deleted", "stopping", "queued"] as const) {
       const tree = callHooks(AppStackActions, actionProps(status)).out;
-      expect(button(tree, format(en.apps.upgrade.open, { n: 2 }))!.props.disabled, status).toBe(true);
-      expect(button(tree, format(en.apps.rollback.open, { n: 1 }))!.props.disabled, status).toBe(true);
+      // An action the state does not allow is not drawn.
+      expect(button(tree, format(en.apps.upgrade.open, { n: 2 })), status).toBeUndefined();
+      expect(button(tree, format(en.apps.rollback.open, { n: 1 })), status).toBeUndefined();
     }
   });
 });

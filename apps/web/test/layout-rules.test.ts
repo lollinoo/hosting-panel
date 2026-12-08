@@ -34,10 +34,6 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "components/app-stacks/app-stack-domain-options.tsx",
-  "components/app-stacks/app-stack-domains.tsx",
-  "components/app-stacks/app-stack-links.tsx",
-  "components/app-stacks/app-stack-tasks.tsx",
 ];
 
 /**
@@ -153,11 +149,8 @@ describe("a table cell holds no button", () => {
 
 /** The folders whose layout draws the page's `h1`, so a bare `LoadError` in their pages sits under it (DESIGN.md, "LoadError"). */
 const UNDER_HEADER = ["app/(customer)/sites/[siteId]/"];
-/**
- * Files that return a bare `LoadError` for the whole page and have no header. The admin site terminal's goes when #532 and
- * this change are both merged: #532 turns the page into a `PageLoadError`, and the test below then asks for the entry's removal.
- */
-const BARE_LOAD_ERROR: string[] = ["app/admin/sites/[siteId]/terminal/page.tsx"];
+/** Files that return a bare `LoadError` for the whole page and have no header; none now, and the list only shrinks. */
+const BARE_LOAD_ERROR: string[] = [];
 
 // A whole-page return (also wrapped in parentheses, or through `fail(`), or a ternary or `&&` arm written bare. A ternary arm
 // wrapped in parentheses is not matched: that is how a `LoadError` inside a panel is written.

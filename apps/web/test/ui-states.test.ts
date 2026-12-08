@@ -116,6 +116,14 @@ describe("LoadingState", () => {
 describe("ErrorState", () => {
   const failed = (props: object = {}) => render(h(ErrorState, { title: "We could not load this", body: "Reload the page.", ...props }));
 
+  it("draws its title as a paragraph, and as the page's h1 when it is the whole page", () => {
+    expect(failed()).toContain('<p class="text-section font-semibold text-foreground">We could not load this</p>');
+    expect(failed()).not.toContain("<h1");
+    const page = failed({ heading: true });
+    expect(page).toContain('<h1 class="text-section font-semibold text-foreground">We could not load this</h1>');
+    expect(page).not.toContain('<p class="text-section');
+  });
+
   it("is an alert, a solid block on the surface, with the title and the body", () => {
     const markup = failed();
     expect(attrOf(markup, "div", "role")).toBe("alert");

@@ -1,7 +1,8 @@
 import { AppStackDelete } from "@/components/app-stacks/app-stack-delete";
 import { AppStackSettings } from "@/components/app-stacks/app-stack-sections";
+import { Panel } from "@/components/ui/panel";
 import { pageTitle } from "@/lib/page-title";
-import { loadStack, Section } from "../stack-read";
+import { loadStack } from "../stack-read";
 
 export const generateMetadata = () => pageTitle((m) => m.apps.pages.settings);
 
@@ -12,13 +13,14 @@ export default async function AppStackSettingsPage({ params }: { params: Promise
   const { s, m, ids } = r;
   const d = m.apps.detail;
   return (
-    <div className="space-y-8">
-      <Section id="settings" title={d.section.settings}>
-        <AppStackSettings parameters={s.parameters} m={m} />
-      </Section>
-      <Section id="danger" title={d.section.danger}>
-        <AppStackDelete {...ids} stackName={s.name} hasData={s.volumes.length > 0} status={s.status} actions={s.allowedActions} />
-      </Section>
+    <div className="space-y-6">
+      <AppStackSettings parameters={s.parameters} m={m} />
+      <Panel
+        title={d.section.danger}
+        description={d.section.dangerHint}
+        className="border-down/30"
+        actions={<AppStackDelete {...ids} stackName={s.name} hasData={s.volumes.length > 0} status={s.status} actions={s.allowedActions} />}
+      />
     </div>
   );
 }

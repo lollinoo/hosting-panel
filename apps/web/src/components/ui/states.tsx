@@ -15,15 +15,17 @@ interface StateBlockProps {
   /** The chip's tone, and the icon in it. No icon, no chip. */
   chip?: { tone: string; icon: LucideIcon };
   title: ReactNode;
+  /** The title is the page's `h1`: for a block that is the whole page. */
+  heading?: boolean;
   body?: ReactNode;
   action?: ReactNode;
 }
 
 /**
  * The one pattern behind an empty and an error state. The title is a paragraph, not a heading: a state sits inside a panel
- * or a page whose heading level it cannot know.
+ * or a page whose heading level it cannot know. A block that is the whole page passes `heading` and its title is the `h1`.
  */
-function StateBlock({ className, role, chip, title, body, action }: StateBlockProps) {
+function StateBlock({ className, role, chip, title, heading, body, action }: StateBlockProps) {
   return (
     <div role={role} className={cn(BLOCK, className)}>
       {chip ? (
@@ -31,7 +33,11 @@ function StateBlock({ className, role, chip, title, body, action }: StateBlockPr
           <chip.icon aria-hidden="true" className="size-4" />
         </span>
       ) : null}
-      <p className="text-section font-semibold text-foreground">{title}</p>
+      {heading ? (
+        <h1 className="text-section font-semibold text-foreground">{title}</h1>
+      ) : (
+        <p className="text-section font-semibold text-foreground">{title}</p>
+      )}
       {body ? <p className="max-w-prose text-body text-muted">{body}</p> : null}
       {action ? <div className="mt-3">{action}</div> : null}
     </div>
@@ -83,6 +89,8 @@ function LoadingState({ label }: LoadingStateProps) {
 export interface ErrorStateProps {
   /** What failed. */
   title: ReactNode;
+  /** The title is the page's `h1`: for an error that is the whole page, such as a not-found page. */
+  heading?: boolean;
   /** What to do about it. */
   body: ReactNode;
   /** A way to act on it, such as a retry. */
@@ -90,8 +98,10 @@ export interface ErrorStateProps {
 }
 
 /** Something that could not be loaded or done: says what failed and what to do, and is announced as an alert. */
-function ErrorState({ title, body, action }: ErrorStateProps) {
-  return <StateBlock role="alert" chip={{ tone: "bg-down-bg text-down", icon: CircleAlert }} title={title} body={body} action={action} />;
+function ErrorState({ title, heading, body, action }: ErrorStateProps) {
+  return (
+    <StateBlock role="alert" chip={{ tone: "bg-down-bg text-down", icon: CircleAlert }} title={title} heading={heading} body={body} action={action} />
+  );
 }
 
 export { EmptyState, LoadingState, ErrorState };

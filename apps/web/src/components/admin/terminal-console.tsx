@@ -357,7 +357,7 @@ export function TerminalConsole({ siteId, component, csrfToken, subject }: Termi
       {text.dropped && <p className="border-t border-term-border px-3 py-1.5 text-xs text-term-dim">{t.dropped}</p>}
       {phase !== "open" && (
         <div className={`space-y-2 p-3 ${showOutput ? "border-t border-term-border" : ""}`}>
-          <p className="text-term-dim">{about.limits}</p>
+          <p className="max-w-[80ch] text-term-dim">{about.limits}</p>
           <form onSubmit={open} className="max-w-sm space-y-2">
             <label htmlFor="terminal-code" className="block">
               {m.login.totp}

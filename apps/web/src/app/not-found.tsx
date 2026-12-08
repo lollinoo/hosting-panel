@@ -1,21 +1,30 @@
 import Link from "next/link";
+import { ErrorState } from "@/components/ui/states";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 
+const Back = ACTION_ICON.back;
+
 export default async function NotFoundPage() {
   const t = getMessages(await getRequestLocale()).notFound;
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center bg-background px-4 text-center">
-      <div className="max-w-md rounded-xl border bg-card p-8 shadow-sm">
-        <p className="text-xs font-bold tracking-wider text-primary uppercase">{t.code}</p>
-        <h1 className="mt-2 text-xl font-bold tracking-tight text-card-foreground">{t.title}</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{t.body}</p>
-        <div className="mt-6 flex justify-center gap-3">
-          <Button asChild size="sm">
-            <Link href="/">{t.back}</Link>
-          </Button>
-        </div>
+    <main className="flex min-h-screen flex-col items-center justify-center bg-background px-4">
+      <div className="w-full max-w-md">
+        <ErrorState
+          title={t.title}
+          heading
+          body={t.body}
+          action={
+            <Button asChild variant="outline">
+              <Link href="/">
+                <Back aria-hidden />
+                {t.back}
+              </Link>
+            </Button>
+          }
+        />
       </div>
     </main>
   );
