@@ -421,15 +421,37 @@ describe("SiteForm shows what createErrorView maps", () => {
   it("a refused PHP version is written under the select, which is opened so the note is visible", () => {
     for (const [locale, m] of locales) {
       const quiet = withErrors(m, locale, blog, {});
-      expect(quiet).toMatch(/<p id="site-php-note"[^>]*><\/p>/);
+      // No empty note: the error takes the place of the help, and there is no help to take.
+      expect(quiet).not.toContain('id="site-php-note"');
+      expect(quiet).toContain("<summary");
       expect(quiet).not.toMatch(/<details[^>]*\sopen/);
-      expect(tag(quiet, "site-php")).not.toContain("aria-invalid");
+      expect(tag(quiet, "site-php")).not.toContain('aria-invalid="');
 
       const out = withErrors(m, locale, blog, { phpVersion: m.site.create.fieldInvalid });
       expect(out).toMatch(/<details[^>]*\sopen/);
-      expect(out).toContain(`<p id="site-php-note" class="text-xs text-destructive">${m.site.create.fieldInvalid}</p>`);
+      expect(out).toContain(`<p id="site-php-note" class="mt-1.5 text-caption text-down">${m.site.create.fieldInvalid}</p>`);
       expect(tag(out, "site-php")).toContain('aria-invalid="true"');
       expect(tag(out, "site-php")).toContain('aria-describedby="site-php-note"');
+    }
+  });
+
+  it("the advanced options are a Disclosure, closed until a refused PHP version opens it", () => {
+    for (const [locale, m] of locales) {
+      const quiet = withErrors(m, locale, blog, {});
+      expect(quiet).toMatch(new RegExp(`<summary[^>]*>.*?${m.site.create.advanced}`));
+      expect(quiet).not.toMatch(/<details[^>]*\sopen/);
+      expect(quiet).toMatch(/<details.*<select .*id="site-php"/);
+    }
+  });
+
+  it("the password's show button is an icon button named for what it does, as tall as the field", () => {
+    for (const [locale, m] of locales) {
+      const out = withErrors(m, locale, blog, {});
+      const button = out.match(/<button[^>]*aria-label="[^"]*"[^>]*>/g)!.find((b) => b.includes(m.site.create.showPassword))!;
+      expect(button).toBeDefined();
+      expect(button).toContain("size-8.5");
+      expect(button).toContain('type="button"');
+      expect(out).not.toMatch(/<button[^>]*type="submit"[^>]*>\s*<svg/);
     }
   });
 
@@ -439,7 +461,7 @@ describe("SiteForm shows what createErrorView maps", () => {
       for (const field of ["phpVersion", "parameters.tagline", "adminEmail", "parameters.0.value", "parameters.gone"]) {
         const v = createErrorView(m, "VALIDATION_ERROR", [{ field }], true, keys);
         const out = withErrors(m, locale, { ...shop, phpVersions: ["8.3", "8.4"] }, v.fieldErrors);
-        const shown = out.includes(`text-destructive">${m.site.create.fieldInvalid}</p>`);
+        const shown = out.includes(`text-down">${m.site.create.fieldInvalid}</p>`);
         expect(shown || v.error !== null, field).toBe(true);
         // ... and the general sentence is the one that carries the unshown ones.
         expect(shown && v.error !== null, field).toBe(false);
@@ -504,7 +526,8 @@ describe("SiteForm and the site type options", () => {
       expect(cache).toContain("checked");
       expect(tag(out, "site-param-tagline")).toContain('type="text"');
       expect(tag(out, "site-param-upload")).toContain('value="64M"');
-      for (const key of ["locale", "workers", "cache", "tagline", "upload"]) expect(out).toContain(`id="site-param-${key}-note"`);
+      // An option's note exists only to say what is wrong with it.
+      for (const key of ["locale", "workers", "cache", "tagline", "upload"]) expect(out).not.toContain(`id="site-param-${key}-note"`);
     }
   });
 });
@@ -683,10 +706,10 @@ describe("the form says what the server accepts (#336)", () => {
       const text = rule(m);
       expect(text, locale).toMatch(new RegExp(`${SITE_ADMIN_USER_MIN}.*${SITE_ADMIN_USER_MAX}`));
       expect(text).not.toMatch(/[{}]/);
-      expect(siteForm(m, locale)).toContain(`<p id="site-adminUser-note" class="text-xs text-muted-foreground">${text}</p>`);
+      expect(siteForm(m, locale)).toContain(`<p id="site-adminUser-note" class="mt-1.5 text-caption text-muted">${text}</p>`);
       // The refusal replaces the hint with the field's own sentence, in red.
       const refused = withErrors(m, locale, { adminUser: text });
-      expect(refused).toContain(`<p id="site-adminUser-note" class="text-xs text-destructive">${text}</p>`);
+      expect(refused).toContain(`<p id="site-adminUser-note" class="mt-1.5 text-caption text-down">${text}</p>`);
     }
     expect(rule(en)).not.toBe(rule(itMsgs));
   });

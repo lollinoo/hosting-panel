@@ -1,10 +1,7 @@
-import Link from "next/link";
 import type { CustomerSiteTypeDto } from "@hosting-panel/contracts";
+import { CatalogCard } from "@/components/app-stacks/catalog-card";
 import type { SiteLimit } from "@/components/customer/new-site";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Tag } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { format, type Messages } from "@/i18n";
 
 export function SiteTypeCards({
@@ -20,7 +17,7 @@ export function SiteTypeCards({
   return (
     <section className="space-y-3">
       {limit && (
-        <p className="text-sm text-muted-foreground" data-site-usage>
+        <p className="text-body text-muted" data-site-usage>
           {format(m.site.create.usage, limit)}
         </p>
       )}
@@ -29,29 +26,18 @@ export function SiteTypeCards({
           <AlertDescription>{format(m.site.create.limitReached, { max: limit.max })}</AlertDescription>
         </Alert>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-5 sm:grid-cols-2">
           {types.map((type) => {
             const name = type?.name ?? m.apps.list.wordpress;
             return (
-              <Card key={type?.id ?? ""} className="flex flex-col">
-                <CardHeader>
-                  <CardTitle>{name}</CardTitle>
-                  {type?.description && <CardDescription>{type.description}</CardDescription>}
-                </CardHeader>
-                <CardContent className="flex-1 text-sm">
-                  <Tag>{m.apps.list.wordpress}</Tag>
-                </CardContent>
-                <CardFooter>
-                  <Button asChild size="sm">
-                    <Link
-                      href={type ? `/sites/new?type=${encodeURIComponent(type.id)}` : "/sites/new"}
-                      aria-label={format(m.apps.catalog.chooseNamed, { name })}
-                    >
-                      {m.apps.catalog.choose}
-                    </Link>
-                  </Button>
-                </CardFooter>
-              </Card>
+              <CatalogCard
+                key={type?.id ?? ""}
+                href={type ? `/sites/new?type=${encodeURIComponent(type.id)}` : "/sites/new"}
+                label={format(m.apps.catalog.chooseNamed, { name })}
+                title={name}
+                tag={m.apps.list.wordpress}
+                description={type?.description}
+              />
             );
           })}
         </div>

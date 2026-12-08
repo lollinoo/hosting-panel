@@ -133,7 +133,7 @@ describe("/apps — every combination of the site read and the stack read", () =
     const nothingRead = s === "null" && k !== "ok" && k !== "empty";
     expect(h.includes(en.shell.loadErrorTitle), "load error only when nothing could be read").toBe(nothingRead);
     // no "applications are not available" notice, whatever the flag or the server says
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     // the flag decides the stack read; the 422 of a server with applications off is not a warning
     expect(reads().includes(STACKS)).toBe(k !== "off");
     if (nothingRead) {

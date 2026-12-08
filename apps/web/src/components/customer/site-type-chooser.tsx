@@ -16,14 +16,14 @@ export function SiteTypeChooser({
   const t = useMessages().site.create;
   return (
     <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">{t.siteTypeLabel}</legend>
-      <p className="text-xs text-muted-foreground">{t.siteTypeHint}</p>
+      <legend className="text-label font-medium text-text-2">{t.siteTypeLabel}</legend>
+      <p className="text-caption text-muted">{t.siteTypeHint}</p>
       {siteTypes.map((type) => (
-        <label key={type.id} className="flex gap-3 rounded-md border p-3 has-[:checked]:border-primary">
+        <label key={type.id} className="flex gap-3 rounded-lg border bg-surface p-3 has-[:checked]:border-accent">
           <input type="radio" name="site-type" value={type.id} checked={type.id === value} onChange={() => onChange(type.id)} />
           <span className="space-y-1">
-            <span className="block text-sm font-medium">{type.name}</span>
-            {type.description && <span className="block text-xs text-muted-foreground">{type.description}</span>}
+            <span className="block text-body font-medium text-foreground">{type.name}</span>
+            {type.description && <span className="block text-caption text-muted">{type.description}</span>}
           </span>
         </label>
       ))}

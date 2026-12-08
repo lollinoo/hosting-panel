@@ -719,7 +719,7 @@ describe("9. the screen and the routes fit together", () => {
     for (const [method, , file] of CLIENT) expect(read(file), file).toMatch(new RegExp(`export async function ${method}\\(`));
     expect(read("src/components/admin/health-tables.tsx")).toContain("href={`/admin/sites/${site.siteId}/terminal`}");
     expect(fs.existsSync(path.join(ROOT, "src/app/admin/sites/[siteId]/terminal/page.tsx"))).toBe(true);
-    expect(read("src/app/admin/apps/[stackId]/page.tsx")).toContain("href={`/admin/apps/${stack.id}/terminal/${c.key}`}");
+    expect(read("src/components/app-stacks/admin-app-stack-components.tsx")).toContain("href={`/admin/apps/${stackId}/terminal/${c.key}`}");
     expect(fs.existsSync(path.join(ROOT, "src/app/admin/apps/[stackId]/terminal/[componentKey]/page.tsx"))).toBe(true);
   });
 

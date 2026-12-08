@@ -11,7 +11,7 @@ import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
 
-export const generateMetadata = () => pageTitle((m) => m.site.domains.title);
+export const generateMetadata = () => pageTitle((m) => m.admin.sites.domains);
 
 /** The imported-certificate extras never block the page: any failure reads as "feature off". */
 const optional = <T,>(load: () => Promise<T | null>): Promise<T | null> => Promise.resolve().then(load).catch(() => null);

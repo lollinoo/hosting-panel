@@ -31,7 +31,7 @@ vi.mock("@/components/ui/dialog", async () => {
 
 import { SitesTable, canUpgradeTemplate } from "@/components/admin/sites-table";
 import { UpgradeSiteTemplateDialog } from "@/components/admin/upgrade-site-template-dialog";
-import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 
 const locales = [
   ["en", en],
@@ -138,7 +138,9 @@ describe("SitesTable template column", () => {
     expect(html.indexOf(`>${t.colTemplate}<`)).toBeLessThan(html.indexOf(t.colStatus));
     expect(count(html, ">WordPress v1<")).toBe(3); // a, b, c
     expect(count(html, ">WordPress v2<")).toBe(1); // d
-    expect(count(html, `>${t.upgrade}<`)).toBe(2); // a, b
+    // The upgrade is an item of the row's menu, which static markup does not draw: read it from the element tree.
+    const { tree } = callHooks(SitesTable, { sites, customers: [], csrfToken: "csrf" }, m);
+    expect(els(tree).filter((e) => e.type === RowActionsItem && textOf(e) === t.upgrade)).toHaveLength(2); // a, b
   });
 
   it("renders a dash for sites without a template", () => {
@@ -153,8 +155,8 @@ describe("SitesTable template column", () => {
       const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: { code: "PERMISSION_DENIED", details } }), { status: 403 }));
       vi.stubGlobal("fetch", fetchMock);
       const { tree, sets } = callHooks(SitesTable, { sites, customers: [], csrfToken: "csrf" }, m);
-      const open = els(tree).filter((e) => e.type === Button && textOf(e) === m.admin.sites.support.open);
-      await (open[0]!.props.onClick as () => Promise<void>)();
+      const open = els(tree).filter((e) => e.type === RowActionsItem && textOf(e) === m.admin.sites.support.open);
+      await (open[0]!.props.onSelect as () => Promise<void>)();
       expect(sets).toContainEqual([3, { error: true, text: want }]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     }
@@ -163,9 +165,9 @@ describe("SitesTable template column", () => {
 
   it("opens the dialog through a fifth state slot and refreshes after an accepted upgrade", () => {
     const { tree, sets } = callHooks(SitesTable, { sites, customers: [], csrfToken: "csrf" }, en);
-    const buttons = els(tree).filter((e) => e.type === Button && textOf(e) === en.admin.sites.upgrade);
+    const buttons = els(tree).filter((e) => e.type === RowActionsItem && textOf(e) === en.admin.sites.upgrade);
     expect(buttons).toHaveLength(2);
-    (buttons[0]!.props.onClick as () => void)();
+    (buttons[0]!.props.onSelect as () => void)();
     expect(sets).toEqual([[4, sites[0]]]);
 
     const dialog = els(tree).find((e) => e.type === UpgradeSiteTemplateDialog)!;

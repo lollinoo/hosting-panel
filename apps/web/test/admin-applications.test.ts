@@ -27,6 +27,7 @@ vi.mock("next/navigation", () => ({
 
 import AdminSitesPage from "@/app/admin/sites/page";
 import { SitesTable } from "@/components/admin/sites-table";
+import { callHooks, menusOf } from "./menu-helpers";
 
 type Stack = AdminAppStacksDto["stacks"][number];
 
@@ -64,7 +65,7 @@ const stack = (id: string, over: Partial<Stack> = {}): Stack => ({
   ...over,
 });
 
-const heads = (out: string) => [...out.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((x) => x[1]);
+const heads = (out: string) => [...out.matchAll(/<th[^>]*>([^]*?)<\/th>/g)].map((x) => (x[1] ?? "").replace(/<[^>]+>/g, ""));
 const rows = (out: string) => out.split("<tr").slice(1);
 const rowOf = (out: string, name: string) => rows(out).find((r) => r.includes(`>${name}<`)) ?? "";
 const cells = (row: string) => [...row.matchAll(/<td[^>]*>([^]*?)<\/td>/g)].map((x) => (x[1] ?? "").replace(/<[^>]+>/g, ""));
@@ -85,7 +86,7 @@ describe("SitesTable with application stacks", () => {
     expect(cells(rowOf(out, "wp-b"))[1]).toBe("-");
   });
 
-  it.each(locales)("appends stack rows, each with only the link to its page, after the WordPress rows (%s)", (_l, m) => {
+  it.each(locales)("appends stack rows, each with the link to its page and no menu, after the WordPress rows (%s)", (_l, m) => {
     const out = table(m, [site("a")], [stack("s1"), stack("s2", { primaryHostname: null, status: "degraded", templateName: "Board", versionNumber: 1 })]);
     expect(out.indexOf(">wp-a<")).toBeLessThan(out.indexOf(">notes-s1<"));
     expect(out.indexOf(">notes-s1<")).toBeLessThan(out.indexOf(">notes-s2<"));
@@ -97,7 +98,7 @@ describe("SitesTable with application stacks", () => {
       "-",
       format(m.admin.sites.templateVersion, { name: "Notes", version: 3 }),
       m.admin.appTemplates.stackStatus.running,
-      m.admin.appStack.linkLabel,
+      "",
     ]);
     expect(cells(rowOf(out, "notes-s2"))).toEqual([
       "notes-s2",
@@ -107,11 +108,11 @@ describe("SitesTable with application stacks", () => {
       "-",
       format(m.admin.sites.templateVersion, { name: "Board", version: 1 }),
       m.admin.appTemplates.stackStatus.degraded,
-      m.admin.appStack.linkLabel,
+      "",
     ]);
   });
 
-  it("a stack row has no button and one link, to the application's own page, and adds no support action", () => {
+  it("a stack row has no button and no menu, one link to the application's own page (the name), and adds no support action", () => {
     const out = table(en, [site("a"), site("b", { owner: null })], [stack("s1"), stack("s2")]);
     for (const id of ["s1", "s2"]) {
       const row = rowOf(out, `notes-${id}`);
@@ -121,13 +122,21 @@ describe("SitesTable with application stacks", () => {
       expect(row).toContain(`href="/admin/apps/${id}"`);
       expect(row).toContain(`aria-label="${format(en.admin.appStack.linkAria, { name: `notes-${id}` })}"`);
     }
-    expect(count(out, en.admin.sites.support.open)).toBe(2);
+    // The support action is an item of the WordPress rows' menus only.
+    const menus = menusOf(callHooks(SitesTable as never, { sites: [site("a"), site("b", { owner: null })], stacks: [stack("s1"), stack("s2")], customers: [], csrfToken: "csrf" }, en).tree);
+    expect(menus.map((x) => x.label)).toEqual([format(en.admin.sites.actionsFor, { name: "wp-a" }), format(en.admin.sites.actionsFor, { name: "wp-b" })]);
+    for (const menu of menus) expect(menu.items.filter((i) => i.label === en.admin.sites.support.open)).toHaveLength(1);
+  });
+
+  it("a stack row's name is the link to the page, and nothing else on the row opens it", () => {
+    const out = table(en, [], [stack("s1")]);
+    expect(rowOf(out, "notes-s1")).toMatch(/<a [^>]*href="\/admin\/apps\/s1"[^>]*>notes-s1<\/a>/);
   });
 
   it.each(locales)("a stack row says its settings are from an earlier release, and only then (#172, %s)", (_l, m) => {
     const out = table(m, [], [stack("s1"), stack("s2", { olderSettings: true })]);
-    expect(cells(rowOf(out, "notes-s1"))[6]).toBe(m.admin.appTemplates.stackStatus.running);
-    expect(cells(rowOf(out, "notes-s2"))[6]).toBe(`${m.admin.appTemplates.stackStatus.running}${m.admin.sites.olderBadge}`);
+    expect(cells(rowOf(out, "notes-s1"))[5]).toBe(m.admin.appTemplates.stackStatus.running);
+    expect(cells(rowOf(out, "notes-s2"))[5]).toBe(`${m.admin.appTemplates.stackStatus.running}${m.admin.sites.olderBadge}`);
     expect(count(out, m.admin.sites.olderBadge)).toBe(1);
     // A neutral word for the operator: no Docker name, label or id.
     expect(out).not.toMatch(/io\.hostingpanel|body_?version|bodyCurrent/i);
@@ -208,7 +217,7 @@ describe("/admin/sites page", () => {
       const searchParams = Promise.resolve(olderSettings === undefined ? {} : { olderSettings });
       return html(locale === "en" ? en : itMsgs, (await AdminSitesPage({ searchParams })) as ReactElement);
     };
-    const hrefOfFilter = (out: string, label: string) => out.match(new RegExp(`<a [^>]*href="([^"]*)"[^>]*>${label}</a>`))?.[1];
+    const hrefOfFilter = (out: string, label: string) => out.match(new RegExp(`<a [^>]*href="([^"]*)"[^>]*>(?:<svg[^]*?</svg>)?${label}</a>`))?.[1];
 
     it.each(locales)("offers it, reads the whole list and shows the sites without the parameter (%s)", async (locale, m) => {
       const out = await renderWith(undefined, locale);
@@ -296,7 +305,7 @@ describe("/admin/sites page", () => {
 
   it.each(locales)("titles the page with the section's name (%s)", async (locale, m) => {
     const out = await render(locale);
-    expect(out).toContain(`<h1 class="text-2xl font-bold tracking-tight">${m.admin.sites.title}</h1>`);
+    expect(out).toContain(`<h1 class="text-title font-semibold text-foreground">${m.admin.sites.title}</h1>`);
     expect(out).toContain(m.admin.sites.colKind);
   });
 });

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { useMessages } from "@/i18n/provider";
 
 /** `onConfirm` resolves to null on success or to a message to show; the caller decides where to go next. */
@@ -81,7 +82,7 @@ export function DeleteSiteDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         <DeleteSiteForm siteName={siteName} onConfirm={onConfirm} onCancel={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>

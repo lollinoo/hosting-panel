@@ -4,11 +4,15 @@ import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { SiteTypeCards } from "@/components/customer/site-type-cards";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { optional, siteLimitOf } from "@/lib/customer-reads";
+import { pageTitle } from "@/lib/page-title";
 import { fetchServerCustomerSiteTypes, fetchServerOrg, fetchServerOrgAppTemplates } from "@/lib/server-api";
 import { getCustomerContext } from "@/app/(customer)/sites/data";
+
+export const generateMetadata = () => pageTitle((m) => m.apps.catalog.title);
 
 export default async function NewAppPage() {
   const ctx = await getCustomerContext();
@@ -29,7 +33,7 @@ export default async function NewAppPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold tracking-tight">{m.apps.catalog.title}</h1>
+      <PageHeader title={m.apps.catalog.title} subtitle={templates.length > 0 ? m.apps.catalog.isolation : undefined} />
       {catalogFailed && (
         <Alert variant="warning" role="alert">
           <AlertDescription>{m.apps.list.partial}</AlertDescription>
