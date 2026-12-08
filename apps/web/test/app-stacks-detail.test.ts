@@ -58,6 +58,10 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 import { Button } from "@/components/ui/button";
+import { Facts } from "@/components/ui/facts";
+import { RowActionsItem } from "@/components/ui/row-actions";
+import { TableRow } from "@/components/ui/table";
+import { menusOf } from "./menu-helpers";
 import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -270,12 +274,27 @@ const textOf = (node: unknown): string =>
       : isValidElement(node)
         ? textOf((node.props as Record<string, unknown>).children)
         : "";
-const buttons = (tree: unknown, text: string) => els(tree).filter((e) => e.type === Button && textOf(e) === text);
+/** A button by its text, or a row-menu item by its text (its `onSelect` stands for the click). */
+const buttons = (tree: unknown, text: string): El[] =>
+  els(tree)
+    .filter((e) => (e.type === Button || e.type === RowActionsItem) && textOf(e) === text)
+    .map((e) => (e.type === RowActionsItem ? ({ ...e, props: { ...e.props, onClick: e.props.onSelect } } as El) : e));
 const byId = (tree: unknown, id: string) => els(tree).find((e) => e.props.id === id);
 const submit = (tree: unknown) => (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {} });
 /** The "Suggest a password" part of a form, and the click on one of its buttons. */
 const suggestionOf = (tree: unknown) => els(tree).find((e) => e.type === RoutePasswordSuggest);
 const clickOn = (tree: unknown, text: string) => buttons(tree, text)[0]!.props.onClick as () => unknown;
+/** A button of the markup by its text, past the icon it now starts with; `disabled` asks for the one that is off. */
+const btn = (label: string, disabled = false) => new RegExp(`<button[^>]*${disabled ? '\\sdisabled=""[^>]*' : ""}>(?:<svg[^>]*>(?:(?!</svg>).)*</svg>)?${label}<`);
+/** The client components of a page that hold a row menu. */
+const MENU_PARTS: unknown[] = [AppStackDomains, AppStackSecrets, AppStackBackups, AppStackLinks, AppStackTasks];
+/** Every row-menu item of the page tree (a closed menu draws none in static markup): its text and whether it is off. */
+const menuOf = (tree: unknown, m: Messages = en) =>
+  els(tree)
+    .filter((e) => MENU_PARTS.includes(e.type))
+    .flatMap((e) => els(callHooks(e.type as (p: unknown) => ReactNode, e.props, m).out).filter((i) => i.type === RowActionsItem))
+    .map((i) => ({ label: textOf(i), disabled: Boolean(i.props.disabled) }));
+const pageTree = () => AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
 const h2s = (h: string) => [...h.matchAll(/<h2[^>]*>([^<]*)<\/h2>/g)].map((x) => x[1]);
 
 beforeEach(() => {
@@ -333,7 +352,7 @@ describe("detail page", () => {
   });
 
   it("the delete button is offered only while a delete may be queued", async () => {
-    const open = new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${en.apps.delete.open}<`);
+    const open = btn(en.apps.delete.open, true);
     expect(await page()).not.toMatch(open);
     answer({ [UP]: ok({ ...DETAIL, status: "deleting", allowedActions: [] }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
     expect(await page()).toMatch(open);
@@ -343,13 +362,13 @@ describe("detail page", () => {
   });
 
   it("an application being removed offers no change of its private values, connections or addresses, and shows them all (#381)", async () => {
-    const write = (name: string) => new RegExp(`<button[^>]*>${name}<`);
+    let items: string[] = [];
     const writes = (h: string) => ({
-      secret: write(en.apps.secrets.replace).test(h),
-      disconnect: write(en.apps.links.disconnect).test(h),
+      secret: items.includes(en.apps.secrets.replace),
+      disconnect: items.includes(en.apps.links.disconnect),
       connect: h.includes('id="app-link-database"'),
-      options: write(en.apps.domains.options.open).test(h),
-      remove: write(en.apps.domains.remove).test(h),
+      options: items.includes(en.apps.domains.options.open),
+      remove: items.includes(en.apps.domains.remove),
       add: h.includes('id="app-domain-hostname"'),
     });
     const read = async (status: AppStackDetailDto["status"]) => {
@@ -359,7 +378,9 @@ describe("detail page", () => {
         [`${UP}/domains`]: ok([DOMAIN]),
         [`${UP}/links`]: ok(LINKS),
       });
-      return page();
+      const tree = await pageTree();
+      items = menuOf(tree).map((i) => i.label);
+      return html(tree);
     };
     const all = { secret: true, disconnect: true, connect: true, options: true, remove: true, add: true };
     const none = { secret: false, disconnect: false, connect: false, options: false, remove: false, add: false };
@@ -372,11 +393,13 @@ describe("detail page", () => {
       expect(h, status).toContain(LINK.databaseName);
       expect(h, status).toContain(DOMAIN.hostname);
       // «Check now» only reads the address (app.read, and the API refuses it in no state): it stays, as it does for a reader.
-      expect(write(en.apps.domains.check).test(h), status).toBe(true);
+      expect(items.includes(en.apps.domains.check), status).toBe(true);
     }
     // A caller who may not change the application sees none either, as before.
     answer({ [UP]: ok({ ...DETAIL, can: { update: false, control: true } }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([DOMAIN]), [`${UP}/links`]: ok(LINKS) });
-    expect(writes(await page())).toEqual(none);
+    const readOnly = await pageTree();
+    items = menuOf(readOnly).map((i) => i.label);
+    expect(writes(html(readOnly))).toEqual(none);
   });
 
   it("the page tells the addresses panel the status it shows, so a stopped application that reads its address offers no change of it (#380)", async () => {
@@ -389,26 +412,25 @@ describe("detail page", () => {
         [`${UP}/domains`]: ok([DOMAIN, other]),
         [`${UP}/links`]: ok(LINKS),
       });
-      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
-      return { shown: els(tree).find((e) => e.type === AppStackDomains)!.props.status, h: html(tree) };
+      const tree = await pageTree();
+      return { shown: els(tree).find((e) => e.type === AppStackDomains)!.props.status, h: html(tree), items: menuOf(tree).map((i) => i.label) };
     };
-    const makeMain = new RegExp(`<button[^>]*>${P.make}<`);
     const stopped = await read("stopped", true);
     expect(stopped.shown).toBe("stopped");
     expect(stopped.h).toContain(P.startFirst);
-    expect(stopped.h).not.toMatch(makeMain);
+    expect(stopped.items).not.toContain(P.make);
     const running = await read("running", true);
     expect(running.shown).toBe("running");
     expect(running.h).not.toContain(P.startFirst);
-    expect(running.h).toMatch(makeMain);
+    expect(running.items).toContain(P.make);
     // Stopped, but the application does not read its address: nothing of it is said.
     const plain = await read("stopped", false);
     expect(plain.h).not.toContain(P.startFirst);
-    expect(plain.h).not.toMatch(makeMain);
+    expect(plain.items).not.toContain(P.make);
   });
 
   it("issue #106: a crashed application reads «Non riuscita» and offers restart, never a start the API refuses", async () => {
-    const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
+    const disabled = (label: string) => btn(label, true);
     for (const m of [en, itMsgs]) {
       loc.value = m === en ? "en" : "it";
       // What the API answers for a component that crashed: shown failed, the stored running's actions.
@@ -475,53 +497,59 @@ describe("detail page", () => {
   });
 
   it("issue #106: the backups section follows the list, not the status shown", async () => {
-    const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
+    const disabled = (label: string) => btn(label, true);
     const routes = { [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok(LINKS) };
     for (const m of [en, itMsgs]) {
       loc.value = m === en ? "en" : "it";
       const t = m.apps.backups;
       // A stale reading shows unknown while the stored running takes a backup and a restore.
       answer({ [UP]: ok({ ...DETAIL, status: "unknown" }), ...routes });
-      const stale = await page();
+      const staleTree = await pageTree();
+      const stale = html(staleTree, m);
       expect(stale).toContain(`>${t.create}<`);
       expect(stale).not.toMatch(disabled(t.create));
-      expect(stale).not.toMatch(disabled(t.restore));
+      expect(menuOf(staleTree, m).find((i) => i.label === t.restore)?.disabled).toBe(false);
       // An operation of the customer holds the application: the list is empty, and the line says it is busy.
       answer({ [UP]: ok({ ...DETAIL, status: "running", activeOperationId: "op_1", allowedActions: [] }), ...routes });
-      const held = await page();
+      const heldTree = await pageTree();
+      const held = html(heldTree, m);
       expect(held).toMatch(disabled(t.create));
-      expect(held).toMatch(disabled(t.restore));
+      expect(menuOf(heldTree, m).find((i) => i.label === t.restore)?.disabled).toBe(true);
       expect(held).toContain(t.busy);
     }
   });
 
   it("issue #106: a task run that waits is followed while every listed action stays offered, with no busy line", async () => {
-    const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
+    const disabled = (label: string) => btn(label, true);
     const routes = { [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok(LINKS) };
     for (const m of [en, itMsgs]) {
       loc.value = m === en ? "en" : "it";
       // The run waits under a lock of its own (ADR-0042): the detail names it and lists what the stored running allows.
       answer({ [UP]: ok({ ...DETAIL, status: "running", activeOperationId: "op_9" }), ...routes });
-      const h = await page();
+      const tree = await pageTree();
+      const h = html(tree, m);
       expect(h).toContain(m.apps.progress.title.deploy);
-      for (const label of [m.apps.actions.stop, m.apps.actions.restart, m.apps.actions.reinstall, m.apps.backups.create, m.apps.backups.restore, m.apps.delete.open]) {
+      for (const label of [m.apps.actions.stop, m.apps.actions.restart, m.apps.actions.reinstall, m.apps.backups.create, m.apps.delete.open]) {
         expect(h, label).toContain(`>${label}<`);
         expect(h, label).not.toMatch(disabled(label));
       }
+      expect(menuOf(tree, m).find((i) => i.label === m.apps.backups.restore)?.disabled).toBe(false);
       expect(h).not.toContain(m.apps.backups.busy);
       expect(h).not.toContain(m.apps.backups.notAllowed);
     }
   });
 
   it("issue #106: a detail without the list (an API older than the page) renders with every action off", async () => {
-    const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
+    const disabled = (label: string) => btn(label, true);
     const { allowedActions: _, ...older } = DETAIL;
     answer({ [UP]: ok(older), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok(LINKS) });
-    const h = await page();
+    const tree = await pageTree();
+    const h = html(tree);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
-    for (const label of [en.apps.actions.start, en.apps.actions.stop, en.apps.actions.restart, en.apps.actions.reinstall, en.apps.backups.create, en.apps.backups.restore, en.apps.delete.open]) {
+    for (const label of [en.apps.actions.start, en.apps.actions.stop, en.apps.actions.restart, en.apps.actions.reinstall, en.apps.backups.create, en.apps.delete.open]) {
       expect(h, label).toMatch(disabled(label));
     }
+    expect(menuOf(tree).find((i) => i.label === en.apps.backups.restore)?.disabled).toBe(true);
     expect(h).toContain(en.apps.backups.notAllowed);
   });
 
@@ -541,7 +569,7 @@ describe("detail page", () => {
     });
     const without = await page();
     expect(without).not.toContain(t.label);
-    expect(without).toContain(`>${en.apps.backups.create}</button>`);
+    expect(without).toMatch(btn(en.apps.backups.create));
   });
 
   it("reads the application, its history, its addresses, its backups and its databases and renders every section in order", async () => {
@@ -553,13 +581,13 @@ describe("detail page", () => {
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
     expect(h).toContain(format(en.apps.detail.releaseLine, { n: 3 }));
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
+    expect(h2s(h)).toEqual([s.status, s.components, s.links, s.resources, s.domains, s.data, en.apps.secrets.title, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
     expect(h).toContain("orders-db");
     for (const id of [...h.matchAll(/aria-labelledby="([^"]+)"/g)].map((x) => x[1])) expect(h).toContain(`id="${id}"`);
     // the backups section: its explanation once, the button, one row with a restore button, no address of a route
     expect(h.split(en.apps.backups.intro)).toHaveLength(2);
-    expect(h).toContain(`>${en.apps.backups.create}</button>`);
-    expect(h).toContain(`>${en.apps.backups.restore}</button>`);
+    expect(h).toMatch(btn(en.apps.backups.create));
+    expect(menuOf(await pageTree()).map((i) => i.label)).toContain(en.apps.backups.restore);
     expect(h).toContain(en.apps.backups.kind.manual);
     expect(h).toContain(en.apps.delete.open);
     expect(h).toContain("notes.example.test");
@@ -868,9 +896,9 @@ describe("sections", () => {
     expect(h).toContain(m.apps.history.status.unknown);
     expect(h).toContain(m.apps.codes.OPERATION_AMBIGUOUS);
     expect(h).not.toContain(m.apps.history.problemGeneric);
-    expect(h).not.toContain("text-destructive");
+    expect(h).not.toContain("text-down");
     const failed = html(AppStackHistory({ deployments: [{ ...unknown[1]!, status: "failed" }], m, locale }), m);
-    expect(failed).toMatch(new RegExp(`class="text-destructive">${m.apps.history.problemGeneric}<`));
+    expect(failed).toMatch(new RegExp(`class="text-down">${m.apps.history.problemGeneric}<`));
   });
 
   it.each([
@@ -925,7 +953,7 @@ describe("sections", () => {
       const reasons = m.apps.reasons as Record<string, string>;
       for (const [problem, cause] of Object.entries(UNFINISHED[locale])) {
         const del = html(AppStackHistory({ deployments: [{ ...base, id: "sdep_6", kind: "stack.delete", revisionNumber: null, status: "failed", problem }], m, locale }), m);
-        expect(del, problem).toContain(`class="text-destructive">${cause}${UNFINISHED_TAIL[locale]}<`);
+        expect(del, problem).toContain(`class="text-down">${cause}${UNFINISHED_TAIL[locale]}<`);
         expect(del, problem).not.toContain(reasons[problem]!);
         // A refused upgrade did nothing: it keeps the sentence that says so.
         const upgrade = html(AppStackHistory({ deployments: [{ ...base, id: "sdep_7", kind: "stack.upgrade", status: "failed", problem }], m, locale }), m);
@@ -966,9 +994,12 @@ describe("private values", () => {
   it("rows say set or not set, offer Replace or Set, and never render a value", () => {
     const h = html(createElement(AppStackSecrets, props));
     expect(h).toContain(en.apps.secrets.title);
-    for (const t of [en.apps.secrets.set, en.apps.secrets.unset, en.apps.secrets.replace, en.apps.secrets.setNow, en.apps.secrets.required])
-      expect(h).toContain(t);
-    expect(h).toContain(`aria-label="${format(en.apps.secrets.replaceNamed, { label: "Admin password" })}"`);
+    for (const t of [en.apps.secrets.set, en.apps.secrets.unset, en.apps.secrets.required]) expect(h).toContain(t);
+    // One menu per row, named after it: a set value is replaced, one not set yet is set.
+    const menus = menusOf(callHooks(AppStackSecrets, props, en).out);
+    expect(menus).toHaveLength(DETAIL.secretParameters.length);
+    expect(menus.find((m) => m.label === format(en.apps.secrets.actionsFor, { label: "Admin password" }))!.items.map((i) => i.label)).toEqual([en.apps.secrets.replace]);
+    expect(menus.flatMap((m) => m.items.map((i) => i.label))).toContain(en.apps.secrets.setNow);
     expect(h).toContain(`<time dateTime="${NOW}">`);
     expect(h).not.toContain(PLANTED);
     expect(h).not.toMatch(/type="password"/);
@@ -977,15 +1008,15 @@ describe("private values", () => {
   it("a caller who may not update the application reads which values are set and has no button, field or form to change one (#217)", () => {
     // The replace dialog is open in the state given: a caller without the right must not get it either.
     const read = callHooks(AppStackSecrets, { ...props, canUpdate: false }, en, { 0: "ADMIN_PASSWORD" }).out;
-    expect(els(read).filter((e) => e.type === Button)).toHaveLength(0);
+    expect(menusOf(read)).toHaveLength(0);
     expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
     expect(byId(read, "app-secret-value")).toBeUndefined();
     const h = html(read);
     for (const t of [en.apps.secrets.title, en.apps.secrets.set, en.apps.secrets.unset, en.apps.secrets.required, "Admin password", `<time dateTime="${NOW}">`]) expect(h).toContain(t);
-    for (const t of [en.apps.secrets.replace, "aria-label"]) expect(h).not.toContain(t);
+    for (const t of [en.apps.secrets.replace, en.apps.secrets.colActions]) expect(h).not.toContain(t);
     // The right to update brings them back, one per row.
     const allowed = callHooks(AppStackSecrets, props, en, { 0: "ADMIN_PASSWORD" }).out;
-    expect(els(allowed).filter((e) => e.type === Button).length).toBeGreaterThan(DETAIL.secretParameters.length);
+    expect(menusOf(allowed)).toHaveLength(DETAIL.secretParameters.length);
     expect(byId(allowed, "app-secret-value")).toBeDefined();
   });
 
@@ -998,7 +1029,8 @@ describe("private values", () => {
     // One sentence, on the kept row only, and the row is replaced like any other.
     expect(h.split(words)).toHaveLength(2);
     expect(h.indexOf(words)).toBeGreaterThan(h.indexOf("Mail password"));
-    expect(h).toContain(`aria-label="${format(m.apps.secrets.replaceNamed, { label: "Mail password" })}"`);
+    const menu = menusOf(callHooks(AppStackSecrets, { ...props, secrets: [...DETAIL.secretParameters, kept] }, m).out).find((x) => x.label === format(m.apps.secrets.actionsFor, { label: "Mail password" }));
+    expect(menu!.items.map((i) => i.label)).toEqual([m.apps.secrets.replace]);
     expect(h).not.toContain(PLANTED);
     expect(html(createElement(AppStackSecrets, props), m)).not.toContain(words);
   });
@@ -1480,17 +1512,18 @@ describe("web addresses", () => {
     // The options and the removal are open in the state given: a caller without the right must not get them either.
     const read = callHooks(AppStackDomains, props({ canUpdate: false, initial: [DOMAIN, SECOND] }), en, { 5: "sdom_1", 6: "sdom_2" }).out;
     expect(buttons(read, en.apps.domains.check)).toHaveLength(2);
-    expect(els(read).filter((e) => e.type === Button)).toHaveLength(2);
+    // One menu per address, and in it only the check.
+    expect(menusOf(read).map((m) => m.items.map((i) => i.label))).toEqual([[en.apps.domains.check], [en.apps.domains.check]]);
     expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
     expect(els(read).find((e) => e.type === AppStackDomainOptions)).toBeUndefined();
     expect(byId(read, "app-domain-hostname")).toBeUndefined();
     const h = html(read);
     for (const t of ["notes.example.test", "notes2.example.test", en.apps.domains.status.active, en.apps.domains.hint]) expect(h).toContain(t);
-    for (const t of [en.apps.domains.add, en.apps.domains.remove, en.apps.domains.options.open, en.apps.domains.removeTitle]) expect(h).not.toContain(t);
+    for (const t of [en.apps.domains.remove, en.apps.domains.options.open, en.apps.domains.removeTitle]) expect(h).not.toContain(t);
     // The right to update brings them back.
     const allowed = callHooks(AppStackDomains, props({ initial: [DOMAIN, SECOND] }), en, { 6: "sdom_2" }).out;
     // One per address; the destructive one is the confirmation inside the dialog.
-    expect(buttons(allowed, en.apps.domains.remove).filter((b) => b.props.variant !== "destructive")).toHaveLength(2);
+    expect(buttons(allowed, en.apps.domains.remove).filter((b) => b.type === RowActionsItem)).toHaveLength(2);
     expect(byId(allowed, "app-domain-hostname")).toBeDefined();
     expect(els(allowed).find((e) => e.type === AppStackDomainOptions)).toBeDefined();
   });
@@ -1680,7 +1713,7 @@ describe("web addresses", () => {
   it("shows HTTP only for an address confirmed published and puts the check on that row", async () => {
     const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
     const { out } = callHooks(AppStackDomains, props({ initial: [waiting, SECOND], httpAddresses: [waiting.hostname] }));
-    const rows = els(out).filter((e) => e.type === "li");
+    const rows = els(out).filter((e) => e.type === TableRow && /notes2?\.example\.test/.test(textOf(e.props.children)));
     expect(html(rows[0])).toContain("Currently reachable over HTTP");
     expect(html(rows[1])).not.toContain("Currently reachable over HTTP");
     const check = buttons(rows[1], "Check now")[0]!;
@@ -1826,7 +1859,6 @@ describe("web addresses", () => {
         const h = html(out);
         for (const t of WORDS) expect(h).not.toContain(t);
         expect(buttons(out, P.make)).toHaveLength(0);
-        expect(els(out).find((e) => e.props["aria-label"] === format(P.makeNamed, { hostname: "notes2.example.test" }))).toBeUndefined();
         expect(String(byId(out, "app-domain-hostname")?.props["aria-describedby"] ?? "app-domain-hint")).toBe("app-domain-hint");
       }
     });
@@ -1840,9 +1872,9 @@ describe("web addresses", () => {
       expect(h).toContain(P.hint);
       // One button in the list, for the second address: the main one, the redirecting one and the one on its way out have none
       // (the other button of the same words is the confirmation inside the dialog).
-      expect(buttons(out, P.make).filter((b) => b.props.variant === "outline")).toHaveLength(1);
-      expect(els(out).filter((e) => typeof e.props["aria-label"] === "string" && String(e.props["aria-label"]).startsWith("Make "))).toHaveLength(1);
-      expect(h).toContain(`aria-label="${format(P.makeNamed, { hostname: "notes2.example.test" })}"`);
+      expect(buttons(out, P.make).filter((b) => b.type === RowActionsItem)).toHaveLength(1);
+      // Its menu is named after it.
+      expect(menusOf(out).filter((m) => m.items.some((i) => i.label === P.make)).map((m) => m.label)).toEqual([format(en.apps.domains.actionsFor, { hostname: "notes2.example.test" })]);
       // A caller who may not update the application chooses nothing, with the dialog open in the state given.
       const read = callHooks(AppStackDomains, withReads({ canUpdate: false }), en, { 12: "sdom_2" }).out;
       expect(buttons(read, P.make)).toHaveLength(0);
@@ -1857,7 +1889,7 @@ describe("web addresses", () => {
       expect(h).toContain(P.makeTitle);
       expect(h).toContain(format(P.makeBody, { hostname: "notes2.example.test" }));
       keyedSend.mockResolvedValue({ ok: true, data: { data: [{ ...DOMAIN, isPrimary: false }, { ...SECOND, isPrimary: true }] } });
-      await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+      await (buttons(out, P.make).find((b) => b.type === Button)!.props.onClick as () => Promise<void>)();
       expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "primary:sdom_2", "PATCH", `${BASE}/domains/sdom_2`, {
         redirectToDomainId: null,
         compression: false,
@@ -1878,7 +1910,7 @@ describe("web addresses", () => {
       };
       const { out } = callHooks(AppStackDomains, withReads({ initial: [DOMAIN, kept] }), en, { 12: "sdom_2" });
       keyedSend.mockResolvedValue({ ok: true, data: { data: [DOMAIN, kept] } });
-      await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+      await (buttons(out, P.make).find((b) => b.type === Button)!.props.onClick as () => Promise<void>)();
       expect(keyedSend.mock.calls.at(-1)?.[5]).toEqual({
         redirectToDomainId: null,
         compression: true,
@@ -1891,7 +1923,7 @@ describe("web addresses", () => {
     it("a refusal closes the question and shows its words, with no notice", async () => {
       const { out, sets } = callHooks(AppStackDomains, withReads(), en, { 12: "sdom_2" });
       keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "task_running" });
-      await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+      await (buttons(out, P.make).find((b) => b.type === Button)!.props.onClick as () => Promise<void>)();
       expect(sets).toContainEqual([12, null]);
       expect(sets.filter(([i, v]) => i === 7 && typeof v === "string" && v.includes("notes2.example.test"))).toEqual([]);
       expect(sets.some(([i, v]) => i === 4 && typeof v === "string" && v.length > 0)).toBe(true);
@@ -1924,10 +1956,9 @@ describe("web addresses", () => {
 
     describe("a stopped application takes no change of its main address: none is offered, and the way out is said (#380)", () => {
       /** The buttons of one address's row, by text; the destructive ones are the confirmations inside the dialogs. */
-      const row = (out: unknown, hostname: string) => els(out).find((e) => e.type === "li" && textOf(e).includes(hostname))!;
-      const own = (out: unknown, hostname: string, text: string) => buttons(row(out, hostname), text).filter((b) => b.props.variant === "outline");
-      const makeOf = (out: unknown, hostname: string) =>
-        els(row(out, hostname)).filter((e) => typeof e.props["aria-label"] === "string" && String(e.props["aria-label"]).startsWith("Make "));
+      const row = (out: unknown, hostname: string) => els(out).find((e) => e.type === TableRow && textOf(e.props.children).includes(hostname))!;
+      const own = (out: unknown, hostname: string, text: string) => buttons(row(out, hostname), text).filter((b) => b.type === RowActionsItem);
+      const makeOf = (out: unknown, hostname: string) => own(out, hostname, P.make);
       const MAIN = DOMAIN.hostname;
       const OTHER = "notes2.example.test";
 
@@ -1997,7 +2028,7 @@ describe("web addresses", () => {
         const choose = async (reason: string, status?: string) => {
           const { out, sets } = callHooks(AppStackDomains, withReads({ status }), en, { 12: "sdom_2" });
           refuse(reason);
-          await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+          await (buttons(out, P.make).find((b) => b.type === Button)!.props.onClick as () => Promise<void>)();
           return errorOf(sets);
         };
         // The page was read while the application ran: it was stopped since, and the answer says how to go on.
@@ -2339,7 +2370,11 @@ describe("databases", () => {
     const copies = (tree: unknown) =>
       els(tree)
         .flatMap((e) =>
-          typeof e.type === "function" && e.type.name === "Address" ? els(callHooks(e.type as (p: unknown) => ReactNode, e.props).out) : [],
+          typeof e.type === "function" && e.type.name === "Address"
+            ? els(callHooks(e.type as (p: unknown) => ReactNode, e.props).out)
+            : e.type === Facts
+              ? els((e.props.items as Array<{ value: unknown }>).map((f) => f.value))
+              : [],
         )
         .filter((e) => e.type === CopyValue);
     const bare = { ...LINK.connection, database: null, user: null };
@@ -2453,7 +2488,7 @@ describe("databases", () => {
     const leaving = { ...LINKS, links: [{ ...LINK, state: "removing" as const, connection: null }] };
     const { out } = callHooks(AppStackLinks, props({ initial: leaving }));
     expect(html(out)).toContain(en.apps.links.state.removing);
-    expect(html(out)).toContain(`<p class="text-muted-foreground">${en.apps.links.noAddress}</p>`);
+    expect(html(out)).toContain(`<p class="text-muted">${en.apps.links.noAddress}</p>`);
     expect(rowButtons(out)).toEqual([]);
     expect(html(callHooks(AppStackLinks, props({ initial: leaving }), itMsgs).out, itMsgs)).toContain("Scollegamento in corso");
   });
@@ -2922,7 +2957,10 @@ describe("address options (ADR-0037)", () => {
     const { out, sets } = callHooks(AppStackDomains, props({ initial: rows }));
     const h = html(out);
     for (const text of [o.summary.protected, format(o.summary.paths, { n: 1 }), format(o.summary.redirect, { hostname: "notes.example.test" })]) expect(h).toContain(text);
-    for (const d of rows) expect(h).toContain(`aria-label="${format(o.title, { hostname: d.hostname })}"`);
+    // One menu per address, named after it, and Options is in it.
+    expect(menusOf(out).map((m) => [m.label, m.items.map((i) => i.label).includes(o.open)])).toEqual(
+      rows.map((d) => [format(en.apps.domains.actionsFor, { hostname: d.hostname }), true]),
+    );
     const plain = html(callHooks(AppStackDomains, props()).out);
     for (const text of [o.summary.protected, format(o.summary.paths, { n: 0 }), format(o.summary.redirect, { hostname: "" }).trim()]) expect(plain).not.toContain(text);
 
@@ -3322,12 +3360,13 @@ describe("scheduled tasks", () => {
 
   it("the tasks page shows its section before the history, with a line of its own when the installed version has no tasks", async () => {
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
-    const h = await page();
+    const tree = await pageTree();
+    const h = html(tree);
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
+    expect(h2s(h)).toEqual([s.status, s.components, s.links, s.resources, s.domains, s.data, en.apps.secrets.title, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
-    expect(h).toContain(en.apps.tasks.runNow);
+    expect(menuOf(tree).map((i) => i.label)).toContain(en.apps.tasks.runNow);
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
     expect(h2s(await page())).toContain(s.tasks);
     expect(await page()).toContain(en.apps.tasks.none);
@@ -3752,13 +3791,13 @@ describe("scheduled tasks", () => {
     const shown = (mounted: boolean) => html(callHooks(AppStackTasks, props, m, { 6: "save", 7: RUNS, 9: mounted }).out, m);
     const server = shown(false);
     for (const sentence of sentences("UTC")) expect(server).toContain(sentence);
-    expect(server).toContain(`<time dateTime="${NOW}">${at(NOW, "UTC")}</time>`);
+    expect(server).toContain(`<time dateTime="${NOW}" class="tabular-nums">${at(NOW, "UTC")}</time>`);
     // Not a time without a zone: every date of the panel carries the name of its zone.
-    for (const [, text] of server.matchAll(/<time dateTime="[^"]*">([^<]*)<\/time>/g)) expect(text).toMatch(/\bUTC\b/);
+    for (const [, text] of server.matchAll(/<time dateTime="[^"]*"[^>]*>([^<]*)<\/time>/g)) expect(text).toMatch(/\bUTC\b/);
     // Once mounted, the browser's own zone (the one the test runs in).
     const mounted = shown(true);
     for (const sentence of sentences()) expect(mounted).toContain(sentence);
-    expect(mounted).toContain(`<time dateTime="${NOW}">${at(NOW)}</time>`);
+    expect(mounted).toContain(`<time dateTime="${NOW}" class="tabular-nums">${at(NOW)}</time>`);
   });
 
   it("the schedule form has labelled choices and saves exactly what was chosen; the answered list replaces the rows", async () => {
@@ -3812,7 +3851,7 @@ describe("scheduled tasks", () => {
     expect(h).toContain(en.apps.tasks.status.not_started);
     expect(h).toContain(en.apps.tasks.problem.component_not_running);
     expect(h).toContain(en.apps.tasks.trigger.manual);
-    expect(h).toContain(en.apps.tasks.runs.hide);
+    expect(menusOf(callHooks(AppStackTasks, props, en, { 6: "save", 7: RUNS }).out)[0]!.items.map((i) => i.label)).toContain(en.apps.tasks.runs.hide);
     expect(h).not.toMatch(/exit/i);
     expect(html(callHooks(AppStackTasks, props, en, { 6: "save", 7: [] }).out)).toContain(en.apps.tasks.runs.empty);
     expect(html(callHooks(AppStackTasks, props, en, { 6: "save" }).out)).toContain(en.apps.tasks.runs.loading);
@@ -4038,10 +4077,10 @@ describe("an application's pages", () => {
       [`${UP}/links`]: ok(LINKS),
       [`${UP}/tasks`]: ok({ tasks: [TASK], run: { allowed: true, reason: null } }),
     });
-    expect(h2s(await on(AppStackOverviewPage))).toEqual([s.components, s.links, s.resources]);
+    expect(h2s(await on(AppStackOverviewPage))).toEqual([s.status, s.components, s.links, s.resources]);
     expect(h2s(await on(AppStackLogsPage))).toEqual([s.logs]);
     expect(h2s(await on(AppStackDomainsPage))).toEqual([s.domains]);
-    expect(h2s(await on(AppStackDataPage))).toEqual([s.data, s.backups]);
+    expect(h2s(await on(AppStackDataPage))).toEqual([s.data, en.apps.secrets.title, s.backups]);
     expect(h2s(await on(AppStackTasksPage))).toEqual([s.tasks, s.history]);
     expect(h2s(await on(AppStackSettingsPage))).toEqual([s.settings, s.danger]);
   });
@@ -4131,5 +4170,49 @@ describe("an application's pages", () => {
         expect(t.absolute.startsWith(`${m.apps.pages[keys[i]!]} - `), keys[i]).toBe(true);
       }
     }
+  });
+});
+
+describe("the menus of an application's tables (page group 11b)", () => {
+  const MENU_ITEMS = (tree: unknown, label: RegExp) => menusOf(callHooks(MENU_OWNER(tree, label), ownerProps(tree, label), en).out);
+  const MENU_OWNER = (tree: unknown, label: RegExp) => els(tree).find((e) => MENU_PARTS.includes(e.type) && label.test(String((e.type as { name: string }).name)))!.type as (p: unknown) => ReactNode;
+  const ownerProps = (tree: unknown, label: RegExp) => els(tree).find((e) => MENU_PARTS.includes(e.type) && label.test(String((e.type as { name: string }).name)))!.props;
+  const labels = (menu: { items: Array<{ label: string; separator: boolean; tone: string | undefined }> }) => menu.items.map((i) => (i.separator ? "---" : i.label));
+
+  it("an address offers, by verb, make main, options and check, then a separator and the remove, which is the destructive one and last", async () => {
+    const tree = await pageTree();
+    const menus = MENU_ITEMS(tree, /^AppStackDomains$/);
+    expect(menus).toHaveLength(1);
+    expect(menus[0]!.label).toBe(format(en.apps.domains.actionsFor, { hostname: DOMAIN.hostname }));
+    const d = en.apps.domains;
+    // The only address is the main one: nothing to make main, and its removal is the last item after a separator.
+    expect(labels(menus[0]!)).toEqual([d.options.open, d.check, "---", d.remove]);
+    expect(menus[0]!.items.at(-1)!.tone).toBe("destructive");
+  });
+
+  it("a backup offers its restore, and the label of the menu names the row", async () => {
+    const menus = MENU_ITEMS(await pageTree(), /^AppStackBackups$/);
+    expect(menus.map(labels)).toEqual(BACKUPS.backups.filter((b) => b.restorable).map(() => [en.apps.backups.restore]));
+  });
+
+  it("a connection offers its disconnect, destructive; a private value its replace or set; a task its run, schedule and runs", async () => {
+    const tree = await pageTree();
+    const links = MENU_ITEMS(tree, /^AppStackLinks$/);
+    expect(links.map(labels)).toEqual([[en.apps.links.disconnect]]);
+    expect(links[0]!.items[0]!.tone).toBe("destructive");
+    const secrets = MENU_ITEMS(tree, /^AppStackSecrets$/);
+    expect(secrets.map(labels).flat().sort()).toEqual([...DETAIL.secretParameters.map((s) => (s.isSet ? en.apps.secrets.replace : en.apps.secrets.setNow))].sort());
+    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [{ key: "save", label: "Save now", description: "Writes the data to disk.", componentKey: "cache", schedule: { frequency: "never" }, nextRunAt: null, skipped: null, lastRun: null }], run: { allowed: true, reason: null } }) });
+    const tasks = MENU_ITEMS(await pageTree(), /^AppStackTasks$/);
+    expect(tasks.map(labels)).toEqual([[en.apps.tasks.runNow, en.apps.tasks.schedule.change, en.apps.tasks.runs.show]]);
+  });
+
+  it("the overview has a status panel with the power actions, with their icons; the layout holds the one header", async () => {
+    const h = await page();
+    expect(h2s(h)[0]).toBe(en.apps.detail.section.status);
+    for (const label of [en.apps.actions.stop, en.apps.actions.restart]) expect(h).toMatch(btn(label));
+    expect(h.match(/<h1/g)).toHaveLength(1);
+    const overview = html(await AppStackOverviewPage({ params: Promise.resolve({ stackId: "stk_a1" }) }));
+    expect(overview).not.toContain("<h1");
   });
 });
