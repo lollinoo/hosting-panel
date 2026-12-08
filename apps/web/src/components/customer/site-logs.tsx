@@ -16,7 +16,20 @@ const Refresh = ACTION_ICON.refresh;
  * With a `heading`, the viewer draws it in one row with the reload button, level with it, and a journal's one frame takes it
  * as its title and has no title bar of its own; with several streams each frame keeps its stream's name.
  */
-export function SiteLogs({ url, admin = false, journal = false, heading }: { url: string; admin?: boolean; journal?: boolean; heading?: string }) {
+export function SiteLogs({
+  url,
+  admin = false,
+  journal = false,
+  heading,
+  headingLevel = 3,
+}: {
+  url: string;
+  admin?: boolean;
+  journal?: boolean;
+  heading?: string;
+  /** The level of the heading: 3 under a panel's own title, 2 on a page whose header is the h1. */
+  headingLevel?: 2 | 3;
+}) {
   const m = useMessages();
   const t = admin ? m.admin.logs.viewer : m.site.logs;
   const locale = useLocale();
@@ -87,7 +100,11 @@ export function SiteLogs({ url, admin = false, journal = false, heading }: { url
       </p>
       {heading ? (
         <div className="flex items-center justify-between gap-3">
-          <h3 className="text-body font-medium text-foreground">{heading}</h3>
+          {headingLevel === 2 ? (
+            <h2 className="text-body font-medium text-foreground">{heading}</h2>
+          ) : (
+            <h3 className="text-body font-medium text-foreground">{heading}</h3>
+          )}
           {reload}
         </div>
       ) : (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -10,10 +10,12 @@ import {
   type SiteFileEntryDto,
   type SiteFileListDto,
 } from "@hosting-panel/contracts";
-import { FolderPlus, RefreshCw, Upload } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { ACTION_LINK, Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator } from "@/components/ui/row-actions";
+import { EmptyState, LoadingState } from "@/components/ui/states";
 import { FileEditorDialog } from "@/components/customer/file-editor";
 import {
   DeleteFilesDialog,
@@ -119,6 +121,7 @@ export function FilesListBody({
   onRetry,
   locale,
   rootLabel,
+  rowMenu,
 }: {
   loading: boolean;
   loadError: string | null;
@@ -134,18 +137,13 @@ export function FilesListBody({
   locale: string;
   /** What the root folder is called in the table's caption; the site's own by default. */
   rootLabel?: string;
+  rowMenu?: (entry: SiteFileEntryDto) => ReactNode;
 }) {
   const m = useMessages();
   const hasLoadedRows = entriesFolder === folder && entries.length > 0;
 
   if (loading && !hasLoadedRows) {
-    return (
-      <Card>
-        <CardContent className="py-8 text-sm text-muted-foreground" role="status">
-          {m.site.files.loading}
-        </CardContent>
-      </Card>
-    );
+    return <LoadingState label={m.site.files.loading} />;
   }
 
   if (loadError) {
@@ -153,7 +151,8 @@ export function FilesListBody({
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
           <span>{loadError}</span>
-          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          <Button type="button" variant="outline" onClick={onRetry}>
+            <ACTION_ICON.retry aria-hidden />
             {m.site.files.retry}
           </Button>
         </AlertDescription>
@@ -162,19 +161,13 @@ export function FilesListBody({
   }
 
   if (entries.length === 0) {
-    return (
-      <Card>
-        <CardContent className="py-8 text-sm text-muted-foreground">
-          {m.site.files.empty}
-        </CardContent>
-      </Card>
-    );
+    return <EmptyState title={m.site.files.empty} />;
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {loading ? (
-        <p className="text-xs text-muted-foreground" role="status">
+        <p className="text-caption text-muted" role="status">
           {m.site.files.loading}
         </p>
       ) : null}
@@ -183,19 +176,18 @@ export function FilesListBody({
           <AlertDescription>{m.site.files.truncated}</AlertDescription>
         </Alert>
       ) : null}
-      <Card>
-        <CardContent className="p-0">
-          <FileTable
-            entries={entries}
-            folderName={folder || (rootLabel ?? m.site.files.rootLabel)}
-            selected={selected}
-            onToggle={onToggle}
-            onToggleAll={onToggleAll}
-            onOpen={onOpen}
-            locale={locale}
-          />
-        </CardContent>
-      </Card>
+      <Panel title={folder.split("/").pop() || (rootLabel ?? m.site.files.rootLabel)}>
+        <FileTable
+          entries={entries}
+          folderName={folder || (rootLabel ?? m.site.files.rootLabel)}
+          selected={selected}
+          onToggle={onToggle}
+          onToggleAll={onToggleAll}
+          onOpen={onOpen}
+          locale={locale}
+          rowMenu={rowMenu}
+        />
+      </Panel>
     </div>
   );
 }
@@ -287,6 +279,8 @@ export function FilesPanel({
   const [compressOpen, setCompressOpen] = useState(false);
   const [extractTarget, setExtractTarget] = useState<SiteFileEntryDto | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // The entry a row's own Delete acts on; null when the toolbar's Delete acts on the selection.
+  const [deleteTarget, setDeleteTarget] = useState<SiteFileEntryDto | null>(null);
   const [editingEntry, setEditingEntry] = useState<SiteFileEntryDto | null>(null);
   const [pendingConflicts, setPendingConflicts] = useState<PendingConflicts | null>(null);
 
@@ -585,9 +579,55 @@ export function FilesPanel({
     () => entries.filter((e) => selected.has(e.name)),
     [entries, selected],
   );
-  const singleSelected = selectedEntries.length === 1 ? selectedEntries[0] : null;
-  const { hasProtectedSelected, canDownload, canEdit, canRename, canMove, canCompress, canExtract, canDelete } =
-    fileToolbarFlags({ selected: selectedEntries, archives, busy: Boolean(activeOp) });
+  const { hasProtectedSelected, canMove, canCompress, canDelete } = fileToolbarFlags({ selected: selectedEntries, archives, busy: Boolean(activeOp) });
+
+  /** What can be done to one entry: its own menu, which chooses the entry itself and leaves the selection as it was. */
+  const rowMenu = (entry: SiteFileEntryDto): ReactNode => {
+    const f = fileToolbarFlags({ selected: [entry], archives, busy: Boolean(activeOp) });
+    const items = [
+      f.canDownload && (
+        <RowActionsItem key="download" icon={ACTION_ICON.download} onSelect={() => void triggerDownload(joinPath(folder, entry.name))}>
+          {m.site.files.actions.download}
+        </RowActionsItem>
+      ),
+      f.canEdit && (
+        <RowActionsItem key="edit" icon={ACTION_ICON.edit} onSelect={() => setEditingEntry(entry)}>
+          {m.site.files.actions.edit}
+        </RowActionsItem>
+      ),
+      f.canRename && (
+        <RowActionsItem key="rename" icon={ACTION_ICON.rename} onSelect={() => setRenameTarget(entry)}>
+          {m.site.files.actions.rename}
+        </RowActionsItem>
+      ),
+      f.canExtract && (
+        <RowActionsItem key="extract" icon={ACTION_ICON.extract} onSelect={() => setExtractTarget(entry)}>
+          {m.site.files.actions.extract}
+        </RowActionsItem>
+      ),
+    ].filter(Boolean);
+    const remove = f.canDelete && (
+      <RowActionsItem
+        key="delete"
+        icon={ACTION_ICON.delete}
+        tone="destructive"
+        onSelect={() => {
+          setDeleteTarget(entry);
+          setDeleteOpen(true);
+        }}
+      >
+        {m.site.files.actions.delete}
+      </RowActionsItem>
+    );
+    if (items.length === 0 && !remove) return null;
+    return (
+      <RowActions label={format(m.site.files.list.actionsFor, { name: entry.name })}>
+        {items}
+        {items.length > 0 && remove ? <RowActionsSeparator /> : null}
+        {remove}
+      </RowActions>
+    );
+  };
 
   // With `keys` the action (its subpath) keeps its Idempotency-Key until an answer ends it, so a retry replays.
   async function postJson<T = unknown>(
@@ -693,105 +733,33 @@ export function FilesPanel({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <FileBreadcrumb path={folder} onOpen={navigateTo} headingRef={breadcrumbRef} rootLabel={rootLabel} />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={refresh}
-          aria-label={m.site.logs.refresh}
-        >
-          <RefreshCw className="size-4" aria-hidden="true" />
+        <Button type="button" variant="ghost" size="icon" onClick={refresh} aria-label={m.site.logs.reload}>
+          <ACTION_ICON.refresh aria-hidden />
         </Button>
       </div>
 
-      <div
-        role="toolbar"
-        aria-label={m.site.files.actions.toolbar}
-        className="flex flex-wrap items-center gap-2"
-      >
-        <Button
-          ref={firstToolbarBtnRef}
-          type="button"
-          size="sm"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <Upload className="mr-1.5 size-4" aria-hidden="true" />
+      <div role="toolbar" aria-label={m.site.files.actions.toolbar} className="flex flex-wrap items-center gap-2">
+        <Button ref={firstToolbarBtnRef} type="button" onClick={() => fileInputRef.current?.click()}>
+          <ACTION_ICON.upload aria-hidden />
           {m.site.files.actions.upload}
         </Button>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setNewFolderOpen(true)}
-        >
-          <FolderPlus className="mr-1.5 size-4" aria-hidden="true" />
+        <Button type="button" variant="outline" onClick={() => setNewFolderOpen(true)}>
+          <ACTION_ICON.add aria-hidden />
           {m.site.files.actions.newFolder}
         </Button>
 
-        {canDownload ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => singleSelected && void triggerDownload(joinPath(folder, singleSelected.name))}
-          >
-            {m.site.files.actions.download}
-          </Button>
-        ) : null}
-
-        {canEdit ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => singleSelected && setEditingEntry(singleSelected)}
-          >
-            {m.site.files.actions.edit}
-          </Button>
-        ) : null}
-
-        {canRename ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => singleSelected && setRenameTarget(singleSelected)}
-          >
-            {m.site.files.actions.rename}
-          </Button>
-        ) : null}
-
         {canMove ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setMoveOpen(true)}
-          >
+          <Button type="button" variant="outline" onClick={() => setMoveOpen(true)}>
+            <ACTION_ICON.move aria-hidden />
             {m.site.files.actions.move}
           </Button>
         ) : null}
 
         {canCompress ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setCompressOpen(true)}
-          >
+          <Button type="button" variant="outline" onClick={() => setCompressOpen(true)}>
+            <ACTION_ICON.compress aria-hidden />
             {m.site.files.actions.compress}
-          </Button>
-        ) : null}
-
-        {canExtract ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => singleSelected && setExtractTarget(singleSelected)}
-          >
-            {m.site.files.actions.extract}
           </Button>
         ) : null}
 
@@ -799,22 +767,20 @@ export function FilesPanel({
           <Button
             type="button"
             variant="destructive"
-            size="sm"
-            onClick={() => setDeleteOpen(true)}
+            onClick={() => {
+              setDeleteTarget(null);
+              setDeleteOpen(true);
+            }}
           >
+            <ACTION_ICON.delete aria-hidden />
             {m.site.files.actions.delete}
           </Button>
         ) : null}
 
         {selected.size > 0 ? (
-          <div className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
+          <div className="ml-auto flex items-center gap-2 text-body text-muted">
             <span>{selectedCountText(m, selected.size)}</span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setSelected(new Set())}
-            >
+            <Button type="button" variant="ghost" onClick={() => setSelected(new Set())}>
               {m.site.files.actions.clear}
             </Button>
           </div>
@@ -822,7 +788,7 @@ export function FilesPanel({
       </div>
 
       {hasProtectedSelected ? (
-        <p className="text-sm text-muted-foreground">{m.site.files.actions.protectedHint}</p>
+        <p className="text-caption text-muted">{m.site.files.actions.protectedHint}</p>
       ) : null}
 
       {dragging ? (
@@ -845,7 +811,7 @@ export function FilesPanel({
         <Alert role="status">
           <AlertDescription className="flex items-center justify-between gap-2">
             <span>{notice}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setNotice(null)}>
+            <Button type="button" variant="ghost" onClick={() => setNotice(null)}>
               {m.site.files.upload.dismiss}
             </Button>
           </AlertDescription>
@@ -856,7 +822,7 @@ export function FilesPanel({
         <Alert variant="destructive">
           <AlertDescription className="flex items-center justify-between gap-2">
             <span>{actionError}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setActionError(null)}>
+            <Button type="button" variant="ghost" onClick={() => setActionError(null)}>
               {m.site.files.upload.dismiss}
             </Button>
           </AlertDescription>
@@ -894,13 +860,14 @@ export function FilesPanel({
         onRetry={refresh}
         locale={locale}
         rootLabel={rootLabel}
+        rowMenu={rowMenu}
       />
 
       {siteId && (
         <div className="pt-1">
           <Link
             href={`/sites/${siteId}/files/sftp`}
-            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+            className={ACTION_LINK}
           >
             {m.site.files.sftpLink}
           </Link>
@@ -1051,14 +1018,15 @@ export function FilesPanel({
       <DeleteFilesDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        items={selectedEntries}
+        items={deleteTarget ? [deleteTarget] : selectedEntries}
         onAfterDelete={() => requestAnimationFrame(() => firstToolbarBtnRef.current?.focus())}
         onConfirm={async () => {
           const result = await postJson("files/delete", {
-            paths: selectedEntries.map((e) => joinPath(folder, e.name)),
+            paths: (deleteTarget ? [deleteTarget] : selectedEntries).map((e) => joinPath(folder, e.name)),
           });
           if (!result.ok) return result.error;
-          setSelected(new Set());
+          // A row's own delete leaves the rest of the selection as it was.
+          setSelected(deleteTarget ? new Set([...selected].filter((n) => n !== deleteTarget.name)) : new Set());
           refresh();
           return null;
         }}

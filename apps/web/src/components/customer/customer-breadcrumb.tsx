@@ -42,7 +42,10 @@ export function customerCrumbs(m: Messages, pathname: string, params: { siteId?:
   if (params.stackId !== undefined) {
     const id = params.stackId;
     const app = apps.find((a) => a.kind === "stack" && a.id === id);
-    return [list(false), ...(app ? [crumb(app.name, appHref("stack", id), pathname)] : [])];
+    const home = appHref("stack", id);
+    const segment = pathname.startsWith(`${home}/`) ? pathname.slice(home.length + 1).split("/")[0] : undefined;
+    const key = segment !== undefined && segment !== "overview" && Object.hasOwn(m.apps.pages, segment) ? (segment as keyof Messages["apps"]["pages"]) : null;
+    return [list(false), ...(app ? [crumb(app.name, home, pathname)] : []), ...(key ? [crumb(m.apps.pages[key], `${home}/${key}`, pathname)] : [])];
   }
 
   return [list(pathname === "/apps" || pathname === "/sites")];

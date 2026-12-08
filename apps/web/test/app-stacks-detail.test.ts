@@ -1,3 +1,4 @@
+import { inOneRequest } from "./request-cache";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -26,6 +27,7 @@ const fetchUpstream = vi.hoisted(() => vi.fn());
 const keyedSend = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -60,7 +62,14 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
+import AppStackLayout from "@/app/(customer)/apps/[stackId]/layout";
+import AppStackOverviewPage, { generateMetadata as overviewTitle } from "@/app/(customer)/apps/[stackId]/page";
+import AppStackLogsPage, { generateMetadata as logsTitle } from "@/app/(customer)/apps/[stackId]/logs/page";
+import AppStackDomainsPage, { generateMetadata as domainsTitle } from "@/app/(customer)/apps/[stackId]/domains/page";
+import AppStackDataPage, { generateMetadata as dataTitle } from "@/app/(customer)/apps/[stackId]/data/page";
+import AppStackTasksPage, { generateMetadata as tasksTitle } from "@/app/(customer)/apps/[stackId]/tasks/page";
+import AppStackSettingsPage, { generateMetadata as settingsTitle } from "@/app/(customer)/apps/[stackId]/settings/page";
 import {
   AppStackComponents,
   AppStackData,
@@ -78,6 +87,7 @@ import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
 import { CopyValue } from "@/components/app-stacks/copy-value";
 import { RoutePasswordSuggest } from "@/components/app-stacks/route-password-suggest";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
+import { AppStackOperation } from "@/components/app-stacks/app-stack-operation";
 import { AppStackTasks, appStackTaskScheduleOf, appStackTaskScheduleText } from "@/components/app-stacks/app-stack-tasks";
 import { formatTime } from "@/components/shared/local-time";
 
@@ -311,7 +321,7 @@ describe("detail page", () => {
     mockData.getCustomerContext.mockResolvedValue(context({ loadError: true, orgId: null, capabilities: null }));
     const h = await page();
     expect(h).toContain(en.shell.loadErrorTitle);
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     expect(reads()).toEqual([]);
   });
 
@@ -536,13 +546,14 @@ describe("detail page", () => {
 
   it("reads the application, its history, its addresses, its backups and its databases and renders every section in order", async () => {
     const h = await page();
-    expect(reads()).toEqual([UP, `${UP}/deployments?limit=20`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/tasks`]);
+    // The application once for every page; the links for the overview and the data page, which both show them.
+    expect(reads()).toEqual([UP, `${UP}/links`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/deployments?limit=20`, `${UP}/tasks`]);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
     expect(h).toContain(en.apps.status.degraded);
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
     expect(h).toContain(format(en.apps.detail.releaseLine, { n: 3 }));
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.logs, s.settings, s.links, s.domains, s.data, s.backups, s.resources, s.history, s.danger]);
+    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
     expect(h).toContain("orders-db");
     for (const id of [...h.matchAll(/aria-labelledby="([^"]+)"/g)].map((x) => x[1])) expect(h).toContain(`id="${id}"`);
     // the backups section: its explanation once, the button, one row with a restore button, no address of a route
@@ -644,7 +655,7 @@ describe("detail page", () => {
   it("a failed history, address, backup or database read shows the section error and the page still renders", async () => {
     answer({ [UP]: ok(DETAIL) });
     const h = await page();
-    expect(h.split(en.apps.detail.sectionError)).toHaveLength(5);
+    expect(h.split(en.apps.detail.sectionError)).toHaveLength(6);
     expect(h2s(h)).toContain(en.apps.detail.section.links);
     expect(h).not.toContain(en.apps.backups.create);
     expect(h).toContain(en.apps.detail.section.danger);
@@ -1325,7 +1336,7 @@ describe("logs", () => {
     expect(h.split(note)).toHaveLength(2);
     // each line is still the short date and the medium time, with no zone name of its own
     const own = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }).format(new Date(NOW));
-    expect(h).toContain(`<time dateTime="${NOW}">${own}</time>`);
+    expect(h).toContain(`<time dateTime="${NOW}" class="text-term-dim">${own}</time>`);
     expect(h.split(`${own} ${zone}`)).toHaveLength(1);
     // no line, or no line with a time: nothing to say about a zone
     expect(html(callHooks(AppStackLogs, props, m, { 1: [] }).out, m)).not.toContain(note);
@@ -1358,11 +1369,11 @@ describe("logs", () => {
     const h = html(callHooks(AppStackLogs, props, en, { 1: lines }).out);
     expect(h).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(h).not.toContain("<script>");
-    expect(h).toContain(`<span>${en.apps.logs.stream.stderr}</span>`);
-    expect(h).toContain(`<time dateTime="${NOW}">`);
+    expect(h).toContain(`<span class="text-term-dim">${en.apps.logs.stream.stderr}</span>`);
+    expect(h).toContain(`<time dateTime="${NOW}"`);
     expect(h).toMatch(/<label[^>]*for="app-logs-component"/);
     expect(h).toMatch(/<select[^>]*id="app-logs-component"/);
-    expect(h).toContain(en.apps.logs.refresh);
+    expect(h).toContain(en.apps.logs.reload);
     expect(html(callHooks(AppStackLogs, props, en, { 1: [] }).out)).toContain(en.apps.logs.empty);
   });
 
@@ -2611,8 +2622,8 @@ describe("databases", () => {
       answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok({ ...LINKS, links: [] }) });
       expect(await page(), m.apps.detail.section.backups).not.toContain(NOTE[l]);
     }
-    // The links were read already for their own section: the page asks nothing more for this.
-    expect(reads().filter((p) => p.endsWith("/links"))).toHaveLength(reads().filter((p) => p === UP).length);
+    // The links are read for their own section (the overview) and for this one (the data page): a page asks nothing more.
+    expect(reads().filter((p) => p.endsWith("/links"))).toHaveLength(2 * reads().filter((p) => p === UP).length);
   });
 
   it("the private values and the backups are told what the application is, even when its links could not be read (#179, #192)", async () => {
@@ -3309,16 +3320,17 @@ describe("scheduled tasks", () => {
     return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(d);
   };
 
-  it("the page shows the section after the logs only when the installed version has tasks", async () => {
+  it("the tasks page shows its section before the history, with a line of its own when the installed version has no tasks", async () => {
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
     const h = await page();
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.components, s.logs, s.tasks, s.settings, s.links, s.domains, s.data, s.backups, s.resources, s.history, s.danger]);
+    expect(h2s(h)).toEqual([s.components, s.links, s.resources, s.domains, s.data, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
     expect(h).toContain(en.apps.tasks.runNow);
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
-    expect(h2s(await page())).not.toContain(s.tasks);
+    expect(h2s(await page())).toContain(s.tasks);
+    expect(await page()).toContain(en.apps.tasks.none);
   });
 
   it("the page tells each panel what the caller may do, from the detail: update for the values, the databases and the addresses, control for the tasks (#217)", async () => {
@@ -3946,6 +3958,41 @@ describe("scheduled tasks", () => {
     expect(itMsgs.apps.tasks.runs.notKept.split(". ")).toHaveLength(3);
   });
 
+  it("a failed operation's panel links to the Tasks page, and stays in view on the page it failed on until another page or operation", () => {
+    const failed = { id: "op_9", kind: "stack.deploy", status: "failed", steps: [{ id: "st_1", key: "pull", status: "failed" }] };
+    const tasksHref = "/apps/stk_a1/tasks";
+    const panel = (el: unknown) => {
+      const p = (el as ReactElement<Parameters<typeof AppStackProgress>[0]>).props;
+      return html(callHooks(AppStackProgress, p, en).out);
+    };
+    // The link, on a panel that has the failure.
+    const frozenProps = { orgId: ORG, operationId: "op_9", tasksHref, frozen: failed } as never;
+    const shown = html(callHooks(AppStackProgress, frozenProps, en).out);
+    expect(shown).toContain(en.apps.progress.failed);
+    expect(shown).toContain(`href="${tasksHref}"`);
+    expect(shown).toContain(en.apps.progress.openTasks);
+    // After the refresh no operation is open: the failure is still shown on the same address, for this application only.
+    const props = { orgId: ORG, stackId: "stk_a1", operationId: null, tasksHref };
+    const kept = { operation: failed, pathname: "/apps/stk_a1", stackId: "stk_a1" };
+    const stay = callHooks(AppStackOperation, props, en, { 0: kept }).out;
+    expect(panel(stay)).toContain(`href="${tasksHref}"`);
+    expect(callHooks(AppStackOperation, props, en, { 0: { ...kept, pathname: "/apps/stk_a1/data" } }).out).toBeNull();
+    expect(callHooks(AppStackOperation, props, en, { 0: { ...kept, stackId: "stk_b2" } }).out).toBeNull();
+    expect(callHooks(AppStackOperation, props, en, { 0: null }).out).toBeNull();
+    // Leaving the page drops the failure, so going to another page and back does not show it again.
+    const left = callHooks(AppStackOperation, props, en, { 0: { ...kept, pathname: "/apps/stk_a1/settings" } });
+    const clear = left.sets.length === 0 ? (left.effects[1]!(), left.sets) : left.sets;
+    expect(clear).toHaveLength(1);
+    const update = clear[0]![1] as (f: typeof kept | null) => typeof kept | null;
+    expect(update({ ...kept, pathname: "/apps/stk_a1/settings" })).toBeNull();
+    expect(update(kept)).toEqual(kept);
+    // A new operation takes over, and forgets the old failure.
+    const next = callHooks(AppStackOperation, { ...props, operationId: "op_10" }, en, { 0: kept });
+    expect((next.out as ReactElement<{ operationId: string }>).props.operationId).toBe("op_10");
+    next.effects[0]!();
+    expect(next.sets).toContainEqual([0, null]);
+  });
+
   it("a task that is running is followed on the page with its own words", () => {
     const operation = { id: "op_9", kind: "stack.task", status: "failed", steps: [{ id: "st_1", key: "run", status: "failed" }] };
     const h = html(callHooks(AppStackProgress, { orgId: ORG, operationId: "op_9" }, en, { 0: operation, 1: "done" }).out);
@@ -3971,6 +4018,118 @@ describe("scheduled tasks", () => {
       expect(html(callHooks(AppStackProgress, { orgId: ORG, operationId: "op_9" }, m, { 0: other, 1: "done" }).out, m)).toContain(
         m.apps.progress[usual],
       );
+    }
+  });
+});
+
+describe("an application's pages", () => {
+  const params = { params: Promise.resolve({ stackId: "stk_a1" }) };
+  const on = async (render: (p: typeof params) => Promise<ReactNode>) => html(await render(params), loc.value === "en" ? en : itMsgs);
+  const s = en.apps.detail.section;
+  const TASK: AppStackTaskDto = { key: "count", label: "Count the notes", description: "", componentKey: "web", schedule: { frequency: "never" }, nextRunAt: null, skipped: null, lastRun: null };
+
+  it("each page holds its own sections, and no other", async () => {
+    answer({
+      [UP]: ok(DETAIL),
+      [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
+      [`${UP}/domains`]: ok([DOMAIN]),
+      [`${UP}/backups`]: ok(BACKUPS),
+      [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: null, canChange: true }),
+      [`${UP}/links`]: ok(LINKS),
+      [`${UP}/tasks`]: ok({ tasks: [TASK], run: { allowed: true, reason: null } }),
+    });
+    expect(h2s(await on(AppStackOverviewPage))).toEqual([s.components, s.links, s.resources]);
+    expect(h2s(await on(AppStackLogsPage))).toEqual([s.logs]);
+    expect(h2s(await on(AppStackDomainsPage))).toEqual([s.domains]);
+    expect(h2s(await on(AppStackDataPage))).toEqual([s.data, s.backups]);
+    expect(h2s(await on(AppStackTasksPage))).toEqual([s.tasks, s.history]);
+    expect(h2s(await on(AppStackSettingsPage))).toEqual([s.settings, s.danger]);
+  });
+
+  it("a page reads only what it shows", async () => {
+    await on(AppStackLogsPage);
+    expect(reads()).toEqual([UP]);
+    fetchUpstream.mockClear();
+    await on(AppStackSettingsPage);
+    expect(reads()).toEqual([UP]);
+    fetchUpstream.mockClear();
+    await on(AppStackDomainsPage);
+    expect(reads()).toEqual([UP, `${UP}/domains`]);
+  });
+
+  it("the layout names the application and its status on every page, and answers for a missing or unavailable one", async () => {
+    const framed = html(await AppStackLayout({ ...params, children: createElement("p", null, "inside") }));
+    expect(framed).toMatch(/<h1[^>]*>team-notes<\/h1>/);
+    expect(framed).toContain(en.apps.status.degraded);
+    expect(framed).toContain("inside");
+    await expect(AppStackLayout({ params: Promise.resolve({ stackId: "stk_zzz" }), children: null })).rejects.toThrow("NEXT_NOT_FOUND");
+    mockData.getCustomerContext.mockResolvedValue(context({ capabilities: {} }));
+    const off = html(await AppStackLayout({ ...params, children: createElement("p", null, "inside") }));
+    expect(off).toContain(en.apps.unavailable.off);
+    expect(off).not.toContain("inside");
+    expect(await AppStackLogsPage(params)).toBeNull();
+  });
+
+  // One page through the layout, as a visit shows it: never the six together, which would put the overview beside every page.
+  const through = (page: (p: typeof params) => Promise<ReactNode>) =>
+    inOneRequest(async () => html(await AppStackLayout({ ...params, children: await page(params) }), en));
+  const ALL = {
+    [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
+    [`${UP}/domains`]: ok([DOMAIN]),
+    [`${UP}/backups`]: ok(BACKUPS),
+    [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: null, canChange: true }),
+    [`${UP}/links`]: ok(LINKS),
+    [`${UP}/tasks`]: ok({ tasks: [TASK], run: { allowed: true, reason: null } }),
+  };
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  it("an operation started on any page is followed there: the progress panel is the layout's, once per page", async () => {
+    answer({ [UP]: ok({ ...DETAIL, status: "running", activeOperationId: "op_1" }), ...ALL, [`${UP}/deployments?limit=20`]: ok([]) });
+    const title = en.apps.progress.title.deploy;
+    for (const page of [AppStackOverviewPage, AppStackDataPage, AppStackTasksPage, AppStackLogsPage, AppStackDomainsPage, AppStackSettingsPage]) {
+      expect(count(await through(page), `>${title}<`), page.name).toBe(1);
+    }
+    answer({ [UP]: ok(DETAIL), ...ALL });
+    expect(await through(AppStackDataPage)).not.toContain(`>${title}<`);
+  });
+
+  it("the state alerts are told on every page, between the heading and the progress", async () => {
+    answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true, platformWork: "backups_cleanup", activeOperationId: "op_1" }), ...ALL });
+    const page = await through(AppStackDataPage);
+    const at = [en.apps.status.unknown + "</", en.apps.detail.unknownBody, en.apps.detail.platformWork.backups_cleanup, `>${en.apps.progress.title.deploy}<`].map((t) => page.indexOf(t));
+    expect(at.every((i) => i > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(page.indexOf("</h1>")).toBeLessThan(at[0]!);
+    expect(count(await through(AppStackOverviewPage), en.apps.detail.platformWork.backups_cleanup)).toBe(1);
+    answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true }), ...ALL });
+    expect(await through(AppStackTasksPage)).toContain(en.apps.detail.unconfirmedBody);
+  });
+
+  it("the tasks page says so when there is no task, and when the tasks could not be read", async () => {
+    answer({ [UP]: ok(DETAIL), ...ALL, [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
+    const none = await through(AppStackTasksPage);
+    expect(none).toContain(en.apps.tasks.none);
+    expect(none).toContain(`>${s.tasks}<`);
+    answer({ [UP]: ok(DETAIL), ...ALL, [`${UP}/tasks`]: fail(500, "INTERNAL") });
+    expect(await through(AppStackTasksPage)).toContain(en.apps.detail.sectionError);
+  });
+
+  it("the logs page, with no component to read from, says so in one sentence", async () => {
+    answer({ [UP]: ok({ ...DETAIL, components: [] }), ...ALL });
+    const page = await through(AppStackLogsPage);
+    expect(page).toContain(en.apps.logs.noComponents);
+    expect(page).not.toContain("<select");
+  });
+
+  it("each page's tab is titled with the page's own name, in the language in force", async () => {
+    const titles = [overviewTitle, logsTitle, domainsTitle, dataTitle, tasksTitle, settingsTitle];
+    const keys = ["overview", "logs", "domains", "data", "tasks", "settings"] as const;
+    for (const [l, m] of [["en", en], ["it", itMsgs]] as const) {
+      loc.value = l;
+      for (const [i, title] of titles.entries()) {
+        const t = (await title()).title as { absolute: string };
+        expect(t.absolute.startsWith(`${m.apps.pages[keys[i]!]} - `), keys[i]).toBe(true);
+      }
     }
   });
 });

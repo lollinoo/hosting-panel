@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { UpdateOrganizationAppStackLimitInputSchema } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import type { SiteLimitCustomer } from "@/components/admin/customer-site-limits";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -30,25 +31,50 @@ export function parseAppStackLimit(input: string, unlimited: boolean): number | 
   return parsed.success ? parsed.data.maxAppStacks : "invalid";
 }
 
-/** One customer's multi-service applications against their limit, with the editor of the limit. */
-export function CustomerAppLimit({ customer, csrfToken }: { customer: SiteLimitCustomer; csrfToken: string }) {
+/** One customer's multi-service applications against their limit. */
+export function CustomerAppUsage({ customer }: { customer: SiteLimitCustomer }) {
+  const t = useMessages().admin.sites.customers;
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <span>{appStackUsageText(t, customer.appStackCount, customer.maxAppStacks)}</span>
+      {customer.maxAppStacks !== null && customer.appStackCount >= customer.maxAppStacks && <Badge variant="warning">{t.full}</Badge>}
+    </div>
+  );
+}
+
+/** The editor of one customer's limit of multi-service applications, controlled by the caller: an item of the customer's row menu opens it. */
+export function CustomerAppLimitDialog({
+  customer,
+  csrfToken,
+  open,
+  onClose,
+  keys: parentKeys,
+}: {
+  customer: SiteLimitCustomer;
+  csrfToken: string;
+  open: boolean;
+  onClose: () => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
+}) {
   const m = useMessages();
   const t = m.admin.sites.customers;
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
-  const [open, setOpen] = useState(false);
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
   const [unlimited, setUnlimited] = useState(customer.maxAppStacks === null);
   const [value, setValue] = useState(customer.maxAppStacks === null ? "" : String(customer.maxAppStacks));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const parsed = open ? parseAppStackLimit(value, unlimited) : null;
 
-  function edit() {
-    setOpen(true);
+  // Each opening starts from the stored limit.
+  useEffect(() => {
+    if (!open) return;
     setUnlimited(customer.maxAppStacks === null);
     setValue(customer.maxAppStacks === null ? "" : String(customer.maxAppStacks));
     setError(null);
-  }
+  }, [open, customer.maxAppStacks]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -60,22 +86,14 @@ export function CustomerAppLimit({ customer, csrfToken }: { customer: SiteLimitC
     const sent = await keyedSend(keys.current, csrfToken, `app-limit:${orgId}`, "PATCH", `/api/admin/organizations/${orgId}/app-stack-limit`, { maxAppStacks });
     setBusy(false);
     if (!sent.ok) return setError(errorMessage(m, sent.code));
-    setOpen(false);
+    onClose();
     router.refresh();
   }
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
-        <span>{appStackUsageText(t, customer.appStackCount, customer.maxAppStacks)}</span>
-        {customer.maxAppStacks !== null && customer.appStackCount >= customer.maxAppStacks && <Badge variant="warning">{t.full}</Badge>}
-        <Button size="sm" variant="outline" aria-label={format(t.appEditAria, { name: customer.name })} onClick={edit}>
-          {t.edit}
-        </Button>
-      </div>
-
-      <Dialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
-        <DialogContent>
+      <Dialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <form onSubmit={save} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{format(t.appEditTitle, { name: customer.name })}</DialogTitle>
@@ -97,7 +115,7 @@ export function CustomerAppLimit({ customer, csrfToken }: { customer: SiteLimitC
                 onChange={(e) => setValue(e.target.value)}
               />
               {typeof parsed === "number" && parsed < customer.appStackCount && (
-                <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                <p role="status" className="text-sm text-warn">
                   {format(customer.appStackCount === 1 ? t.appBelowUsageOne : t.appBelowUsage, {
                     name: customer.name,
                     used: customer.appStackCount,
@@ -112,7 +130,7 @@ export function CustomerAppLimit({ customer, csrfToken }: { customer: SiteLimitC
               </Alert>
             )}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+              <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
                 {t.cancel}
               </Button>
               <Button type="submit" disabled={busy}>

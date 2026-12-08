@@ -30,6 +30,8 @@ vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
 import { PATCH as setChallenge } from "@/app/api/admin/sites/[siteId]/domains/[domainId]/route";
 import * as customerDomainRoute from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/route";
 import { DomainsPanel } from "@/components/customer/domains-panel";
+import { certificateDialogs } from "./certificate-dialog";
+import { els } from "./hook-runtime";
 import { domainView } from "@/lib/domain-view";
 import AdminSiteDomainsPage from "@/app/admin/sites/[siteId]/domains/page";
 
@@ -103,7 +105,7 @@ const initial: SiteDomainsDto = {
 describe("domain challenge UI", () => {
   it("customer panel shows the method read-only", () => {
     for (const m of [en, itMsgs]) {
-      const html = un(renderToStaticMarkup(wrap(m, createElement(DomainsPanel, { basePath: "/b", csrfToken: "c", initial }))));
+      const html = un(certificateDialogs({ basePath: "/b", csrfToken: "c", initial, tls: { certificates: [], manualAvailable: true } }, m === en ? "en" : "it") ?? "");
       expect(html).not.toContain("<select");
       expect(html).toContain(m.site.domains.challenge["http-01"]);
       expect(html).toContain(m.site.domains.challenge["dns-01"]);
@@ -114,7 +116,9 @@ describe("domain challenge UI", () => {
   it("admin panel offers both methods", () => {
     const render = (dnsAvailable: boolean, domains = initial.domains) =>
       un(renderToStaticMarkup(wrap(en, createElement(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: { ...initial, domains }, challenge: { dnsAvailable } }))));
-    const on = render(true);
+    const inDialog = (dnsAvailable: boolean, domains = initial.domains) =>
+      un(certificateDialogs({ basePath: "/b", csrfToken: "c", initial: { ...initial, domains }, challenge: { dnsAvailable } }) ?? "");
+    const on = inDialog(true);
     expect(on).toContain("<select");
     expect(on).toContain(en.admin.sites.challenge.label);
     expect(on).toContain(`<option value="http-01">${en.admin.sites.challenge["http-01"]}</option>`);
@@ -122,9 +126,10 @@ describe("domain challenge UI", () => {
     expect(on).not.toContain(en.admin.sites.challenge.noProvider);
     expect(on).not.toContain(en.site.domains.challenge["http-01"]);
 
-    const off = render(false, [dom({ hostname: "hotel.it" })]);
+    const offDomains = [dom({ hostname: "hotel.it" })];
+    const off = inDialog(false, offDomains);
     expect(off).toContain(`<option value="dns-01" disabled="">${en.admin.sites.challenge["dns-01"]}</option>`);
-    expect(off.split(en.admin.sites.challenge.noProvider).length - 1).toBe(1);
+    expect(render(false, offDomains).split(en.admin.sites.challenge.noProvider).length - 1).toBe(1); // the page's note, once
   });
 
   it("customer page never passes challenge", () => {
@@ -136,16 +141,21 @@ describe("domain challenge UI", () => {
 describe("admin domains page", () => {
   const page = async (dns: unknown) => {
     dnsProvider.mockResolvedValue(dns);
-    return un(renderToStaticMarkup(wrap(en, await AdminSiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) }))));
+    const el = await AdminSiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
+    const panel = els(el).find((e) => e.type === DomainsPanel)!;
+    return {
+      page: un(renderToStaticMarkup(wrap(en, el))),
+      dialog: un(certificateDialogs(panel.props as Parameters<typeof certificateDialogs>[0]) ?? ""),
+    };
   };
 
   it("a failed provider read shows the load error, not the missing provider", async () => {
-    const down = await page(null);
+    const { page: down, dialog } = await page(null);
     expect(down).toContain(en.errors.generic);
     expect(down).not.toContain(en.admin.sites.challenge.noProvider);
-    expect(down).toContain(`<option value="dns-01">${en.admin.sites.challenge["dns-01"]}</option>`);
+    expect(dialog).toContain(`<option value="dns-01">${en.admin.sites.challenge["dns-01"]}</option>`);
 
-    const none = await page({ provider: null, fieldsSet: [], updatedAt: null, ready: null });
+    const { page: none } = await page({ provider: null, fieldsSet: [], updatedAt: null, ready: null });
     expect(none).toContain(en.admin.sites.challenge.noProvider);
     expect(none).not.toContain(en.errors.generic);
   });

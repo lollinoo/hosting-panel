@@ -10,6 +10,7 @@ import type { MeDto } from "@hosting-panel/contracts";
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => session.current,
   getSessionFromRequest: async () => session.current,
@@ -44,7 +45,7 @@ import AppsNotFound from "@/app/(customer)/apps/not-found";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
 import * as stacksRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/route";
 import * as stackRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/route";
 import * as actionRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/[action]/route";
@@ -144,7 +145,7 @@ beforeEach(() => {
 });
 
 describe("every application page × {flag off, support visit, flag on}", () => {
-  describe.each(customerPages)("$name", ({ run, first }) => {
+  describe.each(customerPages)("$name", ({ name, run, first }) => {
     it.each([
       ["flag absent", { applicationStacksAvailable: undefined }],
       ["flag false", { applicationStacksAvailable: false }],
@@ -154,11 +155,10 @@ describe("every application page × {flag off, support visit, flag on}", () => {
     ])("customer, %s → the «off» notice and no application is read", async (_label, caps) => {
       upstream(meOf({ platformCapabilities: caps }));
       const h = html(await run());
-      expect(h).toContain(en.apps.unavailable.title);
       expect(h).toContain(en.apps.unavailable.off);
       expect(h).not.toContain(en.apps.unavailable.support);
       expect(h).toContain('role="status"');
-      expect(h).toContain('href="/apps"');
+      expect(h).toMatch(new RegExp(`<h1[^>]*>${name.startsWith("/apps/new") ? en.apps.catalog.title : en.apps.nav}</h1>`));
       expect(appReads()).toEqual([]);
       expect(nonMe()).toEqual([]);
     });
@@ -167,7 +167,7 @@ describe("every application page × {flag off, support visit, flag on}", () => {
       fetchUpstream.mockImplementation(async () => fail(500, "INTERNAL_ERROR"));
       const h = html(await run());
       // without capabilities the gate closes first: the page is a notice or a load error, never application data
-      expect(h.includes(en.apps.unavailable.title) || h.includes(en.shell.loadErrorTitle)).toBe(true);
+      expect(h.includes(en.apps.unavailable.off) || h.includes(en.shell.loadErrorTitle)).toBe(true);
       expect(h).not.toContain(en.apps.unavailable.support);
       expect(nonMe()).toEqual([]);
     });
@@ -176,7 +176,6 @@ describe("every application page × {flag off, support visit, flag on}", () => {
       session.current = sessionOf({ isServerAdmin: true, activeConsole: "admin" });
       upstream(meOf({ memberships: [], supportAccess: visit }));
       const h = html(await run());
-      expect(h).toContain(en.apps.unavailable.title);
       expect(h).toContain(en.apps.unavailable.support);
       expect(h).not.toContain(en.apps.unavailable.off);
       expect(appReads()).toEqual([]);
@@ -269,7 +268,7 @@ describe("/apps: the one list is never gated; stacks are read only with the flag
   it.each(FLAG_OFF)("customer, %s → the list without a notice, only the member's site reads", async (_label, caps) => {
     upstream(meOf({ platformCapabilities: caps }), { [SITES]: ok([]) });
     const h = html(await AppsPage());
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     expect(h).toContain(en.apps.list.title);
     expect(appReads()).toEqual([]);
     expect(nonMe().sort()).toEqual([ADDRESSES, SITES]);
@@ -279,7 +278,7 @@ describe("/apps: the one list is never gated; stacks are read only with the flag
     session.current = sessionOf({ isServerAdmin: true, activeConsole });
     upstream(meOf({ memberships: [{ organizationId: ORG_B }], supportAccess: visit }), { [SITES]: ok([]) });
     const h = html(await AppsPage());
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     expect(appReads()).toEqual([]);
     expect(nonMe().sort()).toEqual([ADDRESSES, SITES]);
   });
@@ -356,7 +355,7 @@ describe("foreign or missing resources", () => {
     upstream(meOf(), { [`v1/organizations/${ORG_A}/app-stacks/${STACK}`]: fail(status, code) });
     const h = html(await AppStackPage({ params: ID }));
     expect(h).toContain(en.shell.loadErrorTitle);
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
   });
 
   it("422 NOT_SUPPORTED on a stack or wizard read turns into the «off» notice", async () => {

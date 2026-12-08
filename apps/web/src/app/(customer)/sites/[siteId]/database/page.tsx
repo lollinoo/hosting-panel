@@ -50,7 +50,7 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
 
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{m.site.database.title}</h2>
+        <h2 className="text-section font-semibold text-foreground">{m.site.database.title}</h2>
         <Alert variant={(dbRes.status ?? 0) >= 500 ? "destructive" : "default"}>
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -61,7 +61,7 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.database.title}</h2>
+      <h2 className="text-section font-semibold text-foreground">{m.site.database.title}</h2>
       <SiteDatabases
         orgId={orgId}
         siteId={siteId}

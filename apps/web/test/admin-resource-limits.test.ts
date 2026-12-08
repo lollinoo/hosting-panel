@@ -46,9 +46,9 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 import AdminSitesPage from "@/app/admin/sites/page";
-import { CustomerResourceLimits, cpuFieldText, memoryFieldText, parseResourceLimits, resourceUsageText } from "@/components/admin/customer-resource-limits";
+import { CustomerResourceLimitsDialog, cpuFieldText, memoryFieldText, parseResourceLimits, resourceUsageText } from "@/components/admin/customer-resource-limits";
 import { CustomerSiteLimits, type SiteLimitCustomer } from "@/components/admin/customer-site-limits";
-import { Button } from "@/components/ui/button";
+import { callHooks as menuHooks, menusOf } from "./menu-helpers";
 
 const locales = [
   ["en", en],
@@ -85,6 +85,7 @@ const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_
 function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
   let s = 0;
   const sets: Array<[number, unknown]> = [];
+  const effects: Array<() => unknown> = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
   const prev = internals.H;
   internals.H = {
@@ -93,11 +94,11 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Reco
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
     useRef: (v: unknown) => ({ current: v }),
-    useEffect: () => {},
+    useEffect: (fn: () => unknown) => void effects.push(fn),
     useContext: () => ctx,
   };
   try {
-    return { tree: C(props), sets };
+    return { tree: C(props), sets, effects };
   } finally {
     internals.H = prev;
   }
@@ -204,20 +205,27 @@ describe("the processor and memory maxima in the customer row", () => {
       const t = m.admin.sites.customers;
       const out = table(m, [NOQUOTA], locale);
       expect(out).toContain(t.resourceNone);
-      expect(out).not.toContain(format(t.resourceEditAria, { name: "Noquota" }));
+      const items = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [NOQUOTA], csrfToken: "csrf", applications: true }, m).tree)[0]!.items;
+      expect(items.map((i) => i.label)).not.toContain(t.editResources);
       expect(out).not.toContain("NaN");
       expect(out).not.toContain("null");
     }
   });
 
-  it("gives each edit button a label naming the customer", () => {
-    for (const [locale, m] of locales) {
+  it("offers the processor and memory as an item of the menu of each customer that has a quota", () => {
+    for (const [, m] of locales) {
       const t = m.admin.sites.customers;
-      const out = table(m, [ACME, OVER], locale);
-      expect(out).toContain(`aria-label="${format(t.resourceEditAria, { name: "Acme" })}"`);
-      expect(out).toContain(`aria-label="${format(t.resourceEditAria, { name: "Overco" })}"`);
-      expect(new Set([t.resourceEditAria, t.appEditAria, t.editAria]).size).toBe(3);
+      const menus = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [ACME, OVER, NOQUOTA], csrfToken: "csrf", applications: true }, m).tree);
+      const has = menus.map((x) => x.items.some((i) => i.label === t.editResources));
+      expect(has).toEqual([true, true, false]);
+      expect(menus[0]!.label).toBe(format(t.actionsFor, { name: "Acme" }));
     }
+  });
+
+  it("selecting the item opens the customer's editor", () => {
+    const { tree, sets } = menuHooks(CustomerSiteLimits as never, { customers: [ACME], csrfToken: "csrf", applications: true }, en);
+    menusOf(tree)[0]!.items.find((i) => i.label === en.admin.sites.customers.editResources)!.onSelect!();
+    expect(sets).toContainEqual([7, ACME]);
   });
 
   it("keeps the form closed until a customer is picked", () => {
@@ -233,52 +241,50 @@ describe("the processor and memory maxima in the customer row", () => {
       expect(out).not.toContain(t.colResources);
       expect(out).not.toContain(t.resourceIntro);
       expect(out).not.toContain(resourceUsageText(t, 500, 4000, 256 * MIB, 8 * GIB, locale));
-      expect(out).not.toContain(t.resourceEditAria.split("{name}")[0]!);
+      expect(out).not.toContain(t.editResources);
     }
     const bare = html(en, createElement(CustomerSiteLimits, { customers: [ACME], csrfToken: "csrf" }));
     expect(bare).not.toContain(en.admin.sites.customers.colResources);
   });
 });
 
-describe("CustomerResourceLimits", () => {
+describe("CustomerResourceLimitsDialog", () => {
   const URL = (id: string) => `/api/admin/organizations/${id}/resource-limits`;
-  const OPEN = 0;
-  const CPU = 1;
-  const MEMORY = 2;
-  const ERROR = 4;
+  const CPU = 0;
+  const MEMORY = 1;
+  const ERROR = 3;
+  const onClose = vi.fn();
 
   const submit = async (tree: ReactNode) => {
     const form = els(tree).find((e) => e.type === "form")!;
     await (form.props.onSubmit as (e: { preventDefault(): void }) => Promise<void>)({ preventDefault() {} });
   };
   const open = (c: SiteLimitCustomer, m: Messages, cpu: string, memory: string) =>
-    callHooks(CustomerResourceLimits, { customer: c, csrfToken: "csrf" }, m, { [OPEN]: true, [CPU]: cpu, [MEMORY]: memory });
+    callHooks(CustomerResourceLimitsDialog, { customer: c, csrfToken: "csrf", open: true, onClose }, m, { [CPU]: cpu, [MEMORY]: memory });
 
   beforeEach(() => {
     keyedSend.mockReset();
     refresh.mockClear();
+    onClose.mockClear();
   });
 
   it("opens the form with the customer's own maxima in it", () => {
-    const { tree, sets } = callHooks(CustomerResourceLimits, { customer: ODD, csrfToken: "csrf" }, en);
-    const button = els(tree).find((e) => e.type === Button)!;
-    expect(textOf(button)).toBe(en.admin.sites.customers.edit);
-    (button.props.onClick as () => void)();
-    expect(sets).toContainEqual([OPEN, true]);
+    const { sets, effects } = callHooks(CustomerResourceLimitsDialog, { customer: ODD, csrfToken: "csrf", open: true, onClose }, en);
+    for (const run of effects) run();
     expect(sets).toContainEqual([CPU, "1.234"]);
     expect(sets).toContainEqual([MEMORY, "7941"]);
   });
 
   it("sends both maxima to the resource-limits route and refreshes the page", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    const { tree, sets } = open(ACME, en, "6", "16384");
+    const { tree } = open(ACME, en, "6", "16384");
     await submit(tree);
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "resource-limits:org_acme", "PATCH", URL("org_acme"), {
       maxCpuMilli: 6000,
       maxMemoryBytes: 16384 * MIB,
     });
-    expect(sets).toContainEqual([OPEN, false]);
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
@@ -306,13 +312,13 @@ describe("CustomerResourceLimits", () => {
     const { tree, sets } = open(ACME, m, "2", "1024");
     await submit(tree);
     expect(sets.filter(([k]) => k === ERROR).at(-1)).toEqual([ERROR, errorMessage(m, "NOT_FOUND")]);
-    expect(sets).not.toContainEqual([OPEN, false]);
+    expect(onClose).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
   });
 
   it.each(locales)("warns when a maximum is set below what the customer already uses (%s)", (locale, m) => {
     const t = m.admin.sites.customers;
-    const closed = html(m, createElement(CustomerResourceLimits, { customer: OVER, csrfToken: "csrf" }), locale);
+    const closed = html(m, createElement(CustomerResourceLimitsDialog, { customer: OVER, csrfToken: "csrf", open: false, onClose }), locale);
     expect(closed).not.toContain("resource-limit-cpu");
     // The processor below its use (3 vCPU used, 2 allowed), the memory not.
     const cpuBelow = textOf(open(OVER, m, "2", "4096").tree);
@@ -369,7 +375,6 @@ describe("processor and memory copy", () => {
     for (const [, m] of locales) {
       const t = m.admin.sites.customers;
       for (const key of ["{cpuUsed}", "{cpuMax}", "{memoryUsed}", "{memoryMax}"]) expect(t.resourceUsage).toContain(key);
-      expect(t.resourceEditAria).toContain("{name}");
       expect(t.resourceEditTitle).toContain("{name}");
       expect(t.resourceBelowUsage).toContain("{name}");
       for (const key of ["colResources", "resourceIntro", "resourceNone", "resourceCpuLabel", "resourceMemoryLabel", "resourceInvalid"] as const) {

@@ -69,16 +69,16 @@ export function RoutePasswordSuggest({
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
-        <Button id={`${id}-suggest`} type="button" variant="outline" size="sm" disabled={busy} onClick={suggest} aria-label={fieldLabel === undefined ? undefined : format(t.suggestFor, { label: fieldLabel })}>
+        <Button id={`${id}-suggest`} type="button" variant="outline" disabled={busy} onClick={suggest} aria-label={fieldLabel === undefined ? undefined : format(t.suggestFor, { label: fieldLabel })}>
           {t.suggest}
         </Button>
         {suggested && (
-          <Button id={`${id}-copy`} type="button" variant="outline" size="sm" disabled={busy} onClick={copyIt} aria-label={fieldLabel === undefined ? undefined : format(t.copyFor, { label: fieldLabel })}>
+          <Button id={`${id}-copy`} type="button" variant="outline" disabled={busy} onClick={copyIt} aria-label={fieldLabel === undefined ? undefined : format(t.copyFor, { label: fieldLabel })}>
             {t.copy}
           </Button>
         )}
       </div>
-      <p id={`${id}-suggest-status`} role="status" className="text-sm text-muted-foreground">
+      <p id={`${id}-suggest-status`} role="status" className="text-caption text-muted">
         {copy === "yes" ? t.copied : copy === "failed" ? t.copyFailed : suggested ? (suggestedText ?? t.suggested) : null}
       </p>
     </div>

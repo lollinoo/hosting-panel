@@ -29,6 +29,7 @@ vi.mock("next/navigation", () => ({
 import AdminSitesPage from "@/app/admin/sites/page";
 import { CustomerSiteLimits, parseSiteLimit, siteUsageText, type SiteLimitCustomer } from "@/components/admin/customer-site-limits";
 import { adminSiteErrorText } from "@/components/admin/change-owner-dialog";
+import { callHooks as menuHooks, menusOf } from "./menu-helpers";
 
 const locales = [
   ["en", en],
@@ -123,13 +124,12 @@ describe("CustomerSiteLimits", () => {
     }
   });
 
-  it("gives each edit button a label naming the customer", () => {
-    for (const [locale, m] of locales) {
+  it("gives each customer a menu named after them, with the site limit as its first item", () => {
+    for (const [, m] of locales) {
       const t = m.admin.sites.customers;
-      const out = html(m, createElement(CustomerSiteLimits, { customers: [ACME, FULL], csrfToken: "csrf" }), locale);
-      expect(out).toContain(`aria-label="${format(t.editAria, { name: "Acme" })}"`);
-      expect(out).toContain(`aria-label="${format(t.editAria, { name: "Fullco" })}"`);
-      expect(out.split(`>${t.edit}<`).length - 1).toBe(2);
+      const menus = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [ACME, FULL], csrfToken: "csrf" }, m).tree);
+      expect(menus.map((x) => x.label)).toEqual([format(t.actionsFor, { name: "Acme" }), format(t.actionsFor, { name: "Fullco" })]);
+      for (const menu of menus) expect(menu.items[0]!.label).toBe(t.editSites);
     }
   });
 
@@ -225,12 +225,12 @@ describe("site limit copy", () => {
       expect(t.usage).toContain("{used}");
       expect(t.usage).toContain("{max}");
       expect(t.usageUnlimited).toContain("{used}");
-      expect(t.editAria).toContain("{name}");
+      expect(t.actionsFor).toContain("{name}");
       expect(t.editTitle).toContain("{name}");
       expect(t.belowUsage).toContain("{name}");
       expect(t.belowUsage).toContain("{used}");
       expect(t.belowUsage).toContain("{max}");
-      for (const key of ["title", "intro", "colCustomer", "colSites", "colActions", "full", "edit", "maxLabel", "unlimitedLabel", "invalid", "save", "saving", "cancel"] as const) {
+      for (const key of ["title", "intro", "colCustomer", "colSites", "colActions", "full", "editSites", "maxLabel", "unlimitedLabel", "invalid", "save", "saving", "cancel"] as const) {
         expect(t[key].length, key).toBeGreaterThan(0);
       }
     }

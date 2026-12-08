@@ -18,6 +18,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -55,7 +56,7 @@ import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackDelete } from "@/components/app-stacks/app-stack-delete";
 import { AppWizard } from "@/components/app-stacks/app-wizard";

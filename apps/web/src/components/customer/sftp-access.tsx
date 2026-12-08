@@ -8,12 +8,18 @@ import {
   type SiteSftpUserCreatedDto,
   type SiteSftpUserDto,
 } from "@hosting-panel/contracts";
-import { Check, Copy, Plus } from "lucide-react";
 import { TempPasswordBody } from "@/components/admin/create-customer-dialog";
 import { guardDialogClose } from "@/components/customer/file-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { CopyValue } from "@/components/app-stacks/copy-value";
+import { Disclosure } from "@/components/ui/disclosure";
+import { Facts } from "@/components/ui/facts";
+import { FeatureOff } from "@/components/shared/page-notice";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -149,7 +155,7 @@ export function AddSftpUserFormView({
           autoComplete="off"
           autoFocus
         />
-        <p id={hintId} className="text-xs text-muted-foreground">
+        <p id={hintId} className="text-caption text-muted">
           {t.create.hint}
         </p>
       </div>
@@ -344,48 +350,6 @@ export function SftpPasswordResult({
   );
 }
 
-function DetailRow({
-  label,
-  value,
-  copyWhat,
-  copied,
-  copyLabel,
-  copiedLabel,
-  copyForTemplate,
-  onCopy,
-}: {
-  label: string;
-  value: string;
-  copyWhat?: string;
-  copied?: boolean;
-  copyLabel: string;
-  copiedLabel: string;
-  copyForTemplate: string;
-  onCopy?: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="flex items-center gap-2">
-        <code className="select-all font-mono text-sm">{value}</code>
-        {copyWhat && onCopy && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-7 gap-1 px-2"
-            aria-label={copied ? copiedLabel : format(copyForTemplate, { what: copyWhat })}
-            onClick={onCopy}
-          >
-            {copied ? <Check aria-hidden className="h-3.5 w-3.5" /> : <Copy aria-hidden className="h-3.5 w-3.5" />}
-            {copied ? copiedLabel : copyLabel}
-          </Button>
-        )}
-      </dd>
-    </div>
-  );
-}
-
 /** Customer view of site SFTP connection details, user list, and one-time credentials. */
 export function SftpAccess({
   basePath,
@@ -401,20 +365,17 @@ export function SftpAccess({
   const locale = useLocale();
   const [sftp, setSftp] = useState<SiteSftpDto>(initial);
   const [dialog, setDialog] = useState<SftpDialog>(null);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busyRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
-  const usersHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const usersHeadingRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -428,20 +389,6 @@ export function SftpAccess({
       }
     } catch {
       // Background reconciliation failed cleanly; existing view remains intact.
-    }
-  }
-
-  async function copyDetail(field: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      if (!mountedRef.current) return;
-      setCopiedField(field);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current) setCopiedField((prev) => (prev === field ? null : prev));
-      }, 2000);
-    } catch {
-      if (mountedRef.current) setCopiedField(null);
     }
   }
 
@@ -542,164 +489,110 @@ export function SftpAccess({
 
   if (!sftp.available) {
     return (
-      <div className="space-y-4">
-        <p className="text-sm text-muted-foreground">{t.intro}</p>
-        <p role="status" className="rounded-md border bg-surface-2/40 p-4 text-sm text-muted-foreground">
-          {t.unavailable}
-        </p>
-      </div>
+      <FeatureOff>{t.unavailable}</FeatureOff>
     );
   }
 
   const atLimit = sftp.users.length >= SITE_SFTP_MAX_USERS;
   const hasDetails = sftp.host !== null && sftp.port !== null;
+  const value = (text: string, what: string) => (
+    <span className="flex flex-wrap items-center gap-2">
+      <span className="select-all break-all font-mono text-body font-normal">{text}</span>
+      <CopyValue value={text} label={what} />
+    </span>
+  );
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">{t.intro}</p>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.details}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {hasDetails ? (
-            <dl className="divide-y">
-              <DetailRow
-                label={t.protocol}
-                value="SFTP"
-                copyLabel={t.created.copy}
-                copiedLabel={t.copied}
-                copyForTemplate={t.copyFor}
-              />
-              <DetailRow
-                label={t.host}
-                value={sftp.host!}
-                copyWhat={t.host}
-                copied={copiedField === t.host}
-                copyLabel={t.created.copy}
-                copiedLabel={t.copied}
-                copyForTemplate={t.copyFor}
-                onCopy={() => copyDetail(t.host, sftp.host!)}
-              />
-              <DetailRow
-                label={t.port}
-                value={String(sftp.port!)}
-                copyWhat={t.port}
-                copied={copiedField === t.port}
-                copyLabel={t.created.copy}
-                copiedLabel={t.copied}
-                copyForTemplate={t.copyFor}
-                onCopy={() => copyDetail(t.port, String(sftp.port!))}
-              />
-            </dl>
-          ) : (
-            <p role="status" className="text-sm text-muted-foreground">
+      <Panel title={t.details} description={t.intro}>
+        {hasDetails ? (
+          <Facts
+            items={[
+              { label: t.protocol, value: "SFTP" },
+              { label: t.host, value: value(sftp.host!, t.host) },
+              { label: t.port, value: value(String(sftp.port!), t.port) },
+            ]}
+          />
+        ) : null}
+        <div className="space-y-3 px-5 py-4">
+          {!hasDetails && (
+            <p role="status" className="text-body text-muted">
               {t.detailsUnavailable}
             </p>
           )}
-          <p className="text-xs text-muted-foreground">{t.usernameHint}</p>
+          <p className="text-caption text-muted">{t.usernameHint}</p>
           {sftp.hostKeyFingerprint !== null && (
-            <details className="rounded-md border bg-surface-2/30 p-3 text-sm">
-              <summary className="cursor-pointer font-medium">{t.fingerprintTitle}</summary>
-              <p className="mt-2 text-muted-foreground">{t.fingerprintBody}</p>
-              <code className="mt-2 block select-all break-all font-mono text-xs">
-                {sftp.hostKeyFingerprint}
-              </code>
-            </details>
+            <Disclosure summary={t.fingerprintTitle}>
+              <p className="text-muted">{t.fingerprintBody}</p>
+              <code className="mt-2 block select-all break-all font-mono text-caption">{sftp.hostKeyFingerprint}</code>
+            </Disclosure>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </Panel>
 
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle ref={usersHeadingRef} tabIndex={-1} className="text-base outline-none">
-              {t.users}
-            </CardTitle>
-            <p className="text-xs text-muted-foreground">
-              {format(t.count, { count: sftp.users.length, max: SITE_SFTP_MAX_USERS })}
-            </p>
-          </div>
+      <Panel
+        title={<span ref={usersHeadingRef} tabIndex={-1} className="outline-none">{t.users}</span>}
+        description={format(t.count, { count: sftp.users.length, max: SITE_SFTP_MAX_USERS })}
+        actions={
           <Button
             ref={addBtnRef}
             type="button"
-            size="sm"
-            className="gap-1.5"
             disabled={atLimit}
             onClick={(e) => {
               triggerRef.current = e.currentTarget;
               setDialog({ kind: "add" });
             }}
           >
-            <Plus aria-hidden className="h-4 w-4" />
+            <ACTION_ICON.add aria-hidden />
             {t.add}
           </Button>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {atLimit && (
-            <p role="status" className="text-sm text-muted-foreground">
-              {format(t.limit, { max: SITE_SFTP_MAX_USERS })}
-            </p>
-          )}
+        }
+      >
+        {atLimit && (
+          <p role="status" className="px-5 py-4 text-body text-muted">
+            {format(t.limit, { max: SITE_SFTP_MAX_USERS })}
+          </p>
+        )}
 
-          {sftp.users.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.empty}</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.name}</TableHead>
-                  <TableHead>{t.createdAt}</TableHead>
-                  <TableHead>{t.passwordChanged}</TableHead>
-                  <TableHead className="text-right">{t.actions}</TableHead>
+        {sftp.users.length === 0 ? (
+          <div className="px-5 py-4">
+            <EmptyState title={t.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t.name}</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">{t.createdAt}</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">{t.passwordChanged}</TableHead>
+                <TableHead className="w-12 text-right">
+                  <span className="sr-only">{t.actions}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sftp.users.map((user) => (
+                <TableRow key={user.id}>
+                  <TableCell className="font-mono">{user.username}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums text-muted sm:table-cell">{formatDate(user.createdAt, locale)}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums text-muted sm:table-cell">{formatDate(user.passwordChangedAt, locale)}</TableCell>
+                  <TableCell className="w-12 text-right">
+                    <RowActions label={format(t.actionsFor, { name: user.username })}>
+                      <RowActionsItem icon={ACTION_ICON.password} onSelect={() => setDialog({ kind: "reset", user })}>
+                        {t.reset.action}
+                      </RowActionsItem>
+                      <RowActionsSeparator />
+                      <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" onSelect={() => setDialog({ kind: "delete", user })}>
+                        {t.remove.action}
+                      </RowActionsItem>
+                    </RowActions>
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sftp.users.map((user) => (
-                  <TableRow key={user.id}>
-                    <TableCell>
-                      <code className="font-mono text-sm">{user.username}</code>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      {formatDate(user.createdAt, locale)}
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      {formatDate(user.passwordChangedAt, locale)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            triggerRef.current = e.currentTarget;
-                            setDialog({ kind: "reset", user });
-                          }}
-                        >
-                          {t.reset.action}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            triggerRef.current = e.currentTarget;
-                            setDialog({ kind: "delete", user });
-                          }}
-                        >
-                          {t.remove.action}
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
       <Dialog
         open={dialog !== null}
@@ -712,6 +605,11 @@ export function SftpAccess({
       >
         <DialogContent
           onCloseAutoFocus={(e) => {
+            // A dialog a row's menu opened sends focus back to that row's three dots.
+            if (!triggerRef.current) {
+              returnFocusToRowActions(e);
+              if (e.defaultPrevented) return;
+            }
             e.preventDefault();
             const target = triggerRef.current;
             if (target && target.isConnected && !target.disabled) {
