@@ -1,4 +1,4 @@
-// Three layout rules of the redesign, kept by a scan of the sources the way raw-colours.test.ts keeps the colours
+// Four layout rules of the redesign, kept by a scan of the sources the way raw-colours.test.ts keeps the colours
 // (DESIGN.md, "Rows and alignment", "Dropdown menu", "LoadError"). Each allowlist holds the files that still break its rule and may only
 // shrink: a page group's PR removes its files, and the test that follows each list fails when a file on it is already clean.
 //
@@ -11,6 +11,11 @@
 //
 //   3. A page, layout or read helper under `app/` that returns a bare `LoadError` for its whole read has no page header, so no `h1`: it returns `PageLoadError`
 //      (DESIGN.md, "LoadError"). A bare one stays only under a layout that draws the `h1` (a site's pages).
+//
+//   4. Text is on the type scale: `text-title`, `text-section`, `text-body`, `text-table`, `text-caption`, `text-label` (DESIGN.md, "Type").
+//      A raw Tailwind size (`text-xs`, `text-sm`, `text-base`, `text-lg`, `text-xl`, `text-2xl` and up) or a pixel or rem size
+//      (`text-[11px]`) is off it. The terminal is exempt (its own palette and sizes, see "Terminal"), and so is the one
+//      `text-base md:text-body` pair, a field that is 16 px on a phone so that the phone does not zoom into it.
 //
 // What the scan sees is source text, so it has limits:
 //   - It reads each file, with its comments removed, and does not follow imports. A `TableCell` that a helper component
@@ -48,9 +53,32 @@ function stripComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
+/** Files that still use a raw text size. #536 restyles them; the list only shrinks. */
+const RAW_TEXT_SIZE: string[] = [
+  // #536 restyles these; the entries go when it merges.
+  "components/account/totp-card.tsx",
+  "components/admin/create-administrator-dialog.tsx",
+  "components/admin/create-customer-dialog.tsx",
+  "components/admin/users-table.tsx",
+  "components/customer/file-dialogs.tsx",
+  "components/customer/file-editor.tsx",
+  "components/customer/file-uploads.tsx",
+  "components/customer/site-database-forms.tsx",
+  "components/customer/wordpress-dialogs.tsx",
+  "components/shared/operation-timeline.tsx",
+];
+/** Exempt for good, not an allowlist entry: the terminal draws its own palette and sizes (DESIGN.md, "Terminal"). */
+const RAW_TEXT_SIZE_EXEMPT = "components/admin/terminal-console.tsx";
+
 const HAND_MADE = /<select(?=[\s>])/;
 const CELL = /<TableCell(?:\s[^>]*?)?(?<!\/)>[\s\S]*?<\/TableCell>/g;
 const BUTTON = /<Button(?=[\s/>])|\bbuttonVariants\(|<ConfirmAction(?=[\s/>])/;
+
+const RAW_SIZE = /\btext-(?:xs|sm|base|lg|xl|[2-9]xl)\b|text-\[[0-9.]+(?:px|rem)\]/;
+const ZOOM_GUARD = "text-base md:text-body";
+
+/** True when the source uses a raw Tailwind text size, other than the one field that is 16 px on a phone. */
+const rawTextSize = (src: string): boolean => RAW_SIZE.test(stripComments(src).split(ZOOM_GUARD).join(""));
 
 /** True when the source has a hand-made `<select>`. */
 const handMadeSelect = (src: string): boolean => HAND_MADE.test(stripComments(src));
@@ -76,6 +104,7 @@ function offenders(breaks: (src: string) => boolean): string[] {
 
 const selects = offenders(handMadeSelect);
 const cells = offenders(buttonInTableCell);
+const rawSizes = offenders(rawTextSize).filter((f) => f !== RAW_TEXT_SIZE_EXEMPT);
 
 describe("a native select is a NativeSelect", () => {
   it("finds no hand-made <select> outside the allowlist", () => {
@@ -187,5 +216,36 @@ describe("a whole-page load error has its page header", () => {
     "<Panel>{failed ? (\n  <LoadError m={m} />\n) : <Table />}</Panel>",
   ])("lets %s through", (src) => {
     expect(bareLoadError(src)).toBe(false);
+  });
+});
+
+describe("text is on the type scale", () => {
+  it("finds no raw text size outside the allowlist", () => {
+    expect(
+      rawSizes.filter((f) => !RAW_TEXT_SIZE.includes(f)),
+      "use text-title, text-section, text-body, text-table, text-caption or text-label; see DESIGN.md, 'Type'",
+    ).toEqual([]);
+  });
+  it("keeps no allowlist entry whose file is now clean, so the list only shrinks", () => {
+    expect(RAW_TEXT_SIZE.filter((f) => !rawSizes.includes(f))).toEqual([]);
+  });
+  it("lists each file once, in order", () => {
+    expect(RAW_TEXT_SIZE).toEqual([...new Set(RAW_TEXT_SIZE)].sort());
+  });
+  it("exempts the terminal only, and the terminal is not on the list", () => {
+    expect(RAW_TEXT_SIZE).not.toContain(RAW_TEXT_SIZE_EXEMPT);
+    expect(offenders(rawTextSize)).toContain(RAW_TEXT_SIZE_EXEMPT);
+  });
+  it.each(['className="text-sm"', "cn('text-xs', x)", "text-base", "md:text-lg", "text-2xl", 'className="text-[11px] font-mono"', "text-[0.8rem]"])("catches %s", (src) => {
+    expect(rawTextSize(src)).toBe(true);
+  });
+  it.each([
+    'className="text-body text-muted"',
+    "text-caption text-label text-section text-title text-table",
+    'className="text-base md:text-body"',
+    "// text-sm in a comment",
+    "text-small text-xsmall text-foreground text-[var(--x)]",
+  ])("lets %s through", (src) => {
+    expect(rawTextSize(src)).toBe(false);
   });
 });
