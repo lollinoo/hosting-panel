@@ -212,7 +212,7 @@ describe("stackActionEnabled", () => {
   it("offers no upgrade or rollback without a target", () => {
     const { out } = callHooks(AppStackActions, actionProps("running", { upgrade: null, rollback: null }));
     expect(els(out).filter((e) => e.type === Button).map(textOf)).toEqual(
-      ["start", "stop", "restart", "reinstall"].filter((k) => k !== "start").map((k) => en.apps.actions[k as "stop"]),
+      ["restart", "stop", "reinstall"].map((k) => en.apps.actions[k as "stop"]),
     );
   });
 });

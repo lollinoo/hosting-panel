@@ -1122,12 +1122,14 @@ describe("words, not colours", () => {
     expectAccessible(h, "detail page");
     expect(inner(h, "h1")).toEqual(["team-notes"].map((n) => n));
     expect(inner(h, "h2")).toEqual(
-      ["components", "links", "resources", "domains", "data", "backups", "tasks", "history", "settings", "danger", "logs"].map((k) => (m.apps.detail.section as Record<string, string>)[k]),
+      ["status", "components", "links", "resources", "domains", "data", "secrets", "backups", "tasks", "history", "settings", "danger", "logs"].map((k) =>
+        k === "secrets" ? m.apps.secrets.title : (m.apps.detail.section as Record<string, string>)[k],
+      ),
     );
     // every section is a region named by its own heading
     const sections = tagsOf(h).filter((t) => t.name === "section");
     const headings = new Set(tagsOf(h).filter((t) => t.name === "h1" || t.name === "h2").map((t) => t.attrs.id));
-    expect(sections.length).toBe(12);
+    expect(sections.length).toBe(13);
     for (const s of sections) expect(headings.has(s.attrs["aria-labelledby"]!), s.attrs["aria-labelledby"]).toBe(true);
     expect(h).toContain(`>${m.apps.status.degraded}<`);
     for (const t of tagsOf(h).filter((x) => x.name === "time")) expect(t.attrs.datetime).toMatch(/^\d{4}-\d{2}-\d{2}T/);
