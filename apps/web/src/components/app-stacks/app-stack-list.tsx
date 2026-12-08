@@ -62,7 +62,7 @@ export function AppStackList({
   const showAddress = rows.some((e) => addressOf(e, siteAddresses) !== null);
   const updated = (e: AppEntry) => (e.kind === "stack" ? e.stack : e.site).updatedAt;
   return (
-    <section aria-label={t.title} className="overflow-hidden rounded-lg border bg-surface">
+    <section aria-label={t.title} className="overflow-hidden rounded-lg border bg-surface [&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5">
       <Table>
         <TableHeader>
           <TableRow>
