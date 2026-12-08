@@ -445,6 +445,6 @@ describe("shared pieces", () => {
     const h = html(await AppsNotFound());
     expect(h).toContain(en.apps.notFound.title);
     expect(h).toContain(en.apps.notFound.body);
-    expect(h).toMatch(new RegExp(`<a[^>]*href="/apps"[^>]*>${en.apps.notFound.back}</a>`));
+    expect(h).toMatch(new RegExp(`<a[^>]*href="/apps"[^>]*>(<svg.*</svg>)?${en.apps.notFound.back}</a>`));
   });
 });

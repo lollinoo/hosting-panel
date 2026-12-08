@@ -1,13 +1,21 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { LoadError } from "@/components/shared/load-error";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { TerminalConsole } from "@/components/admin/terminal-console";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerAdminSites } from "@/lib/server-api";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.admin.terminal.linkLabel);
+
+const Back = ACTION_ICON.back;
 
 export default async function AdminSiteTerminalPage({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
@@ -23,13 +31,18 @@ export default async function AdminSiteTerminalPage({ params }: { params: Promis
   const place = site.primaryDomain ?? site.name;
   return (
     <div className="space-y-6">
-      <div>
-        <Link href="/admin/sites" className="text-sm text-muted-foreground hover:underline">
-          {m.admin.terminal.back}
-        </Link>
-        <h1 className="text-2xl font-bold tracking-tight">{format(m.admin.terminal.title, { site: place })}</h1>
-      </div>
-      <p className="max-w-3xl text-sm text-muted-foreground">{m.admin.terminal.intro}</p>
+      <PageHeader
+        title={format(m.admin.terminal.title, { site: place })}
+        subtitle={m.admin.terminal.intro}
+        actions={
+          <Button asChild variant="outline">
+            <Link href="/admin/sites">
+              <Back aria-hidden />
+              {m.admin.terminal.back}
+            </Link>
+          </Button>
+        }
+      />
       <TerminalConsole siteId={siteId} csrfToken={session.csrfToken} subject={{ user: null, place }} />
     </div>
   );
