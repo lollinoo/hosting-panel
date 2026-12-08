@@ -28,7 +28,7 @@ export default async function SiteWordpressImportPage({ params }: { params: Prom
 
   const notice = (message: string, destructive = false) => (
     <div className="space-y-4">
-      <h2 className="text-lg font-medium">{t.import.title}</h2>
+      <h2 className="text-section font-semibold text-foreground">{t.import.title}</h2>
       <Alert variant={destructive ? "destructive" : "default"}>
         <AlertDescription>{message}</AlertDescription>
       </Alert>

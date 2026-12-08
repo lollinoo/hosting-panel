@@ -1,9 +1,12 @@
 import { LoadError } from "@/components/shared/load-error";
+import { pageTitle } from "@/lib/page-title";
 import { DomainsPanel } from "@/components/customer/domains-panel";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerSiteDomains, fetchServerSiteTlsCertificates } from "@/lib/server-api";
 import { getCustomerContext, getSite } from "../../data";
+
+export const generateMetadata = () => pageTitle((m) => m.site.domains.title);
 
 export default async function SiteDomainsPage({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
@@ -17,12 +20,14 @@ export default async function SiteDomainsPage({ params }: { params: Promise<{ si
   ]);
   if (!initial) return <LoadError m={getMessages(await getRequestLocale())} />;
   return (
-    <DomainsPanel
-      basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/domains`}
-      csrfToken={session.csrfToken}
-      initial={initial}
-      // A failed certificate read, or a server without the feature, leaves the panel as it was.
-      tls={{ certificates, manualAvailable: certificates !== null && capabilities?.manualTlsCertificatesAvailable === true }}
-    />
+    <div className="space-y-6">
+      <DomainsPanel
+        basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/domains`}
+        csrfToken={session.csrfToken}
+        initial={initial}
+        // A failed certificate read, or a server without the feature, leaves the panel as it was.
+        tls={{ certificates, manualAvailable: certificates !== null && capabilities?.manualTlsCertificatesAvailable === true }}
+      />
+    </div>
   );
 }

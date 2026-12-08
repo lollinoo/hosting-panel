@@ -21,6 +21,9 @@ const getSite = vi.fn();
 vi.mock("@/lib/upstream", () => ({
   fetchUpstream: (...args: unknown[]) => fetchUpstream(...args),
 }));
+vi.mock("@/i18n/server", () => ({
+  getRequestLocale: async () => "en",
+}));
 vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: (...args: unknown[]) => getSessionFromRequest(...args),
 }));

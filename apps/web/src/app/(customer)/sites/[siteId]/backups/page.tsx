@@ -75,7 +75,7 @@ export async function SiteBackupsPage({
 
     return (
       <div className="space-y-4">
-        <h2 className="text-lg font-medium">{m.site.backups.title}</h2>
+        <h2 className="text-section font-semibold text-foreground">{m.site.backups.title}</h2>
         <Alert variant={(backupsRes.status ?? 0) >= 500 ? "destructive" : "default"}>
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -88,7 +88,7 @@ export async function SiteBackupsPage({
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.backups.title}</h2>
+      <h2 className="text-section font-semibold text-foreground">{m.site.backups.title}</h2>
       <SiteBackups
         basePath={basePath}
         initial={backupsRes.data}

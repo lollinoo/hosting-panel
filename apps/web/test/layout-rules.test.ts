@@ -31,8 +31,6 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 const HAND_MADE_SELECT: string[] = [
   "components/admin/certificate-inventory.tsx",
   "components/admin/dns-provider-form.tsx",
-  "components/customer/domains-panel.tsx",
-  "components/customer/site-actions.tsx",
   "components/customer/site-backups.tsx",
 ];
 
@@ -44,7 +42,6 @@ const HAND_MADE_SELECT: string[] = [
 const BUTTON_IN_TABLE_CELL: string[] = [
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",
-  "components/customer/sftp-access.tsx",
   "components/customer/site-backups.tsx",
   "components/customer/site-databases.tsx",
   "components/customer/site-wordpress.tsx",

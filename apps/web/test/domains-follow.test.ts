@@ -6,7 +6,7 @@ import type { SiteDomainDto, SiteDomainsDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
-import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { Input } from "@/components/ui/input";
 import { els, mountWithHooks, textOf } from "./hook-runtime";
 
@@ -61,7 +61,7 @@ async function addAddress(p: Panel, host: string) {
   await (form(p).props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {} });
   p.render();
 }
-const makeMainButtons = (p: Panel, m: Messages = en) => els(p.tree).filter((e) => e.type === Button && textOf(e) === m.site.domains.makeMain);
+const makeMainButtons = (p: Panel, m: Messages = en) => els(p.tree).filter((e) => e.type === RowActionsItem && textOf(e) === m.site.domains.makeMain);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -138,7 +138,7 @@ describe("DomainsPanel: the site's header follows the tab (issue #328)", () => {
     const p = panel(twoSecure);
     const buttons = makeMainButtons(p);
     expect(buttons).toHaveLength(1);
-    await (buttons[0]!.props.onClick as () => Promise<void>)();
+    await (buttons[0]!.props.onSelect as () => Promise<void>)();
     p.render();
     expect(fetchMock).toHaveBeenCalledWith(`${BASE}/d2/primary`, expect.objectContaining({ method: "POST" }));
     expect(router.refresh).toHaveBeenCalledTimes(1);

@@ -16,6 +16,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSite: vi.fn
 const mockApi = vi.hoisted(() => ({
   serverGet: vi.fn(),
   fetchServerOrgOperations: vi.fn(),
+  fetchServerSiteDomains: vi.fn(),
   fetchServerMe: vi.fn(),
   fetchServerHost: vi.fn(),
   fetchServerHostAllocations: vi.fn(),
@@ -176,6 +177,7 @@ describe("the site overview names the zone of its times (issue #318)", () => {
     mockData.getCustomerContext.mockResolvedValue({ orgId: "org_t1", session: { csrfToken: "c" }, loadError: false, capabilities: { wordpressToolsAvailable: true } });
     mockData.getSite.mockResolvedValue({ ok: true, data: SITE });
     mockApi.fetchServerOrgOperations.mockResolvedValue([operation]);
+    mockApi.fetchServerSiteDomains.mockResolvedValue(null);
     mockApi.serverGet.mockResolvedValue({ ok: true, data: WORDPRESS });
   });
   afterEach(() => vi.clearAllMocks());
@@ -183,21 +185,23 @@ describe("the site overview names the zone of its times (issue #318)", () => {
   it("the server render says UTC for the activity time and for the WordPress check, in both languages", async () => {
     const page = (await SiteOverviewPage({ params: siteParams })) as ReactElement;
     const html = render(page);
-    expect(html).toContain(`<time dateTime="${OP_AT}" class="shrink-0 text-muted-foreground">Nov 22, 2026, 10:00 AM UTC</time>`);
+    expect(html).toContain(`<time dateTime="${OP_AT}" class="shrink-0 text-muted">Nov 22, 2026, 10:00 AM UTC</time>`);
     expect(textOf(html)).toContain("Up to date (checked Nov 22, 2026, 10:05 AM UTC).");
 
     mockLocale.current = "it";
     const italian = render((await SiteOverviewPage({ params: siteParams })) as ReactElement, "it");
-    expect(italian).toContain(`<time dateTime="${OP_AT}" class="shrink-0 text-muted-foreground">22 nov 2026, 10:00 UTC</time>`);
+    expect(italian).toContain(`<time dateTime="${OP_AT}" class="shrink-0 text-muted">22 nov 2026, 10:00 UTC</time>`);
     expect(textOf(italian)).toContain("Tutto aggiornato (controllo del 22 nov 2026, 10:05 UTC).");
   });
 
   it("once the page is mounted, both times are in the reader's zone, with its name, and are the same instants", async () => {
     const page = (await SiteOverviewPage({ params: siteParams })) as ReactElement;
     const times = localTimes(page);
-    expect(times.map((e) => (e.props as { iso: string }).iso)).toEqual([CHECK_AT, OP_AT]);
-    const [check, activity] = times as [ReactElement, ReactElement];
-    expect(mountedIn(activity, "Europe/Rome")).toBe(`<time dateTime="${OP_AT}" class="shrink-0 text-muted-foreground">Nov 22, 2026, 11:00 AM GMT+1</time>`);
+    // The order of the two follows the page's layout, which is not what this is about: they are told apart by their instant.
+    expect(times.map((e) => (e.props as { iso: string }).iso).sort()).toEqual([CHECK_AT, OP_AT].sort());
+    const at = (iso: string) => times.find((e) => (e.props as { iso: string }).iso === iso) as ReactElement;
+    const [check, activity] = [at(CHECK_AT), at(OP_AT)];
+    expect(mountedIn(activity, "Europe/Rome")).toBe(`<time dateTime="${OP_AT}" class="shrink-0 text-muted">Nov 22, 2026, 11:00 AM GMT+1</time>`);
     expect(textOf(mountedIn(check, "Europe/Rome"))).toBe("Up to date (checked Nov 22, 2026, 11:05 AM GMT+1).");
   });
 });
