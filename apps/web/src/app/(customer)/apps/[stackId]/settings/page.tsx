@@ -15,11 +15,12 @@ export default async function AppStackSettingsPage({ params }: { params: Promise
   return (
     <div className="space-y-6">
       <AppStackSettings parameters={s.parameters} m={m} />
-      <Panel title={d.section.danger} className="border-down/30">
-        <div className="px-5 py-4">
-          <AppStackDelete {...ids} stackName={s.name} hasData={s.volumes.length > 0} status={s.status} actions={s.allowedActions} />
-        </div>
-      </Panel>
+      <Panel
+        title={d.section.danger}
+        description={d.section.dangerHint}
+        className="border-down/30"
+        actions={<AppStackDelete {...ids} stackName={s.name} hasData={s.volumes.length > 0} status={s.status} actions={s.allowedActions} />}
+      />
     </div>
   );
 }

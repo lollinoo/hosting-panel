@@ -44,8 +44,8 @@ function connectionFacts(connection: AppStackLinkConnectionDto, t: Messages["app
     </span>
   );
   return [
-    { label: t.host, value: value(connection.host, false, t.host) },
-    { label: t.port, value: value(connection.port, false, t.port) },
+    { label: t.host, value: value(connection.host, true, t.host) },
+    { label: t.port, value: value(connection.port, true, t.port) },
     ...(connection.database === null ? [] : [{ label: t.database, value: value(connection.database, true, t.database) }]),
     ...(connection.user === null ? [] : [{ label: t.user, value: value(connection.user, true, t.user) }]),
   ];

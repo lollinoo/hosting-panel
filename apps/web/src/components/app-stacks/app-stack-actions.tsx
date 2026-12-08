@@ -18,6 +18,7 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Toolbar } from "@/components/ui/toolbar";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -95,23 +96,28 @@ export function AppStackActions({
     return sent;
   }
 
-  const button = (action: QueuedAction, label: string, Icon: LucideIcon, onClick: () => unknown) => (
-    <Button type="button" variant="outline" disabled={busy !== null || !stackActionEnabled(action, actions)} onClick={onClick}>
-      <Icon aria-hidden />
-      {label}
-    </Button>
-  );
+  // Only what the state allows is drawn, as a site's Overview does; a change in flight disables the rest.
+  const button = (action: QueuedAction, label: string, Icon: LucideIcon, onClick: () => unknown) =>
+    stackActionEnabled(action, actions) && (
+      <Button type="button" variant="outline" disabled={busy !== null} onClick={onClick}>
+        <Icon aria-hidden />
+        {label}
+      </Button>
+    );
+  const anyAction = (["start", "stop", "restart", "deploy", "upgrade", "rollback"] as const).some((a) => stackActionEnabled(a, actions));
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
+      {anyAction && (
+      <Toolbar>
         {button("start", t.start, ACTION_ICON.start, () => run("start", {}))}
         {button("stop", t.stop, ACTION_ICON.stop, () => setStopping(true))}
         {button("restart", t.restart, ACTION_ICON.restart, () => run("restart", {}))}
-        {button("deploy", status === "draft" ? t.install : t.reinstall, ACTION_ICON.apply, () => run("deploy", {}))}
+        {button("deploy", status === "draft" ? t.install : t.reinstall, ACTION_ICON.update, () => run("deploy", {}))}
         {upgrade && button("upgrade", format(m.apps.upgrade.open, { n: upgrade.versionNumber }), ACTION_ICON.update, () => setPlan("upgrade"))}
-        {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), ACTION_ICON.restore, () => setPlan("rollback"))}
-      </div>
+        {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), ACTION_ICON.rollback, () => setPlan("rollback"))}
+      </Toolbar>
+      )}
       <div aria-live="polite">
         {notice && (
           <p role="status" className="text-body">

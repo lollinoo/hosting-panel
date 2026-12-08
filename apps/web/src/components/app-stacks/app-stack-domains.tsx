@@ -319,97 +319,10 @@ export function AppStackDomains({
 
   const title = m.apps.detail.section.domains;
   const visible = rows.length > 0;
+  const External = ACTION_ICON.external;
   return (
     <Panel title={title}>
-      {!visible ? (
-        <p className="px-5 py-4 text-body text-muted">{t.none}</p>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t.colAddress}</TableHead>
-              <TableHead>{t.colState}</TableHead>
-              <TableHead className="hidden text-right sm:table-cell">{t.colExpires}</TableHead>
-              <TableHead className="w-12 text-right">
-                <span className="sr-only">{t.colActions}</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((d) => {
-              const canMakeMain = canUpdate && readsAddress && !startFirst && !d.isPrimary && d.redirectToDomainId === null;
-              const canRemove = canUpdate && !(startFirst && d.isPrimary);
-              return (
-                <TableRow key={d.id}>
-                  <TableCell>
-                    <div className="space-y-1">
-                      <p className="font-medium">{d.hostname}</p>
-                      {d.removing && <p className="text-muted">{t.removingHint}</p>}
-                      {ingress.length > 1 && <p className="text-muted">{targetText(d.componentKey, d.port)}</p>}
-                      {d.redirectToDomainId !== null && (
-                        <p className="text-muted">
-                          {format(t.options.summary.redirect, { hostname: rows.find((r) => r.id === d.redirectToDomainId)?.hostname ?? "" })}
-                        </p>
-                      )}
-                      {!d.removing && d.certificateStatus !== "active" && httpAddresses.includes(d.hostname) && <p className="text-muted">{t.temporaryHttp}</p>}
-                      {!d.removing && d.certificateStatus === "failed" && <p className="text-muted">{certificateFailure(d.certificateProblem)}</p>}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    {d.removing ? (
-                      <Badge variant="busy">{t.removing}</Badge>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        {readsAddress && d.isPrimary && <Tag>{t.primary.badge}</Tag>}
-                        <Badge variant={DOMAIN_STATUS_TONE[d.status]}>{t.status[d.status]}</Badge>
-                        <Badge variant={CERTIFICATE_STATUS_TONE[d.certificateStatus]}>{t.certificate[d.certificateStatus]}</Badge>
-                        {d.protection !== null && <Tag>{t.options.summary.protected}</Tag>}
-                        {d.pathRoutes.length > 0 && <Tag>{format(t.options.summary.paths, { n: d.pathRoutes.length })}</Tag>}
-                        {pending && (d.redirectToDomainId !== null || d.protection !== null || d.pathRoutes.length > 0) && (
-                          <Badge variant="busy">{t.options.summary.pending}</Badge>
-                        )}
-                      </div>
-                    )}
-                  </TableCell>
-                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
-                    {!d.removing && d.certificateStatus === "active" && d.certificateExpiresAt && (
-                      <time dateTime={d.certificateExpiresAt} className="text-muted" suppressHydrationWarning>
-                        {format(t.expires, { date: date.format(new Date(d.certificateExpiresAt)) })}
-                      </time>
-                    )}
-                  </TableCell>
-                  <TableCell className="w-12 text-right">
-                    {!d.removing && (
-                      <RowActions label={format(t.actionsFor, { hostname: d.hostname })}>
-                        {canMakeMain && (
-                          <RowActionsItem icon={ACTION_ICON.domain} disabled={busy} onSelect={() => setMaking(d.id)}>
-                            {t.primary.make}
-                          </RowActionsItem>
-                        )}
-                        {canUpdate && (
-                          <RowActionsItem icon={ACTION_ICON.edit} disabled={busy} onSelect={() => open(d.id)}>
-                            {t.options.open}
-                          </RowActionsItem>
-                        )}
-                        <RowActionsItem icon={ACTION_ICON.check} disabled={busy} onSelect={() => check(d.id)}>
-                          {t.check}
-                        </RowActionsItem>
-                        {canRemove && <RowActionsSeparator />}
-                        {canRemove && (
-                          <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" disabled={busy} onSelect={() => setRemoving(d.id)}>
-                            {t.remove}
-                          </RowActionsItem>
-                        )}
-                      </RowActions>
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      )}
-      <div className="space-y-3 px-5 py-4">
+      <div className="space-y-3 border-b px-5 py-4">
       {canUpdate && ingress.length > 0 && !(startFirst && firstMain) && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
         <form onSubmit={add} className="space-y-3">
           <FieldRow columns={ingress.length > 1 ? "minmax(0,1fr) minmax(0,14rem) auto" : "minmax(0,1fr) auto"}>
@@ -534,6 +447,116 @@ export function AppStackDomains({
         </Alert>
       )}
       </div>
+      {!visible ? (
+        <p className="px-5 py-4 text-body text-muted">{t.none}</p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t.colAddress}</TableHead>
+              <TableHead>{t.colState}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{t.colExpires}</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.colActions}</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((d) => {
+              const canMakeMain = canUpdate && readsAddress && !startFirst && !d.isPrimary && d.redirectToDomainId === null;
+              const canRemove = canUpdate && !(startFirst && d.isPrimary);
+              return (
+                <TableRow key={d.id}>
+                  <TableCell>
+                    <div className="space-y-1">
+                      <p className="font-medium">
+                        {d.removing ? (
+                          d.hostname
+                        ) : (
+                          <a
+                            href={`${httpAddresses.includes(d.hostname) ? "http" : "https"}://${d.hostname}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 hover:underline"
+                          >
+                            {d.hostname}
+                            <External aria-hidden className="size-3.5 text-muted-2" />
+                            <span className="sr-only"> {m.site.opensNewTab}</span>
+                          </a>
+                        )}
+                      </p>
+                      {d.removing && <p className="text-muted">{t.removingHint}</p>}
+                      {ingress.length > 1 && <p className="text-muted">{targetText(d.componentKey, d.port)}</p>}
+                      {d.redirectToDomainId !== null && (
+                        <p className="text-muted">
+                          {format(t.options.summary.redirect, { hostname: rows.find((r) => r.id === d.redirectToDomainId)?.hostname ?? "" })}
+                        </p>
+                      )}
+                      {!d.removing && d.certificateStatus !== "active" && httpAddresses.includes(d.hostname) && <p className="text-muted">{t.temporaryHttp}</p>}
+                      {!d.removing && d.certificateStatus === "failed" && <p className="text-muted">{certificateFailure(d.certificateProblem)}</p>}
+                      {!d.removing && d.certificateStatus === "active" && d.certificateExpiresAt && (
+                        <p className="text-muted tabular-nums sm:hidden">
+                          <time dateTime={d.certificateExpiresAt} suppressHydrationWarning>
+                            {format(t.expires, { date: date.format(new Date(d.certificateExpiresAt)) })}
+                          </time>
+                        </p>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    {d.removing ? (
+                      <Badge variant="busy">{t.removing}</Badge>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {readsAddress && d.isPrimary && <Tag>{t.primary.badge}</Tag>}
+                        <Badge variant={DOMAIN_STATUS_TONE[d.status]}>{t.status[d.status]}</Badge>
+                        <Badge variant={CERTIFICATE_STATUS_TONE[d.certificateStatus]}>{t.certificate[d.certificateStatus]}</Badge>
+                        {d.protection !== null && <Tag>{t.options.summary.protected}</Tag>}
+                        {d.pathRoutes.length > 0 && <Tag>{format(t.options.summary.paths, { n: d.pathRoutes.length })}</Tag>}
+                        {pending && (d.redirectToDomainId !== null || d.protection !== null || d.pathRoutes.length > 0) && (
+                          <Badge variant="busy">{t.options.summary.pending}</Badge>
+                        )}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
+                    {!d.removing && d.certificateStatus === "active" && d.certificateExpiresAt && (
+                      <time dateTime={d.certificateExpiresAt} className="text-muted" suppressHydrationWarning>
+                        {format(t.expires, { date: date.format(new Date(d.certificateExpiresAt)) })}
+                      </time>
+                    )}
+                  </TableCell>
+                  <TableCell className="w-12 text-right">
+                    {!d.removing && (
+                      <RowActions label={format(t.actionsFor, { hostname: d.hostname })}>
+                        {canMakeMain && (
+                          <RowActionsItem icon={ACTION_ICON.apply} disabled={busy} onSelect={() => setMaking(d.id)}>
+                            {t.primary.make}
+                          </RowActionsItem>
+                        )}
+                        {canUpdate && (
+                          <RowActionsItem icon={ACTION_ICON.edit} disabled={busy} onSelect={() => open(d.id)}>
+                            {t.options.open}
+                          </RowActionsItem>
+                        )}
+                        <RowActionsItem icon={ACTION_ICON.refresh} disabled={busy} onSelect={() => check(d.id)}>
+                          {t.check}
+                        </RowActionsItem>
+                        {canRemove && <RowActionsSeparator />}
+                        {canRemove && (
+                          <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" disabled={busy} onSelect={() => setRemoving(d.id)}>
+                            {t.remove}
+                          </RowActionsItem>
+                        )}
+                      </RowActions>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
       {canUpdate && edited && (
         <AppStackDomainOptions
           key={edited.id}
