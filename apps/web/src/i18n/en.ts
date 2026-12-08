@@ -1937,7 +1937,6 @@ export const en: Messages = {
       title: "Terminal: {site}",
       linkLabel: "Terminal",
       linkAria: "Open the terminal of {site}",
-      back: "Back to applications",
       intro: "A shell inside the site, as the web server's user (not root), starting in the site's folder.",
       limits: "One session per site and four on the server. A session ends after 30 minutes, or 60 seconds after this page stops reading. Who opened a session, on which site, when and for how long is recorded in the activity log; what is typed and printed is not.",
       codeOnce: "Each code works once: a code already used to sign in or to open another session is refused. Wait for the next one in your app.",

@@ -1962,7 +1962,6 @@ export const it = {
       title: "Terminale: {site}",
       linkLabel: "Terminale",
       linkAria: "Apri il terminale di {site}",
-      back: "Torna alle applicazioni",
       intro: "Una shell dentro il sito, come utente del web server (non root), nella cartella del sito.",
       limits: "Una sessione per sito e quattro sul server. Una sessione finisce dopo 30 minuti, o 60 secondi dopo che questa pagina smette di leggere. Chi ha aperto una sessione, su quale sito, quando e per quanto è registrato nel registro attività; ciò che viene digitato e stampato no.",
       codeOnce: "Ogni codice vale una volta sola: un codice già usato per accedere o per aprire un'altra sessione viene rifiutato. Aspetta il prossimo nella tua app.",

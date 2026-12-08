@@ -612,6 +612,14 @@ describe("terminal page and console", () => {
     }
   });
 
+  it.each([["en", en], ["it", itMsgs]] as const)("says in the limits line, not the intro, that sessions are logged, for both terminals (%s)", (_l, m) => {
+    const log = /activity log|registro attività/;
+    for (const t of [m.admin.terminal, m.admin.appStack.terminal]) {
+      expect(t.limits).toMatch(log);
+      expect(t.intro).not.toMatch(log);
+    }
+  });
+
   it("the tab is named Terminal, then the panel", async () => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } });
     expect(await terminalTitle()).toEqual({ title: { absolute: `${en.admin.terminal.linkLabel} - Studio Rossi` } });
@@ -629,7 +637,7 @@ describe("terminal page and console", () => {
     expect(html).toContain("text-subtitle text-muted");
     expect(html).not.toContain("font-bold");
     expect(html).not.toContain("text-muted-foreground");
-    expect(html).not.toContain(en.admin.terminal.back);
+    expect(html).not.toContain("Back to applications");
     expect(html).not.toContain('href="/admin/sites"');
     // One intro sentence above the frame, then the frame named after the place in its title bar. The page names no user.
     expect(html.indexOf(en.admin.terminal.intro)).toBeGreaterThan(-1);
