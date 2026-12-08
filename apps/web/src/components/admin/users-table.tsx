@@ -167,10 +167,10 @@ export function UsersTable({
       </Table>
       {/* Why an administrator's row has no reset: said once under the table, not in every row. */}
       {users.some(isOtherAdmin) && (
-        <p className="mt-3 text-caption text-muted">{t.administrators.sshRepair}</p>
+        <p className="px-5 py-3 text-caption text-muted">{t.administrators.sshRepair}</p>
       )}
       {error && !pending && (
-        <p role="alert" className="mt-3 text-sm text-destructive">
+        <p role="alert" className="px-5 pb-3 text-sm text-destructive">
           {error}
         </p>
       )}

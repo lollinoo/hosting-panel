@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import {
   APP_SINGLE_IMAGE_DEFAULT_COMPONENT_KEY,
   APP_SINGLE_IMAGE_SETTINGS_MAX,
@@ -11,14 +11,19 @@ import {
   type AppSingleImageTemplateInput,
 } from "@hosting-panel/contracts";
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 
-const SELECT = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
+const Add = ACTION_ICON.add;
+const Remove = ACTION_ICON.delete;
 
 export interface AppImageFormSetting {
   kind: AppSingleImageSetting["kind"];
@@ -131,23 +136,38 @@ export function AppTemplateImageForm({
     } else setProblems(built.problems);
   }
 
-  const errors = (field: string, id: string) =>
-    problemsOf(field).map((p) => (
-      <p key={p.code} id={`${id}-error`} role="alert" className="text-sm text-destructive">
-        {problemTexts[p.code] ?? t.problem.other}
-      </p>
-    ));
+  /** The problems of a field, in the help's place and in words; each is announced when it appears. */
+  const errors = (field: string) =>
+    problemsOf(field).length === 0
+      ? null
+      : problemsOf(field).map((p, i) => (
+          <Fragment key={`${p.code}-${String(i)}`}>
+            {i > 0 && " "}
+            <span role="alert">{problemTexts[p.code] ?? t.problem.other}</span>
+          </Fragment>
+        ));
   const invalid = (field: string) => (problemsOf(field).length > 0 ? true : undefined);
+  /** What a field's label, help and problems need: the ids are the control's `aria-describedby`, the problem taking the help's place. */
+  const around = (id: string, field: string, help?: string) => ({
+    htmlFor: id,
+    help,
+    helpId: `${id}-hint`,
+    error: errors(field),
+    errorId: `${id}-error`,
+  });
+  const describedBy = (id: string, field: string, help?: string) => (invalid(field) ? `${id}-error` : help ? `${id}-hint` : undefined);
 
   if (source !== null) {
     return (
-      <div className="space-y-4">
+      <div className="max-w-3xl space-y-6">
         <Alert role="status">
           <AlertDescription>{t.written}</AlertDescription>
         </Alert>
-        <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(m.admin.appTemplates.editor.discard)) setSource(null); }}>
-          {t.backToForm}
-        </Button>
+        <div>
+          <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(m.admin.appTemplates.editor.discard)) setSource(null); }}>
+            {t.backToForm}
+          </Button>
+        </div>
         <AppTemplateEditor
           csrfToken={csrfToken}
           target={{ kind: "create" }}
@@ -162,240 +182,311 @@ export function AppTemplateImageForm({
 
   if (repositories.length === 0) {
     return (
-      <Alert variant="warning" role="status">
+      <Alert variant="warn" role="status">
         <AlertDescription>{t.noSoftware}</AlertDescription>
       </Alert>
     );
   }
 
+  // One Panel per section, each with a padded body; the one button is under the last, on the left (DESIGN.md, "Form page").
+  const body = "space-y-4 p-5";
+
   return (
-    <form onSubmit={write} className="space-y-6" noValidate>
-      <p className="text-sm text-muted-foreground">{t.intro}</p>
+    <form onSubmit={write} className="max-w-3xl space-y-6" noValidate>
+      <Panel title={t.section.about}>
+        <div className={body}>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.name} {...around("image-form-name", "name")}>
+              <Input
+                id="image-form-name"
+                value={fields.name}
+                maxLength={80}
+                aria-invalid={invalid("name")}
+                aria-describedby={describedBy("image-form-name", "name")}
+                onChange={(e) => set({ name: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.category} {...around("image-form-category", "category")}>
+              <NativeSelect
+                id="image-form-category"
+                value={fields.category}
+                aria-invalid={invalid("category")}
+                aria-describedby={describedBy("image-form-category", "category")}
+                onChange={(e) => set({ category: e.target.value })}
+              >
+                {categories.map((c) => (
+                  <option key={c} value={c}>
+                    {categoryLabels[c] ?? c}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FieldRowField>
+          </FieldRow>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.description} {...around("image-form-description", "description")}>
+              <Input
+                id="image-form-description"
+                value={fields.description}
+                maxLength={500}
+                aria-invalid={invalid("description")}
+                aria-describedby={describedBy("image-form-description", "description")}
+                onChange={(e) => set({ description: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
+        </div>
+      </Panel>
 
-      <fieldset className="space-y-3">
-        <legend className="text-base font-semibold">{t.section.about}</legend>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-name">{t.name}</Label>
-          <Input id="image-form-name" value={fields.name} maxLength={80} aria-invalid={invalid("name")} onChange={(e) => set({ name: e.target.value })} />
-          {errors("name", "image-form-name")}
+      <Panel title={t.section.software}>
+        <div className={body}>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.repository} {...around("image-form-repository", "repository", t.repositoryHint)}>
+              <NativeSelect
+                id="image-form-repository"
+                value={fields.repository}
+                aria-invalid={invalid("repository")}
+                aria-describedby={describedBy("image-form-repository", "repository", t.repositoryHint)}
+                onChange={(e) => set({ repository: e.target.value })}
+              >
+                {repositories.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FieldRowField>
+          </FieldRow>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.tag} {...around("image-form-tag", "tag", t.tagHint)}>
+              <Input
+                id="image-form-tag"
+                value={fields.tag}
+                autoComplete="off"
+                aria-invalid={invalid("tag")}
+                aria-describedby={describedBy("image-form-tag", "tag", t.tagHint)}
+                onChange={(e) => set({ tag: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.digest} {...around("image-form-digest", "digest", t.digestHint)}>
+              <Input
+                id="image-form-digest"
+                value={fields.digest}
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                aria-invalid={invalid("digest")}
+                aria-describedby={describedBy("image-form-digest", "digest", t.digestHint)}
+                onChange={(e) => set({ digest: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
         </div>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-category">{t.category}</Label>
-          <select id="image-form-category" value={fields.category} onChange={(e) => set({ category: e.target.value })} className={SELECT}>
-            {categories.map((c) => (
-              <option key={c} value={c}>
-                {categoryLabels[c] ?? c}
-              </option>
-            ))}
-          </select>
-          {errors("category", "image-form-category")}
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-description">{t.description}</Label>
-          <Input
-            id="image-form-description"
-            value={fields.description}
-            maxLength={500}
-            aria-invalid={invalid("description")}
-            onChange={(e) => set({ description: e.target.value })}
-          />
-          {errors("description", "image-form-description")}
-        </div>
-      </fieldset>
+      </Panel>
 
-      <fieldset className="space-y-3">
-        <legend className="text-base font-semibold">{t.section.software}</legend>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-repository">{t.repository}</Label>
-          <select id="image-form-repository" value={fields.repository} onChange={(e) => set({ repository: e.target.value })} className={SELECT}>
-            {repositories.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-          <p className="text-xs text-muted-foreground">{t.repositoryHint}</p>
-          {errors("repository", "image-form-repository")}
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-tag">{t.tag}</Label>
-          <Input id="image-form-tag" value={fields.tag} autoComplete="off" aria-invalid={invalid("tag")} onChange={(e) => set({ tag: e.target.value })} />
-          <p className="text-xs text-muted-foreground">{t.tagHint}</p>
-          {errors("tag", "image-form-tag")}
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-digest">{t.digest}</Label>
-          <Input
-            id="image-form-digest"
-            value={fields.digest}
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono"
-            aria-invalid={invalid("digest")}
-            aria-describedby="image-form-digest-hint"
-            onChange={(e) => set({ digest: e.target.value })}
-          />
-          <p id="image-form-digest-hint" className="text-xs text-muted-foreground">
-            {t.digestHint}
-          </p>
-          {errors("digest", "image-form-digest")}
-        </div>
-      </fieldset>
-
-      <fieldset className="space-y-3">
-        <legend className="text-base font-semibold">{t.section.network}</legend>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-port">{t.port}</Label>
-          <Input id="image-form-port" value={fields.port} inputMode="numeric" aria-invalid={invalid("port")} onChange={(e) => set({ port: e.target.value })} />
-          <p className="text-xs text-muted-foreground">{t.portHint}</p>
-          {errors("port", "image-form-port")}
-        </div>
-        <div className="flex items-center gap-2">
-          <input
-            id="image-form-web"
-            type="checkbox"
-            checked={fields.webAddress}
-            onChange={(e) => set({ webAddress: e.target.checked, ...(e.target.checked && fields.health === "none" ? { health: "http" as const } : {}) })}
-          />
-          <Label htmlFor="image-form-web">{t.webAddress}</Label>
-        </div>
-        {errors("webAddress", "image-form-web")}
-        <div className="space-y-1">
-          <Label htmlFor="image-form-health">{t.health}</Label>
-          <select
-            id="image-form-health"
-            value={fields.health}
-            onChange={(e) => set({ health: e.target.value as AppImageFormFields["health"] })}
-            className={SELECT}
-          >
-            <option value="none">{t.healthKind.none}</option>
-            <option value="tcp">{t.healthKind.tcp}</option>
-            <option value="http">{t.healthKind.http}</option>
-          </select>
-          {errors("health", "image-form-health")}
-        </div>
-        {fields.health === "http" && (
-          <div className="space-y-1">
-            <Label htmlFor="image-form-health-path">{t.healthPath}</Label>
-            <Input id="image-form-health-path" value={fields.healthPath} onChange={(e) => set({ healthPath: e.target.value })} />
-          </div>
-        )}
-      </fieldset>
-
-      <fieldset className="space-y-3">
-        <legend className="text-base font-semibold">{t.section.settings}</legend>
-        <p className="text-sm text-muted-foreground">{t.settingsHint}</p>
-        {errors("settings", "image-form-settings")}
-        {fields.settings.map((s, i) => {
-          const id = `image-form-setting-${String(i)}`;
-          return (
-            <div key={i} className="space-y-2 rounded-md border p-3">
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label htmlFor={`${id}-kind`}>{t.setting.kind}</Label>
-                  <select
-                    id={`${id}-kind`}
-                    value={s.kind}
-                    onChange={(e) => setSetting(i, { kind: e.target.value as AppImageFormSetting["kind"] })}
-                    className={SELECT}
-                  >
-                    <option value="fixed">{t.setting.kinds.fixed}</option>
-                    <option value="customer">{t.setting.kinds.customer}</option>
-                    <option value="private">{t.setting.kinds.private}</option>
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${id}-name`}>{t.setting.name}</Label>
-                  <Input
-                    id={`${id}-name`}
-                    value={s.name}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="font-mono"
-                    aria-invalid={invalid(`settings.${String(i)}`)}
-                    onChange={(e) => setSetting(i, { name: e.target.value })}
-                  />
-                  {s.kind === "private" && <p className="text-xs text-muted-foreground">{t.setting.privateHint}</p>}
-                </div>
-                {s.kind !== "fixed" && (
-                  <div className="space-y-1">
-                    <Label htmlFor={`${id}-label`}>{t.setting.label}</Label>
-                    <Input id={`${id}-label`} value={s.label} maxLength={80} onChange={(e) => setSetting(i, { label: e.target.value })} />
-                  </div>
-                )}
-                {s.kind !== "private" && (
-                  <div className="space-y-1">
-                    <Label htmlFor={`${id}-value`}>{s.kind === "fixed" ? t.setting.value : t.setting.default}</Label>
-                    <Input id={`${id}-value`} value={s.value} autoComplete="off" onChange={(e) => setSetting(i, { value: e.target.value })} />
-                  </div>
-                )}
-                {s.kind === "private" && (
-                  <div className="flex items-center gap-2">
-                    <input id={`${id}-required`} type="checkbox" checked={s.required} onChange={(e) => setSetting(i, { required: e.target.checked })} />
-                    <Label htmlFor={`${id}-required`}>{t.setting.required}</Label>
-                  </div>
-                )}
-              </div>
-              {errors(`settings.${String(i)}`, id)}
-              <Button type="button" variant="outline" size="sm" onClick={() => set({ settings: fields.settings.filter((_, j) => j !== i) })}>
-                {format(t.setting.remove, { n: i + 1 })}
-              </Button>
+      <Panel title={t.section.network}>
+        <div className={body}>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.port} {...around("image-form-port", "port", t.portHint)}>
+              <Input
+                id="image-form-port"
+                value={fields.port}
+                inputMode="numeric"
+                aria-invalid={invalid("port")}
+                aria-describedby={describedBy("image-form-port", "port", t.portHint)}
+                onChange={(e) => set({ port: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <input
+                id="image-form-web"
+                type="checkbox"
+                aria-describedby={invalid("webAddress") ? "image-form-web-error" : undefined}
+                checked={fields.webAddress}
+                onChange={(e) => set({ webAddress: e.target.checked, ...(e.target.checked && fields.health === "none" ? { health: "http" as const } : {}) })}
+              />
+              <Label htmlFor="image-form-web">{t.webAddress}</Label>
             </div>
-          );
-        })}
-        {fields.settings.length < APP_SINGLE_IMAGE_SETTINGS_MAX && (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => set({ settings: [...fields.settings, { kind: "fixed", name: "", value: "", label: "", required: true }] })}
-          >
-            {t.setting.add}
-          </Button>
-        )}
-      </fieldset>
+            {invalid("webAddress") && (
+              <p id="image-form-web-error" className="text-caption text-down">
+                {errors("webAddress")}
+              </p>
+            )}
+          </div>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.health} {...around("image-form-health", "health")}>
+              <NativeSelect
+                id="image-form-health"
+                value={fields.health}
+                aria-invalid={invalid("health")}
+                aria-describedby={describedBy("image-form-health", "health")}
+                onChange={(e) => set({ health: e.target.value as AppImageFormFields["health"] })}
+              >
+                <option value="none">{t.healthKind.none}</option>
+                <option value="tcp">{t.healthKind.tcp}</option>
+                <option value="http">{t.healthKind.http}</option>
+              </NativeSelect>
+            </FieldRowField>
+          </FieldRow>
+          {fields.health === "http" && (
+            <FieldRow columns="1fr">
+              <FieldRowField label={t.healthPath} htmlFor="image-form-health-path">
+                <Input id="image-form-health-path" value={fields.healthPath} onChange={(e) => set({ healthPath: e.target.value })} />
+              </FieldRowField>
+            </FieldRow>
+          )}
+        </div>
+      </Panel>
 
-      <fieldset className="space-y-3">
-        <legend className="text-base font-semibold">{t.section.resources}</legend>
-        <div className="space-y-1">
-          <Label htmlFor="image-form-data">{t.dataPath}</Label>
-          <Input
-            id="image-form-data"
-            value={fields.dataPath}
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono"
-            aria-invalid={invalid("dataPath")}
-            onChange={(e) => set({ dataPath: e.target.value })}
-          />
-          <p className="text-xs text-muted-foreground">{t.dataPathHint}</p>
-          {errors("dataPath", "image-form-data")}
+      <Panel
+        title={t.section.settings}
+        actions={
+          fields.settings.length < APP_SINGLE_IMAGE_SETTINGS_MAX ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => set({ settings: [...fields.settings, { kind: "fixed", name: "", value: "", label: "", required: true }] })}
+            >
+              <Add aria-hidden />
+              {t.setting.add}
+            </Button>
+          ) : undefined
+        }
+      >
+        <div className={body}>
+          <p className="text-caption text-muted">{t.settingsHint}</p>
+          {problemsOf("settings").length > 0 && (
+            <p id="image-form-settings-error" className="text-caption text-down">
+              {errors("settings")}
+            </p>
+          )}
+          {fields.settings.map((s, i) => {
+            const id = `image-form-setting-${String(i)}`;
+            const field = `settings.${String(i)}`;
+            return (
+              <div key={i} className="space-y-4 rounded-md border p-4">
+                <FieldRow columns="1fr 1fr">
+                  <FieldRowField label={t.setting.kind} htmlFor={`${id}-kind`}>
+                    <NativeSelect
+                      id={`${id}-kind`}
+                      value={s.kind}
+                      onChange={(e) => setSetting(i, { kind: e.target.value as AppImageFormSetting["kind"] })}
+                    >
+                      <option value="fixed">{t.setting.kinds.fixed}</option>
+                      <option value="customer">{t.setting.kinds.customer}</option>
+                      <option value="private">{t.setting.kinds.private}</option>
+                    </NativeSelect>
+                  </FieldRowField>
+                  <FieldRowField
+                    label={t.setting.name}
+                    htmlFor={`${id}-name`}
+                    help={s.kind === "private" ? t.setting.privateHint : undefined}
+                    helpId={`${id}-name-hint`}
+                  >
+                    <Input
+                      id={`${id}-name`}
+                      value={s.name}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono"
+                      aria-invalid={invalid(field)}
+                      aria-describedby={invalid(field) ? `${id}-error` : s.kind === "private" ? `${id}-name-hint` : undefined}
+                      onChange={(e) => setSetting(i, { name: e.target.value })}
+                    />
+                  </FieldRowField>
+                </FieldRow>
+                <FieldRow columns="1fr 1fr">
+                  {s.kind !== "fixed" && (
+                    <FieldRowField label={t.setting.label} htmlFor={`${id}-label`}>
+                      <Input id={`${id}-label`} value={s.label} maxLength={80} onChange={(e) => setSetting(i, { label: e.target.value })} />
+                    </FieldRowField>
+                  )}
+                  {s.kind !== "private" && (
+                    <FieldRowField label={s.kind === "fixed" ? t.setting.value : t.setting.default} htmlFor={`${id}-value`}>
+                      <Input id={`${id}-value`} value={s.value} autoComplete="off" onChange={(e) => setSetting(i, { value: e.target.value })} />
+                    </FieldRowField>
+                  )}
+                  {s.kind === "private" && (
+                    <FieldRowActions>
+                      <div className="flex items-center gap-2">
+                        <input id={`${id}-required`} type="checkbox" checked={s.required} onChange={(e) => setSetting(i, { required: e.target.checked })} />
+                        <Label htmlFor={`${id}-required`}>{t.setting.required}</Label>
+                      </div>
+                    </FieldRowActions>
+                  )}
+                </FieldRow>
+                {invalid(field) && (
+                  <p id={`${id}-error`} className="text-caption text-down">
+                    {errors(field)}
+                  </p>
+                )}
+                <div className="flex justify-end">
+                  <Button type="button" variant="outline" onClick={() => set({ settings: fields.settings.filter((_, j) => j !== i) })}>
+                    <Remove aria-hidden />
+                    {format(t.setting.remove, { n: i + 1 })}
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
         </div>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label htmlFor="image-form-cpus">{t.cpus}</Label>
-            <Input id="image-form-cpus" value={fields.cpus} inputMode="decimal" aria-invalid={invalid("cpuMilli")} onChange={(e) => set({ cpus: e.target.value })} />
-            {errors("cpuMilli", "image-form-cpus")}
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="image-form-memory">{t.memory}</Label>
-            <Input
-              id="image-form-memory"
-              value={fields.memoryMb}
-              inputMode="numeric"
-              aria-invalid={invalid("memoryMb")}
-              onChange={(e) => set({ memoryMb: e.target.value })}
-            />
-            {errors("memoryMb", "image-form-memory")}
-          </div>
+      </Panel>
+
+      <Panel title={t.section.resources}>
+        <div className={body}>
+          <FieldRow columns="1fr">
+            <FieldRowField label={t.dataPath} {...around("image-form-data", "dataPath", t.dataPathHint)}>
+              <Input
+                id="image-form-data"
+                value={fields.dataPath}
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                aria-invalid={invalid("dataPath")}
+                aria-describedby={describedBy("image-form-data", "dataPath", t.dataPathHint)}
+                onChange={(e) => set({ dataPath: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
+          <FieldRow columns="1fr 1fr">
+            <FieldRowField label={t.cpus} {...around("image-form-cpus", "cpuMilli")}>
+              <Input
+                id="image-form-cpus"
+                value={fields.cpus}
+                inputMode="decimal"
+                aria-invalid={invalid("cpuMilli")}
+                aria-describedby={describedBy("image-form-cpus", "cpuMilli")}
+                onChange={(e) => set({ cpus: e.target.value })}
+              />
+            </FieldRowField>
+            <FieldRowField label={t.memory} {...around("image-form-memory", "memoryMb")}>
+              <Input
+                id="image-form-memory"
+                value={fields.memoryMb}
+                inputMode="numeric"
+                aria-invalid={invalid("memoryMb")}
+                aria-describedby={describedBy("image-form-memory", "memoryMb")}
+                onChange={(e) => set({ memoryMb: e.target.value })}
+              />
+            </FieldRowField>
+          </FieldRow>
         </div>
-      </fieldset>
+      </Panel>
 
       {problems.length > 0 && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="down" role="alert">
           <AlertDescription>{t.fix}</AlertDescription>
         </Alert>
       )}
-      <Button type="submit">{t.write}</Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit">{t.write}</Button>
+        <p className="text-caption text-muted">{t.introNote}</p>
+      </div>
     </form>
   );
 }

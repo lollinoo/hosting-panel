@@ -263,7 +263,9 @@ type El = ReactElement<Record<string, unknown>>;
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  // A page header and a panel hold their buttons in `actions`, a prop of its own.
+  const props = node.props as Record<string, unknown>;
+  return [node as El, ...els(props.children), ...els(props.actions)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -661,7 +663,8 @@ describe("an archived or invalid template is permanent on the template page", ()
     const noticeAfter = async (answer: Record<string, unknown>) => {
       keyedSend.mockResolvedValue({ ok: false, ...answer });
       const { tree, sets } = callHooks(SiteTemplateDetail, { template: detail, csrfToken: "c" }, m);
-      (els(tree).find((e) => e.props.id === "template-enabled")!.props.onChange as (ev: unknown) => void)({ target: { checked: false } });
+      // The template is offered, so the header's button withdraws it.
+      (els(tree).find((e) => e.type === Button && textOf(e) === m.admin.templates.detail.withdraw)!.props.onClick as () => void)();
       await vi.waitFor(() => expect(sets.filter(([k]) => k === 1).length).toBeGreaterThan(1));
       return sets.filter(([k]) => k === 1).at(-1);
     };

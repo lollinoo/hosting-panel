@@ -2,12 +2,14 @@
 
 import { useRef, useState } from "react";
 import { MAX_BACKUP_POLICY_TARGETS, type AdminBackupTargetDto, type BackupPolicyDto } from "@hosting-panel/contracts";
-import { formatLocalHour, formatUtcHour } from "@/components/admin/backup-settings";
+import { formatLocalHour, formatUtcHour } from "@/components/admin/backup-settings-lib";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { EmptyState } from "@/components/ui/states";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
@@ -56,13 +58,13 @@ function choicesFor(targets: AdminBackupTargetDto[], policy: BackupPolicyDto): A
   return targets.filter((x) => !x.archivedAt && (x.enabled || used.has(x.id)));
 }
 
-/** One card: optional hour and retention, and up to two destinations. */
-function PolicyCard(p: {
+/** One panel: optional hour and retention, and up to two destinations. */
+function PolicyPanel(p: {
   scope: "default" | "panel";
   csrfToken: string;
   policy: BackupPolicyDto;
   targets: AdminBackupTargetDto[];
-  /** Hour and days stay read-only on the panel card. */
+  /** Hour and days stay read-only on the panel's own copy. */
   editable: boolean;
   utcHour: number;
 }) {
@@ -105,75 +107,66 @@ function PolicyCard(p: {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{c.title}</CardTitle>
-        <p className="text-sm text-muted-foreground">{c.hint}</p>
-      </CardHeader>
-      <CardContent>
-        <form onSubmit={save} className="space-y-4">
-          {p.editable ? (
-            <>
-              <div className="space-y-1.5">
-                <Label htmlFor={`${id}-hour`}>{t.policy.sites.hour}</Label>
-                <select
-                  id={`${id}-hour`}
-                  value={hour}
-                  onChange={(e) => setHour(Number(e.target.value))}
-                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
-                >
-                  {Array.from({ length: 24 }, (_, h) => (
-                    <option key={h} value={h}>
-                      {format(t.hourOption, { utc: formatUtcHour(h), local: formatLocalHour(h, locale) })}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor={`${id}-days`}>{t.policy.sites.retention}</Label>
-                <Input id={`${id}-days`} type="number" inputMode="numeric" min={1} max={365} value={days} onChange={(e) => setDays(e.target.value)} />
-                <p className="text-xs text-muted-foreground">{t.retentionHint}</p>
-              </div>
-            </>
-          ) : (
-            <p className="text-sm">{format(t.policy.panel.schedule, { utc: formatUtcHour(p.utcHour), days: saved.retentionDays })}</p>
-          )}
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">{c.destination}</legend>
-            {choices.map((x) => {
-              const checked = targetIds.includes(x.id);
-              return (
-                <label key={x.id} className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    name={`${id}-target`}
-                    value={x.id}
-                    checked={checked}
-                    disabled={!checked && targetIds.length >= MAX_BACKUP_POLICY_TARGETS}
-                    onChange={() => setTargetIds((ids) => toggleTarget(ids, x.id))}
-                  />
-                  <span>{format(x.enabled ? t.policy.option : t.policy.optionDisabled, { name: x.name, kind: t.targets.kind[x.kind] })}</span>
-                </label>
-              );
-            })}
-            <p className="text-xs text-muted-foreground">{t.policy.destinationsHint}</p>
-          </fieldset>
-          {chosenLocal && (
-            <Alert role="note">
-              <AlertDescription>{t.localWarning}</AlertDescription>
-            </Alert>
-          )}
-          {notice && (
-            <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
-              <AlertDescription>{notice.text}</AlertDescription>
-            </Alert>
-          )}
+    <Panel title={c.title} description={c.hint}>
+      <form onSubmit={save} className="max-w-2xl space-y-4 px-5 py-4">
+        {p.editable ? (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${id}-hour`}>{t.policy.sites.hour}</Label>
+              <NativeSelect id={`${id}-hour`} wrapperClassName="max-w-md" value={hour} onChange={(e) => setHour(Number(e.target.value))}>
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={h} value={h}>
+                    {format(t.hourOption, { utc: formatUtcHour(h), local: formatLocalHour(h, locale) })}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${id}-days`}>{t.policy.sites.retention}</Label>
+              <Input id={`${id}-days`} type="number" inputMode="numeric" min={1} max={365} value={days} onChange={(e) => setDays(e.target.value)} />
+              <p className="text-caption text-muted">{t.retentionHint}</p>
+            </div>
+          </>
+        ) : (
+          <p className="text-body">{format(t.policy.panel.schedule, { utc: formatUtcHour(p.utcHour), days: saved.retentionDays })}</p>
+        )}
+        <fieldset className="space-y-2">
+          <legend className="mb-1.5 text-label font-medium text-text-2">{c.destination}</legend>
+          {choices.map((x) => {
+            const checked = targetIds.includes(x.id);
+            return (
+              <label key={x.id} className="flex items-center gap-2 text-body">
+                <input
+                  type="checkbox"
+                  name={`${id}-target`}
+                  value={x.id}
+                  checked={checked}
+                  disabled={!checked && targetIds.length >= MAX_BACKUP_POLICY_TARGETS}
+                  onChange={() => setTargetIds((ids) => toggleTarget(ids, x.id))}
+                />
+                <span>{format(x.enabled ? t.policy.option : t.policy.optionDisabled, { name: x.name, kind: t.targets.kind[x.kind] })}</span>
+              </label>
+            );
+          })}
+          <p className="text-caption text-muted">{t.policy.destinationsHint}</p>
+        </fieldset>
+        {chosenLocal && (
+          <Alert role="note">
+            <AlertDescription>{t.localWarning}</AlertDescription>
+          </Alert>
+        )}
+        {notice && (
+          <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
+            <AlertDescription>{notice.text}</AlertDescription>
+          </Alert>
+        )}
+        <div className="flex justify-end">
           <Button type="submit" disabled={busy}>
             {busy ? t.policy.saving : t.policy.save}
           </Button>
-        </form>
-      </CardContent>
-    </Card>
+        </div>
+      </form>
+    </Panel>
   );
 }
 
@@ -190,19 +183,13 @@ export function BackupPolicyForm({
   targets: AdminBackupTargetDto[];
 }) {
   const t = useMessages().admin.backups;
-  if (!targets.some((x) => !x.archivedAt)) {
-    return (
-      <Alert role="status">
-        <AlertDescription>{t.policy.noTargets}</AlertDescription>
-      </Alert>
-    );
-  }
+  if (!targets.some((x) => !x.archivedAt)) return <EmptyState title={t.policy.noTargets} />;
   const utcHour = siteDefault.scheduleHourUtc ?? 0;
   return (
     <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">{t.policy.intro}</p>
-      <PolicyCard scope="default" csrfToken={csrfToken} policy={siteDefault} targets={targets} editable utcHour={utcHour} />
-      <PolicyCard scope="panel" csrfToken={csrfToken} policy={panel} targets={targets} editable={false} utcHour={utcHour} />
+      <p className="text-body text-muted">{t.policy.intro}</p>
+      <PolicyPanel scope="default" csrfToken={csrfToken} policy={siteDefault} targets={targets} editable utcHour={utcHour} />
+      <PolicyPanel scope="panel" csrfToken={csrfToken} policy={panel} targets={targets} editable={false} utcHour={utcHour} />
     </div>
   );
 }

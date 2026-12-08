@@ -1,15 +1,17 @@
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 import { getMessages, format } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { fetchServerAdminSiteTemplate, fetchServerAdminSiteTemplateVersion } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
-import { Button } from "@/components/ui/button";
+import { PageLoadError } from "@/components/shared/page-notice";
+import { PageHeader } from "@/components/ui/page-header";
 import { SiteTemplateEditor } from "@/components/admin/site-template-editor";
-import { LoadError } from "@/components/shared/load-error";
 
 export const dynamic = "force-dynamic";
+
+// A record page: the tab names the section, as the record's own name is in the header.
+export const generateMetadata = () => pageTitle((m) => m.admin.templates.title);
 
 /** A new version of a template, starting from one of its versions (`?version=`, the default one without it). */
 export default async function EditSiteTemplatePage({
@@ -34,23 +36,15 @@ export default async function EditSiteTemplatePage({
         typeof version === "string" && version !== "" ? version : detail.data.defaultVersionId,
       )
     : null;
-  if (!detail.ok || !base) return <LoadError m={m} />;
+  if (!detail.ok || !base) return <PageLoadError title={t.title} m={m} />;
   const template = detail.data;
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        {/* Back to this template, so the link is named after it. */}
-        <Button asChild variant="outline" size="icon" className="h-8 w-8">
-          <Link href={`/admin/templates/${template.id}`} aria-label={template.name} title={template.name}>
-            <ArrowLeft aria-hidden className="h-4 w-4" />
-          </Link>
-        </Button>
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{format(t.editor.versionTitle, { name: template.name })}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{format(t.editor.baseVersion, { version: base.versionNumber })}</p>
-        </div>
-      </div>
+      <PageHeader
+        title={format(t.editor.versionTitle, { name: template.name })}
+        subtitle={format(t.editor.baseVersion, { version: base.versionNumber })}
+      />
       <SiteTemplateEditor
         key={base.id}
         csrfToken={session.csrfToken}

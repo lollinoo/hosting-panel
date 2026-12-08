@@ -29,16 +29,8 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "app/admin/logs/page.tsx",
-  "components/admin/app-template-compose-import.tsx",
-  "components/admin/app-template-detail.tsx",
-  "components/admin/app-template-image-form.tsx",
-  "components/admin/backup-policy.tsx",
-  "components/admin/backup-settings.tsx",
   "components/admin/certificate-inventory.tsx",
   "components/admin/dns-provider-form.tsx",
-  "components/admin/mail-relay-form.tsx",
-  "components/admin/site-template-editor.tsx",
   "components/app-stacks/app-stack-domain-options.tsx",
   "components/app-stacks/app-stack-domains.tsx",
   "components/app-stacks/app-stack-links.tsx",
@@ -56,12 +48,8 @@ const HAND_MADE_SELECT: string[] = [
  * `useConfirmAction`.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
-  "components/admin/app-template-detail.tsx",
-  "components/admin/backup-settings.tsx",
-  "components/admin/backup-targets.tsx",
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",
-  "components/admin/site-template-detail.tsx",
   "components/customer/sftp-access.tsx",
   "components/customer/site-backups.tsx",
   "components/customer/site-databases.tsx",

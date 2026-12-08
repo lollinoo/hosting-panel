@@ -21,6 +21,7 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...args: unknown[]) => getRequestLocale(...args) }));
+vi.mock("@/lib/branding", () => ({ getBranding: async () => ({ name: "Studio Rossi", accent: "blue" }) }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -29,7 +30,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/templates/apps/import",
 }));
 
-import ImportAppTemplatePage from "@/app/admin/templates/apps/import/page";
+import ImportAppTemplatePage, { generateMetadata } from "@/app/admin/templates/apps/import/page";
 import {
   AppTemplateComposeImport,
   ComposeParameters,
@@ -47,6 +48,7 @@ import {
   composeTooLarge,
 } from "@/components/admin/app-template-compose-import";
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
+import { NativeSelect } from "@/components/ui/native-select";
 
 const IMPORT_URL = "/api/admin/app-templates/import-compose";
 const COMPOSE = "services:\n  web:\n    image: nginx:1.27\n";
@@ -309,11 +311,61 @@ describe("AppTemplateComposeImport", () => {
     expect(out).not.toContain('id="app-template-source"');
     const file = els(tree).find((e) => e.props.id === "compose-import-file")!;
     expect(file.props).toMatchObject({ value: "", label: i.compose, describedBy: "compose-import-file-hint", readOnly: false });
+    // The help is under the editor, in the caption size.
+    expect(out).toMatch(new RegExp(`id="compose-import-file-hint" class="mt-1.5 text-caption text-muted">`));
+  });
+
+  describe("the form page layout (DESIGN.md, \"Form page\")", () => {
+    it("is one panel at the form width: the editor, then the name and the category in one row, then the button", () => {
+      const out = html(en, importer().tree);
+      expect(out).toMatch(/^<div class="max-w-3xl space-y-6"><section/);
+      expect(out.match(/<section/g)).toHaveLength(1);
+      expect(out).toMatch(new RegExp(`<h2[^>]*>${i.compose}</h2>`));
+      const at = ['id="compose-import-file"', 'id="compose-import-name"', 'id="compose-import-category"', `>${i.run}</button>`].map((x) => out.indexOf(x));
+      expect(at.every((x) => x > 0)).toBe(true);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+      expect(out).toContain("sm:grid-cols-(--field-row-columns)");
+    });
+
+    it("ends with the one button on the right, with no icon, and the note about saving on the left", () => {
+      const out = html(en, importer({ 0: COMPOSE }).tree);
+      expect(out).toMatch(new RegExp(`<div class="flex flex-wrap items-center justify-end gap-3"><p class="mr-auto text-caption text-muted">${i.introNote}</p><p role="status"[^>]*></p><button[^>]*>${i.run}</button></div>`));
+    });
+
+    it("keeps the label of the editor for a screen reader, the panel's title being the visible one", () => {
+      expect(html(en, importer().tree)).toMatch(/<label class="[^"]*sr-only[^"]*" for="compose-import-file">/);
+    });
+
+    it("says the name's help under it, the category being a select of the panel's own", () => {
+      const out = html(en, importer().tree);
+      expect(out).toMatch(new RegExp(`id="compose-import-name-hint" class="mt-1.5 text-caption text-muted">${i.nameHint}<`));
+      expect(out).toMatch(/<select [^>]*id="compose-import-category"/);
+      expect(out).toMatch(/<select [^>]*class="[^"]*appearance-none/);
+      expect(out).not.toMatch(/text-sm|text-destructive|muted-foreground|bg-transparent px-3 text-sm/);
+    });
+
+    it("lays a draft out as alerts and panels at the same width, with the report and the parameters as panels", () => {
+      const out = html(en, importer({ 0: COMPOSE, 5: WITH_PARAMETERS }).tree);
+      expect(out).toMatch(/^<div class="max-w-3xl space-y-6">/);
+      expect(out).toMatch(new RegExp(`<h2[^>]*>${i.report}</h2>`));
+      expect(out).toMatch(new RegExp(`<h2[^>]*>${i.parameters}</h2>`));
+      // The ready draft is good news, the one that does not pass the checks a warning.
+      expect(out).toMatch(/role="status" class="[^"]*border-ok\/30/);
+      expect(html(en, importer({ 0: COMPOSE, 5: { ...DRAFTED, validation: INVALID } }).tree)).toMatch(/role="status" class="[^"]*border-warn\/30/);
+      // The step's one button is at its end, on the right.
+      expect(out).toMatch(new RegExp(`<div class="flex justify-end border-t px-5 py-3"><button[^>]*>${i.apply}</button></div>`));
+    });
+
+    it("keeps the refusals in the error colour under the form", () => {
+      const out = html(en, importer({ 0: COMPOSE, 5: REFUSED }).tree);
+      expect(out).toMatch(/role="alert" class="[^"]*border-down\/30/);
+      expect(out.indexOf('id="compose-import-file"')).toBeLessThan(out.indexOf(i.refused));
+    });
   });
 
   it("the category is «from the file» unless the administrator picks one of the known ones", () => {
     const select = els(importer().tree).find((e) => e.props.id === "compose-import-category")!;
-    expect(select.type).toBe("select");
+    expect(select.type).toBe(NativeSelect);
     expect(select.props.value).toBe("");
     const options = els(select.props.children).filter((e) => e.type === "option");
     expect(options.map((o) => [o.props.value, textOf(o)])).toEqual([["", i.categoryFromFile], ...Object.entries(t.category)]);
@@ -322,9 +374,12 @@ describe("AppTemplateComposeImport", () => {
   it("a file over the bound says so and cannot be imported", () => {
     const { tree } = importer({ 0: "x".repeat(65_537) });
     const out = html(en, tree);
+    // The error takes the help's place, in the error colour, and is what the editor is described by.
     expect(out).toMatch(new RegExp(`id="compose-import-file-error"[^>]*role="alert"[^>]*>${format(i.tooLarge, KIB)}`));
+    expect(out).toContain('class="mt-1.5 text-caption text-down"');
+    expect(out).not.toContain('id="compose-import-file-hint"');
     expect(out).toMatch(disabledButton(i.run));
-    expect(els(tree).find((e) => e.props.id === "compose-import-file")!.props.describedBy).toBe("compose-import-file-hint compose-import-file-error");
+    expect(els(tree).find((e) => e.props.id === "compose-import-file")!.props.describedBy).toBe("compose-import-file-error");
   });
 
   it("while the request is out the fields are locked and the page says why it takes time", () => {
@@ -417,7 +472,7 @@ describe("AppTemplateComposeImport", () => {
     const out = html(en, tree);
     expect(out).toMatch(new RegExp(`role="status"[^>]*>[\\s\\S]*${i.draftReady}`));
     expect(out).not.toContain(i.draftInvalid);
-    expect(out).toMatch(new RegExp(`<h2[^>]*id="compose-import-report"[^>]*>${i.report}</h2>`));
+    expect(out).toMatch(new RegExp(`<h2[^>]*>${i.report}</h2>`));
     expect(out).toMatch(new RegExp(`<h2[^>]*id="compose-import-draft"[^>]*>${i.draft}</h2>`));
     // The report, most serious first.
     const order = [format(i.level.dropped, { n: 1 }), format(i.level.changed, { n: 2 }), format(i.level.info, { n: 1 })].map((text) => out.indexOf(text));
@@ -471,18 +526,33 @@ describe("AppTemplateComposeImport", () => {
       const step = els(tree).find((e) => e.type === ComposeParameters)!;
       expect(step.props).toEqual({ parameters: PARAMETERS, onApply: expect.any(Function) });
       const out = html(en, tree);
-      expect(out).toMatch(new RegExp(`<h2[^>]*id="compose-import-parameters"[^>]*>${i.parameters}</h2>`));
+      expect(out).toMatch(new RegExp(`<h2[^>]*>${i.parameters}</h2>`));
       expect(out).toContain(i.parametersHint);
-      for (const key of ["db_password", "title", "root_password"]) expect(out).toContain(`>${key}</td>`);
-      expect(out.indexOf('id="compose-import-report"')).toBeLessThan(out.indexOf('id="compose-import-parameters"'));
-      expect(out.indexOf('id="compose-import-parameters"')).toBeLessThan(out.indexOf('id="compose-import-draft"'));
+      // The key is a column of its own, kept off a phone: the label's input is named by it.
+      for (const key of ["db_password", "title", "root_password"]) expect(out).toMatch(new RegExp(`<td class="[^"]*hidden[^"]*font-mono[^"]*sm:table-cell[^"]*">${key}</td>`));
+      expect(out.indexOf(`>${i.report}</h2>`)).toBeLessThan(out.indexOf(`>${i.parameters}</h2>`));
+      expect(out.indexOf(`>${i.parameters}</h2>`)).toBeLessThan(out.indexOf('id="compose-import-draft"'));
+    });
+
+    it("on a phone the key shows under the label's input, so every row names its parameter; from sm the column does", () => {
+      const out = html(en, importer({ 0: COMPOSE, 5: WITH_PARAMETERS }).tree);
+      for (const key of ["db_password", "title", "root_password"]) {
+        const line = out.match(new RegExp(`<p class="([^"]*)">${key}</p>`));
+        expect(line, key).not.toBeNull();
+        const tokens = line![1]!.split(/\s+/);
+        for (const token of ["font-mono", "text-caption", "text-muted", "sm:hidden"]) expect(tokens, key).toContain(token);
+        // under the input of its own row, before the next cell
+        const cell = out.slice(out.indexOf(`aria-label="${format(i.labelOf, { key })}"`));
+        expect(cell.indexOf(`>${key}</p>`)).toBeGreaterThan(0);
+        expect(cell.indexOf(`>${key}</p>`)).toBeLessThan(cell.indexOf("</td>"));
+      }
     });
 
     it("a draft without a parameter, or without a verdict, has no step", () => {
       for (const validation of [{ ...VALID, parameters: [] }, INVALID, null]) {
         const { tree } = importer({ 5: { ...DRAFTED, validation } });
         expect(els(tree).some((e) => e.type === ComposeParameters)).toBe(false);
-        expect(html(en, tree)).not.toContain('id="compose-import-parameters"');
+        expect(html(en, tree)).not.toContain(`>${i.parameters}</h2>`);
       }
     });
 
@@ -492,7 +562,7 @@ describe("AppTemplateComposeImport", () => {
       expect(label.props).toMatchObject({ value: "Database password", maxLength: 80 });
       expect(field(tree, format(i.labelOf, { key: "title" }))!.props.value).toBe("TITLE");
       const choice = field(tree, format(i.filledByOf, { key: "db_password" }))!;
-      expect(choice.type).toBe("select");
+      expect(choice.type).toBe(NativeSelect);
       expect(choice.props.value).toBe("platform");
       expect(els(choice.props.children).filter((e) => e.type === "option").map((o) => [o.props.value, textOf(o)])).toEqual([
         ["platform", i.filledByPlatform],
@@ -605,7 +675,7 @@ describe("AppTemplateComposeImport", () => {
       expect(out).toContain(format(i.categoryUnknown, { category: "mycat" }));
       expect(out).toMatch(new RegExp(`<label[^>]*for="compose-import-draft-category"[^>]*>${i.category}</label>`));
       const select = field(tree);
-      expect(select.type).toBe("select");
+      expect(select.type).toBe(NativeSelect);
       expect(select.props.value).toBe("");
       expect(els(select.props.children).filter((e) => e.type === "option").map((o) => [o.props.value, textOf(o)])).toEqual([
         ["", i.categoryChoose],
@@ -760,15 +830,35 @@ describe("the Compose import page", () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it("shows the title, what the import does, the way back and the form, after the capability read alone", async () => {
+  it("shows the title, what the import does and the form, after the capability read alone", async () => {
     const out = await render();
     expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual(["v1/me"]);
+    expect(out.match(/<h1/g)).toHaveLength(1);
     expect(out).toMatch(new RegExp(`<h1[^>]*>${i.title}</h1>`));
     expect(out).toContain(i.subtitle);
-    expect(out).toContain('href="/admin/templates"');
-    expect(out).toContain(t.back);
+    // The header has no way back (the tabs and the sidebar are the way); the form says what an import does not do.
+    expect(out).not.toContain('href="/admin/templates"');
+    expect(out).not.toContain(t.back);
+    expect(out).toContain(i.introNote);
     expect(out).toContain('id="compose-import-file"');
     expect(out).toMatch(disabledButton(i.run));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf('id="compose-import-file"'));
+  });
+
+  it("says what the page does in one sentence, in both languages, and keeps the note about saving apart", () => {
+    for (const messages of [en, itMsgs]) {
+      const importer = messages.admin.appTemplates.importer;
+      expect(importer.subtitle.match(/[.!?]/g)).toHaveLength(1);
+      expect(importer.subtitle).not.toContain(importer.introNote);
+      expect(importer.introNote.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("titles the tab by the page's title, then the panel's name", async () => {
+    getRequestLocale.mockResolvedValue("en");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${i.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.appTemplates.importer.title} - Studio Rossi` } });
   });
 
   it.each([
@@ -777,8 +867,11 @@ describe("the Compose import page", () => {
     arrange();
     const out = await render();
     expect(out).toMatch(new RegExp(`role="status"[^>]*>[\\s\\S]*${t.notAvailable.replace(/[()]/g, "\\$&")}`));
+    // The page's own header comes first, then the sentence.
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${i.title}</h1>`));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf(t.notAvailable));
     expect(out).not.toContain("<textarea");
-    expect(out).not.toContain(i.run);
+    expect(out).not.toContain(`>${i.run}</button>`);
   });
 
   it.each([500, 502, 504])("says the read failed, not that the feature is off, when the capability read answers %s (issue #345)", async (status) => {
@@ -786,9 +879,10 @@ describe("the Compose import page", () => {
     const out = await render();
     expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual(["v1/me"]);
     expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).toMatch(new RegExp(`<h1[^>]*>${i.title}</h1>`));
     expect(out).not.toContain(t.notAvailable);
     expect(out).not.toContain("<textarea");
-    expect(out).not.toContain(i.run);
+    expect(out).not.toContain(`>${i.run}</button>`);
   });
 
   it("speaks Italian", async () => {

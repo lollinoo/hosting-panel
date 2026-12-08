@@ -197,6 +197,7 @@ export function RestoreBackupDialog({
   onConfirm,
   texts,
   copies,
+  onCloseAutoFocus,
 }: {
   backup: Pick<SiteBackupDto, "id" | "startedAt"> | null;
   siteName: string;
@@ -205,6 +206,8 @@ export function RestoreBackupDialog({
   onConfirm: ConfirmRestoreBackup;
   texts?: RestoreDialogTexts;
   copies?: RestoreSourceOption[];
+  /** Where focus goes when it closes; a table whose rows open it passes `returnFocusToRowActions`. */
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const busyRef = useRef(false);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
@@ -215,6 +218,7 @@ export function RestoreBackupDialog({
       onOpenChange={guardDialogClose(() => busyRef.current, onOpenChange)}
     >
       <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelButtonRef.current?.focus();
