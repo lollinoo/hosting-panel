@@ -193,13 +193,26 @@ export function CertificateInventory({
     manualAvailable === false ? t.importUnavailable : manualAvailable === true && !siteReadFailed && sites.length === 0 ? t.importNoSites : "";
 
   React.useEffect(() => {
-    if (awaiting === null || awaiting !== siteId) return;
+    if (awaiting === null) return;
+    if (awaiting === siteId) {
+      setAwaiting(null);
+      if (canImport) {
+        setChoosing(false);
+        setImporting(true);
+      } else setFailed(true);
+      return;
+    }
+    // The page can no longer give the site: the site list could not be read, or the site is gone from it.
+    if ((siteId === null && siteReadFailed) || !sites.some((s) => s.id === awaiting)) {
+      setAwaiting(null);
+      setFailed(true);
+    }
+  }, [awaiting, siteId, canImport, siteReadFailed, sites]);
+
+  function closeChooser() {
     setAwaiting(null);
-    if (canImport) {
-      setChoosing(false);
-      setImporting(true);
-    } else setFailed(true);
-  }, [awaiting, siteId, canImport]);
+    setChoosing(false);
+  }
 
   function start() {
     if (canImport) setImporting(true);
@@ -333,7 +346,7 @@ export function CertificateInventory({
         </Table>
       )}
 
-      <Dialog open={choosing} onOpenChange={(o) => (awaiting === null ? setChoosing(o) : undefined)}>
+      <Dialog open={choosing} onOpenChange={(o) => (o ? setChoosing(true) : closeChooser())}>
         <DialogContent>
           <form onSubmit={choose} className="space-y-4">
             <DialogHeader>
@@ -365,7 +378,7 @@ export function CertificateInventory({
               </Alert>
             )}
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={awaiting !== null} onClick={() => setChoosing(false)}>
+              <Button type="button" variant="outline" onClick={closeChooser}>
                 {m.common.cancel}
               </Button>
               <Button type="submit" disabled={!pick || awaiting !== null} aria-busy={awaiting !== null}>

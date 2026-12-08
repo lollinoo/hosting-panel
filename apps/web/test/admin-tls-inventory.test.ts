@@ -513,6 +513,9 @@ describe("the inventory's site select and the import flow", () => {
   const chooserForm = (tree: unknown) => els(tree).find((e) => typeof e.props.onSubmit === "function")!;
   const chooserSelect = (tree: unknown) => els(tree).find((e) => e.props.id === "tls-site")!;
   const continueButton = (tree: unknown) => els(tree).find((e) => e.props.type === "submit" && JSON.stringify(e.props.children).includes(t.importContinue))!;
+  const chooserDialog = (tree: unknown) => els(tree).find((e) => typeof e.props.onOpenChange === "function")!;
+  /** The failure text inside the chooser dialog; the panel's own alert shows the same words outside it. */
+  const inChooser = (tree: unknown) => els(chooserDialog(tree).props.children).some((e) => textOf(e.props.children) === en.errors.generic);
   const submit = (tree: unknown) => (chooserForm(tree).props.onSubmit as (e: unknown) => void)({ preventDefault() {} });
 
   beforeEach(() => routerPush.mockClear());
@@ -586,12 +589,60 @@ describe("the inventory's site select and the import flow", () => {
     m.render();
     tree = m.render();
     expect(wizard(tree)).toHaveLength(0);
-    expect(els(tree).some((e) => textOf(e.props.children) === en.errors.generic)).toBe(true);
+    expect(inChooser(tree)).toBe(true);
     expect(chooserSelect(tree).props.disabled).toBe(false);
     expect(continueButton(tree).props.disabled).toBe(false);
     (chooserSelect(tree).props.onChange as (e: unknown) => void)({ target: { value: "site_1" } });
     tree = m.render();
     submit(tree);
     expect(routerPush).toHaveBeenLastCalledWith("/admin/certificates?site=site_1");
+  });
+
+  it("a pending Continue ends when the site list can no longer be read: the failure shows in the chooser and Cancel works", () => {
+    const m = mountWithHooks(CertificateInventory, props(), en);
+    (importButton(m.tree).props.onClick as () => void)();
+    let tree = m.render();
+    (chooserSelect(tree).props.onChange as (e: unknown) => void)({ target: { value: "site_2" } });
+    tree = m.render();
+    submit(tree);
+    tree = m.render();
+    expect(continueButton(tree).props["aria-busy"]).toBe(true);
+    expect(inChooser(tree)).toBe(false);
+    m.setProps(props({ siteId: null, siteReadFailed: true, sites: [] }));
+    m.render();
+    tree = m.render();
+    expect(continueButton(tree).props["aria-busy"]).toBe(false);
+    expect(inChooser(tree)).toBe(true);
+    const cancel = els(chooserDialog(tree).props.children).find((e) => e.props.variant === "outline")!;
+    expect(cancel.props.disabled).toBeUndefined();
+    expect(wizard(tree)).toHaveLength(0);
+  });
+
+  it("a pending Continue ends when the chosen site is gone from the list, and Cancel ends it at once", () => {
+    const m = mountWithHooks(CertificateInventory, props(), en);
+    (importButton(m.tree).props.onClick as () => void)();
+    let tree = m.render();
+    (chooserSelect(tree).props.onChange as (e: unknown) => void)({ target: { value: "site_2" } });
+    tree = m.render();
+    submit(tree);
+    m.setProps(props({ sites: [{ id: "site_1", name: "Shop", owner: "Acme" }] }));
+    m.render();
+    tree = m.render();
+    expect(continueButton(tree).props["aria-busy"]).toBe(false);
+    expect(inChooser(tree)).toBe(true);
+
+    const n = mountWithHooks(CertificateInventory, props(), en);
+    (importButton(n.tree).props.onClick as () => void)();
+    tree = n.render();
+    (chooserSelect(tree).props.onChange as (e: unknown) => void)({ target: { value: "site_2" } });
+    tree = n.render();
+    submit(tree);
+    tree = n.render();
+    const cancel = els(chooserDialog(tree).props.children).find((e) => e.props.variant === "outline")!;
+    (cancel.props.onClick as () => void)();
+    n.setProps(props({ siteId: "site_2" }));
+    n.render();
+    tree = n.render();
+    expect(wizard(tree)).toHaveLength(0);
   });
 });
