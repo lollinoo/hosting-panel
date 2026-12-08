@@ -2,6 +2,7 @@
 // client marker, so the administrator's layout reads its stacks into the same records on the server.
 import type { AdminAppStacksDto, AdminSitesListDto, AdminUserDto } from "@hosting-panel/contracts";
 import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
+import { appPages } from "@/components/app-stacks/app-pages";
 import type { Messages } from "@/i18n";
 import type { AdminNavGroup } from "./sidebar-nav";
 
@@ -17,6 +18,8 @@ export interface SearchItem {
   detail: string | null;
   href: string;
   group: SearchGroup;
+  /** False for a row that only a typed query finds: an empty query does not list it. */
+  listed?: false;
 }
 
 /**
@@ -60,7 +63,7 @@ export function rankResult(
 ): { items: SearchItem[]; cut: boolean } {
   const q = normalise(query).trim();
   if (q === "") {
-    const listed = items.filter((i) => blank.includes(i.group));
+    const listed = items.filter((i) => blank.includes(i.group) && i.listed !== false);
     return { items: listed.slice(0, limit), cut: listed.length > limit };
   }
   const scored: { item: SearchItem; score: number }[] = [];
@@ -169,6 +172,14 @@ export function customerSearchItems(m: Messages, apps: readonly AppLink[], optio
     ...apps.map(
       (app): SearchItem => ({ id: `app:${app.kind}:${app.id}`, label: app.name, detail: app.label, href: appHref(app.kind, app.id), group: "applications" }),
     ),
+    // The pages of an application that is a stack, found by a typed query only (the overview is the application's own row).
+    ...apps
+      .filter((app) => app.kind === "stack")
+      .flatMap((app) =>
+        appPages(app.id)
+          .filter((p) => p.key !== "overview")
+          .map((p): SearchItem => ({ id: `app:stack:${app.id}:${p.key}`, label: m.apps.pages[p.key], detail: app.name, href: p.href, group: "applications", listed: false })),
+      ),
   ];
 }
 

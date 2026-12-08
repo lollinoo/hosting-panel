@@ -32,6 +32,7 @@ const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn() }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -66,7 +67,7 @@ import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
 import { AppTemplateDetail } from "@/components/admin/app-template-detail";
 import { AppTemplateEditor, type AppEditorTarget } from "@/components/admin/app-template-editor";
 import { TemplateCatalog } from "@/components/admin/template-catalog";
@@ -1121,12 +1122,12 @@ describe("words, not colours", () => {
     expectAccessible(h, "detail page");
     expect(inner(h, "h1")).toEqual(["team-notes"].map((n) => n));
     expect(inner(h, "h2")).toEqual(
-      ["components", "logs", "settings", "links", "domains", "data", "backups", "resources", "history", "danger"].map((k) => (m.apps.detail.section as Record<string, string>)[k]),
+      ["components", "links", "resources", "domains", "data", "backups", "tasks", "history", "settings", "danger", "logs"].map((k) => (m.apps.detail.section as Record<string, string>)[k]),
     );
     // every section is a region named by its own heading
     const sections = tagsOf(h).filter((t) => t.name === "section");
     const headings = new Set(tagsOf(h).filter((t) => t.name === "h1" || t.name === "h2").map((t) => t.attrs.id));
-    expect(sections.length).toBe(11);
+    expect(sections.length).toBe(12);
     for (const s of sections) expect(headings.has(s.attrs["aria-labelledby"]!), s.attrs["aria-labelledby"]).toBe(true);
     expect(h).toContain(`>${m.apps.status.degraded}<`);
     for (const t of tagsOf(h).filter((x) => x.name === "time")) expect(t.attrs.datetime).toMatch(/^\d{4}-\d{2}-\d{2}T/);

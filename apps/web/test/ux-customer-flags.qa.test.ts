@@ -13,6 +13,7 @@ const session = vi.hoisted(() => ({ current: null as unknown }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 const nav = vi.hoisted(() => ({ pathname: "/apps", lang: "en" as "en" | "it", params: {} as Record<string, string> }));
 
+vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => session.current,
   getSessionFromRequest: async () => session.current,
@@ -59,7 +60,7 @@ import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import AppWizardPage from "@/app/(customer)/apps/new/[templateId]/page";
-import AppStackPage from "@/app/(customer)/apps/[stackId]/page";
+import AppStackPage from "./app-stack-pages";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG_A = "org_a1";

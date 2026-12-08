@@ -4009,6 +4009,7 @@ x-hp-ingress:
   },
   apps: {
     nav: "Applications",
+    pages: { overview: "Overview", domains: "Web addresses", data: "Data and backups", tasks: "Tasks", settings: "Settings", logs: "Logs" },
     unavailable: {
       off: "This kind of application is not enabled on this server yet.",
       support: "These customer applications are not visible during a support visit.",
@@ -4165,12 +4166,13 @@ x-hp-ingress:
         task: "Task running",
         recreate_component: "Recreating a component",
       },
-      taskFailed: "The task did not end well: the reason is under «Scheduled tasks».",
+      taskFailed: "The task did not end well: the reason is on the Tasks page.",
+      openTasks: "Open the Tasks page",
       succeeded: "Completed.",
-      failed: "Failed. The reason is in the history below; your data is kept.",
-      backupFailed: "The backup failed: the reason is in the list of backups. The application's data has not changed.",
+      failed: "Failed. The reason is on the Tasks page; your data is kept.",
+      backupFailed: "The backup failed: the reason is on the Data and backups page. The application's data has not changed.",
       restoreFailed:
-        "The restore failed: the reason is in the list of backups. If the data was left incomplete, the list says which backup to restore to go back to what it was.",
+        "The restore failed: the reason is on the Data and backups page. If the data was left incomplete, the list of backups says which backup to restore to go back to what it was.",
       longNote: "With a lot of data this can take a long time. You can leave this page: the operation continues.",
       unknown: "Outcome to be verified: the panel is checking the real state, reload the page shortly.",
       slow: "This is taking longer than expected. Reload the page later.",
@@ -4430,6 +4432,7 @@ x-hp-ingress:
     },
     logs: {
       component: "Component",
+      noComponents: "This application has no components to read logs from.",
       load: "Show the logs",
       refresh: "Refresh",
       loading: "Loading the logs…",
@@ -4443,6 +4446,7 @@ x-hp-ingress:
     },
     tasks: {
       intro: "Tasks this application can run on request: now, or by itself at a chosen time.",
+      none: "This application has no scheduled tasks.",
       runNow: "Run now",
       runOff: {
         busy: "Another action on this application is in progress. You can run this when it ends.",

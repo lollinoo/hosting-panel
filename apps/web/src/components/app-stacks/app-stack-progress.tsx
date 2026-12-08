@@ -14,13 +14,14 @@ export const APP_STACK_POLL_LIMIT = 300; // 10 min (spec §10.2 deploy budget)
 export type PollOutcome = "polling" | "done" | "slow" | "signedOut";
 
 /** Follows one operation: the next poll waits for the previous answer, one refresh at the terminal status. */
-export function useOperationPoll(orgId: string, operationId: string): { operation: OperationDto | null; outcome: PollOutcome; pollError: boolean } {
+export function useOperationPoll(orgId: string, operationId: string | null): { operation: OperationDto | null; outcome: PollOutcome; pollError: boolean } {
   const router = useRouter();
   const [operation, setOperation] = useState<OperationDto | null>(null);
   const [outcome, setOutcome] = useState<PollOutcome>("polling");
   const [pollError, setPollError] = useState(false);
 
   useEffect(() => {
+    if (operationId === null) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let n = 0;
@@ -60,10 +61,33 @@ export function useOperationPoll(orgId: string, operationId: string): { operatio
   return { operation, outcome, pollError };
 }
 
-export function AppStackProgress({ orgId, operationId }: { orgId: string; operationId: string }) {
+/** `tasksHref` is the page whose history holds the reason of a failure: the panel links to it when the operation failed. */
+export function AppStackProgress({
+  orgId,
+  operationId,
+  tasksHref,
+  onFailed,
+  frozen,
+}: {
+  orgId: string;
+  operationId: string;
+  tasksHref?: string;
+  /** Called once with the operation when it ends in failure (or is cancelled), so a part above can keep the panel in view. */
+  onFailed?: (operation: OperationDto) => void;
+  /** An operation that already ended: shown as it was, with no poll. */
+  frozen?: OperationDto;
+}) {
   const m = useMessages();
   const t = m.apps.progress;
-  const { operation, outcome, pollError } = useOperationPoll(orgId, operationId);
+  const polled = useOperationPoll(orgId, frozen ? null : operationId);
+  const operation = frozen ?? polled.operation;
+  const outcome: PollOutcome = frozen ? "done" : polled.outcome;
+  const pollError = frozen ? false : polled.pollError;
+  const ended = operation?.status === "failed" || operation?.status === "cancelled";
+  useEffect(() => {
+    if (!frozen && ended && operation && onFailed) onFailed(operation);
+    // The callback is the caller's; the end of the operation is the only trigger.
+  }, [ended]);
   const kind = operation?.kind.slice("stack.".length) ?? "deploy";
   const titles: Record<string, string> = t.title;
   // A backup and a restore have steps of their own beside the ones every stack operation has.
@@ -112,6 +136,13 @@ export function AppStackProgress({ orgId, operationId }: { orgId: string; operat
           <Alert variant="destructive" role="alert">
             <AlertDescription>{failed}</AlertDescription>
           </Alert>
+        )}
+        {(status === "failed" || status === "cancelled") && tasksHref && failed === (isTask ? t.taskFailed : t.failed) && (
+          <p className="text-sm">
+            <Link href={tasksHref} className="underline">
+              {t.openTasks}
+            </Link>
+          </p>
         )}
         {status === "unknown" && (
           <Alert variant="warning" role="status">
