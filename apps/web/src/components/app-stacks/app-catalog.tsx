@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import type { CustomerAppTemplateSummaryDto } from "@hosting-panel/contracts";
-import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/states";
+import { Toolbar } from "@/components/ui/toolbar";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatCpu, formatMemory } from "./app-stack-view";
+import { CatalogCard } from "./catalog-card";
 
 export function filterCatalog(entries: readonly CustomerAppTemplateSummaryDto[], category: string | null): CustomerAppTemplateSummaryDto[] {
   return entries.filter((e) => category === null || e.category === category);
@@ -29,7 +29,6 @@ export function AppCatalog({ entries, categories }: { entries: CustomerAppTempla
     <Button
       key={value ?? ""}
       type="button"
-      size="sm"
       variant={category === value ? "default" : "outline"}
       aria-pressed={category === value}
       onClick={() => setCategory(value)}
@@ -41,42 +40,32 @@ export function AppCatalog({ entries, categories }: { entries: CustomerAppTempla
   return (
     <div className="space-y-6">
       {entries.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t.empty}</p>
+        <EmptyState title={t.empty} />
       ) : (
         <>
-          <div role="group" aria-label={t.filterLabel} className="flex flex-wrap gap-2">
-            {filter(null, t.all)}
-            {categories.map((c) => filter(c, categoryLabel(m, c)))}
-          </div>
+          <Toolbar>
+            <div role="group" aria-label={t.filterLabel} className="flex flex-wrap items-center gap-2">
+              {filter(null, t.all)}
+              {categories.map((c) => filter(c, categoryLabel(m, c)))}
+            </div>
+          </Toolbar>
           {shown.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.noMatch}</p>
+            <EmptyState title={t.noMatch} />
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-5 sm:grid-cols-2">
               {shown.map((e) => (
-                <Card key={e.id} className="flex flex-col">
-                  <CardHeader>
-                    <CardTitle>{e.name}</CardTitle>
-                    {e.description && <CardDescription>{e.description}</CardDescription>}
-                  </CardHeader>
-                  <CardContent className="flex-1 space-y-1 text-sm">
-                    <Tag>{categoryLabel(m, e.category)}</Tag>
-                    <ul className="space-y-1 pt-2">
-                      <li>{format(e.componentCount === 1 ? t.componentsOne : t.components, { n: e.componentCount })}</li>
-                      <li>{format(t.resources, { cpu: formatCpu(e.cpuMilli, locale), memory: formatMemory(e.memoryBytes, locale) })}</li>
-                      <li>{e.volumeCount > 0 ? t.keepsData : t.noData}</li>
-                      <li>{e.hasIngress ? t.web : t.noWeb}</li>
-                      <li>{format(t.version, { n: e.versionNumber })}</li>
-                    </ul>
-                    <p className="pt-2 text-xs text-muted-foreground">{t.isolation}</p>
-                  </CardContent>
-                  <CardFooter>
-                    <Button asChild size="sm">
-                      <Link href={"/apps/new/" + encodeURIComponent(e.id)} aria-label={format(t.chooseNamed, { name: e.name })}>
-                        {t.choose}
-                      </Link>
-                    </Button>
-                  </CardFooter>
-                </Card>
+                <CatalogCard
+                  key={e.id}
+                  href={"/apps/new/" + encodeURIComponent(e.id)}
+                  label={format(t.chooseNamed, { name: e.name })}
+                  title={e.name}
+                  tag={categoryLabel(m, e.category)}
+                  description={e.description}
+                  facts={[
+                    `${format(e.componentCount === 1 ? t.componentsOne : t.components, { n: e.componentCount })} · ${format(t.resources, { cpu: formatCpu(e.cpuMilli, locale), memory: formatMemory(e.memoryBytes, locale) })}`,
+                    `${e.volumeCount > 0 ? t.keepsData : t.noData} · ${e.hasIngress ? t.web : t.noWeb} · ${format(t.version, { n: e.versionNumber })}`,
+                  ]}
+                />
               ))}
             </div>
           )}
