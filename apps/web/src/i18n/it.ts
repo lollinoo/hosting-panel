@@ -4053,7 +4053,6 @@ x-hp-ingress:
       title: "Le tue applicazioni",
       create: "Nuova applicazione",
       empty: "Non hai ancora nessuna applicazione.",
-      version: "{name}, versione {n}",
       noAddress: "Nessun indirizzo web",
       unhealthy: "{n} componenti da controllare",
       unhealthyOne: "{n} componente da controllare",
@@ -4076,7 +4075,6 @@ x-hp-ingress:
       noWeb: "Non raggiungibile dal web",
       isolation: "Ogni applicazione funziona separata dalle altre e senza privilegi sul server.",
       version: "Versione {n}",
-      choose: "Scegli",
       chooseNamed: "Scegli {name}",
     },
     category: {

@@ -4022,7 +4022,6 @@ x-hp-ingress:
       title: "Your applications",
       create: "New application",
       empty: "You do not have any applications yet.",
-      version: "{name}, version {n}",
       noAddress: "No web address",
       unhealthy: "{n} components need attention",
       unhealthyOne: "{n} component needs attention",
@@ -4045,7 +4044,6 @@ x-hp-ingress:
       noWeb: "Not reachable from the web",
       isolation: "Every application runs apart from the others and without privileges on the server.",
       version: "Version {n}",
-      choose: "Choose",
       chooseNamed: "Choose {name}",
     },
     category: {

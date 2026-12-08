@@ -351,7 +351,7 @@ describe("/apps/new — the catalog", () => {
   it("each entry is one card that is the link to its wizard: no button and no second link inside it", async () => {
     answer({ [`v1/organizations/${ORG}/app-templates`]: ok(CATALOG) });
     const h = await render(NewAppPage);
-    expect(h).not.toContain(`>${en.apps.catalog.choose}<`);
+    expect(h).not.toContain(">Choose<");
     const cards = [...h.matchAll(/<a\s[^>]*href="(\/(?:apps|sites)\/new[^"]*)"[^>]*>(.*?)<\/a>/g)];
     expect(cards.map((c) => c[1])).toEqual(["/sites/new", "/apps/new/atpl_notes", "/apps/new/atpl_worker"]);
     for (const c of cards) {

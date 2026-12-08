@@ -279,7 +279,7 @@ const SCREENS: Screen[] = [
       answer({ [TYPES]: wpTypes(2), [CATALOG]: ok({ templates: [NOTES], categories: ["content"] }), [ORG_PATH]: limit(1, 3) });
       return html(await NewAppPage());
     },
-    mustSay: (m) => [m.apps.catalog.title, m.apps.list.wordpress, m.apps.catalog.choose, format(m.site.create.usage, { used: 1, max: 3 }), "Notes"],
+    mustSay: (m) => [m.apps.catalog.title, m.apps.list.wordpress, format(m.site.create.usage, { used: 1, max: 3 }), "Notes"],
   },
   {
     name: "the chooser with the limit reached",
