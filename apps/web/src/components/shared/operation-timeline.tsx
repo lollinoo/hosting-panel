@@ -130,7 +130,6 @@ export function OperationTimeline({
   }, [pollUrl, operationId, router, t, signedOut]);
 
   const currentStatus: OperationStatus = operation?.status ?? initialStatus;
-  const isTerminal = isTerminalOperationStatus(currentStatus);
   const hasUnknownState =
     currentStatus === "unknown" ||
     Boolean(operation?.steps.some((step) => step.status === "unknown"));

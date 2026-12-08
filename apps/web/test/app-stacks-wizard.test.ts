@@ -618,7 +618,7 @@ describe("AppWizard install", () => {
     const failed = { ...ready, 0: "install", 3: ["api_token"], 6: t.secretFailed, 8: "stk_a1" };
     const out = html(wizard(failed, { 0: values }).tree);
     expect(out).toMatch(new RegExp(`role="alert"[^>]*>.*${t.secretFailed}`));
-    expect(out).toMatch(/<a[^>]*href="\/apps\/stk_a1"[^>]*>Open the application</);
+    expect(out).toMatch(/<a[^>]*href="\/apps\/stk_a1"[^>]*>(?:<svg.*?<\/svg>)?Open the application</);
 
     fetchMock.mockReset();
     answer({ [`${BASE}/stk_a1/secrets`]: [secretSaved("api_token")], [`${BASE}/stk_a1/deploy`]: [accepted(202)] });
