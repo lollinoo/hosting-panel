@@ -50,13 +50,11 @@ const HAND_MADE_SELECT: string[] = [
 
 /**
  * Files with a `Button`, `buttonVariants(` or `ConfirmAction` in a `TableCell`; each step that moves a table to `RowActions`
- * removes its own. The firewall's blocks table holds `ConfirmAction`s, which its page group moves into `RowActions` with
- * `useConfirmAction`.
+ * removes its own.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
   "app/admin/apps/[stackId]/page.tsx",
   "components/admin/customer-site-limits.tsx",
-  "components/admin/firewall-blocks.tsx",
   "components/admin/sites-table.tsx",
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/customer/sftp-access.tsx",

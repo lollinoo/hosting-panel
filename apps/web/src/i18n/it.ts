@@ -1877,6 +1877,7 @@ export const it = {
       subtitle: "Quali porte di questo server sono aperte e quali indirizzi sono bloccati.",
       loadFailed: "Non è stato possibile caricare il firewall. Ricarica la pagina; se persiste, scrivi sul server, via SSH: systemctl status hp-api.",
       base: {
+        title: "Regole di base",
         absent: "Le regole di base del firewall non sono caricate su questo server: finché non le applichi nessuna porta si apre o si chiude e nessun indirizzo si blocca. Applicandole restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte in questa pagina, e tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicarle: lo perderesti.",
         unmanaged: "Il pannello non gestisce il firewall di questo server: il server è stato installato con l'opzione che lascia il firewall all'amministratore (--skip-firewall). Le porte e i blocchi salvati in questa pagina non sono attivi. Per affidare il firewall al pannello, controlla che SSH ascolti sulla porta 22, poi esegui di nuovo l'installazione sul server, via SSH, con --version e la versione installata che mostra la pagina Aggiornamenti, le altre opzioni come all'installazione, senza --skip-firewall. Il pannello si riavvia e resta assente per circa un minuto.",
         outdated: "Le regole di base caricate vengono da una versione precedente del pannello e non hanno una regola che questa versione aggiunge. Le porte aperte e gli indirizzi bloccati prima restano attivi finché non le applichi di nuovo. Applica le regole di base per aggiungere la regola e per cambiare porte e blocchi.",
@@ -1914,7 +1915,12 @@ export const it = {
       portsCard: {
         title: "Porte che puoi aprire",
         intro: "Solo queste porte si aprono e si chiudono dal pannello.",
-        switchLabel: "Porta {port} aperta",
+        openAction: "Apri",
+        closeAction: "Chiudi",
+        actionsFor: "Azioni per la porta {port}",
+        colPort: "Porta",
+        colState: "Stato",
+        colActions: "Azioni",
         closeTitle: "Chiudere la porta {port}?",
         closeBody: "Chi raggiunge questo server sulla porta {port} non ci arriva più: per esempio un monitoraggio esterno smette di ricevere dati.",
         closeConfirm: "Chiudi la porta",
@@ -1938,7 +1944,7 @@ export const it = {
         colActions: "Azioni",
         empty: "Nessun indirizzo bloccato.",
         unblock: "Sblocca",
-        unblockLabel: "Sblocca {address}",
+        actionsFor: "Azioni per {address}",
       },
       state: {
         inForce: "Attivo",

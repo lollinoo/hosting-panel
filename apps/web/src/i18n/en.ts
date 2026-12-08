@@ -1852,6 +1852,7 @@ export const en: Messages = {
       subtitle: "Which ports of this server are open and which addresses are blocked.",
       loadFailed: "The firewall could not be loaded. Reload the page; if it persists, type on the server, over SSH: systemctl status hp-api.",
       base: {
+        title: "Base rules",
         absent: "The firewall's base rules are not loaded on this server: until you apply them no port can be opened or closed and no address blocked. Applying them leaves open for incoming connections only ports 22 (SSH), 80 and 443, together with the ports opened on this page, and closes everything else incoming, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply them: you would lose it.",
         unmanaged: "The panel does not manage this server's firewall: the server was installed with the option that leaves the firewall to the administrator (--skip-firewall). The ports and blocks stored on this page are not in force. To hand the firewall to the panel, check that SSH listens on port 22, then run the installer again on the server, over SSH, with --version and the installed version that the Updates page shows, the other options as at installation, without --skip-firewall. The panel restarts and is away for about a minute.",
         outdated: "The base rules loaded come from an earlier version of the panel and lack a rule this version adds. The ports opened and the addresses blocked before stay in force until you apply them again. Apply the base rules to add the rule and to change ports and blocks.",
@@ -1889,7 +1890,12 @@ export const en: Messages = {
       portsCard: {
         title: "Ports you can open",
         intro: "Only these ports are opened and closed from the panel.",
-        switchLabel: "Port {port} open",
+        openAction: "Open",
+        closeAction: "Close",
+        actionsFor: "Actions for port {port}",
+        colPort: "Port",
+        colState: "State",
+        colActions: "Actions",
         closeTitle: "Close port {port}?",
         closeBody: "Whoever reaches this server on port {port} no longer gets through: an outside monitoring, for example, stops receiving data.",
         closeConfirm: "Close the port",
@@ -1913,7 +1919,7 @@ export const en: Messages = {
         colActions: "Actions",
         empty: "No address is blocked.",
         unblock: "Unblock",
-        unblockLabel: "Unblock {address}",
+        actionsFor: "Actions for {address}",
       },
       state: {
         inForce: "In force",

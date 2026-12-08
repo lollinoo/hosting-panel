@@ -78,10 +78,12 @@ import * as upgradeMod from "@/app/api/admin/os-packages/upgrade/route";
 import * as logsMod from "@/app/api/admin/logs/[component]/route";
 import { ConfirmAction } from "@/components/admin/confirm-action";
 import { ConfirmRowCells } from "@/components/admin/confirm-row-cells";
-import { FirewallBlocks } from "@/components/admin/firewall-blocks";
-import { FirewallPorts, FirewallStateBadge } from "@/components/admin/firewall-ports";
+import { BlockRow, FirewallBlocks } from "@/components/admin/firewall-blocks";
+import { FirewallPorts, FirewallStateBadge, PortRow } from "@/components/admin/firewall-ports";
 import { SiteLogs } from "@/components/customer/site-logs";
 import { Button } from "@/components/ui/button";
+import { RowActionsItem } from "@/components/ui/row-actions";
+import { StatusPill } from "@/components/ui/status-pill";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
@@ -151,6 +153,12 @@ const pageEls = (node: unknown): El[] => {
   const props = node.props as Record<string, unknown>;
   return [node as El, ...pageEls(props.actions), ...pageEls(props.children)];
 };
+/** The `ConfirmRowCells` of a firewall row: the row is called once and the cells it hands down are what a menu item acts on. */
+const rowCells = (C: (p: never) => ReactNode, props: object, m: Messages = en) => els(callHooks(C as (p: unknown) => ReactNode, props, m).tree).find((e) => e.type === ConfirmRowCells)!;
+const portProps = (p: ReturnType<typeof fw>["ports"][number], disabled = false) => ({ port: p, csrfToken: "csrf", disabled });
+const blockProps = (b: ReturnType<typeof fw>["blocks"][number], disabled = false) => ({ block: { ...b, since: "1 Jan" }, csrfToken: "csrf", disabled });
+/** The item of a row's menu, which starts the action. */
+const menuItem = (tree: ReactNode) => els(tree).find((e) => e.type === RowActionsItem)!;
 const isConfirm = (e: El) => e.type === ConfirmAction || e.type === ConfirmRowCells;
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number" ? String(node)
@@ -269,7 +277,7 @@ describe("1. the screen and the routes fit together", () => {
   const WEB = "apps/web/src";
   // [method, address as written in the source, source file]; ${...} parts are the route folder's parameter.
   const CLIENT: Array<[string, string, string]> = [
-    ["POST", "`/api/admin/firewall/ports/${name}/${action}`", "components/admin/firewall-ports.tsx"],
+    ["POST", "`/api/admin/firewall/ports/${p.name}/${action}`", "components/admin/firewall-ports.tsx"],
     ["POST", '"/api/admin/firewall/blocks"', "components/admin/firewall-blocks.tsx"],
     ["DELETE", "`/api/admin/firewall/blocks/${b.id}`", "components/admin/firewall-blocks.tsx"],
     ["POST", "`/api/bff/hosts/${fw.hostId}/security`", "app/admin/firewall/page.tsx"],
@@ -285,7 +293,7 @@ describe("1. the screen and the routes fit together", () => {
   const routeFile = (addr: string) => {
     const a = addr.slice(1, -1).split("?")[0]!;
     const folder = a
-      .replace("${name}/${action}", "[name]/open")
+      .replace("${p.name}/${action}", "[name]/open")
       .replace("${b.id}", "[blockId]").replace("${fw.hostId}", "[hostId]").replace("${c.component}", "[component]")
       .replace("${s.siteId}", "[siteId]").replace("${target.service}", "[service]").replace("hp-panel-update", "[component]");
     return `${WEB}/app${folder}/route.ts`;
@@ -301,7 +309,7 @@ describe("1. the screen and the routes fit together", () => {
       }
     }
     // The DELETE and POST of the blocks are the two methods of two different files.
-    expect(read(`${WEB}/components/admin/firewall-blocks.tsx`)).toMatch(/url=\{`\/api\/admin\/firewall\/blocks\/\$\{b\.id\}`\} method="DELETE"/);
+    expect(read(`${WEB}/components/admin/firewall-blocks.tsx`)).toMatch(/url=\{`\/api\/admin\/firewall\/blocks\/\$\{b\.id\}`\}\s+method="DELETE"/);
     // No other admin or BFF address is written in the M5d sources.
     const sources = ["components/admin/firewall-ports.tsx", "components/admin/firewall-blocks.tsx", "components/admin/confirm-action.tsx", "app/admin/firewall/page.tsx", "app/admin/updates/page.tsx", "lib/admin-firewall.ts", "lib/admin-updates.ts"];
     const found = sources.flatMap((f) => read(`${WEB}/${f}`).match(/[`"]\/api\/[^`"]*[`"]/g) ?? []);
@@ -551,9 +559,9 @@ describe("3. hostile data is shown as text", () => {
         return sets;
       }, 2],
       ["FirewallPorts", async () => {
-        const { tree, sets } = callHooks(FirewallPorts, { ports: fw().ports, csrfToken: "csrf", disabled: false });
-        (els(tree).filter((e) => e.props.role === "switch").find((e) => e.props["aria-checked"] === false)!.props.onClick as () => void)();
-        await vi.waitFor(() => expect(sets.filter(([k]) => k === 2)).toHaveLength(2));
+        const { tree, sets } = callHooks(ConfirmRowCells, rowCells(PortRow, portProps(fw().ports.find((p) => !p.open)!)).props as never);
+        (menuItem(tree).props.onSelect as () => void)();
+        await vi.waitFor(() => expect(sets.some(([k, v]) => k === 2 && typeof v === "string")).toBe(true));
         return sets;
       }, 2],
       ["FirewallBlocks", async () => {
@@ -562,6 +570,12 @@ describe("3. hostile data is shown as text", () => {
         await vi.waitFor(() => expect(sets.some(([k]) => k === 4)).toBe(true));
         return sets;
       }, 4],
+      ["BlockRow", async () => {
+        const { tree, sets } = callHooks(ConfirmRowCells, rowCells(BlockRow, blockProps(fw().blocks[0]!)).props as never);
+        (menuItem(tree).props.onSelect as () => void)();
+        await vi.waitFor(() => expect(sets.some(([k, v]) => k === 2 && typeof v === "string")).toBe(true));
+        return sets;
+      }, 2],
     ];
     for (const [name, run, idx] of runs) {
       const sets = await run();
@@ -583,22 +597,63 @@ describe("4. no self-lockout, and the page tells the truth", () => {
     const closed = ports.find((p) => !p.open)!;
     for (const [, m] of LANGS) {
       fetchMock.mockClear();
-      const { tree, sets } = callHooks(FirewallPorts, { ports, csrfToken: "csrf", disabled: false }, m);
-      const sw = (p: typeof open) => els(tree).find((e) => e.props.role === "switch" && e.props["aria-label"] === format(m.admin.firewall.portsCard.switchLabel, { port: p.port }))!;
-      (sw(open).props.onClick as () => void)();
-      expect(sets).toContainEqual([1, open]);
+      const asOpen = rowCells(PortRow, portProps(open), m).props as never;
+      const asClosed = rowCells(PortRow, portProps(closed), m).props as never;
+      // Closing asks first: the item opens the dialog and sends nothing.
+      const closing = callHooks(ConfirmRowCells, asOpen, m);
+      (menuItem(closing.tree).props.onSelect as () => void)();
+      expect(closing.sets).toContainEqual([0, true]);
       expect(fetchMock).not.toHaveBeenCalled();
-      (sw(closed).props.onClick as () => void)();
+      // Opening sends at once.
+      const opening = callHooks(ConfirmRowCells, asClosed, m);
+      (menuItem(opening.tree).props.onSelect as () => void)();
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
       expect(fetchMock.mock.calls[0]![0]).toBe(`/api/admin/firewall/ports/${closed.name}/open`);
 
       fetchMock.mockClear();
-      const asked = callHooks(FirewallPorts, { ports, csrfToken: "csrf", disabled: false }, m, { 1: open }).tree;
+      const asked = callHooks(ConfirmRowCells, asOpen, m, { 0: true }).tree;
       expect(textOf(els(asked).find((e) => e.type === DialogTitle))).toBe(format(m.admin.firewall.portsCard.closeTitle, { port: open.port }));
       expect(textOf(els(asked).find((e) => e.type === DialogTitle))).toContain(String(open.port));
       (els(asked).find((e) => e.type === Button && textOf(e) === m.admin.firewall.portsCard.closeConfirm)!.props.onClick as () => void)();
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
       expect(fetchMock.mock.calls[0]![0]).toBe(`/api/admin/firewall/ports/${open.name}/close`);
+    }
+  });
+
+  it("a port row shows its state as a pill and acts with a verb: Close for an open port, Open for a closed one", () => {
+    const ports = fw().ports;
+    for (const [, m] of LANGS) {
+      const t = m.admin.firewall.portsCard;
+      for (const p of ports) {
+        const cells = rowCells(PortRow, portProps(p), m).props;
+        const pill = els(cells.state).find((e) => e.type === StatusPill)!;
+        expect(textOf(pill)).toBe(p.open ? t.open : t.closed);
+        expect(pill.props.tone).toBe(p.open ? "ok" : "idle");
+        expect(cells.label).toBe(p.open ? t.closeAction : t.openAction);
+        expect(cells.icon).toBe(p.open ? "disable" : "enable");
+        expect(cells.menuLabel).toBe(format(t.actionsFor, { port: p.port }));
+        expect(Boolean(cells.dialog)).toBe(p.open);
+        expect(cells.variant === "destructive").toBe(p.open);
+        // The verb is not the word the pill shows.
+        expect(cells.label).not.toBe(textOf(pill));
+      }
+    }
+  });
+
+  it("the unblock item lifts a block at once, with a DELETE of its id, and is named by the address", async () => {
+    fetchMock.mockImplementation(async () => answer(200, { data: {} }));
+    const b = fw().blocks[0]!;
+    for (const [, m] of LANGS) {
+      fetchMock.mockClear();
+      const cells = rowCells(BlockRow, blockProps(b), m).props;
+      expect(cells.label).toBe(m.admin.firewall.blocks.unblock);
+      expect(cells.icon).toBe("unblock");
+      expect(cells.menuLabel).toBe(format(m.admin.firewall.blocks.actionsFor, { address: b.address }));
+      expect(cells.dialog).toBeUndefined();
+      (menuItem(callHooks(ConfirmRowCells, cells as never, m).tree).props.onSelect as () => void)();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(fetchMock.mock.calls[0]![0]).toBe(`/api/admin/firewall/blocks/${b.id}`);
+      expect((fetchMock.mock.calls[0]![1] as { method: string }).method).toBe("DELETE");
     }
   });
 
@@ -631,12 +686,16 @@ describe("4. no self-lockout, and the page tells the truth", () => {
         const blocks = els(tree).find((e) => e.type === FirewallBlocks)!;
         expect(ports.props.disabled).toBe(true);
         expect(blocks.props.disabled).toBe(true);
-        // Inside the components: switches, the form and every Unblock are disabled.
-        expect(els(callHooks(FirewallPorts, ports.props as never, m).tree).filter((e) => e.props.role === "switch").every((e) => e.props.disabled === true)).toBe(true);
+        // Inside the components: every port row, the form and every Unblock are disabled.
+        const portRows = els(callHooks(FirewallPorts, ports.props as never, m).tree).filter((e) => e.type === PortRow);
+        expect(portRows).toHaveLength(FIREWALL_PORT_NAMES.length);
+        expect(portRows.every((e) => e.props.disabled === true && rowCells(PortRow, e.props, m).props.disabled === true)).toBe(true);
         const b = els(callHooks(FirewallBlocks, blocks.props as never, m).tree);
         expect(b.filter((e) => e.type === Input || (e.type === Button && e.props.type === "submit")).every((e) => e.props.disabled === true)).toBe(true);
-        expect(b.filter((e) => e.type === ConfirmAction).every((e) => e.props.disabled === true)).toBe(true);
-        const apply = els(tree).filter((e) => e.type === ConfirmAction);
+        const blockRows = b.filter((e) => e.type === BlockRow);
+        expect(blockRows.length).toBeGreaterThan(0);
+        expect(blockRows.every((e) => e.props.disabled === true && rowCells(BlockRow, e.props, m).props.disabled === true)).toBe(true);
+        const apply = pageEls(tree).filter((e) => e.type === ConfirmAction);
         expect(apply.map((e) => e.props.label)).toEqual([t.base.apply]);
         expect(apply[0]!.props.url).toBe("/api/bff/hosts/host_a1/security");
         expect(apply[0]!.props.body).toEqual({ policyRef: "apply_dedicated_nftables_22_80_443" });
@@ -652,7 +711,7 @@ describe("4. no self-lockout, and the page tells the truth", () => {
       expect(html(m, tree)).toContain(t.base.current);
       expect(els(tree).find((e) => e.type === FirewallPorts)!.props.disabled).toBe(false);
       expect(els(tree).find((e) => e.type === FirewallBlocks)!.props.disabled).toBe(false);
-      const apply = els(tree).filter((e) => e.type === ConfirmAction);
+      const apply = pageEls(tree).filter((e) => e.type === ConfirmAction);
       expect(apply.map((e) => e.props.label)).toEqual([t.base.apply]);
       expect(apply[0]!.props.url).toBe("/api/bff/hosts/host_a1/security");
       expect(apply[0]!.props.body).toEqual({ policyRef: "apply_dedicated_nftables_22_80_443" });
@@ -665,7 +724,7 @@ describe("4. no self-lockout, and the page tells the truth", () => {
     const h = html(en, tree);
     // R201 1.8: no host row, so no button; the page says its own sentence instead of asking to apply the rules.
     expect(h).toContain(en.admin.firewall.base.unregistered);
-    expect(els(tree).filter((e) => e.type === ConfirmAction).length > 0 || /ssh|readme|install/i.test(en.admin.firewall.base.unregistered)).toBe(true);
+    expect(pageEls(tree).filter((e) => e.type === ConfirmAction).length > 0 || /ssh|readme|install/i.test(en.admin.firewall.base.unregistered)).toBe(true);
   });
 
   it("stored, not in force, for a port and for a block: the words on the entry and Apply again", async () => {
@@ -677,7 +736,7 @@ describe("4. no self-lockout, and the page tells the truth", () => {
         const tree = await firewallPage(d, m);
         expect(html(m, tree)).toContain(m.admin.firewall.notInForce.banner);
         // The rules read current, so Apply base rules is there too (issue #287); Apply again is the banner's.
-        expect(els(tree).filter((e) => e.type === ConfirmAction).map((e) => e.props.label)).toEqual([m.admin.firewall.base.apply, m.admin.firewall.notInForce.again]);
+        expect(pageEls(tree).filter((e) => e.type === ConfirmAction).map((e) => e.props.label)).toEqual([m.admin.firewall.base.apply, m.admin.firewall.notInForce.again]);
         expect(html(m, createElement(FirewallStateBadge, { inForce: false }))).toContain(m.admin.firewall.state.notInForce);
       }
     }
@@ -953,16 +1012,14 @@ describe("6. every sentence is understood by someone who has never seen a server
 
 // ---------------------------------------------------------------- 7.
 describe("7. accessibility in the markup", () => {
-  it("switches: role switch, aria-checked and a name that says which port, unique per port", () => {
+  it("port rows: the three dots are named by the port, unique per port, and the state is a pill in words", () => {
     for (const [, m] of LANGS) {
-      const sw = els(callHooks(FirewallPorts, { ports: fw().ports, csrfToken: "csrf", disabled: false }, m).tree).filter((e) => e.props.role === "switch");
-      expect(sw).toHaveLength(FIREWALL_PORT_NAMES.length);
-      expect(new Set(sw.map((e) => e.props["aria-label"])).size).toBe(sw.length);
-      for (const [i, name] of FIREWALL_PORT_NAMES.entries()) {
-        expect(sw[i]!.props["aria-label"]).toContain(String(FIREWALL_SAFE_PORTS[name]));
-        expect(typeof sw[i]!.props["aria-checked"]).toBe("boolean");
-        expect(textOf(sw[i])).toBe(sw[i]!.props["aria-checked"] ? m.admin.firewall.portsCard.open : m.admin.firewall.portsCard.closed);
-      }
+      const rows = els(callHooks(FirewallPorts, { ports: fw().ports, csrfToken: "csrf", disabled: false }, m).tree).filter((e) => e.type === PortRow);
+      expect(rows).toHaveLength(FIREWALL_PORT_NAMES.length);
+      const names = rows.map((r) => String(rowCells(PortRow, r.props, m).props.menuLabel));
+      expect(new Set(names).size).toBe(names.length);
+      for (const [i, name] of FIREWALL_PORT_NAMES.entries()) expect(names[i]).toContain(String(FIREWALL_SAFE_PORTS[name]));
+      expect(html(m, createElement(PortRow, portProps(fw().ports[0]!)))).not.toContain('role="switch"');
     }
   });
 
@@ -982,7 +1039,7 @@ describe("7. accessibility in the markup", () => {
     const idle = { current: false };
     const cases: Array<[string, (refs: Record<number, unknown>, busyState: boolean) => ReturnType<typeof callHooks>]> = [
       ["ConfirmAction", (refs, b) => callHooks(ConfirmAction, { csrfToken: "c", name: "n", url: "/u", label: "L", errors: "updates" as const, dialog: { title: "T", body: "B", confirm: "C" } }, en, { 0: true, 1: b }, refs)],
-      ["FirewallPorts", (refs, b) => callHooks(FirewallPorts, { ports: fw().ports, csrfToken: "c", disabled: false }, en, { 0: b ? "nrpe" : null, 1: fw().ports[5] }, refs)],
+      ["PortRow", (refs, b) => callHooks(ConfirmRowCells, rowCells(PortRow, portProps(fw().ports.find((p) => p.open)!)).props as never, en, { 0: true, 1: b }, refs)],
       ["FirewallBlocks", (refs, b) => callHooks(FirewallBlocks, { blocks: [], csrfToken: "c", disabled: false }, en, { 0: "192.0.2.1", 2: true, 3: b }, refs)],
     ];
     for (const [name, run] of cases) {
@@ -1028,8 +1085,8 @@ describe("7. accessibility in the markup", () => {
     for (const [phase, s] of [["running", "RUN"], ["succeeded", "DONE"], ["failed", "FAIL"], ["unknown", "UNK"]]) {
       expect(html(en, callHooks(ConfirmAction, base, en, { 3: phase }).tree)).toContain(`<p role="status" class="text-xs text-muted-foreground">${s}</p>`);
     }
-    const ports = callHooks(FirewallPorts, { ports: fw().ports, csrfToken: "c", disabled: false }, en, { 2: { name: "nrpe", text: "REFUSED" } }).tree;
-    expect(els(ports).find((e) => textOf(e) === "REFUSED")!.props.role).toBe("alert");
+    const ports = callHooks(ConfirmRowCells, rowCells(PortRow, portProps(fw().ports.find((p) => !p.open)!)).props as never, en, { 2: "REFUSED" }).tree;
+    expect(els(ports).find((e) => e.props.role === "alert" && textOf(e) === "REFUSED")).toBeDefined();
     const blocks = html(en, callHooks(FirewallBlocks, { blocks: [], csrfToken: "c", disabled: false }, en, { 4: "REFUSED" }).tree);
     expect(blocks).toMatch(/role="alert"[^>]*>(<[^>]+>)*REFUSED/);
   });
@@ -1051,11 +1108,11 @@ describe("7. accessibility in the markup", () => {
           if (e.type === ConfirmAction) out.push(String(e.props.ariaLabel ?? e.props.label));
           // A row's confirmed action is an item of the row's menu: the three dots carry the name, the row's own.
           if (e.type === ConfirmRowCells) out.push(String(e.props.menuLabel));
-          if (e.type === FirewallPorts) for (const s of els(callHooks(FirewallPorts, e.props as never, m).tree).filter((x) => x.props.role === "switch")) out.push(String(s.props["aria-label"]));
+          if (e.type === FirewallPorts) for (const r of els(callHooks(FirewallPorts, e.props as never, m).tree).filter((x) => x.type === PortRow)) out.push(String(rowCells(PortRow, r.props, m).props.menuLabel));
           if (e.type === FirewallBlocks) {
             const b = els(callHooks(FirewallBlocks, e.props as never, m).tree);
             for (const x of b.filter((y) => y.type === Button && y.props.type === "submit")) out.push(textOf(x));
-            for (const x of b.filter((y) => y.type === ConfirmAction)) out.push(String(x.props.ariaLabel ?? x.props.label));
+            for (const x of b.filter((y) => y.type === BlockRow)) out.push(String(rowCells(BlockRow, x.props, m).props.menuLabel));
           }
           if (e.type === SiteLogs) out.push(m.admin.logs.viewer.reload);
         }

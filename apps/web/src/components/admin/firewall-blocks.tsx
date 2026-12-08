@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { FIREWALL_ADDRESS_MAX, FIREWALL_NOTE_MAX, type FirewallDto } from "@hosting-panel/contracts";
-import { ConfirmAction } from "@/components/admin/confirm-action";
+import { ConfirmRowCells } from "@/components/admin/confirm-row-cells";
 import { FirewallStateBadge } from "@/components/admin/firewall-ports";
 import { guardDialogClose } from "@/components/customer/file-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -18,6 +18,34 @@ import { firewallErrorText } from "@/lib/admin-firewall";
 import { keyedSend } from "@/lib/keyed-send";
 
 type Block = FirewallDto["blocks"][number] & { since: string };
+
+/** Below `sm` a row keeps its address and its state; the note joins at `sm`, the date at `md`. */
+const FROM_SM = "hidden sm:table-cell";
+const FROM_MD = "hidden md:table-cell";
+
+/** One blocked address: its note and date, its state as a pill, and the three dots whose one item lifts the block at once. */
+export function BlockRow({ block: b, csrfToken, disabled }: { block: Block; csrfToken: string; disabled: boolean }) {
+  const t = useMessages().admin.firewall.blocks;
+  return (
+    <TableRow>
+      <TableCell className="font-mono text-caption">{b.address}</TableCell>
+      <TableCell className={`${FROM_SM} break-words whitespace-normal`}>{b.note}</TableCell>
+      <TableCell className={FROM_MD} suppressHydrationWarning>{b.since}</TableCell>
+      <ConfirmRowCells
+        state={<FirewallStateBadge inForce={b.inForce} />}
+        menuLabel={format(t.actionsFor, { address: b.address })}
+        label={t.unblock}
+        icon="unblock"
+        disabled={disabled}
+        csrfToken={csrfToken}
+        name={`unblock:${b.id}`}
+        url={`/api/admin/firewall/blocks/${b.id}`}
+        method="DELETE"
+        errors="firewall"
+      />
+    </TableRow>
+  );
+}
 
 /** The block form with its confirmation, and the blocked addresses newest first with Unblock. */
 export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[]; csrfToken: string; disabled: boolean }) {
@@ -47,7 +75,8 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
   }
 
   return (
-    <div className="space-y-4">
+    <>
+      <div className="space-y-4 p-5">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -85,35 +114,29 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </div>
       {blocks.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t.empty}</p>
+        <p className="px-5 pb-5 text-body text-muted">{t.empty}</p>
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>{t.colWhat}</TableHead>
-              <TableHead>{t.colNote}</TableHead>
-              <TableHead>{t.colSince}</TableHead>
+              <TableHead className={FROM_SM}>{t.colNote}</TableHead>
+              <TableHead className={FROM_MD}>{t.colSince}</TableHead>
               <TableHead>{t.colState}</TableHead>
-              <TableHead>{t.colActions}</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.colActions}</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {blocks.map((b) => (
-              <TableRow key={b.id}>
-                <TableCell className="font-mono text-xs">{b.address}</TableCell>
-                <TableCell className="text-sm break-words">{b.note}</TableCell>
-                <TableCell className="text-sm">{b.since}</TableCell>
-                <TableCell><FirewallStateBadge inForce={b.inForce} /></TableCell>
-                <TableCell>
-                  <ConfirmAction csrfToken={csrfToken} name={`unblock:${b.id}`} url={`/api/admin/firewall/blocks/${b.id}`} method="DELETE"
-                    label={t.unblock} ariaLabel={format(t.unblockLabel, { address: b.address })} errors="firewall" disabled={disabled} />
-                </TableCell>
-              </TableRow>
+              <BlockRow key={b.id} block={b} csrfToken={csrfToken} disabled={disabled} />
             ))}
           </TableBody>
         </Table>
       )}
-    </div>
+    </>
   );
 }
