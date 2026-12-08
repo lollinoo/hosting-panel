@@ -731,7 +731,7 @@ export function FilesPanel({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <FileBreadcrumb path={folder} onOpen={navigateTo} headingRef={breadcrumbRef} rootLabel={rootLabel} />
-        <Button type="button" variant="ghost" size="icon" onClick={refresh} aria-label={m.site.logs.refresh}>
+        <Button type="button" variant="ghost" size="icon" onClick={refresh} aria-label={m.site.logs.reload}>
           <ACTION_ICON.refresh aria-hidden />
         </Button>
       </div>
@@ -743,7 +743,7 @@ export function FilesPanel({
         </Button>
 
         <Button type="button" variant="outline" onClick={() => setNewFolderOpen(true)}>
-          <ACTION_ICON.newFolder aria-hidden />
+          <ACTION_ICON.add aria-hidden />
           {m.site.files.actions.newFolder}
         </Button>
 

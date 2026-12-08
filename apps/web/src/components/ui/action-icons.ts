@@ -82,8 +82,15 @@ export const ACTION_ICON = {
   import: FileUp,
   backup: Archive,
   restore: ArchiveRestore,
-  FolderArchive,
-  FolderInput,
+  /** Retiring a thing that other things still point at, such as a backup destination: it stays, and nothing new goes to it. */
+  archive: FolderArchive,
+  // Files
+  move: FolderInput,
+  /** Change a name; `edit` changes what is inside a file. */
+  rename: TextCursorInput,
+  /** Zip the selection; `extract` unzips an archive. */
+  compress: Package,
+  extract: PackageOpen,
   // Places
   logs: ScrollText,
   terminal: SquareTerminal,
