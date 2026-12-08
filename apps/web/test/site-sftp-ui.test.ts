@@ -106,7 +106,7 @@ describe("SftpAccess rendering and state matrix", () => {
         ),
       ).replaceAll("&#x27;", "'");
 
-      expect(html).toContain(m.site.files.sftp.intro);
+      expect(html).not.toContain(m.site.files.sftp.intro);
       expect(html).toContain(m.site.files.sftp.unavailable);
       expect(html).not.toContain(m.site.files.sftp.add);
       expect(html).not.toContain("<button");
@@ -597,7 +597,7 @@ describe("SiteSftpPage server component", () => {
       timeoutMs: 20_000,
     });
     expect(html).not.toContain('href="/sites/s1/files"');
-    expect(html).toContain(en.site.files.sftp.title);
+    expect(html).toContain(en.site.files.sftp.details);
     expect(html).toContain("sftp.example.com");
   });
 });

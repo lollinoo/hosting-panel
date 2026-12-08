@@ -14,7 +14,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { CopyValue } from "@/components/app-stacks/copy-value";
+import { Disclosure } from "@/components/ui/disclosure";
 import { Facts } from "@/components/ui/facts";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
@@ -487,12 +489,7 @@ export function SftpAccess({
 
   if (!sftp.available) {
     return (
-      <div className="space-y-4">
-        <p className="text-body text-muted">{t.intro}</p>
-        <Alert role="status">
-          <AlertDescription>{t.unavailable}</AlertDescription>
-        </Alert>
-      </div>
+      <FeatureOff>{t.unavailable}</FeatureOff>
     );
   }
 
@@ -507,9 +504,7 @@ export function SftpAccess({
 
   return (
     <div className="space-y-6">
-      <p className="text-body text-muted">{t.intro}</p>
-
-      <Panel title={t.details}>
+      <Panel title={t.details} description={t.intro}>
         {hasDetails ? (
           <Facts
             items={[
@@ -527,11 +522,10 @@ export function SftpAccess({
           )}
           <p className="text-caption text-muted">{t.usernameHint}</p>
           {sftp.hostKeyFingerprint !== null && (
-            <details className="rounded-md border bg-surface-2 p-3 text-body">
-              <summary className="cursor-pointer font-medium">{t.fingerprintTitle}</summary>
-              <p className="mt-2 text-muted">{t.fingerprintBody}</p>
+            <Disclosure summary={t.fingerprintTitle}>
+              <p className="text-muted">{t.fingerprintBody}</p>
               <code className="mt-2 block select-all break-all font-mono text-caption">{sftp.hostKeyFingerprint}</code>
-            </details>
+            </Disclosure>
           )}
         </div>
       </Panel>
