@@ -46,9 +46,9 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 import AdminSitesPage from "@/app/admin/sites/page";
-import { CustomerAppLimit, appStackUsageText, parseAppStackLimit } from "@/components/admin/customer-app-limit";
+import { CustomerAppLimitDialog, appStackUsageText, parseAppStackLimit } from "@/components/admin/customer-app-limit";
 import { CustomerSiteLimits, type SiteLimitCustomer } from "@/components/admin/customer-site-limits";
-import { Button } from "@/components/ui/button";
+import { callHooks as menuHooks, menusOf } from "./menu-helpers";
 
 const locales = [
   ["en", en],
@@ -180,14 +180,23 @@ describe("the application limit in the customer row", () => {
     }
   });
 
-  it("gives each application edit button a label naming the customer", () => {
-    for (const [locale, m] of locales) {
+  it("offers the application limit as an item of the customer's menu, named after the customer, only when applications are on", () => {
+    const itemsOf = (customers: SiteLimitCustomer[], applications: boolean) =>
+      menusOf(menuHooks(CustomerSiteLimits as never, { customers, csrfToken: "csrf", applications }, en).tree);
+    for (const [, m] of locales) {
       const t = m.admin.sites.customers;
-      const out = table(m, [ACME, FULL], locale);
-      expect(out).toContain(`aria-label="${format(t.appEditAria, { name: "Acme" })}"`);
-      expect(out).toContain(`aria-label="${format(t.appEditAria, { name: "Fullco" })}"`);
-      expect(t.appEditAria).not.toBe(t.editAria);
+      const menus = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [ACME, FULL], csrfToken: "csrf", applications: true }, m).tree);
+      expect(menus.map((x) => x.label)).toEqual([format(t.actionsFor, { name: "Acme" }), format(t.actionsFor, { name: "Fullco" })]);
+      for (const menu of menus) expect(menu.items.map((i) => i.label)).toContain(t.editApps);
     }
+    for (const menu of itemsOf([ACME], false)) expect(menu.items.map((i) => i.label)).not.toContain(en.admin.sites.customers.editApps);
+  });
+
+  it("selecting the item opens the customer's editor", () => {
+    const { tree, sets } = menuHooks(CustomerSiteLimits as never, { customers: [ACME], csrfToken: "csrf", applications: true }, en);
+    const item = menusOf(tree)[0]!.items.find((i) => i.label === en.admin.sites.customers.editApps)!;
+    item.onSelect!();
+    expect(sets).toContainEqual([6, ACME]);
   });
 
   it("keeps the form closed until a customer is picked", () => {
@@ -203,7 +212,7 @@ describe("the application limit in the customer row", () => {
       expect(out).not.toContain(t.colApps);
       expect(out).not.toContain(appStackUsageText(t, 2, 5));
       expect(out).not.toContain(appStackUsageText(t, 2, null));
-      expect(out).not.toContain(t.appEditAria.split("{name}")[0]!);
+      expect(out).not.toContain(t.editApps);
     }
     // The prop has no default that turns it on.
     const bare = html(en, createElement(CustomerSiteLimits, { customers: [ACME], csrfToken: "csrf" }));
@@ -211,12 +220,14 @@ describe("the application limit in the customer row", () => {
   });
 });
 
-describe("CustomerAppLimit", () => {
+describe("CustomerAppLimitDialog", () => {
   const URL = (id: string) => `/api/admin/organizations/${id}/app-stack-limit`;
-  const OPEN = 0;
-  const UNLIMITED = 1;
-  const VALUE = 2;
-  const ERROR = 4;
+  const UNLIMITED = 0;
+  const VALUE = 1;
+  const ERROR = 3;
+  const onClose = vi.fn();
+  const dialog = (customer: SiteLimitCustomer, m: Messages, state: Record<number, unknown> = {}, open = true) =>
+    callHooks(CustomerAppLimitDialog, { customer, csrfToken: "csrf", open, onClose }, m, state);
 
   const submit = async (tree: ReactNode) => {
     const form = els(tree).find((e) => e.type === "form")!;
@@ -226,44 +237,45 @@ describe("CustomerAppLimit", () => {
   beforeEach(() => {
     keyedSend.mockReset();
     refresh.mockClear();
+    onClose.mockClear();
   });
 
-  it("opens the form with the customer's own limit in it", () => {
-    const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, en);
-    const button = els(tree).find((e) => e.type === Button)!;
-    expect(textOf(button)).toBe(en.admin.sites.customers.edit);
-    (button.props.onClick as () => void)();
-    expect(sets).toContainEqual([OPEN, true]);
-    expect(sets).toContainEqual([UNLIMITED, false]);
-    expect(sets).toContainEqual([VALUE, "5"]);
+  it("starts from the customer's own limit", () => {
+    const field = (tree: ReactNode, id: string) => els(tree).find((e) => e.props.id === id)!;
+    const acme = dialog(ACME, en).tree;
+    expect(field(acme, "app-limit-unlimited").props.checked).toBe(false);
+    expect(field(acme, "app-limit-max").props.value).toBe("5");
+    const free = dialog(FREE, en).tree;
+    expect(field(free, "app-limit-unlimited").props.checked).toBe(true);
+    expect(field(free, "app-limit-max").props.value).toBe("");
+  });
 
-    const free = callHooks(CustomerAppLimit, { customer: FREE, csrfToken: "csrf" }, en);
-    (els(free.tree).find((e) => e.type === Button)!.props.onClick as () => void)();
-    expect(free.sets).toContainEqual([UNLIMITED, true]);
-    expect(free.sets).toContainEqual([VALUE, ""]);
+  it("draws nothing of the form while closed", () => {
+    const out = html(en, createElement(CustomerAppLimitDialog, { customer: ACME, csrfToken: "csrf", open: false, onClose }));
+    expect(out).not.toContain("app-limit-max");
   });
 
   it("sends the new limit to the application-limit route and refreshes the page", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    const { tree, sets } = callHooks(CustomerAppLimit, { customer: FREE, csrfToken: "csrf" }, en, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "7" });
+    const { tree } = dialog(FREE, en, { [UNLIMITED]: false, [VALUE]: "7" });
     await submit(tree);
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "app-limit:org_freeco", "PATCH", URL("org_freeco"), { maxAppStacks: 7 });
-    expect(sets).toContainEqual([OPEN, false]);
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("sends null for No limit, and 0 for a limit of none", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: {} });
-    await submit(callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, en, { [OPEN]: true, [UNLIMITED]: true, [VALUE]: "5" }).tree);
+    await submit(dialog(ACME, en, { [UNLIMITED]: true, [VALUE]: "5" }).tree);
     expect(keyedSend.mock.calls[0]![5]).toEqual({ maxAppStacks: null });
-    await submit(callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, en, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "0" }).tree);
+    await submit(dialog(ACME, en, { [UNLIMITED]: false, [VALUE]: "0" }).tree);
     expect(keyedSend.mock.calls[1]![5]).toEqual({ maxAppStacks: 0 });
   });
 
   it.each(locales)("a value the contract refuses is not sent and says why (%s)", async (_l, m) => {
     for (const value of ["", "-1", "1.5", "abc", String(MAX_APP_STACKS_CEILING + 1)]) {
-      const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: value });
+      const { tree, sets } = dialog(ACME, m, { [UNLIMITED]: false, [VALUE]: value });
       await submit(tree);
       expect(sets.filter(([k]) => k === ERROR).at(-1), value).toEqual([ERROR, m.admin.sites.customers.invalid]);
     }
@@ -283,22 +295,22 @@ describe("CustomerAppLimit", () => {
 
   it.each(locales)("a refusal keeps the form open and shows its sentence (%s)", async (_l, m) => {
     keyedSend.mockResolvedValue({ ok: false, code: "PERMISSION_DENIED" });
-    const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "4" });
+    const { tree, sets } = dialog(ACME, m, { [UNLIMITED]: false, [VALUE]: "4" });
     await submit(tree);
     expect(sets.filter(([k]) => k === ERROR).at(-1)).toEqual([ERROR, errorMessage(m, "PERMISSION_DENIED")]);
-    expect(sets).not.toContainEqual([OPEN, false]);
+    expect(onClose).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
   });
 
   it.each(locales)("warns when the limit is set below what the customer already has (%s)", (locale, m) => {
     const t = m.admin.sites.customers;
-    const below = html(m, createElement(CustomerAppLimit, { customer: OVER, csrfToken: "csrf" }), locale);
+    const below = html(m, createElement(CustomerAppLimitDialog, { customer: OVER, csrfToken: "csrf", open: false, onClose }), locale);
     // Closed: no form, so no warning yet.
     expect(below).not.toContain("app-limit-max");
-    const { tree } = callHooks(CustomerAppLimit, { customer: OVER, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "1" });
+    const { tree } = dialog(OVER, m, { [UNLIMITED]: false, [VALUE]: "1" });
     const text = textOf(tree);
     expect(text).toContain(format(t.appBelowUsage, { name: "Overco", used: 3, max: 1 }));
-    const fine = callHooks(CustomerAppLimit, { customer: OVER, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "3" });
+    const fine = dialog(OVER, m, { [UNLIMITED]: false, [VALUE]: "3" });
     expect(textOf(fine.tree)).not.toContain(format(t.appBelowUsage, { name: "Overco", used: 3, max: 3 }));
     const ids = els(tree).map((e) => e.props.id);
     expect(ids).toContain("app-limit-unlimited");
@@ -307,7 +319,7 @@ describe("CustomerAppLimit", () => {
 
   it("warns about one application in the singular", () => {
     const warning = (m: Messages) =>
-      textOf(callHooks(CustomerAppLimit, { customer: SOLO, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "0" }).tree);
+      textOf(dialog(SOLO, m, { [UNLIMITED]: false, [VALUE]: "0" }).tree);
     expect(warning(en)).toContain("Soloco already has 1 multi-service application: it keeps running, but no new one can be installed until the count is below 0.");
     expect(warning(en)).not.toContain("1 multi-service applications");
     expect(warning(itMsgs)).toContain("Soloco ha già 1 applicazione multi-servizio: resta attiva, ma non potrà installarne altre finché non scende sotto 0.");
@@ -364,7 +376,6 @@ describe("application limit copy", () => {
       expect(t.appUsage).toContain("{used}");
       expect(t.appUsage).toContain("{max}");
       expect(t.appUsageUnlimited).toContain("{used}");
-      expect(t.appEditAria).toContain("{name}");
       expect(t.appEditTitle).toContain("{name}");
       expect(t.appBelowUsage).toContain("{name}");
       expect(t.appBelowUsage).toContain("{used}");

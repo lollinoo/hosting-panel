@@ -4,6 +4,7 @@ import { Suspense, useState } from "react";
 import type { AppStackStatus } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { FilesPanel } from "@/components/customer/files-panel";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -73,21 +74,20 @@ export function AdminAppStackFiles({
       {volumes.length > 1 && (
         <div className="space-y-1">
           <Label htmlFor="app-files-volume">{t.volume}</Label>
-          <select
+          <NativeSelect
             id="app-files-volume"
             value={volume}
             onChange={(e) => {
               forgetFolder();
               setChosen(e.target.value);
             }}
-            className="flex h-9 rounded-md border border-input bg-transparent px-3 text-sm"
           >
             {volumes.map((v) => (
               <option key={v.key} value={v.key}>
                 {v.key}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </div>
       )}
       <Suspense>

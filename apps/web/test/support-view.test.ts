@@ -42,6 +42,7 @@ import AdminSitesPage from "@/app/admin/sites/page";
 import { POST as openSupport } from "@/app/api/admin/sites/[siteId]/support-access/route";
 import { DELETE as leaveSupport } from "@/app/api/admin/support-access/route";
 import { SupportBanner } from "@/components/customer/support-banner";
+import { callHooks, menusOf } from "./menu-helpers";
 import { SitesTable } from "@/components/admin/sites-table";
 import { I18nProvider } from "@/i18n/provider";
 
@@ -266,8 +267,11 @@ describe("admin sites", () => {
       { id: "s1", name: "a", primaryDomain: "wp-a.example.test", owner: { id: ORG_A, name: "Customer A" }, phpVersion: "8.3", status: "ready" },
       { id: "s2", name: "b", primaryDomain: null, owner: null, phpVersion: null, status: "ready" },
     ];
-    const html = render(createElement(SitesTable, { sites, customers: [], csrfToken: "csrf" } as never));
-    expect(html.split(en.admin.sites.support.open)).toHaveLength(3);
+    // The action is an item of each row's menu: static markup does not draw a closed menu, so read the tree.
+    const { tree } = callHooks(SitesTable as never, { sites, customers: [], csrfToken: "csrf" }, en);
+    const menus = menusOf(tree);
+    expect(menus).toHaveLength(2);
+    for (const menu of menus) expect(menu.items.filter((i) => i.label === en.admin.sites.support.open)).toHaveLength(1);
   });
 
   it("shows the ended note only when asked", async () => {
