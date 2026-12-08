@@ -235,7 +235,7 @@ describe("customer backups page never reveals where backups live", () => {
     });
     const el = (await SiteBackupsPage({ params: Promise.resolve({ siteId: "site_1" }) })) as ReactElement;
     const out = html("en", el);
-    expect(out).toContain(en.site.backups.loadFailed);
+    expect(out).toContain(en.shell.loadErrorTitle);
     expect(out).not.toMatch(LEAK);
   });
 

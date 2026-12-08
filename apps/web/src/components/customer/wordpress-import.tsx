@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { CheckCircle2, XCircle } from "lucide-react";
@@ -18,8 +19,12 @@ import { UploadList, useUploadQueue, type UploadFailure } from "@/components/cus
 import { canConfirmRestore } from "@/components/customer/restore-backup-dialog";
 import { BACKUP_POLL_INTERVAL_MS, BACKUP_POLL_LIMIT_MS, resolveQuotaRetryIso } from "@/components/customer/site-backups";
 import { STEP_ICON, postJson, stepWord, wordpressErrorText } from "@/components/customer/site-wordpress";
+import { FeatureOff } from "@/components/shared/page-notice";
+import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -177,7 +182,7 @@ export function ImportProgress({ operation }: { operation: RunningImport }) {
   const unsettled = operation.status === "unknown" || operation.steps.some((s) => s.status === "unknown");
   return (
     <div className="space-y-3">
-      <ol className="space-y-2 text-sm" aria-live="polite">
+      <ol className="space-y-2 text-body" aria-live="polite">
         {WORDPRESS_IMPORT_STEP_KEYS.map((key) => {
           const status = operation.steps.find((s) => s.key === key)?.status ?? "pending";
           const plain = stepWord(status);
@@ -192,7 +197,7 @@ export function ImportProgress({ operation }: { operation: RunningImport }) {
           );
         })}
       </ol>
-      {unsettled && <p className="text-sm">{t.progress.unsettled}</p>}
+      {unsettled && <p className="text-body">{t.progress.unsettled}</p>}
     </div>
   );
 }
@@ -219,7 +224,7 @@ export function ImportOutcome({ last, backupsHref }: { last: SiteWordpressLastIm
       <Icon aria-hidden className="h-4 w-4" />
       <AlertTitle>{t.outcome.title}</AlertTitle>
       <AlertDescription className="space-y-1">
-        <p className="text-muted-foreground">{format(t.outcome.finishedAt, { date })}</p>
+        <p className="text-muted">{format(t.outcome.finishedAt, { date })}</p>
         <p>{headline}</p>
         {last.reason && <p>{importReasonText(t, last.reason, last)}</p>}
         {/* The API keeps these after a failed switch; only an imported site really has them (R170.1). */}
@@ -251,7 +256,7 @@ export function ImportConfirmView(props: {
   const [before, after] = t.typeLabel.split("{name}");
   const ok = canConfirmRestore(props.typed, props.siteName);
   return (
-    <div className="space-y-3 text-sm">
+    <div className="space-y-3 text-body">
       <ul className="list-disc space-y-1 pl-5">
         <li>{t.replaces}</li>
         <li>{t.downtime}</li>
@@ -285,7 +290,7 @@ export function ImportConfirmView(props: {
         </Alert>
       )}
       {!ok && (
-        <p id="import-confirm-hint" className="text-muted-foreground">
+        <p id="import-confirm-hint" className="text-muted">
           {t.typeHint}
         </p>
       )}
@@ -325,12 +330,12 @@ export function ImportDiscardView(props: {
         </Button>
       )}
       {props.hasFiles && sending && (
-        <p id="import-discard-hint" className="text-sm text-muted-foreground">
+        <p id="import-discard-hint" className="text-caption text-muted">
           {t.discardBusy}
         </p>
       )}
       {note && (
-        <p role={note.failed ? "alert" : "status"} className={`text-sm ${note.failed ? "text-destructive" : ""}`}>
+        <p role={note.failed ? "alert" : "status"} className={`text-caption ${note.failed ? "text-down" : "text-muted"}`}>
           {note.text}
         </p>
       )}
@@ -417,7 +422,7 @@ function ImportSlot(props: {
   const ids = { file: `import-file-${slot}`, pick: `import-pick-${slot}`, warn: `import-sftp-${slot}` };
   return (
     <div className="space-y-3">
-      <p className="text-sm">
+      <p className="text-body">
         {state.state === "complete"
           ? format(t.slot.filled, { size: formatSize(state.size, locale) })
           : state.state === "partial"
@@ -445,27 +450,27 @@ function ImportSlot(props: {
         onCancelAll={queue.cancelAll}
         onDismiss={queue.dismissDone}
       />
-      <div className="space-y-1">
-        <Label htmlFor={ids.pick}>{t.pick.label}</Label>
-        <div className="flex gap-2">
-          <Input
-            id={ids.pick}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            aria-describedby={ids.warn}
-            autoComplete="off"
-            disabled={locked}
-          />
-          <Button type="button" variant="outline" disabled={locked || path.trim() === ""} onClick={() => void pick()}>
-            {t.pick.use}
-          </Button>
-        </div>
-        <p id={ids.warn} className="text-xs text-muted-foreground">
-          {t.pick.sftpWarning}
-        </p>
-      </div>
+      <Disclosure summary={t.pick.label}>
+        <FieldRow className="mt-3">
+          <FieldRowField label={t.pick.label} htmlFor={ids.pick} help={t.pick.sftpWarning} helpId={ids.warn}>
+            <Input
+              id={ids.pick}
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              aria-describedby={ids.warn}
+              autoComplete="off"
+              disabled={locked}
+            />
+          </FieldRowField>
+          <FieldRowActions>
+            <Button type="button" variant="outline" disabled={locked || path.trim() === ""} onClick={() => void pick()}>
+              {t.pick.use}
+            </Button>
+          </FieldRowActions>
+        </FieldRow>
+      </Disclosure>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-caption text-down">
           {error}
         </p>
       )}
@@ -479,16 +484,9 @@ type WizardProps = { basePath: string; siteName: string; csrfToken: string; back
 export function WordpressImport({ initial, ...props }: WizardProps & { initial: unknown }) {
   const m = useMessages();
   const parsed = SiteWordpressImportDtoSchema.safeParse(initial);
-  const message = !parsed.success ? m.site.wordpress.import.loadFailed : !parsed.data.available ? m.site.wordpress.notAvailable : null;
-  if (parsed.success && message === null) return <Wizard {...props} initial={parsed.data} />;
-  return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.wordpress.import.title}</h2>
-      <Alert variant={parsed.success ? "default" : "destructive"}>
-        <AlertDescription>{message}</AlertDescription>
-      </Alert>
-    </div>
-  );
+  if (!parsed.success) return <LoadError m={m} />;
+  if (!parsed.data.available) return <FeatureOff>{m.site.wordpress.notAvailable}</FeatureOff>;
+  return <Wizard {...props} initial={parsed.data} />;
 }
 
 function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardProps & { initial: SiteWordpressImportDto }) {
@@ -573,22 +571,32 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
     }
   }
 
+  // A numbered list as the "Wizards" rule says: a ring number, a tick with a hidden word for a done step, the current one marked.
   const step = (n: 1 | 2 | 3 | 4 | 5, title: string, children: ReactNode) => (
-    <section
-      aria-labelledby={`import-step-${n}`}
-      aria-current={current === n ? "step" : undefined}
-      className="space-y-3 rounded-lg border p-4"
-    >
-      <h3
-        id={`import-step-${n}`}
-        ref={n === 5 ? runHeadingRef : undefined}
-        tabIndex={n === 5 ? -1 : undefined}
-        className="font-medium outline-none"
+    <li key={n} aria-current={current === n ? "step" : undefined} className="flex gap-3">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-caption tabular-nums",
+          current === n ? "border-accent bg-accent text-on-accent" : n < current ? "border-accent text-accent" : "text-muted",
+        )}
       >
-        {`${format(t.stepOf, { n: String(n) })} · ${title}`}
-      </h3>
-      {children}
-    </section>
+        {n < current ? "✓" : n}
+      </span>
+      <div className="min-w-0 flex-1 space-y-3">
+        <h3
+          id={`import-step-${n}`}
+          ref={n === 5 ? runHeadingRef : undefined}
+          tabIndex={n === 5 ? -1 : undefined}
+          className="text-section font-semibold outline-none"
+        >
+          <span className="sr-only">{`${format(t.stepOf, { n: String(n) })} · `}</span>
+          {title}
+          {n < current ? <span className="sr-only">{` (${t.stepDone})`}</span> : null}
+        </h3>
+        {children}
+      </div>
+    </li>
   );
 
   const slot = (name: WordpressImportSlot) =>
@@ -605,15 +613,15 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
     );
 
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{t.title}</h2>
+    <div className="max-w-3xl space-y-6">
+      <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
       {pageError && (
         <Alert variant="destructive">
           <AlertDescription>{pageError}</AlertDescription>
         </Alert>
       )}
       {!op && data.earlierImportUnfinished && (
-        <Alert variant="warning">
+        <Alert variant="warn">
           <AlertDescription className="space-y-1">
             <p>{t.reasons.earlier_import_unfinished}</p>
             <Link href={backupsHref} className="underline">
@@ -627,66 +635,78 @@ function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardP
           <ImportOutcome last={data.lastImport} backupsHref={backupsHref} />
         </div>
       )}
-      {op ? (
-        step(
-          5,
-          t.steps.run,
-          <>
-            <p className="text-sm">{t.progress.title}</p>
-            <ImportProgress operation={op} />
-            {slow && <p className="text-sm text-muted-foreground">{t.progress.slow}</p>}
-          </>,
-        )
-      ) : (
-        <>
-          {step(
-            1,
-            t.steps.intro,
-            <div className="space-y-2 text-sm">
-              <p>{t.intro.body}</p>
-              <p>{t.intro.what}</p>
-            </div>,
-          )}
-          {!slots ? (
-            <Alert variant="destructive">
-              <AlertDescription>{t.filesUnknown}</AlertDescription>
-            </Alert>
-          ) : (
+      <ol aria-label={t.title} className="space-y-6">
+        {op ? (
+          step(
+            5,
+            t.steps.run,
             <>
-              {step(2, t.steps.archive, slot("archive"))}
-              {step(3, t.steps.dump, slot("dump"))}
-              {(slots.archive.state !== "empty" || slots.dump.state !== "empty" || filesNote) && (
-                <ImportDiscardView
-                  hasFiles={slots.archive.state !== "empty" || slots.dump.state !== "empty"}
-                  sending={sendingSlots.archive || sendingSlots.dump || busy}
-                  note={filesNote}
-                  onDiscard={() => void discard()}
-                />
-              )}
-              {step(
-                4,
-                t.steps.confirm,
-                data.earlierImportUnfinished ? (
-                  <p className="text-sm">{t.reasons.earlier_import_unfinished}</p>
-                ) : bothComplete ? (
-                  <ImportConfirmView
-                    backupsConfigured={data.backupsConfigured}
-                    siteName={siteName}
-                    typed={typed}
-                    busy={busy}
-                    error={error}
-                    onTyped={setTyped}
-                    onConfirm={() => void start()}
-                  />
-                ) : (
-                  <p className="text-sm text-muted-foreground">{t.confirm.filesIncomplete}</p>
-                ),
-              )}
-            </>
-          )}
-          {step(5, t.steps.run, null)}
-        </>
-      )}
+              <p className="text-body">{t.progress.title}</p>
+              <ImportProgress operation={op} />
+              {slow && <p className="text-caption text-muted">{t.progress.slow}</p>}
+            </>,
+          )
+        ) : (
+          <>
+            {step(
+              1,
+              t.steps.intro,
+              <div className="space-y-2 text-body">
+                <p>{t.intro.body}</p>
+                <p>{t.intro.what}</p>
+              </div>,
+            )}
+            {!slots ? (
+              step(
+                2,
+                t.steps.archive,
+                <Alert variant="destructive">
+                  <AlertDescription>{t.filesUnknown}</AlertDescription>
+                </Alert>,
+              )
+            ) : (
+              <>
+                {step(2, t.steps.archive, slot("archive"))}
+                {step(
+                  3,
+                  t.steps.dump,
+                  <>
+                    {slot("dump")}
+                    {(slots.archive.state !== "empty" || slots.dump.state !== "empty" || filesNote) && (
+                      <ImportDiscardView
+                        hasFiles={slots.archive.state !== "empty" || slots.dump.state !== "empty"}
+                        sending={sendingSlots.archive || sendingSlots.dump || busy}
+                        note={filesNote}
+                        onDiscard={() => void discard()}
+                      />
+                    )}
+                  </>,
+                )}
+                {step(
+                  4,
+                  t.steps.confirm,
+                  data.earlierImportUnfinished ? (
+                    <p className="text-body">{t.reasons.earlier_import_unfinished}</p>
+                  ) : bothComplete ? (
+                    <ImportConfirmView
+                      backupsConfigured={data.backupsConfigured}
+                      siteName={siteName}
+                      typed={typed}
+                      busy={busy}
+                      error={error}
+                      onTyped={setTyped}
+                      onConfirm={() => void start()}
+                    />
+                  ) : (
+                    <p className="text-caption text-muted">{t.confirm.filesIncomplete}</p>
+                  ),
+                )}
+              </>
+            )}
+            {step(5, t.steps.run, null)}
+          </>
+        )}
+      </ol>
     </div>
   );
 }

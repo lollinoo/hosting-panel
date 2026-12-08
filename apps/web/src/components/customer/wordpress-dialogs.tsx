@@ -129,9 +129,12 @@ export function WordpressUpdateDialog({
   state,
   backupsConfigured,
   onConfirm,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Where focus goes when it closes; the page passes `returnFocusToRowActions` for a row's menu. */
+  onCloseAutoFocus?: (event: Event) => void;
   target: WordpressUpdateTarget;
   state: SiteWordpressStateDto;
   backupsConfigured: boolean;
@@ -157,6 +160,7 @@ export function WordpressUpdateDialog({
   return (
     <Dialog open={open} onOpenChange={guardDialogClose(() => busyRef.current, onOpenChange)}>
       <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelRef.current?.focus();
@@ -190,9 +194,11 @@ export function WordpressResetDialog({
   onOpenChange,
   login,
   onConfirm,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   login: string;
   onConfirm: () => Promise<WordpressResetResult>;
 }) {
@@ -223,6 +229,7 @@ export function WordpressResetDialog({
   return (
     <Dialog open={open} onOpenChange={guardDialogClose(() => busyRef.current, close)}>
       <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelRef.current?.focus();

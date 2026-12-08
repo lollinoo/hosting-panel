@@ -33,7 +33,6 @@ const HAND_MADE_SELECT: string[] = [
   "components/app-stacks/app-stack-domains.tsx",
   "components/app-stacks/app-stack-links.tsx",
   "components/app-stacks/app-stack-tasks.tsx",
-  "components/customer/site-backups.tsx",
 ];
 
 /**
@@ -41,9 +40,6 @@ const HAND_MADE_SELECT: string[] = [
  * removes its own.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
-  "components/customer/site-backups.tsx",
-  "components/customer/site-databases.tsx",
-  "components/customer/site-wordpress.tsx",
 ];
 
 // Comments are prose: a rule's own name can be written there. `//` is a comment in TS but can be part of a URL.

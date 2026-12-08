@@ -258,13 +258,14 @@ describe("SiteWordpress static render", () => {
 
   it("updates available: labelled row buttons, Update everything, no button for an odd name", () => {
     const html = decode(tab(dto()));
-    expect(html).toContain(format(t.tables.updateLabel, { name: "Akismet Anti-spam", version: "5.4" }));
+    // The core has its button in the panel; a plugin or a theme has an item in its row's menu.
     expect(html).toContain(format(t.tables.updateLabel, { name: "WordPress", version: "6.7.0" }));
-    expect(html).toContain(format(t.tables.updateLabel, { name: "Twenty Twenty-Four", version: "1.2" }));
-    expect(html).not.toContain(format(t.tables.updateLabel, { name: "Odd Plugin", version: "2.0" }));
+    expect(html).toContain(format(t.tables.actionsFor, { name: "Akismet Anti-spam" }));
+    expect(html).toContain(format(t.tables.actionsFor, { name: "Twenty Twenty-Four" }));
+    expect(html).not.toContain(format(t.tables.actionsFor, { name: "Odd Plugin" }));
     expect(html).toContain("Odd Plugin");
     expect(html).toContain(format(t.tables.updateAll, { count: 4 }));
-    expect(html).toContain(format(t.admins.resetLabel, { login: "siteowner" }));
+    expect(html).toContain(format(t.admins.actionsFor, { login: "siteowner" }));
     expect(html).toMatch(/<caption[^>]*sr-only[^>]*>Plugins<\/caption>/);
     expect(html).toContain("<th");
   });

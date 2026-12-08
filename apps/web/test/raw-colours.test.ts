@@ -20,8 +20,7 @@ const RULES = {
 };
 
 // The files that still set colours by hand after step 1 of the redesign. Each later PR removes its own.
-const ALLOWLIST = [
-  "components/customer/site-databases.tsx",
+const ALLOWLIST: string[] = [
 ];
 
 // Files that keep a raw colour for good.

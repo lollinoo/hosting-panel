@@ -786,15 +786,21 @@ export const it = {
       intro:
         "Il tuo sito conserva i contenuti in un database. Qui puoi aggiungere database e utenti per altri programmi, scegliere quale utente può usare quale database e aprire phpMyAdmin per lavorare sui dati.",
       prefixNote: "Ogni nome inizia con {prefix}_ così appartiene solo a questo sito.",
-      loadFailed: "Non è stato possibile caricare i database. Attendi un minuto e ricarica la pagina.",
       unavailable:
-        "Su questo server non è possibile gestire i database. Se ne hai bisogno, contatta il tuo fornitore di hosting.",
+        "I database non sono ancora disponibili su questo server. Chiedi al tuo fornitore di hosting.",
       primaryBadge: "Usato dal sito",
       primaryNote:
         "Il sito ha bisogno di questo database e del suo utente per funzionare, quindi non puoi eliminarli né modificarli qui.",
+      connection: {
+        heading: "Il database del sito",
+        description: "Il database e l'utente che usa il tuo sito.",
+        database: "Database",
+        user: "Utente",
+      },
       name: "Nome",
       actions: "Azioni",
       databases: {
+        actionsFor: "Azioni per il database {name}",
         heading: "Database",
         size: "Dimensione",
         count: "{count} di {max} database aggiuntivi",
@@ -819,6 +825,7 @@ export const it = {
         },
       },
       users: {
+        actionsFor: "Azioni per l'utente {name}",
         heading: "Utenti del database",
         access: "Può usare",
         noAccess: "Ancora nessun database",
@@ -883,7 +890,7 @@ export const it = {
         open: "Apri phpMyAdmin",
         opening: "Apertura in corso...",
         unavailable:
-          "phpMyAdmin non è disponibile su questo server. Se ne hai bisogno, contatta il tuo fornitore di hosting.",
+          "phpMyAdmin non è ancora disponibile su questo server. Chiedi al tuo fornitore di hosting.",
         popupBlocked:
           "Il browser ha bloccato la nuova scheda. Consenti i pop-up per questo pannello e riprova.",
         downTitle: "phpMyAdmin non è disponibile in questo momento",
@@ -917,12 +924,13 @@ export const it = {
       empty:
         "Non ci sono ancora backup di questo sito. Il primo verrà fatto stanotte, oppure puoi farne uno adesso.",
       notAvailable:
-        "Su questo server i backup non sono disponibili. Se ti servono, contatta il tuo fornitore di hosting.",
+        "I backup non sono ancora disponibili su questo server. Chiedi al tuo fornitore di hosting.",
       notSetUp:
-        "I backup non sono ancora attivi su questo server: l'amministratore deve prima indicare dove salvarli. Contatta il tuo fornitore di hosting.",
+        "I backup non sono ancora configurati su questo server. Chiedi al tuo fornitore di hosting.",
       loadFailed:
         "Non riusciamo a caricare i backup in questo momento. Attendi un minuto e ricarica la pagina.",
       backupNow: "Fai un backup adesso",
+      actionsFor: "Azioni per il backup del {date}",
       backupNowHint:
         "Teniamo gli ultimi {kept} backup fatti a mano: quando uno nuovo riesce, il più vecchio fatto a mano viene eliminato.",
       running: "Backup in corso\u2026 Il sito resta online e puoi lasciare questa pagina.",
@@ -1163,12 +1171,9 @@ export const it = {
     },
     wordpress: {
       title: "WordPress",
-      notAvailable: "Gli strumenti per WordPress non sono disponibili su questo server. Chiedi al tuo amministratore.",
-      loadFailed: "Non siamo riusciti a caricare i dettagli di WordPress. Ricarica la pagina tra poco.",
+      notAvailable: "Gli strumenti per WordPress non sono ancora disponibili su questo server. Chiedi al tuo fornitore di hosting.",
       header: {
-        version: "WordPress {version}",
-        versionUnknown: "Versione di WordPress non nota",
-        checkedAt: "Ultimo controllo: {date}",
+        checkedLabel: "Ultimo controllo",
         notChecked: "Non ancora controllato",
         checkNow: "Controlla ora",
         checking: "Controllo in corso…",
@@ -1206,6 +1211,7 @@ export const it = {
         emptyPlugins: "Nessun plugin installato.",
         emptyThemes: "Nessun tema installato.",
         update: "Aggiorna",
+        actionsFor: "Azioni per {name}",
         updateLabel: "Aggiorna {name} alla versione {version}",
         updateAll: "Aggiorna tutto ({count})",
       },
@@ -1222,7 +1228,7 @@ export const it = {
         login: "Nome utente",
         empty: "Nessun amministratore trovato.",
         reset: "Reimposta password",
-        resetLabel: "Reimposta la password di {login}",
+        actionsFor: "Azioni per l'amministratore {login}",
       },
       update: {
         titleOne: "Aggiornare {name}?",
@@ -1325,7 +1331,6 @@ export const it = {
       },
       import: {
         title: "Importa un sito WordPress",
-        loadFailed: "Non è stato possibile caricare la pagina di importazione. Ricarica la pagina tra poco.",
         filesUnknown: "Al momento non è possibile leggere i file inviati per l'importazione. Ricarica la pagina tra poco.",
         backupsLink: "Vai a Backup",
         card: {
@@ -1344,6 +1349,7 @@ export const it = {
           },
         },
         stepOf: "Passo {n} di 5",
+        stepDone: "completato",
         steps: {
           intro: "Prima di iniziare",
           archive: "File del sito (.zip)",

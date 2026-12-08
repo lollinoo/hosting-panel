@@ -6,6 +6,7 @@ import type { Messages } from "@/i18n";
 import { BackupSettings } from "@/components/admin/backup-settings";
 import { BackupTargets } from "@/components/admin/backup-targets";
 import { BackupSiteStatus } from "@/components/admin/backup-site-status";
+import { SiteBackups } from "@/components/customer/site-backups";
 import { RowActions, RowActionsItem, RowActionsSeparator } from "@/components/ui/row-actions";
 import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
 
@@ -57,6 +58,16 @@ type TargetsProps = { csrfToken: string; initial: BackupTargetsDto; localAvailab
 /** The menu of each destination row, in the order of the rows. An archived row with nothing to offer has none. */
 export const targetMenus = (props: TargetsProps, m: Messages): RowMenu[] => {
   const page = mountWithHooks(BackupTargets as (p: TargetsProps) => never, props, m);
+  const menus = menusIn(page.tree);
+  page.unmount();
+  return menus;
+};
+
+type SiteBackupsProps = { basePath: string; initial: unknown; csrfToken: string; siteName: string; policy?: unknown };
+
+/** The menu of each run row of the customer's backups page, in the order of the rows. A row with nothing to offer has none. */
+export const siteBackupMenus = (props: SiteBackupsProps, m: Messages): RowMenu[] => {
+  const page = mountWithHooks(SiteBackups as unknown as (p: SiteBackupsProps) => never, props, m);
   const menus = menusIn(page.tree);
   page.unmount();
   return menus;

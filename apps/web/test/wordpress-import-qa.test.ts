@@ -359,7 +359,7 @@ describe("2. every state, rendered in both languages", () => {
     for (const l of LOCALES)
       for (const b of bad) {
         const html = wizard(b, l);
-        expect(textOf(html), JSON.stringify(b)?.slice(0, 80)).toContain(CATALOG[l].site.wordpress.import.loadFailed);
+        expect(textOf(html), JSON.stringify(b)?.slice(0, 80)).toContain(CATALOG[l].shell.loadErrorTitle);
         expect(html).not.toContain('aria-current="step"');
       }
   });
@@ -652,7 +652,7 @@ describe("5. hostile values are text", () => {
       expect(SiteWordpressImportDtoSchema.safeParse({ ...dto(), lastImport: { ...last(), leftOut: [v] } }).success).toBe(false);
       for (const l of LOCALES) {
         const html = wizard({ ...dto(), lastImport: { ...last(), oldAddress: v } }, l);
-        expect(textOf(html)).toContain(CATALOG[l].site.wordpress.import.loadFailed);
+        expect(textOf(html)).toContain(CATALOG[l].shell.loadErrorTitle);
         expect(html).not.toMatch(/<img|<script|href="javascript:/i);
       }
     }

@@ -4,9 +4,13 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteDatabases } from "@/components/customer/site-databases";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { serverGet } from "@/lib/server-api";
+
+export const generateMetadata = () => pageTitle((m) => m.site.tabs.database);
 
 export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
@@ -33,43 +37,29 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
   if (!dbRes.ok) {
     if (dbRes.outcome === "notFound") notFound();
 
-    let message: string | null = null;
-    if (dbRes.status === 403 && dbRes.code === "ORGANIZATION_SUSPENDED") {
-      message = m.site.database.errors.ORGANIZATION_SUSPENDED;
-    } else if (dbRes.status === 403) {
-      message = errorMessage(m, "PERMISSION_DENIED");
-    } else if (dbRes.status === 422) {
-      message = m.site.database.unavailable;
-    } else if (dbRes.status === 502 || dbRes.status === 503 || dbRes.status === 504) {
-      message = m.site.database.loadFailed;
-    }
-
-    if (!message) {
-      return <LoadError m={m} />;
-    }
-
-    return (
-      <div className="space-y-4">
-        <h2 className="text-section font-semibold text-foreground">{m.site.database.title}</h2>
-        <Alert variant={(dbRes.status ?? 0) >= 500 ? "destructive" : "default"}>
-          <AlertDescription>{message}</AlertDescription>
+    // Databases that are off are a feature that is off; a refusal says why; anything else is an unreadable page.
+    if (dbRes.status === 422) return <FeatureOff>{m.site.database.unavailable}</FeatureOff>;
+    if (dbRes.status === 403) {
+      return (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>
+            {dbRes.code === "ORGANIZATION_SUSPENDED" ? m.site.database.errors.ORGANIZATION_SUSPENDED : errorMessage(m, "PERMISSION_DENIED")}
+          </AlertDescription>
         </Alert>
-      </div>
-    );
+      );
+    }
+    return <LoadError m={m} />;
   }
 
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
   return (
-    <div className="space-y-4">
-      <h2 className="text-section font-semibold text-foreground">{m.site.database.title}</h2>
-      <SiteDatabases
-        orgId={orgId}
-        siteId={siteId}
-        basePath={basePath}
-        initial={dbRes.data}
-        csrfToken={session.csrfToken}
-      />
-    </div>
+    <SiteDatabases
+      orgId={orgId}
+      siteId={siteId}
+      basePath={basePath}
+      initial={dbRes.data}
+      csrfToken={session.csrfToken}
+    />
   );
 }
 
