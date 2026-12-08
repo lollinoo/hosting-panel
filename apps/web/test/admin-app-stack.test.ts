@@ -60,7 +60,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AdminAppStackPage from "@/app/admin/apps/[stackId]/page";
-import AdminAppStackTerminalPage from "@/app/admin/apps/[stackId]/terminal/[componentKey]/page";
+import AdminAppStackTerminalPage, { generateMetadata as terminalTitle } from "@/app/admin/apps/[stackId]/terminal/[componentKey]/page";
 import * as backupTargetsRoute from "@/app/api/admin/app-stacks/[stackId]/backup-targets/route";
 import * as logsRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/logs/route";
 import * as recreateRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/recreate/route";
@@ -721,6 +721,12 @@ describe("the terminal page of one component", () => {
     return html(m, (await AdminAppStackTerminalPage({ params: Promise.resolve({ stackId, componentKey }) })) as ReactElement);
   };
 
+  it.each(locales)("is titled Terminal, then the panel's name (%s)", async (_l, m) => {
+    getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
+    fetchUpstream.mockResolvedValue(ok({ name: "Studio Rossi", accent: "blue" }));
+    expect(await terminalTitle()).toEqual({ title: { absolute: `${m.admin.terminal.linkLabel} - Studio Rossi` } });
+  });
+
   it.each(locales)("names the component, the application and its customer, links back to the application and asks for a code (%s)", async (_l, m) => {
     fetchUpstream.mockResolvedValue(ok(stack()));
     const out = await page(m, "cache");
@@ -732,6 +738,12 @@ describe("the terminal page of one component", () => {
     fetchUpstream.mockResolvedValue(ok(stack()));
     expect(out).toContain(`href="/admin/apps/${STACK}"`);
     expect(out).toContain(format(m.admin.appStack.terminal.back, { name: "notes" }));
+    // The shared header: the title as the h1, the intro as its subtitle, and the way back with its arrow as the one action.
+    expect(out).toContain('<h1 class="text-title font-semibold text-foreground">');
+    expect(out).toContain("text-subtitle text-muted");
+    expect(out).toMatch(new RegExp(`<a [^>]*href="/admin/apps/${STACK}"[^>]*><svg[^>]*aria-hidden="true"`));
+    expect(out).not.toContain("font-bold");
+    expect(out).not.toContain("text-muted-foreground");
     expect(out).toContain(m.admin.appStack.terminal.intro);
     expect(out.indexOf(m.admin.appStack.terminal.intro)).toBeLessThan(out.indexOf("<section"));
     expect(out).toContain(m.admin.appStack.terminal.limits);

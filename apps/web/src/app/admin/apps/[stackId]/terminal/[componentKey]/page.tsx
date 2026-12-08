@@ -2,12 +2,20 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 import { TerminalConsole } from "@/components/admin/terminal-console";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerAdminAppStack } from "@/lib/server-api";
+import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.admin.terminal.linkLabel);
+
+const Back = ACTION_ICON.back;
 
 /** The terminal in one component of a customer's application (ADR-0041); the component must be one the application has. */
 export default async function AdminAppStackTerminalPage({ params }: { params: Promise<{ stackId: string; componentKey: string }> }) {
@@ -25,15 +33,18 @@ export default async function AdminAppStackTerminalPage({ params }: { params: Pr
   const t = m.admin.appStack.terminal;
   return (
     <div className="space-y-6">
-      <div>
-        <Link href={`/admin/apps/${stack.id}`} className="text-sm text-muted-foreground hover:underline">
-          {format(t.back, { name: stack.name })}
-        </Link>
-        <h1 className="text-2xl font-bold tracking-tight">
-          {format(t.title, { component: componentKey, name: stack.name, customer: stack.organizationName })}
-        </h1>
-      </div>
-      <p className="max-w-3xl text-sm text-muted-foreground">{t.intro}</p>
+      <PageHeader
+        title={format(t.title, { component: componentKey, name: stack.name, customer: stack.organizationName })}
+        subtitle={t.intro}
+        actions={
+          <Button asChild variant="outline">
+            <Link href={`/admin/apps/${stack.id}`}>
+              <Back aria-hidden />
+              {format(t.back, { name: stack.name })}
+            </Link>
+          </Button>
+        }
+      />
       <TerminalConsole
         component={{ stackId: stack.id, componentKey }}
         csrfToken={session.csrfToken}

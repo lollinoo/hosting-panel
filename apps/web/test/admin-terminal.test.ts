@@ -48,7 +48,7 @@ import { POST as writeRoute } from "@/app/api/admin/terminal/[sessionId]/write/r
 import { POST as readRoute } from "@/app/api/admin/terminal/[sessionId]/read/route";
 import { POST as closeRoute } from "@/app/api/admin/terminal/[sessionId]/close/route";
 import { TerminalConsole, TerminalOutput } from "@/components/admin/terminal-console";
-import TerminalPage from "@/app/admin/sites/[siteId]/terminal/page";
+import TerminalPage, { generateMetadata as terminalTitle } from "@/app/admin/sites/[siteId]/terminal/page";
 import { callHooks, menusOf } from "./menu-helpers";
 import { SitesTable } from "@/components/admin/sites-table";
 
@@ -612,6 +612,19 @@ describe("terminal page and console", () => {
     }
   });
 
+  it.each([["en", en], ["it", itMsgs]] as const)("says in the limits line, not the intro, that sessions are logged, for both terminals (%s)", (_l, m) => {
+    const log = /activity log|registro attività/;
+    for (const t of [m.admin.terminal, m.admin.appStack.terminal]) {
+      expect(t.limits).toMatch(log);
+      expect(t.intro).not.toMatch(log);
+    }
+  });
+
+  it("the tab is named Terminal, then the panel", async () => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } });
+    expect(await terminalTitle()).toEqual({ title: { absolute: `${en.admin.terminal.linkLabel} - Studio Rossi` } });
+  });
+
   it("the page shows the console for an existing site, notFound for an unknown one, LoadError on failure", async () => {
     getServerSession.mockResolvedValue({ csrfToken: "csrf" });
     fetchServerAdminSites.mockResolvedValue({ sites: [{ id: "s1", name: "wp-a.example.test" }], customers: [], certificateAlerts: [] });
@@ -619,8 +632,13 @@ describe("terminal page and console", () => {
     expect(isValidElement(el)).toBe(true);
     const html = wrap(en, el as ReactElement).replaceAll("&#x27;", "'");
     expect(html).toContain("Terminal: wp-a.example.test");
-    expect(html).toContain('href="/admin/sites"');
-    expect(html).toContain(en.admin.terminal.back);
+    // The shared header: one h1 with the intro as its subtitle and no back button: the breadcrumb is the way back.
+    expect(html).toContain('<h1 class="text-title font-semibold text-foreground">Terminal: wp-a.example.test</h1>');
+    expect(html).toContain("text-subtitle text-muted");
+    expect(html).not.toContain("font-bold");
+    expect(html).not.toContain("text-muted-foreground");
+    expect(html).not.toContain("Back to applications");
+    expect(html).not.toContain('href="/admin/sites"');
     // One intro sentence above the frame, then the frame named after the place in its title bar. The page names no user.
     expect(html.indexOf(en.admin.terminal.intro)).toBeGreaterThan(-1);
     expect(html.indexOf(en.admin.terminal.intro)).toBeLessThan(html.indexOf("<section"));
@@ -642,7 +660,9 @@ describe("terminal page and console", () => {
 
     fetchServerAdminSites.mockResolvedValue(null);
     const err = await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) });
-    expect(wrap(en, err as ReactElement)).toContain('role="alert"');
+    const failed = wrap(en, err as ReactElement);
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain(`>${en.admin.terminal.linkLabel}</h1>`);
 
     getServerSession.mockResolvedValue(null);
     redirect.mockImplementation(() => { throw new Error("NEXT_REDIRECT"); });

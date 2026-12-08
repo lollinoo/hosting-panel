@@ -47,7 +47,6 @@ const CHANGED: [string, string, string, string[]][] = [
   ["admin.appTemplates.back", "Torna ai modelli", "Back to templates", []],
   ["admin.appTemplates.notAvailable", "I modelli multi-servizio non sono attivi su questo server.", "Multi-service templates are not turned on for this server.", []],
   ["admin.appTemplates.more", "Elenco parziale: sono mostrati solo i primi 100 modelli multi-servizio.", "Partial list: only the first 100 multi-service templates are shown.", []],
-  ["admin.terminal.back", "Torna alle applicazioni", "Back to applications", []],
   ["admin.terminal.errors.NOT_FOUND", "Questo sito o questa sessione non esiste più. Torna alle applicazioni e ricarica.", "This site or session no longer exists. Go back to applications and reload.", []],
 ];
 
@@ -143,7 +142,6 @@ describe("QA-A4 admin copy: the managed thing is no longer called a site (L23)",
     "admin.sites.empty",
     "admin.sites.loadError",
     "admin.templates.col.sites",
-    "admin.terminal.back",
   ];
 
   it.each(NO_SITE_WORD)("%s has no «sito/siti» (IT) and no «site/sites» (EN)", (key) => {

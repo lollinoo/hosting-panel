@@ -1937,9 +1937,8 @@ export const en: Messages = {
       title: "Terminal: {site}",
       linkLabel: "Terminal",
       linkAria: "Open the terminal of {site}",
-      back: "Back to applications",
-      intro: "A shell inside the site, as the web server's user (not root), starting in the site's folder. Who opened it, on which site, when and for how long is recorded in the activity log; what is typed and printed is not.",
-      limits: "One session per site and four on the server. A session ends after 30 minutes, or 60 seconds after this page stops reading.",
+      intro: "A shell inside the site, as the web server's user (not root), starting in the site's folder.",
+      limits: "One session per site and four on the server. A session ends after 30 minutes, or 60 seconds after this page stops reading. Who opened a session, on which site, when and for how long is recorded in the activity log; what is typed and printed is not.",
       codeOnce: "Each code works once: a code already used to sign in or to open another session is refused. Wait for the next one in your app.",
       open: "Open the terminal",
       opening: "Opening...",
@@ -3412,9 +3411,9 @@ export const en: Messages = {
       terminal: {
         title: "Terminal: {component} of {name}, customer {customer}",
         back: "Back to {name}",
-        intro: "A shell inside this component of the application, as the user the component itself runs as and with what the component can reach, no more. Who opened it, in which application and component, when and for how long is recorded in the activity log; what is typed and printed is not.",
+        intro: "A shell inside this component of the application, as the user the component itself runs as and with what the component can reach, no more.",
         place: "{component} in {name}",
-        limits: "A component may have very few commands. One session per component and four on the server. A session ends after 30 minutes, or 60 seconds after this page stops reading.",
+        limits: "A component may have very few commands. One session per component and four on the server. A session ends after 30 minutes, or 60 seconds after this page stops reading. Who opened a session, in which application and component, when and for how long is recorded in the activity log; what is typed and printed is not.",
         errors: {
           container_down: "This component is not running, so there is nothing to open. An application that is stopped or not installed yet is started by its customer; then try again.",
           site_changing: "The application is being changed by another operation. Wait for it to finish, then try again.",
@@ -3998,7 +3997,6 @@ x-hp-ingress:
     },
   },
   notFound: {
-    code: "Error 404",
     title: "Page not found",
     body: "The page you are looking for does not exist, or you do not have permission to see it.",
     back: "Back to the home page",
