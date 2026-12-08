@@ -318,7 +318,7 @@ function PlanDialog({
         {diff && !loading && <PlanDiff diff={diff} m={m} mode={mode} />}
         {asked.length > 0 && (
           <fieldset className="space-y-3">
-            <legend className="text-body font-medium">{m.apps.upgrade.secretsTitle}</legend>
+            <legend className="text-label font-medium text-text-2">{m.apps.upgrade.secretsTitle}</legend>
             <p className="text-body text-muted">{m.apps.upgrade.secretsHint}</p>
             {asked.map((wanted) => {
               const id = `app-upgrade-secret-${wanted.key}`;

@@ -502,6 +502,7 @@ An input, a textarea and a select trigger look the same, so a form reads as one 
   - Invalid: `aria-invalid="true"` turns the edge to `down` (`aria-invalid:border-down`). The edge stays `down` while the field has focus, and the ring stays the accent.
   - Disabled: half opacity and a `not-allowed` cursor.
 - **The label** is `text-label font-medium text-text-2` (12 px, weight 500), in sentence case. The weight is written beside the size, so a caller that sets its own size does not take the weight away (see "Card"). `peer-disabled` dims it when the field before it, marked `peer`, is disabled. The text of an option beside a checkbox or a radio is not a label: it is `text-body`.
+- **A fieldset's `legend`** looks like a field label (`text-label font-medium text-text-2`), and is `sr-only` when a visible heading already names the group.
 - **The select's trigger** also holds `[&>span]:line-clamp-1`, so a long value is cut to one line, with a 16 px `ChevronDown` in `muted-2` on the right: the colour `NativeSelect` draws its chevron in, so two selects side by side show the same grey.
 
 ### NativeSelect
