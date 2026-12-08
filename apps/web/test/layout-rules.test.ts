@@ -1,5 +1,5 @@
-// Two layout rules of the redesign, kept by a scan of the sources the way raw-colours.test.ts keeps the colours
-// (DESIGN.md, "Rows and alignment", "Dropdown menu"). Each allowlist holds the files that still break its rule and may only
+// Three layout rules of the redesign, kept by a scan of the sources the way raw-colours.test.ts keeps the colours
+// (DESIGN.md, "Rows and alignment", "Dropdown menu", "LoadError"). Each allowlist holds the files that still break its rule and may only
 // shrink: a page group's PR removes its files, and the test that follows each list fails when a file on it is already clean.
 //
 //   1. A native `<select>` is made by `NativeSelect`, which gives it the height, the border, the arrow and the focus of a
@@ -9,7 +9,7 @@
 //      `TableCell` is a button beside the data. A `ConfirmAction` in a row moves into `RowActions` as an item that starts
 //      `useConfirmAction` (DESIGN.md, "Table").
 //
-//   3. A page that returns a bare `LoadError` for its whole read has no page header, so no `h1`: it returns `PageLoadError`
+//   3. A page, layout or read helper under `app/` that returns a bare `LoadError` for its whole read has no page header, so no `h1`: it returns `PageLoadError`
 //      (DESIGN.md, "LoadError"). A bare one stays only under a layout that draws the `h1` (a site's pages).
 //
 // What the scan sees is source text, so it has limits:
@@ -151,15 +151,20 @@ describe("a table cell holds no button", () => {
 
 /** The folders whose layout draws the page's `h1`, so a bare `LoadError` in their pages sits under it (DESIGN.md, "LoadError"). */
 const UNDER_HEADER = ["app/(customer)/sites/[siteId]/"];
-/** Pages that return a bare `LoadError` and have no header: their title names a record the failed read would have given. */
+/**
+ * Files that return a bare `LoadError` for the whole page and have no header. The admin site terminal's goes when #532 and
+ * this change are both merged: #532 turns the page into a `PageLoadError`, and the test below then asks for the entry's removal.
+ */
 const BARE_LOAD_ERROR: string[] = ["app/admin/sites/[siteId]/terminal/page.tsx"];
 
-const BARE_RETURN = /\breturn\s+<LoadError(?=[\s/>])|[?:]\s*<LoadError(?=[\s/>])|&&\s*<LoadError(?=[\s/>])/;
+// A whole-page return (also wrapped in parentheses, or through `fail(`), or a ternary or `&&` arm written bare. A ternary arm
+// wrapped in parentheses is not matched: that is how a `LoadError` inside a panel is written.
+const BARE_RETURN = /\breturn\s*\(?\s*<LoadError(?=[\s/>])|\bfail\(\s*<LoadError(?=[\s/>])|[?:]\s*<LoadError(?=[\s/>])|&&\s*<LoadError(?=[\s/>])/;
 const bareLoadError = (src: string): boolean => BARE_RETURN.test(stripComments(src));
-const bare = offenders(bareLoadError).filter((f) => /^app\/.*\/page\.tsx$/.test(f) && !UNDER_HEADER.some((d) => f.startsWith(d)));
+const bare = offenders(bareLoadError).filter((f) => f.startsWith("app/") && !UNDER_HEADER.some((d) => f.startsWith(d)));
 
 describe("a whole-page load error has its page header", () => {
-  it("finds no page returning a bare LoadError outside a layout that draws the h1", () => {
+  it("finds no page, layout or read helper under app/ returning a bare LoadError outside a layout that draws the h1", () => {
     expect(
       bare.filter((f) => !BARE_LOAD_ERROR.includes(f)),
       "return PageLoadError from components/shared/page-notice with the page's title; see DESIGN.md, 'LoadError'",
@@ -168,10 +173,24 @@ describe("a whole-page load error has its page header", () => {
   it("keeps no allowlist entry whose file is now clean, so the list only shrinks", () => {
     expect(BARE_LOAD_ERROR.filter((f) => !bare.includes(f))).toEqual([]);
   });
-  it.each(["if (!r) return <LoadError m={m} />;", "return r.ok ? <A /> : <LoadError m={m} />;", "x && <LoadError m={m} />"])("catches %s", (src) => {
+  it("lists each file once, in order", () => {
+    expect(BARE_LOAD_ERROR).toEqual([...new Set(BARE_LOAD_ERROR)].sort());
+  });
+  it.each([
+    "if (!r) return <LoadError m={m} />;",
+    "return r.ok ? <A /> : <LoadError m={m} />;",
+    "x && <LoadError m={m} />",
+    "return (\n  <LoadError m={m} />\n);",
+    "return fail(<LoadError m={m} />);",
+  ])("catches %s", (src) => {
     expect(bareLoadError(src)).toBe(true);
   });
-  it.each(["return <PageLoadError title={t} m={m} />;", "<Panel><LoadError m={m} /></Panel>", "// return <LoadError m={m} />"])("lets %s through", (src) => {
+  it.each([
+    "return <PageLoadError title={t} m={m} />;",
+    "<Panel><LoadError m={m} /></Panel>",
+    "// return <LoadError m={m} />",
+    "<Panel>{failed ? (\n  <LoadError m={m} />\n) : <Table />}</Panel>",
+  ])("lets %s through", (src) => {
     expect(bareLoadError(src)).toBe(false);
   });
 });

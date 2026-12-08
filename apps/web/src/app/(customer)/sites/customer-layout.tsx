@@ -9,7 +9,7 @@ import { SupportBanner } from "@/components/customer/support-banner";
 import { AppShell, Sidebar } from "@/components/layout/app-shell";
 import { SearchTrigger } from "@/components/layout/search";
 import { SidebarFooter } from "@/components/layout/sidebar-footer";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getAppStacks } from "@/lib/customer-reads";
@@ -62,7 +62,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
         search={<SearchTrigger variant="compact" />}
         notice={ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
       >
-        {ctx.loadError && !pageHandlesLoadError ? <LoadError m={m} /> : children}
+        {ctx.loadError && !pageHandlesLoadError ? <PageLoadError title={m.apps.list.title} m={m} /> : children}
       </AppShell>
     </CustomerSearchProvider>
   );

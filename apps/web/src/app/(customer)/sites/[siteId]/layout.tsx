@@ -8,7 +8,7 @@ import { StatusPill } from "@/components/customer/status-pill";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { fetchServerSiteDomains } from "@/lib/server-api";
 import { siteHeaderView } from "@/lib/domain-view";
-import { LoadError } from "@/components/shared/load-error";
+import { PageLoadError } from "@/components/shared/page-notice";
 import { findWebSiteType } from "@/site-types";
 import { getCustomerContext, getSite } from "../data";
 
@@ -20,7 +20,7 @@ export default async function SiteLayout({
   params: Promise<{ siteId: string }>;
 }) {
   const { siteId } = await params;
-  const { orgId, loadError } = await getCustomerContext();
+  const { orgId, loadError, support } = await getCustomerContext();
   if (loadError) return null; // the sites layout already shows the load error
   const result = await getSite(orgId, siteId);
   const locale = await getRequestLocale();
@@ -28,7 +28,7 @@ export default async function SiteLayout({
   if (!result.ok) {
     // Only a real 404 is "page not found"; any other failure says "try again".
     if (result.outcome === "notFound") notFound();
-    return <LoadError m={m} />;
+    return <PageLoadError title={support ? m.apps.nav : m.apps.list.title} m={m} />;
   }
   const site = result.data;
   const primary = site.domains.find((d) => d.isPrimary) ?? site.domains[0];
