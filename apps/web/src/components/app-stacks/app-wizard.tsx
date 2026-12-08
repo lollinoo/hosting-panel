@@ -17,6 +17,8 @@ import {
   type CreateAppStackInput,
   type CustomerAppTemplateDto,
 } from "@hosting-panel/contracts";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
@@ -131,6 +133,9 @@ const refusesCreate = (status: number, data: Envelope) =>
 const UNKNOWN_CODES = new Set(["NOT_FOUND", "IDEMPOTENCY_CONFLICT"]);
 
 const noteClass = (error: string | undefined) => (error ? "mt-1.5 text-caption text-down" : "mt-1.5 text-caption text-muted");
+
+const Add = ACTION_ICON.add;
+const Remove = ACTION_ICON.delete;
 
 export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToken: string; entry: CustomerAppTemplateDto }) {
   const m = useMessages();
@@ -442,161 +447,167 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   );
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="space-y-6">
       <PageHeader title={entry.name} />
-      <WizardSteps current={view} steps={steps} />
-      <section aria-labelledby="app-step-title" className="space-y-4">
-        <h2 id="app-step-title" className="text-section font-semibold text-foreground">
-          {t.step[view]}
-        </h2>
-        {view === "configure" && (
-          <>
-            <div>
-              <Label htmlFor="app-name" className="mb-1.5 block">
-                {t.name}
-              </Label>
-              <Input
-                id="app-name"
-                maxLength={64}
-                autoComplete="off"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                aria-invalid={fieldErrors.name ? true : undefined}
-                aria-describedby="app-name-note"
-              />
-              <p id="app-name-note" className={noteClass(fieldErrors.name)}>
-                {fieldErrors.name ?? t.nameHint}
-              </p>
-            </div>
-            {params.map(parameterField)}
-          </>
-        )}
-        {view === "domains" &&
-          (entry.ingress.length === 0 ? (
-            <p className="text-body text-muted">{t.noDomains}</p>
-          ) : (
+      <div className="max-w-3xl space-y-6">
+        <WizardSteps current={view} steps={steps} />
+        <section aria-labelledby="app-step-title" className="space-y-4">
+          <h2 id="app-step-title" className="text-section font-semibold text-foreground">
+            {t.step[view]}
+          </h2>
+          {view === "configure" && (
             <>
-              <p id="app-domains-note" className="text-body text-muted">
-                {t.domainsHint}
-              </p>
-              {domains.map((row, i) => {
-                const id = `app-domain-${i}`;
-                const fieldError = fieldErrors[`domain:${i}`];
-                return (
-                  <div key={i} className="space-y-3 rounded-lg border bg-surface p-4">
-                    <FieldRow columns="1fr auto">
-                      <FieldRowField label={format(t.domainLabel, { n: i + 1 })} htmlFor={id} error={fieldError} errorId={`${id}-note`}>
-                        <Input
-                          id={id}
-                          inputMode="url"
-                          autoComplete="off"
-                          value={row.hostname}
-                          onChange={(e) => setRow(i, { ...row, hostname: e.target.value })}
-                          aria-invalid={fieldError ? true : undefined}
-                          aria-describedby={fieldError ? `app-domains-note ${id}-note` : "app-domains-note"}
-                        />
-                      </FieldRowField>
-                      <FieldRowActions>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          aria-label={format(t.removeDomain, { n: i + 1 })}
-                          onClick={() => setDomains(domains.filter((_, j) => j !== i))}
-                        >
-                          {m.apps.domains.remove}
-                        </Button>
-                      </FieldRowActions>
-                    </FieldRow>
-                    {entry.ingress.length > 1 && (
-                      <div>
-                        <Label htmlFor={`${id}-target`} className="mb-1.5 block">
-                          {t.targetLabel}
-                        </Label>
-                        <NativeSelect id={`${id}-target`} value={row.target} onChange={(e) => setRow(i, { ...row, target: Number(e.target.value) })}>
-                          {entry.ingress.map((to, j) => (
-                            <option key={j} value={j}>
-                              {targetText(to)}
-                            </option>
-                          ))}
-                        </NativeSelect>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-              {domains.length < MAX_APP_STACK_DOMAINS && (
-                <Button type="button" variant="outline" onClick={() => setDomains([...domains, { hostname: "", target: 0 }])}>
-                  {t.addDomain}
-                </Button>
-              )}
+              <div>
+                <Label htmlFor="app-name" className="mb-1.5 block">
+                  {t.name}
+                </Label>
+                <Input
+                  id="app-name"
+                  maxLength={64}
+                  autoComplete="off"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  aria-invalid={fieldErrors.name ? true : undefined}
+                  aria-describedby="app-name-note"
+                />
+                <p id="app-name-note" className={noteClass(fieldErrors.name)}>
+                  {fieldErrors.name ?? t.nameHint}
+                </p>
+              </div>
+              {params.map(parameterField)}
             </>
-          ))}
-        {view === "review" && (
-          <>
-            {summary}
-            {afterInstall && <p className="text-body text-muted">{t.addressAfterInstall}</p>}
-            <p className="text-body text-muted">{t.dataNote}</p>
-            <p className="text-body text-muted">{t.backupNote}</p>
-          </>
+          )}
+          {view === "domains" &&
+            (entry.ingress.length === 0 ? (
+              <p className="text-body text-muted">{t.noDomains}</p>
+            ) : (
+              <>
+                <p id="app-domains-note" className="text-body text-muted">
+                  {t.domainsHint}
+                </p>
+                {domains.map((row, i) => {
+                  const id = `app-domain-${i}`;
+                  const fieldError = fieldErrors[`domain:${i}`];
+                  return (
+                    <div key={i} className="space-y-3 rounded-lg border bg-surface p-4">
+                      <FieldRow columns="1fr auto">
+                        <FieldRowField label={format(t.domainLabel, { n: i + 1 })} htmlFor={id} error={fieldError} errorId={`${id}-note`}>
+                          <Input
+                            id={id}
+                            inputMode="url"
+                            autoComplete="off"
+                            value={row.hostname}
+                            onChange={(e) => setRow(i, { ...row, hostname: e.target.value })}
+                            aria-invalid={fieldError ? true : undefined}
+                            aria-describedby={fieldError ? `app-domains-note ${id}-note` : "app-domains-note"}
+                          />
+                        </FieldRowField>
+                        <FieldRowActions>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            aria-label={format(t.removeDomain, { n: i + 1 })}
+                            onClick={() => setDomains(domains.filter((_, j) => j !== i))}
+                          >
+                            <Remove aria-hidden="true" />
+                            {m.apps.domains.remove}
+                          </Button>
+                        </FieldRowActions>
+                      </FieldRow>
+                      {entry.ingress.length > 1 && (
+                        <div>
+                          <Label htmlFor={`${id}-target`} className="mb-1.5 block">
+                            {t.targetLabel}
+                          </Label>
+                          <NativeSelect id={`${id}-target`} value={row.target} onChange={(e) => setRow(i, { ...row, target: Number(e.target.value) })}>
+                            {entry.ingress.map((to, j) => (
+                              <option key={j} value={j}>
+                                {targetText(to)}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {domains.length < MAX_APP_STACK_DOMAINS && (
+                  <Button type="button" variant="outline" onClick={() => setDomains([...domains, { hostname: "", target: 0 }])}>
+                    <Add aria-hidden="true" />
+                    {t.addDomain}
+                  </Button>
+                )}
+              </>
+            ))}
+          {view === "review" && (
+            <>
+              {summary}
+              {afterInstall && <p className="text-body text-muted">{t.addressAfterInstall}</p>}
+              <p className="text-body text-muted">{t.dataNote}</p>
+              <p className="text-body text-muted">{t.backupNote}</p>
+            </>
+          )}
+          {unsure && summary}
+          {finishing && (
+            <>
+              <p className="text-body text-foreground">{t.created}</p>
+              {summary}
+              {params.filter((p) => typedSecrets.includes(p.key)).map(parameterField)}
+            </>
+          )}
+        </section>
+        <p aria-live="polite" className="text-body text-muted">
+          {busy ? t.installing : null}
+        </p>
+        {error && (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>
+            <p>{error}</p>
+          </AlertDescription>
+          </Alert>
         )}
-        {unsure && summary}
-        {finishing && (
-          <>
-            <p className="text-body text-foreground">{t.created}</p>
-            {summary}
-            {params.filter((p) => typedSecrets.includes(p.key)).map(parameterField)}
-          </>
-        )}
-      </section>
-      <p aria-live="polite" className="text-body text-muted">
-        {busy ? t.installing : null}
-      </p>
-      {error && (
-        <div role="alert" className="space-y-1 text-body text-down">
-          <p>{error}</p>
-        </div>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {finishing ? (
-          <Button asChild variant="outline">
-            <Link href={detailHref(createdStackId)}>{t.openApp}</Link>
-          </Button>
-        ) : unsure ? (
-          // The key lives in this page only: the list is where to look before installing again from elsewhere.
-          <Button asChild variant="outline">
-            <Link href="/apps">{t.appsLink}</Link>
-          </Button>
-        ) : view === "configure" ? (
-          <Button asChild variant="outline">
-            <Link href="/apps/new">{t.back}</Link>
-          </Button>
-        ) : (
-          <Button type="button" variant="outline" disabled={busy} onClick={() => setStep(steps[steps.indexOf(step) - 1]!)}>
-            {t.back}
-          </Button>
-        )}
-        {view === "review" ? (
-          <Button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setStep("install");
-              return install();
-            }}
-          >
-            {t.install}
-          </Button>
-        ) : view === "install" ? (
-          error && (
-            <Button type="button" disabled={busy} onClick={install}>
-              {t.retry}
+        <div className="flex flex-wrap gap-2">
+          {finishing ? (
+            <Button asChild variant="outline">
+              <Link href={detailHref(createdStackId)}>{t.openApp}</Link>
             </Button>
-          )
-        ) : (
-          <Button type="button" onClick={next}>
-            {t.next}
-          </Button>
-        )}
+          ) : unsure ? (
+            // The key lives in this page only: the list is where to look before installing again from elsewhere.
+            <Button asChild variant="outline">
+              <Link href="/apps">{t.appsLink}</Link>
+            </Button>
+          ) : view === "configure" ? (
+            <Button asChild variant="outline">
+              <Link href="/apps/new">{t.back}</Link>
+            </Button>
+          ) : (
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setStep(steps[steps.indexOf(step) - 1]!)}>
+              {t.back}
+            </Button>
+          )}
+          {view === "review" ? (
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setStep("install");
+                return install();
+              }}
+            >
+              {t.install}
+            </Button>
+          ) : view === "install" ? (
+            error && (
+              <Button type="button" disabled={busy} onClick={install}>
+                {t.retry}
+              </Button>
+            )
+          ) : (
+            <Button type="button" onClick={next}>
+              {t.next}
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -306,7 +306,8 @@ describe("AppWizard markup", () => {
     expect(list.match(/aria-current="step"/g)).toHaveLength(1);
     expect([...list.matchAll(/<span aria-hidden="true"[^>]*>(\d|✓)<\/span>/g)].map((x) => x[1]).length).toBe(list.match(/<li/g)!.length);
     expect(out.match(/<h1/g)).toHaveLength(1);
-    expect(out).toMatch(/^<div class="max-w-2xl /);
+    // the header keeps the page's width; only the form is limited (DESIGN.md, "Form page")
+    expect(out).toMatch(/^<div class="space-y-6"><header[\s\S]*<\/header><div class="max-w-3xl space-y-6">/);
     expect(out).not.toContain("mx-auto");
   });
 
@@ -422,7 +423,9 @@ describe("AppWizard markup", () => {
     expect(out).toContain("Taken");
     expect(out).toMatch(/<label[^>]*for="app-domain-0-target"/);
     expect(out).toContain("admin on port 9000");
-    expect(out).toMatch(/aria-label="Remove address 2"[^>]*>Remove</);
+    // the verbs of a repeated row take their icons, as the Templates forms do
+    expect(out).toMatch(/<button[^>]*>(<svg[^>]*>.*?<\/svg>)Add an address</)
+    expect(out).toMatch(/aria-label="Remove address 2"[^>]*>(<svg.*?<\/svg>)Remove</);
     click(tree, t.next);
     expect(sets).toContainEqual([4, [rows[0]]]);
     expect(sets).toContainEqual([0, "review"]);
@@ -925,7 +928,7 @@ describe("AppWizard when the create's outcome is unknown", () => {
         expect(editable(tree), step).toEqual([]);
         const out = html(tree, m);
         expect(out, step).toMatch(new RegExp(`aria-current="step"[^>]*><span[^>]*>\\d</span><span>${m.apps.wizard.step.install}`));
-        expect(out, step).toMatch(new RegExp(`role="alert"[^>]*><p>${m.apps.wizard.createUnknown}</p>`));
+        expect(out, step).toMatch(new RegExp(`role="alert"[^>]*>(<div[^>]*>)?<p>${m.apps.wizard.createUnknown}</p>`));
         expect(out, step).toMatch(new RegExp(`${m.apps.wizard.name}</dt><dd[^>]*>team-notes<`));
         expect(out, step).not.toContain(`>${m.apps.wizard.back}<`);
         expect(out, step).not.toContain(m.apps.wizard.created);
@@ -1030,7 +1033,7 @@ describe("AppWizard when the create's outcome is unknown", () => {
       const shown = wizard({ ...unsure, 0: step, 6: text }, { 0: values, 1: keys });
       expect(actions(shown.tree), step).toEqual([t.appsLink, t.retry]);
       expect(editable(shown.tree), step).toEqual([]);
-      expect(html(shown.tree), step).toMatch(new RegExp(`role="alert"[^>]*><p>${text}</p>`));
+      expect(html(shown.tree), step).toMatch(new RegExp(`role="alert"[^>]*>(<div[^>]*>)?<p>${text}</p>`));
     }
 
     const last = wizard({ ...unsure, 6: text }, { 0: values, 1: keys });
@@ -1098,7 +1101,7 @@ describe("AppWizard when the create's outcome is unknown", () => {
     expect(w.createSignedOut).toContain(`«${w.appsLink}»`);
     const { tree } = wizard({ ...ready, 0: "install", 6: w.createSignedOut, 10: { name: "team-notes" } }, {}, ENTRY, m);
     expect(actions(tree)).toEqual([w.appsLink, w.retry]);
-    expect(html(tree, m)).toMatch(new RegExp(`role="alert"[^>]*><p>${w.createSignedOut}</p>`));
+    expect(html(tree, m)).toMatch(new RegExp(`role="alert"[^>]*>(<div[^>]*>)?<p>${w.createSignedOut}</p>`));
   });
 
   it("without private values the replay of a create sent to install opens the application page", async () => {

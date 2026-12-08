@@ -141,28 +141,30 @@ export function NewSite({
   const blocked = limit && isLimitFull(limit) ? format(m.site.create.limitReached, { max: limit.max }) : noSiteTypes ? m.site.create.noSiteTypes : null;
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="space-y-6">
       <PageHeader title={m.site.create.title} subtitle={m.site.create.intro} />
-      {limit && (
-        <p className="text-body text-muted" data-site-usage>
-          {format(m.site.create.usage, limit)}
-        </p>
-      )}
-      {blocked ? (
-        <Alert variant="warning" role="status">
-          <AlertDescription>{blocked}</AlertDescription>
-        </Alert>
-      ) : (
-        <>
-          {error && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          {siteTypes.length > 1 && <SiteTypeChooser siteTypes={siteTypes} value={selected?.id ?? null} onChange={setTypeId} />}
-          <SiteForm onSubmit={submit} submitting={busy} fieldErrors={fieldErrors} siteType={selected} />
-        </>
-      )}
+      <div className="max-w-3xl space-y-6">
+        {limit && (
+          <p className="text-body text-muted" data-site-usage>
+            {format(m.site.create.usage, limit)}
+          </p>
+        )}
+        {blocked ? (
+          <Alert variant="warning" role="status">
+            <AlertDescription>{blocked}</AlertDescription>
+          </Alert>
+        ) : (
+          <>
+            {error && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            {siteTypes.length > 1 && <SiteTypeChooser siteTypes={siteTypes} value={selected?.id ?? null} onChange={setTypeId} />}
+            <SiteForm onSubmit={submit} submitting={busy} fieldErrors={fieldErrors} siteType={selected} />
+          </>
+        )}
+      </div>
     </div>
   );
 }
