@@ -17,7 +17,7 @@ const Add = ACTION_ICON.add;
 // The tab says what the header says, so a support visit reads the visit too (DESIGN.md, "Applications during a visit"); the context is cached per request.
 export async function generateMetadata() {
   const ctx = await getCustomerContext();
-  return pageTitle((m) => (ctx.support ? m.apps.nav : m.apps.list.title));
+  return pageTitle((m) => (ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title));
 }
 
 export default async function AppsPage() {
