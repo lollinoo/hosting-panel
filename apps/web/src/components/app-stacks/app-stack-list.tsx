@@ -32,12 +32,15 @@ export function AppStackList({
   siteAddresses = {},
   m,
   locale,
+  title,
 }: {
   stacks: readonly AppStackSummaryDto[];
   sites?: readonly SiteSummaryDto[];
   siteAddresses?: Readonly<Record<string, string>>;
   m: Messages;
   locale: Locale;
+  /** The region's name: the page's own title (in a support visit "Applications", not "Your applications"). */
+  title?: string;
 }) {
   const t = m.apps.list;
   const rows = appEntries(sites, stacks, locale);
@@ -62,7 +65,7 @@ export function AppStackList({
   const showAddress = rows.some((e) => addressOf(e, siteAddresses) !== null);
   const updated = (e: AppEntry) => (e.kind === "stack" ? e.stack : e.site).updatedAt;
   return (
-    <section aria-label={t.title} className="overflow-hidden rounded-lg border bg-surface [&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5">
+    <section aria-label={title ?? t.title} className="overflow-hidden rounded-lg border bg-surface [&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5">
       <Table>
         <TableHeader>
           <TableRow>

@@ -151,6 +151,13 @@ describe("the list of both kinds", () => {
     expect(heads.filter((c) => !c.includes("hidden"))).toHaveLength(2);
   });
 
+  it("the table's region takes the page's title (in a support visit \"Applications\"), and its own title without one", () => {
+    const rows = { sites: [BLOG], stacks: [NOTES] };
+    expect(list(rows)).toContain(`<section aria-label="${en.apps.list.title}"`);
+    expect(html(createElement(AppStackList, { ...rows, m: en, locale: "en", title: en.apps.nav }))).toContain(`<section aria-label="${en.apps.nav}"`);
+    expect(html(createElement(AppStackList, { ...rows, m: itMsgs, locale: "it", title: itMsgs.apps.nav }))).toContain(`<section aria-label="${itMsgs.apps.nav}"`);
+  });
+
   it("the third column is «Type» in English and «Tipo» in Italian", () => {
     expect(list({ sites: [BLOG] })).toContain(">Type</th>");
     const it_ = list({ sites: [BLOG] }, itMsgs);

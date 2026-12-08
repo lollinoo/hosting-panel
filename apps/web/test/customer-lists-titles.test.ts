@@ -8,7 +8,8 @@ vi.mock("@/lib/upstream", () => ({
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => null, getSessionFromRequest: async () => null }));
 vi.mock("@/lib/server-api", () => ({}));
-vi.mock("@/app/(customer)/sites/data", () => ({ getCustomerContext: async () => ({}) }));
+const ctx = vi.hoisted(() => ({ support: null as unknown }));
+vi.mock("@/app/(customer)/sites/data", () => ({ getCustomerContext: async () => ({ support: ctx.support }) }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn(), notFound: vi.fn(), useRouter: () => ({}) }));
 
 import { generateMetadata as apps } from "@/app/(customer)/apps/page";
@@ -28,5 +29,16 @@ describe("the customer's list and creation pages name their tab", () => {
     expect(await catalogue()).toEqual({ title: { absolute: `${m.apps.catalog.title} - Studio Rossi` } });
     expect(await wizard()).toEqual({ title: { absolute: `${m.apps.catalog.title} - Studio Rossi` } });
     expect(await newSite()).toEqual({ title: { absolute: `${m.site.create.title} - Studio Rossi` } });
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: the list's tab reads the support visit as its header does", async (l, m) => {
+    locale.current = l;
+    ctx.support = { organizationId: "org_b" };
+    expect(await apps()).toEqual({ title: { absolute: `${m.apps.nav} - Studio Rossi` } });
+    ctx.support = null;
+    expect(await apps()).toEqual({ title: { absolute: `${m.apps.list.title} - Studio Rossi` } });
   });
 });

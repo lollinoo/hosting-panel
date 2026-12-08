@@ -14,7 +14,11 @@ import { getCustomerContext, getSites } from "@/app/(customer)/sites/data";
 
 const Add = ACTION_ICON.add;
 
-export const generateMetadata = () => pageTitle((m) => m.apps.list.title);
+// The tab says what the header says, so a support visit reads the visit too (DESIGN.md, "Applications during a visit"); the context is cached per request.
+export async function generateMetadata() {
+  const ctx = await getCustomerContext();
+  return pageTitle((m) => (ctx.support ? m.apps.nav : m.apps.list.title));
+}
 
 export default async function AppsPage() {
   const ctx = await getCustomerContext();
@@ -30,10 +34,11 @@ export default async function AppsPage() {
   const stacks = r?.ok ? r.data : [];
   const partial = sites === null || (r !== null && !r.ok && r.code !== "NOT_SUPPORTED");
 
+  const title = ctx.support ? m.apps.nav : m.apps.list.title;
   return (
     <div className="space-y-6">
       <PageHeader
-        title={ctx.support ? m.apps.nav : m.apps.list.title}
+        title={title}
         actions={
           <Button asChild>
             <Link href="/apps/new">
@@ -49,7 +54,7 @@ export default async function AppsPage() {
         </Alert>
       )}
       {!(partial && (sites ?? []).length + stacks.length === 0) && (
-        <AppStackList stacks={stacks} sites={sites ?? []} siteAddresses={siteAddresses} m={m} locale={locale} />
+        <AppStackList stacks={stacks} sites={sites ?? []} siteAddresses={siteAddresses} m={m} locale={locale} title={title} />
       )}
     </div>
   );
