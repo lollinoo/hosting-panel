@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { siteBackupMenus } from "./backup-menus";
 import {
   BACKUP_PROBLEMS,
   type SiteBackupDto,
@@ -82,6 +83,7 @@ import {
   SiteBackups,
   applyArchivePreparing,
   applyRestoreStarted,
+  backupDownloadHref,
   backupErrorText,
   backupExpiry,
   backupGiveUpText,
@@ -908,6 +910,9 @@ describe("SiteBackups UI component", () => {
     expect(html).toContain(en.site.backups.notAvailable);
     expect(html).not.toContain(en.site.backups.backupNow);
     expect(html).not.toContain("<button");
+    // A feature that is off is one sentence: no panel, no title, no alert box.
+    expect(html).not.toMatch(/<h[1-6]/);
+    expect(html).not.toContain('role="alert"');
   });
 
   it("renders not-set-up guidance with no button when configured is false", () => {
@@ -923,6 +928,10 @@ describe("SiteBackups UI component", () => {
     expect(html).toContain(en.site.backups.notSetUp);
     expect(html).not.toContain(en.site.backups.backupNow);
     expect(html).not.toContain("<button");
+    expect(html).not.toMatch(/<h[1-6]/);
+    expect(html).not.toContain('role="alert"');
+    expect(en.site.backups.notSetUp).toMatch(/Ask your hosting provider\.$/);
+    expect(itCatalog.site.backups.notSetUp).toMatch(/Chiedi al tuo fornitore di hosting\.$/);
   });
 
   it("renders empty state, retention subtitle, manual hint, and active Back up now button", () => {
@@ -982,10 +991,9 @@ describe("SiteBackups UI component", () => {
     expect(html).toContain("2 MB");
     expect(html).toContain(en.site.backups.keptLatest);
     expect(html).toContain(en.site.backups.problem.auth_failed);
-    expect(html).toMatch(/colspan="6"/i);
     expect(html).toContain(en.site.backups.columns.actions);
-    expect(html.match(new RegExp(`>${en.site.backups.restore.button}<`, "g"))).toHaveLength(2);
-    expect(html.match(new RegExp(`>${en.site.backups.download.prepare}<`, "g"))).toHaveLength(2);
+    const menus = siteBackupMenus({ basePath, initial: makeBackupsDto({ backups: [okRecent, okOldKept, failedRow] }), csrfToken: "csrf", siteName: "Demo" }, en);
+    expect(menus.map((m) => m.entries)).toEqual(Array(2).fill([en.site.backups.download.prepare, en.site.backups.restore.button]));
 
     const itHtml = renderWithLocale(
       "it",
@@ -1384,7 +1392,7 @@ describe("SiteBackupsPage server component", () => {
       "en",
       await SiteBackupsPage({ params: Promise.resolve({ siteId: SITE_ID }) }),
     );
-    expect(unavailableHtml).toContain(en.site.backups.loadFailed);
+    expect(unavailableHtml).toContain(en.shell.loadErrorTitle);
 
     mockServerApi.serverGet.mockResolvedValueOnce({
       ok: false,
@@ -1537,8 +1545,10 @@ describe("SiteBackups restore and download (C1)", () => {
         siteName: "Demo",
       }),
     );
-    expect(idleHtml.match(new RegExp(`>${en.site.backups.restore.button}<`, "g"))).toHaveLength(1);
-    expect(idleHtml.match(new RegExp(`>${en.site.backups.download.prepare}<`, "g"))).toHaveLength(1);
+    expect(idleHtml).toContain(en.site.backups.backupNow);
+    expect(
+      siteBackupMenus({ basePath, initial: makeBackupsDto({ backups: [rows[0]!, rows[1]!] }), csrfToken: "csrf", siteName: "Demo" }, en).map((m) => m.entries),
+    ).toEqual([[en.site.backups.download.prepare, en.site.backups.restore.button]]);
 
     for (const busyDto of [
       makeBackupsDto({ runningOperationId: "op_1", backups: [rows[0]!] }),
@@ -1568,9 +1578,8 @@ describe("SiteBackups restore and download (C1)", () => {
         "en",
         createElement(SiteBackups, { basePath, initial: busyDto, csrfToken: "csrf", siteName: "Demo" }),
       );
-      expect(busyHtml).not.toContain(`>${en.site.backups.restore.button}<`);
-      expect(busyHtml).not.toContain(`>${en.site.backups.download.prepare}<`);
-      expect(busyHtml).toMatch(new RegExp(`<button[^>]*disabled[^>]*>${en.site.backups.backupNow}<`));
+      expect(siteBackupMenus({ basePath, initial: busyDto, csrfToken: "csrf", siteName: "Demo" }, en)).toEqual([]);
+      expect(busyHtml).toMatch(new RegExp(`<button[^>]*disabled[^>]*>(?:<svg.*?</svg>)?${en.site.backups.backupNow}<`));
     }
 
     const undoHtml = renderWithLocale(
@@ -1591,7 +1600,20 @@ describe("SiteBackups restore and download (C1)", () => {
         siteName: "Demo",
       }),
     );
-    expect(undoHtml).toContain(`>${en.site.backups.restore.button}<`);
+    expect(undoHtml).toContain(en.site.backups.backupNow);
+    const undoDto = makeBackupsDto({
+      backups: [rows[0]!],
+      lastRestore: {
+        backupId: "bak_ok",
+        backupStartedAt: "2026-11-01T02:00:00.000Z",
+        status: "failed",
+        finishedAt: "2026-11-01T02:05:00.000Z",
+        problem: "undo_incomplete",
+      },
+    });
+    expect(siteBackupMenus({ basePath, initial: undoDto, csrfToken: "csrf", siteName: "Demo" }, en).map((m) => m.entries)).toEqual([
+      [en.site.backups.download.prepare, en.site.backups.restore.button],
+    ]);
   });
 
   it("restore dialog renders date/time, 4 statements, no <form>, Cancel first, and disabled Confirm until exact name", () => {
@@ -1956,8 +1978,7 @@ describe("SiteBackups restore and download (C1)", () => {
       createElement(SiteBackups, { basePath, initial: preparingState, csrfToken: "csrf", siteName: "Demo" }),
     );
     expect(prepHtml).toContain(en.site.backups.download.preparing);
-    expect(prepHtml).not.toContain(`>${en.site.backups.download.prepare}<`);
-    expect(prepHtml).not.toContain(`>${en.site.backups.restore.button}<`);
+    expect(siteBackupMenus({ basePath, initial: preparingState, csrfToken: "csrf", siteName: "Demo" }, en)).toEqual([]);
 
     // Ready + another row with Prepare shows plain <a download>, readyUntil, warning, and one onlyOne hint linked via aria-describedby
     const readyUntil = new Date(Date.now() + DAY_MS).toISOString();
@@ -1975,15 +1996,31 @@ describe("SiteBackups restore and download (C1)", () => {
         siteName: "Demo",
       }),
     );
-    expect(readyHtml).toContain(`href="${basePath}/bak_ready/download"`);
-    expect(readyHtml).toMatch(/<a[^>]*download[^>]*>Download<\/a>/);
+    const readyMenus = siteBackupMenus(
+      {
+        basePath,
+        initial: makeBackupsDto({
+          backups: [
+            makeBackupRow({ id: "bak_ready", archive: { status: "ready", readyUntil, problem: null } }),
+            makeBackupRow({ id: "bak_other", archive: null }),
+          ],
+        }),
+        csrfToken: "csrf",
+        siteName: "Demo",
+      },
+      en,
+    );
+    // The ready row offers the download; the other row offers prepare and restore.
+    expect(readyMenus.map((m) => m.entries)).toEqual([
+      [en.site.backups.download.fetch, en.site.backups.restore.button],
+      [en.site.backups.download.prepare, en.site.backups.restore.button],
+    ]);
     expect(readyHtml).toContain(format(en.site.backups.download.readyUntil, { time: formatDate(readyUntil, "en") }));
     expect(readyHtml).toContain(en.site.backups.download.warning);
     const onlyOneMatches = readyHtml.match(new RegExp(en.site.backups.download.onlyOne, "g"));
     expect(onlyOneMatches).toHaveLength(1);
-    const idMatch = readyHtml.match(/<p id="([^"]+)"[^>]*>Only one download is kept per site/);
-    expect(idMatch?.[1]).toBeTruthy();
-    expect(readyHtml).toContain(`aria-describedby="${idMatch?.[1]}"`);
+    // A menu item takes no description yet: the sentence is the first line of the panel body.
+    expect(backupDownloadHref("/b", "bak_ready")).toBe("/b/bak_ready/download");
 
     // A ready archive is judged by the server (it drops an expired one from the list); the browser's clock does not
     // decide it, so a clock set far ahead still shows the link and no "gone" sentence (issue #316).
@@ -2002,10 +2039,21 @@ describe("SiteBackups restore and download (C1)", () => {
       }),
     );
     vi.useRealTimers();
-    expect(skewedHtml).toContain(`href="${basePath}/bak_skewed/download"`);
     expect(skewedHtml).toContain(format(en.site.backups.download.readyUntil, { time: formatDate(readyUntilSoon, "en") }));
     expect(skewedHtml).not.toContain(en.site.backups.download.gone);
-    expect(skewedHtml).not.toContain(`>${en.site.backups.download.prepare}<`);
+    expect(
+      siteBackupMenus(
+        {
+          basePath,
+          initial: makeBackupsDto({
+            backups: [makeBackupRow({ id: "bak_skewed", archive: { status: "ready", readyUntil: readyUntilSoon, problem: null } })],
+          }),
+          csrfToken: "csrf",
+          siteName: "Demo",
+        },
+        en,
+      )[0]!.entries,
+    ).not.toContain(en.site.backups.download.prepare);
 
     // Failed archive -> download.failed + copyProblem + Prepare
     const failedHtml = renderWithLocale(
@@ -2026,7 +2074,19 @@ describe("SiteBackups restore and download (C1)", () => {
     );
     expect(failedHtml).toContain(en.site.backups.download.failed);
     expect(failedHtml).toContain(en.site.backups.copyProblem.no_space);
-    expect(failedHtml).toContain(`>${en.site.backups.download.prepare}<`);
+    expect(
+      siteBackupMenus(
+        {
+          basePath,
+          initial: makeBackupsDto({
+            backups: [makeBackupRow({ id: "bak_dl_fail", archive: { status: "failed", readyUntil: null, problem: "no_space" } })],
+          }),
+          csrfToken: "csrf",
+          siteName: "Demo",
+        },
+        en,
+      )[0]!.entries,
+    ).toContain(en.site.backups.download.prepare);
 
     // Double-click guard on triggerPrepareDownload
     let resolveDl: (v: Response) => void = () => {};

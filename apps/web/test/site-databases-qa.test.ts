@@ -541,7 +541,6 @@ describe("site databases UI & i18n catalog QA", () => {
           text: v,
         })),
         { key: "unavailable", text: catalog.site.database.unavailable },
-        { key: "loadFailed", text: catalog.site.database.loadFailed },
         { key: "phpmyadmin.unavailable", text: catalog.site.database.phpmyadmin.unavailable },
         { key: "phpmyadmin.popupBlocked", text: catalog.site.database.phpmyadmin.popupBlocked },
         { key: "phpmyadmin.downBody", text: catalog.site.database.phpmyadmin.downBody },

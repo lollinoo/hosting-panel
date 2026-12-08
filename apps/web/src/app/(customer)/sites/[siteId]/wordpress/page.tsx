@@ -5,9 +5,13 @@ import { SiteWordpress } from "@/components/customer/site-wordpress";
 import { WordpressImportCard } from "@/components/customer/wordpress-import-card";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { serverGet } from "@/lib/server-api";
+
+export const generateMetadata = () => pageTitle((m) => m.site.tabs.wordpress);
 
 // Render the customer site WordPress tab from the stored details loaded server-side.
 export default async function SiteWordpressPage({ params }: { params: Promise<{ siteId: string }> }) {
@@ -28,14 +32,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   if (loadError || !orgId || !session) return <LoadError m={m} />;
   // The read route answers 200 with an empty state when the tools are off, so the flag decides here.
   if (capabilities?.wordpressToolsAvailable !== true) {
-    return (
-      <div className="space-y-4">
-        <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
-        <Alert>
-          <AlertDescription>{t.notAvailable}</AlertDescription>
-        </Alert>
-      </div>
-    );
+    return <FeatureOff>{t.notAvailable}</FeatureOff>;
   }
 
   const sitePath = `v1/organizations/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
@@ -57,36 +54,25 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   // While an import runs only the card is shown, so the tab never checks a locked site.
   if (importState?.runningOperation) {
     return (
-      <div className="space-y-4">
-        <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
-        {card}
-      </div>
+      <div className="space-y-6">{card}</div>
     );
   }
 
   if (!res.ok) {
     if (res.outcome === "notFound") notFound();
-    let message: string | null = null;
-    if (res.status === 403 && res.code === "ORGANIZATION_SUSPENDED") message = t.errors.suspended;
-    else if (res.status === 403) message = errorMessage(m, "PERMISSION_DENIED");
-    else if (res.status === 502 || res.status === 503 || res.status === 504) message = t.loadFailed;
-    if (!message) return <LoadError m={m} />;
+    if (res.status !== 403) return <LoadError m={m} />;
     return (
-      <div className="space-y-4">
-        <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
-        <Alert variant={(res.status ?? 0) >= 500 ? "destructive" : "default"}>
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
-      </div>
+      <Alert variant="destructive" role="alert">
+        <AlertDescription>{res.code === "ORGANIZATION_SUSPENDED" ? t.errors.suspended : errorMessage(m, "PERMISSION_DENIED")}</AlertDescription>
+      </Alert>
     );
   }
 
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress`;
   return (
-    <div className="space-y-4">
-      <h2 className="text-section font-semibold text-foreground">{t.title}</h2>
-      {card}
+    <div className="space-y-6">
       <SiteWordpress basePath={basePath} initial={res.data} csrfToken={session.csrfToken} />
+      {card}
     </div>
   );
 }

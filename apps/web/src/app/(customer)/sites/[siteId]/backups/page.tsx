@@ -4,8 +4,10 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { fetchServerSiteBackupPolicy, serverGet } from "@/lib/server-api";
 
 // The destination chooser is optional: any failure to read the policy simply hides it.
@@ -16,6 +18,8 @@ async function loadPolicy(orgId: string, siteId: string): Promise<SiteBackupPoli
     return null;
   }
 }
+
+export const generateMetadata = () => pageTitle((m) => m.site.tabs.backups);
 
 // Render the customer site Backups tab by loading site ownership and backup state server-side.
 export async function SiteBackupsPage({
@@ -58,37 +62,25 @@ export async function SiteBackupsPage({
   if (!backupsRes.ok) {
     if (backupsRes.outcome === "notFound") notFound();
 
-    let message: string | null = null;
-    if (backupsRes.status === 403 && backupsRes.code === "ORGANIZATION_SUSPENDED") {
-      message = m.site.backups.errors.ORGANIZATION_SUSPENDED;
-    } else if (backupsRes.status === 403) {
-      message = errorMessage(m, "PERMISSION_DENIED");
-    } else if (backupsRes.status === 422) {
-      message = m.site.backups.notAvailable;
-    } else if (backupsRes.status === 502 || backupsRes.status === 503 || backupsRes.status === 504) {
-      message = m.site.backups.loadFailed;
-    }
-
-    if (!message) {
-      return <LoadError m={m} />;
-    }
-
-    return (
-      <div className="space-y-4">
-        <h2 className="text-section font-semibold text-foreground">{m.site.backups.title}</h2>
-        <Alert variant={(backupsRes.status ?? 0) >= 500 ? "destructive" : "default"}>
-          <AlertDescription>{message}</AlertDescription>
+    // Backups that are off are a feature that is off; a refusal says why; anything else is an unreadable page.
+    if (backupsRes.status === 422) return <FeatureOff>{m.site.backups.notAvailable}</FeatureOff>;
+    if (backupsRes.status === 403) {
+      return (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>
+            {backupsRes.code === "ORGANIZATION_SUSPENDED" ? m.site.backups.errors.ORGANIZATION_SUSPENDED : errorMessage(m, "PERMISSION_DENIED")}
+          </AlertDescription>
         </Alert>
-      </div>
-    );
+      );
+    }
+    return <LoadError m={m} />;
   }
 
 
   const policy = await policyPromise;
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
-    <div className="space-y-4">
-      <h2 className="text-section font-semibold text-foreground">{m.site.backups.title}</h2>
+    <>
       <SiteBackups
         basePath={basePath}
         initial={backupsRes.data}
@@ -97,7 +89,7 @@ export async function SiteBackupsPage({
         initialDownloadError={initialDownloadError}
         policy={policy}
       />
-    </div>
+    </>
   );
 }
 

@@ -29,7 +29,6 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "components/customer/site-backups.tsx",
 ];
 
 /**
@@ -37,9 +36,6 @@ const HAND_MADE_SELECT: string[] = [
  * removes its own.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
-  "components/customer/site-backups.tsx",
-  "components/customer/site-databases.tsx",
-  "components/customer/site-wordpress.tsx",
 ];
 
 // Comments are prose: a rule's own name can be written there. `//` is a comment in TS but can be part of a URL.

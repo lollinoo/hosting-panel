@@ -407,10 +407,11 @@ describe.each(LOCALES)("wizard (%s)", (locale) => {
   });
 
   it("an answer that does not parse is 'could not load'", () => {
-    expect(page({ nope: true })).toContain(t.loadFailed);
+    const loaded = CATALOG[locale].shell.loadErrorTitle;
+    expect(page({ nope: true })).toContain(loaded);
     const bad = page(dto({ lastImport: { ...LAST, oldAddress: HOSTILE } }));
-    expect(bad).toContain(t.loadFailed);
-    expect(page(dto({ lastImport: { ...LAST, leftOut: [HOSTILE as never] } }))).toContain(t.loadFailed);
+    expect(bad).toContain(loaded);
+    expect(page(dto({ lastImport: { ...LAST, leftOut: [HOSTILE as never] } }))).toContain(loaded);
   });
 
   it("a hostile site name renders as text", () => {

@@ -5,9 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SiteWordpressImportDto } from "@hosting-panel/contracts";
 import { ImportProgress, useImportFollow } from "@/components/customer/wordpress-import";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Panel } from "@/components/ui/panel";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { formatDate } from "@/lib/file-browser";
@@ -54,12 +55,15 @@ export function WordpressImportCardView({
   const t = m.site.wordpress.import;
   const op = data.runningOperation;
   const last = data.lastImport;
+  const action = (
+    <Link href={importHref} className={buttonVariants({ variant: op ? "outline" : "default" })}>
+      {op ? <ACTION_ICON.open aria-hidden /> : <ACTION_ICON.import aria-hidden />}
+      {op ? t.card.follow : t.card.start}
+    </Link>
+  );
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t.card.title}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3 text-sm">
+    <Panel title={t.card.title} actions={action}>
+      <div className="space-y-3 p-5 text-body">
         {pageError && (
           <Alert variant="destructive">
             <AlertDescription>{pageError}</AlertDescription>
@@ -69,23 +73,19 @@ export function WordpressImportCardView({
           <>
             <p>{t.card.running}</p>
             <ImportProgress operation={op} />
-            {slow && <p className="text-muted-foreground">{t.progress.slow}</p>}
-            <Link href={importHref} className={buttonVariants({ variant: "outline", size: "sm" })}>
-              {t.card.follow}
-            </Link>
+            {slow && <p className="text-muted">{t.progress.slow}</p>}
           </>
         ) : (
           <>
             <p>{t.card.body}</p>
             {last && (
-              <p>{format(t.card.last, { date: formatDate(last.finishedAt, m.common.dateLocale), result: t.card.result[last.outcome] })}</p>
+              <p className="text-muted" suppressHydrationWarning>
+                {format(t.card.last, { date: formatDate(last.finishedAt, m.common.dateLocale), result: t.card.result[last.outcome] })}
+              </p>
             )}
-            <Link href={importHref} className={buttonVariants({ size: "sm" })}>
-              {t.card.start}
-            </Link>
           </>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }
