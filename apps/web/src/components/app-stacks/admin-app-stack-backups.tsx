@@ -16,8 +16,8 @@ import { appStackBackupProblemText, appStackReadRefusalText, appStackRefusalText
 export const ADMIN_BACKUPS_POLL_MS = 3_000;
 export const ADMIN_BACKUPS_POLL_LIMIT_MS = 15 * 60_000;
 
-const muted = "text-sm text-muted";
-const padded = "px-5 py-4 text-sm text-muted";
+const muted = "text-body text-muted";
+const padded = "px-5 py-4 text-body text-muted";
 
 /** An archive is being prepared: the list is read again until it is not. */
 export function adminAppStackBackupsBusy(data: AdminAppStackBackupsDto): boolean {

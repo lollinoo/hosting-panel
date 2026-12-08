@@ -91,7 +91,7 @@ export function AppStackDelete({
                 {after}
               </DialogDescription>
             </DialogHeader>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="app-delete-name">{format(t.typeName, { name: stackName })}</Label>
               <Input id="app-delete-name" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" readOnly={busy} />
             </div>

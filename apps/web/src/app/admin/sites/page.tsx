@@ -82,7 +82,7 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
           <AlertDescription>{t.loadError}</AlertDescription>
         </Alert>
       )}
-      {list && stacks?.ok && stacks.data.truncated && <p className="text-sm text-muted-foreground">{t.stacksTruncated}</p>}
+      {list && stacks?.ok && stacks.data.truncated && <p className="text-body text-muted-foreground">{t.stacksTruncated}</p>}
     </div>
   );
 }

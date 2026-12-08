@@ -43,7 +43,7 @@ export async function confirmReset(m: Messages, token: string, newPassword: stri
   }
 }
 
-const linkClass = "block text-center text-sm text-primary underline underline-offset-4";
+const linkClass = "block text-center text-body text-primary underline underline-offset-4";
 
 export function ResetPasswordView({
   token,
@@ -64,7 +64,7 @@ export function ResetPasswordView({
       <CardContent className="space-y-4">
         {done ? (
           <>
-            <p role="status" tabIndex={-1} ref={focusOnMount} className="text-sm outline-none">
+            <p role="status" tabIndex={-1} ref={focusOnMount} className="text-body outline-none">
               {t.done}
             </p>
             <Link href="/login" className={linkClass}>

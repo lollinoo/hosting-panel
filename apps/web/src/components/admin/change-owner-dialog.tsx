@@ -25,7 +25,7 @@ export function adminSiteErrorText(m: Messages, sent: { code: string; reason?: s
 export function OwnerSelect({ id, value, onChange, customers }: { id: string; value: string; onChange: (v: string) => void; customers: Customers }) {
   const t = useMessages().admin.sites;
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <Label htmlFor={id}>{t.owner}</Label>
       <NativeSelect id={id} value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{t.unassignedOption}</option>

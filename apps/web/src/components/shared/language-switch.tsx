@@ -62,7 +62,7 @@ export function LanguageSwitch({ csrfToken, className }: { csrfToken?: string; c
   const { locale, busy, failed, choose } = useLanguageChoice(csrfToken);
 
   return (
-    <div className={cn("flex items-center gap-2 text-xs", className)}>
+    <div className={cn("flex items-center gap-2 text-caption", className)}>
       <div role="group" aria-label={m.common.language} className="flex gap-2 text-muted-foreground">
         {(["it", "en"] as const).map((l) => (
           <button

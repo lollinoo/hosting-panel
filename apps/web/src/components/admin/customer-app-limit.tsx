@@ -98,11 +98,11 @@ export function CustomerAppLimitDialog({
             <DialogHeader>
               <DialogTitle>{format(t.appEditTitle, { name: customer.name })}</DialogTitle>
             </DialogHeader>
-            <label className="flex items-center gap-2 text-sm" htmlFor="app-limit-unlimited">
+            <label className="flex items-center gap-2 text-body" htmlFor="app-limit-unlimited">
               <input id="app-limit-unlimited" type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
               {t.unlimitedLabel}
             </label>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="app-limit-max">{t.appMaxLabel}</Label>
               <Input
                 id="app-limit-max"
@@ -115,7 +115,7 @@ export function CustomerAppLimitDialog({
                 onChange={(e) => setValue(e.target.value)}
               />
               {typeof parsed === "number" && parsed < customer.appStackCount && (
-                <p role="status" className="text-sm text-warn">
+                <p role="status" className="text-body text-warn">
                   {format(customer.appStackCount === 1 ? t.appBelowUsageOne : t.appBelowUsage, {
                     name: customer.name,
                     used: customer.appStackCount,

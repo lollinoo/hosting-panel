@@ -318,13 +318,13 @@ function PlanDialog({
         {diff && !loading && <PlanDiff diff={diff} m={m} mode={mode} />}
         {asked.length > 0 && (
           <fieldset className="space-y-3">
-            <legend className="text-body font-medium">{m.apps.upgrade.secretsTitle}</legend>
+            <legend className="text-label font-medium text-text-2">{m.apps.upgrade.secretsTitle}</legend>
             <p className="text-body text-muted">{m.apps.upgrade.secretsHint}</p>
             {asked.map((wanted) => {
               const id = `app-upgrade-secret-${wanted.key}`;
               const fieldError = fieldErrors[wanted.key];
               return (
-                <div key={wanted.key} className="space-y-1">
+                <div key={wanted.key} className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Label htmlFor={id}>{wanted.label}</Label>
                     <span className="text-body text-muted">{m.apps.secrets.required}</span>

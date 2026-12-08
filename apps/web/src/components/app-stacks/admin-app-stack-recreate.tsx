@@ -98,13 +98,13 @@ export function AdminAppStackRecreate({
               <DialogTitle>{format(t.title, { component: componentKey })}</DialogTitle>
               <DialogDescription>{t.lostFiles}</DialogDescription>
             </DialogHeader>
-            <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+            <ul className="list-disc space-y-1 pl-5 text-body text-muted-foreground">
               <li>{t.dependants}</li>
               <li>{t.onlyThis}</li>
               <li>{t.noDownload}</li>
               <li>{t.customerSees}</li>
             </ul>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor={inputId}>{format(t.typeKey, { component: componentKey })}</Label>
               <Input id={inputId} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" readOnly={busy} />
             </div>

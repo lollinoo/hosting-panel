@@ -122,7 +122,7 @@ export function LoginForm() {
           )}
         </form>
         {!needsTotp && (
-          <Link href="/forgot-password" className="mt-4 block text-center text-sm text-primary underline underline-offset-4">
+          <Link href="/forgot-password" className="mt-4 block text-center text-body text-primary underline underline-offset-4">
             {m.login.forgotLink}
           </Link>
         )}
