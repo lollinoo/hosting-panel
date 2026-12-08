@@ -3008,6 +3008,8 @@ export const it = {
       tokenNote: "Il token è salvato cifrato e non viene più mostrato, nemmeno agli amministratori. Per cambiarlo, sostituisci l'accesso.",
       empty: "Nessun accesso salvato. Le immagini dei registri pubblici non ne hanno bisogno.",
       columns: { registry: "Registro", username: "Nome utente", token: "Token", templates: "Versioni di modello pubblicate", updated: "Aggiornato", actions: "Azioni" },
+      saved: "Accessi salvati",
+      actionsFor: "Azioni per {host}",
       tokenSet: "Impostato",
       add: {
         title: "Aggiungi un accesso",
@@ -3022,7 +3024,6 @@ export const it = {
       },
       replace: {
         button: "Sostituisci",
-        aria: "Sostituisci l'accesso a {host}",
         title: "Sostituire l'accesso a {host}",
         body: "Inserisci il nome utente e un nuovo token. Il registro resta lo stesso; il vecchio token viene scartato e non viene mai mostrato.",
         username: "Nome utente",
@@ -3035,7 +3036,6 @@ export const it = {
       },
       test: {
         button: "Prova",
-        aria: "Prova l'accesso a {host}",
         title: "Prova l'accesso a {host}",
         body: "Il server chiede al registro il digest di una sola immagine, con questo accesso. Non viene scaricato nulla.",
         image: "Immagine",
@@ -3049,7 +3049,6 @@ export const it = {
       },
       remove: {
         button: "Rimuovi",
-        aria: "Rimuovi l'accesso a {host}",
         title: "Rimuovere l'accesso a {host}?",
         body: "Nessuna versione di modello pubblicata usa immagini di questo registro. Le sue immagini verrebbero scaricate senza accesso.",
         bodyInUse: "{count} versioni di modello pubblicate usano immagini di {host}. Le loro prossime installazioni e i loro aggiornamenti falliscono finché non aggiungi di nuovo un accesso.",

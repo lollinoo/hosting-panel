@@ -57,7 +57,6 @@ const BUTTON_IN_TABLE_CELL: string[] = [
   "app/admin/apps/[stackId]/page.tsx",
   "components/admin/customer-site-limits.tsx",
   "components/admin/firewall-blocks.tsx",
-  "components/admin/registry-logins.tsx",
   "components/admin/sites-table.tsx",
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/customer/sftp-access.tsx",

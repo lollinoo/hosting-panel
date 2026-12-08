@@ -10,12 +10,16 @@ import {
   type RegistryLoginTestResultDto,
 } from "@hosting-panel/contracts";
 import { formatDateTime } from "@/components/admin/backup-settings";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -23,6 +27,10 @@ import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 
 const BASE = "/api/admin/registry-logins";
+
+/** Below `sm` a row keeps its registry and its menu; the username joins at `sm`, the token, the versions and the date at `md`. */
+const FROM_SM = "hidden sm:table-cell";
+const FROM_MD = "hidden md:table-cell";
 
 export type LoginAction =
   | { kind: "add"; host: string; username: string; token: string }
@@ -199,69 +207,74 @@ export function RegistryLogins({ csrfToken, initial }: { csrfToken: string; init
 
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>{t.title}</CardTitle>
-          <p className="text-sm text-muted-foreground">{t.intro}</p>
-          <p className="text-sm text-muted-foreground">{t.tokenNote}</p>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {notice && (
+      <Panel title={t.saved}>
+        <div className="space-y-1 px-5 py-4 text-body text-muted">
+          <p>{t.intro}</p>
+          <p>{t.tokenNote}</p>
+        </div>
+        {notice && (
+          <div className="px-5 pb-4">
             <Alert role="status">
               <AlertDescription>{notice}</AlertDescription>
             </Alert>
-          )}
-          {data.logins.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t.empty}</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.columns.registry}</TableHead>
-                  <TableHead>{t.columns.username}</TableHead>
-                  <TableHead>{t.columns.token}</TableHead>
-                  <TableHead>{t.columns.templates}</TableHead>
-                  <TableHead>{t.columns.updated}</TableHead>
-                  <TableHead>{t.columns.actions}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.logins.map((login) => (
-                  <TableRow key={login.id}>
-                    <TableCell className="font-medium">{login.host}</TableCell>
-                    <TableCell>{login.username}</TableCell>
-                    <TableCell>
-                      <Tag>{t.tokenSet}</Tag>
-                    </TableCell>
-                    <TableCell>{login.publishedTemplateVersions}</TableCell>
-                    <TableCell>{formatDateTime(login.updatedAt, locale)}</TableCell>
-                    <TableCell className="space-x-2">
-                      <Button type="button" size="sm" variant="outline" disabled={rowBusy} aria-label={format(t.test.aria, { host: login.host })} onClick={() => open("test", login)}>
+          </div>
+        )}
+        {data.logins.length === 0 ? (
+          <div className="px-5 pb-5">
+            <EmptyState title={t.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t.columns.registry}</TableHead>
+                <TableHead className={FROM_SM}>{t.columns.username}</TableHead>
+                <TableHead className={FROM_MD}>{t.columns.token}</TableHead>
+                <TableHead className={FROM_MD}>{t.columns.templates}</TableHead>
+                <TableHead className={FROM_MD}>{t.columns.updated}</TableHead>
+                <TableHead className="w-12 text-right">
+                  <span className="sr-only">{t.columns.actions}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.logins.map((login) => (
+                <TableRow key={login.id}>
+                  <TableCell className="font-medium">{login.host}</TableCell>
+                  <TableCell className={FROM_SM}>{login.username}</TableCell>
+                  <TableCell className={FROM_MD}>
+                    <Tag>{t.tokenSet}</Tag>
+                  </TableCell>
+                  <TableCell className={FROM_MD}>{login.publishedTemplateVersions}</TableCell>
+                  <TableCell className={FROM_MD} suppressHydrationWarning>
+                    {formatDateTime(login.updatedAt, locale)}
+                  </TableCell>
+                  <TableCell className="w-12 text-right">
+                    <RowActions label={format(t.actionsFor, { host: login.host })}>
+                      <RowActionsItem icon={ACTION_ICON.test} disabled={rowBusy} onSelect={() => open("test", login)}>
                         {t.test.button}
-                      </Button>
-                      <Button type="button" size="sm" variant="outline" disabled={rowBusy} aria-label={format(t.replace.aria, { host: login.host })} onClick={() => open("replace", login)}>
+                      </RowActionsItem>
+                      <RowActionsItem icon={ACTION_ICON.edit} disabled={rowBusy} onSelect={() => open("replace", login)}>
                         {t.replace.button}
-                      </Button>
-                      <Button type="button" size="sm" variant="destructive" disabled={rowBusy} aria-label={format(t.remove.aria, { host: login.host })} onClick={() => open("remove", login)}>
+                      </RowActionsItem>
+                      <RowActionsSeparator />
+                      <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" disabled={rowBusy} onSelect={() => open("remove", login)}>
                         {t.remove.button}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                      </RowActionsItem>
+                    </RowActions>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t.add.title}</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <Panel title={t.add.title}>
+        <div className="p-5">
           <AddLoginForm busy={busy === "add"} disabled={rowBusy} error={addError} onAdd={add} />
-        </CardContent>
-      </Card>
+        </div>
+      </Panel>
 
       <ReplaceLoginDialog
         login={of("replace")}
@@ -330,20 +343,14 @@ export function AddLoginForm({
           <AlertDescription>{shown}</AlertDescription>
         </Alert>
       )}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="registry-login-host">{t.add.host}</Label>
+      <FieldRow columns="1fr 1fr 1fr auto">
+        <FieldRowField label={t.add.host} htmlFor="registry-login-host" help={t.add.hostHint} helpId="registry-login-host-hint">
           <Input id="registry-login-host" value={host} maxLength={255} autoComplete="off" spellCheck={false} aria-describedby="registry-login-host-hint" onChange={(e) => setHost(e.target.value)} />
-          <p id="registry-login-host-hint" className="text-xs text-muted-foreground">
-            {t.add.hostHint}
-          </p>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="registry-login-username">{t.add.username}</Label>
+        </FieldRowField>
+        <FieldRowField label={t.add.username} htmlFor="registry-login-username">
           <Input id="registry-login-username" ref={usernameRef} maxLength={REGISTRY_LOGIN_USERNAME_MAX_LENGTH} autoComplete="off" spellCheck={false} />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="registry-login-token">{t.add.token}</Label>
+        </FieldRowField>
+        <FieldRowField label={t.add.token} htmlFor="registry-login-token" help={t.add.tokenHint} helpId="registry-login-token-hint">
           <Input
             id="registry-login-token"
             ref={tokenRef}
@@ -353,14 +360,13 @@ export function AddLoginForm({
             spellCheck={false}
             aria-describedby="registry-login-token-hint"
           />
-          <p id="registry-login-token-hint" className="text-xs text-muted-foreground">
-            {t.add.tokenHint}
-          </p>
-        </div>
-      </div>
-      <Button type="submit" disabled={disabled}>
-        {busy ? t.add.submitting : t.add.submit}
-      </Button>
+        </FieldRowField>
+        <FieldRowActions>
+          <Button type="submit" disabled={disabled}>
+            {busy ? t.add.submitting : t.add.submit}
+          </Button>
+        </FieldRowActions>
+      </FieldRow>
     </form>
   );
 }
@@ -395,7 +401,7 @@ export function ReplaceLoginDialog({
   const t = useMessages().admin.registryLogins.replace;
   return (
     <Dialog open={login !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         {login && (
           <form key={login.id} className="space-y-4" onSubmit={onSubmit}>
             <DialogHeader>
@@ -461,7 +467,7 @@ export function TestLoginDialog({
   const t = useMessages().admin.registryLogins.test;
   return (
     <Dialog open={login !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         {login && (
           <form key={login.id} className="space-y-4" onSubmit={onSubmit}>
             <DialogHeader>
@@ -526,7 +532,7 @@ export function RemoveLoginDialog({
   const t = m.admin.registryLogins.remove;
   return (
     <Dialog open={login !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         {login && (
           <>
             <DialogHeader>

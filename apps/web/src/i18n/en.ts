@@ -2980,6 +2980,8 @@ export const en: Messages = {
       tokenNote: "The token is stored encrypted and is never shown again, not even to administrators. To change it, replace the login.",
       empty: "No registry login saved. Images from public registries need none.",
       columns: { registry: "Registry", username: "Username", token: "Token", templates: "Published template versions", updated: "Updated", actions: "Actions" },
+      saved: "Saved logins",
+      actionsFor: "Actions for {host}",
       tokenSet: "Set",
       add: {
         title: "Add a login",
@@ -2994,7 +2996,6 @@ export const en: Messages = {
       },
       replace: {
         button: "Replace",
-        aria: "Replace the login of {host}",
         title: "Replace the login of {host}",
         body: "Enter the username and a new token. The registry stays the same; the old token is discarded and never shown.",
         username: "Username",
@@ -3007,7 +3008,6 @@ export const en: Messages = {
       },
       test: {
         button: "Test",
-        aria: "Test the login of {host}",
         title: "Test the login of {host}",
         body: "The server asks the registry for the digest of one image, with this login. Nothing is downloaded.",
         image: "Image",
@@ -3021,7 +3021,6 @@ export const en: Messages = {
       },
       remove: {
         button: "Remove",
-        aria: "Remove the login of {host}",
         title: "Remove the login of {host}?",
         body: "No published template version uses images from this registry. Images from it would be downloaded without a login.",
         bodyInUse: "{count} published template versions use images from {host}. Their next installs and updates fail until a login is added again.",
