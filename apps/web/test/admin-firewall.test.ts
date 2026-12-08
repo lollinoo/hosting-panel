@@ -323,7 +323,8 @@ describe("4. the page", () => {
     expect(confirmProps.filter((p) => p.label === u.base.apply).map((p) => [p.errors, p.url, p.body, p.dialog])).toEqual([
       ["firewall-base", "/api/bff/hosts/host_a1/security", { policyRef: "apply_dedicated_nftables_22_80_443" }, { title: u.base.applyTitle, body: u.base.applyBody, confirm: u.base.applyConfirm }],
     ]);
-    expect(u.base.current).toMatch(l === "en" ? /Apply them again after an update[\s\S]*by hand/ : /Applicale di nuovo dopo un aggiornamento[\s\S]*a mano/);
+    expect(text(h)).toContain(u.base.currentWhen);
+    expect(u.base.currentWhen).toMatch(l === "en" ? /^Apply them again after an update[\s\S]*by hand/ : /^Applicale di nuovo dopo un aggiornamento[\s\S]*a mano/);
   });
 
   it("current without a host row: the unregistered sentence, never the ask to apply again, and no apply button", async () => {

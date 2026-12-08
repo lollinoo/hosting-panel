@@ -49,13 +49,26 @@ export default async function AdminFirewallPage() {
     if (fw.baseRules === "disabled") return <Panel title={t.base.title} description={t.base.disabled} />;
     const disabled = !canChangeFirewall(fw.baseRules);
     // Without a host row (written by the installer's setup step) there is nothing to apply the rules to.
-    const explanation = fw.baseRules === "current" ? (fw.hostId ? t.base.current : t.base.unregistered)
+    const loaded = fw.baseRules === "current" && !!fw.hostId;
+    const explanation = fw.baseRules === "current" ? t.base.unregistered
       : needsBaseRules(fw.baseRules) && !fw.hostId ? t.base.unregistered : t.base[fw.baseRules];
     // "Current" only says the panel's table exists (ADR 0028 limit 27): the update message sends here to load the file again.
     const applyBase = fw.baseRules === "current" || needsBaseRules(fw.baseRules) ? apply("firewall:base", t.base.apply, true) : null;
     return (
       <>
-        <Panel title={t.base.title} description={explanation} actions={applyBase} />
+        {loaded ? (
+          <Panel title={t.base.title} description={t.base.current} actions={applyBase}>
+            <p className="px-5 py-4 text-caption text-muted">{t.base.currentWhen}</p>
+          </Panel>
+        ) : (
+          <Panel title={t.base.title} actions={applyBase}>
+            <div className="px-5 py-4">
+              <Alert variant="warning">
+                <AlertDescription>{explanation}</AlertDescription>
+              </Alert>
+            </div>
+          </Panel>
+        )}
         {hasNotInForce(fw) && (
           <Alert variant="warning">
             <AlertDescription className="space-y-3">

@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/states";
 import { Toolbar } from "@/components/ui/toolbar";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -93,7 +94,7 @@ function RowDetails({ row, cert }: { row: AdminTlsInventoryItemDto; cert: TlsCer
   const current = cert ? (cert.versions.find((v) => v.id === cert.activeVersionId) ?? cert.versions.at(-1)) : undefined;
   return (
     <details className="text-caption">
-      <summary className="cursor-pointer text-muted">{t.details.summary}</summary>
+      <summary className={`cursor-pointer text-muted ${FOCUS_RING}`}>{t.details.summary}</summary>
       <dl className="mt-2 grid gap-x-4 gap-y-2 sm:grid-cols-[max-content_1fr]">
         {current && (
           <>
@@ -131,7 +132,7 @@ function RowDetails({ row, cert }: { row: AdminTlsInventoryItemDto; cert: TlsCer
             </ul>
           )}
           {row.siteId ? (
-            <Link href={siteDomainsHref(row.siteId)} className="mt-1 inline-block underline">
+            <Link href={siteDomainsHref(row.siteId)} className={`mt-1 inline-block underline ${FOCUS_RING}`}>
               {format(t.details.openSite, { site: row.siteName ?? "" })}
             </Link>
           ) : (
@@ -179,11 +180,13 @@ export function CertificateInventory({
   const [choosing, setChoosing] = React.useState(false);
   const [pick, setPick] = React.useState("");
   const [importing, setImporting] = React.useState(false);
-  // The site a person chose in the dialog while the page loads it: the wizard opens once the page has it.
+  // The site a person chose in the dialog while the page loads it: the dialog stays open, with Continue busy, until the page has it.
   const [awaiting, setAwaiting] = React.useState<string | null>(null);
+  const [failed, setFailed] = React.useState(false);
   const at = new Date(now);
-  const canImport = manualAvailable === true && siteId !== null && !siteReadFailed;
-  const canChoose = manualAvailable === true && !siteReadFailed && sites.length > 0;
+  const chosenOk = siteId !== null && !siteReadFailed;
+  const canImport = manualAvailable === true && chosenOk;
+  const canStart = manualAvailable === true && sites.length > 0 && (siteId === null || !siteReadFailed);
   const readFailed = siteReadFailed || manualAvailable === null;
   // The reason the import is off, as a line under the filter bar. A failed read has its alert instead.
   const importNote =
@@ -192,20 +195,31 @@ export function CertificateInventory({
   React.useEffect(() => {
     if (awaiting === null || awaiting !== siteId) return;
     setAwaiting(null);
-    if (canImport) setImporting(true);
+    if (canImport) {
+      setChoosing(false);
+      setImporting(true);
+    } else setFailed(true);
   }, [awaiting, siteId, canImport]);
 
-  function openChooser() {
-    setPick(siteId ?? "");
-    setChoosing(true);
+  function start() {
+    if (canImport) setImporting(true);
+    else {
+      setPick("");
+      setFailed(false);
+      setChoosing(true);
+    }
   }
 
   function choose(e: React.FormEvent) {
     e.preventDefault();
-    if (!pick) return;
-    setChoosing(false);
-    if (pick === siteId) setImporting(true);
-    else {
+    if (!pick || awaiting !== null) return;
+    setFailed(false);
+    if (pick === siteId) {
+      if (canImport) {
+        setChoosing(false);
+        setImporting(true);
+      } else setFailed(true);
+    } else {
       setAwaiting(pick);
       router.push(inventoryHref(query, pick));
     }
@@ -214,9 +228,9 @@ export function CertificateInventory({
   return (
     <Panel
       title={t.title}
-      description={format(t.total, { n: items.length })}
+      description={format(t.summary, { n: items.length })}
       actions={
-        <Button type="button" disabled={!canChoose} onClick={openChooser}>
+        <Button type="button" disabled={!canStart} onClick={start}>
           <ImportIcon aria-hidden />
           {t.importTitle}
         </Button>
@@ -224,7 +238,6 @@ export function CertificateInventory({
     >
       <div className="space-y-3 px-5 py-4">
         <form method="get" action={PAGE}>
-          {siteId ? <input type="hidden" name="site" value={siteId} /> : null}
           <Toolbar>
             <NativeSelect
               name="filter"
@@ -236,6 +249,20 @@ export function CertificateInventory({
               {TLS_INVENTORY_FILTERS.map((f) => (
                 <option key={f} value={f}>
                   {t.filters[f]}
+                </option>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              name="site"
+              aria-label={t.siteFilterLabel}
+              value={siteId ?? ""}
+              wrapperClassName="w-full sm:w-52"
+              onChange={(e) => router.push(inventoryHref(query, e.target.value || null))}
+            >
+              <option value="">{t.allSites}</option>
+              {sites.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.owner ? `${s.name} (${s.owner})` : s.name}
                 </option>
               ))}
             </NativeSelect>
@@ -261,7 +288,9 @@ export function CertificateInventory({
       </div>
 
       {items.length === 0 ? (
-        <EmptyState title={t.empty} />
+        <div className="p-5">
+          <EmptyState title={t.empty} />
+        </div>
       ) : (
         <Table>
           <TableHeader>
@@ -304,7 +333,7 @@ export function CertificateInventory({
         </Table>
       )}
 
-      <Dialog open={choosing} onOpenChange={setChoosing}>
+      <Dialog open={choosing} onOpenChange={(o) => (awaiting === null ? setChoosing(o) : undefined)}>
         <DialogContent>
           <form onSubmit={choose} className="space-y-4">
             <DialogHeader>
@@ -313,7 +342,15 @@ export function CertificateInventory({
             </DialogHeader>
             <div className="space-y-1.5">
               <Label htmlFor="tls-site">{t.siteLabel}</Label>
-              <NativeSelect id="tls-site" value={pick} onChange={(e) => setPick(e.target.value)}>
+              <NativeSelect
+                id="tls-site"
+                value={pick}
+                disabled={awaiting !== null}
+                onChange={(e) => {
+                  setPick(e.target.value);
+                  setFailed(false);
+                }}
+              >
                 <option value="">{t.chooseSite}</option>
                 {sites.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -322,11 +359,16 @@ export function CertificateInventory({
                 ))}
               </NativeSelect>
             </div>
+            {failed && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{m.errors.generic}</AlertDescription>
+              </Alert>
+            )}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setChoosing(false)}>
+              <Button type="button" variant="outline" disabled={awaiting !== null} onClick={() => setChoosing(false)}>
                 {m.common.cancel}
               </Button>
-              <Button type="submit" disabled={!pick}>
+              <Button type="submit" disabled={!pick || awaiting !== null} aria-busy={awaiting !== null}>
                 {t.importContinue}
               </Button>
             </DialogFooter>

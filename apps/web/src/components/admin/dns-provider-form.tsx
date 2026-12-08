@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Facts } from "@/components/ui/facts";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,6 +20,8 @@ import { useMessages } from "@/i18n/provider";
 import { startMailRelayPolling } from "@/lib/mail-relay-poll";
 
 const BASE = "/api/admin/dns-provider";
+
+const DeleteIcon = ACTION_ICON.delete;
 
 export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; initial: DnsProviderSettingsDto }) {
   const m = useMessages();
@@ -161,11 +164,23 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
 
   return (
     <>
-      <Panel title={t.providerTitle} description={t.providerIntro}>
+      <Panel
+        title={t.providerTitle}
+        description={t.providerIntro}
+        actions={
+          data.provider ? (
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
+              <DeleteIcon aria-hidden />
+              {t.remove}
+            </Button>
+          ) : undefined
+        }
+      >
         <div className="border-b">
           <Facts items={[{ label: t.statusTitle, value: status.pill, context: status.context }]} />
         </div>
         <div className="space-y-4 px-5 py-4">
+          <p className="text-body text-muted">{t.providerMore}</p>
           {error && (
             <Alert variant="destructive" role="alert">
               <AlertDescription>{error}</AlertDescription>
@@ -176,7 +191,7 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
               <AlertDescription>{notice}</AlertDescription>
             </Alert>
           )}
-          <form className="max-w-3xl space-y-4" onSubmit={save} noValidate>
+          <form className="max-w-2xl space-y-4" onSubmit={save} noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="dns-provider">{t.provider}</Label>
               <NativeSelect id="dns-provider" value={provider} onChange={(e) => choose(e.target.value as DnsProvider)}>
@@ -220,11 +235,6 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
               );
             })}
             <div className="flex flex-wrap justify-end gap-2">
-              {data.provider && (
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
-                  {t.remove}
-                </Button>
-              )}
               <Button type="submit" disabled={busy !== null || !provider}>
                 {busy === "save" ? t.saving : t.save}
               </Button>

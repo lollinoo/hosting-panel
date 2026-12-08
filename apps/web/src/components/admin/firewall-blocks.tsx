@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -30,7 +31,7 @@ export function BlockRow({ block: b, csrfToken, disabled }: { block: Block; csrf
     <TableRow>
       <TableCell className="font-mono text-caption">{b.address}</TableCell>
       <TableCell className={`${FROM_SM} break-words whitespace-normal`}>{b.note}</TableCell>
-      <TableCell className={FROM_MD} suppressHydrationWarning>{b.since}</TableCell>
+      <TableCell className={`${FROM_MD} text-right tabular-nums`} suppressHydrationWarning>{b.since}</TableCell>
       <ConfirmRowCells
         state={<FirewallStateBadge inForce={b.inForce} />}
         menuLabel={format(t.actionsFor, { address: b.address })}
@@ -116,14 +117,16 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
       </Dialog>
       </div>
       {blocks.length === 0 ? (
-        <p className="px-5 pb-5 text-body text-muted">{t.empty}</p>
+        <div className="p-5">
+          <EmptyState title={t.empty} />
+        </div>
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>{t.colWhat}</TableHead>
               <TableHead className={FROM_SM}>{t.colNote}</TableHead>
-              <TableHead className={FROM_MD}>{t.colSince}</TableHead>
+              <TableHead className={`${FROM_MD} text-right`}>{t.colSince}</TableHead>
               <TableHead>{t.colState}</TableHead>
               <TableHead className="w-12 text-right">
                 <span className="sr-only">{t.colActions}</span>
