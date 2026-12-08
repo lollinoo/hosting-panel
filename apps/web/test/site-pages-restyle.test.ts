@@ -94,6 +94,18 @@ describe("the domains row menu", () => {
     vi.unstubAllGlobals();
   });
 
+  it("an older refusal is not shown as the certificate dialog's own", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "PERMISSION_DENIED", details: [] } }), { status: 403, headers: { "content-type": "application/json" } })));
+    const mount = mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: list(dom()), challenge: { dnsAvailable: true } }, en);
+    const item = (label: string) => els(mount.tree).find((e) => e.type === RowActionsItem && textOf(e) === label)!;
+    await (item(d.checkNow).props.onSelect as () => Promise<void>)();
+    const alertsOf = () => els(mount.render()).filter((e) => e.type === Alert && e.props.role === "alert");
+    expect(alertsOf()).toHaveLength(1);
+    (item(d.certificateItem).props.onSelect as () => void)();
+    expect(alertsOf()).toHaveLength(0);
+    vi.unstubAllGlobals();
+  });
+
   it("the dialogs the certificate dialog hands over to put focus back on the row's menu", () => {
     const mount = mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: list(dom()), tls: { certificates: [], manualAvailable: true } }, en);
     const contents = els(mount.tree).filter((e) => e.type === DialogContent);

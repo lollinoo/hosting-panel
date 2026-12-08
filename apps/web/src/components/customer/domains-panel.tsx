@@ -481,7 +481,11 @@ export function DomainsPanel({
                         )}
                         {/* Only where the dialog holds a control: with just the read-only sentence the row's badge and progress already say it. */}
                         {(manualOn || challenge) && (
-                          <RowActionsItem icon={ACTION_ICON.certificate} disabled={busy !== null} onSelect={() => setCertFor(d.id)}>
+                          <RowActionsItem icon={ACTION_ICON.certificate} disabled={busy !== null} onSelect={() => {
+                              // An older refusal (a check, a change of main address) is not this dialog's own.
+                              setError(null);
+                              setCertFor(d.id);
+                            }}>
                             {t.certificateItem}
                           </RowActionsItem>
                         )}
