@@ -165,6 +165,7 @@ export function AppTemplateImageForm({
         </Alert>
         <div>
           <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(m.admin.appTemplates.editor.discard)) setSource(null); }}>
+            <ACTION_ICON.back aria-hidden />
             {t.backToForm}
           </Button>
         </div>

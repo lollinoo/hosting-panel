@@ -569,12 +569,18 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         <div className="flex flex-wrap gap-2">
           {finishing ? (
             <Button asChild variant="outline">
-              <Link href={detailHref(createdStackId)}>{t.openApp}</Link>
+              <Link href={detailHref(createdStackId)}>
+                <ACTION_ICON.open aria-hidden />
+                {t.openApp}
+              </Link>
             </Button>
           ) : unsure ? (
             // The key lives in this page only: the list is where to look before installing again from elsewhere.
             <Button asChild variant="outline">
-              <Link href="/apps">{t.appsLink}</Link>
+              <Link href="/apps">
+                <ACTION_ICON.open aria-hidden />
+                {t.appsLink}
+              </Link>
             </Button>
           ) : view === "configure" ? (
             <Button asChild variant="outline">

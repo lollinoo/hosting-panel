@@ -16,6 +16,7 @@ import {
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
 import { CodeEditor } from "@/components/admin/code-editor";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { FieldRow, FieldRowField } from "@/components/ui/field-row";
@@ -323,6 +324,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
               </FieldRow>
               <div className="flex justify-end">
                 <Button type="button" variant="outline" disabled={category === ""} onClick={() => importAgain(applied.current)}>
+                  <ACTION_ICON.retry aria-hidden />
                   {i.categoryAgain}
                 </Button>
               </div>
@@ -331,6 +333,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
         )}
         <div>
           <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(t.editor.discard)) setAnswer(null); }}>
+            <ACTION_ICON.import aria-hidden />
             {i.again}
           </Button>
         </div>
