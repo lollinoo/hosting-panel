@@ -104,6 +104,7 @@ export function AppStackList({
                 {showAddress && (
                   <TableCell className={FROM_SM}>
                     {address !== null ? (
+                      // https: the list's rows carry no certificate state (the site layout reads the domains for it), so the link assumes TLS.
                       <a
                         href={`https://${address}`}
                         target="_blank"
