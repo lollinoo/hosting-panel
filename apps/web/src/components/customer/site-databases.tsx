@@ -381,13 +381,11 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
           </Button>
         }
       >
-        <p className="border-b px-5 py-3 text-caption text-muted">{m.site.database.intro}</p>
-        <p className="border-b px-5 py-3 text-caption text-muted">{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
-        {atDbLimit ? (
-          <p className="border-b px-5 py-3 text-caption text-muted">
-            {format(m.site.database.databases.limit, { max: state.limits.databases })}
-          </p>
-        ) : null}
+        <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
+          <p>{m.site.database.intro}</p>
+          <p>{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
+          {atDbLimit ? <p>{format(m.site.database.databases.limit, { max: state.limits.databases })}</p> : null}
+        </div>
         {state.databases.length === 0 ? (
           <div className="p-5">
             <EmptyState title={m.site.database.databases.empty} />
