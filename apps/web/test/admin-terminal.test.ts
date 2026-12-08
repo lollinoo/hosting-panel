@@ -624,14 +624,13 @@ describe("terminal page and console", () => {
     expect(isValidElement(el)).toBe(true);
     const html = wrap(en, el as ReactElement).replaceAll("&#x27;", "'");
     expect(html).toContain("Terminal: wp-a.example.test");
-    expect(html).toContain('href="/admin/sites"');
-    expect(html).toContain(en.admin.terminal.back);
-    // The shared header: one h1 with the intro as its subtitle, and the way back as its action with the back arrow.
+    // The shared header: one h1 with the intro as its subtitle and no back button: the breadcrumb is the way back.
     expect(html).toContain('<h1 class="text-title font-semibold text-foreground">Terminal: wp-a.example.test</h1>');
     expect(html).toContain("text-subtitle text-muted");
     expect(html).not.toContain("font-bold");
     expect(html).not.toContain("text-muted-foreground");
-    expect(html).toMatch(/<a [^>]*href="\/admin\/sites"[^>]*><svg[^>]*aria-hidden="true"/);
+    expect(html).not.toContain(en.admin.terminal.back);
+    expect(html).not.toContain('href="/admin/sites"');
     // One intro sentence above the frame, then the frame named after the place in its title bar. The page names no user.
     expect(html.indexOf(en.admin.terminal.intro)).toBeGreaterThan(-1);
     expect(html.indexOf(en.admin.terminal.intro)).toBeLessThan(html.indexOf("<section"));
@@ -653,7 +652,9 @@ describe("terminal page and console", () => {
 
     fetchServerAdminSites.mockResolvedValue(null);
     const err = await TerminalPage({ params: Promise.resolve({ siteId: "s1" }) });
-    expect(wrap(en, err as ReactElement)).toContain('role="alert"');
+    const failed = wrap(en, err as ReactElement);
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain(`>${en.admin.terminal.linkLabel}</h1>`);
 
     getServerSession.mockResolvedValue(null);
     redirect.mockImplementation(() => { throw new Error("NEXT_REDIRECT"); });

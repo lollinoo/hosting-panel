@@ -1963,8 +1963,8 @@ export const it = {
       linkLabel: "Terminale",
       linkAria: "Apri il terminale di {site}",
       back: "Torna alle applicazioni",
-      intro: "Una shell dentro il sito, come utente del web server (non root), nella cartella del sito. Chi l'ha aperta, su quale sito, quando e per quanto è registrato nel registro attività; ciò che viene digitato e stampato no.",
-      limits: "Una sessione per sito e quattro sul server. Una sessione finisce dopo 30 minuti, o 60 secondi dopo che questa pagina smette di leggere.",
+      intro: "Una shell dentro il sito, come utente del web server (non root), nella cartella del sito.",
+      limits: "Una sessione per sito e quattro sul server. Una sessione finisce dopo 30 minuti, o 60 secondi dopo che questa pagina smette di leggere. Chi ha aperto una sessione, su quale sito, quando e per quanto è registrato nel registro attività; ciò che viene digitato e stampato no.",
       codeOnce: "Ogni codice vale una volta sola: un codice già usato per accedere o per aprire un'altra sessione viene rifiutato. Aspetta il prossimo nella tua app.",
       open: "Apri il terminale",
       opening: "Apertura in corso...",
@@ -3440,9 +3440,9 @@ export const it = {
       terminal: {
         title: "Terminale: {component} di {name}, cliente {customer}",
         back: "Torna a {name}",
-        intro: "Una shell dentro questo componente dell'applicazione, come l'utente con cui gira il componente e con ciò che il componente può raggiungere, niente di più. Chi l'ha aperta, in quale applicazione e componente, quando e per quanto è registrato nel registro attività; ciò che viene digitato e stampato no.",
+        intro: "Una shell dentro questo componente dell'applicazione, come l'utente con cui gira il componente e con ciò che il componente può raggiungere, niente di più.",
         place: "{component} in {name}",
-        limits: "Un componente può avere pochissimi comandi. Una sessione per componente e quattro sul server. Una sessione finisce dopo 30 minuti, o 60 secondi dopo che questa pagina smette di leggere.",
+        limits: "Un componente può avere pochissimi comandi. Una sessione per componente e quattro sul server. Una sessione finisce dopo 30 minuti, o 60 secondi dopo che questa pagina smette di leggere. Chi ha aperto una sessione, in quale applicazione e componente, quando e per quanto è registrato nel registro attività; ciò che viene digitato e stampato no.",
         errors: {
           container_down: "Questo componente non è attivo, quindi non c'è niente da aprire. Un'applicazione ferma o non ancora installata la avvia il suo cliente; poi riprova.",
           site_changing: "L'applicazione è in modifica da parte di un'altra operazione. Aspetta che finisca, poi riprova.",
@@ -4028,7 +4028,6 @@ x-hp-ingress:
     },
   },
   notFound: {
-    code: "Errore 404",
     title: "Pagina non trovata",
     body: "La pagina che cerchi non esiste oppure non hai i permessi per vederla.",
     back: "Torna alla pagina iniziale",

@@ -33,10 +33,17 @@ describe("the not-found pages", () => {
     expect(h).toContain('role="alert"');
     expect(h).toContain(title);
     expect(h).toContain("text-section font-semibold");
+    expect(h.match(/<h1/g)).toHaveLength(1);
+    expect(h).toMatch(new RegExp(`<h1 class="text-section font-semibold text-foreground">${title}</h1>`));
     for (const bad of ["uppercase", "font-bold", "shadow-sm", "rounded-xl"]) expect(h).not.toContain(bad);
     expect([...h.matchAll(/<a[^>]*href="([^"]*)"/g)].map((m) => m[1])).toEqual([href]);
     expect(h).toMatch(/<a [^>]*><svg[^>]*aria-hidden="true"/);
     expect(h).toContain(back);
+  });
+
+  it("the customer pages render inside the frame, so they draw no main of their own", async () => {
+    expect(await html(SitesNotFound)).not.toContain("<main");
+    expect(await html(AppsNotFound)).not.toContain("<main");
   });
 
   it("the root page fills the screen", async () => {

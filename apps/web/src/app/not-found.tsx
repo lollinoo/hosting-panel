@@ -14,6 +14,7 @@ export default async function NotFoundPage() {
       <div className="w-full max-w-md">
         <ErrorState
           title={t.title}
+          heading
           body={t.body}
           action={
             <Button asChild variant="outline">
