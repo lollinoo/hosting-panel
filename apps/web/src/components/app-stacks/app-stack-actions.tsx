@@ -324,7 +324,7 @@ function PlanDialog({
               const id = `app-upgrade-secret-${wanted.key}`;
               const fieldError = fieldErrors[wanted.key];
               return (
-                <div key={wanted.key} className="space-y-1">
+                <div key={wanted.key} className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Label htmlFor={id}>{wanted.label}</Label>
                     <span className="text-body text-muted">{m.apps.secrets.required}</span>

@@ -895,7 +895,7 @@ describe("5. every action that takes time ends in words", () => {
     const el = pageEls(tree).find((e) => isConfirm(e) && e.props.url === "/api/admin/updates/panel/apply")!;
     const { tree: t2 } = callHooks(ConfirmAction, el.props as never);
     expect(els(t2).find((e) => e.type === Button)!.props.disabled).toBe(true);
-    expect(html(en, t2)).toContain(`<p role="status" class="text-xs text-muted-foreground">${en.admin.updates.panel.running}</p>`);
+    expect(html(en, t2)).toContain(`<p role="status" class="text-caption text-muted-foreground">${en.admin.updates.panel.running}</p>`);
     expect(pageEls(tree).find((e) => isConfirm(e) && e.props.url === "/api/admin/updates/panel/check")!.props.disabled).toBe(true);
   });
 
@@ -1081,9 +1081,9 @@ describe("7. accessibility in the markup", () => {
 
   it("a refusal is role=alert and the follow of an action is role=status", () => {
     const base = { csrfToken: "c", name: "n", url: "/u", label: "L", errors: "updates" as const, follow: { ms: 1, running: "RUN", done: "DONE", failed: "FAIL", unknown: "UNK" } };
-    expect(html(en, callHooks(ConfirmAction, base, en, { 2: "REFUSED" }).tree)).toContain('<p role="alert" class="text-xs text-destructive">REFUSED</p>');
+    expect(html(en, callHooks(ConfirmAction, base, en, { 2: "REFUSED" }).tree)).toContain('<p role="alert" class="text-caption text-destructive">REFUSED</p>');
     for (const [phase, s] of [["running", "RUN"], ["succeeded", "DONE"], ["failed", "FAIL"], ["unknown", "UNK"]]) {
-      expect(html(en, callHooks(ConfirmAction, base, en, { 3: phase }).tree)).toContain(`<p role="status" class="text-xs text-muted-foreground">${s}</p>`);
+      expect(html(en, callHooks(ConfirmAction, base, en, { 3: phase }).tree)).toContain(`<p role="status" class="text-caption text-muted-foreground">${s}</p>`);
     }
     const ports = callHooks(ConfirmRowCells, rowCells(PortRow, portProps(fw().ports.find((p) => !p.open)!)).props as never, en, { 2: "REFUSED" }).tree;
     expect(els(ports).find((e) => e.props.role === "alert" && textOf(e) === "REFUSED")).toBeDefined();

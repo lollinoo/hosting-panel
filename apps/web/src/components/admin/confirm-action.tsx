@@ -127,8 +127,8 @@ export function useConfirmAction(p: ConfirmActionOptions) {
 
   const statusLine = (
     <>
-      {error && !open && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <p role="status" className="text-xs text-muted-foreground">{status}</p>
+      {error && !open && <p role="alert" className="text-caption text-destructive">{error}</p>}
+      <p role="status" className="text-caption text-muted-foreground">{status}</p>
     </>
   );
 

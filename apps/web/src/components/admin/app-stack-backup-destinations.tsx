@@ -92,11 +92,11 @@ export function AppStackBackupDestinations(p: {
         <form onSubmit={save} className="space-y-4">
           <fieldset className="space-y-2">
             <legend className="sr-only">{d.title}</legend>
-            <label className="flex items-center gap-2 text-sm">
+            <label className="flex items-center gap-2 text-body">
               <input type="radio" name="destinations-mode" value="default" checked={mode === "default"} onChange={() => setMode("default")} />
               <span>{d.useDefault}</span>
             </label>
-            <label className="flex items-center gap-2 text-sm">
+            <label className="flex items-center gap-2 text-body">
               <input type="radio" name="destinations-mode" value="chosen" checked={mode === "chosen"} onChange={() => setMode("chosen")} />
               <span>{d.useChosen}</span>
             </label>
@@ -105,7 +105,7 @@ export function AppStackBackupDestinations(p: {
             <div className="space-y-3">
               {select("destinations-first", d.first, first, setFirst, d.choose)}
               {select("destinations-second", d.second, second, setSecond, d.none)}
-              <p className="text-xs text-muted-foreground">{d.chosenHint}</p>
+              <p className="text-caption text-muted-foreground">{d.chosenHint}</p>
             </div>
           )}
           {warning && (
@@ -113,7 +113,7 @@ export function AppStackBackupDestinations(p: {
               <AlertDescription>{warning}</AlertDescription>
             </Alert>
           )}
-          <p className="text-xs text-muted-foreground">{d.retention}</p>
+          <p className="text-caption text-muted-foreground">{d.retention}</p>
           {notice && (
             <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
               <AlertDescription>{notice.text}</AlertDescription>

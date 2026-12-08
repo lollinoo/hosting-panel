@@ -245,7 +245,7 @@ export function ImportFormStep({
       }}
     >
       {isNew ? (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <Label htmlFor={FIELD_IDS.name}>{w.name}</Label>
           <Input
             id={FIELD_IDS.name}
@@ -256,11 +256,11 @@ export function ImportFormStep({
             aria-describedby={`${FIELD_IDS.name}-hint${reasonText("name") ? ` ${FIELD_IDS.name}-err` : ""}`}
             onChange={(e) => onName(e.target.value)}
           />
-          <p id={`${FIELD_IDS.name}-hint`} className="text-xs text-muted-foreground">
+          <p id={`${FIELD_IDS.name}-hint`} className="text-caption text-muted-foreground">
             {w.nameHint}
           </p>
           {reasonText("name") ? (
-            <p id={`${FIELD_IDS.name}-err`} className="text-xs text-destructive">
+            <p id={`${FIELD_IDS.name}-err`} className="text-caption text-destructive">
               {reasonText("name")}
             </p>
           ) : null}
@@ -270,11 +270,11 @@ export function ImportFormStep({
         const id = FIELD_IDS[field];
         const problem = reasonText(field) ?? fileErrors[field] ?? null;
         return (
-          <div key={field} className="space-y-1">
+          <div key={field} className="space-y-1.5">
             <Label htmlFor={id}>{label}</Label>
             <Textarea
               id={id}
-              className="font-mono text-xs"
+              className="font-mono text-caption"
               rows={field === "chainPem" ? 4 : 6}
               autoComplete="off"
               autoCapitalize="off"
@@ -286,15 +286,15 @@ export function ImportFormStep({
               value={pem[field]}
               onChange={(e) => onPem(field, e.target.value)}
             />
-            <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            <p id={`${id}-hint`} className="text-caption text-muted-foreground">
               {hint}
             </p>
             {problem ? (
-              <p id={`${id}-err`} className="text-xs text-destructive">
+              <p id={`${id}-err`} className="text-caption text-destructive">
                 {problem}
               </p>
             ) : null}
-            <label className="inline-block text-xs underline">
+            <label className="inline-block text-caption underline">
               {w.chooseFile}
               <input
                 type="file"
@@ -311,14 +311,14 @@ export function ImportFormStep({
           </div>
         );
       })}
-      <p className="text-xs text-muted-foreground">{w.keyNote}</p>
+      <p className="text-caption text-muted-foreground">{w.keyNote}</p>
       {error ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
       {busy ? (
-        <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
+        <p role="status" aria-live="polite" className="text-body text-muted-foreground">
           {w.submitting}
         </p>
       ) : null}
@@ -356,27 +356,27 @@ export function ReviewStep({
   const w = useMessages().site.domains.tls.wizard;
   return (
     <div className="space-y-4">
-      <p className="text-sm">{w.reviewIntro}</p>
+      <p className="text-body">{w.reviewIntro}</p>
       <Alert variant="warning">
         <AlertDescription>{w.warningNoActiveYet}</AlertDescription>
       </Alert>
-      <dl className="space-y-2 text-sm">
+      <dl className="space-y-2 text-body">
         {rows.map((r) => (
           <div key={r.key}>
-            {r.label ? <dt className="text-xs text-muted-foreground">{r.label}</dt> : null}
+            {r.label ? <dt className="text-label text-muted-foreground">{r.label}</dt> : null}
             <dd className="break-all">{r.value}</dd>
           </div>
         ))}
       </dl>
       <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">{w.reviewDomainsTitle}</legend>
+        <legend className="text-body font-medium">{w.reviewDomainsTitle}</legend>
         {domains.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{w.reviewNoDomains}</p>
+          <p className="text-body text-muted-foreground">{w.reviewNoDomains}</p>
         ) : (
           <>
-            <p className="text-xs text-muted-foreground">{w.reviewDomainsHint}</p>
+            <p className="text-caption text-muted-foreground">{w.reviewDomainsHint}</p>
             {domains.map((d) => (
-              <label key={d.id} className="flex items-center gap-2 text-sm">
+              <label key={d.id} className="flex items-center gap-2 text-body">
                 <input
                   type="checkbox"
                   checked={d.checked}
@@ -395,7 +395,7 @@ export function ReviewStep({
         </Alert>
       ) : null}
       {busy ? (
-        <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
+        <p role="status" aria-live="polite" className="text-body text-muted-foreground">
           {busy === "confirm" ? w.confirming : w.cancelling}
         </p>
       ) : null}
@@ -589,7 +589,7 @@ export function TlsImportDialog({
         ) : null}
         {step === "done" ? (
           <div className="space-y-4">
-            <p role="status" aria-live="polite" className="text-sm">
+            <p role="status" aria-live="polite" className="text-body">
               {w.done}
             </p>
             <div className="flex justify-end">

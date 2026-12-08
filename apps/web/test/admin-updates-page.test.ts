@@ -217,7 +217,7 @@ describe("the panel's own panel", () => {
     }
     const running = section(await page(updates({ running: { operationId: "op7" } }), pkgs()), t.panel.title);
     expect(buttons(running).slice(0, 2).map((b) => b.attrs)).toEqual([expect.stringContaining('disabled=""'), expect.stringContaining('disabled=""')]);
-    expect(running).toContain(`<p role="status" class="text-xs text-muted-foreground">${t.panel.running}</p>`);
+    expect(running).toContain(`<p role="status" class="text-caption text-muted-foreground">${t.panel.running}</p>`);
   });
 
   it("shows the installed version, the latest release and the last check as three facts, the check's sentence under the release", async () => {
@@ -321,7 +321,7 @@ describe("the containers' table", () => {
     const u = updates({}, { components: PANEL_CONTAINERS.map((component) => ({ component, expected: true, imageCurrent: true, runningOperationId: component === "shared_database" ? "op_c" : null })) });
     const { body } = tableOf(section(await page(u, pkgs()), t.components.title));
     const row = body[PANEL_CONTAINERS.indexOf("shared_database")]!;
-    expect(row[1]!.inner).toContain(`<p role="status" class="text-xs text-muted-foreground">${t.components.running}</p>`);
+    expect(row[1]!.inner).toContain(`<p role="status" class="text-caption text-muted-foreground">${t.components.running}</p>`);
     expect(row[2]!.inner).not.toContain("role=\"status\"");
     expect(row[2]!.inner).toContain("aria-haspopup=\"menu\"");
   });

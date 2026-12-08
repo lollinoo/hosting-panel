@@ -144,7 +144,7 @@ export function AddSftpUserFormView({
         <DialogTitle>{t.create.title}</DialogTitle>
         <DialogDescription className="sr-only">{t.create.hint}</DialogDescription>
       </DialogHeader>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor={inputId}>{t.create.label}</Label>
         <Input
           id={inputId}

@@ -52,7 +52,7 @@ export function RestartForm({
         <DialogTitle>{format(r.title, { name })}</DialogTitle>
         <DialogDescription>{restartWarning(m, target)}</DialogDescription>
       </DialogHeader>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor={id}>{r.reasonLabel}</Label>
         <Textarea id={id} value={reason} onChange={(e) => setReason(e.target.value)} required
           maxLength={RESTART_REASON_MAX_LENGTH} autoFocus aria-describedby={`${id}-hint`} />
