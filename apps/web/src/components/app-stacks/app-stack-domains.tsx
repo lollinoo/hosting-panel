@@ -391,7 +391,7 @@ export function AppStackDomains({
                             {t.options.open}
                           </RowActionsItem>
                         )}
-                        <RowActionsItem icon={ACTION_ICON.check} disabled={busy} onSelect={() => void check(d.id)}>
+                        <RowActionsItem icon={ACTION_ICON.check} disabled={busy} onSelect={() => check(d.id)}>
                           {t.check}
                         </RowActionsItem>
                         {canRemove && <RowActionsSeparator />}
