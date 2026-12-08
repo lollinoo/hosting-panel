@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
@@ -141,29 +142,8 @@ export function SiteBackups({
     });
   }, [busy, pollTimedOut, basePath, m]);
 
-  if (!data.available) {
-    return (
-      <Panel title={t.title}>
-        <div className="p-5">
-          <Alert>
-            <AlertDescription>{t.notAvailable}</AlertDescription>
-          </Alert>
-        </div>
-      </Panel>
-    );
-  }
-
-  if (!data.configured) {
-    return (
-      <Panel title={t.title}>
-        <div className="p-5">
-          <Alert>
-            <AlertDescription>{t.notSetUp}</AlertDescription>
-          </Alert>
-        </div>
-      </Panel>
-    );
-  }
+  if (!data.available) return <FeatureOff>{t.notAvailable}</FeatureOff>;
+  if (!data.configured) return <FeatureOff>{t.notSetUp}</FeatureOff>;
 
   function applyNonStartOutcome(outcome: SiteBackupTriggerOutcome, setPageError: boolean): string | null {
     if (outcome.kind === "ignored" || outcome.kind === "started") return null;
@@ -317,7 +297,7 @@ export function SiteBackups({
           </Button>
         }
       >
-        <div className="space-y-1 px-5 py-3 text-caption text-muted">
+        <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
           {hasReadyArchive ? <p>{t.download.onlyOne}</p> : null}
           <p>{format(t.backupNowHint, { kept: data.manualKept })}</p>
           {isBackupRunning ? (

@@ -910,6 +910,9 @@ describe("SiteBackups UI component", () => {
     expect(html).toContain(en.site.backups.notAvailable);
     expect(html).not.toContain(en.site.backups.backupNow);
     expect(html).not.toContain("<button");
+    // A feature that is off is one sentence: no panel, no title, no alert box.
+    expect(html).not.toMatch(/<h[1-6]/);
+    expect(html).not.toContain('role="alert"');
   });
 
   it("renders not-set-up guidance with no button when configured is false", () => {
@@ -925,6 +928,10 @@ describe("SiteBackups UI component", () => {
     expect(html).toContain(en.site.backups.notSetUp);
     expect(html).not.toContain(en.site.backups.backupNow);
     expect(html).not.toContain("<button");
+    expect(html).not.toMatch(/<h[1-6]/);
+    expect(html).not.toContain('role="alert"');
+    expect(en.site.backups.notSetUp).toMatch(/Ask your hosting provider\.$/);
+    expect(itCatalog.site.backups.notSetUp).toMatch(/Chiedi al tuo fornitore di hosting\.$/);
   });
 
   it("renders empty state, retention subtitle, manual hint, and active Back up now button", () => {

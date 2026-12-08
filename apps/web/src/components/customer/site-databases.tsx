@@ -328,8 +328,8 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
       ) : null}
 
       {primaryDb || primaryUser ? (
-        <Panel title={connection.heading} description={m.site.database.intro}>
-          <p className="px-5 pt-3 text-caption text-muted">{m.site.database.primaryNote}</p>
+        <Panel title={connection.heading} description={connection.description}>
+          <p className="border-b px-5 py-3 text-caption text-muted">{m.site.database.primaryNote}</p>
           <Facts
             items={[
               ...(primaryDb
@@ -381,9 +381,10 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
           </Button>
         }
       >
-        <p className="px-5 pt-3 text-caption text-muted">{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
+        <p className="border-b px-5 py-3 text-caption text-muted">{m.site.database.intro}</p>
+        <p className="border-b px-5 py-3 text-caption text-muted">{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
         {atDbLimit ? (
-          <p className="px-5 py-3 text-caption text-muted">
+          <p className="border-b px-5 py-3 text-caption text-muted">
             {format(m.site.database.databases.limit, { max: state.limits.databases })}
           </p>
         ) : null}

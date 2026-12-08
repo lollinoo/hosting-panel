@@ -446,6 +446,25 @@ describe("site databases UI", () => {
     expect(ground(wrapper)).toEqual(["bg-surface"]);
   });
 
+  it("shows the page intro and no connection panel for a site without a primary database or user", () => {
+    const html = renderEn(
+      createElement(SiteDatabases, {
+        siteId: "site-1",
+        orgId: "org-1",
+        initial: makeDto({ databases: [], users: [] }),
+        csrfToken: "csrf",
+      })
+    );
+    expect(html).toContain(en.site.database.intro);
+    expect(html).not.toContain(en.site.database.connection.heading);
+  });
+
+  it("describes the connection panel in one sentence", () => {
+    const html = renderEn(createElement(SiteDatabases, { siteId: "site-1", orgId: "org-1", initial: makeDto(), csrfToken: "csrf" }));
+    expect(html).toContain(en.site.database.connection.description);
+    expect(html).toContain(en.site.database.intro);
+  });
+
   it("renders primary rows without action buttons, formats sizes, and disables Add only at 10 extra items", () => {
     const html = renderEn(
       createElement(SiteDatabases, {

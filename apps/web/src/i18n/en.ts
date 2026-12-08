@@ -784,13 +784,13 @@ export const en: Messages = {
       intro:
         "Your site keeps its content in a database. Here you can add databases and users for other programs, choose which user can use which database, and open phpMyAdmin to work on the data.",
       prefixNote: "Every name starts with {prefix}_ so it belongs only to this site.",
-      loadFailed: "The databases couldn't be loaded right now. Wait a minute and reload the page.",
       unavailable: "Databases aren't available on this server yet. Ask your hosting provider.",
       primaryBadge: "Used by your site",
       primaryNote:
         "Your site needs this database and its user to work, so you can't delete them or change them here.",
       connection: {
         heading: "The site's database",
+        description: "The database and user your site uses.",
         database: "Database",
         user: "User",
       },
@@ -885,7 +885,7 @@ export const en: Messages = {
           "phpMyAdmin accepts files up to 32 MB, and the upload must finish within a minute. For a larger database, compress the file (.gz or .zip) or split it into smaller parts.",
         open: "Open phpMyAdmin",
         opening: "Opening...",
-        unavailable: "phpMyAdmin isn't available on this server. Contact your hosting provider if you need it.",
+        unavailable: "phpMyAdmin isn't available on this server yet. Ask your hosting provider.",
         popupBlocked: "Your browser blocked the new tab. Allow pop-ups for this panel and try again.",
         downTitle: "phpMyAdmin isn't available right now",
         downBody: "Wait a minute and try again. If it keeps happening, contact your hosting provider.",
@@ -918,7 +918,7 @@ export const en: Messages = {
       notAvailable:
         "Backups aren't available on this server yet. Ask your hosting provider.",
       notSetUp:
-        "Backups are not active on this server yet: the administrator must first choose where to store them. Contact your hosting provider.",
+        "Backups aren't set up on this server yet. Ask your hosting provider.",
       loadFailed: "We can't load your backups right now. Wait a minute and reload the page.",
       backupNow: "Back up now",
       actionsFor: "Actions for the backup of {date}",
@@ -1158,7 +1158,6 @@ export const en: Messages = {
     wordpress: {
       title: "WordPress",
       notAvailable: "WordPress tools aren't available on this server yet. Ask your hosting provider.",
-      loadFailed: "We couldn't load the WordPress details. Reload the page in a moment.",
       header: {
         checkedLabel: "Last checked",
         notChecked: "Not checked yet",
@@ -1312,7 +1311,6 @@ export const en: Messages = {
       },
       import: {
         title: "Import a WordPress site",
-        loadFailed: "The import page could not be loaded. Reload the page in a moment.",
         filesUnknown: "The files sent for the import could not be read right now. Reload the page in a moment.",
         backupsLink: "Go to Backups",
         card: {

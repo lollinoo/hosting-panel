@@ -470,7 +470,7 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
         }
       >
         {coreUpdate !== null && state ? (
-          <Toolbar className="border-b border-border-soft px-5 py-3">
+          <Toolbar className="border-b p-5">
             <Button
               type="button"
               variant="outline"
