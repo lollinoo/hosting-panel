@@ -2083,7 +2083,8 @@ export const it = {
       },
       blocks: {
         title: "Indirizzi bloccati",
-        intro: "Un indirizzo bloccato non raggiunge più i siti né il pannello; SSH resta raggiungibile. Una rete si scrive come 203.0.113.0/24.",
+        intro: "Un indirizzo bloccato non raggiunge più i siti né il pannello; SSH resta raggiungibile.",
+        introMore: "Una rete si scrive come 203.0.113.0/24.",
         address: "Indirizzo o rete",
         note: "Nota (facoltativa, al massimo {max} caratteri)",
         noteHint: "La vedono solo gli amministratori.",

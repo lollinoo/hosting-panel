@@ -279,17 +279,19 @@ export function CertificateInventory({
                 </option>
               ))}
             </NativeSelect>
-            <Input name="q" type="search" defaultValue={query.q} maxLength={128} aria-label={t.searchLabel} placeholder={t.searchPlaceholder} className="w-full sm:w-auto sm:min-w-64 sm:flex-1" />
-            <Button type="submit">
-              <SearchIcon aria-hidden />
-              {t.searchSubmit}
-            </Button>
-            <Button asChild variant="outline">
-              <Link href={inventoryHref({ filter: query.filter, q: "" }, siteId)}>
-                <ClearIcon aria-hidden />
-                {t.searchClear}
-              </Link>
-            </Button>
+            <Input name="q" type="search" defaultValue={query.q} maxLength={128} aria-label={t.searchLabel} placeholder={t.searchPlaceholder} className="w-full sm:w-auto sm:min-w-48 sm:flex-1" />
+            <div className="flex gap-2">
+              <Button type="submit">
+                <SearchIcon aria-hidden />
+                {t.searchSubmit}
+              </Button>
+              <Button asChild variant="outline">
+                <Link href={inventoryHref({ filter: query.filter, q: "" }, siteId)}>
+                  <ClearIcon aria-hidden />
+                  {t.searchClear}
+                </Link>
+              </Button>
+            </div>
           </Toolbar>
         </form>
         {importNote ? <p className="text-caption text-muted">{importNote}</p> : null}

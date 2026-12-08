@@ -180,7 +180,7 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
           <Facts items={[{ label: t.statusTitle, value: status.pill, context: status.context }]} />
         </div>
         <div className="space-y-4 px-5 py-4">
-          <p className="text-body text-muted">{t.providerMore}</p>
+          <p className="text-caption text-muted">{t.providerMore}</p>
           {error && (
             <Alert variant="destructive" role="alert">
               <AlertDescription>{error}</AlertDescription>

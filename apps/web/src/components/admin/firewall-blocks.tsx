@@ -78,6 +78,7 @@ export function FirewallBlocks({ blocks, csrfToken, disabled }: { blocks: Block[
   return (
     <>
       <div className="space-y-4 p-5">
+      <p className="text-caption text-muted">{t.introMore}</p>
       <form
         onSubmit={(e) => {
           e.preventDefault();

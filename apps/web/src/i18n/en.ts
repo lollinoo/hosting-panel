@@ -2058,7 +2058,8 @@ export const en: Messages = {
       },
       blocks: {
         title: "Blocked addresses",
-        intro: "A blocked address no longer reaches the sites or the panel; SSH stays reachable. A network is written as 203.0.113.0/24.",
+        intro: "A blocked address no longer reaches the sites or the panel; SSH stays reachable.",
+        introMore: "A network is written as 203.0.113.0/24.",
         address: "Address or network",
         note: "Note (optional, at most {max} characters)",
         noteHint: "Only administrators see it.",
