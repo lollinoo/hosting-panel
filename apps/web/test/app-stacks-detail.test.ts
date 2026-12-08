@@ -60,6 +60,8 @@ vi.mock("@/components/ui/dialog", async () => {
 import { Button } from "@/components/ui/button";
 import { Facts } from "@/components/ui/facts";
 import { RowActionsItem } from "@/components/ui/row-actions";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Panel } from "@/components/ui/panel";
 import { TableRow } from "@/components/ui/table";
 import { menusOf } from "./menu-helpers";
 import { format, type Messages } from "@/i18n";
@@ -430,16 +432,16 @@ describe("detail page", () => {
   });
 
   it("issue #106: a crashed application reads «Non riuscita» and offers restart, never a start the API refuses", async () => {
-    const disabled = (label: string) => btn(label, true);
     for (const m of [en, itMsgs]) {
       loc.value = m === en ? "en" : "it";
       // What the API answers for a component that crashed: shown failed, the stored running's actions.
       answer({ [UP]: ok({ ...DETAIL, status: "failed" }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
       const h = await page();
       expect(h).toContain(m.apps.status.failed);
-      expect(h).toMatch(disabled(m.apps.actions.start));
-      expect(h).toContain(`>${m.apps.actions.restart}<`);
-      expect(h).not.toMatch(disabled(m.apps.actions.restart));
+      // An action the state does not allow is not drawn, as on a site's Overview.
+      expect(h).not.toContain(`</svg>${m.apps.actions.start}</button>`);
+      expect(h).toContain(`</svg>${m.apps.actions.restart}</button>`);
+      expect(h).not.toMatch(btn(m.apps.actions.restart, true));
       expect(h).not.toContain(m.apps.detail.unknownBody);
     }
   });
@@ -546,7 +548,10 @@ describe("detail page", () => {
     const tree = await pageTree();
     const h = html(tree);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
-    for (const label of [en.apps.actions.start, en.apps.actions.stop, en.apps.actions.restart, en.apps.actions.reinstall, en.apps.backups.create, en.apps.delete.open]) {
+    for (const label of [en.apps.actions.start, en.apps.actions.stop, en.apps.actions.restart, en.apps.actions.reinstall]) {
+      expect(h, label).not.toContain(`</svg>${label}</button>`);
+    }
+    for (const label of [en.apps.backups.create, en.apps.delete.open]) {
       expect(h, label).toMatch(disabled(label));
     }
     expect(menuOf(tree).find((i) => i.label === en.apps.backups.restore)?.disabled).toBe(true);
@@ -2378,12 +2383,16 @@ describe("databases", () => {
         )
         .filter((e) => e.type === CopyValue);
     const bare = { ...LINK.connection, database: null, user: null };
+    // The host and the port are copied too, as the site's SFTP details are; they come first.
+    const ADDRESS = [LINK.connection!.host, String(LINK.connection!.port)];
 
     it("a database names its database and its user, each with a button that copies it, and says the password is the one set at the install", () => {
       const { out } = callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: DATABASE_LINKS }));
       const h = html(out);
       for (const t of [L.database, L.user, "<code class=\"select-all font-mono\">orders</code>", "<code class=\"select-all font-mono\">orders_app</code>", L.addressHint]) expect(h).toContain(t);
       expect(copies(out).map((e) => [e.props.value, e.props.label, e.props.owner])).toEqual([
+        [ADDRESS[0], L.host, undefined],
+        [ADDRESS[1], L.port, undefined],
         ["orders", L.database, undefined],
         ["orders_app", L.user, undefined],
       ]);
@@ -2410,11 +2419,11 @@ describe("databases", () => {
     it("a database with no user or no database name shows only what it has; one with neither (a cache) shows the address alone, with the shorter hint", () => {
       const only = (connection: unknown) => callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: { ...DATABASE_LINKS, connection } })).out;
       const user = only({ ...bare, user: "app" });
-      expect(copies(user).map((e) => e.props.value)).toEqual(["app"]);
+      expect(copies(user).map((e) => e.props.value)).toEqual([...ADDRESS, "app"]);
       expect(html(user)).toContain(L.user);
       expect(html(user)).not.toContain(L.database);
       const none = html(only(bare));
-      expect(copies(only(bare))).toEqual([]);
+      expect(copies(only(bare)).map((e) => e.props.value)).toEqual(ADDRESS);
       for (const gone of [L.database, L.user, L.addressHint]) expect(none).not.toContain(gone);
       expect(none).toContain(L.addressHintNoNames);
       expect(none).toContain("3306");
@@ -3552,6 +3561,34 @@ describe("scheduled tasks", () => {
     expect(byId(allowed, "app-task-save-frequency")).toBeDefined();
   });
 
+  it("an open block names its task: the schedule of the first and the runs of the second each head their own", () => {
+    const [first, second] = TASKS as [AppStackTaskDto, AppStackTaskDto];
+    // Slot 4 is the task being scheduled, 6 the task whose runs are shown, 7 its runs.
+    const out = callHooks(AppStackTasks, props, en, { 4: first.key, 5: { frequency: "daily", hourUtc: 5, weekday: 2 }, 6: second.key, 7: [] }).out;
+    const sections = els(out).filter((e) => e.type === "section");
+    expect(sections).toHaveLength(2);
+    const heading = (id: string) => textOf(byId(out, id)!.props.children);
+    expect(heading(`app-task-${first.key}-schedule-title`)).toBe(format(en.apps.tasks.schedule.title, { name: first.label }));
+    expect(heading(`app-task-${second.key}-runs-title`)).toBe(format(en.apps.tasks.runs.title, { name: second.label }));
+    expect(sections.map((e) => e.props["aria-labelledby"])).toEqual([`app-task-${first.key}-schedule-title`, `app-task-${second.key}-runs-title`]);
+    const form = els(out).find((e) => e.type === "form")!;
+    expect(form.props["aria-labelledby"]).toBe(`app-task-${first.key}-schedule-title`);
+    // Cancel comes before Save, so the primary button is last.
+    const labelsOf = els(form).filter((e) => e.type === Button).map((e) => textOf(e.props.children));
+    expect(labelsOf).toEqual([en.apps.actions.cancel, en.apps.tasks.schedule.save]);
+    // The rows keep their dividers: no row drops its border for an open block.
+    expect(html(out)).not.toContain("border-b-0");
+  });
+
+  it("the run-now item points at the reason it is off, and the next run shows on a phone too", () => {
+    const out = callHooks(AppStackTasks, { ...props, run: { allowed: false, reason: "not_running" as const } }, en).out;
+    const item = els(out).filter((e) => e.type === RowActionsItem && textOf(e.props.children) === en.apps.tasks.runNow)[0]!;
+    expect(item.props["aria-describedby"]).toBe(`app-task-${TASKS[0]!.key}-run-off`);
+    expect(byId(out, `app-task-${TASKS[0]!.key}-run-off`)).toBeDefined();
+    const phone = els(out).find((e) => e.type === "div" && String(e.props.className).includes("sm:hidden"))!;
+    expect(html(phone)).toContain(en.apps.tasks.next.split("{date}")[0]!);
+  });
+
   it("«Run now» is off, with the reason the run route would give, when a run cannot be asked now (issue #156)", async () => {
     const off = (reason: NonNullable<AppStackTasksDto["run"]["reason"]>, m: Messages = en, initial: AppStackTaskDto[] = TASKS) =>
       callHooks(AppStackTasks, { ...props, initial, run: { allowed: false, reason } }, m).out;
@@ -4188,6 +4225,21 @@ describe("the menus of an application's tables (page group 11b)", () => {
     // The only address is the main one: nothing to make main, and its removal is the last item after a separator.
     expect(labels(menus[0]!)).toEqual([d.options.open, d.check, "---", d.remove]);
     expect(menus[0]!.items.at(-1)!.tone).toBe("destructive");
+  });
+
+  it("an address's check takes the refresh icon, as a site's addresses do, and rollback has a glyph of its own", async () => {
+    const menus = MENU_ITEMS(await pageTree(), /^AppStackDomains$/);
+    expect(menus[0]!.items.find((i) => i.label === en.apps.domains.check)!.icon).toBe(ACTION_ICON.refresh);
+    expect(ACTION_ICON.rollback).not.toBe(ACTION_ICON.restore);
+  });
+
+  it("the settings page ends with a danger panel: a sentence, and the delete in its header with an empty body", async () => {
+    const tree = await AppStackSettingsPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+    const danger = els(tree).find((e) => e.type === Panel && e.props.title === en.apps.detail.section.danger)!;
+    expect(danger.props.description).toBe(en.apps.detail.section.dangerHint);
+    expect(danger.props.children).toBeUndefined();
+    expect(String(danger.props.className)).toContain("border-down/30");
+    expect(isValidElement(danger.props.actions)).toBe(true);
   });
 
   it("a backup offers its restore, and the label of the menu names the row", async () => {

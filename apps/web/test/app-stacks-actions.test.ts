@@ -172,23 +172,24 @@ describe("stackActionEnabled", () => {
 
   it("issue #106: a crashed application reads failed while the API keeps its stored running: start is not offered, restart is", () => {
     const { out } = callHooks(AppStackActions, actionProps("failed", { actions: acceptedFrom("running") }));
-    expect(button(out, en.apps.actions.start)!.props.disabled).toBe(true);
+    // What the state does not allow is not drawn.
+    expect(button(out, en.apps.actions.start)).toBeUndefined();
     expect(button(out, en.apps.actions.restart)!.props.disabled).toBe(false);
     expect(button(out, en.apps.actions.stop)!.props.disabled).toBe(false);
     // A stale reading (shown «to be verified») offers what the stored status allows, not what «unknown» would.
     const stale = callHooks(AppStackActions, actionProps("unknown", { actions: acceptedFrom("degraded") })).out;
-    expect(button(stale, en.apps.actions.start)!.props.disabled).toBe(true);
+    expect(button(stale, en.apps.actions.start)).toBeUndefined();
     expect(button(stale, en.apps.actions.restart)!.props.disabled).toBe(false);
   });
 
-  it("while an operation holds the application the API lists nothing and no button is enabled", () => {
+  it("while an operation holds the application the API lists nothing and no action is drawn", () => {
     for (const status of ["running", "stopping", "failed"] as const) {
       const { out } = callHooks(AppStackActions, actionProps(status, { actions: [] }));
-      expect(els(out).filter((e) => e.type === Button).map((b) => b.props.disabled), status).toEqual([true, true, true, true, true, true]);
+      expect(els(out).filter((e) => e.type === Button), status).toEqual([]);
     }
   });
 
-  it("renders each of the six buttons enabled exactly when the action may be queued", () => {
+  it("draws each of the six buttons exactly when the action may be queued", () => {
     const labels = (status: AppStackStatus) => ({
       start: en.apps.actions.start,
       stop: en.apps.actions.stop,
@@ -201,20 +202,18 @@ describe("stackActionEnabled", () => {
       const { out } = callHooks(AppStackActions, actionProps(status));
       for (const [a, label] of Object.entries(labels(status))) {
         const b = button(out, label);
-        expect(b, `${a} ${status}`).toBeDefined();
-        expect(b!.props.disabled, `${a} ${status}`).toBe(appStackEnqueueTarget(`stack.${a}` as never, status) === null);
+        const allowed = appStackEnqueueTarget(`stack.${a}` as never, status) !== null;
+        expect(b !== undefined, `${a} ${status}`).toBe(allowed);
+        if (b) expect(b.props.disabled, `${a} ${status}`).toBe(false);
       }
     }
   });
 
   it("offers no upgrade or rollback without a target", () => {
     const { out } = callHooks(AppStackActions, actionProps("running", { upgrade: null, rollback: null }));
-    expect(els(out).filter((e) => e.type === Button).map(textOf)).toEqual([
-      en.apps.actions.start,
-      en.apps.actions.stop,
-      en.apps.actions.restart,
-      en.apps.actions.reinstall,
-    ]);
+    expect(els(out).filter((e) => e.type === Button).map(textOf)).toEqual(
+      ["start", "stop", "restart", "reinstall"].filter((k) => k !== "start").map((k) => en.apps.actions[k as "stop"]),
+    );
   });
 });
 
@@ -362,7 +361,7 @@ describe("AppStackActions requests", () => {
   });
 
   it.each(locales)("renders the labels as words in both languages (%s)", (_l, m) => {
-    const markup = wrap(m, createElement(AppStackActions, actionProps("draft")));
+    const markup = wrap(m, createElement(AppStackActions, actionProps("draft", { actions: APP_STACK_ALLOWED_ACTION_KINDS })));
     for (const t of [m.apps.actions.start, m.apps.actions.stop, m.apps.actions.restart, m.apps.actions.install]) expect(markup).toContain(`>${t}<`);
     expect(markup).not.toContain(`>${m.apps.actions.reinstall}<`);
   });
@@ -435,7 +434,7 @@ describe("upgrade and rollback plan dialog", () => {
 
   // The rows of one section of the dialog: the <li> texts between its title and the end of its list.
   const rows = (markup: string, title: string) =>
-    [...(markup.split(`<h3 class="text-sm font-medium">${title}</h3>`)[1]?.split("</ul>")[0] ?? "").matchAll(/<li[^>]*><span class="font-mono">([^<]*)<\/span><span[^>]*>(?:<span[^>]*><\/span>)?([^<]*)<\/span>/g)].map(
+    [...(markup.split(`<h3 class="text-body font-medium">${title}</h3>`)[1]?.split("</ul>")[0] ?? "").matchAll(/<li[^>]*><span class="font-mono">([^<]*)<\/span><span[^>]*>(?:<span[^>]*><\/span>)?([^<]*)<\/span>/g)].map(
       (r) => [r[1], r[2]],
     );
 

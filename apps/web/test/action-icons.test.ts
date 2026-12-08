@@ -11,7 +11,7 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 const VERBS = [
   "add", "edit", "delete", "unlink", "open", "external", "back", "settings",
   "start", "stop", "restart", "retry", "refresh", "apply", "update",
-  "copy", "download", "upload", "import", "backup", "restore", "archive",
+  "copy", "download", "upload", "import", "backup", "restore", "rollback", "archive",
   "move", "rename", "compress", "extract",
   "logs", "terminal", "files", "database", "domain", "certificate",
   "password", "twoFactor", "disable", "enable", "owner", "limit", "block", "unblock",
