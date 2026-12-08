@@ -359,6 +359,21 @@ describe("/apps/new — the catalog", () => {
     }
   });
 
+  it("a card's short name is its label, and its description and facts are its accessible description", async () => {
+    answer({ [`v1/organizations/${ORG}/app-templates`]: ok(CATALOG) });
+    const h = await render(NewAppPage);
+    const cards = [...h.matchAll(/<a\s[^>]*href="\/apps\/new\/[^"]*"[^>]*>.*?<\/a>/g)].map((c) => c[0]);
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card).toMatch(/aria-label="Choose [^"]+"/);
+      const ids = card.match(/aria-describedby="([^"]+)"/)?.[1]?.split(" ") ?? [];
+      expect(ids.length).toBeGreaterThanOrEqual(1);
+      const described = ids.map((id) => card.match(new RegExp(`id="${id}"[^>]*>(.*?)</span>(?:</span>)*`))?.[1] ?? "").join(" ").replace(/<[^>]*>/g, "");
+      // a fact is described too (the resources line), not only the one line about the template
+      expect(described).toMatch(/component/);
+    }
+  });
+
   it("an empty catalog with WordPress the only choice goes to the WordPress form", async () => {
     answer({ [`v1/organizations/${ORG}/app-templates`]: ok({ templates: [], categories: [] }) });
     await expect(NewAppPage()).rejects.toThrow("REDIRECT /sites/new");
