@@ -72,3 +72,19 @@ export const siteBackupMenus = (props: SiteBackupsProps, m: Messages): RowMenu[]
   page.unmount();
   return menus;
 };
+
+/** The `aria-describedby` of each item of each row menu of the customer's Backups part, by the item's words. */
+export const siteBackupDescribedBy = (props: SiteBackupsProps, m: Messages): Array<Record<string, string>> => {
+  const page = mountWithHooks(SiteBackups as unknown as (p: SiteBackupsProps) => never, props, m);
+  const out = els(page.tree)
+    .filter((e) => e.type === RowActions)
+    .map((menu) =>
+      Object.fromEntries(
+        els(menu.props.children)
+          .filter((e) => e.type === RowActionsItem && e.props["aria-describedby"])
+          .map((e) => [textOf(e), e.props["aria-describedby"] as string]),
+      ),
+    );
+  page.unmount();
+  return out;
+};

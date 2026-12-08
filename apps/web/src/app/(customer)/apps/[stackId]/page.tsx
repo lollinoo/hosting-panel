@@ -44,13 +44,13 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       )}
       <Panel title={d.section.status} description={format(d.versionLine, { name: s.templateName, n: shown.templateVersionNumber })}>
         <div className="space-y-3 px-5 py-4">
+          <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
           {shown.revisionNumber !== null && <p className="text-body text-muted">{format(d.releaseLine, { n: shown.revisionNumber })}</p>}
           {/* Hidden while a change runs (a busy status, or `unknown` with its outcome in doubt), not while a task, a backup or a
               restore holds an operation: those change no version (issue #205). */}
           {s.installed && !changing && s.revisionNumber !== null && (
             <p className="text-body">{format(d.notInstalledLine, { version: s.templateVersionNumber, release: s.revisionNumber })}</p>
           )}
-          <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
         </div>
       </Panel>
       <AppStackComponents components={s.components} m={m} locale={locale} />
