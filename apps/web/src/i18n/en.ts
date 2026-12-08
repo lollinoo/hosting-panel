@@ -784,9 +784,16 @@ export const en: Messages = {
       primaryBadge: "Used by your site",
       primaryNote:
         "Your site needs this database and its user to work, so you can't delete them or change them here.",
+      connection: {
+        heading: "Connection details",
+        intro: "What a program needs to use your site's database. The password is shown only when it is created.",
+        database: "Database",
+        user: "User",
+      },
       name: "Name",
       actions: "Actions",
       databases: {
+        actionsFor: "Actions for the database {name}",
         heading: "Databases",
         size: "Size",
         count: "{count} of {max} extra databases",
@@ -811,6 +818,7 @@ export const en: Messages = {
         },
       },
       users: {
+        actionsFor: "Actions for the user {name}",
         heading: "Database users",
         access: "Can use",
         noAccess: "No databases yet",

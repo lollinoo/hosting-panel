@@ -61,7 +61,6 @@ const BUTTON_IN_TABLE_CELL: string[] = [
   "components/app-stacks/admin-app-stack-backups.tsx",
   "components/customer/sftp-access.tsx",
   "components/customer/site-backups.tsx",
-  "components/customer/site-databases.tsx",
   "components/customer/site-wordpress.tsx",
 ];
 

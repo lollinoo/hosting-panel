@@ -787,9 +787,16 @@ export const it = {
       primaryBadge: "Usato dal sito",
       primaryNote:
         "Il sito ha bisogno di questo database e del suo utente per funzionare, quindi non puoi eliminarli né modificarli qui.",
+      connection: {
+        heading: "Dati di connessione",
+        intro: "Quello che serve a un programma per usare il database del sito. La password si mostra solo quando viene creata.",
+        database: "Database",
+        user: "Utente",
+      },
       name: "Nome",
       actions: "Azioni",
       databases: {
+        actionsFor: "Azioni per il database {name}",
         heading: "Database",
         size: "Dimensione",
         count: "{count} di {max} database aggiuntivi",
@@ -814,6 +821,7 @@ export const it = {
         },
       },
       users: {
+        actionsFor: "Azioni per l'utente {name}",
         heading: "Utenti del database",
         access: "Può usare",
         noAccess: "Ancora nessun database",

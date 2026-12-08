@@ -4,9 +4,13 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteDatabases } from "@/components/customer/site-databases";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Panel } from "@/components/ui/panel";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { pageTitle } from "@/lib/page-title";
 import { serverGet } from "@/lib/server-api";
+
+export const generateMetadata = () => pageTitle((m) => m.site.tabs.database);
 
 export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
@@ -49,27 +53,25 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
     }
 
     return (
-      <div className="space-y-4">
-        <h2 className="text-lg font-medium">{m.site.database.title}</h2>
-        <Alert variant={(dbRes.status ?? 0) >= 500 ? "destructive" : "default"}>
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
-      </div>
+      <Panel title={m.site.database.title}>
+        <div className="p-5">
+          <Alert variant={(dbRes.status ?? 0) >= 500 ? "destructive" : "default"}>
+            <AlertDescription>{message}</AlertDescription>
+          </Alert>
+        </div>
+      </Panel>
     );
   }
 
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-medium">{m.site.database.title}</h2>
-      <SiteDatabases
-        orgId={orgId}
-        siteId={siteId}
-        basePath={basePath}
-        initial={dbRes.data}
-        csrfToken={session.csrfToken}
-      />
-    </div>
+    <SiteDatabases
+      orgId={orgId}
+      siteId={siteId}
+      basePath={basePath}
+      initial={dbRes.data}
+      csrfToken={session.csrfToken}
+    />
   );
 }
 

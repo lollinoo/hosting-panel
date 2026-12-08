@@ -28,7 +28,12 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CopyValue } from "@/components/app-stacks/copy-value";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Facts } from "@/components/ui/facts";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -99,7 +104,12 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
   }, []);
 
   const openModal = useCallback((next: ModalState) => {
-    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+    // A menu item is gone once the menu closes: the row's own trigger gets focus back (returnFocusToRowActions).
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      !document.activeElement.closest('[role="menu"]')
+    ) {
       returnFocusRef.current = document.activeElement;
     }
     setModalError(null);
@@ -275,9 +285,15 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
     }
   };
 
+  const primaryDb = state.databases.find((d) => d.primary);
+  const primaryUser = state.users.find((u) => u.primary);
+  const databaseActions = state.databases.some((d) => !d.primary);
+  const userActions = state.users.some((u) => !u.primary);
+  const connection = m.site.database.connection;
+
   return (
     <div className="space-y-6">
-      <div className="space-y-1 text-sm text-muted-foreground">
+      <div className="space-y-1 text-body text-muted">
         <p>{m.site.database.intro}</p>
         <p>{format(m.site.database.prefixNote, { prefix: state.prefix })}</p>
         <p>{m.site.database.primaryNote}</p>
@@ -289,159 +305,184 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
         </Alert>
       ) : null}
 
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-          <div className="space-y-1">
-            <CardTitle className="text-base">{m.site.database.databases.heading}</CardTitle>
-            <p className="text-xs text-muted-foreground">
-              {format(m.site.database.databases.count, {
-                count: extraDbCount,
-                max: state.limits.databases,
-              })}
-            </p>
-          </div>
+      {primaryDb || primaryUser ? (
+        <Panel title={connection.heading} description={connection.intro}>
+          <Facts
+            items={[
+              ...(primaryDb
+                ? [
+                    {
+                      label: connection.database,
+                      value: (
+                        <span className="flex flex-wrap items-center gap-2">
+                          <code className="font-mono text-body">{primaryDb.name}</code>
+                          <CopyValue value={primaryDb.name} label={connection.database} />
+                        </span>
+                      ),
+                    },
+                  ]
+                : []),
+              ...(primaryUser
+                ? [
+                    {
+                      label: connection.user,
+                      value: (
+                        <span className="flex flex-wrap items-center gap-2">
+                          <code className="font-mono text-body">{primaryUser.name}</code>
+                          <CopyValue value={primaryUser.name} label={connection.user} />
+                        </span>
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        </Panel>
+      ) : null}
+
+      <Panel
+        title={m.site.database.databases.heading}
+        description={format(m.site.database.databases.count, {
+          count: extraDbCount,
+          max: state.limits.databases,
+        })}
+        actions={
           <Button
             ref={addDbBtnRef}
             type="button"
             onClick={() => openModal({ kind: "addDatabase" })}
             disabled={atDbLimit}
           >
+            <ACTION_ICON.add aria-hidden />
             {m.site.database.databases.add}
           </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {atDbLimit ? (
-            <p className="text-xs text-muted-foreground">
-              {format(m.site.database.databases.limit, { max: state.limits.databases })}
-            </p>
-          ) : null}
-          {state.databases.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{m.site.database.databases.empty}</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{m.site.database.name}</TableHead>
-                  <TableHead>{m.site.database.databases.size}</TableHead>
-                  <TableHead className="text-right">{m.site.database.actions}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {state.databases.map((db) => (
-                  <TableRow key={db.name}>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <code className="font-mono text-xs">{db.name}</code>
-                        {db.primary ? (
-                          <Tag>{m.site.database.primaryBadge}</Tag>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      {formatSize(db.sizeBytes, locale)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {db.primary ? (
-                        <span aria-hidden="true" className="text-xs text-muted-foreground">
-                          —
-                        </span>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openModal({ kind: "deleteDatabase", databaseName: db.name })}
-                        >
-                          {m.site.database.databases.remove.action}
-                        </Button>
+        }
+      >
+        {atDbLimit ? (
+          <p className="px-5 py-3 text-caption text-muted">
+            {format(m.site.database.databases.limit, { max: state.limits.databases })}
+          </p>
+        ) : null}
+        {state.databases.length === 0 ? (
+          <div className="p-5">
+            <EmptyState title={m.site.database.databases.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{m.site.database.name}</TableHead>
+                <TableHead className="text-right">{m.site.database.databases.size}</TableHead>
+                {databaseActions ? (
+                  <TableHead className="w-12 text-right">
+                    <span className="sr-only">{m.site.database.actions}</span>
+                  </TableHead>
+                ) : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {state.databases.map((db) => (
+                <TableRow key={db.name}>
+                  <TableCell>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="font-mono text-caption">{db.name}</code>
+                      {db.primary ? <Tag>{m.site.database.primaryBadge}</Tag> : null}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums text-muted">
+                    {formatSize(db.sizeBytes, locale)}
+                  </TableCell>
+                  {databaseActions ? (
+                    <TableCell className="w-12 text-right">
+                      {db.primary ? null : (
+                        <RowActions label={format(m.site.database.databases.actionsFor, { name: db.name })}>
+                          <RowActionsItem
+                            icon={ACTION_ICON.delete}
+                            tone="destructive"
+                            onSelect={() => openModal({ kind: "deleteDatabase", databaseName: db.name })}
+                          >
+                            {m.site.database.databases.remove.action}
+                          </RowActionsItem>
+                        </RowActions>
                       )}
                     </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-          <div className="space-y-1">
-            <CardTitle className="text-base">{m.site.database.users.heading}</CardTitle>
-            <p className="text-xs text-muted-foreground">
-              {format(m.site.database.users.count, {
-                count: extraUserCount,
-                max: state.limits.users,
-              })}
-            </p>
-          </div>
+      <Panel
+        title={m.site.database.users.heading}
+        description={format(m.site.database.users.count, {
+          count: extraUserCount,
+          max: state.limits.users,
+        })}
+        actions={
           <Button
             ref={addUserBtnRef}
             type="button"
             onClick={() => openModal({ kind: "addUser" })}
             disabled={atUserLimit}
           >
+            <ACTION_ICON.add aria-hidden />
             {m.site.database.users.add}
           </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {atUserLimit ? (
-            <p className="text-xs text-muted-foreground">
-              {format(m.site.database.users.limit, { max: state.limits.users })}
-            </p>
-          ) : null}
-          {state.users.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{m.site.database.users.empty}</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{m.site.database.name}</TableHead>
-                  <TableHead>{m.site.database.users.access}</TableHead>
-                  <TableHead className="text-right">{m.site.database.actions}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {state.users.map((u: SiteDatabaseUserDto) => (
-                  <TableRow key={u.name}>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <code className="font-mono text-xs">{u.name}</code>
-                        {u.primary ? (
-                          <Tag>{m.site.database.primaryBadge}</Tag>
-                        ) : null}
+        }
+      >
+        {atUserLimit ? (
+          <p className="px-5 py-3 text-caption text-muted">
+            {format(m.site.database.users.limit, { max: state.limits.users })}
+          </p>
+        ) : null}
+        {state.users.length === 0 ? (
+          <div className="p-5">
+            <EmptyState title={m.site.database.users.empty} />
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{m.site.database.name}</TableHead>
+                <TableHead className="hidden sm:table-cell">{m.site.database.users.access}</TableHead>
+                {userActions ? (
+                  <TableHead className="w-12 text-right">
+                    <span className="sr-only">{m.site.database.actions}</span>
+                  </TableHead>
+                ) : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {state.users.map((u: SiteDatabaseUserDto) => (
+                <TableRow key={u.name}>
+                  <TableCell>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="font-mono text-caption">{u.name}</code>
+                      {u.primary ? <Tag>{m.site.database.primaryBadge}</Tag> : null}
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    {u.databases.length === 0 ? (
+                      <span className="text-caption text-muted">{m.site.database.users.noAccess}</span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {u.databases.map((dbName) => (
+                          <code key={dbName} className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-caption">
+                            {dbName}
+                          </code>
+                        ))}
                       </div>
-                    </TableCell>
-                    <TableCell>
-                      {u.databases.length === 0 ? (
-                        <span className="text-xs text-muted-foreground">
-                          {m.site.database.users.noAccess}
-                        </span>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {u.databases.map((dbName) => (
-                            <code
-                              key={dbName}
-                              className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs"
-                            >
-                              {dbName}
-                            </code>
-                          ))}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {u.primary ? (
-                        <span aria-hidden="true" className="text-xs text-muted-foreground">
-                          —
-                        </span>
-                      ) : (
-                        <div className="flex flex-wrap justify-end gap-1">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
+                    )}
+                  </TableCell>
+                  {userActions ? (
+                    <TableCell className="w-12 text-right">
+                      {u.primary ? null : (
+                        <RowActions label={format(m.site.database.users.actionsFor, { name: u.name })}>
+                          <RowActionsItem
+                            icon={ACTION_ICON.database}
+                            onSelect={() =>
                               openModal({
                                 kind: "grants",
                                 userName: u.name,
@@ -450,58 +491,55 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
                             }
                           >
                             {m.site.database.users.grants.action}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openModal({ kind: "resetPassword", userName: u.name })}
+                          </RowActionsItem>
+                          <RowActionsItem
+                            icon={ACTION_ICON.password}
+                            onSelect={() => openModal({ kind: "resetPassword", userName: u.name })}
                           >
                             {m.site.database.users.reset.action}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => openModal({ kind: "deleteUser", userName: u.name })}
+                          </RowActionsItem>
+                          <RowActionsSeparator />
+                          <RowActionsItem
+                            icon={ACTION_ICON.delete}
+                            tone="destructive"
+                            onSelect={() => openModal({ kind: "deleteUser", userName: u.name })}
                           >
                             {m.site.database.users.remove.action}
-                          </Button>
-                        </div>
+                          </RowActionsItem>
+                        </RowActions>
                       )}
                     </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{m.site.database.phpmyadmin.heading}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-sm text-muted-foreground">{m.site.database.phpmyadmin.body}</p>
-          <div className="rounded-md border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100">
-            {m.site.database.phpmyadmin.warning}
-          </div>
-          <p className="text-xs text-muted-foreground">{m.site.database.phpmyadmin.importNote}</p>
-          {state.phpMyAdminAvailable ? (
-            <div>
-              <Button type="button" onClick={handleOpenPhpMyAdmin} disabled={pmaBusy}>
-                {pmaBusy ? m.site.database.phpmyadmin.opening : m.site.database.phpmyadmin.open}
-                <span className="sr-only"> {m.site.opensNewTab}</span>
-              </Button>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {m.site.database.phpmyadmin.unavailable}
-            </p>
+      <Panel
+        title={m.site.database.phpmyadmin.heading}
+        actions={
+          state.phpMyAdminAvailable ? (
+            <Button type="button" onClick={handleOpenPhpMyAdmin} disabled={pmaBusy}>
+              <ACTION_ICON.external aria-hidden />
+              {pmaBusy ? m.site.database.phpmyadmin.opening : m.site.database.phpmyadmin.open}
+              <span className="sr-only"> {m.site.opensNewTab}</span>
+            </Button>
+          ) : null
+        }
+      >
+        <div className="space-y-3 px-5 py-4">
+          <p className="text-body text-muted">{m.site.database.phpmyadmin.body}</p>
+          <Alert variant="warning">
+            <AlertDescription>{m.site.database.phpmyadmin.warning}</AlertDescription>
+          </Alert>
+          <p className="text-caption text-muted">{m.site.database.phpmyadmin.importNote}</p>
+          {state.phpMyAdminAvailable ? null : (
+            <p className="text-body text-muted">{m.site.database.phpmyadmin.unavailable}</p>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </Panel>
 
       <Dialog
         open={modal !== null}
@@ -512,7 +550,7 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
           }
         )}
       >
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           {modal?.kind === "addDatabase" ? (
             <>
               <DialogHeader>

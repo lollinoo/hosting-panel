@@ -468,8 +468,8 @@ describe("site databases UI", () => {
     }
 
     const customDbRow = rowMatches.find((r) => r.includes(`${PREFIX}_shop`) && r.includes(formatSize(1_048_576, "en")));
-    expect(customDbRow).toContain("<button");
-    expect(customDbRow).toContain(en.site.database.databases.remove.action);
+    // The delete action is an item of the row's menu, which draws its items only once it is open.
+    expect(customDbRow).toContain(`aria-label="${format(en.site.database.databases.actionsFor, { name: `${PREFIX}_shop` })}"`);
 
     // At 9 custom + 1 primary = 10 total rows, Add button is NOT disabled
     const nineCustom = makeDto({
@@ -500,7 +500,7 @@ describe("site databases UI", () => {
     expect(atLimitHtml).toContain(format(en.site.database.databases.limit, { max: 10 }));
     expect(atLimitHtml).toContain(format(en.site.database.users.limit, { max: 10 }));
     const addDbBtnMatch = atLimitHtml.match(
-      new RegExp(`<button[^>]*>${en.site.database.databases.add}<\\/button>`)
+      new RegExp(`<button[^>]*>(?:<svg[^>]*>.*?</svg>)?${en.site.database.databases.add}<\\/button>`)
     );
     expect(addDbBtnMatch?.[0]).toContain("disabled");
   });
