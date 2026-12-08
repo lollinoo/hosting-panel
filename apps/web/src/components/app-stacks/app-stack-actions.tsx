@@ -34,6 +34,13 @@ type TypedSecret = { parameterKey: string; value: string };
 const SECRET_FIELD = "secrets.";
 
 /** From the detail's `allowedActions`, never from the status shown: a crash shows failed but leaves the stored status the API decides with. */
+/** Whether the Toolbar has a button to draw: an upgrade or a rollback needs its target as well as the permission. */
+export function anyStackAction(actions: readonly AppStackAllowedAction[] | undefined, upgrade: unknown, rollback: unknown): boolean {
+  return (["start", "stop", "restart", "deploy"] as const).some((a) => stackActionEnabled(a, actions)) ||
+    (Boolean(upgrade) && stackActionEnabled("upgrade", actions)) ||
+    (Boolean(rollback) && stackActionEnabled("rollback", actions));
+}
+
 export function stackActionEnabled(action: QueuedAction, actions: readonly AppStackAllowedAction[] | undefined): boolean {
   // No list (an API older than the page): nothing is offered.
   return (actions ?? []).includes(`stack.${action}`);
@@ -104,7 +111,7 @@ export function AppStackActions({
         {label}
       </Button>
     );
-  const anyAction = (["start", "stop", "restart", "deploy", "upgrade", "rollback"] as const).some((a) => stackActionEnabled(a, actions));
+  const anyAction = anyStackAction(actions, upgrade, rollback);
 
   return (
     <div className="space-y-3">

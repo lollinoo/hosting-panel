@@ -4267,4 +4267,35 @@ describe("the menus of an application's tables (page group 11b)", () => {
     const overview = html(await AppStackOverviewPage({ params: Promise.resolve({ stackId: "stk_a1" }) }));
     expect(overview).not.toContain("<h1");
   });
+
+  describe("the status panel body", () => {
+    const status = (h: string) => /<section[^>]*>(.*?)<\/section>/s.exec(h)![1]!;
+    // The panel's body wrapper is the only part with the first-column rule.
+    const BODY = '<div class="[&_tr&gt;:first-child]:pl-5 [&_tr&gt;:last-child]:pr-5">';
+    const body = (h: string) => status(h).split(BODY)[1] ?? "";
+    const stack = (extra: object) => answer({ [UP]: ok({ ...DETAIL, ...extra }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+
+    it("with no action to draw and no release line it has no body at all", async () => {
+      stack({ allowedActions: [], revisionNumber: null, installed: null });
+      const h = await page();
+      expect(status(h)).toContain(en.apps.detail.section.status);
+      expect(status(h)).not.toContain(BODY);
+      expect(status(h)).not.toContain("border-b");
+    });
+
+    it("with only the release line the body starts with it, with no empty block before it", async () => {
+      stack({ allowedActions: [] });
+      const hh = await page(); const b = body(hh);
+      expect(b).toMatch(/^<div class="space-y-3 p-5"><p class="text-body text-muted">/);
+      expect(b).not.toContain("<button");
+    });
+
+    it("with an action the toolbar is the first line of the body, above the release line", async () => {
+      const h = await page();
+      const b = body(h);
+      expect(b).toMatch(/^<div class="space-y-3 p-5"><div class="space-y-3">/);
+      expect(b.indexOf("<button")).toBeGreaterThan(-1);
+      expect(b.indexOf("<button")).toBeLessThan(b.indexOf(format(en.apps.detail.releaseLine, { n: 3 })));
+    });
+  });
 });
