@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { appStackEnqueueTarget, type AppStackStatus } from "@hosting-panel/contracts";
+import type { AppStackStatus } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
@@ -36,43 +37,52 @@ export function AdminAppStackRecreate({
   componentKey,
   csrfToken,
   status,
+  open,
+  onClose,
+  onStarted,
+  keys: parentKeys,
 }: {
   stackId: string;
   componentKey: string;
   csrfToken: string;
-  /** The status the page shows: the button follows the API's own table, so a stopped application is never offered. */
+  /** The status the page shows: the refusals follow the API's own table. */
   status: AppStackStatus;
+  open: boolean;
+  onClose: () => void;
+  /** The operation was accepted. */
+  onStarted: () => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
 }) {
   const m = useMessages();
   const t = m.admin.appStack.recreate;
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
-  const [open, setOpen] = useState(false);
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [started, setStarted] = useState(false);
-  const allowed = appStackEnqueueTarget("stack.recreate_component", status) !== null;
   const inputId = `recreate-key-${componentKey}`;
 
-  function show() {
-    setTyped("");
-    setError(null);
-    setOpen(true);
-  }
+  useEffect(() => {
+    if (open) {
+      setTyped("");
+      setError(null);
+    }
+  }, [open]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!canConfirmRecreate(typed, componentKey, busy)) return;
     setBusy(true);
     setError(null);
-    const sent = await keyedSend(keys.current, csrfToken, "recreate", "POST", `/api/admin/app-stacks/${stackId}/components/${componentKey}/recreate`, {
+    const sent = await keyedSend(keys.current, csrfToken, `recreate:${componentKey}`, "POST", `/api/admin/app-stacks/${stackId}/components/${componentKey}/recreate`, {
       confirmComponentKey: typed,
     });
     setBusy(false);
     if (sent.ok) {
-      setOpen(false);
-      setStarted(true);
+      onClose();
+      onStarted();
       router.refresh();
       return;
     }
@@ -81,24 +91,8 @@ export function AdminAppStackRecreate({
 
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={!allowed}
-        title={allowed ? undefined : t.needsRunning}
-        aria-label={format(t.openAria, { component: componentKey })}
-        onClick={show}
-      >
-        {t.open}
-      </Button>
-      {started && (
-        <span role="status" className="text-xs text-muted-foreground">
-          {t.started}
-        </span>
-      )}
-      <Dialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
-        <DialogContent>
+      <Dialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <form onSubmit={submit} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{format(t.title, { component: componentKey })}</DialogTitle>
@@ -120,7 +114,7 @@ export function AdminAppStackRecreate({
               </Alert>
             )}
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>
+              <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
                 {t.cancel}
               </Button>
               <Button type="submit" variant="destructive" disabled={!canConfirmRecreate(typed, componentKey, busy)}>

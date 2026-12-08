@@ -5,7 +5,11 @@ import type { AppStackComponentLogsDto } from "@hosting-panel/contracts";
 import { zoneName } from "@/components/shared/local-time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Label } from "@/components/ui/label";
+import { LogView } from "@/components/ui/log-view";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Toolbar } from "@/components/ui/toolbar";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { appStackReadRefusalText } from "./app-stack-view";
@@ -75,26 +79,22 @@ export function AppStackLogs({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-end gap-2">
+      <Toolbar className="items-end">
         <div className="space-y-1">
           <Label htmlFor="app-logs-component">{t.component}</Label>
-          <select
-            id="app-logs-component"
-            value={key}
-            onChange={(e) => choose(e.target.value)}
-            className="flex h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-          >
+          <NativeSelect id="app-logs-component" value={key} onChange={(e) => choose(e.target.value)}>
             {componentKeys.map((k) => (
               <option key={k} value={k}>
                 {k}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </div>
         <Button type="button" variant="outline" onClick={load} disabled={loading || !key}>
-          {lines === null ? t.load : t.refresh}
+          <ACTION_ICON.refresh aria-hidden />
+          {lines === null ? t.load : t.reload}
         </Button>
-      </div>
+      </Toolbar>
       <p role="status" className="sr-only">
         {loading ? t.loading : ""}
       </p>
@@ -103,23 +103,29 @@ export function AppStackLogs({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {lines !== null &&
-        (lines.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t.empty}</p>
-        ) : (
-          <>
-            {firstTime && <p className="text-xs text-muted-foreground">{format(t.zone, { zone: zoneName(firstTime, locale) })}</p>}
-            <ol className="max-h-96 space-y-0.5 overflow-auto rounded-md border p-3 font-mono text-xs">
-              {lines.map((l, i) => (
-                <li key={i} className="flex gap-2 whitespace-pre-wrap break-all">
-                  <span>{t.stream[l.stream]}</span>
-                  {l.at && <time dateTime={l.at}>{date.format(new Date(l.at))}</time>}
-                  {l.text}
-                </li>
-              ))}
-            </ol>
-          </>
-        ))}
+      {lines !== null && (
+        <>
+          {firstTime && <p className="text-caption text-muted">{format(t.zone, { zone: zoneName(firstTime, locale) })}</p>}
+          <LogView
+            label={`${t.logsLabel}: ${key}`}
+            title={key}
+            empty={t.empty}
+            lines={lines.map((l) => (
+              <>
+                <span className="text-term-dim">{t.stream[l.stream]}</span>{" "}
+                {l.at && (
+                  <>
+                    <time dateTime={l.at} className="text-term-dim">
+                      {date.format(new Date(l.at))}
+                    </time>{" "}
+                  </>
+                )}
+                {l.text}
+              </>
+            ))}
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AdminAppStackBackupDto, AdminAppStackBackupsDto } from "@hosting-panel/contracts";
 import { LocalTime, useTimeText } from "@/components/shared/local-time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
@@ -15,7 +16,8 @@ import { appStackBackupProblemText, appStackReadRefusalText, appStackRefusalText
 export const ADMIN_BACKUPS_POLL_MS = 3_000;
 export const ADMIN_BACKUPS_POLL_LIMIT_MS = 15 * 60_000;
 
-const muted = "text-sm text-muted-foreground";
+const muted = "text-sm text-muted";
+const padded = "px-5 py-4 text-sm text-muted";
 
 /** An archive is being prepared: the list is read again until it is not. */
 export function adminAppStackBackupsBusy(data: AdminAppStackBackupsDto): boolean {
@@ -55,7 +57,6 @@ export function AdminAppStackBackups({
   const locale = useLocale();
   const keys = useRef<Record<string, string>>({});
   const [data, setData] = useState<AdminAppStackBackupsDto | null>(initial);
-  const [choice, setChoice] = useState<Record<string, string>>({});
   const [sending, setSending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [shownNote, setShownNote] = useState(note);
@@ -97,13 +98,13 @@ export function AdminAppStackBackups({
     };
   }, [busy, slow, base, m]);
 
-  if (data === null) return <p className={muted}>{t.loadError}</p>;
-  if (!data.available) return <p className={muted}>{t.unavailable}</p>;
-  if (data.backups.length === 0) return <p className={muted}>{t.none}</p>;
+  if (data === null) return <p className={padded}>{t.loadError}</p>;
+  if (!data.available) return <p className={padded}>{t.unavailable}</p>;
+  if (data.backups.length === 0) return <p className={padded}>{t.none}</p>;
 
-  async function prepare(backup: AdminAppStackBackupDto) {
+  async function prepare(backup: AdminAppStackBackupDto, targetId: string) {
     if (sending !== null || busy) return;
-    const target = backup.destinations.find((d) => d.targetId === choice[backup.id]) ?? backup.destinations[0]!;
+    const target = backup.destinations.find((d) => d.targetId === targetId) ?? backup.destinations[0]!;
     // Only a backup with more than one copy names the one to read; the key follows what was asked.
     const body = backup.destinations.length > 1 ? { targetId: target.targetId } : {};
     setSending(backup.id);
@@ -122,25 +123,32 @@ export function AdminAppStackBackups({
   const shown = error ?? (shownNote === null ? null : shownNote === "gone" ? t.gone : t.fetchFailed);
 
   return (
-    <div className="space-y-3">
-      <p className={muted}>{t.hint}</p>
-      {shown !== null && (
-        <Alert variant={error === null && shownNote === "gone" ? "warning" : "destructive"} role="alert">
-          <AlertDescription>{shown}</AlertDescription>
-        </Alert>
-      )}
-      {slow && (
-        <Alert variant="warning" role="status">
-          <AlertDescription>{t.slow}</AlertDescription>
-        </Alert>
+    <div>
+      <p className="border-b px-5 py-3 text-caption text-muted">{t.hint}</p>
+      {(shown !== null || slow) && (
+        <div className="space-y-3 border-b p-4">
+          {shown !== null && (
+            <Alert variant={error === null && shownNote === "gone" ? "warning" : "destructive"} role="alert">
+              <AlertDescription>{shown}</AlertDescription>
+            </Alert>
+          )}
+          {slow && (
+            <Alert variant="warning" role="status">
+              <AlertDescription>{t.slow}</AlertDescription>
+            </Alert>
+          )}
+        </div>
       )}
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>{t.colWhen}</TableHead>
+            <TableHead className="text-right">{t.colWhen}</TableHead>
             <TableHead>{t.colKind}</TableHead>
-            <TableHead>{t.colDestination}</TableHead>
+            <TableHead className="hidden sm:table-cell">{t.colDestination}</TableHead>
             <TableHead>{t.colArchive}</TableHead>
+            <TableHead className="w-12 text-right">
+              <span className="sr-only">{t.colActions}</span>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -149,73 +157,50 @@ export function AdminAppStackBackups({
             const archive = b.archive;
             return (
               <TableRow key={b.id}>
-                <TableCell>
+                <TableCell className="text-right tabular-nums">
                   <LocalTime iso={b.startedAt} locale={locale} />
                 </TableCell>
                 <TableCell>{t.kind[b.kind]}</TableCell>
-                <TableCell>{b.destinations.map((d) => d.name).join(", ")}</TableCell>
+                <TableCell className="hidden sm:table-cell">{b.destinations.map((d) => d.name).join(", ")}</TableCell>
                 <TableCell>
-                  <div className="space-y-1.5">
-                    {archive?.status === "preparing" && (
-                      <p className={muted} role="status">
-                        {t.preparing}
-                      </p>
-                    )}
-                    {archive?.status === "ready" && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={`${base}/${encodeURIComponent(b.id)}/download`}
-                          download
-                          className={buttonVariants({ variant: "outline", size: "sm" })}
-                          aria-label={format(t.fetchAria, { date })}
-                        >
+                  {archive?.status === "preparing" && (
+                    <p className={muted} role="status">
+                      {t.preparing}
+                    </p>
+                  )}
+                  {archive?.status === "ready" && archive.readyUntil !== null && (
+                    <span className="text-caption text-muted">{format(t.readyUntil, { time: timeText(archive.readyUntil) })}</span>
+                  )}
+                  {archive?.status === "failed" && (
+                    <p className="text-caption text-destructive">
+                      {format(t.failed, { reason: archive.problem === "no_space" ? t.noSpace : appStackBackupProblemText(m, archive.problem) })}
+                    </p>
+                  )}
+                </TableCell>
+                <TableCell className="w-12 text-right">
+                  {archive?.status !== "preparing" && (
+                    <RowActions label={format(t.actionsFor, { date })}>
+                      {archive?.status === "ready" ? (
+                        // The route answers with an attachment: a navigation, not a client-side link.
+                        <RowActionsItem icon={ACTION_ICON.download} onSelect={() => window.location.assign(`${base}/${encodeURIComponent(b.id)}/download`)}>
                           {t.fetch}
-                        </a>
-                        {archive.readyUntil !== null && <span className="text-xs text-muted-foreground">{format(t.readyUntil, { time: timeText(archive.readyUntil) })}</span>}
-                      </div>
-                    )}
-                    {archive?.status === "failed" && (
-                      <p className="text-xs text-destructive">
-                        {format(t.failed, { reason: archive.problem === "no_space" ? t.noSpace : appStackBackupProblemText(m, archive.problem) })}
-                      </p>
-                    )}
-                    {archive?.status !== "preparing" && archive?.status !== "ready" && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        {b.destinations.length > 1 && (
-                          <select
-                            aria-label={t.copy}
-                            className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-                            disabled={sending !== null}
-                            value={choice[b.id] ?? b.destinations[0]!.targetId}
-                            onChange={(e) => setChoice((prev) => ({ ...prev, [b.id]: e.target.value }))}
-                          >
-                            {b.destinations.map((d) => (
-                              <option key={d.targetId} value={d.targetId}>
-                                {d.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={sending !== null || busy}
-                          aria-label={format(t.prepareAria, { date })}
-                          onClick={() => void prepare(b)}
-                        >
-                          {t.prepare}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
+                        </RowActionsItem>
+                      ) : (
+                        b.destinations.map((d) => (
+                          <RowActionsItem key={d.targetId} icon={ACTION_ICON.download} disabled={sending !== null || busy} onSelect={() => void prepare(b, d.targetId)}>
+                            {b.destinations.length > 1 ? format(t.prepareFrom, { name: d.name }) : t.prepare}
+                          </RowActionsItem>
+                        ))
+                      )}
+                    </RowActions>
+                  )}
                 </TableCell>
               </TableRow>
             );
           })}
         </TableBody>
       </Table>
-      {data.backups.length > 1 && <p className={muted}>{t.onlyOne}</p>}
+      {data.backups.length > 1 && <p className="border-t px-5 py-3 text-caption text-muted">{t.onlyOne}</p>}
     </div>
   );
 }

@@ -6,13 +6,18 @@ import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminAppStacks, fetchServerAdminSites, fetchServerMe } from "@/lib/server-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { PageHeader } from "@/components/ui/page-header";
+import { Panel } from "@/components/ui/panel";
+import { pageTitle } from "@/lib/page-title";
 import { CertificateAlerts } from "@/components/admin/certificate-alerts";
 import { CustomerSiteLimits } from "@/components/admin/customer-site-limits";
 import { SitesTable } from "@/components/admin/sites-table";
 import { CreateSiteForCustomerDialog } from "@/components/admin/create-site-for-customer-dialog";
 
 export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => pageTitle((m) => m.admin.sites.title);
 
 export default async function AdminSitesPage({ searchParams }: { searchParams: Promise<{ support?: string; olderSettings?: string }> }) {
   const session = await getServerSession();
@@ -27,13 +32,11 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-        </div>
-        {list && <CreateSiteForCustomerDialog customers={list.customers} csrfToken={session.csrfToken} />}
-      </div>
+      <PageHeader
+        title={t.title}
+        subtitle={t.subtitle}
+        actions={list ? <CreateSiteForCustomerDialog customers={list.customers} csrfToken={session.csrfToken} /> : null}
+      />
       {support === "ended" && (
         <Alert role="status">
           <AlertDescription>{t.support.ended}</AlertDescription>
@@ -46,27 +49,34 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
           <AlertDescription>{t.stacksLoadError}</AlertDescription>
         </Alert>
       )}
-      {list && stacksOn && (
-        <div className="flex flex-wrap items-center gap-3">
-          <Button asChild size="sm" variant={olderOnly ? "default" : "outline"}>
-            <Link href={olderOnly ? "/admin/sites" : "/admin/sites?olderSettings=true"}>{olderOnly ? t.olderFilterOn : t.olderFilterOff}</Link>
-          </Button>
-          {olderOnly && <p className="text-sm text-muted-foreground">{t.olderFilterNote}</p>}
-        </div>
-      )}
-      {/* Under the filter the table is the list of applications: when it could not be read, the alert above says so and an empty table would say none runs older settings. */}
-      {list && olderOnly && stacksFailed ? null : list ? (
-        <Card>
-          <CardContent className="pt-6">
-            <SitesTable
-              sites={olderOnly ? [] : list.sites}
-              stacks={stacks?.ok ? stacks.data.stacks : []}
-              customers={list.customers}
-              csrfToken={session.csrfToken}
-              olderOnly={olderOnly}
-            />
-          </CardContent>
-        </Card>
+      {/* Under the filter the table is the list of applications: when it could not be read, the alert above says so and an empty table would say none runs older settings; the way back stays. */}
+      {list ? (
+        <Panel
+          title={t.listTitle}
+          actions={
+            stacksOn ? (
+              <Button asChild variant={olderOnly ? "default" : "outline"}>
+                <Link href={olderOnly ? "/admin/sites" : "/admin/sites?olderSettings=true"}>
+                  <ACTION_ICON.filter aria-hidden />
+                  {olderOnly ? t.olderFilterOn : t.olderFilterOff}
+                </Link>
+              </Button>
+            ) : undefined
+          }
+        >
+          {olderOnly && stacksFailed ? null : (
+            <>
+              {olderOnly && <p className="border-b px-5 py-3 text-caption text-muted">{t.olderFilterNote}</p>}
+              <SitesTable
+                sites={olderOnly ? [] : list.sites}
+                stacks={stacks?.ok ? stacks.data.stacks : []}
+                customers={list.customers}
+                csrfToken={session.csrfToken}
+                olderOnly={olderOnly}
+              />
+            </>
+          )}
+        </Panel>
       ) : (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{t.loadError}</AlertDescription>
