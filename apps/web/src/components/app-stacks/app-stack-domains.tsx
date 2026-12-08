@@ -16,7 +16,13 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge, Tag } from "@/components/ui/badge";
 import type { Tone } from "@/components/ui/status-pill";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -187,7 +193,7 @@ export function AppStackDomains({
   // The site is closed to visitors while every address is behind its password: whoever can open the options is told how to end it.
   const closed = mustProtect && canUpdate && rows.some((d) => !d.removing && d.protection !== null);
 
-  if (initial === null && rows.length === 0) return <p className="text-sm text-muted-foreground">{m.apps.detail.sectionError}</p>;
+  if (initial === null && rows.length === 0) return <Panel title={m.apps.detail.section.domains}><p className="px-5 py-4 text-body text-muted">{m.apps.detail.sectionError}</p></Panel>;
 
   /** The answer of the API, or null when it refused (the refusal is shown). */
   async function send(
@@ -311,132 +317,45 @@ export function AppStackDomains({
     setRemoving(null);
   }
 
+  const title = m.apps.detail.section.domains;
+  const visible = rows.length > 0;
+  const External = ACTION_ICON.external;
   return (
-    <div className="space-y-3">
-      {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t.none}</p>
-      ) : (
-        <ul className="divide-y rounded-md border text-sm">
-          {rows.map((d) => (
-            <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-              <div className="space-y-1">
-                <p className="font-medium">{d.hostname}</p>
-                {d.removing && <p className="text-muted-foreground">{t.removingHint}</p>}
-                {ingress.length > 1 && <p className="text-muted-foreground">{targetText(d.componentKey, d.port)}</p>}
-                {d.redirectToDomainId !== null && (
-                  <p className="text-muted-foreground">
-                    {format(t.options.summary.redirect, { hostname: rows.find((r) => r.id === d.redirectToDomainId)?.hostname ?? "" })}
-                  </p>
-                )}
-                {d.removing ? (
-                  <Badge variant="busy">{t.removing}</Badge>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {readsAddress && d.isPrimary && <Tag>{t.primary.badge}</Tag>}
-                    <Badge variant={DOMAIN_STATUS_TONE[d.status]}>{t.status[d.status]}</Badge>
-                    <Badge variant={CERTIFICATE_STATUS_TONE[d.certificateStatus]}>{t.certificate[d.certificateStatus]}</Badge>
-                    {d.protection !== null && <Tag>{t.options.summary.protected}</Tag>}
-                    {d.pathRoutes.length > 0 && <Tag>{format(t.options.summary.paths, { n: d.pathRoutes.length })}</Tag>}
-                    {pending && (d.redirectToDomainId !== null || d.protection !== null || d.pathRoutes.length > 0) && (
-                      <Badge variant="busy">{t.options.summary.pending}</Badge>
-                    )}
-                    {d.certificateStatus === "active" && d.certificateExpiresAt && (
-                      <time dateTime={d.certificateExpiresAt} className="text-muted-foreground">
-                        {format(t.expires, { date: date.format(new Date(d.certificateExpiresAt)) })}
-                      </time>
-                    )}
-                  </div>
-                )}
-                {!d.removing && d.certificateStatus !== "active" && httpAddresses.includes(d.hostname) && (
-                  <p className="text-muted-foreground">{t.temporaryHttp}</p>
-                )}
-                {!d.removing && d.certificateStatus === "failed" && (
-                  <p className="text-muted-foreground">{certificateFailure(d.certificateProblem)}</p>
-                )}
-              </div>
-              {!d.removing && (
-                <div className="flex flex-wrap gap-2">
-                  {canUpdate && readsAddress && !startFirst && !d.isPrimary && d.redirectToDomainId === null && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      aria-label={format(t.primary.makeNamed, { hostname: d.hostname })}
-                      onClick={() => setMaking(d.id)}
-                    >
-                      {t.primary.make}
-                    </Button>
-                  )}
-                  {canUpdate && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      aria-label={format(t.options.title, { hostname: d.hostname })}
-                      onClick={() => open(d.id)}
-                    >
-                      {t.options.open}
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    aria-label={format(t.checkNamed, { hostname: d.hostname })}
-                    onClick={() => check(d.id)}
-                  >
-                    {t.check}
-                  </Button>
-                  {canUpdate && !(startFirst && d.isPrimary) && (
-                    <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(d.id)}>
-                      {t.remove}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+    <Panel title={title}>
+      <div className="space-y-3 border-b px-5 py-4">
       {canUpdate && ingress.length > 0 && !(startFirst && firstMain) && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
-        <form onSubmit={add} className="flex flex-wrap items-end gap-2">
-          <div className="min-w-64 flex-1 space-y-1">
-            <Label htmlFor="app-domain-hostname">{m.apps.list.col.address}</Label>
-            <Input
-              id="app-domain-hostname"
-              value={hostname}
-              onChange={(e) => setHostname(e.target.value)}
-              inputMode="url"
-              autoComplete="off"
-              readOnly={busy}
-              aria-describedby={firstMain ? "app-domain-hint app-domain-first-main" : "app-domain-hint"}
-            />
-          </div>
-          {ingress.length > 1 && (
-            <div className="space-y-1">
-              <Label htmlFor="app-domain-target">{m.apps.wizard.targetLabel}</Label>
-              <select
-                id="app-domain-target"
-                value={target}
-                onChange={(e) => setTarget(Number(e.target.value))}
-                className="flex h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-              >
-                {ingress.map((to, i) => (
-                  <option key={i} value={i}>
-                    {targetText(to.componentKey, to.port)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          <Button type="submit" disabled={busy || hostname.trim() === ""}>
-            {t.add}
-          </Button>
+        <form onSubmit={add} className="space-y-3">
+          <FieldRow columns={ingress.length > 1 ? "minmax(0,1fr) minmax(0,14rem) auto" : "minmax(0,1fr) auto"}>
+            <FieldRowField label={m.apps.list.col.address} htmlFor="app-domain-hostname">
+              <Input
+                id="app-domain-hostname"
+                value={hostname}
+                onChange={(e) => setHostname(e.target.value)}
+                inputMode="url"
+                autoComplete="off"
+                readOnly={busy}
+                aria-describedby={firstMain ? "app-domain-hint app-domain-first-main" : "app-domain-hint"}
+              />
+            </FieldRowField>
+            {ingress.length > 1 && (
+              <FieldRowField label={m.apps.wizard.targetLabel} htmlFor="app-domain-target">
+                <NativeSelect id="app-domain-target" value={target} onChange={(e) => setTarget(Number(e.target.value))}>
+                  {ingress.map((to, i) => (
+                    <option key={i} value={i}>
+                      {targetText(to.componentKey, to.port)}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </FieldRowField>
+            )}
+            <FieldRowActions>
+              <Button type="submit" disabled={busy || hostname.trim() === ""}>
+                {t.add}
+              </Button>
+            </FieldRowActions>
+          </FieldRow>
           {firstRunInBrowser && (
-            <div className="w-full basis-full space-y-2 rounded-md border p-3">
+            <div className="space-y-2 rounded-md border p-3">
               <div className="flex items-center gap-2">
                 <input
                   id="app-domain-add-protect"
@@ -448,7 +367,7 @@ export function AppStackDomains({
                 />
                 <Label htmlFor="app-domain-add-protect">{t.options.protect}</Label>
               </div>
-              <p id="app-domain-add-protect-note" className="text-sm text-muted-foreground">
+              <p id="app-domain-add-protect-note" className="text-body text-muted">
                 {mustProtect ? t.firstRun.why : t.options.protectHint}
               </p>
               {protecting && (
@@ -480,7 +399,7 @@ export function AppStackDomains({
                       aria-invalid={invalid === "password" || undefined}
                       aria-describedby={`app-domain-add-password-note${invalid === "password" ? " app-domain-add-problem" : ""}`}
                     />
-                    <p id="app-domain-add-password-note" className="text-sm text-muted-foreground">
+                    <p id="app-domain-add-password-note" className="text-body text-muted">
                       {t.options.passwordNew}
                     </p>
                     <RoutePasswordSuggest
@@ -494,7 +413,7 @@ export function AppStackDomains({
                       }}
                     />
                   </div>
-                  <p role="status" className="text-sm font-medium sm:col-span-2">
+                  <p role="status" className="text-body font-medium sm:col-span-2">
                     {t.options.insecure}
                   </p>
                 </div>
@@ -504,21 +423,21 @@ export function AppStackDomains({
         </form>
       )}
       {closed && (
-        <p role="status" className="text-sm font-medium">
+        <p role="status" className="text-body font-medium">
           {format(t.firstRun.afterSetup, { options: t.options.open, protect: t.options.protect })}
         </p>
       )}
-      <p id="app-domain-hint" className="text-sm text-muted-foreground">
+      <p id="app-domain-hint" className="text-body text-muted">
         {t.hint}
       </p>
-      {readsAddress && <p className="text-sm text-muted-foreground">{startFirst ? t.primary.startFirst : t.primary.hint}</p>}
+      {readsAddress && <p className="text-body text-muted">{startFirst ? t.primary.startFirst : t.primary.hint}</p>}
       {firstMain && canUpdate && ingress.length > 0 && !startFirst && (
-        <p id="app-domain-first-main" className="text-sm text-muted-foreground">
+        <p id="app-domain-first-main" className="text-body text-muted">
           {t.primary.addFirst}
         </p>
       )}
       {notice && (
-        <p role="status" className="text-sm">
+        <p role="status" className="text-body">
           {notice}
         </p>
       )}
@@ -526,6 +445,117 @@ export function AppStackDomains({
         <Alert id="app-domain-add-problem" variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
+      )}
+      </div>
+      {!visible ? (
+        <p className="px-5 py-4 text-body text-muted">{t.none}</p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t.colAddress}</TableHead>
+              <TableHead>{t.colState}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{t.colExpires}</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.colActions}</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((d) => {
+              const canMakeMain = canUpdate && readsAddress && !startFirst && !d.isPrimary && d.redirectToDomainId === null;
+              const canRemove = canUpdate && !(startFirst && d.isPrimary);
+              return (
+                <TableRow key={d.id}>
+                  <TableCell>
+                    <div className="space-y-1">
+                      <p className="font-medium">
+                        {d.removing ? (
+                          d.hostname
+                        ) : (
+                          <a
+                            href={`${httpAddresses.includes(d.hostname) ? "http" : "https"}://${d.hostname}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 hover:underline"
+                          >
+                            {d.hostname}
+                            <External aria-hidden className="size-3.5 text-muted-2" />
+                            <span className="sr-only"> {m.site.opensNewTab}</span>
+                          </a>
+                        )}
+                      </p>
+                      {d.removing && <p className="text-muted">{t.removingHint}</p>}
+                      {ingress.length > 1 && <p className="text-muted">{targetText(d.componentKey, d.port)}</p>}
+                      {d.redirectToDomainId !== null && (
+                        <p className="text-muted">
+                          {format(t.options.summary.redirect, { hostname: rows.find((r) => r.id === d.redirectToDomainId)?.hostname ?? "" })}
+                        </p>
+                      )}
+                      {!d.removing && d.certificateStatus !== "active" && httpAddresses.includes(d.hostname) && <p className="text-muted">{t.temporaryHttp}</p>}
+                      {!d.removing && d.certificateStatus === "failed" && <p className="text-muted">{certificateFailure(d.certificateProblem)}</p>}
+                      {!d.removing && d.certificateStatus === "active" && d.certificateExpiresAt && (
+                        <p className="text-muted tabular-nums sm:hidden">
+                          <time dateTime={d.certificateExpiresAt} suppressHydrationWarning>
+                            {format(t.expires, { date: date.format(new Date(d.certificateExpiresAt)) })}
+                          </time>
+                        </p>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    {d.removing ? (
+                      <Badge variant="busy">{t.removing}</Badge>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {readsAddress && d.isPrimary && <Tag>{t.primary.badge}</Tag>}
+                        <Badge variant={DOMAIN_STATUS_TONE[d.status]}>{t.status[d.status]}</Badge>
+                        <Badge variant={CERTIFICATE_STATUS_TONE[d.certificateStatus]}>{t.certificate[d.certificateStatus]}</Badge>
+                        {d.protection !== null && <Tag>{t.options.summary.protected}</Tag>}
+                        {d.pathRoutes.length > 0 && <Tag>{format(t.options.summary.paths, { n: d.pathRoutes.length })}</Tag>}
+                        {pending && (d.redirectToDomainId !== null || d.protection !== null || d.pathRoutes.length > 0) && (
+                          <Badge variant="busy">{t.options.summary.pending}</Badge>
+                        )}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
+                    {!d.removing && d.certificateStatus === "active" && d.certificateExpiresAt && (
+                      <time dateTime={d.certificateExpiresAt} className="text-muted" suppressHydrationWarning>
+                        {format(t.expires, { date: date.format(new Date(d.certificateExpiresAt)) })}
+                      </time>
+                    )}
+                  </TableCell>
+                  <TableCell className="w-12 text-right">
+                    {!d.removing && (
+                      <RowActions label={format(t.actionsFor, { hostname: d.hostname })}>
+                        {canMakeMain && (
+                          <RowActionsItem icon={ACTION_ICON.apply} disabled={busy} onSelect={() => setMaking(d.id)}>
+                            {t.primary.make}
+                          </RowActionsItem>
+                        )}
+                        {canUpdate && (
+                          <RowActionsItem icon={ACTION_ICON.edit} disabled={busy} onSelect={() => open(d.id)}>
+                            {t.options.open}
+                          </RowActionsItem>
+                        )}
+                        <RowActionsItem icon={ACTION_ICON.refresh} disabled={busy} onSelect={() => check(d.id)}>
+                          {t.check}
+                        </RowActionsItem>
+                        {canRemove && <RowActionsSeparator />}
+                        {canRemove && (
+                          <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" disabled={busy} onSelect={() => setRemoving(d.id)}>
+                            {t.remove}
+                          </RowActionsItem>
+                        )}
+                      </RowActions>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
       )}
       {canUpdate && edited && (
         <AppStackDomainOptions
@@ -541,12 +571,12 @@ export function AppStackDomains({
       )}
       {canUpdate && (
         <Dialog open={confirming !== undefined} onOpenChange={(o) => !o && !busy && setRemoving(null)}>
-          <DialogContent>
+          <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
             <DialogHeader>
               <DialogTitle>{t.removeTitle}</DialogTitle>
               <DialogDescription>{format(t.removeBody, { hostname: confirming?.hostname ?? "" })}</DialogDescription>
             </DialogHeader>
-            {readsAddress && confirming?.isPrimary && <p className="text-sm">{t.primary.removeWarning}</p>}
+            {readsAddress && confirming?.isPrimary && <p className="text-body">{t.primary.removeWarning}</p>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>
                 {m.apps.actions.cancel}
@@ -560,7 +590,7 @@ export function AppStackDomains({
       )}
       {canUpdate && readsAddress && (
         <Dialog open={choosing !== undefined} onOpenChange={(o) => !o && !busy && setMaking(null)}>
-          <DialogContent>
+          <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
             <DialogHeader>
               <DialogTitle>{t.primary.makeTitle}</DialogTitle>
               <DialogDescription>{format(t.primary.makeBody, { hostname: choosing?.hostname ?? "" })}</DialogDescription>
@@ -576,6 +606,6 @@ export function AppStackDomains({
           </DialogContent>
         </Dialog>
       )}
-    </div>
+    </Panel>
   );
 }

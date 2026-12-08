@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { isTerminalOperationStatus, type OperationDto } from "@hosting-panel/contracts";
 import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Panel } from "@/components/ui/panel";
 import { useMessages } from "@/i18n/provider";
 
 export const APP_STACK_POLL_MS = 2_000;
@@ -110,25 +110,22 @@ export function AppStackProgress({
   const long = (kind === "backup" || kind === "restore") && outcome === "polling";
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{Object.hasOwn(titles, kind) ? titles[kind] : t.title.deploy}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <ol className="space-y-2 text-sm" aria-live="polite">
+    <Panel title={Object.hasOwn(titles, kind) ? titles[kind] : t.title.deploy}>
+      <div className="space-y-3 px-5 py-4">
+        <ol className="space-y-2 text-body" aria-live="polite">
           {operation?.steps.map((s) => {
             const Icon = s.status === "succeeded" ? CheckCircle2 : s.status === "failed" ? XCircle : s.status === "running" ? Loader2 : Circle;
             return (
               <li key={s.id} className="flex items-center gap-2" aria-current={s.status === "running" ? "step" : undefined}>
-                <Icon aria-hidden className={`h-4 w-4 ${s.status === "running" ? "animate-spin" : ""}`} />
+                <Icon aria-hidden className={`size-4 ${s.status === "running" ? "animate-spin" : ""}`} />
                 <span>{isTask ? m.apps.tasks.step : Object.hasOwn(steps, s.key) ? steps[s.key] : steps.settle}</span>
-                <span className="text-muted-foreground">{m.apps.stepStatus[s.status]}</span>
+                <span className="text-muted">{m.apps.stepStatus[s.status]}</span>
               </li>
             );
           })}
         </ol>
         {status === "succeeded" && (
-          <p role="status" className="text-sm">
+          <p role="status" className="text-body">
             {t.succeeded}
           </p>
         )}
@@ -138,7 +135,7 @@ export function AppStackProgress({
           </Alert>
         )}
         {(status === "failed" || status === "cancelled") && tasksHref && failed === (isTask ? t.taskFailed : t.failed) && (
-          <p className="text-sm">
+          <p className="text-body">
             <Link href={tasksHref} className="underline">
               {t.openTasks}
             </Link>
@@ -149,25 +146,25 @@ export function AppStackProgress({
             <AlertDescription>{t.unknown}</AlertDescription>
           </Alert>
         )}
-        {long && <p className="text-xs text-muted-foreground">{t.longNote}</p>}
+        {long && <p className="text-caption text-muted">{t.longNote}</p>}
         {pollError && outcome === "polling" && (
-          <p role="status" className="text-xs text-muted-foreground">
+          <p role="status" className="text-caption text-muted">
             {t.pollError}
           </p>
         )}
         {outcome === "slow" && (
-          <p role="status" className="text-sm">
+          <p role="status" className="text-body">
             {t.slow}
           </p>
         )}
         {outcome === "signedOut" && (
-          <p role="status" className="text-sm">
+          <p role="status" className="text-body">
             <Link href="/login" className="underline">
               {t.signedOut}
             </Link>
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }

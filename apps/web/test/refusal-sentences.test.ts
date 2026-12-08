@@ -643,7 +643,7 @@ describe("an application read after the session ended says to sign in (#312)", (
       { orgId: "o1", stackId: "s1", csrfToken: "csrf", initial: [TASK], run: { allowed: true, reason: null }, canControl: false } as never,
       m,
     );
-    await press(button(tree, m.apps.tasks.runs.show));
+    await (menuItem(tree, m.apps.tasks.runs.show)!.props.onSelect as () => Promise<void>)();
     return sets;
   };
   const readers = [

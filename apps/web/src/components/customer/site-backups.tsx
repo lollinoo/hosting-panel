@@ -298,7 +298,7 @@ export function SiteBackups({
         }
       >
         <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
-          {hasReadyArchive ? <p>{t.download.onlyOne}</p> : null}
+          {hasReadyArchive ? <p id="site-backup-only-one">{t.download.onlyOne}</p> : null}
           <p>{format(t.backupNowHint, { kept: data.manualKept })}</p>
           {isBackupRunning ? (
             <p role="status">{t.running}</p>
@@ -442,6 +442,7 @@ export function SiteBackups({
                               <RowActionsItem
                                 icon={ACTION_ICON.download}
                                 disabled={submitting}
+                                aria-describedby={hasReadyArchive ? "site-backup-only-one" : undefined}
                                 onSelect={() => void handlePrepareDownload(row)}
                               >
                                 {t.download.prepare}

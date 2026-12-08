@@ -2,6 +2,7 @@ import { AppStackOperation } from "@/components/app-stacks/app-stack-operation";
 import { appPages } from "@/components/app-stacks/app-pages";
 import { StackStatusBadge } from "@/components/app-stacks/app-stack-status";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { loadStack } from "./stack-read";
 
 export default async function AppStackLayout({ children, params }: { children: React.ReactNode; params: Promise<{ stackId: string }> }) {
@@ -19,12 +20,7 @@ export default async function AppStackLayout({ children, params }: { children: R
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 id="app-title" className="text-2xl font-semibold tracking-tight">
-          {s.name}
-        </h1>
-        <StackStatusBadge status={s.status} stale={stale} m={m} />
-      </div>
+      <PageHeader title={s.name} status={<StackStatusBadge status={s.status} stale={stale} m={m} />} />
       {/* The state alerts explain why an action is refused, and the actions are on several pages: they are told on every page. */}
       {/* «To be verified» is an operation in doubt only when the stored status says so; otherwise a reading went stale. */}
       {s.outcomeUnknown ? (
