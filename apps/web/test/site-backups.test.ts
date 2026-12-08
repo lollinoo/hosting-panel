@@ -2037,6 +2037,15 @@ describe("SiteBackups restore and download (C1)", () => {
     expect(described[1]![en.site.backups.download.prepare]).toBe("site-backup-only-one");
     expect(described[0]).toEqual({});
     expect(readyHtml).toContain('id="site-backup-only-one"');
+    // With no ready archive there is no "only one" line, so no item points at one and the id is not drawn.
+    const noReady = {
+      basePath,
+      initial: makeBackupsDto({ backups: [makeBackupRow({ id: "bak_a", archive: null }), makeBackupRow({ id: "bak_b", archive: null })] }),
+      csrfToken: "csrf",
+      siteName: "Demo",
+    };
+    expect(siteBackupDescribedBy(noReady, en)).toEqual([{}, {}]);
+    expect(renderWithLocale("en", createElement(SiteBackups, noReady))).not.toContain('id="site-backup-only-one"');
     expect(backupDownloadHref("/b", "bak_ready")).toBe("/b/bak_ready/download");
 
     // A ready archive is judged by the server (it drops an expired one from the list); the browser's clock does not
