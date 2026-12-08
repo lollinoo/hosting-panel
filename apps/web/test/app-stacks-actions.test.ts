@@ -115,6 +115,8 @@ const ROLLBACK = { revisionId: "srev_a1", revisionNumber: 1, templateVersionNumb
 const acceptedFrom = (status: AppStackStatus): AppStackAllowedAction[] =>
   APP_STACK_ALLOWED_ACTION_KINDS.filter((k) => k !== "stack.backup" && k !== "stack.restore" && appStackEnqueueTarget(k, status) !== null);
 const actionProps = (status: AppStackStatus, over: Record<string, unknown> = {}) => ({
+  title: "Status",
+  description: "Notes, version 2",
   orgId: ORG,
   stackId: "stk_a1",
   csrfToken: "csrf",
@@ -214,6 +216,23 @@ describe("stackActionEnabled", () => {
     expect(els(out).filter((e) => e.type === Button).map(textOf)).toEqual(
       ["restart", "stop", "reinstall"].map((k) => en.apps.actions[k as "stop"]),
     );
+  });
+});
+
+describe("AppStackActions live region", () => {
+  it("keeps the notice and the error drawn once the refresh leaves no action to offer", () => {
+    const notice = html(callHooks(AppStackActions, actionProps("running", { actions: [] }), en, { 1: en.apps.actions.accepted }).out);
+    expect(notice).toContain(en.apps.actions.accepted);
+    expect(notice).toContain('aria-live="polite"');
+    expect(notice).not.toContain("<button");
+    const refused = html(callHooks(AppStackActions, actionProps("running", { actions: [] }), en, { 2: en.apps.reasons.plan_changed }).out);
+    expect(refused).toContain('role="alert"');
+  });
+
+  it("draws no body when there is no action, no line, no notice and no error", () => {
+    const h = html(callHooks(AppStackActions, actionProps("running", { actions: [] })).out);
+    expect(h).not.toContain("p-5");
+    expect(h).not.toContain("aria-live");
   });
 });
 

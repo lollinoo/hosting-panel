@@ -600,6 +600,8 @@ describe("A19: upgrade and rollback", () => {
     dataRisk: true,
   };
   const actionProps = (status: AppStackDetailDto["status"]) => ({
+    title: "Status",
+    description: "Notes, version 2",
     orgId: ORG,
     stackId: "stk_web",
     csrfToken: "csrf",

@@ -4286,14 +4286,16 @@ describe("the menus of an application's tables (page group 11b)", () => {
     it("with only the release line the body starts with it, with no empty block before it", async () => {
       stack({ allowedActions: [] });
       const hh = await page(); const b = body(hh);
-      expect(b).toMatch(/^<div class="space-y-3 p-5"><p class="text-body text-muted">/);
+      expect(b).toMatch(/^<div class="p-5 [^"]*"><p class="text-body text-muted">/);
       expect(b).not.toContain("<button");
+      // the live region follows the line with its own margin, which collapses while it is empty
+      expect(b).toContain('<div aria-live="polite" class="mt-3 empty:mt-0"></div>');
     });
 
     it("with an action the toolbar is the first line of the body, above the release line", async () => {
       const h = await page();
       const b = body(h);
-      expect(b).toMatch(/^<div class="space-y-3 p-5"><div class="space-y-3">/);
+      expect(b).toMatch(/^<div class="p-5 [^"]*"><div class="flex flex-wrap items-center gap-2">/);
       expect(b.indexOf("<button")).toBeGreaterThan(-1);
       expect(b.indexOf("<button")).toBeLessThan(b.indexOf(format(en.apps.detail.releaseLine, { n: 3 })));
     });

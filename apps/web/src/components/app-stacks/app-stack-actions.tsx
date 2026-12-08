@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Children, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   APP_STACK_PROCESS_MARK_PATTERN,
@@ -18,6 +18,7 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Panel } from "@/components/ui/panel";
 import { Toolbar } from "@/components/ui/toolbar";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
@@ -33,7 +34,6 @@ type PlanTarget = { templateVersionId: string } | { revisionId: string };
 type TypedSecret = { parameterKey: string; value: string };
 const SECRET_FIELD = "secrets.";
 
-/** From the detail's `allowedActions`, never from the status shown: a crash shows failed but leaves the stored status the API decides with. */
 /** Whether the Toolbar has a button to draw: an upgrade or a rollback needs its target as well as the permission. */
 export function anyStackAction(actions: readonly AppStackAllowedAction[] | undefined, upgrade: unknown, rollback: unknown): boolean {
   return (["start", "stop", "restart", "deploy"] as const).some((a) => stackActionEnabled(a, actions)) ||
@@ -41,6 +41,7 @@ export function anyStackAction(actions: readonly AppStackAllowedAction[] | undef
     (Boolean(rollback) && stackActionEnabled("rollback", actions));
 }
 
+/** From the detail's `allowedActions`, never from the status shown: a crash shows failed but leaves the stored status the API decides with. */
 export function stackActionEnabled(action: QueuedAction, actions: readonly AppStackAllowedAction[] | undefined): boolean {
   // No list (an API older than the page): nothing is offered.
   return (actions ?? []).includes(`stack.${action}`);
@@ -54,7 +55,15 @@ export function AppStackActions({
   actions,
   upgrade,
   rollback,
+  title,
+  description,
+  children,
 }: {
+  /** The Status panel is drawn here, so the live region stays mounted while the actions come and go. */
+  title: string;
+  description: string;
+  /** What the panel says about the release, under the toolbar. */
+  children?: ReactNode;
   orgId: string;
   stackId: string;
   csrfToken: string;
@@ -113,30 +122,40 @@ export function AppStackActions({
     );
   const anyAction = anyStackAction(actions, upgrade, rollback);
 
+  // The body is drawn only when something is in it, so a panel with nothing to show is its header alone; the body stays
+  // mounted while a notice or an error is shown, even after the action that sent it is gone.
+  const hasBody = anyAction || notice !== null || error !== null || Children.toArray(children).length > 0;
   return (
-    <div className="space-y-3">
-      {anyAction && (
-      <Toolbar>
-        {button("start", t.start, ACTION_ICON.start, () => run("start", {}))}
-        {button("restart", t.restart, ACTION_ICON.restart, () => run("restart", {}))}
-        {button("stop", t.stop, ACTION_ICON.stop, () => setStopping(true))}
-        {button("deploy", status === "draft" ? t.install : t.reinstall, ACTION_ICON.update, () => run("deploy", {}))}
-        {upgrade && button("upgrade", format(m.apps.upgrade.open, { n: upgrade.versionNumber }), ACTION_ICON.update, () => setPlan("upgrade"))}
-        {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), ACTION_ICON.rollback, () => setPlan("rollback"))}
-      </Toolbar>
-      )}
-      <div aria-live="polite">
-        {notice && (
-          <p role="status" className="text-body">
-            {notice}
-          </p>
-        )}
-        {error && (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-      </div>
+    <>
+      <Panel title={title} description={description}>
+        {hasBody ? (
+          <div className="p-5 [&>:not(:empty)~:not(:empty)]:mt-3">
+            {anyAction && (
+              <Toolbar>
+                {button("start", t.start, ACTION_ICON.start, () => run("start", {}))}
+                {button("restart", t.restart, ACTION_ICON.restart, () => run("restart", {}))}
+                {button("stop", t.stop, ACTION_ICON.stop, () => setStopping(true))}
+                {button("deploy", status === "draft" ? t.install : t.reinstall, ACTION_ICON.update, () => run("deploy", {}))}
+                {upgrade && button("upgrade", format(m.apps.upgrade.open, { n: upgrade.versionNumber }), ACTION_ICON.update, () => setPlan("upgrade"))}
+                {rollback && button("rollback", format(m.apps.rollback.open, { n: rollback.templateVersionNumber }), ACTION_ICON.rollback, () => setPlan("rollback"))}
+              </Toolbar>
+            )}
+            {children}
+        <div aria-live="polite" className="mt-3 empty:mt-0">
+          {notice && (
+            <p role="status" className="text-body">
+              {notice}
+            </p>
+          )}
+          {error && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+          </div>
+        ) : null}
+      </Panel>
       <Dialog open={stopping} onOpenChange={(o) => !o && !busyRef.current && setStopping(false)}>
         <DialogContent>
           <DialogHeader>
@@ -173,7 +192,7 @@ export function AppStackActions({
           onClose={() => !busyRef.current && setPlan(null)}
         />
       )}
-    </div>
+    </>
   );
 }
 

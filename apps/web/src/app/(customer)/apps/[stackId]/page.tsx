@@ -1,5 +1,5 @@
 import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID } from "@hosting-panel/contracts";
-import { AppStackActions, anyStackAction } from "@/components/app-stacks/app-stack-actions";
+import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
 import { AppStackComponents, AppStackResources } from "@/components/app-stacks/app-stack-sections";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -20,25 +20,6 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
   const d = m.apps.detail;
   // The version that runs: after a change that failed once its components were being created, not the one asked for.
   const shown = s.installed ?? { templateVersionNumber: s.templateVersionNumber, revisionNumber: s.revisionNumber };
-
-  // The Status panel's body: the actions first (a Toolbar, drawn only when it has a button), then what is said about the release.
-  const statusBody = [
-    anyStackAction(s.allowedActions, s.upgrade, s.rollback) ? (
-      <AppStackActions key="actions" {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
-    ) : null,
-    shown.revisionNumber !== null ? (
-      <p key="release" className="text-body text-muted">
-        {format(d.releaseLine, { n: shown.revisionNumber })}
-      </p>
-    ) : null,
-    // Hidden while a change runs (a busy status, or `unknown` with its outcome in doubt), not while a task, a backup or a
-    // restore holds an operation: those change no version (issue #205).
-    s.installed && !changing && s.revisionNumber !== null ? (
-      <p key="not-installed" className="text-body">
-        {format(d.notInstalledLine, { version: s.templateVersionNumber, release: s.revisionNumber })}
-      </p>
-    ) : null,
-  ].filter(Boolean);
 
   return (
     <div className="space-y-6">
@@ -61,10 +42,22 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           <AlertDescription>{d.olderSettings}</AlertDescription>
         </Alert>
       )}
-      <Panel title={d.section.status} description={format(d.versionLine, { name: s.templateName, n: shown.templateVersionNumber })}>
-        {/* No body when there is nothing to put in it: no action to draw and no line to say. */}
-        {statusBody.length > 0 ? <div className="space-y-3 p-5">{statusBody}</div> : null}
-      </Panel>
+      <AppStackActions
+        {...ids}
+        title={d.section.status}
+        description={format(d.versionLine, { name: s.templateName, n: shown.templateVersionNumber })}
+        status={s.status}
+        actions={s.allowedActions}
+        upgrade={s.upgrade}
+        rollback={s.rollback}
+      >
+        {shown.revisionNumber !== null ? <p className="text-body text-muted">{format(d.releaseLine, { n: shown.revisionNumber })}</p> : null}
+        {/* Hidden while a change runs (a busy status, or `unknown` with its outcome in doubt), not while a task, a backup or a
+            restore holds an operation: those change no version (issue #205). */}
+        {s.installed && !changing && s.revisionNumber !== null ? (
+          <p className="text-body">{format(d.notInstalledLine, { version: s.templateVersionNumber, release: s.revisionNumber })}</p>
+        ) : null}
+      </AppStackActions>
       <AppStackComponents components={s.components} m={m} locale={locale} />
       <Panel title={s.isDatabase ? d.section.connection : d.section.links}>
         <AppStackLinks {...ids} initial={links} canUpdate={canChange} />
