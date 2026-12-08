@@ -72,8 +72,8 @@ describe("the domains row menu", () => {
 
 describe("the overview's actions", () => {
   const props = { orgId: "o1", siteId: "s1", siteName: "Blog", statusHint: "hint", phpVersion: "8.3", csrfToken: "c" };
-  const tree = (status: string) => els(mountWithHooks(SiteActions, { ...props, status }, en).tree);
-  const power = (status: string) =>
+  const tree = (status: "ready" | "stopped" | "deploying") => els(mountWithHooks(SiteActions, { ...props, status }, en).tree);
+  const power = (status: "ready" | "stopped" | "deploying") =>
     tree(status)
       .filter((e) => e.type === Button && [en.site.manage.start, en.site.manage.stop, en.site.manage.restart].includes(textOf(e)))
       .map(textOf);
@@ -145,6 +145,7 @@ describe("the logs page", () => {
   it("puts its heading and the one reload button on a row", () => {
     const html = render(createElement(SiteLogs, { heading: en.site.tabs.logs, url: "/x" }));
     expect(html).toContain(`>${en.site.tabs.logs}</h3>`);
-    expect(html.split(en.site.logs.reload).length - 1).toBe(1);
+    // Loading on first paint, so the button says so; there is one of it.
+    expect(html.match(/<button/g)).toHaveLength(1);
   });
 });
