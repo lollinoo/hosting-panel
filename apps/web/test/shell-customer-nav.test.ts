@@ -285,16 +285,39 @@ describe("the sidebar inside a site", () => {
 });
 
 describe("the sidebar inside an application", () => {
-  it("has the overview alone, and a card with the application and its kind", () => {
+  it("lists the application's pages, marks the one open, and has a card with the application and its kind", () => {
     pathname = "/apps/st1";
     params = { stackId: "st1" };
     const markup = sidebar(en);
     const list = between(markup, '<ul aria-label="Application sections"', "</ul>");
-    expect(links(list)).toEqual([expect.objectContaining({ href: "/apps/st1", text: "Overview", current: true })]);
+    expect(links(list)).toEqual([
+      expect.objectContaining({ href: "/apps/st1", text: "Overview", current: true }),
+      expect.objectContaining({ href: "/apps/st1/domains", text: "Web addresses", current: false }),
+      expect.objectContaining({ href: "/apps/st1/data", text: "Data and backups", current: false }),
+      expect.objectContaining({ href: "/apps/st1/tasks", text: "Tasks", current: false }),
+      expect.objectContaining({ href: "/apps/st1/settings", text: "Settings", current: false }),
+      expect.objectContaining({ href: "/apps/st1/logs", text: "Logs", current: false }),
+    ]);
     const card = between(markup, '<div class="rounded-lg border bg-surface', "</div>");
     expect(card).toMatch(/>Wiki<\/span>/);
     expect(card).toMatch(/>Wiki\.js<\/span>/);
     expect(links(markup)[0]).toMatchObject({ href: "/apps", current: false });
+  });
+});
+
+describe("the sidebar on a page of an application", () => {
+  it("marks that page and not the overview, and names the pages in Italian", () => {
+    pathname = "/apps/st1/data";
+    params = { stackId: "st1" };
+    const list = between(sidebar(itMsgs), '<ul aria-label="Sezioni dell&#x27;applicazione"', "</ul>");
+    expect(links(list).map((l) => [l.text, l.current])).toEqual([
+      ["Panoramica", false],
+      ["Indirizzi web", false],
+      ["Dati e backup", true],
+      ["Attività", false],
+      ["Impostazioni", false],
+      ["Log", false],
+    ]);
   });
 });
 
@@ -544,6 +567,12 @@ describe("customerCrumbs", () => {
 
   it("an application is under the list", () => {
     expect(crumbs("/apps/st1", { stackId: "st1" })).toEqual([list("/apps"), { label: "Wiki", href: null }]);
+  });
+
+  it("an application's page is under the application, named in the language in force", () => {
+    expect(crumbs("/apps/st1/logs", { stackId: "st1" })).toEqual([list("/apps"), { label: "Wiki", href: "/apps/st1" }, { label: "Logs", href: null }]);
+    expect(customerCrumbs(itMsgs, "/apps/st1/data", { stackId: "st1" }, apps).at(-1)).toEqual({ label: "Dati e backup", href: null });
+    expect(crumbs("/apps/st1/elsewhere", { stackId: "st1" })).toEqual([list("/apps"), { label: "Wiki", href: "/apps/st1" }]);
   });
 
   it("the account pages have their own root", () => {
