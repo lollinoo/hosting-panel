@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { AlertTriangle, Clock } from "lucide-react";
 import { CERTIFICATE_ALERT_TIERS, type TlsCertificateAlertDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -27,7 +28,7 @@ export function TlsAlerts({ alerts }: { alerts: TlsCertificateAlertDto[] | null 
             </li>
           ))}
         </ul>
-        <Link href="/admin/certificates?filter=expiring" className="mt-2 inline-block underline">
+        <Link href="/admin/certificates?filter=expiring" className={`mt-2 inline-block underline ${FOCUS_RING}`}>
           {t.alerts.showAll}
         </Link>
       </AlertDescription>

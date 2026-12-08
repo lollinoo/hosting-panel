@@ -16,7 +16,8 @@ const ADMIN_HOME = "/admin/hosts";
  * The path to an administrator's page: "Administration", then the sidebar entry the page belongs to. The entry is the one with
  * the longest address that stands for the page, found as the sidebar finds its current row (`pathOfNavRow`), so the crumb and
  * the highlighted row never disagree. It is a link unless the page is the entry itself. The account page is not an entry: it
- * has its own crumb. A page no entry stands for has the first crumb alone.
+ * has its own crumb. A page no entry stands for has the first crumb alone. An entry the sidebar hides (the registry logins
+ * where application templates are off) still names its page, which shows its header and a notice.
  */
 export function adminCrumbs(m: Messages, pathname: string, groups: readonly AdminNavGroup[]): Crumb[] {
   const home: Crumb = { label: m.admin.nav.label, href: ADMIN_HOME };
@@ -24,7 +25,7 @@ export function adminCrumbs(m: Messages, pathname: string, groups: readonly Admi
 
   const row = pathOfNavRow(pathname);
   let best: AdminNavItem | null = null;
-  for (const group of groups) {
+  for (const group of [...adminNavGroups(true), ...groups]) {
     for (const item of group.items) {
       if (isCurrentPath(row, item.href) && (best === null || item.href.length > best.href.length)) best = item;
     }

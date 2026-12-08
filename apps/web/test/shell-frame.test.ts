@@ -446,9 +446,10 @@ describe("adminCrumbs", () => {
     expect(crumbs("/account", itMsgs).at(-1)).toEqual({ label: itMsgs.shell.account, href: null });
   });
 
-  it("knows the registry logins only where application templates are on", () => {
-    expect(adminCrumbs(en, "/admin/registry-logins", adminNavGroups(true))).toEqual([root, { label: en.admin.nav.registryLogins, href: null }]);
-    expect(adminCrumbs(en, "/admin/registry-logins", adminNavGroups(false))).toEqual([{ label: "Administration", href: null }]);
+  it("names the registry logins page whether or not its entry is in the sidebar", () => {
+    const expected = [root, { label: en.admin.nav.registryLogins, href: null }];
+    expect(adminCrumbs(en, "/admin/registry-logins", adminNavGroups(true))).toEqual(expected);
+    expect(adminCrumbs(en, "/admin/registry-logins", adminNavGroups(false))).toEqual(expected);
   });
 
   it("reads the application pages as the sidebar does: one mapping, shared", () => {
@@ -471,10 +472,11 @@ describe("AdminBreadcrumb", () => {
     expect(h).toContain('<span aria-current="page"');
   });
 
-  it("passes the flag on: the registry logins are a page only where application templates are on", () => {
+  it("names the registry logins page even where its sidebar entry is off, so its feature-off page still has a crumb", () => {
     nav.pathname = "/admin/registry-logins";
-    expect(html(en, createElement(AdminBreadcrumb, { applicationTemplatesAvailable: true }))).toContain(en.admin.nav.registryLogins);
-    expect(html(en, createElement(AdminBreadcrumb, { applicationTemplatesAvailable: false }))).not.toContain(en.admin.nav.registryLogins);
+    for (const applicationTemplatesAvailable of [true, false]) {
+      expect(html(en, createElement(AdminBreadcrumb, { applicationTemplatesAvailable })).replace(/<[^>]*>/g, "")).toBe("Administration/Registry logins");
+    }
   });
 });
 
