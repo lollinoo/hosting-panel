@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Check, Copy } from "lucide-react";
+import { Check } from "lucide-react";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,6 +19,9 @@ import {
 import { errorMessage, format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
+
+const Add = ACTION_ICON.add;
+const CopyIcon = ACTION_ICON.copy;
 
 export type TempPasswordTexts = Pick<
   Messages["admin"]["users"],
@@ -57,8 +61,8 @@ export function TempPasswordBody({
         >
           {password}
         </code>
-        <Button type="button" variant="outline" size="sm" onClick={copyPassword} className="gap-1.5">
-          {copy === "done" ? <Check aria-hidden className="h-4 w-4" /> : <Copy aria-hidden className="h-4 w-4" />}
+        <Button type="button" variant="outline" onClick={copyPassword}>
+          {copy === "done" ? <Check aria-hidden /> : <CopyIcon aria-hidden />}
           {copy === "done" ? t.copied : t.copy}
         </Button>
       </div>
@@ -127,7 +131,10 @@ export function CreateCustomerDialog({ csrfToken }: { csrfToken: string }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm">{t.create}</Button>
+        <Button>
+          <Add aria-hidden />
+          {t.create}
+        </Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
