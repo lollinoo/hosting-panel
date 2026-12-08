@@ -230,8 +230,8 @@ export function RegistryLogins({ csrfToken, initial }: { csrfToken: string; init
                 <TableHead>{t.columns.registry}</TableHead>
                 <TableHead className={FROM_SM}>{t.columns.username}</TableHead>
                 <TableHead className={FROM_MD}>{t.columns.token}</TableHead>
-                <TableHead className={FROM_MD}>{t.columns.templates}</TableHead>
-                <TableHead className={FROM_MD}>{t.columns.updated}</TableHead>
+                <TableHead className={`${FROM_MD} text-right`}>{t.columns.templates}</TableHead>
+                <TableHead className={`${FROM_MD} text-right`}>{t.columns.updated}</TableHead>
                 <TableHead className="w-12 text-right">
                   <span className="sr-only">{t.columns.actions}</span>
                 </TableHead>
@@ -245,13 +245,13 @@ export function RegistryLogins({ csrfToken, initial }: { csrfToken: string; init
                   <TableCell className={FROM_MD}>
                     <Tag>{t.tokenSet}</Tag>
                   </TableCell>
-                  <TableCell className={FROM_MD}>{login.publishedTemplateVersions}</TableCell>
-                  <TableCell className={FROM_MD} suppressHydrationWarning>
+                  <TableCell className={`${FROM_MD} text-right tabular-nums`}>{login.publishedTemplateVersions}</TableCell>
+                  <TableCell className={`${FROM_MD} text-right tabular-nums`} suppressHydrationWarning>
                     {formatDateTime(login.updatedAt, locale)}
                   </TableCell>
                   <TableCell className="w-12 text-right">
                     <RowActions label={format(t.actionsFor, { host: login.host })}>
-                      <RowActionsItem icon={ACTION_ICON.test} disabled={rowBusy} onSelect={() => open("test", login)}>
+                      <RowActionsItem icon={ACTION_ICON.check} disabled={rowBusy} onSelect={() => open("test", login)}>
                         {t.test.button}
                       </RowActionsItem>
                       <RowActionsItem icon={ACTION_ICON.edit} disabled={rowBusy} onSelect={() => open("replace", login)}>
