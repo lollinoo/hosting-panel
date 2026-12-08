@@ -781,6 +781,7 @@ export function FilesPanel({
           <div className="ml-auto flex items-center gap-2 text-body text-muted">
             <span>{selectedCountText(m, selected.size)}</span>
             <Button type="button" variant="ghost" onClick={() => setSelected(new Set())}>
+              <ACTION_ICON.clear aria-hidden />
               {m.site.files.actions.clear}
             </Button>
           </div>
@@ -812,6 +813,7 @@ export function FilesPanel({
           <AlertDescription className="flex items-center justify-between gap-2">
             <span>{notice}</span>
             <Button type="button" variant="ghost" onClick={() => setNotice(null)}>
+              <ACTION_ICON.clear aria-hidden />
               {m.site.files.upload.dismiss}
             </Button>
           </AlertDescription>
@@ -823,6 +825,7 @@ export function FilesPanel({
           <AlertDescription className="flex items-center justify-between gap-2">
             <span>{actionError}</span>
             <Button type="button" variant="ghost" onClick={() => setActionError(null)}>
+              <ACTION_ICON.clear aria-hidden />
               {m.site.files.upload.dismiss}
             </Button>
           </AlertDescription>

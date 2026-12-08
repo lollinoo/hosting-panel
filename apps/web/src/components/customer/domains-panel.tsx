@@ -579,7 +579,7 @@ export function DomainsPanel({
           </DialogHeader>
           {pending !== null && dialogError}
           {pending?.mode === "manual" && pending.evict && (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="tls-evict-confirm">{format(m.admin.sites.tlsEvict.type, { host: pending.domain.hostname })}</Label>
               <Input id="tls-evict-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
             </div>
@@ -725,10 +725,12 @@ function TlsSource({
           )}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" onClick={() => onImport()}>
+              <ACTION_ICON.import aria-hidden />
               {t.importNew}
             </Button>
             {isManual && current && (
               <Button type="button" variant="outline" onClick={() => onImport(current)}>
+                <ACTION_ICON.import aria-hidden />
                 {t.replace}
               </Button>
             )}
