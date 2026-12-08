@@ -523,7 +523,6 @@ export const it = {
     logs: {
       visits: "Visite",
       errors: "Errori",
-      refresh: "Aggiorna",
       reload: "Ricarica",
       loading: "Caricamento...",
       loaded: "Log caricati.",
@@ -708,7 +707,6 @@ export const it = {
       sftpLink: "Collegati con un programma SFTP",
       sftp: {
         title: "Accesso SFTP",
-        back: "Torna ai file",
         intro:
           "Lavora sui file di questo sito dal computer con un programma SFTP come FileZilla o WinSCP: ogni persona ha il proprio nome utente e la propria password e accede solo ai file di questo sito.",
         unavailable:
@@ -724,8 +722,6 @@ export const it = {
         fingerprintTitle: "Verifica l'identità del server",
         fingerprintBody:
           "Al primo collegamento il programma mostra un'impronta e chiede se fidarti. Prosegui solo se corrisponde a questa:",
-        copyFor: "Copia {what}",
-        copied: "Copiato",
         users: "Utenti",
         count: "{count} di {max} utenti",
         empty: "Non ci sono ancora utenti SFTP. Aggiungine uno per collegarti con un programma SFTP.",
@@ -2224,7 +2220,6 @@ export const it = {
       actionsFor: "Azioni per {name}",
       domains: "Domini",
       domainsTitle: "Domini di {site}",
-      domainsBack: "Torna alle applicazioni",
       alertsTitle: "Avvisi sui certificati",
       alertsExpiring: "{host} ({site}): il certificato scade il {date} e non si \u00e8 rinnovato",
       alertsNotIssued: "{host} ({site}): nessun certificato \u2014 {problem}",

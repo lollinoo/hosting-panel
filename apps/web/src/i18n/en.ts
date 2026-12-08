@@ -522,7 +522,6 @@ export const en: Messages = {
     logs: {
       visits: "Visits",
       errors: "Errors",
-      refresh: "Refresh",
       reload: "Reload",
       loading: "Loading...",
       loaded: "Logs loaded.",
@@ -706,7 +705,6 @@ export const en: Messages = {
       sftpLink: "Connect with an SFTP program",
       sftp: {
         title: "SFTP access",
-        back: "Back to files",
         intro:
           "Work on this site's files from a computer with an SFTP program such as FileZilla or WinSCP: each person gets their own user name and password, and can reach only this site's files.",
         unavailable:
@@ -722,8 +720,6 @@ export const en: Messages = {
         fingerprintTitle: "Check the server's identity",
         fingerprintBody:
           "The first time you connect, your program shows a fingerprint and asks whether to trust it. Continue only if it matches this one:",
-        copyFor: "Copy {what}",
-        copied: "Copied",
         users: "Users",
         count: "{count} of {max} users",
         empty: "No SFTP users yet. Add one to connect with an SFTP program.",
@@ -2199,7 +2195,6 @@ export const en: Messages = {
       actionsFor: "Actions for {name}",
       domains: "Domains",
       domainsTitle: "Domains of {site}",
-      domainsBack: "Back to applications",
       alertsTitle: "Certificate alerts",
       alertsExpiring: "{host} ({site}): certificate expires on {date} and has not renewed",
       alertsNotIssued: "{host} ({site}): no certificate \u2014 {problem}",
