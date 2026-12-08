@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { customerNameMatches, removeCustomerErrorMessage } from "@/lib/customer-removal";
@@ -69,19 +70,25 @@ export function RemoveCustomerForm({
   );
 }
 
-/** The "Remove customer" action of a customer's row, with its dialog. */
-export function RemoveCustomerButton({
+/** The removal of a customer, controlled by the caller: an item of the customer's row menu opens it. */
+export function RemoveCustomerDialog({
   customer,
   csrfToken,
+  open,
+  onOpenChange,
+  keys: parentKeys,
 }: {
   customer: { organizationId: string; name: string };
   csrfToken: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
 }) {
   const m = useMessages();
-  const t = m.admin.customerRemoval;
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
-  const [open, setOpen] = useState(false);
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
 
   const confirm: ConfirmRemoval = async (confirmName) => {
     const sent = await keyedSend(
@@ -93,21 +100,16 @@ export function RemoveCustomerButton({
       { confirmName },
     );
     if (!sent.ok) return removeCustomerErrorMessage(m, sent.code, sent.reason);
-    setOpen(false);
+    onOpenChange(false);
     router.refresh();
     return null;
   };
 
   return (
-    <>
-      <Button size="sm" variant="outline" aria-label={format(t.actionAria, { name: customer.name })} onClick={() => setOpen(true)}>
-        {t.action}
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <RemoveCustomerForm customerName={customer.name} onConfirm={confirm} onCancel={() => setOpen(false)} />
-        </DialogContent>
-      </Dialog>
-    </>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
+        <RemoveCustomerForm customerName={customer.name} onConfirm={confirm} onCancel={() => onOpenChange(false)} />
+      </DialogContent>
+    </Dialog>
   );
 }

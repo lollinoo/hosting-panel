@@ -21,7 +21,9 @@ type El = ReactElement<Record<string, unknown>>;
 const els = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(els);
   if (!isValidElement(node)) return [];
-  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+  const props = node.props as Record<string, unknown>;
+  // The header keeps the buttons in its `actions` prop.
+  return [node as El, ...els(props.actions), ...els(props.children)];
 };
 const textOf = (node: unknown): string =>
   typeof node === "string" || typeof node === "number"
@@ -32,7 +34,7 @@ const textOf = (node: unknown): string =>
         ? textOf((node.props as Record<string, unknown>).children)
         : "";
 
-const PROPS = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", status: "ready" as const, phpVersion: "8.3", csrfToken: "csrf" };
+const PROPS = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", statusHint: "", status: "ready" as const, phpVersion: "8.3", csrfToken: "csrf" };
 
 /** Mounts the card: state and refs live between renders, the mount effect runs, and `render()` reads the tree again. */
 function mount(m: Messages) {
@@ -127,11 +129,10 @@ describe("the Manage card follows the operation it started (#397)", () => {
         expect(card.text()).toContain(sentence(m));
         expect(card.text()).not.toContain(m.site.manage.slow);
         expect(card.alert()?.props.role).toBe("alert");
-        for (const name of [m.site.manage.start, m.site.manage.stop, m.site.manage.restart, m.site.manage.phpApply, m.site.manage.delete]) {
-          expect(card.button(name).props.disabled === true, name).toBe(
-            // Start is off because the site is running, Change version because the version did not change.
-            name === m.site.manage.start || name === m.site.manage.phpApply,
-          );
+        // Start is not offered while the site runs; the others are enabled again, and Change version stays off because the version did not change.
+        expect(card.button(m.site.manage.start)).toBeUndefined();
+        for (const name of [m.site.manage.stop, m.site.manage.restart, m.site.manage.phpApply, m.site.manage.delete]) {
+          expect(card.button(name).props.disabled === true, name).toBe(name === m.site.manage.phpApply);
         }
         expect(card.text()).not.toContain(m.site.manage.working);
       }

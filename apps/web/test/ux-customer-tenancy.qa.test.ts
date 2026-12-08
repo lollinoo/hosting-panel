@@ -576,12 +576,13 @@ describe("getSiteAddresses and the address column", () => {
     }
   });
 
-  it("an address read that fails leaves the rows with «—» and no warning; a site missing from the map shows «—» too", async () => {
+  it("an address read that fails leaves the rows with no address and no warning; a site missing from the map has an empty address, not a dash", async () => {
     customerSetup(meOf(), { [SITES]: ok([site("s1", "Alpha"), site("s2", "Beta")]), [ADDRESSES]: ok([{ ...site("s1"), primaryDomain: "alpha.example.test" }]) });
     const h = html((await AppsPage()) as ReactNode);
     expect(h).toContain("alpha.example.test");
     const beta = h.split("<tr").find((r) => r.includes(">Beta<"))!;
-    expect(beta).toContain('<span class="text-muted-foreground">—</span>');
+    expect(beta).not.toContain("—");
+    expect(beta).not.toContain("https://");
     expect(h.split("<tr").find((r) => r.includes(">Alpha<"))).not.toContain("—");
     customerSetup(meOf(), { [SITES]: ok([site("s1", "Alpha")]), [ADDRESSES]: fail(500, "INTERNAL_ERROR") });
     const failed = html((await AppsPage()) as ReactNode);
@@ -602,11 +603,13 @@ describe("getSiteAddresses and the address column", () => {
     expect(rows.find((r) => r.includes(">Beta<"))).toContain("beta.example.test");
   });
 
-  it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])("a site whose id is the object key «%s» and has no address shows «—», not a function", async (id) => {
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])("a site whose id is the object key «%s» and has no address shows no address, not a function", async (id) => {
     customerSetup(meOf(), { [SITES]: ok([site(id, "Odd")]), [ADDRESSES]: ok([]) });
     const h = html((await AppsPage()) as ReactNode);
     const row = h.split("<tr").find((r) => r.includes(">Odd<"))!;
-    expect(row).toContain('<span class="text-muted-foreground">—</span>');
+    expect(row).not.toContain("—");
+    expect(row).not.toContain("function");
+    expect(row).not.toContain("https://");
   });
 });
 

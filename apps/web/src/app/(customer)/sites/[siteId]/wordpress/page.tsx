@@ -5,7 +5,7 @@ import { SiteWordpress } from "@/components/customer/site-wordpress";
 import { WordpressImportCard } from "@/components/customer/wordpress-import-card";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Panel } from "@/components/ui/panel";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
@@ -32,15 +32,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   if (loadError || !orgId || !session) return <LoadError m={m} />;
   // The read route answers 200 with an empty state when the tools are off, so the flag decides here.
   if (capabilities?.wordpressToolsAvailable !== true) {
-    return (
-      <Panel title={t.title}>
-        <div className="p-5">
-          <Alert>
-            <AlertDescription>{t.notAvailable}</AlertDescription>
-          </Alert>
-        </div>
-      </Panel>
-    );
+    return <FeatureOff>{t.notAvailable}</FeatureOff>;
   }
 
   const sitePath = `v1/organizations/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
@@ -68,19 +60,11 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
 
   if (!res.ok) {
     if (res.outcome === "notFound") notFound();
-    let message: string | null = null;
-    if (res.status === 403 && res.code === "ORGANIZATION_SUSPENDED") message = t.errors.suspended;
-    else if (res.status === 403) message = errorMessage(m, "PERMISSION_DENIED");
-    else if (res.status === 502 || res.status === 503 || res.status === 504) message = t.loadFailed;
-    if (!message) return <LoadError m={m} />;
+    if (res.status !== 403) return <LoadError m={m} />;
     return (
-      <Panel title={t.title}>
-        <div className="p-5">
-          <Alert variant={(res.status ?? 0) >= 500 ? "destructive" : "default"}>
-            <AlertDescription>{message}</AlertDescription>
-          </Alert>
-        </div>
-      </Panel>
+      <Alert variant="destructive" role="alert">
+        <AlertDescription>{res.code === "ORGANIZATION_SUSPENDED" ? t.errors.suspended : errorMessage(m, "PERMISSION_DENIED")}</AlertDescription>
+      </Alert>
     );
   }
 

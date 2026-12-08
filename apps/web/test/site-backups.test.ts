@@ -1385,7 +1385,7 @@ describe("SiteBackupsPage server component", () => {
       "en",
       await SiteBackupsPage({ params: Promise.resolve({ siteId: SITE_ID }) }),
     );
-    expect(unavailableHtml).toContain(en.site.backups.loadFailed);
+    expect(unavailableHtml).toContain(en.shell.loadErrorTitle);
 
     mockServerApi.serverGet.mockResolvedValueOnce({
       ok: false,

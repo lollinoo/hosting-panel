@@ -4,7 +4,7 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { WordpressImport } from "@/components/customer/wordpress-import";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Panel } from "@/components/ui/panel";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
@@ -30,25 +30,19 @@ export default async function SiteWordpressImportPage({ params }: { params: Prom
   if (!isWordpressSite(siteRes.data)) notFound();
   if (loadError || !orgId || !session) return <LoadError m={m} />;
 
-  const notice = (message: string, destructive = false) => (
-    <Panel title={t.import.title}>
-      <div className="p-5">
-        <Alert variant={destructive ? "destructive" : "default"}>
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
-      </div>
-    </Panel>
+  const refusal = (message: string) => (
+    <Alert variant="destructive" role="alert">
+      <AlertDescription>{message}</AlertDescription>
+    </Alert>
   );
-  if (capabilities?.wordpressToolsAvailable !== true) return notice(t.notAvailable);
+  if (capabilities?.wordpressToolsAvailable !== true) return <FeatureOff>{t.notAvailable}</FeatureOff>;
 
   const sitePath = `${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
   const res = await serverGet<unknown>(`v1/organizations/${sitePath}/wordpress/import`, { timeoutMs: 20_000 });
 
   if (!res.ok) {
     if (res.outcome === "notFound") notFound();
-    if (res.status === 403 && res.code === "ORGANIZATION_SUSPENDED") return notice(t.errors.suspended);
-    if (res.status === 403) return notice(errorMessage(m, "PERMISSION_DENIED"));
-    if (res.status === 502 || res.status === 503 || res.status === 504) return notice(t.import.loadFailed, true);
+    if (res.status === 403) return refusal(res.code === "ORGANIZATION_SUSPENDED" ? t.errors.suspended : errorMessage(m, "PERMISSION_DENIED"));
     return <LoadError m={m} />;
   }
 

@@ -4,7 +4,7 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Panel } from "@/components/ui/panel";
+import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
@@ -62,30 +62,18 @@ export async function SiteBackupsPage({
   if (!backupsRes.ok) {
     if (backupsRes.outcome === "notFound") notFound();
 
-    let message: string | null = null;
-    if (backupsRes.status === 403 && backupsRes.code === "ORGANIZATION_SUSPENDED") {
-      message = m.site.backups.errors.ORGANIZATION_SUSPENDED;
-    } else if (backupsRes.status === 403) {
-      message = errorMessage(m, "PERMISSION_DENIED");
-    } else if (backupsRes.status === 422) {
-      message = m.site.backups.notAvailable;
-    } else if (backupsRes.status === 502 || backupsRes.status === 503 || backupsRes.status === 504) {
-      message = m.site.backups.loadFailed;
+    // Backups that are off are a feature that is off; a refusal says why; anything else is an unreadable page.
+    if (backupsRes.status === 422) return <FeatureOff>{m.site.backups.notAvailable}</FeatureOff>;
+    if (backupsRes.status === 403) {
+      return (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>
+            {backupsRes.code === "ORGANIZATION_SUSPENDED" ? m.site.backups.errors.ORGANIZATION_SUSPENDED : errorMessage(m, "PERMISSION_DENIED")}
+          </AlertDescription>
+        </Alert>
+      );
     }
-
-    if (!message) {
-      return <LoadError m={m} />;
-    }
-
-    return (
-      <Panel title={m.site.backups.title}>
-        <div className="p-5">
-          <Alert variant={(backupsRes.status ?? 0) >= 500 ? "destructive" : "default"}>
-            <AlertDescription>{message}</AlertDescription>
-          </Alert>
-        </div>
-      </Panel>
-    );
+    return <LoadError m={m} />;
   }
 
 

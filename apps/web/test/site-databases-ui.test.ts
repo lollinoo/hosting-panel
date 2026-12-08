@@ -658,7 +658,7 @@ describe("site databases UI", () => {
     // 503 load failed
     serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "error", status: 503, code: "SERVICE_UNAVAILABLE" });
     const page503 = renderEn(await SiteDatabasePage({ params }));
-    expect(page503).toContain(en.site.database.loadFailed);
+    expect(page503).toContain(en.shell.loadErrorTitle);
 
     // 404 notFound
     serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "notFound" });

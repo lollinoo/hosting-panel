@@ -1,8 +1,11 @@
 import { redirect } from "next/navigation";
 import { NewSite } from "@/components/customer/new-site";
+import { pageTitle } from "@/lib/page-title";
 import { optional, siteLimitOf } from "@/lib/customer-reads";
 import { fetchServerCustomerSiteTypes, fetchServerOrg } from "@/lib/server-api";
 import { getCustomerContext } from "../data";
+
+export const generateMetadata = () => pageTitle((m) => m.site.create.title);
 
 export default async function NewSitePage({ searchParams }: { searchParams?: Promise<{ type?: string | string[] }> } = {}) {
   const { session, orgId, support } = await getCustomerContext();

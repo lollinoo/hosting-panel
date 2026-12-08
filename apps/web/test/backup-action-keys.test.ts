@@ -173,9 +173,7 @@ const backupsDto = (backups: SiteBackupDto[]): SiteBackupsDto => ({
 type Props = { onClick?: () => unknown; onChange?: (e: unknown) => void; onConfirm?: (n: string, t?: string) => Promise<unknown>; children?: unknown };
 const props = (e: ReactElement) => e.props as Props;
 const click = async (e: ReactElement) => void (await props(e).onClick!());
-// A button may lead with its icon, so the words are the last child.
-const wordsOf = (children: unknown) => (Array.isArray(children) ? children[children.length - 1] : children);
-const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && wordsOf(props(e).children) === text);
+const buttons = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === Button && (props(e).children === text || (Array.isArray(props(e).children) && (props(e).children as unknown[]).at(-1) === text)));
 /** The items of a row's menu are not buttons until the menu opens: a choice is the item's `onSelect`. */
 const menuItems = (tree: ReactElement[], text: string) => tree.filter((e) => e.type === RowActionsItem && props(e).children === text);
 const choose = async (e: ReactElement) => void (await (e.props as { onSelect: () => unknown }).onSelect());

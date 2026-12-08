@@ -531,7 +531,7 @@ describe("useRestart: the restart of a row, started from the row's menu", () => 
 
 describe("site actions while stopped", () => {
   const render = (status: "stopped" | "ready") =>
-    html(en, createElement(SiteActions, { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", status, phpVersion: "8.3", csrfToken: "csrf" }));
+    html(en, createElement(SiteActions, { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", statusHint: "", status, phpVersion: "8.3", csrfToken: "csrf" }));
   // Without a DOM the button starts disabled in both cases (same version picked); the reason on screen is what differs.
   it("Change version shows why it is disabled while the site is stopped", () => {
     const h = render("stopped");

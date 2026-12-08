@@ -17,6 +17,8 @@ import {
 } from "@hosting-panel/contracts";
 import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format } from "@/i18n";
@@ -65,7 +67,25 @@ export function buildParameterValues(defs: readonly SiteTypeParameter[], inputs:
 /** The administrator user name rule in words: the limits are the schema's own. */
 export const adminUserRule = (sentence: string): string => format(sentence, { min: SITE_ADMIN_USER_MIN, max: SITE_ADMIN_USER_MAX });
 
-const selectClass = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
+/** A field of the form: the label above the control, and under it the error, which takes the place of the help. */
+function Field({ forId: id, label, help, error, children }: { forId: string; label?: React.ReactNode; help?: string; error?: string; children: React.ReactNode }) {
+  const note = error ?? help;
+  return (
+    <div>
+      {label ? (
+        <Label htmlFor={id} className="mb-1.5 block">
+          {label}
+        </Label>
+      ) : null}
+      {children}
+      {note ? (
+        <p id={`${id}-note`} className={error ? "mt-1.5 text-caption text-down" : "mt-1.5 text-caption text-muted"}>
+          {note}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 /** Shared by the customer page and the administrator dialog; the caller owns submission and errors. */
 export function SiteForm({
@@ -105,8 +125,7 @@ export function SiteForm({
     label: string,
     extra: { type?: string; hint?: string; autoComplete?: string; minLength?: number; maxLength?: number; pattern?: string } = {},
   ) => (
-    <div className="space-y-2">
-      <Label htmlFor={`site-${key}`}>{label}</Label>
+    <Field forId={`site-${key}`} label={label} help={extra.hint} error={fieldErrors[key]}>
       <Input
         id={`site-${key}`}
         type={extra.type ?? "text"}
@@ -118,12 +137,9 @@ export function SiteForm({
         onChange={(e) => setV({ ...v, [key]: e.target.value })}
         required
         aria-invalid={fieldErrors[key] ? true : undefined}
-        aria-describedby={`site-${key}-note`}
+        aria-describedby={fieldErrors[key] || extra.hint ? `site-${key}-note` : undefined}
       />
-      <p id={`site-${key}-note`} className={fieldErrors[key] ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-        {fieldErrors[key] ?? extra.hint ?? ""}
-      </p>
-    </div>
+    </Field>
   );
 
   return (
@@ -141,7 +157,7 @@ export function SiteForm({
     >
       {field("name", t.name, { maxLength: SITE_NAME_MAX })}
       {field("domain", t.domain, { hint: t.domainHint })}
-      <label className="flex items-center gap-2 text-sm">
+      <label className="flex items-center gap-2 text-body text-foreground">
         <input id="site-includeWww" type="checkbox" checked={includeWww} onChange={(e) => setWwwChoice(e.target.checked)} />
         {t.alsoWww.replace("{domain}", domainName.replace(/^www\./, "") || "…")}
       </label>
@@ -154,8 +170,7 @@ export function SiteForm({
         pattern: SITE_ADMIN_USER_PATTERN,
       })}
       {field("adminEmail", t.adminEmail, { type: "email" })}
-      <div className="space-y-2">
-        <Label htmlFor="site-adminPassword">{t.adminPassword}</Label>
+      <Field forId="site-adminPassword" label={t.adminPassword} help={t.passwordHint} error={fieldErrors.adminPassword}>
         <div className="flex gap-2">
           <Input
             id="site-adminPassword"
@@ -169,92 +184,78 @@ export function SiteForm({
             aria-invalid={fieldErrors.adminPassword ? true : undefined}
             aria-describedby="site-adminPassword-note"
           />
-          <Button type="button" variant="outline" size="icon" onClick={() => setShow(!show)} aria-label={show ? t.hidePassword : t.showPassword}>
-            {show ? <EyeOff aria-hidden className="h-4 w-4" /> : <Eye aria-hidden className="h-4 w-4" />}
+          <Button type="button" variant="outline" size="icon" className="shrink-0" onClick={() => setShow(!show)} aria-label={show ? t.hidePassword : t.showPassword}>
+            {show ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
           </Button>
         </div>
-        <p id="site-adminPassword-note" className={fieldErrors.adminPassword ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-          {fieldErrors.adminPassword ?? t.passwordHint}
-        </p>
-      </div>
+      </Field>
       {options.length > 0 && (
         <div className="space-y-4">
-          <h2 className="text-sm font-medium">{t.options}</h2>
+          <h2 className="text-body font-semibold text-foreground">{t.options}</h2>
           {options.map((p) => {
             const id = `site-param-${p.key}`;
             const shown = shownValue(p, inputs);
             const error = fieldErrors[`param:${p.key}`];
-            const control =
-              p.type === "boolean" ? (
-                <label className="flex items-center gap-2 text-sm">
-                  <input id={id} type="checkbox" checked={shown === true} onChange={(e) => setInput(p.key, e.target.checked)} aria-describedby={`${id}-note`} />
-                  {p.label}
-                </label>
-              ) : (
-                <>
-                  <Label htmlFor={id}>{p.label}</Label>
-                  {p.type === "enum" ? (
-                    <select id={id} value={String(shown)} onChange={(e) => setInput(p.key, e.target.value)} aria-describedby={`${id}-note`} className={selectClass}>
-                      {(p.options ?? []).map((o) => (
-                        <option key={o} value={o}>
-                          {o}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <Input
-                      id={id}
-                      type={p.type === "integer" ? "number" : "text"}
-                      {...(p.type === "integer" ? { min: p.min, max: p.max, step: 1 } : { maxLength: SITE_TEMPLATE_STRING_PARAMETER_MAX })}
-                      autoComplete="off"
-                      value={String(shown)}
-                      onChange={(e) => setInput(p.key, e.target.value)}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={`${id}-note`}
-                    />
-                  )}
-                </>
-              );
+            const describedBy = error ? `${id}-note` : undefined;
             return (
-              <div key={p.key} className="space-y-2">
-                {control}
-                <p id={`${id}-note`} className={error ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                  {error ?? ""}
-                </p>
-              </div>
+              <Field key={p.key} forId={id} label={p.type === "boolean" ? undefined : p.label} error={error}>
+                {p.type === "boolean" ? (
+                  <label className="flex items-center gap-2 text-body text-foreground">
+                    <input id={id} type="checkbox" checked={shown === true} onChange={(e) => setInput(p.key, e.target.checked)} aria-describedby={describedBy} />
+                    {p.label}
+                  </label>
+                ) : p.type === "enum" ? (
+                  <NativeSelect id={id} value={String(shown)} onChange={(e) => setInput(p.key, e.target.value)} aria-describedby={describedBy}>
+                    {(p.options ?? []).map((o) => (
+                      <option key={o} value={o}>
+                        {o}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                ) : (
+                  <Input
+                    id={id}
+                    type={p.type === "integer" ? "number" : "text"}
+                    {...(p.type === "integer" ? { min: p.min, max: p.max, step: 1 } : { maxLength: SITE_TEMPLATE_STRING_PARAMETER_MAX })}
+                    autoComplete="off"
+                    value={String(shown)}
+                    onChange={(e) => setInput(p.key, e.target.value)}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={describedBy}
+                  />
+                )}
+              </Field>
             );
           })}
         </div>
       )}
       {phpChoice && (
-        <details className="rounded-md border px-3 py-2" open={fieldErrors.phpVersion ? true : undefined}>
-          <summary className="cursor-pointer text-sm font-medium">{t.advanced}</summary>
-          <div className="mt-3 space-y-2">
-            <Label htmlFor="site-php">{t.phpVersion}</Label>
-            <select
-              id="site-php"
-              value={effectivePhp}
-              onChange={(e) => setPhp(e.target.value)}
-              aria-invalid={fieldErrors.phpVersion ? true : undefined}
-              aria-describedby="site-php-note"
-              className={selectClass}
-            >
-              {phpVersions.map((p) => (
-                <option key={p} value={p}>
-                  {p === phpDefault ? `${p} (${t.recommended})` : p}
-                </option>
-              ))}
-            </select>
-            <p id="site-php-note" className={fieldErrors.phpVersion ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-              {fieldErrors.phpVersion ?? ""}
-            </p>
+        <Disclosure summary={t.advanced} defaultOpen={Boolean(fieldErrors.phpVersion)}>
+          <div className="pt-3">
+            <Field forId="site-php" label={t.phpVersion} error={fieldErrors.phpVersion}>
+              <NativeSelect
+                id="site-php"
+                value={effectivePhp}
+                onChange={(e) => setPhp(e.target.value)}
+                aria-invalid={fieldErrors.phpVersion ? true : undefined}
+                aria-describedby={fieldErrors.phpVersion ? "site-php-note" : undefined}
+              >
+                {phpVersions.map((p) => (
+                  <option key={p} value={p}>
+                    {p === phpDefault ? `${p} (${t.recommended})` : p}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
           </div>
-        </details>
+        </Disclosure>
       )}
       {extraFields}
-      <Button type="submit" disabled={submitting}>
-        {submitting ? t.submitting : t.submit}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={submitting}>
+          {submitting ? t.submitting : t.submit}
+        </Button>
+      </div>
     </form>
   );
 }

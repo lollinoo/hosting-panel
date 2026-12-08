@@ -19,11 +19,12 @@ import { UploadList, useUploadQueue, type UploadFailure } from "@/components/cus
 import { canConfirmRestore } from "@/components/customer/restore-backup-dialog";
 import { BACKUP_POLL_INTERVAL_MS, BACKUP_POLL_LIMIT_MS, resolveQuotaRetryIso } from "@/components/customer/site-backups";
 import { STEP_ICON, postJson, stepWord, wordpressErrorText } from "@/components/customer/site-wordpress";
+import { FeatureOff } from "@/components/shared/page-notice";
+import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
-import { Panel } from "@/components/ui/panel";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -483,17 +484,9 @@ type WizardProps = { basePath: string; siteName: string; csrfToken: string; back
 export function WordpressImport({ initial, ...props }: WizardProps & { initial: unknown }) {
   const m = useMessages();
   const parsed = SiteWordpressImportDtoSchema.safeParse(initial);
-  const message = !parsed.success ? m.site.wordpress.import.loadFailed : !parsed.data.available ? m.site.wordpress.notAvailable : null;
-  if (parsed.success && message === null) return <Wizard {...props} initial={parsed.data} />;
-  return (
-    <Panel title={m.site.wordpress.import.title}>
-      <div className="p-5">
-        <Alert variant={parsed.success ? "default" : "destructive"}>
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
-      </div>
-    </Panel>
-  );
+  if (!parsed.success) return <LoadError m={m} />;
+  if (!parsed.data.available) return <FeatureOff>{m.site.wordpress.notAvailable}</FeatureOff>;
+  return <Wizard {...props} initial={parsed.data} />;
 }
 
 function Wizard({ basePath, siteName, csrfToken, backupsHref, initial }: WizardProps & { initial: SiteWordpressImportDto }) {

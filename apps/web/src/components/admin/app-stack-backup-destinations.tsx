@@ -4,13 +4,12 @@ import { useRef, useState } from "react";
 import type { AdminBackupTargetDto, AppStackBackupTargetsDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
 import { errorMessage, format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
-
-const SELECT = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm";
 
 /** A destination that takes no backup: archived, switched off, or no longer in the server's list. */
 function unusable(target: AdminBackupTargetDto | undefined): boolean {
@@ -75,24 +74,21 @@ export function AppStackBackupDestinations(p: {
   const select = (id: string, text: string, value: string, set: (v: string) => void, empty: string) => (
     <div className="space-y-1.5">
       <Label htmlFor={id}>{text}</Label>
-      <select id={id} value={value} onChange={(e) => set(e.target.value)} className={SELECT}>
+      <NativeSelect id={id} value={value} onChange={(e) => set(e.target.value)}>
         <option value="">{empty}</option>
         {choices.map((x) => (
           <option key={x.id} value={x.id} disabled={x.archivedAt !== null}>
             {label(x)}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </div>
   );
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{d.title}</CardTitle>
-        <CardDescription>{d.hint}</CardDescription>
-      </CardHeader>
-      <CardContent>
+    <Panel title={d.title}>
+      <p className="border-b px-5 py-3 text-caption text-muted">{d.hint}</p>
+      <div className="p-5">
         <form onSubmit={save} className="space-y-4">
           <fieldset className="space-y-2">
             <legend className="sr-only">{d.title}</legend>
@@ -123,11 +119,13 @@ export function AppStackBackupDestinations(p: {
               <AlertDescription>{notice.text}</AlertDescription>
             </Alert>
           )}
-          <Button type="submit" disabled={busy}>
-            {busy ? m.admin.backups.policy.saving : m.admin.backups.policy.save}
-          </Button>
+          <div className="flex justify-end">
+            <Button type="submit" disabled={busy}>
+              {busy ? m.admin.backups.policy.saving : m.admin.backups.policy.save}
+            </Button>
+          </div>
         </form>
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   );
 }

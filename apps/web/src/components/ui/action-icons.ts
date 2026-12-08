@@ -16,9 +16,12 @@ import {
   Filter,
   Folder,
   FolderArchive,
+  FolderInput,
   Gauge,
   Globe,
   KeyRound,
+  Package,
+  PackageOpen,
   Pencil,
   PlugZap,
   Play,
@@ -36,6 +39,7 @@ import {
   Smartphone,
   Square,
   SquareTerminal,
+  TextCursorInput,
   Trash2,
   Unlink,
   Upload,
@@ -81,6 +85,13 @@ export const ACTION_ICON = {
   restore: ArchiveRestore,
   /** Retiring a thing that other things still point at, such as a backup destination: it stays, and nothing new goes to it. */
   archive: FolderArchive,
+  // Files
+  move: FolderInput,
+  /** Change a name; `edit` changes what is inside a file. */
+  rename: TextCursorInput,
+  /** Zip the selection; `extract` unzips an archive. */
+  compress: Package,
+  extract: PackageOpen,
   // Places
   logs: ScrollText,
   terminal: SquareTerminal,

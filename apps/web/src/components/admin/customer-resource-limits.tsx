@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MAX_CPU_MILLI_CEILING, MAX_MEMORY_BYTES_CEILING, UpdateOrganizationResourceLimitsInputSchema } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { formatCpu, formatMemory } from "@/components/app-stacks/app-stack-view";
 import type { SiteLimitCustomer } from "@/components/admin/customer-site-limits";
 import { errorMessage, format, type Locale, type Messages } from "@/i18n";
@@ -62,33 +63,61 @@ export function parseResourceLimits(
   return parsed.success ? parsed.data : "invalid";
 }
 
-/** One customer's processor and memory against their maxima, with the editor of the maxima. */
-export function CustomerResourceLimits({ customer, csrfToken }: { customer: SiteLimitCustomer; csrfToken: string }) {
-  const m = useMessages();
+/** A customer with no quota row has nothing to show or to set, and the API would answer 404. */
+export function hasResourceQuota(customer: SiteLimitCustomer): boolean {
+  return customer.maxCpuMilli !== null && customer.maxMemoryBytes !== null && customer.usedCpuMilli !== null && customer.usedMemoryBytes !== null;
+}
+
+/** One customer's processor and memory against their maxima. */
+export function CustomerResourceUsage({ customer }: { customer: SiteLimitCustomer }) {
+  const t = useMessages().admin.sites.customers;
   const locale = useLocale();
+  const { maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes } = customer;
+  if (maxCpuMilli === null || maxMemoryBytes === null || usedCpuMilli === null || usedMemoryBytes === null) {
+    return <span className="text-muted">{t.resourceNone}</span>;
+  }
+  return <span>{resourceUsageText(t, usedCpuMilli, maxCpuMilli, usedMemoryBytes, maxMemoryBytes, locale)}</span>;
+}
+
+/** The editor of one customer's processor and memory maxima, controlled by the caller: an item of the customer's row menu opens it. */
+export function CustomerResourceLimitsDialog({
+  customer,
+  csrfToken,
+  open,
+  onClose,
+  keys: parentKeys,
+}: {
+  customer: SiteLimitCustomer;
+  csrfToken: string;
+  open: boolean;
+  onClose: () => void;
+  /** The parent's kept keys: closing the dialog does not lose the key of a send that got no answer. */
+  keys?: React.MutableRefObject<Record<string, string>>;
+}) {
+  const m = useMessages();
   const t = m.admin.sites.customers;
   const router = useRouter();
-  const keys = useRef<Record<string, string>>({});
-  const [open, setOpen] = useState(false);
+  const ownKeys = useRef<Record<string, string>>({});
+  const keys = parentKeys ?? ownKeys;
   const [cpu, setCpu] = useState("");
   const [memory, setMemory] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes } = customer;
-  // A customer with no quota row has nothing to show or to set, and the API would answer 404.
-  if (maxCpuMilli === null || maxMemoryBytes === null || usedCpuMilli === null || usedMemoryBytes === null) {
-    return <span className="text-muted-foreground">{t.resourceNone}</span>;
-  }
+  const quota = maxCpuMilli !== null && maxMemoryBytes !== null && usedCpuMilli !== null && usedMemoryBytes !== null;
+
+  // Each opening starts from the stored maxima.
+  useEffect(() => {
+    if (!open || maxCpuMilli === null || maxMemoryBytes === null) return;
+    setCpu(cpuFieldText(maxCpuMilli));
+    setMemory(memoryFieldText(maxMemoryBytes));
+    setError(null);
+  }, [open, maxCpuMilli, maxMemoryBytes]);
+
+  if (!quota) return null;
   const original = { maxCpuMilli, maxMemoryBytes };
   const parsed = open ? parseResourceLimits(cpu, memory, original) : "invalid";
   const below = parsed !== "invalid" && (parsed.maxCpuMilli < usedCpuMilli || parsed.maxMemoryBytes < usedMemoryBytes);
-
-  function edit() {
-    setOpen(true);
-    setCpu(cpuFieldText(original.maxCpuMilli));
-    setMemory(memoryFieldText(original.maxMemoryBytes));
-    setError(null);
-  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -102,21 +131,14 @@ export function CustomerResourceLimits({ customer, csrfToken }: { customer: Site
     const sent = await keyedSend(keys.current, csrfToken, `resource-limits:${orgId}`, "PATCH", `/api/admin/organizations/${orgId}/resource-limits`, limits);
     setBusy(false);
     if (!sent.ok) return setError(errorMessage(m, sent.code));
-    setOpen(false);
+    onClose();
     router.refresh();
   }
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
-        <span>{resourceUsageText(t, usedCpuMilli, maxCpuMilli, usedMemoryBytes, maxMemoryBytes, locale)}</span>
-        <Button size="sm" variant="outline" aria-label={format(t.resourceEditAria, { name: customer.name })} onClick={edit}>
-          {t.edit}
-        </Button>
-      </div>
-
-      <Dialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
-        <DialogContent>
+      <Dialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
+        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <form onSubmit={save} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{format(t.resourceEditTitle, { name: customer.name })}</DialogTitle>
@@ -129,7 +151,7 @@ export function CustomerResourceLimits({ customer, csrfToken }: { customer: Site
               <Label htmlFor="resource-limit-memory">{t.resourceMemoryLabel}</Label>
               <Input id="resource-limit-memory" type="text" inputMode="numeric" value={memory} onChange={(e) => setMemory(e.target.value)} />
               {below && (
-                <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                <p role="status" className="text-sm text-warn">
                   {format(t.resourceBelowUsage, { name: customer.name })}
                 </p>
               )}
@@ -140,7 +162,7 @@ export function CustomerResourceLimits({ customer, csrfToken }: { customer: Site
               </Alert>
             )}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+              <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
                 {t.cancel}
               </Button>
               <Button type="submit" disabled={busy}>

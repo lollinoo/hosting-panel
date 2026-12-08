@@ -6,6 +6,8 @@ import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { errorMessage } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
+import { RowActionsItem } from "@/components/ui/row-actions";
+import { els, mountWithHooks, textOf } from "./hook-runtime";
 
 const fetchUpstream = vi.fn();
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -174,9 +176,10 @@ describe("domains UI", () => {
 
   it("offers 'Make main address' only for names with working HTTPS, or while no name has", () => {
     const secure = { certificate: { status: "active" as const, expiresAt: "2099-01-01T00:00:00Z" } };
+    // The items sit in each row's closed menu, so the rendered tree is read, not the markup.
     const html = (domains: SiteDomainDto[]) =>
-      renderToStaticMarkup(wrap(en, createElement(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: { ...initial, domains } })));
-    const count = (s: string) => s.split(en.site.domains.makeMain).length - 1;
+      mountWithHooks(DomainsPanel, { basePath: "/b", csrfToken: "c", initial: { ...initial, domains } }, en).tree;
+    const count = (tree: unknown) => els(tree).filter((e) => e.type === RowActionsItem && textOf(e) === en.site.domains.makeMain).length;
     // primary on https: only a secure secondary may become main
     expect(count(html([dom({ ...secure }), dom({ hostname: "www.hotel.it", isPrimary: false })]))).toBe(0);
     expect(count(html([dom({ ...secure }), dom({ hostname: "www.hotel.it", isPrimary: false, ...secure })]))).toBe(1);
@@ -334,7 +337,7 @@ describe("domains UI", () => {
         expect(html).not.toContain("{time}");
       }
       const html = renderToStaticMarkup(wrap(m, createElement(DomainsPanel, { basePath: "/b", csrfToken: "c", initial })));
-      for (const h of ["hotel.it", "www.hotel.it"]) expect(html).toContain(`aria-label="${esc(m.site.domains.copyFor.replace("{host}", h))}"`);
+      for (const h of ["hotel.it", "www.hotel.it"]) expect(html).toContain(`aria-label="${esc(m.apps.links.copyNamed.replace("{label}", m.site.domains.valueFor.replace("{host}", h)))}"`);
     }
   });
 });

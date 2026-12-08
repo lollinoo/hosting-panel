@@ -7,6 +7,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
@@ -25,19 +27,14 @@ export function OwnerSelect({ id, value, onChange, customers }: { id: string; va
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.owner}</Label>
-      <select
-        id={id}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-      >
+      <NativeSelect id={id} value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{t.unassignedOption}</option>
         {customers.map((c) => (
           <option key={c.organizationId} value={c.organizationId}>
             {format(t.customerOption, { name: c.name, email: c.ownerEmail })}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </div>
   );
 }
@@ -84,7 +81,7 @@ export function ChangeOwnerDialog({
 
   return (
     <Dialog open={site !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>{format(t.changeOwnerTitle, { site: site?.name ?? "" })}</DialogTitle>

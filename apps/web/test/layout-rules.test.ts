@@ -29,21 +29,12 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "components/admin/app-stack-backup-destinations.tsx",
-  "components/admin/app-stack-files.tsx",
   "components/admin/certificate-inventory.tsx",
-  "components/admin/change-owner-dialog.tsx",
   "components/admin/dns-provider-form.tsx",
-  "components/app-stacks/admin-app-stack-backups.tsx",
   "components/app-stacks/app-stack-domain-options.tsx",
   "components/app-stacks/app-stack-domains.tsx",
   "components/app-stacks/app-stack-links.tsx",
-  "components/app-stacks/app-stack-logs.tsx",
   "components/app-stacks/app-stack-tasks.tsx",
-  "components/app-stacks/app-wizard.tsx",
-  "components/customer/domains-panel.tsx",
-  "components/customer/site-actions.tsx",
-  "components/customer/site-form.tsx",
 ];
 
 /**
@@ -52,13 +43,8 @@ const HAND_MADE_SELECT: string[] = [
  * `useConfirmAction`.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
-  "app/admin/apps/[stackId]/page.tsx",
-  "components/admin/customer-site-limits.tsx",
   "components/admin/firewall-blocks.tsx",
   "components/admin/registry-logins.tsx",
-  "components/admin/sites-table.tsx",
-  "components/app-stacks/admin-app-stack-backups.tsx",
-  "components/customer/sftp-access.tsx",
 ];
 
 // Comments are prose: a rule's own name can be written there. `//` is a comment in TS but can be part of a URL.
