@@ -15,7 +15,8 @@ export default async function SitesLayout({ children }: { children: React.ReactN
   const ctx = await getCustomerContext(); // the login, password and support guards run before anything renders
   if (ctx.loadError) {
     const m = getMessages(await getRequestLocale());
-    return <PageLoadError title={m.apps.list.title} m={m} />; // the list's name: no site page is known, and /apps shows the same on this failure
+    // The list's name: no site page is known, and /apps shows the same on this failure. An administrator is only here in a visit, which names it "Applications".
+    return <PageLoadError title={ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title} m={m} />;
   }
   return children;
 }

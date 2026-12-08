@@ -22,6 +22,8 @@
 //   - A button reached through another name (`const Action = Button`) or a plain `<button>` is not seen: the rule is about
 //     the panel's own `Button`.
 //   - `<select` is matched in lower case only, so the Radix `Select` and its parts do not count.
+//   - Rule 3 misses a whole-page ternary whose arm is in parentheses, and flags a one-line in-panel ternary or `&&` until it is
+//     wrapped in parentheses.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -161,7 +163,7 @@ const BARE_LOAD_ERROR: string[] = ["app/admin/sites/[siteId]/terminal/page.tsx"]
 // wrapped in parentheses is not matched: that is how a `LoadError` inside a panel is written.
 const BARE_RETURN = /\breturn\s*\(?\s*<LoadError(?=[\s/>])|\bfail\(\s*<LoadError(?=[\s/>])|[?:]\s*<LoadError(?=[\s/>])|&&\s*<LoadError(?=[\s/>])/;
 const bareLoadError = (src: string): boolean => BARE_RETURN.test(stripComments(src));
-const bare = offenders(bareLoadError).filter((f) => f.startsWith("app/") && !UNDER_HEADER.some((d) => f.startsWith(d)));
+const bare = offenders(bareLoadError).filter((f) => f.startsWith("app/") && !UNDER_HEADER.some((d) => f.startsWith(d) && f !== `${d}layout.tsx`));
 
 describe("a whole-page load error has its page header", () => {
   it("finds no page, layout or read helper under app/ returning a bare LoadError outside a layout that draws the h1", () => {

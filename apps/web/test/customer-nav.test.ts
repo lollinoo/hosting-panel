@@ -656,6 +656,21 @@ describe("the site layout", () => {
     expect(h).toContain(en.shell.loadErrorTitle);
     expect(h).not.toContain("<p>child</p>");
   });
+
+  it("names the page 'Applications' in a support visit when the site could not be read", async () => {
+    mockData.getCustomerContext.mockResolvedValue(context({ support: { organizationId: ORG, organizationName: "Customer A", expiresAt: NOW } }));
+    mockData.getSite.mockResolvedValue({ ok: false, outcome: "error" });
+    const h = html((await SiteLayout({ children: null, params: Promise.resolve({ siteId: "s1" }) })) as ReactNode);
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
+  });
+
+  it("names the failed sites layout 'Applications' for an administrator's session", async () => {
+    mockData.getCustomerContext.mockResolvedValue(
+      context({ orgId: null, loadError: true, capabilities: null, session: { csrfToken: "csrf", user: { name: "Admin", isServerAdmin: true } } }),
+    );
+    const h = html(await SitesLayout({ children: null }));
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
+  });
 });
 
 describe("the old parts", () => {

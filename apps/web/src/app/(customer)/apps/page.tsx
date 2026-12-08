@@ -24,13 +24,13 @@ export default async function AppsPage() {
   const ctx = await getCustomerContext();
   const locale = await getRequestLocale();
   const m = getMessages(locale);
-  if (ctx.loadError || !ctx.orgId) return <PageLoadError title={ctx.support ? m.apps.nav : m.apps.list.title} m={m} />;
+  if (ctx.loadError || !ctx.orgId) return <PageLoadError title={ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title} m={m} />;
   const [sites, r, siteAddresses] = await Promise.all([
     getSites(ctx.orgId),
     appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null,
     getSiteAddresses(ctx.orgId),
   ]);
-  if (sites === null && !r?.ok) return <PageLoadError title={ctx.support ? m.apps.nav : m.apps.list.title} m={m} />;
+  if (sites === null && !r?.ok) return <PageLoadError title={ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title} m={m} />;
   const stacks = r?.ok ? r.data : [];
   const partial = sites === null || (r !== null && !r.ok && r.code !== "NOT_SUPPORTED");
 

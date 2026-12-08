@@ -303,7 +303,9 @@ describe("detail page", () => {
     expect(await page()).toContain(en.shell.loadErrorTitle);
     expect(await page()).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
     answer({ [UP]: fail(422, "NOT_SUPPORTED") });
-    expect(await page()).toContain(en.apps.unavailable.off);
+    const off = await page();
+    expect(off).toContain(en.apps.unavailable.off);
+    expect(off).toMatch(new RegExp(`<h1[^>]*>${en.apps.list.title}</h1>`));
   });
 
   it("with the flag off, in a support visit or without an organisation it reads no application", async () => {

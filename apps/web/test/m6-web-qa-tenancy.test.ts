@@ -158,7 +158,7 @@ describe("every application page × {flag off, support visit, flag on}", () => {
       expect(h).toContain(en.apps.unavailable.off);
       expect(h).not.toContain(en.apps.unavailable.support);
       expect(h).toContain('role="status"');
-      expect(h).toMatch(new RegExp(`<h1[^>]*>${name.startsWith("/apps/new") ? en.apps.catalog.title : name.includes("[stackId]") ? en.apps.list.title : en.apps.nav}</h1>`));
+      expect(h).toMatch(new RegExp(`<h1[^>]*>${name.startsWith("/apps/new") ? en.apps.catalog.title : en.apps.list.title}</h1>`));
       expect(appReads()).toEqual([]);
       expect(nonMe()).toEqual([]);
     });

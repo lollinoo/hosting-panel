@@ -21,7 +21,7 @@ export async function loadStack(stackId: string) {
   const locale = await getRequestLocale();
   const m: Messages = getMessages(locale);
   // One header for the layout's failures, as the apps list has it: a failed read and a feature that is off share one `h1`.
-  const title = ctx.support ? m.apps.nav : m.apps.list.title;
+  const title = ctx.support || ctx.session.user.isServerAdmin ? m.apps.nav : m.apps.list.title;
   const fail = (node: React.ReactNode) => ({ ok: false as const, fail: node });
   if (ctx.loadError) return fail(<PageLoadError title={title} m={m} />);
   const gate = appsGate(ctx);
