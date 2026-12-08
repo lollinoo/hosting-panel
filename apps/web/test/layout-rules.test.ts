@@ -1,5 +1,5 @@
 // Four layout rules of the redesign, kept by a scan of the sources the way raw-colours.test.ts keeps the colours
-// (DESIGN.md, "Rows and alignment", "Dropdown menu", "LoadError"). Each allowlist holds the files that still break its rule and may only
+// (DESIGN.md, "Rows and alignment", "Dropdown menu", "LoadError", "Type"). Each allowlist holds the files that still break its rule and may only
 // shrink: a page group's PR removes its files, and the test that follows each list fails when a file on it is already clean.
 //
 //   1. A native `<select>` is made by `NativeSelect`, which gives it the height, the border, the arrow and the focus of a
@@ -12,10 +12,10 @@
 //   3. A page, layout or read helper under `app/` that returns a bare `LoadError` for its whole read has no page header, so no `h1`: it returns `PageLoadError`
 //      (DESIGN.md, "LoadError"). A bare one stays only under a layout that draws the `h1` (a site's pages).
 //
-//   4. Text is on the type scale: `text-title`, `text-section`, `text-body`, `text-table`, `text-caption`, `text-label` (DESIGN.md, "Type").
+//   4. Text is on the type scale: `text-title`, `text-subtitle`, `text-section`, `text-body`, `text-table`, `text-caption`, `text-label` (DESIGN.md, "Type").
 //      A raw Tailwind size (`text-xs`, `text-sm`, `text-base`, `text-lg`, `text-xl`, `text-2xl` and up) or a pixel or rem size
 //      (`text-[11px]`) is off it. The terminal is exempt (its own palette and sizes, see "Terminal"), and so is the one
-//      `text-base md:text-body` pair, a field that is 16 px on a phone so that the phone does not zoom into it.
+//      `text-base md:text-body` pair, the fields' zoom guard: a field is 16 px on a phone so that iOS does not zoom into it.
 //
 // What the scan sees is source text, so it has limits:
 //   - It reads each file, with its comments removed, and does not follow imports. A `TableCell` that a helper component
@@ -223,7 +223,7 @@ describe("text is on the type scale", () => {
   it("finds no raw text size outside the allowlist", () => {
     expect(
       rawSizes.filter((f) => !RAW_TEXT_SIZE.includes(f)),
-      "use text-title, text-section, text-body, text-table, text-caption or text-label; see DESIGN.md, 'Type'",
+      "use text-title, text-subtitle, text-section, text-body, text-table, text-caption or text-label; see DESIGN.md, 'Type'",
     ).toEqual([]);
   });
   it("keeps no allowlist entry whose file is now clean, so the list only shrinks", () => {
@@ -236,7 +236,7 @@ describe("text is on the type scale", () => {
     expect(RAW_TEXT_SIZE).not.toContain(RAW_TEXT_SIZE_EXEMPT);
     expect(offenders(rawTextSize)).toContain(RAW_TEXT_SIZE_EXEMPT);
   });
-  it.each(['className="text-sm"', "cn('text-xs', x)", "text-base", "md:text-lg", "text-2xl", 'className="text-[11px] font-mono"', "text-[0.8rem]"])("catches %s", (src) => {
+  it.each(['className="text-sm"', "cn('text-xs', x)", "text-base", "md:text-lg", "sm:text-xs", "hover:text-sm", "text-sm/6", "text-2xl", 'className="text-[11px] font-mono"', "text-[0.8rem]"])("catches %s", (src) => {
     expect(rawTextSize(src)).toBe(true);
   });
   it.each([

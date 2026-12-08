@@ -274,7 +274,7 @@ export function ImportFormStep({
             <Label htmlFor={id}>{label}</Label>
             <Textarea
               id={id}
-              className="font-mono text-caption"
+              className="font-mono"
               rows={field === "chainPem" ? 4 : 6}
               autoComplete="off"
               autoCapitalize="off"
@@ -369,7 +369,7 @@ export function ReviewStep({
         ))}
       </dl>
       <fieldset className="space-y-2">
-        <legend className="text-body font-medium">{w.reviewDomainsTitle}</legend>
+        <legend className="text-label font-medium text-text-2">{w.reviewDomainsTitle}</legend>
         {domains.length === 0 ? (
           <p className="text-body text-muted-foreground">{w.reviewNoDomains}</p>
         ) : (

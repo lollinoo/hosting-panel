@@ -112,7 +112,7 @@ export function RestoreBackupForm({
 
       {choosable ? (
         <fieldset className="space-y-1.5" disabled={busy}>
-          <legend className="text-body font-medium">{customer.fromLabel}</legend>
+          <legend className="text-label font-medium text-text-2">{customer.fromLabel}</legend>
           {choosable.map((c) => (
             <label key={c.targetId} className="flex items-center gap-2 text-body">
               <input
