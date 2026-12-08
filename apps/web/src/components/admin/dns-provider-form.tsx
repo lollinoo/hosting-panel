@@ -4,12 +4,15 @@ import { useEffect, useRef, useState } from "react";
 import { DNS_PROVIDERS, DNS_PROVIDER_FIELDS, DnsProviderSettingsInputSchema } from "@hosting-panel/contracts";
 import type { DnsProvider, DnsProviderSettingsDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge, Tag } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Facts } from "@/components/ui/facts";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { StatusPill } from "@/components/ui/status-pill";
 import { errorMessage } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
@@ -143,45 +146,40 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
     }
   }
 
+  // The state is a pill with the word, and under it the sentence that says what it means or what to do.
   const status = !data.provider ? (
-    <p>{t.notConfigured}</p>
+    { pill: <StatusPill tone="idle">{t.statusOff}</StatusPill>, context: <p>{t.notConfigured}</p> }
   ) : !data.applied ? (
-    <p role="status">{gaveUp ? t.notApplied : t.applying}</p>
+    { pill: <StatusPill tone="busy">{t.statusApplying}</StatusPill>, context: <p role="status">{gaveUp ? t.notApplied : t.applying}</p> }
   ) : data.ready === true ? (
-    <p>
-      <Badge variant="success">{t.ready}</Badge>
-    </p>
+    { pill: <StatusPill tone="ok">{t.ready}</StatusPill>, context: null }
+  ) : data.ready === false ? (
+    { pill: <StatusPill tone="warn">{t.statusNotReady}</StatusPill>, context: <p>{t.notReady}</p> }
   ) : (
-    <p>{data.ready === false ? t.notReady : t.unknown}</p>
+    { pill: <StatusPill tone="idle">{t.statusUnknown}</StatusPill>, context: <p>{t.unknown}</p> }
   );
 
   return (
-    <div className="space-y-6">
-      {error && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-      {notice && (
-        <Alert role="status">
-          <AlertDescription>{notice}</AlertDescription>
-        </Alert>
-      )}
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.providerTitle}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form className="space-y-4" onSubmit={save} noValidate>
+    <>
+      <Panel title={t.providerTitle} description={t.providerIntro}>
+        <div className="border-b">
+          <Facts items={[{ label: t.statusTitle, value: status.pill, context: status.context }]} />
+        </div>
+        <div className="space-y-4 px-5 py-4">
+          {error && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          {notice && (
+            <Alert role="status">
+              <AlertDescription>{notice}</AlertDescription>
+            </Alert>
+          )}
+          <form className="max-w-3xl space-y-4" onSubmit={save} noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="dns-provider">{t.provider}</Label>
-              <select
-                id="dns-provider"
-                value={provider}
-                onChange={(e) => choose(e.target.value as DnsProvider)}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
-              >
+              <NativeSelect id="dns-provider" value={provider} onChange={(e) => choose(e.target.value as DnsProvider)}>
                 <option value="" disabled>
                   {t.providerChoose}
                 </option>
@@ -190,9 +188,9 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
                     {t.providers[p]}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
-            {fields.length > 0 && <p className="text-xs text-muted-foreground">{t.fieldsHint}</p>}
+            {fields.length > 0 && <p className="text-caption text-muted">{t.fieldsHint}</p>}
             {fields.map((f) => {
               const id = `dns-${f.name}`;
               const err = fieldErrors[f.name];
@@ -200,7 +198,7 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
                 <div key={f.name} className="space-y-1.5">
                   <Label htmlFor={id} className="flex items-center gap-2">
                     <span className="font-mono">{f.name}</span>
-                    {!f.required && <span className="text-xs text-muted-foreground">{t.optional}</span>}
+                    {!f.required && <span className="text-caption text-muted">{t.optional}</span>}
                     {stored(f.name) && <Tag>{t.fieldSet}</Tag>}
                   </Label>
                   <Input
@@ -214,33 +212,26 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
                     aria-describedby={err ? `${id}-err` : undefined}
                   />
                   {err && (
-                    <p id={`${id}-err`} className="text-sm text-destructive">
+                    <p id={`${id}-err`} className="text-caption text-down">
                       {fieldText(err) ?? m.errors.VALIDATION_ERROR}
                     </p>
                   )}
                 </div>
               );
             })}
-            <div className="flex flex-wrap gap-2">
-              <Button type="submit" disabled={busy !== null || !provider}>
-                {busy === "save" ? t.saving : t.save}
-              </Button>
+            <div className="flex flex-wrap justify-end gap-2">
               {data.provider && (
                 <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
                   {t.remove}
                 </Button>
               )}
+              <Button type="submit" disabled={busy !== null || !provider}>
+                {busy === "save" ? t.saving : t.save}
+              </Button>
             </div>
           </form>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.statusTitle}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1 text-sm">{status}</CardContent>
-      </Card>
+        </div>
+      </Panel>
 
       <Dialog open={removing} onOpenChange={(o) => !o && setRemoving(false)}>
         <DialogContent>
@@ -258,6 +249,6 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }

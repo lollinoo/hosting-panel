@@ -101,6 +101,9 @@ const cert = (): TlsCertificateDto =>
     coveredDomains: [],
   }) as unknown as TlsCertificateDto;
 
+/** The panel's import button: its icon, then the words. */
+const IMPORT_BUTTON = /<button[^>]*>(?:(?!<\/button>)[^])*?Import a certificate<\/button>/;
+
 const baseProps = {
   items: [manualRow(), acmeRow()],
   sites: [
@@ -188,7 +191,7 @@ describe("admin certificates page", () => {
         table[path] ?? (path.startsWith("v1/admin/tls-certificates?") ? { ok: true, status: 200, data: { data: [] } } : { ok: false, status: 404 }),
       );
     };
-    const importButton = (out: string) => out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
+    const importButton = (out: string) => out.match(IMPORT_BUTTON)![0];
     const unavailable = esc(en.errors.generic);
 
     it.each([
@@ -259,11 +262,12 @@ describe("admin certificates page", () => {
       expect(count(await render({ site: "site_1" }), unavailable)).toBe(1);
     });
 
-    it("the sites read answering with no site still says to pick one, with no alert", async () => {
+    it("the sites read answering with no site says there is none to import for, with no alert and import off", async () => {
       route({ "v1/admin/sites": { ok: true, status: 200, data: { data: { sites: [], customers: [], certificateAlerts: [] } } } });
       const out = await render({});
-      expect(out).toContain(esc(inv.importHint));
+      expect(out).toContain(esc(inv.importNoSites));
       expect(out).not.toContain(unavailable);
+      expect(importButton(out)).toContain('disabled=""');
     });
   });
 
@@ -352,63 +356,89 @@ describe("CertificateInventory", () => {
     expect(inventory({ items: [] })).toContain(en.admin.certificates.inventory.empty);
   });
 
-  it("filter links keep q and site, and mark the active filter with aria-current", () => {
+  it("the filter is a 34 px select that lists every filter, marks the active one and is named", () => {
     const out = inventory({ query: { filter: "expiring", q: "shop" }, siteId: "site_1" });
-    const nav = out.slice(out.indexOf("<nav"), out.indexOf("</nav>"));
-    expect(nav.match(/aria-current="page"/g)).toHaveLength(1);
-    const active = nav.match(/<a[^>]*aria-current="page"[^>]*>/)![0];
-    expect(active).toContain("filter=expiring");
-    for (const f of ["manual", "automatic", "expired"]) expect(nav).toContain(`filter=${f}`);
-    expect(nav).toContain('href="/admin/certificates?q=shop&amp;site=site_1"');
-    expect(nav).toContain("q=shop");
-    expect(nav).toContain("site=site_1");
+    const sel = out.match(/<select[^>]*name="filter"[^>]*>[^]*?<\/select>/)![0];
+    expect(sel).toContain(`aria-label="${en.admin.certificates.inventory.filterLabel}"`);
+    expect(sel).toContain("h-8.5");
+    expect(sel.match(/<option/g)).toHaveLength(5);
+    expect(sel).toMatch(/<option value="expiring" selected="">/);
+    for (const f of ["all", "manual", "automatic", "expired"]) expect(sel).toContain(`<option value="${f}"`);
+    expect(out).not.toContain("<nav");
   });
 
-  it("has a GET search form that works without scripts and keeps the filter", () => {
-    const out = inventory({ query: { filter: "manual", q: "shop" } });
+  it("has a GET search form that works without scripts: the filter, the search and the chosen site", () => {
+    const out = inventory({ query: { filter: "manual", q: "shop" }, siteId: "site_1" });
     const form = out.match(/<form[^>]*>[^]*?<\/form>/)![0];
     expect(form).toContain('method="get"');
     expect(form).toContain('action="/admin/certificates"');
     expect(form).toContain('name="q"');
     expect(form).toContain('value="shop"');
-    expect(form).toMatch(/<input[^>]*type="hidden"[^>]*name="filter"[^>]*value="manual"|<input[^>]*name="filter"[^>]*type="hidden"[^>]*value="manual"/);
-    expect(form).toContain('name="site"');
+    expect(form).toContain('<option value="manual" selected="">');
+    expect(form).toMatch(/<input[^>]*type="hidden"[^>]*name="site"[^>]*value="site_1"|<input[^>]*name="site"[^>]*type="hidden"[^>]*value="site_1"/);
+    expect(inventory()).not.toContain('name="site"');
   });
 
-  it("disables Import until a site is chosen", () => {
+  it("the search and clear buttons are default size with their icons, and clear keeps the filter and the site", () => {
+    const t = en.admin.certificates.inventory;
+    const out = inventory({ query: { filter: "expiring", q: "shop" }, siteId: "site_1" });
+    const submit = out.match(/<button[^>]*type="submit"[^>]*>[^]*?<\/button>/)![0];
+    expect(submit).toContain(t.searchSubmit);
+    expect(submit).toContain("<svg");
+    expect(submit).toContain("h-8.5");
+    const clear = out.match(/<a[^>]*>(?:(?!<\/a>)[^])*?Clear search<\/a>/)![0];
+    expect(clear).toContain("<svg");
+    expect(clear).toContain('href="/admin/certificates?filter=expiring&amp;site=site_1"');
+  });
+
+  it("the panel holds the total in its header and the import button in its actions, over the table", () => {
     const out = inventory();
-    const btn = out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
-    expect(btn).toContain('disabled=""');
-    expect(out).toContain(esc(en.admin.certificates.inventory.importHint));
+    expect(out.indexOf(en.admin.certificates.inventory.title)).toBeLessThan(out.indexOf("Total: 2"));
+    expect(out.indexOf("Total: 2")).toBeLessThan(out.indexOf(IMPORT_BUTTON.exec(out)![0]));
+    expect(out.indexOf(IMPORT_BUTTON.exec(out)![0])).toBeLessThan(out.indexOf("<table"));
   });
 
-  it("enables Import once a site is chosen and the capability is on", () => {
-    const out = inventory({ siteId: "site_1" });
-    const btn = out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
-    expect(btn).not.toContain('disabled=""');
-    expect(out).toContain('<option value="site_1" selected="">');
+  it("Import is offered with no site chosen (the dialog asks which) and with no reason line", () => {
+    const out = inventory();
+    expect(out.match(IMPORT_BUTTON)![0]).not.toContain('disabled=""');
+    expect(out).not.toContain(esc(en.admin.certificates.inventory.importUnavailable));
+  });
+
+  it("Import is off with no site to choose, and says so under the filter bar", () => {
+    const out = inventory({ sites: [] });
+    expect(out.match(IMPORT_BUTTON)![0]).toContain('disabled=""');
+    expect(out).toContain(esc(en.admin.certificates.inventory.importNoSites));
+  });
+
+  it("a certificate's state is a pill and the narrow columns leave the phone", () => {
+    const out = inventory();
+    expect(out).toMatch(/data-tone="ok"[^>]*><span[^>]*><\/span>In use</);
+    expect(out).toMatch(/<th[^>]*hidden md:table-cell[^>]*>Source/);
+    expect(out).toMatch(/<th[^>]*hidden sm:table-cell[^>]*>Site/);
+    expect(out).not.toContain("w-12");
   });
 
   it("keeps Import disabled and explains why when the capability is off", () => {
     const out = inventory({ siteId: "site_1", manualAvailable: false });
-    const btn = out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
+    const btn = out.match(IMPORT_BUTTON)![0];
     expect(btn).toContain('disabled=""');
     expect(out).toContain(esc(en.admin.certificates.inventory.importUnavailable));
   });
 
   it("an unknown capability (the account read failed) says so, never that import is not available", () => {
     const out = inventory({ siteId: "site_1", manualAvailable: null });
-    const btn = out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
+    const btn = out.match(IMPORT_BUTTON)![0];
     expect(btn).toContain('disabled=""');
     expect(out).toContain(esc(en.errors.generic));
     expect(out).not.toContain(esc(en.admin.certificates.inventory.importUnavailable));
     expect(out).not.toContain(esc(en.admin.certificates.inventory.importHint));
   });
 
-  it("a failed read of the site list says so and does not ask to pick a site", () => {
+  it("a failed read of the site list says so and import is off", () => {
     const out = inventory({ sites: [], siteReadFailed: true });
     expect(out).toContain(esc(en.errors.generic));
-    expect(out).not.toContain(esc(en.admin.certificates.inventory.importHint));
+    expect(out).not.toContain(esc(en.admin.certificates.inventory.importNoSites));
+    expect(out.match(IMPORT_BUTTON)![0]).toContain('disabled=""');
   });
 
   it("does not mount the wizard until Import is pressed", () => {

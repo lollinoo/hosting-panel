@@ -63,6 +63,23 @@ describe("dns-provider BFF", () => {
 });
 
 describe("admin certificates page", () => {
+  it("the DNS status is a pill among the panel's facts, with its sentence, and there is no Status card", () => {
+    const t = en.admin.certificates;
+    const cases: [Partial<DnsProviderSettingsDto>, string, string, string][] = [
+      [{}, "ok", t.ready, ""],
+      [{ provider: null, fieldsSet: [], applied: true, ready: null }, "idle", t.statusOff, t.notConfigured],
+      [{ applied: false }, "busy", t.statusApplying, t.applying],
+      [{ ready: false }, "warn", t.statusNotReady, t.notReady],
+      [{ ready: null }, "idle", t.statusUnknown, t.unknown],
+    ];
+    for (const [over, tone, word, sentence] of cases) {
+      const html = render(en, dto(over));
+      expect(html).toMatch(new RegExp(`data-tone="${tone}"[^>]*>(?:<span[^>]*></span>)?${word.replace(/[.*+?^${}()|[\\\]]/g, "\\$&")}<`));
+      if (sentence) expect(html).toContain(sentence.replace(/'/g, "&#x27;"));
+      expect(html).toContain(t.providerIntro.replace(/'/g, "&#x27;"));
+    }
+  });
+
   it("form never renders a stored credential", () => {
     for (const m of [en, itMsgs]) {
       const html = render(m, dto());

@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Clock, Search } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock } from "lucide-react";
 import {
   TLS_INVENTORY_FILTERS,
   type AdminTlsInventoryItemDto,
@@ -14,8 +14,15 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/states";
+import { Toolbar } from "@/components/ui/toolbar";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { StatusPill, type Tone } from "@/components/ui/status-pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TlsImportDialog } from "@/components/customer/tls-import-dialog";
 import { format } from "@/i18n";
@@ -33,6 +40,24 @@ export interface InventorySite {
 }
 
 const PAGE = "/admin/certificates";
+const SearchIcon = ACTION_ICON.search;
+const ClearIcon = ACTION_ICON.clear;
+const ImportIcon = ACTION_ICON.import;
+
+/** Below `sm` a row keeps its name and its state; the site and the expiry join at `sm`, the rest at `md`. */
+const FROM_SM = "hidden sm:table-cell";
+const FROM_MD = "hidden md:table-cell";
+
+/** The state of a certificate as a pill: in use is ok, a failure is down, work under way is busy, the rest is idle. */
+const STATE_TONE: Record<AdminTlsInventoryItemDto["status"], Tone> = {
+  none: "idle",
+  requested: "busy",
+  pending: "busy",
+  applying: "busy",
+  active: "ok",
+  inactive: "idle",
+  failed: "down",
+};
 const ICONS = { ok: CheckCircle2, clock: Clock, alert: AlertTriangle } as const satisfies Record<ExpiryIcon, unknown>;
 
 /** The inventory URL for a filter, search text and chosen site; defaults are left out. */
@@ -49,7 +74,7 @@ const siteDomainsHref = (siteId: string) => `/admin/sites/${siteId}/domains`;
 function Expiry({ notAfter, now }: { notAfter: string | null; now: Date }) {
   const t = useMessages().admin.certificates.inventory;
   const locale = useLocale();
-  if (notAfter === null) return <span className="text-muted-foreground">{t.expiry.unknown}</span>;
+  if (notAfter === null) return <span className="text-muted">{t.expiry.unknown}</span>;
   const v = expiryView(notAfter, now);
   const Icon = ICONS[v.icon];
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(notAfter));
@@ -67,8 +92,8 @@ function RowDetails({ row, cert }: { row: AdminTlsInventoryItemDto; cert: TlsCer
   const day = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(iso));
   const current = cert ? (cert.versions.find((v) => v.id === cert.activeVersionId) ?? cert.versions.at(-1)) : undefined;
   return (
-    <details className="text-xs">
-      <summary className="cursor-pointer text-muted-foreground">{t.details.summary}</summary>
+    <details className="text-caption">
+      <summary className="cursor-pointer text-muted">{t.details.summary}</summary>
       <dl className="mt-2 grid gap-x-4 gap-y-2 sm:grid-cols-[max-content_1fr]">
         {current && (
           <>
@@ -110,7 +135,7 @@ function RowDetails({ row, cert }: { row: AdminTlsInventoryItemDto; cert: TlsCer
               {format(t.details.openSite, { site: row.siteName ?? "" })}
             </Link>
           ) : (
-            <span className="text-muted-foreground">{t.details.noSite}</span>
+            <span className="text-muted">{t.details.noSite}</span>
           )}
         </dd>
       </dl>
@@ -118,7 +143,7 @@ function RowDetails({ row, cert }: { row: AdminTlsInventoryItemDto; cert: TlsCer
   );
 }
 
-/** The administrator's certificate inventory: filters in the URL, a table with details per row, and import for one site. */
+/** The administrator's certificate inventory: one panel with its filter bar and table, and a dialog to import for one site. */
 export function CertificateInventory({
   items,
   sites,
@@ -151,127 +176,163 @@ export function CertificateInventory({
   const m = useMessages();
   const t = m.admin.certificates.inventory;
   const router = useRouter();
+  const [choosing, setChoosing] = React.useState(false);
+  const [pick, setPick] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+  // The site a person chose in the dialog while the page loads it: the wizard opens once the page has it.
+  const [awaiting, setAwaiting] = React.useState<string | null>(null);
   const at = new Date(now);
   const canImport = manualAvailable === true && siteId !== null && !siteReadFailed;
+  const canChoose = manualAvailable === true && !siteReadFailed && sites.length > 0;
   const readFailed = siteReadFailed || manualAvailable === null;
-  // Text next to the button: what is missing to import. A failed read has its alert instead.
-  const importNote = manualAvailable === false ? t.importUnavailable : manualAvailable === true && !siteReadFailed && siteId === null ? t.importHint : "";
+  // The reason the import is off, as a line under the filter bar. A failed read has its alert instead.
+  const importNote =
+    manualAvailable === false ? t.importUnavailable : manualAvailable === true && !siteReadFailed && sites.length === 0 ? t.importNoSites : "";
+
+  React.useEffect(() => {
+    if (awaiting === null || awaiting !== siteId) return;
+    setAwaiting(null);
+    if (canImport) setImporting(true);
+  }, [awaiting, siteId, canImport]);
+
+  function openChooser() {
+    setPick(siteId ?? "");
+    setChoosing(true);
+  }
+
+  function choose(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pick) return;
+    setChoosing(false);
+    if (pick === siteId) setImporting(true);
+    else {
+      setAwaiting(pick);
+      router.push(inventoryHref(query, pick));
+    }
+  }
 
   return (
-    <section className="space-y-4" aria-labelledby="tls-inventory-title">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="tls-inventory-title" className="text-lg font-semibold">
-          {t.title}
-        </h2>
-        <span className="text-xs text-muted-foreground">{format(t.total, { n: items.length })}</span>
-      </div>
-
-      <nav aria-label={t.filterLabel} className="flex flex-wrap gap-2">
-        {TLS_INVENTORY_FILTERS.map((f) => (
-          <Link
-            key={f}
-            href={inventoryHref({ ...query, filter: f }, siteId)}
-            aria-current={f === query.filter ? "page" : undefined}
-            className={`rounded-md border px-3 py-1 text-sm ${f === query.filter ? "bg-primary text-primary-foreground" : "hover:bg-hover"}`}
-          >
-            {t.filters[f]}
-          </Link>
-        ))}
-      </nav>
-
-      <form method="get" action={PAGE} className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-end">
-        <input type="hidden" name="filter" value={query.filter} />
-        <div className="relative flex-1">
-          <Search aria-hidden className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input name="q" type="search" defaultValue={query.q} maxLength={128} aria-label={t.searchLabel} placeholder={t.searchPlaceholder} className="pl-8 text-xs" />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="tls-site">{t.siteLabel}</Label>
-          <select
-            id="tls-site"
-            name="site"
-            value={siteId ?? ""}
-            onChange={(e) => router.push(inventoryHref(query, e.target.value || null))}
-            className="flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
-          >
-            <option value="">{t.chooseSite}</option>
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.owner ? `${s.name} (${s.owner})` : s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex gap-2">
-          <Button type="submit" size="sm">
-            {t.searchSubmit}
-          </Button>
-          <Button asChild size="sm" variant="outline">
-            <Link href={inventoryHref({ filter: query.filter, q: "" }, siteId)}>{t.searchClear}</Link>
-          </Button>
-        </div>
-      </form>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" size="sm" disabled={!canImport} onClick={() => setImporting(true)}>
-          {t.importFor}
+    <Panel
+      title={t.title}
+      description={format(t.total, { n: items.length })}
+      actions={
+        <Button type="button" disabled={!canChoose} onClick={openChooser}>
+          <ImportIcon aria-hidden />
+          {t.importTitle}
         </Button>
-        <span className="text-xs text-muted-foreground">{importNote}</span>
+      }
+    >
+      <div className="space-y-3 px-5 py-4">
+        <form method="get" action={PAGE}>
+          {siteId ? <input type="hidden" name="site" value={siteId} /> : null}
+          <Toolbar>
+            <NativeSelect
+              name="filter"
+              aria-label={t.filterLabel}
+              value={query.filter}
+              wrapperClassName="w-full sm:w-44"
+              onChange={(e) => router.push(inventoryHref({ ...query, filter: e.target.value as TlsInventoryFilter }, siteId))}
+            >
+              {TLS_INVENTORY_FILTERS.map((f) => (
+                <option key={f} value={f}>
+                  {t.filters[f]}
+                </option>
+              ))}
+            </NativeSelect>
+            <Input name="q" type="search" defaultValue={query.q} maxLength={128} aria-label={t.searchLabel} placeholder={t.searchPlaceholder} className="w-full sm:w-auto sm:min-w-64 sm:flex-1" />
+            <Button type="submit">
+              <SearchIcon aria-hidden />
+              {t.searchSubmit}
+            </Button>
+            <Button asChild variant="outline">
+              <Link href={inventoryHref({ filter: query.filter, q: "" }, siteId)}>
+                <ClearIcon aria-hidden />
+                {t.searchClear}
+              </Link>
+            </Button>
+          </Toolbar>
+        </form>
+        {importNote ? <p className="text-caption text-muted">{importNote}</p> : null}
+        {readFailed && (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{m.errors.generic}</AlertDescription>
+          </Alert>
+        )}
       </div>
-      {readFailed && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{m.errors.generic}</AlertDescription>
-        </Alert>
-      )}
 
-      <div className="rounded-lg border">
+      {items.length === 0 ? (
+        <EmptyState title={t.empty} />
+      ) : (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>{t.columns.name}</TableHead>
-              <TableHead>{t.columns.source}</TableHead>
-              <TableHead>{t.columns.site}</TableHead>
-              <TableHead>{t.columns.hostnames}</TableHead>
-              <TableHead>{t.columns.issuer}</TableHead>
-              <TableHead>{t.columns.wildcard}</TableHead>
-              <TableHead>{t.columns.expiry}</TableHead>
+              <TableHead className={FROM_MD}>{t.columns.source}</TableHead>
+              <TableHead className={FROM_SM}>{t.columns.site}</TableHead>
+              <TableHead className={FROM_MD}>{t.columns.hostnames}</TableHead>
+              <TableHead className={FROM_MD}>{t.columns.issuer}</TableHead>
+              <TableHead className={FROM_MD}>{t.columns.wildcard}</TableHead>
+              <TableHead className={FROM_SM}>{t.columns.expiry}</TableHead>
               <TableHead>{t.columns.state}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {items.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
-                  {t.empty}
-                </TableCell>
-              </TableRow>
-            ) : (
-              items.map((row, i) => (
-                <React.Fragment key={`${row.certificateId ?? row.source}:${row.siteId ?? ""}:${i}`}>
-                  <TableRow className="border-b-0">
-                    <TableCell className="text-xs font-medium">{row.name ?? row.hostnames[0] ?? ""}</TableCell>
-                    <TableCell className="text-xs">{row.source === "manual" ? t.source.manual : t.source.acme}</TableCell>
-                    <TableCell className="text-xs">{row.siteName ?? ""}</TableCell>
-                    <TableCell className="font-mono text-xs">{row.hostnames.join(", ")}</TableCell>
-                    <TableCell className="text-xs">{row.issuer ?? ""}</TableCell>
-                    <TableCell className="text-xs">{row.wildcard ? t.wildcard.yes : t.wildcard.no}</TableCell>
-                    <TableCell className="text-xs">
-                      <Expiry notAfter={row.notAfter} now={at} />
-                    </TableCell>
-                    <TableCell className="text-xs">{t.state[row.status]}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell colSpan={8} className="pt-0">
-                      <RowDetails row={row} cert={certificates.find((c) => c.id === row.certificateId)} />
-                    </TableCell>
-                  </TableRow>
-                </React.Fragment>
-              ))
-            )}
+            {items.map((row, i) => (
+              <React.Fragment key={`${row.certificateId ?? row.source}:${row.siteId ?? ""}:${i}`}>
+                <TableRow className="border-b-0">
+                  <TableCell className="font-medium">{row.name ?? row.hostnames[0] ?? ""}</TableCell>
+                  <TableCell className={FROM_MD}>{row.source === "manual" ? t.source.manual : t.source.acme}</TableCell>
+                  <TableCell className={FROM_SM}>{row.siteName ?? ""}</TableCell>
+                  <TableCell className={`${FROM_MD} break-words whitespace-normal font-mono text-caption`}>{row.hostnames.join(", ")}</TableCell>
+                  <TableCell className={FROM_MD}>{row.issuer ?? ""}</TableCell>
+                  <TableCell className={FROM_MD}>{row.wildcard ? t.wildcard.yes : t.wildcard.no}</TableCell>
+                  <TableCell className={FROM_SM}>
+                    <Expiry notAfter={row.notAfter} now={at} />
+                  </TableCell>
+                  <TableCell>
+                    <StatusPill tone={STATE_TONE[row.status]}>{t.state[row.status]}</StatusPill>
+                  </TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell colSpan={8} className="pt-0">
+                    <RowDetails row={row} cert={certificates.find((c) => c.id === row.certificateId)} />
+                  </TableCell>
+                </TableRow>
+              </React.Fragment>
+            ))}
           </TableBody>
         </Table>
-      </div>
+      )}
+
+      <Dialog open={choosing} onOpenChange={setChoosing}>
+        <DialogContent>
+          <form onSubmit={choose} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>{t.importTitle}</DialogTitle>
+              <DialogDescription>{t.importHint}</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1.5">
+              <Label htmlFor="tls-site">{t.siteLabel}</Label>
+              <NativeSelect id="tls-site" value={pick} onChange={(e) => setPick(e.target.value)}>
+                <option value="">{t.chooseSite}</option>
+                {sites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.owner ? `${s.name} (${s.owner})` : s.name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setChoosing(false)}>
+                {m.common.cancel}
+              </Button>
+              <Button type="submit" disabled={!pick}>
+                {t.importContinue}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {importing && siteId !== null && (
         <TlsImportDialog
@@ -282,6 +343,6 @@ export function CertificateInventory({
           onClose={() => setImporting(false)}
         />
       )}
-    </section>
+    </Panel>
   );
 }
