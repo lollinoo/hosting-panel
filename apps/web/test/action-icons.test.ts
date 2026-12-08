@@ -15,7 +15,7 @@ const VERBS = [
   "move", "rename", "compress", "extract",
   "logs", "terminal", "files", "database", "domain", "certificate",
   "password", "twoFactor", "disable", "enable", "owner", "limit", "block", "unblock",
-  "search", "filter", "clear", "test", "check",
+  "details", "search", "filter", "clear", "test", "check",
 ];
 
 describe("ACTION_ICON", () => {

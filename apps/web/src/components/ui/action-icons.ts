@@ -11,6 +11,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileText,
   FileUp,
   Filter,
   Folder,
@@ -108,6 +109,8 @@ export const ACTION_ICON = {
   limit: Gauge,
   block: ShieldBan,
   unblock: ShieldOff,
+  /** Reading the whole record of a row: an event's details. */
+  details: FileText,
   // Lists
   search: Search,
   filter: Filter,
