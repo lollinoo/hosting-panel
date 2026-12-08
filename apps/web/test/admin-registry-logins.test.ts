@@ -19,6 +19,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/registry-logins",
   redirect: (...a: unknown[]) => redirect(...a),
 }));
+vi.mock("@/lib/branding", () => ({ getBranding: async () => ({ name: "Studio Rossi", accent: "blue" }) }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: (...a: unknown[]) => getServerSession(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...a: unknown[]) => getRequestLocale(...a) }));
 vi.mock("@/lib/server-api", () => ({
@@ -39,10 +40,12 @@ vi.mock("@/components/ui/dialog", async () => {
   };
 });
 
-import AdminRegistryLoginsPage from "@/app/admin/registry-logins/page";
+import AdminRegistryLoginsPage, { generateMetadata } from "@/app/admin/registry-logins/page";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { PageHeader } from "@/components/ui/page-header";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import {
   AddLoginForm,
   RegistryLogins,
@@ -246,7 +249,7 @@ describe("the list", () => {
   it.each(locales)("shows each login with its registry, username, a token-set badge, its template versions and its date (%s)", (_l, m) => {
     const markup = wrap(m, createElement(RegistryLogins, props()));
     const t = m.admin.registryLogins;
-    expect(markup).toContain(t.title);
+    expect(markup).toContain(t.saved);
     for (const heading of Object.values(t.columns)) expect(markup).toContain(`>${heading}<`);
     expect(markup).toContain(">ghcr.io<");
     expect(markup).toContain(">registry.example.com<");
@@ -255,9 +258,10 @@ describe("the list", () => {
     expect(markup.match(new RegExp(`>${t.tokenSet}<`, "g"))).toHaveLength(2);
     expect(markup).toContain(">3<");
     expect(markup).toContain("2026");
-    expect(markup).toContain(format(t.replace.aria, { host: "ghcr.io" }));
-    expect(markup).toContain(format(t.remove.aria, { host: "registry.example.com" }));
-    expect(markup).toContain(format(t.test.aria, { host: "ghcr.io" }));
+    // One menu per row, named by its registry; its items are in the closed menu.
+    expect(markup).toContain(`aria-label="${format(t.actionsFor, { host: "ghcr.io" })}"`);
+    expect(markup).toContain(`aria-label="${format(t.actionsFor, { host: "registry.example.com" })}"`);
+    expect(markup).not.toContain(`>${t.remove.button}<`);
     expect(markup).not.toMatch(/[{}]|undefined/);
   });
 
@@ -430,8 +434,8 @@ describe("replacing a login", () => {
 
   it("opens from the row's button, with the dialog empty of errors and of a test result", () => {
     const { out, sets } = callHooks(RegistryLogins, props(), en, {}, loginRefs());
-    const open = els(out).find((e) => e.type === Button && e.props["aria-label"] === format(en.admin.registryLogins.replace.aria, { host: "ghcr.io" }))!;
-    void call(open.props.onClick);
+    const open = els(out).find((e) => e.type === RowActionsItem && textOf(e) === en.admin.registryLogins.replace.button)!;
+    void call(open.props.onSelect);
     expect(sets).toContainEqual([3, { kind: "replace", login: LOGINS.logins[0] }]);
     expect(sets).toContainEqual([4, null]);
     expect(sets).toContainEqual([7, null]);
@@ -615,6 +619,13 @@ describe("removing a login", () => {
 });
 
 describe("the page", () => {
+  it("names its tab with the page title", async () => {
+    getRequestLocale.mockResolvedValue("en");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${en.admin.registryLogins.title} - Studio Rossi` } });
+    getRequestLocale.mockResolvedValue("it");
+    expect(await generateMetadata()).toEqual({ title: { absolute: `${itMsgs.admin.registryLogins.title} - Studio Rossi` } });
+  });
+
   it("sends a visitor with no session to the sign-in page, before reading anything", async () => {
     getServerSession.mockResolvedValue(null);
     await expect(AdminRegistryLoginsPage()).rejects.toThrow("REDIRECT:/login");
@@ -627,9 +638,9 @@ describe("the page", () => {
     const list = els(tree).find((e) => e.type === RegistryLogins)!;
     expect(list.props.csrfToken).toBe("csrf");
     expect(list.props.initial).toEqual(LOGINS);
-    const text = textOf(tree);
-    expect(text).toContain(m.admin.registryLogins.title);
-    expect(text).toContain(m.admin.registryLogins.subtitle);
+    const header = els(tree).find((e) => e.type === PageHeader)!;
+    expect(header.props.title).toBe(m.admin.registryLogins.title);
+    expect(header.props.subtitle).toBe(m.admin.registryLogins.subtitle);
   });
 
   it.each(locales)("a server without application templates shows the notice and reads no list, so no form is offered (%s)", async (_l, m) => {
@@ -639,10 +650,13 @@ describe("the page", () => {
       const tree = await AdminRegistryLoginsPage();
       expect(fetchLogins).not.toHaveBeenCalled();
       expect(els(tree).some((e) => e.type === RegistryLogins)).toBe(false);
-      const alert = els(tree).find((e) => e.type === Alert)!;
-      expect(alert.props.role).toBe("status");
-      expect(textOf(alert)).toBe(m.admin.appTemplates.notAvailable);
-      expect(textOf(alert)).not.toBe(m.admin.registryLogins.loadFailed);
+      // The page is still named (its header and tab), then one status sentence.
+      const markup = wrap(m, tree as ReactElement);
+      expect(markup).toContain(`<h1`);
+      expect(markup).toContain(m.admin.registryLogins.title);
+      expect(markup).toContain('role="status"');
+      expect(markup).toContain(m.admin.appTemplates.notAvailable);
+      expect(markup).not.toContain(m.admin.registryLogins.loadFailed);
     }
   });
 
@@ -651,6 +665,7 @@ describe("the page", () => {
     fetchMe.mockResolvedValue(null);
     const markup = wrap(m, (await AdminRegistryLoginsPage()) as ReactElement);
     expect(markup).toContain(m.shell.loadErrorTitle);
+    expect(markup).toContain(m.admin.registryLogins.title);
     expect(markup).not.toContain(m.admin.appTemplates.notAvailable);
     expect(fetchLogins).not.toHaveBeenCalled();
   });

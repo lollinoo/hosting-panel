@@ -16,8 +16,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { DnsProviderForm } from "@/components/admin/dns-provider-form";
 import { CertificateInventory } from "@/components/admin/certificate-inventory";
 import { TlsAlerts } from "@/components/admin/tls-alerts";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageTitle } from "@/lib/page-title";
 
 export const dynamic = "force-dynamic";
+export const generateMetadata = () => pageTitle((m) => m.admin.certificates.title);
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -73,10 +76,7 @@ export default async function AdminCertificatesPage({ searchParams }: { searchPa
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
-        <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
-      </div>
+      <PageHeader title={t.title} subtitle={t.subtitle} />
       <InventorySection searchParams={sp} csrfToken={session.csrfToken} m={m} />
       {settings ? (
         <DnsProviderForm csrfToken={session.csrfToken} initial={settings} />

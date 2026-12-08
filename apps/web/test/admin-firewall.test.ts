@@ -244,7 +244,10 @@ async function page(d: FirewallDto | null, m: Messages = en) {
 }
 const text = (h: string) => h.replace(/<[^>]*>/g, " ").replaceAll("&#x27;", "'").replaceAll("&quot;", '"').replaceAll("&amp;", "&");
 const tags = (h: string, re: RegExp) => [...h.matchAll(new RegExp(`<[^>]*${re.source}[^>]*>`, "g"))].map((x) => x[0]);
-const switches = (h: string) => tags(h, /role="switch"/);
+/** The three dots of a table row: a menu's items are in the closed menu, so a row is told by its trigger's name. */
+const menuLabels = (h: string) => [...h.matchAll(/aria-label="((?:Actions for|Azioni per) [^"]*)"/g)].map((x) => x[1]!);
+const portMenus = (h: string) => menuLabels(h).filter((l) => /\bports?\b|\bporta\b/.test(l));
+const blockMenus = (h: string) => menuLabels(h).filter((l) => !/\bports?\b|\bporta\b/.test(l));
 const buttonsNamed = (h: string, label: string) => [...h.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].filter((x) => text(x[1]!).trim() === label).map((x) => x[0]);
 
 describe("4. the page", () => {
@@ -261,7 +264,7 @@ describe("4. the page", () => {
     const h = await page(dto({ baseRules: "disabled" }));
     expect(h).toContain(t.base.disabled);
     for (const s of [t.static.title, t.portsCard.title, t.blocks.title, t.base.apply, t.notInForce.banner]) expect(h).not.toContain(s);
-    expect(switches(h)).toHaveLength(0);
+    expect(menuLabels(h)).toHaveLength(0);
   });
 
   it.each(["absent", "outdated"] as const)("%s: the warning, Apply base rules with a hostId, every change control disabled", async (b) => {
@@ -272,10 +275,9 @@ describe("4. the page", () => {
     // R203 3.5: the apply answers with the base rules' sentences, not those of a block.
     expect(confirmProps.filter((p) => p.label === t.base.apply).map((p) => p.errors)).toEqual(["firewall-base"]);
     expect(buttonsNamed(h, t.base.apply)[0]).not.toMatch(/disabled=""/);
-    expect(switches(h)).toHaveLength(FIREWALL_PORT_NAMES.length);
-    for (const sw of switches(h)) expect(sw).toMatch(/disabled=""/);
-    for (const b2 of [...buttonsNamed(h, t.blocks.add), ...buttonsNamed(h, t.blocks.unblock)]) expect(b2).toMatch(/disabled=""/);
-    expect(buttonsNamed(h, t.blocks.unblock)).toHaveLength(2);
+    expect(portMenus(h)).toHaveLength(FIREWALL_PORT_NAMES.length);
+    expect(blockMenus(h)).toHaveLength(2);
+    for (const b2 of buttonsNamed(h, t.blocks.add)) expect(b2).toMatch(/disabled=""/);
     expect(tags(h, /name="address"/)[0]).toMatch(/disabled=""/);
     const noHost = await page(dto({ baseRules: b, hostId: null }));
     // R201 1.8: without a host row there is nothing to apply the rules to; its own sentence, no ask to apply.
@@ -291,10 +293,9 @@ describe("4. the page", () => {
     expect(text(h)).not.toContain(u.base.absent);
     expect(buttonsNamed(h, u.base.apply)).toHaveLength(0);
     expect(buttonsNamed(h, u.notInForce.again)).toHaveLength(0);
-    expect(switches(h)).toHaveLength(FIREWALL_PORT_NAMES.length);
-    for (const sw of switches(h)) expect(sw).toMatch(/disabled=""/);
-    const controls = [...buttonsNamed(h, u.blocks.add), ...buttonsNamed(h, u.blocks.unblock)];
-    expect(controls).toHaveLength(3);
+    expect(portMenus(h)).toHaveLength(FIREWALL_PORT_NAMES.length);
+    const controls = buttonsNamed(h, u.blocks.add);
+    expect(controls).toHaveLength(1);
     for (const b of controls) expect(b).toMatch(/disabled=""/);
     expect(tags(h, /name="address"/)[0]).toMatch(/disabled=""/);
   });
@@ -303,8 +304,7 @@ describe("4. the page", () => {
     const h = await page(dto({ baseRules: "unreadable", ports: dto().ports.map((p) => ({ ...p, inForce: null })), blocks: dto().blocks.map((b) => ({ ...b, inForce: null })) }));
     expect(text(h)).toContain(t.base.unreadable);
     expect(buttonsNamed(h, t.base.apply)).toHaveLength(0);
-    for (const sw of switches(h)) expect(sw).not.toMatch(/disabled=""/);
-    for (const b of [...buttonsNamed(h, t.blocks.add), ...buttonsNamed(h, t.blocks.unblock)]) expect(b).not.toMatch(/disabled=""/);
+    for (const b of buttonsNamed(h, t.blocks.add)) expect(b).not.toMatch(/disabled=""/);
     expect(text(h)).toContain("203.0.113.0/24");
     expect(text(h)).toContain(t.state.unknown);
     expect(h).not.toContain(t.notInForce.banner);
@@ -323,8 +323,8 @@ describe("4. the page", () => {
     expect(confirmProps.filter((p) => p.label === u.base.apply).map((p) => [p.errors, p.url, p.body, p.dialog])).toEqual([
       ["firewall-base", "/api/bff/hosts/host_a1/security", { policyRef: "apply_dedicated_nftables_22_80_443" }, { title: u.base.applyTitle, body: u.base.applyBody, confirm: u.base.applyConfirm }],
     ]);
-    for (const sw of switches(h)) expect(sw).not.toMatch(/disabled=""/);
-    expect(u.base.current).toMatch(l === "en" ? /Apply them again after an update[\s\S]*by hand/ : /Applicale di nuovo dopo un aggiornamento[\s\S]*a mano/);
+    expect(text(h)).toContain(u.base.currentWhen);
+    expect(u.base.currentWhen).toMatch(l === "en" ? /^Apply them again after an update[\s\S]*by hand/ : /^Applicale di nuovo dopo un aggiornamento[\s\S]*a mano/);
   });
 
   it("current without a host row: the unregistered sentence, never the ask to apply again, and no apply button", async () => {
@@ -344,16 +344,17 @@ describe("4. the page", () => {
     expect(h).toContain(t.static.why);
   });
 
-  it("one switch per port, in the list's order, its label naming the port and its state in words", async () => {
+  it("one row per port, in the list's order: its sentence, its state as a pill, and a menu named by the port", async () => {
     const h = await page(dto());
-    const sw = switches(h);
-    expect(sw.map((s) => /aria-label="([^"]*)"/.exec(s)![1])).toEqual(FIREWALL_PORT_NAMES.map((n) => `Port ${FIREWALL_SAFE_PORTS[n]} open`));
-    expect(sw.map((s) => /aria-checked="(\w+)"/.exec(s)![1])).toEqual(FIREWALL_PORT_NAMES.map((n) => String(n === "nrpe")));
+    expect(h).not.toContain('role="switch"');
+    expect(portMenus(h)).toEqual(FIREWALL_PORT_NAMES.map((n) => `Actions for port ${FIREWALL_SAFE_PORTS[n]}`));
     const at = FIREWALL_PORT_NAMES.map((n) => text(h).indexOf(t.ports[n].replace("{port}", String(FIREWALL_SAFE_PORTS[n]))));
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
-    expect(text(h)).toContain(t.portsCard.open);
-    expect(text(h)).toContain(t.portsCard.closed);
+    // The pill says open or closed; the verb is in the menu, so the words do not stand for both.
+    const pills = [...h.matchAll(/<span[^>]*data-tone="(\w+)"[^>]*><span[^>]*><\/span>([^<]*)<\/span>/g)].map((x) => [x[1], x[2]]);
+    expect(pills.filter(([, w]) => w === t.portsCard.open)).toEqual([["ok", t.portsCard.open]]);
+    expect(pills.filter(([, w]) => w === t.portsCard.closed)).toEqual(Array(FIREWALL_PORT_NAMES.length - 1).fill(["idle", t.portsCard.closed]));
   });
 
   it("not in force: the badge on the entry and the banner with Apply again", async () => {
@@ -374,7 +375,7 @@ describe("4. the page", () => {
     expect(text(h).indexOf("203.0.113.0/24")).toBeLessThan(text(h).indexOf("2001:db8::/32"));
     expect(h).not.toContain(`<b>${SENTINEL}`);
     expect(h).toContain(`&lt;b&gt;${SENTINEL}&lt;/b&gt;`);
-    expect(tags(h, /aria-label="Unblock 203\.0\.113\.0\/24"/)).toHaveLength(1);
+    expect(blockMenus(h)).toEqual(["Actions for 203.0.113.0/24", "Actions for 2001:db8::/32"]);
     expect(text(await page(dto({ blocks: [] })))).toContain(t.blocks.empty);
   });
 

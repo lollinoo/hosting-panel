@@ -29,19 +29,14 @@ const SKIPPED_DIR = path.join(SRC, "components", "ui");
 
 /** Files with a hand-made `<select>`; each step of the redesign that moves a page group to `NativeSelect` removes its own. */
 const HAND_MADE_SELECT: string[] = [
-  "components/admin/certificate-inventory.tsx",
-  "components/admin/dns-provider-form.tsx",
   "components/customer/site-backups.tsx",
 ];
 
 /**
  * Files with a `Button`, `buttonVariants(` or `ConfirmAction` in a `TableCell`; each step that moves a table to `RowActions`
- * removes its own. The firewall's blocks table holds `ConfirmAction`s, which its page group moves into `RowActions` with
- * `useConfirmAction`.
+ * removes its own.
  */
 const BUTTON_IN_TABLE_CELL: string[] = [
-  "components/admin/firewall-blocks.tsx",
-  "components/admin/registry-logins.tsx",
   "components/customer/site-backups.tsx",
   "components/customer/site-databases.tsx",
   "components/customer/site-wordpress.tsx",
