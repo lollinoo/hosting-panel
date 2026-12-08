@@ -1,20 +1,10 @@
-import Link from "next/link";
 import type { PlatformCapabilitiesDto } from "@hosting-panel/contracts";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { FeatureOff } from "@/components/shared/page-notice";
 import type { Messages } from "@/i18n";
 
-export function AppsUnavailable({ m, reason }: { m: Messages; reason: "off" | "support" }) {
-  return (
-    <div className="mx-auto max-w-md space-y-4">
-      <Alert variant="warning" role="status">
-        <AlertTitle>{m.apps.unavailable.title}</AlertTitle>
-        <AlertDescription>{m.apps.unavailable[reason]}</AlertDescription>
-      </Alert>
-      <Link href="/apps" className="text-sm font-medium text-primary hover:underline">
-        {m.apps.unavailable.back}
-      </Link>
-    </div>
-  );
+/** The applications pages when the feature is off or a support visit is on: the page's header (`title`, the one its tab uses; the applications' name by default), then one plain sentence. */
+export function AppsUnavailable({ m, reason, title }: { m: Messages; reason: "off" | "support"; title?: string }) {
+  return <FeatureOff title={title ?? m.apps.nav}>{m.apps.unavailable[reason]}</FeatureOff>;
 }
 
 /** The gate every /apps page runs first; null = go on. */

@@ -340,7 +340,7 @@ describe("detail page", () => {
     mockData.getCustomerContext.mockResolvedValue(context({ loadError: true, orgId: null, capabilities: null }));
     const h = await page();
     expect(h).toContain(en.shell.loadErrorTitle);
-    expect(h).not.toContain(en.apps.unavailable.title);
+    expect(h).not.toContain(en.apps.unavailable.off);
     expect(reads()).toEqual([]);
   });
 

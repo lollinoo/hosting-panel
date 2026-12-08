@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DOMAIN_HELD_REASON, SITE_LIMIT_REACHED_REASON, SITE_NAME_MAX, SITE_TITLE_MAX, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { SITE_FORM_FIELDS, SiteForm, adminUserRule, type SiteFormBody } from "@/components/customer/site-form";
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -140,31 +141,30 @@ export function NewSite({
   const blocked = limit && isLimitFull(limit) ? format(m.site.create.limitReached, { max: limit.max }) : noSiteTypes ? m.site.create.noSiteTypes : null;
 
   return (
-    <div className="mx-auto max-w-xl space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{m.site.create.title}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{m.site.create.intro}</p>
+    <div className="space-y-6">
+      <PageHeader title={m.site.create.title} subtitle={m.site.create.intro} />
+      <div className="max-w-3xl space-y-6">
+        {limit && (
+          <p className="text-body text-muted" data-site-usage>
+            {format(m.site.create.usage, limit)}
+          </p>
+        )}
+        {blocked ? (
+          <Alert variant="warning" role="status">
+            <AlertDescription>{blocked}</AlertDescription>
+          </Alert>
+        ) : (
+          <>
+            {error && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            {siteTypes.length > 1 && <SiteTypeChooser siteTypes={siteTypes} value={selected?.id ?? null} onChange={setTypeId} />}
+            <SiteForm onSubmit={submit} submitting={busy} fieldErrors={fieldErrors} siteType={selected} />
+          </>
+        )}
       </div>
-      {limit && (
-        <p className="text-sm text-muted-foreground" data-site-usage>
-          {format(m.site.create.usage, limit)}
-        </p>
-      )}
-      {blocked ? (
-        <Alert variant="warning" role="status">
-          <AlertDescription>{blocked}</AlertDescription>
-        </Alert>
-      ) : (
-        <>
-          {error && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          {siteTypes.length > 1 && <SiteTypeChooser siteTypes={siteTypes} value={selected?.id ?? null} onChange={setTypeId} />}
-          <SiteForm onSubmit={submit} submitting={busy} fieldErrors={fieldErrors} siteType={selected} />
-        </>
-      )}
     </div>
   );
 }

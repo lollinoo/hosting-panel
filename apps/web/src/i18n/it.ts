@@ -4049,10 +4049,8 @@ x-hp-ingress:
     nav: "Applicazioni",
     pages: { overview: "Panoramica", domains: "Indirizzi web", data: "Dati e backup", tasks: "Attività", settings: "Impostazioni", logs: "Log" },
     unavailable: {
-      title: "Pagina non disponibile",
       off: "Questo tipo di applicazione non è ancora attivo su questo server.",
       support: "Durante una visita di assistenza queste applicazioni del cliente non sono visibili.",
-      back: "Torna alle applicazioni",
     },
     notFound: {
       title: "Applicazione non trovata",
@@ -4063,7 +4061,6 @@ x-hp-ingress:
       title: "Le tue applicazioni",
       create: "Nuova applicazione",
       empty: "Non hai ancora nessuna applicazione.",
-      version: "{name}, versione {n}",
       noAddress: "Nessun indirizzo web",
       unhealthy: "{n} componenti da controllare",
       unhealthyOne: "{n} componente da controllare",
@@ -4086,7 +4083,6 @@ x-hp-ingress:
       noWeb: "Non raggiungibile dal web",
       isolation: "Ogni applicazione funziona separata dalle altre e senza privilegi sul server.",
       version: "Versione {n}",
-      choose: "Scegli",
       chooseNamed: "Scegli {name}",
     },
     category: {

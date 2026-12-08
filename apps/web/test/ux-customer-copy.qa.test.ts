@@ -1,4 +1,4 @@
-// QA slice Q3 (ux-customer §10): one name for what the customer owns. The 33 changed values (§7) never say
+// QA slice Q3 (ux-customer §10): one name for what the customer owns. The 31 changed values (§7) never say
 // «sito/siti/site/sites», the website wording that must stay still says it, and the rendered list, chooser,
 // switcher and support banner use the same words in Italian and English, with no infrastructure jargon.
 import fs from "node:fs";
@@ -150,18 +150,16 @@ const CHANGED: ReadonlyArray<readonly [path: string, vars: readonly string[]]> =
   ["site.manage.delete", []],
   ["site.delete.title", []],
   ["site.delete.confirm", []],
-  ["apps.unavailable.title", []],
   ["apps.unavailable.off", []],
   ["apps.unavailable.support", []],
-  ["apps.unavailable.back", []],
   ["apps.list.empty", []],
   ["apps.list.col.version", []],
 ];
 
 describe("the changed values (§7)", () => {
-  it("the table lists exactly the 33 keys of the design, once each", () => {
-    expect(CHANGED).toHaveLength(33);
-    expect(new Set(CHANGED.map(([p]) => p)).size).toBe(33);
+  it("the table lists exactly the 31 keys of the design, once each", () => {
+    expect(CHANGED).toHaveLength(31);
+    expect(new Set(CHANGED.map(([p]) => p)).size).toBe(31);
   });
 
   const cells = CHANGED.flatMap(([p, vars]) => LOCALES.map((l) => [p, l, vars] as const));
@@ -191,7 +189,6 @@ describe("the changed values (§7)", () => {
     ["apps.nav", "Applicazioni", "Applications"],
     ["apps.list.col.version", "Tipo", "Type"],
     ["apps.list.empty", "Non hai ancora nessuna applicazione.", "You do not have any applications yet."],
-    ["apps.unavailable.back", "Torna alle applicazioni", "Back to applications"],
   ])("%s says what the owner asked for", (p, it, en_) => {
     expect(leaf(itMsgs, p)).toBe(it);
     expect(leaf(en, p)).toBe(en_);
@@ -282,7 +279,7 @@ const SCREENS: Screen[] = [
       answer({ [TYPES]: wpTypes(2), [CATALOG]: ok({ templates: [NOTES], categories: ["content"] }), [ORG_PATH]: limit(1, 3) });
       return html(await NewAppPage());
     },
-    mustSay: (m) => [m.apps.catalog.title, m.apps.list.wordpress, m.apps.catalog.choose, format(m.site.create.usage, { used: 1, max: 3 }), "Notes"],
+    mustSay: (m) => [m.apps.catalog.title, m.apps.list.wordpress, format(m.site.create.usage, { used: 1, max: 3 }), "Notes"],
   },
   {
     name: "the chooser with the limit reached",
@@ -350,7 +347,7 @@ describe("rendered screens use one name, in both languages", () => {
 
     const list = html(await AppsPage());
     expect(list).toMatch(/<h1[^>]*>Le tue applicazioni<\/h1>/);
-    expect(list).toMatch(/<a [^>]*href="\/apps\/new"[^>]*>Nuova applicazione<\/a>/);
+    expect(list).toMatch(/<a [^>]*href="\/apps\/new"[^>]*>(<svg.*?<\/svg>)?Nuova applicazione<\/a>/);
     expect(list).toMatch(/<th[^>]*>Tipo<\/th>/);
     expect(list).not.toMatch(/<th[^>]*>Versione<\/th>/);
   });
