@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Check } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
@@ -61,13 +60,13 @@ export function TempPasswordBody({
         </FieldRowField>
         <FieldRowActions>
           <Button type="button" variant="outline" onClick={copyPassword}>
-            {copy === "done" ? <Check aria-hidden /> : <CopyIcon aria-hidden />}
-            {copy === "done" ? t.copied : t.copy}
+            <CopyIcon aria-hidden />
+            {t.copy}
           </Button>
         </FieldRowActions>
       </FieldRow>
-      <p role="status" className="text-caption text-down">
-        {copy === "unavailable" ? t.copyUnavailable : ""}
+      <p role="status" className={copy === "unavailable" ? "text-caption text-down" : "text-caption text-muted"}>
+        {copy === "done" ? t.copied : copy === "unavailable" ? t.copyUnavailable : ""}
       </p>
       <p className="text-body text-muted">
         {t.tempNote} {t.tempOnce}

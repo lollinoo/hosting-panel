@@ -657,8 +657,8 @@ const SCENARIOS: Scenario[] = [
         2: true,
         3: "-",
         4: [
-          { pathPrefix: "web", target: "web:8080", stripPrefix: false },
-          { pathPrefix: "/web", target: "cache:6379", stripPrefix: true },
+          { pathPrefix: "web", target: "web:8080", stripPrefix: false, uid: 0 },
+          { pathPrefix: "/web", target: "cache:6379", stripPrefix: true, uid: 1 },
         ],
         5: { username: "username", password: "passwordRequired", "path:0": "path" },
       }),

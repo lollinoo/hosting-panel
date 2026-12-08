@@ -30,6 +30,8 @@ export interface PathDraft {
   pathPrefix: string;
   target: string;
   stripPrefix: boolean;
+  /** Made when the row is, and kept until it is removed, so a row keeps its element and its ids while others come and go. */
+  uid: number;
 }
 
 type Problem = "username" | "password" | "weakPassword" | "passwordRequired" | "path" | "pathTwice";
@@ -42,7 +44,7 @@ const targetKey = (to: { componentKey: string; port: number }) => `${to.componen
  * one rule of the contracts (#347); the one already stored is not looked at again.
  */
 export function buildDomainOptions(
-  form: { redirectTo: string; compression: boolean; protect: boolean; username: string; password: string; paths: readonly PathDraft[] },
+  form: { redirectTo: string; compression: boolean; protect: boolean; username: string; password: string; paths: readonly Omit<PathDraft, "uid">[] },
   hasPassword: boolean,
 ): { ok: true; body: UpdateAppStackDomainInput } | { ok: false; problems: Record<string, Problem> } {
   if (form.redirectTo !== "") {
@@ -101,7 +103,8 @@ export function AppStackDomainOptions({
   const [compression, setCompression] = useState(domain.compression);
   const [protect, setProtect] = useState(domain.protection !== null);
   const [username, setUsername] = useState(domain.protection?.username ?? "");
-  const [paths, setPaths] = useState<PathDraft[]>(domain.pathRoutes.map((p) => ({ pathPrefix: p.pathPrefix, target: targetKey(p), stripPrefix: p.stripPrefix })));
+  const nextPathUid = useRef(domain.pathRoutes.length);
+  const [paths, setPaths] = useState<PathDraft[]>(domain.pathRoutes.map((p, i) => ({ pathPrefix: p.pathPrefix, target: targetKey(p), stripPrefix: p.stripPrefix, uid: i })));
   const [problems, setProblems] = useState<Record<string, keyof typeof t.problems>>({});
 
   // A destination shows the application itself: an address that redirects, this one, or one being removed cannot be chosen.
@@ -179,7 +182,7 @@ export function AppStackDomainOptions({
                     disabled={busy}
                     aria-describedby="app-domain-protect-note"
                   />
-                  <Label htmlFor="app-domain-protect">{t.protect}</Label>
+                  <Label htmlFor="app-domain-protect" className="text-body font-normal">{t.protect}</Label>
                 </div>
                 <p id="app-domain-protect-note" className="text-body text-muted">
                   {t.protectHint} {t.protectSelfCalls}
@@ -252,7 +255,7 @@ export function AppStackDomainOptions({
                     disabled={busy}
                     aria-describedby="app-domain-compression-note"
                   />
-                  <Label htmlFor="app-domain-compression">{t.compression}</Label>
+                  <Label htmlFor="app-domain-compression" className="text-body font-normal">{t.compression}</Label>
                 </div>
                 <p id="app-domain-compression-note" className="text-body text-muted">
                   {t.compressionHint}
@@ -266,13 +269,18 @@ export function AppStackDomainOptions({
                   </p>
                   <div className="mt-3 space-y-4">
                     {paths.map((path, i) => {
-                      const id = `app-domain-path-${String(i)}`;
+                      const id = `app-domain-path-${String(path.uid)}`;
                       const n = i + 1;
                       const known = targets.some((to) => to.key === path.target);
                       return (
-                        <div key={i} className="space-y-2">
+                        <div key={path.uid} className="space-y-2">
                           <FieldRow columns="1fr 1fr auto">
-                            <FieldRowField label={format(t.path, { n })} htmlFor={id}>
+                            <FieldRowField
+                              label={format(t.path, { n })}
+                              htmlFor={id}
+                              errorId={`${id}-problem`}
+                              error={problem(`path:${String(i)}`) ? <span role="alert">{problem(`path:${String(i)}`)}</span> : undefined}
+                            >
                               <Input
                                 id={id}
                                 value={path.pathPrefix}
@@ -317,11 +325,6 @@ export function AppStackDomainOptions({
                               </Button>
                             </FieldRowActions>
                           </FieldRow>
-                          {problem(`path:${String(i)}`) && (
-                            <p id={`${id}-problem`} role="alert" className="text-body text-down">
-                              {problem(`path:${String(i)}`)}
-                            </p>
-                          )}
                           <div className="flex items-center gap-2">
                             <input
                               id={`${id}-strip`}
@@ -330,7 +333,7 @@ export function AppStackDomainOptions({
                               onChange={(e) => setPath(i, { ...path, stripPrefix: e.target.checked })}
                               disabled={busy}
                             />
-                            <Label htmlFor={`${id}-strip`}>{format(t.pathStrip, { n })}</Label>
+                            <Label htmlFor={`${id}-strip`} className="text-body font-normal">{format(t.pathStrip, { n })}</Label>
                           </div>
                         </div>
                       );
@@ -340,7 +343,7 @@ export function AppStackDomainOptions({
                         type="button"
                         variant="outline"
                         disabled={busy}
-                        onClick={() => setPaths([...paths, { pathPrefix: "", target: firstTarget, stripPrefix: false }])}
+                        onClick={() => setPaths([...paths, { pathPrefix: "", target: firstTarget, stripPrefix: false, uid: nextPathUid.current++ }])}
                       >
                         <ACTION_ICON.add aria-hidden />
                         {t.pathAdd}
