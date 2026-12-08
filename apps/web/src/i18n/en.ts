@@ -4010,10 +4010,8 @@ x-hp-ingress:
   apps: {
     nav: "Applications",
     unavailable: {
-      title: "This page is not available",
       off: "This kind of application is not enabled on this server yet.",
       support: "These customer applications are not visible during a support visit.",
-      back: "Back to applications",
     },
     notFound: {
       title: "Application not found",

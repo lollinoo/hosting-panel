@@ -4041,10 +4041,8 @@ x-hp-ingress:
   apps: {
     nav: "Applicazioni",
     unavailable: {
-      title: "Pagina non disponibile",
       off: "Questo tipo di applicazione non è ancora attivo su questo server.",
       support: "Durante una visita di assistenza queste applicazioni del cliente non sono visibili.",
-      back: "Torna alle applicazioni",
     },
     notFound: {
       title: "Applicazione non trovata",

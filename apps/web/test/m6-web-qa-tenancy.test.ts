@@ -144,7 +144,7 @@ beforeEach(() => {
 });
 
 describe("every application page × {flag off, support visit, flag on}", () => {
-  describe.each(customerPages)("$name", ({ run, first }) => {
+  describe.each(customerPages)("$name", ({ name, run, first }) => {
     it.each([
       ["flag absent", { applicationStacksAvailable: undefined }],
       ["flag false", { applicationStacksAvailable: false }],
@@ -157,7 +157,7 @@ describe("every application page × {flag off, support visit, flag on}", () => {
       expect(h).toContain(en.apps.unavailable.off);
       expect(h).not.toContain(en.apps.unavailable.support);
       expect(h).toContain('role="status"');
-      expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
+      expect(h).toMatch(new RegExp(`<h1[^>]*>${name.startsWith("/apps/new") ? en.apps.catalog.title : en.apps.nav}</h1>`));
       expect(appReads()).toEqual([]);
       expect(nonMe()).toEqual([]);
     });

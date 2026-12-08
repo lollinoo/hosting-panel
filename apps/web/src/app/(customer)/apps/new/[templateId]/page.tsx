@@ -15,13 +15,13 @@ export default async function AppWizardPage({ params }: { params: Promise<{ temp
   const m = getMessages(await getRequestLocale());
   if (ctx.loadError) return <LoadError m={m} />;
   const gate = appsGate(ctx);
-  if (gate) return <AppsUnavailable m={m} reason={gate} />;
+  if (gate) return <AppsUnavailable m={m} reason={gate} title={m.apps.catalog.title} />;
   if (!ctx.orgId) return <LoadError m={m} />;
   const { templateId } = await params;
   const r = await fetchServerOrgAppTemplate(ctx.orgId, templateId);
   if (!r.ok) {
     if (r.outcome === "notFound") notFound();
-    return r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" /> : <LoadError m={m} />;
+    return r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" title={m.apps.catalog.title} /> : <LoadError m={m} />;
   }
   return <AppWizard orgId={ctx.orgId} csrfToken={ctx.session.csrfToken} entry={r.data} />;
 }

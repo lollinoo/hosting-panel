@@ -383,7 +383,9 @@ describe.each([
     cell.setup(caps);
     const h = html(await run());
     const other = cell.reason === "off" ? "support" : "off";
-    expect(h).toMatch(new RegExp(`<h1[^>]*>${en.apps.nav}</h1>`));
+    // the header carries the title the tab uses: the wizard's is the catalogue's, the application's is the applications'
+    const title = _name.startsWith("/apps/new") ? en.apps.catalog.title : en.apps.nav;
+    expect(h).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
     expect(h).toContain(en.apps.unavailable[cell.reason]);
     expect(h).not.toContain(en.apps.unavailable[other]);
     expect(h).toContain('role="status"');
@@ -393,11 +395,4 @@ describe.each([
     expect(appReads()).toEqual([]);
     expect(nonMe()).toEqual([]);
   });
-});
-
-it("the notice's back link of both languages names applications, never sites", () => {
-  for (const m of [en, itMsgs]) {
-    expect(m.apps.unavailable.back).not.toMatch(/\bsit[oi]\b|\bsites?\b/i);
-    expect(m.apps.unavailable.back).toMatch(/applicazion|application/i);
-  }
 });
