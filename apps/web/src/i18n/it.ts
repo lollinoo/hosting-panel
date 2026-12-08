@@ -4510,7 +4510,7 @@ x-hp-ingress:
       memory_limit_reached:
         "Le tue applicazioni userebbero più memoria di quella che hai a disposizione su questo server. Elimina un'applicazione che non ti serve o chiedi all'amministratore.",
       STACK_DEPENDENCY_CYCLE: "I componenti di questa applicazione dipendono l'uno dall'altro in cerchio: contatta l'assistenza.",
-      STACK_HEALTH_TIMEOUT: "L'applicazione non è diventata pronta in tempo. I dati sono conservati: guarda i registri e riprova.",
+      STACK_HEALTH_TIMEOUT: "L'applicazione non è diventata pronta in tempo. I dati sono conservati: guarda i log e riprova.",
       STACK_PORT_UNAVAILABLE: "La porta richiesta non è disponibile.",
       STACK_SECRET_MISSING: "Manca un valore riservato obbligatorio: impostalo e riprova.",
       STACK_VOLUME_IN_USE: "I dati di questa applicazione sono ancora in uso: riprova tra poco.",

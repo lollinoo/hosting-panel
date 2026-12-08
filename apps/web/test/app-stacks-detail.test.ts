@@ -3979,6 +3979,13 @@ describe("scheduled tasks", () => {
     expect(callHooks(AppStackOperation, props, en, { 0: { ...kept, pathname: "/apps/stk_a1/data" } }).out).toBeNull();
     expect(callHooks(AppStackOperation, props, en, { 0: { ...kept, stackId: "stk_b2" } }).out).toBeNull();
     expect(callHooks(AppStackOperation, props, en, { 0: null }).out).toBeNull();
+    // Leaving the page drops the failure, so going to another page and back does not show it again.
+    const left = callHooks(AppStackOperation, props, en, { 0: { ...kept, pathname: "/apps/stk_a1/settings" } });
+    const clear = left.sets.length === 0 ? (left.effects[1]!(), left.sets) : left.sets;
+    expect(clear).toHaveLength(1);
+    const update = clear[0]![1] as (f: typeof kept | null) => typeof kept | null;
+    expect(update({ ...kept, pathname: "/apps/stk_a1/settings" })).toBeNull();
+    expect(update(kept)).toEqual(kept);
     // A new operation takes over, and forgets the old failure.
     const next = callHooks(AppStackOperation, { ...props, operationId: "op_10" }, en, { 0: kept });
     expect((next.out as ReactElement<{ operationId: string }>).props.operationId).toBe("op_10");

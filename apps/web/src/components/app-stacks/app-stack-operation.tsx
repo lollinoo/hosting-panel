@@ -27,6 +27,10 @@ export function AppStackOperation({
   useEffect(() => {
     if (operationId !== null) setFailed(null);
   }, [operationId]);
+  // The layout stays mounted from page to page: leaving the page drops the failure, so coming back does not show it again.
+  useEffect(() => {
+    setFailed((f) => (f && f.pathname !== pathname ? null : f));
+  }, [pathname]);
 
   if (operationId !== null) {
     return (
