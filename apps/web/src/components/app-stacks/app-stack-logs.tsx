@@ -75,12 +75,12 @@ export function AppStackLogs({
     setError(null);
   }
 
-  if (componentKeys.length === 0) return <p className="text-sm text-muted-foreground">{t.noComponents}</p>;
+  if (componentKeys.length === 0) return <p className="text-body text-muted-foreground">{t.noComponents}</p>;
 
   return (
     <div className="space-y-3">
       <Toolbar className="items-end">
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <Label htmlFor="app-logs-component">{t.component}</Label>
           <NativeSelect id="app-logs-component" value={key} onChange={(e) => choose(e.target.value)}>
             {componentKeys.map((k) => (

@@ -160,7 +160,7 @@ export function AppStackSecrets({
                 <DialogHeader>
                   <DialogTitle>{format(t.replaceNamed, { label: row.label })}</DialogTitle>
                 </DialogHeader>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <Label htmlFor="app-secret-value">{format(t.newValue, { label: row.label })}</Label>
                   <Input
                     id="app-secret-value"

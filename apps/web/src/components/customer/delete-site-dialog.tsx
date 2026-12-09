@@ -48,7 +48,7 @@ export function DeleteSiteForm({
           {after}
         </DialogDescription>
       </DialogHeader>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="delete-site-name">{t.typeName.replace("{name}", siteName)}</Label>
         <Input id="delete-site-name" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       </div>

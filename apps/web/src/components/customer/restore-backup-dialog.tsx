@@ -104,7 +104,7 @@ export function RestoreBackupForm({
         <DialogDescription>{format(t.body, { date: dateText })}</DialogDescription>
       </DialogHeader>
 
-      <div className="space-y-2 text-sm text-muted-foreground">
+      <div className="space-y-2 text-body text-muted-foreground">
         <p>{t.unavailable}</p>
         <p>{t.lostDatabases}</p>
         <p>{t.backupFirst}</p>
@@ -112,9 +112,9 @@ export function RestoreBackupForm({
 
       {choosable ? (
         <fieldset className="space-y-1.5" disabled={busy}>
-          <legend className="text-sm font-medium">{customer.fromLabel}</legend>
+          <legend className="text-label font-medium text-text-2">{customer.fromLabel}</legend>
           {choosable.map((c) => (
-            <label key={c.targetId} className="flex items-center gap-2 text-sm">
+            <label key={c.targetId} className="flex items-center gap-2 text-body">
               <input
                 type="radio"
                 name="restore-source"
@@ -127,12 +127,12 @@ export function RestoreBackupForm({
           ))}
         </fieldset>
       ) : copies?.length === 1 ? (
-        <p className="text-sm">
+        <p className="text-body">
           {customer.fromLabel}: <strong>{copies[0]!.label}</strong>
         </p>
       ) : null}
 
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="restore-site-name">
           {beforeName}
           <strong>{siteName}</strong>

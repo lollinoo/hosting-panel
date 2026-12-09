@@ -64,7 +64,7 @@ export function AdminAppStackFiles({
     );
   }
   if (volumes.length === 0) {
-    return <p className="text-sm text-muted-foreground">{t.noVolumes}</p>;
+    return <p className="text-body text-muted-foreground">{t.noVolumes}</p>;
   }
 
   // A key that is no longer listed (the list changed under the page) falls back to the first one.
@@ -72,7 +72,7 @@ export function AdminAppStackFiles({
   return (
     <div className="space-y-4">
       {volumes.length > 1 && (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <Label htmlFor="app-files-volume">{t.volume}</Label>
           <NativeSelect
             id="app-files-volume"

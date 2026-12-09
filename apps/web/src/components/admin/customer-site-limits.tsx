@@ -110,7 +110,7 @@ export function CustomerSiteLimits({
             <TableRow key={c.organizationId} {...targetRow(target, `customer-${c.organizationId}`)}>
               <TableCell>
                 <div className="font-medium">{c.name}</div>
-                <div className="text-xs text-muted-foreground">{c.ownerEmail}</div>
+                <div className="text-caption text-muted-foreground">{c.ownerEmail}</div>
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -163,11 +163,11 @@ export function CustomerSiteLimits({
             <DialogHeader>
               <DialogTitle>{format(t.editTitle, { name: editing?.name ?? "" })}</DialogTitle>
             </DialogHeader>
-            <label className="flex items-center gap-2 text-sm" htmlFor="site-limit-unlimited">
+            <label className="flex items-center gap-2 text-body" htmlFor="site-limit-unlimited">
               <input id="site-limit-unlimited" type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
               {t.unlimitedLabel}
             </label>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="site-limit-max">{t.maxLabel}</Label>
               <Input
                 id="site-limit-max"
@@ -180,7 +180,7 @@ export function CustomerSiteLimits({
                 onChange={(e) => setValue(e.target.value)}
               />
               {editing && typeof parsed === "number" && parsed < editing.siteCount && (
-                <p role="status" className="text-sm text-warn">
+                <p role="status" className="text-body text-warn">
                   {format(t.belowUsage, { name: editing.name, used: editing.siteCount, max: parsed })}
                 </p>
               )}

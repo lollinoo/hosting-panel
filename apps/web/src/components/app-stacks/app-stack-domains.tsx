@@ -372,7 +372,7 @@ export function AppStackDomains({
               </p>
               {protecting && (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <Label htmlFor="app-domain-add-username">{t.options.username}</Label>
                     <Input
                       id="app-domain-add-username"
@@ -386,7 +386,7 @@ export function AppStackDomains({
                       aria-describedby={invalid === "username" ? "app-domain-add-problem" : undefined}
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <Label htmlFor="app-domain-add-password">{t.options.password}</Label>
                     <Input
                       id="app-domain-add-password"

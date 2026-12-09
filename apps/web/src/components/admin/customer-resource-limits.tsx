@@ -143,15 +143,15 @@ export function CustomerResourceLimitsDialog({
             <DialogHeader>
               <DialogTitle>{format(t.resourceEditTitle, { name: customer.name })}</DialogTitle>
             </DialogHeader>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="resource-limit-cpu">{t.resourceCpuLabel}</Label>
               <Input id="resource-limit-cpu" type="text" inputMode="decimal" value={cpu} onChange={(e) => setCpu(e.target.value)} />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="resource-limit-memory">{t.resourceMemoryLabel}</Label>
               <Input id="resource-limit-memory" type="text" inputMode="numeric" value={memory} onChange={(e) => setMemory(e.target.value)} />
               {below && (
-                <p role="status" className="text-sm text-warn">
+                <p role="status" className="text-body text-warn">
                   {format(t.resourceBelowUsage, { name: customer.name })}
                 </p>
               )}

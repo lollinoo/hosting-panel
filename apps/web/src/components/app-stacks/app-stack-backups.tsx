@@ -390,7 +390,7 @@ export function AppStackBackups({
                 </DialogDescription>
               </DialogHeader>
               <p className={muted}>{t.restoreFailNote}</p>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="app-restore-name">{format(t.typeName, { name: stackName })}</Label>
                 <Input id="app-restore-name" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" readOnly={busy} />
               </div>

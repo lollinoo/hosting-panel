@@ -49,7 +49,7 @@ export function RemoveCustomerForm({
         <DialogTitle>{format(t.title, { name: customerName })}</DialogTitle>
         <DialogDescription>{format(t.body, { name: customerName })}</DialogDescription>
       </DialogHeader>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="remove-customer-name">{format(t.typeName, { name: customerName })}</Label>
         <Input id="remove-customer-name" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       </div>

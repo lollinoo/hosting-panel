@@ -424,7 +424,7 @@ export function ReplaceLoginDialog({
                 readOnly={busy}
                 aria-describedby="registry-replace-token-hint"
               />
-              <p id="registry-replace-token-hint" className="text-xs text-muted-foreground">
+              <p id="registry-replace-token-hint" className="text-caption text-muted-foreground">
                 {t.tokenHint}
               </p>
             </div>
@@ -486,7 +486,7 @@ export function TestLoginDialog({
                 aria-describedby="registry-test-image-hint"
                 onChange={(e) => onImage(e.target.value)}
               />
-              <p id="registry-test-image-hint" className="text-xs text-muted-foreground">
+              <p id="registry-test-image-hint" className="text-caption text-muted-foreground">
                 {format(t.imageHint, { host: login.host })}
               </p>
             </div>
@@ -495,7 +495,7 @@ export function TestLoginDialog({
               <Alert variant={result.ok ? "default" : "destructive"} role={result.ok ? "status" : "alert"}>
                 <AlertDescription>
                   {result.ok ? t.ok : t.notOk}
-                  {result.ok && result.digest && <code className="mt-1 block break-all text-xs">{format(t.digest, { digest: result.digest })}</code>}
+                  {result.ok && result.digest && <code className="mt-1 block break-all text-caption">{format(t.digest, { digest: result.digest })}</code>}
                 </AlertDescription>
               </Alert>
             )}

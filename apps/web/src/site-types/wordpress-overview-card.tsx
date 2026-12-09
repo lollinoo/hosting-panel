@@ -27,13 +27,13 @@ export async function WordpressOverviewCard({ orgId, siteId, m, locale }: { orgI
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">{m.site.overview.wordpressTitle}</CardTitle>
+        <CardTitle>{m.site.overview.wordpressTitle}</CardTitle>
       </CardHeader>
       <CardContent>
         <CardDescription role={wpKey === "wordpressLoadFailed" ? "alert" : undefined}>{wpText}</CardDescription>
         <Link
           href={`/sites/${siteId}/wordpress`}
-          className="mt-3 inline-block text-sm font-medium text-primary underline-offset-4 hover:underline"
+          className="mt-3 inline-block text-body font-medium text-primary underline-offset-4 hover:underline"
         >
           {m.site.overview.wordpressLink}
         </Link>

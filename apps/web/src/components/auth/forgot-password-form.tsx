@@ -53,7 +53,7 @@ export function ForgotPasswordView({
       </CardHeader>
       <CardContent className="space-y-4">
         {sent ? (
-          <div role="status" tabIndex={-1} ref={focusOnMount} className="space-y-3 text-sm outline-none">
+          <div role="status" tabIndex={-1} ref={focusOnMount} className="space-y-3 text-body outline-none">
             <p>{t.sent}</p>
             <p className="text-muted-foreground">{t.noMail}</p>
           </div>
@@ -82,7 +82,7 @@ export function ForgotPasswordView({
             </Button>
           </form>
         )}
-        <Link href="/login" className="block text-center text-sm text-primary underline underline-offset-4">
+        <Link href="/login" className="block text-center text-body text-primary underline underline-offset-4">
           {t.back}
         </Link>
         <LanguageSwitch className="mt-6 justify-center" />

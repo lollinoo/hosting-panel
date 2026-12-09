@@ -266,7 +266,7 @@ export function ImportConfirmView(props: {
         <li>{format(t.leftOut, { list: WORDPRESS_IMPORT_LEFT_OUT.join(", ") })}</li>
         <li>{t.undo}</li>
       </ul>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <Label htmlFor="import-site-name">
           {before}
           <strong>{props.siteName}</strong>
@@ -429,7 +429,7 @@ function ImportSlot(props: {
             ? format(t.slot.partial, { received: formatSize(state.size, locale) })
             : t.slot.empty}
       </p>
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <Label htmlFor={ids.file}>{state.state === "complete" ? t.slot.replace : t.slot.choose}</Label>
         <Input
           id={ids.file}
