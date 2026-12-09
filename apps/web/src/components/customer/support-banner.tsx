@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { PLATFORM_OPS_ORG_ID, type SupportAccessDto } from "@hosting-panel/contracts";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { errorMessage, format } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
@@ -47,6 +48,7 @@ export function SupportBanner({ support, csrfToken }: { support: SupportAccessDt
       <div className="mx-auto flex w-full max-w-290 flex-wrap items-center justify-between gap-3 px-4 sm:px-8">
         <span suppressHydrationWarning>{text}</span>
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={leave}>
+          <ACTION_ICON.leave aria-hidden />
           {t.leave}
         </Button>
       </div>

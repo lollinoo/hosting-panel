@@ -2,6 +2,7 @@
 
 import { useState, type RefObject } from "react";
 import { generateAppRoutePassword } from "@hosting-panel/contracts";
+import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -67,13 +68,15 @@ export function RoutePasswordSuggest({
   }
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <Button id={`${id}-suggest`} type="button" variant="outline" disabled={busy} onClick={suggest} aria-label={fieldLabel === undefined ? undefined : format(t.suggestFor, { label: fieldLabel })}>
+          <ACTION_ICON.password aria-hidden />
           {t.suggest}
         </Button>
         {suggested && (
           <Button id={`${id}-copy`} type="button" variant="outline" disabled={busy} onClick={copyIt} aria-label={fieldLabel === undefined ? undefined : format(t.copyFor, { label: fieldLabel })}>
+            <ACTION_ICON.copy aria-hidden />
             {t.copy}
           </Button>
         )}

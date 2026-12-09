@@ -338,9 +338,12 @@ describe("4. the administrator dialog", () => {
       return render(createElement(CreateAdministratorDialog, { csrfToken: "csrf-ok" }));
     };
     const shown = draw();
-    expect(shown).toContain(`>${RESULT.temporaryPassword}</code>`);
+    // The password is a read-only text field in a FieldRow beside Copy (DESIGN.md, "FieldRow"), never an editable or a password field.
+    expect(shown).toMatch(new RegExp(`<input[^>]*readOnly=""[^>]*value="${RESULT.temporaryPassword}"|<input[^>]*value="${RESULT.temporaryPassword}"[^>]*readOnly=""`));
+    expect(shown).not.toMatch(/type="password"/);
+    // Nothing else on the dialog carries a secret in an input: the one field is the password.
+    expect(shown.match(/value="SENTINEL/g)).toHaveLength(1);
     expect(shown).toContain("QAKE YQAK EYQA KEYQ AKEY");
-    expect(shown).not.toMatch(/value="SENTINEL/);
     dialog.onOpenChange!(false);
     expect(draw()).not.toContain("SENTINEL");
     dialog.onOpenChange!(true);

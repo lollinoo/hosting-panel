@@ -97,7 +97,7 @@ const REFUSED: ComposeImportDto = {
 const wrap = (m: Messages, node: ReactNode) => createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: node });
 const html = (m: Messages, node: ReactNode) =>
   renderToStaticMarkup(wrap(m, node)).replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-const disabledButton = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>[^<]*${label}`);
+const disabledButton = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>(?:<svg[^>]*>.*?</svg>)?[^<]*${label}`);
 
 // Calls the client component once with stand-in hooks; `over` forces the value of a state slot (by call order):
 // 0 compose, 1 name, 2 category, 3 busy, 4 error, 5 answer.

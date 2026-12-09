@@ -581,8 +581,7 @@ export const it = {
         done: "Caricato",
         failed: "Non caricato",
         cancelled: "Annullato",
-        cancelOne: "Annulla il caricamento di {name}",
-        retryOne: "Riprova a caricare {name}",
+        actionsFor: "Azioni per il caricamento di {name}",
         cancelAll: "Annulla tutti",
         dismiss: "Chiudi",
         largeHint:
@@ -741,7 +740,7 @@ export const it = {
         },
         created: {
           title: "Utente aggiunto",
-          tempFor: "Password per {name}:",
+          tempFor: "Password per {name}",
           copy: "Copia",
           copied: "Copiato",
           copyUnavailable:
@@ -844,7 +843,7 @@ export const it = {
         },
         created: {
           title: "Utente aggiunto",
-          tempFor: "Password per {name}:",
+          tempFor: "Password per {name}",
           copy: "Copia",
           copied: "Copiata",
           copyUnavailable:
@@ -1303,7 +1302,7 @@ export const it = {
         doneTitle: "Password reimpostata",
         done: "Fatto",
         created: {
-          tempFor: "Password per {name}:",
+          tempFor: "Password per {name}",
           copy: "Copia",
           copied: "Copiata",
           copyUnavailable: "Qui non è possibile copiare. Seleziona la password e copiala a mano.",

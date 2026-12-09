@@ -14,16 +14,12 @@ import { followOperation, OPERATION_FOLLOW_LIMIT_MS } from "@/lib/follow-operati
 import { Badge, Tag } from "@/components/ui/badge";
 import type { Tone } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Panel } from "@/components/ui/panel";
+import { LoadingState } from "@/components/ui/states";
+import { cn } from "@/lib/utils";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
-import {
-  CheckCircle2,
-  XCircle,
-  Loader2,
-  Clock,
-  AlertTriangle,
-  X,
-  Activity,
-} from "lucide-react";
+import { CheckCircle2, XCircle, Loader2, Clock, AlertTriangle } from "lucide-react";
 
 export interface OperationTimelineProps {
   pollUrl: string;
@@ -81,7 +77,7 @@ const ICON_TEXT: Readonly<Record<Tone, string>> = {
 
 /** The icon of one step: its shape says what happened, its colour is the tone of the step. Decoration: the pill says it in words. */
 export function StepIcon({ status }: { status: OperationStepStatus }) {
-  const className = `h-4 w-4 shrink-0 ${ICON_TEXT[stepTone(status)]}`;
+  const className = `size-4 shrink-0 ${ICON_TEXT[stepTone(status)]}`;
   switch (status) {
     case "succeeded":
       return <CheckCircle2 aria-hidden="true" className={className} />;
@@ -136,124 +132,94 @@ export function OperationTimeline({
   }, [pollUrl, operationId, router, t, signedOut]);
 
   const currentStatus: OperationStatus = operation?.status ?? initialStatus;
-  const isTerminal = isTerminalOperationStatus(currentStatus);
   const hasUnknownState =
     currentStatus === "unknown" ||
     Boolean(operation?.steps.some((step) => step.status === "unknown"));
 
+  const hasNotice =
+    hasUnknownState || operation?.status === "failed" || Boolean(pollError) || (operation !== null && operation.steps.length === 0);
+
+  const idLine = (
+    <span className="font-mono">
+      {format(t.idLine, { id: operation?.id ?? operationId })}
+      {operation?.resourceId ? format(t.resource, { id: operation.resourceId }) : ""}
+    </span>
+  );
+
   return (
-    <div className="rounded-lg border bg-card p-4 space-y-3 shadow-sm">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Activity className="h-4 w-4 text-primary" />
-            <span className="text-sm font-semibold">
-              {title || t.defaultTitle}
-            </span>
-            <Badge variant={operationTone(currentStatus)}>
-              {!isTerminal && <Loader2 className="h-3 w-3 animate-spin mr-1 inline" />}
-              {t.status[currentStatus]}
-            </Badge>
-            {operation?.kind && (
-              <Tag className="font-mono">
-                {operation.kind}
-              </Tag>
-            )}
-          </div>
-          <p className="text-[11px] font-mono text-muted-foreground">
-            {format(t.idLine, { id: operation?.id ?? operationId })}
-            {operation?.resourceId ? format(t.resource, { id: operation.resourceId }) : ""}
-          </p>
+    <Panel
+      title={title || t.defaultTitle}
+      description={idLine}
+      actions={
+        <>
+          <Badge variant={operationTone(currentStatus)}>{t.status[currentStatus]}</Badge>
+          {operation?.kind && <Tag className="font-mono">{operation.kind}</Tag>}
+          {onDismiss && (
+            <Button type="button" variant="ghost" size="icon" onClick={onDismiss} aria-label={t.dismiss} title={t.dismiss}>
+              <ACTION_ICON.clear aria-hidden />
+            </Button>
+          )}
+        </>
+      }
+    >
+      {hasNotice ? (
+        <div className="space-y-4 p-5">
+          {hasUnknownState && (
+            <Alert variant="warning">
+              <AlertTriangle className="size-4" />
+              <AlertTitle>{t.unknownTitle}</AlertTitle>
+              <AlertDescription>{t.unknownBody}</AlertDescription>
+            </Alert>
+          )}
+
+          {operation?.status === "failed" && (
+            <Alert variant="destructive">
+              <XCircle className="size-4" />
+              <AlertTitle className="font-mono">{format(t.errorTitle, { code: operation.errorCode || "INTERNAL_ERROR" })}</AlertTitle>
+              <AlertDescription>
+                {operation.errorCode === "OPERATION_AMBIGUOUS" ? t.errorUnconfirmed : operation.errorMessage || t.errorFallback}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {pollError && (
+            <Alert variant="warning">
+              <AlertTriangle className="size-4" />
+              <AlertTitle>{t.pollTitle}</AlertTitle>
+              <AlertDescription>{pollError}</AlertDescription>
+            </Alert>
+          )}
+
+          {operation && operation.steps.length === 0 ? (
+            <p className="text-body text-muted">{format(t.noSteps, { status: t.status[operation.status] })}</p>
+          ) : null}
         </div>
-
-        {onDismiss && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            onClick={onDismiss}
-            aria-label={t.dismiss}
-            title={t.dismiss}
-          >
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        )}
-      </div>
-
-      {hasUnknownState && (
-        <Alert variant="warning" className="text-xs">
-          <AlertTriangle className="h-4 w-4" />
-          <AlertTitle className="font-semibold text-xs">
-            {t.unknownTitle}
-          </AlertTitle>
-          <AlertDescription className="text-xs">
-            {t.unknownBody}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {operation?.status === "failed" && (
-        <Alert variant="destructive" className="text-xs">
-          <XCircle className="h-4 w-4" />
-          <AlertTitle className="font-mono text-xs">
-            {format(t.errorTitle, { code: operation.errorCode || "INTERNAL_ERROR" })}
-          </AlertTitle>
-          <AlertDescription className="text-xs">
-            {operation.errorCode === "OPERATION_AMBIGUOUS" ? t.errorUnconfirmed : operation.errorMessage || t.errorFallback}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {pollError && (
-        <Alert variant="warning" className="text-xs">
-          <AlertTriangle className="h-4 w-4" />
-          <AlertTitle className="text-xs">{t.pollTitle}</AlertTitle>
-          <AlertDescription className="text-xs">{pollError}</AlertDescription>
-        </Alert>
-      )}
-
-      <div className="space-y-2 pt-1">
-        {!operation ? (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>{t.loading}</span>
-          </div>
-        ) : operation.steps.length === 0 ? (
-          <div className="text-xs text-muted-foreground py-1">
-            {format(t.noSteps, { status: t.status[operation.status] })}
-          </div>
-        ) : (
-          <ol className="space-y-2">
-            {operation.steps.map((step) => (
-              <li
-                key={step.id}
-                className="flex items-start justify-between gap-3 rounded-md border bg-surface-2/20 px-3 py-2 text-xs"
-              >
-                <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5"><StepIcon status={step.status} /></div>
-                  <div>
-                    <div className="font-medium text-foreground">{step.label}</div>
-                    {step.message && (
-                      <p className="text-[11px] text-muted-foreground mt-0.5">{step.message}</p>
-                    )}
-                  </div>
+      ) : null}
+      {!operation ? (
+        <LoadingState label={t.loading} />
+      ) : operation.steps.length > 0 ? (
+        <ol className={cn("divide-y divide-border-soft", hasNotice && "border-t border-border-soft")}>
+          {operation.steps.map((step) => (
+            <li key={step.id} className="flex items-start justify-between gap-3 px-5 py-3 text-body">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5">
+                  <StepIcon status={step.status} />
                 </div>
-                <div className="flex flex-col items-end gap-1 shrink-0">
-                  <Badge variant={stepTone(step.status)}>
-                    {t.step[step.status]}
-                  </Badge>
-                  {step.completedAt && (
-                    <span className="text-[10px] font-mono text-muted-foreground">
-                      {new Date(step.completedAt).toLocaleTimeString(locale)}
-                    </span>
-                  )}
+                <div>
+                  <div className="font-medium text-foreground">{step.label}</div>
+                  {step.message && <p className="mt-0.5 text-caption text-muted">{step.message}</p>}
                 </div>
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
-    </div>
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                <Badge variant={stepTone(step.status)}>{t.step[step.status]}</Badge>
+                {step.completedAt && (
+                  <span className="font-mono text-caption text-muted">{new Date(step.completedAt).toLocaleTimeString(locale)}</span>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </Panel>
   );
 }

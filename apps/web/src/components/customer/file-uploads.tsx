@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Panel } from "@/components/ui/panel";
+import { RowActions, RowActionsItem } from "@/components/ui/row-actions";
 import { Progress } from "@/components/ui/progress";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
@@ -467,9 +468,11 @@ interface UploadListProps {
   onRetry: (id: string) => void;
   onCancelAll: () => void;
   onDismiss: () => void;
+  /** The level of the title: 2 on the Files page, 4 inside a step of the import (whose own title is an `h3`). */
+  headingLevel?: 2 | 3 | 4;
 }
 
-export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss }: UploadListProps) {
+export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss, headingLevel }: UploadListProps) {
   const m = useMessages();
   const locale = useLocale();
   if (items.length === 0) return null;
@@ -483,92 +486,83 @@ export function UploadList({ items, onCancel, onRetry, onCancelAll, onDismiss }:
   const statusText = (status: UploadStatus) => m.site.files.upload[status];
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
-        <div>
-          <CardTitle className="text-base">{m.site.files.upload.title}</CardTitle>
-          <p className="text-sm text-muted-foreground" aria-live="polite">
-            {format(m.site.files.upload.summary, {
-              done: String(doneCount),
-              total: String(items.length),
-            })}
-          </p>
-        </div>
-        {hasActive ? (
-          <Button type="button" variant="outline" size="sm" onClick={onCancelAll}>
+    <Panel
+      title={m.site.files.upload.title}
+      headingLevel={headingLevel}
+      description={
+        <span aria-live="polite">
+          {format(m.site.files.upload.summary, {
+            done: String(doneCount),
+            total: String(items.length),
+          })}
+        </span>
+      }
+      actions={
+        hasActive ? (
+          <Button type="button" variant="outline" onClick={onCancelAll}>
+            <ACTION_ICON.stop aria-hidden />
             {m.site.files.upload.cancelAll}
           </Button>
         ) : (
-          <Button type="button" variant="outline" size="sm" onClick={onDismiss}>
-            <X className="mr-1 size-4" aria-hidden="true" />
+          <Button type="button" variant="outline" onClick={onDismiss}>
+            <ACTION_ICON.clear aria-hidden />
             {m.site.files.upload.dismiss}
           </Button>
-        )}
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {hasLargeActive ? (
-          <p className="text-sm text-muted-foreground">{m.site.files.upload.largeHint}</p>
-        ) : null}
-        <ul className="space-y-3">
-          {items.map((item) => {
-            const total = item.file.size;
-            const pct =
-              total === 0
-                ? item.status === "done"
-                  ? 100
-                  : 0
-                : Math.min(100, Math.round((item.sent / total) * 100));
-            return (
-              <li key={item.id} className="space-y-1.5 rounded-md border p-3 text-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{item.file.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {statusText(item.status)} ·{" "}
-                      {format(m.site.files.upload.bytes, {
-                        sent: formatSize(item.sent, locale),
-                        total: formatSize(total, locale),
-                      })}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {item.status === "waiting" || item.status === "uploading" ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={format(m.site.files.upload.cancelOne, { name: item.file.name })}
-                        onClick={() => onCancel(item.id)}
-                      >
-                        {m.site.files.cancel}
-                      </Button>
-                    ) : null}
-                    {item.status === "failed" && item.file.size <= MAX_UPLOAD_BYTES ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={format(m.site.files.upload.retryOne, { name: item.file.name })}
-                        onClick={() => onRetry(item.id)}
-                      >
-                        {m.site.files.retry}
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-                {item.status !== "cancelled" && item.status !== "failed" ? (
-                  <Progress value={pct} aria-label={item.file.name} />
-                ) : null}
-                {item.error ? (
-                  <p role="alert" className="text-xs text-destructive">
-                    {item.error}
+        )
+      }
+    >
+      {hasLargeActive ? <p className="border-b px-5 py-4 text-body text-muted">{m.site.files.upload.largeHint}</p> : null}
+      <ul className="divide-y divide-border-soft">
+        {items.map((item) => {
+          const total = item.file.size;
+          const pct =
+            total === 0
+              ? item.status === "done"
+                ? 100
+                : 0
+              : Math.min(100, Math.round((item.sent / total) * 100));
+          const canCancel = item.status === "waiting" || item.status === "uploading";
+          const canRetry = item.status === "failed" && item.file.size <= MAX_UPLOAD_BYTES;
+          return (
+            <li key={item.id} className="space-y-1.5 px-5 py-3 text-body">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{item.file.name}</p>
+                  <p className="text-caption text-muted">
+                    {statusText(item.status)} ·{" "}
+                    {format(m.site.files.upload.bytes, {
+                      sent: formatSize(item.sent, locale),
+                      total: formatSize(total, locale),
+                    })}
                   </p>
+                </div>
+                {canCancel || canRetry ? (
+                  <RowActions label={format(m.site.files.upload.actionsFor, { name: item.file.name })}>
+                    {canCancel ? (
+                      <RowActionsItem icon={ACTION_ICON.stop} onSelect={() => onCancel(item.id)}>
+                        {m.site.files.cancel}
+                      </RowActionsItem>
+                    ) : null}
+                    {canRetry ? (
+                      <RowActionsItem icon={ACTION_ICON.retry} onSelect={() => onRetry(item.id)}>
+                        {m.site.files.retry}
+                      </RowActionsItem>
+                    ) : null}
+                  </RowActions>
                 ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      </CardContent>
-    </Card>
+              </div>
+              {item.status !== "cancelled" && item.status !== "failed" ? (
+                <Progress value={pct} aria-label={item.file.name} />
+              ) : null}
+              {item.error ? (
+                <p role="alert" className="text-caption text-down">
+                  {item.error}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </Panel>
   );
 }

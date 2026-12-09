@@ -26,7 +26,7 @@ export function TotpKey({ secretBase32, otpauthUri }: Setup) {
         </a>
       </p>
       <p className="mt-2 text-muted">{m.account.totpManual}</p>
-      <p className="mt-1 font-mono text-base tracking-wider select-all break-all">
+      <p className="mt-1 font-mono text-body select-all break-all">
         {secretBase32.match(/.{1,4}/g)?.join(" ")}
       </p>
     </>

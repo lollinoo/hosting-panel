@@ -292,7 +292,7 @@ export function HostDetailActions({
 
       {/* 2. Allowlisted Host Maintenance Triggers (AC-F2-04 & AC-F2-06) */}
       <Panel title={t.maintSectionTitle} description={t.maintSectionHint}>
-        <ul className="divide-y">
+        <ul className="divide-y divide-border-soft">
           {MAINTENANCE_ACTIONS.map((item) => {
             const text = t[item.text];
             return (
@@ -324,7 +324,7 @@ export function HostDetailActions({
 
       {/* 3. Allowlisted Host Security / nftables Triggers */}
       <Panel title={t.secSectionTitle} description={t.secSectionHint}>
-        <ul className="divide-y">
+        <ul className="divide-y divide-border-soft">
           {SECURITY_POLICIES.map((sec) => {
             const text = t[sec.text];
             return (

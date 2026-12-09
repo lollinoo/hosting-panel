@@ -438,7 +438,7 @@ describe("site databases UI", () => {
       })
     );
     const tags = html.match(/<(?:div|input)[^>]*>/g) ?? [];
-    const wrapper = tags.find((tag) => tag.startsWith("<div") && tag.includes("focus-within:ring-2")) ?? "";
+    const wrapper = tags.find((tag) => tag.startsWith("<div") && tag.includes("focus-within:border-ring")) ?? "";
     const input = tags.find((tag) => tag.startsWith("<input")) ?? "";
     expect(wrapper, "the wrapper").not.toBe("");
     const ground = (tag: string) => (/class="([^"]*)"/.exec(tag)?.[1] ?? "").split(/\s+/).filter((c) => /^bg-/.test(c) && !c.includes("/"));

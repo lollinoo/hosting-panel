@@ -30,10 +30,10 @@ export function AdministratorCreatedBody({ result, name }: { result: CreateAdmin
   return (
     <div className="space-y-4">
       <TempPasswordBody password={result.temporaryPassword} who={name} t={{ ...t, tempNote: t.administrators.tempNote }} />
-      <div className="text-sm">
+      <div className="text-body">
         <p className="font-medium">{t.administrators.totpTitle}</p>
         <TotpKey secretBase32={result.totpSecretBase32} otpauthUri={result.otpauthUri} />
-        <p className="mt-2 text-muted-foreground">{t.administrators.totpNote}</p>
+        <p className="mt-2 text-muted">{t.administrators.totpNote}</p>
       </div>
     </div>
   );
@@ -124,7 +124,7 @@ export function CreateAdministratorDialog({ csrfToken }: { csrfToken: string }) 
               <Input id="ca-email" type="email" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
             {error && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="text-body text-down">
                 {error}
               </p>
             )}

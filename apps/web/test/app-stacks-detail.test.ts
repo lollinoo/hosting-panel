@@ -2733,7 +2733,7 @@ describe("address options (ADR-0037)", () => {
   const THIRD: AppStackDomainDto = { ...SECOND, id: "sdom_3", hostname: "old.example.test", redirectToDomainId: "sdom_2" };
   const PASSWORD = "correct horse battery";
   const PLAIN = { redirectTo: "", compression: false, protect: false, username: "", password: "", paths: [] };
-  const API_PATH = { pathPrefix: "/api", target: "admin:9000", stripPrefix: true };
+  const API_PATH = { pathPrefix: "/api", target: "admin:9000", stripPrefix: true, uid: 0 };
   const o = en.apps.domains.options;
   const props = (over: Record<string, unknown> = {}) => ({
     orgId: ORG,
@@ -3113,7 +3113,7 @@ describe("address options (ADR-0037)", () => {
     expect(h).toContain(`aria-label="${format(o.pathRemove, { n: 1 })}"`);
 
     (buttons(out, o.pathAdd)[0]!.props.onClick as () => void)();
-    expect(sets).toContainEqual([4, [API_PATH, { pathPrefix: "", target: "web:8080", stripPrefix: false }]]);
+    expect(sets).toContainEqual([4, [API_PATH, { pathPrefix: "", target: "web:8080", stripPrefix: false, uid: expect.any(Number) }]]);
     (els(out).find((e) => e.props["aria-label"] === format(o.pathRemove, { n: 1 }))!.props.onClick as () => void)();
     expect(sets).toContainEqual([4, []]);
 

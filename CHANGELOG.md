@@ -4,6 +4,33 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Redesign the terminal with a coloured prompt and output (2026-12-09)
+*hosting-panel v0.22.0*
+
+**New Features**
+- **web**: Redesign the terminal with a coloured prompt and output
+- **web**: Name the panel and pick its accent in a branding page
+- **web**: Put table row actions in a three-dot menu and set the alignment and icon rules
+- **web**: Restyle the sign-in and account pages
+- **web**: Restyle the admin health page
+- **web**: Restyle the admin server and updates pages
+- **web**: Restyle the email, backup and notification pages
+- **web**: Restyle the templates pages
+- **web**: Restyle the users, activity log and logs pages
+- **web**: Split a customer application into pages
+- **web**: Restyle the admin applications pages
+- **web**: Restyle the customer application list and creation pages
+- **web**: Restyle the customer site addresses, files and logs pages
+- **web**: Restyle the traffic, security and registry pages
+- **web**: Restyle the customer site databases, backups and WordPress pages
+- **web**: Restyle a customer application's pages
+- **web**: Restyle the admin terminal and not-found pages
+- **web**: Give every whole-page load error its page header
+- **web**: Put every text on the type scale and every field on the label gap
+- **web**: Bring the last shared components in line with the design system
+
+---
+
 ### Redesign foundation with colour tokens, dark theme, fonts and DESIGN.md (2026-12-07)
 *hosting-panel v0.21.0*
 

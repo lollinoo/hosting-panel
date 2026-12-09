@@ -53,20 +53,8 @@ function stripComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
-/** Files that still use a raw text size. #536 restyles them; the list only shrinks. */
-const RAW_TEXT_SIZE: string[] = [
-  // #536 restyles these; the entries go when it merges.
-  "components/account/totp-card.tsx",
-  "components/admin/create-administrator-dialog.tsx",
-  "components/admin/create-customer-dialog.tsx",
-  "components/admin/users-table.tsx",
-  "components/customer/file-dialogs.tsx",
-  "components/customer/file-editor.tsx",
-  "components/customer/file-uploads.tsx",
-  "components/customer/site-database-forms.tsx",
-  "components/customer/wordpress-dialogs.tsx",
-  "components/shared/operation-timeline.tsx",
-];
+/** Files that still use a raw text size; none now, and the list only shrinks. */
+const RAW_TEXT_SIZE: string[] = [];
 /** Exempt for good, not an allowlist entry: the terminal draws its own palette and sizes (DESIGN.md, "Terminal"). */
 const RAW_TEXT_SIZE_EXEMPT = "components/admin/terminal-console.tsx";
 

@@ -579,7 +579,7 @@ export function DomainsPanel({
           </DialogHeader>
           {pending !== null && dialogError}
           {pending?.mode === "manual" && pending.evict && (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="tls-evict-confirm">{format(m.admin.sites.tlsEvict.type, { host: pending.domain.hostname })}</Label>
               <Input id="tls-evict-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
             </div>
@@ -677,7 +677,7 @@ function TlsSource({
   const day = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(iso));
   return (
     <fieldset className="space-y-2" disabled={disabled}>
-      <legend className="text-body font-medium text-foreground">{t.sourceLegend}</legend>
+      <legend className="text-label font-medium text-text-2">{t.sourceLegend}</legend>
       <div className="flex flex-wrap gap-4 text-body">
         <label className="flex items-center gap-2" htmlFor={`tls-mode-${d.id}-acme`}>
           <input type="radio" id={`tls-mode-${d.id}-acme`} name={`tls-mode-${d.id}`} checked={!manualChecked} onChange={onAcme} />
@@ -693,7 +693,7 @@ function TlsSource({
           {covering.length === 0 ? (
             <p className="text-caption">{t.noCovering}</p>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="space-y-1.5">
               <Label htmlFor={`tls-cert-${d.id}`}>{format(t.selectCertificate, { host: d.hostname })}</Label>
               <NativeSelect
                 id={`tls-cert-${d.id}`}
@@ -725,10 +725,12 @@ function TlsSource({
           )}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" onClick={() => onImport()}>
+              <ACTION_ICON.import aria-hidden />
               {t.importNew}
             </Button>
             {isManual && current && (
               <Button type="button" variant="outline" onClick={() => onImport(current)}>
+                <ACTION_ICON.import aria-hidden />
                 {t.replace}
               </Button>
             )}

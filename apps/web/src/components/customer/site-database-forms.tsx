@@ -72,8 +72,8 @@ export function AddDatabaseNameFormView({
     >
       <div className="space-y-1.5">
         <Label htmlFor={inputId}>{copy.label}</Label>
-        <div className="flex items-stretch rounded-md border border-input bg-surface focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1">
-          <span className="inline-flex items-center border-r border-input bg-surface-2/50 px-3 font-mono text-xs text-muted-foreground select-none">
+        <div className="flex h-8.5 items-stretch overflow-hidden rounded-md border border-input bg-surface focus-within:border-ring focus-within:ring-1 focus-within:ring-ring has-aria-invalid:border-down has-disabled:cursor-not-allowed has-disabled:opacity-50">
+          <span className="inline-flex items-center border-r border-input bg-surface-2/50 px-3 font-mono text-caption text-muted select-none">
             {prefix}_
           </span>
           <Input
@@ -86,17 +86,17 @@ export function AddDatabaseNameFormView({
             spellCheck={false}
             aria-describedby={describedBy}
             aria-invalid={isNameInvalid ? "true" : undefined}
-            className="border-0 font-mono shadow-none focus-visible:ring-0"
+            className="h-full rounded-none border-0 font-mono shadow-none focus-visible:ring-0 disabled:opacity-100"
           />
         </div>
-        <p id={hintId} className="text-xs text-muted-foreground">
+        <p id={hintId} className="text-caption text-muted">
           {copy.hint}
         </p>
-        <p id={previewId} className="font-mono text-xs text-foreground">
+        <p id={previewId} className="font-mono text-caption text-foreground">
           {format(copy.preview, { name: previewName })}
         </p>
         {error ? (
-          <p id={errorId} role="alert" className="text-xs text-destructive">
+          <p id={errorId} role="alert" className="text-caption text-down">
             {error}
           </p>
         ) : null}
@@ -212,7 +212,7 @@ function ConfirmActionView({
 }) {
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">{body}</p>
+      <p className="text-body text-muted">{body}</p>
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -378,11 +378,11 @@ export function DatabaseAccessForm({
       className="space-y-4"
     >
       <fieldset disabled={busy} className="space-y-2.5">
-        <legend className="text-sm text-muted-foreground">
+        <legend className="text-label font-medium text-text-2">
           {format(m.site.database.users.grants.hint, { name: userName })}
         </legend>
         {databases.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{m.site.database.users.grants.noDatabases}</p>
+          <p className="text-body text-muted">{m.site.database.users.grants.noDatabases}</p>
         ) : (
           <div className="max-h-64 space-y-2 overflow-y-auto rounded-md border p-3">
             {databases.map((db) => {
@@ -390,7 +390,7 @@ export function DatabaseAccessForm({
               return (
                 <label
                   key={db.name}
-                  className="flex cursor-pointer items-center gap-2.5 text-sm"
+                  className="flex cursor-pointer items-center gap-2.5 text-body"
                 >
                   <input
                     type="checkbox"
@@ -398,7 +398,7 @@ export function DatabaseAccessForm({
                     onChange={(e) => onToggle(db.name, e.target.checked)}
                     className="h-4 w-4 rounded border-input"
                   />
-                  <span className="font-mono text-xs">{db.name}</span>
+                  <span className="font-mono text-caption">{db.name}</span>
                   {db.primary ? (
                     <Tag>{m.site.database.primaryBadge}</Tag>
                   ) : null}

@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SiteFileChunkDto, SiteFileEntryDto } from "@hosting-panel/contracts";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Toolbar } from "@/components/ui/toolbar";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { returnFocusToRowActions } from "@/components/ui/row-actions";
@@ -194,7 +196,7 @@ export function FileEditorBody({
   return (
     <div className="space-y-4">
       {mixedLineEndings ? (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="text-caption text-muted">
           {m.site.files.editor.mixedLineEndings}
         </p>
       ) : null}
@@ -206,69 +208,58 @@ export function FileEditorBody({
           id={fieldId}
           value={text}
           onChange={(e) => onTextChange(e.target.value)}
-          className="min-h-[24rem] font-mono text-sm"
+          className="min-h-[24rem] font-mono text-body"
           spellCheck={false}
         />
       </div>
 
       {tooBigNow ? (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-body text-down">
           {m.site.files.editor.tooBigNow}
         </p>
       ) : null}
 
       {saveError ? (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-body text-down">
           {saveError}
         </p>
       ) : null}
 
       {savedNotice ? (
-        <p role="status" className="text-sm text-muted-foreground">
+        <p role="status" className="text-body text-muted">
           {m.site.files.editor.saved}
         </p>
       ) : null}
 
       {confirmChanged ? (
         <Alert>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>{m.site.files.editor.changed}</span>
-            <span className="flex gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                onClick={onReload}
-              >
+          <AlertDescription className="space-y-3">
+            <p>{m.site.files.editor.changed}</p>
+            <Toolbar>
+              <Button type="button" variant="outline" disabled={saving} onClick={onReload}>
+                <ACTION_ICON.refresh aria-hidden />
                 {m.site.files.editor.reload}
               </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={saving}
-                onClick={() => onSave(true)}
-              >
+              <Button type="button" variant="destructive" disabled={saving} onClick={() => onSave(true)}>
                 {m.site.files.editor.saveAnyway}
               </Button>
-            </span>
+            </Toolbar>
           </AlertDescription>
         </Alert>
       ) : null}
 
       {confirmDiscard ? (
         <Alert>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>{m.site.files.editor.unsaved}</span>
-            <span className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={onKeep}>
+          <AlertDescription className="space-y-3">
+            <p>{m.site.files.editor.unsaved}</p>
+            <Toolbar>
+              <Button type="button" variant="outline" onClick={onKeep}>
                 {m.site.files.editor.keep}
               </Button>
-              <Button type="button" variant="destructive" size="sm" onClick={onDiscard}>
+              <Button type="button" variant="destructive" onClick={onDiscard}>
                 {m.site.files.editor.discard}
               </Button>
-            </span>
+            </Toolbar>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -513,7 +504,7 @@ export function FileEditorDialog({
         </DialogHeader>
 
         {loading ? (
-          <p className="py-8 text-sm text-muted-foreground" role="status">
+          <p className="py-8 text-body text-muted" role="status">
             {m.site.files.editor.loading}
           </p>
         ) : loadError ? (
@@ -524,6 +515,7 @@ export function FileEditorDialog({
             <div className="flex flex-wrap justify-end gap-2">
               {entry ? (
                 <Button type="button" variant="outline" onClick={() => void handleDownload()}>
+                  <ACTION_ICON.download aria-hidden />
                   {m.site.files.actions.download}
                 </Button>
               ) : null}

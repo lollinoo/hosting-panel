@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
@@ -98,34 +99,32 @@ export function UsersTable({
 
   return (
     <>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{t.colName}</TableHead>
-            <TableHead className="hidden sm:table-cell">{t.colRole}</TableHead>
-            <TableHead>{t.colStatus}</TableHead>
-            <TableHead className="hidden md:table-cell">{t.col2fa}</TableHead>
-            <TableHead className="w-12 text-right">
-              <span className="sr-only">{t.colActions}</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {users.length === 0 ? (
+      {users.length === 0 ? (
+        <div className="p-5">
+          <EmptyState title={t.empty} />
+        </div>
+      ) : (
+        <Table>
+          <TableHeader>
             <TableRow>
-              <TableCell colSpan={5} className="text-center py-6 text-muted-foreground text-xs">
-                {t.empty}
-              </TableCell>
+              <TableHead>{t.colName}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t.colRole}</TableHead>
+              <TableHead>{t.colStatus}</TableHead>
+              <TableHead className="hidden md:table-cell">{t.col2fa}</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">{t.colActions}</span>
+              </TableHead>
             </TableRow>
-          ) : (
-            users.map((u) => {
+          </TableHeader>
+          <TableBody>
+            {users.map((u) => {
               const locked = u.lockedUntil && new Date(u.lockedUntil) > new Date();
               const isCustomer = u.role === "customer";
               return (
                 <TableRow key={u.id} {...targetRow(target, `user-${u.id}`)}>
                   <TableCell>
                     <div className="font-medium">{u.name}</div>
-                    <div className="text-xs text-muted-foreground">{u.email}</div>
+                    <div className="text-caption text-muted">{u.email}</div>
                   </TableCell>
                   <TableCell className="hidden sm:table-cell">{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
                   <TableCell>
@@ -161,16 +160,16 @@ export function UsersTable({
                   </TableCell>
                 </TableRow>
               );
-            })
-          )}
-        </TableBody>
-      </Table>
+            })}
+          </TableBody>
+        </Table>
+      )}
       {/* Why an administrator's row has no reset: said once under the table, not in every row. */}
       {users.some(isOtherAdmin) && (
         <p className="px-5 py-3 text-caption text-muted">{t.administrators.sshRepair}</p>
       )}
       {error && !pending && (
-        <p role="alert" className="px-5 pb-3 text-sm text-destructive">
+        <p role="alert" className="px-5 pb-3 text-body text-down">
           {error}
         </p>
       )}
@@ -182,7 +181,7 @@ export function UsersTable({
             <DialogDescription>{confirmText}</DialogDescription>
           </DialogHeader>
           {error && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-body text-down">
               {error}
             </p>
           )}
