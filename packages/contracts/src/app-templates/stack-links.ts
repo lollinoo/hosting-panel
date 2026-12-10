@@ -156,6 +156,8 @@ export const AppStackLinksDtoSchema = z.object({
   candidates: z.array(z.object({ stackId: AppEntityIdSchema, name: z.string(), kind: z.string() })),
   /** The cap that applies to this role. */
   limit: z.number().int().positive(),
+  /** Whether this application accepts new external database links (false for databases and templates declaring externalDatabases: false). */
+  acceptsLinks: z.boolean(),
 });
 export type AppStackLinksDto = z.infer<typeof AppStackLinksDtoSchema>;
 

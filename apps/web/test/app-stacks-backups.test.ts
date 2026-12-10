@@ -1018,7 +1018,7 @@ describe("backups of an application that uses databases (issue #269)", () => {
 
   it("the page asks for the sentence only when the links it already read name a database the application uses", () => {
     const link = { id: "slnk_1", state: "active", createdAt: NOW, databaseStackId: "stk_db1", databaseName: "orders-db", databaseKind: "Database MariaDB", applicationStackId: "stk_a1", applicationName: NAME, connection: null } as const;
-    const links = (role: "application" | "database", n: number) => ({ stackId: "stk_a1", role, connection: null, links: Array.from({ length: n }, () => link), candidates: [], limit: 4 });
+    const links = (role: "application" | "database", n: number) => ({ stackId: "stk_a1", role, connection: null, links: Array.from({ length: n }, () => link), candidates: [], limit: 4, acceptsLinks: role === "application" });
     expect(hasLinkedDatabases(null)).toBe(false);
     expect(hasLinkedDatabases(links("application", 0))).toBe(false);
     expect(hasLinkedDatabases(links("application", 1))).toBe(true);

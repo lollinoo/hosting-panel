@@ -177,14 +177,18 @@ const workerStorage: AppBuiltInTemplate = Object.freeze({
   ].join("\n"),
 });
 
-/** The WordPress source; `command` and `environment` are lines added to the wordpress component (version 2). */
-function wordpressSource(description: string, extra: { readonly command: readonly string[]; readonly environment: readonly string[] }): string {
+/** The WordPress source; `command` and `environment` are lines added to the wordpress component (version 2), and `header` to `x-hp-stack` (version 4). */
+function wordpressSource(
+  description: string,
+  extra: { readonly command: readonly string[]; readonly environment: readonly string[]; readonly header?: readonly string[] },
+): string {
   return [
     "x-hp-stack:",
     "  schemaVersion: 2",
     '  name: "WordPress in contenitore"',
     "  category: content",
     `  description: "${description}"`,
+    ...(extra.header ?? []),
     "x-hp-parameters:",
     "  - key: db_password",
     '    label: "Password del database"',
@@ -299,7 +303,7 @@ export const APP_BUILT_IN_WORDPRESS_TEMPLATE_ID = "atpl_wordpress_mariadb";
  */
 const wordpressMariadb: AppBuiltInTemplate = Object.freeze({
   templateId: APP_BUILT_IN_WORDPRESS_TEMPLATE_ID,
-  versionId: "atv_wordpress_mariadb_3",
+  versionId: "atv_wordpress_mariadb_4",
   slug: "wordpress-mariadb",
   name: "WordPress in contenitore",
   category: "content",
@@ -307,11 +311,13 @@ const wordpressMariadb: AppBuiltInTemplate = Object.freeze({
   descriptionEn:
     "A WordPress site with its own database and generated passwords. You connect the domain after the install, and it opens behind a password, so you do the first-time setup first. Then remove the protection. The site and database are kept if you delete the application, unless you ask otherwise. You can upload files up to 64 MB. The application sends no mail by itself: for lost-password mail, new-user mail and form notices you need a mail plugin connected to your own mail account.",
   firstRunInBrowser: true,
-  source: wordpressSource(WORDPRESS_DESCRIPTION, WORDPRESS_FROM_VERSION_2),
-  // Versions 1 and 2 as they shipped: the stacks installed on them are offered version 3, which changes no component.
+  // Version 4 declares that this template bundles its own database and does not accept external database links.
+  source: wordpressSource(WORDPRESS_DESCRIPTION, { ...WORDPRESS_FROM_VERSION_2, header: ["  externalDatabases: false"] }),
+  // Versions 1, 2 and 3 as they shipped: the stacks installed on them are offered version 4, which changes no component.
   previousVersions: Object.freeze([
     Object.freeze({ versionId: "atv_wordpress_mariadb_1", source: wordpressSource(WORDPRESS_DESCRIPTION_1, { command: [], environment: [] }) }),
     Object.freeze({ versionId: "atv_wordpress_mariadb_2", source: wordpressSource(WORDPRESS_DESCRIPTION_2, WORDPRESS_FROM_VERSION_2) }),
+    Object.freeze({ versionId: "atv_wordpress_mariadb_3", source: wordpressSource(WORDPRESS_DESCRIPTION, WORDPRESS_FROM_VERSION_2) }),
   ]),
 });
 

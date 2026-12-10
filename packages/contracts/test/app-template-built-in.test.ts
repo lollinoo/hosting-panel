@@ -44,7 +44,7 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
       },
       {
         templateId: "atpl_wordpress_mariadb",
-        versionId: "atv_wordpress_mariadb_3",
+        versionId: "atv_wordpress_mariadb_4",
         slug: "wordpress-mariadb",
         category: "content",
         name: "WordPress in contenitore",
@@ -150,20 +150,24 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
     ]);
   });
 
-  it("wordpress-mariadb: versions 1 and 2 are kept byte for byte as the earlier versions, version 3 is the newest", () => {
+  it("wordpress-mariadb: versions 1, 2 and 3 are kept byte for byte as the earlier versions, version 4 is the newest", () => {
     const t = EXTENDED[0]!;
-    expect(t.versionId).toBe("atv_wordpress_mariadb_3");
+    expect(t.versionId).toBe("atv_wordpress_mariadb_4");
     expect(Object.isFrozen(t.previousVersions)).toBe(true);
-    expect(t.previousVersions?.map((v) => v.versionId)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2"]);
-    const [first, second] = t.previousVersions!;
+    expect(t.previousVersions?.map((v) => v.versionId)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2", "atv_wordpress_mariadb_3"]);
+    const [first, second, third] = t.previousVersions!;
     expect(Object.isFrozen(first)).toBe(true);
     expect(Object.isFrozen(second)).toBe(true);
+    expect(Object.isFrozen(third)).toBe(true);
     expect(first!.source.length).toBe(2361);
     expect(createHash("sha256").update(first!.source).digest("hex")).toBe("90d98e325ce227a7b442f6291bd84f3f821c4e2f20e90e8d4b68c4b30d9ed29e");
     expect(first!.source).not.toContain("command:");
     expect(first!.source).not.toContain("WORDPRESS_CONFIG_EXTRA");
     expect(second!.source.length).toBe(2907);
     expect(sha256(second!.source)).toBe("6a74d95f11050b24764d6abea384537ebf02b622314e27c915fd7bc54161e27a");
+    expect(third!.source).not.toContain("externalDatabases:");
+    expect(t.source).toContain("\n  externalDatabases: false\n");
+    expect(t.source.replace(/^ {2}externalDatabases: false\n/m, "")).toBe(third!.source);
     // The seeds with an earlier version.
     expect(APP_BUILT_IN_TEMPLATES.filter((s) => s.previousVersions !== undefined).map((s) => s.slug)).toEqual(["wordpress-mariadb", "mariadb", "postgresql", "valkey"]);
   });
@@ -188,8 +192,9 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
     // The source carries the same text, and everything else of version 2 is byte for byte the same: no image, no environment, no network.
     expect(t.source).toContain(`\n  description: "${t.description}"\n`);
     const version2 = t.previousVersions![1]!.source;
+    const version3 = t.previousVersions![2]!.source;
     const withoutDescription = (source: string) => source.replace(/^ {2}description: ".*"$/m, "");
-    expect(withoutDescription(t.source)).toBe(withoutDescription(version2));
+    expect(withoutDescription(version3)).toBe(withoutDescription(version2));
     expect(version2).not.toContain("email");
   });
 
@@ -230,6 +235,7 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
     const strip = (source: string) =>
       source
         .replace(/^ {2}description: ".*"$/m, "")
+        .replace(/^ {2}externalDatabases: false\n/m, "")
         .replace(/^ {4}command: .*\n/m, "")
         .replace(/^ {6}- name: WORDPRESS_CONFIG_EXTRA\n {8}value: .*\n/m, "");
     expect(strip(t.source)).toBe(strip(first));

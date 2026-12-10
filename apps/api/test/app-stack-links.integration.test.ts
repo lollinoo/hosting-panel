@@ -185,13 +185,14 @@ describe("private links between a database and an application (ADR-0039)", () =>
       links: [],
       candidates: [],
       limit: 8,
+      acceptsLinks: false,
     });
     expect((await read(cache.stackId)).body.data.connection).toEqual({ host: appStackLinkAlias(cache.stackId), port: 6379, database: null, user: null });
 
     const seen = await read(app.stackId);
     expect(seen.status, seen.raw).toBe(200);
     expect(AppStackLinksDtoSchema.safeParse(seen.body.data).success).toBe(true);
-    expect(seen.body.data).toMatchObject({ stackId: app.stackId, role: "application", connection: null, links: [], limit: 4 });
+    expect(seen.body.data).toMatchObject({ stackId: app.stackId, role: "application", connection: null, links: [], limit: 4, acceptsLinks: true });
     const candidates = seen.body.data.candidates as Json[];
     expect(candidates).toContainEqual({ stackId: database.stackId, name: database.name, kind: "Database MariaDB" });
     expect(candidates).toContainEqual({ stackId: cache.stackId, name: cache.name, kind: "Archivio Valkey" });
@@ -670,9 +671,57 @@ describe("private links between a database and an application (ADR-0039)", () =>
     const { versionId } = await h.publish(TWO_PORTS(VALKEY.source, 6379, 16379));
     const database = await create(versionId);
     const app = await application(false);
-    expect((await read(database.stackId)).body.data).toMatchObject({ role: "database", connection: null, links: [] });
+    expect((await read(database.stackId)).body.data).toMatchObject({ role: "database", connection: null, links: [], acceptsLinks: false });
     expect(((await read(app.stackId)).body.data.candidates as Json[]).map((c) => c.stackId)).not.toContain(database.stackId);
     expectRefusal(await connect(app.stackId, database.stackId), 400, "VALIDATION_ERROR", { field: "databaseStackId", reason: "database_not_linkable" });
+  });
+
+  it("an application whose template declares externalDatabases: false offers no candidates, refuses new links, and keeps existing links removable (#540)", async () => {
+    const database = await valkey(false);
+    const noExt = WEB.source.replace("  category: web\n", "  category: web\n  externalDatabases: false\n");
+    const published = await h.publish(noExt);
+    const selfContained = await create(published.versionId);
+
+    const listed = await read(selfContained.stackId);
+    expect(listed.status, listed.raw).toBe(200);
+    expect(AppStackLinksDtoSchema.safeParse(listed.body.data).success).toBe(true);
+    expect(listed.body.data).toMatchObject({ role: "application", acceptsLinks: false, links: [], candidates: [] });
+    expectRefusal(await connect(selfContained.stackId, database.stackId), 400, "VALIDATION_ERROR", {
+      field: "stackId",
+      reason: "application_no_external_databases",
+    });
+
+    // Upgrading an application that already has a link to a version with externalDatabases: false keeps the existing link visible and removable.
+    const upgradable = await h.publish(WEB.source);
+    const app = await create(upgradable.versionId);
+    expect((await read(app.stackId)).body.data).toMatchObject({ role: "application", acceptsLinks: true });
+    const connected = await connect(app.stackId, database.stackId);
+    expect(connected.status, connected.raw).toBe(201);
+    const linkId = connected.body.data.links[0].id as string;
+
+    const addV2 = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${upgradable.templateId}/versions`, {
+      source: noExt,
+      makeDefault: true,
+    });
+    expect(addV2.status, addV2.raw).toBe(201);
+    const v2Id = addV2.body.data.versionId as string;
+    await h.dbClient.db.update(appStacks).set({ templateVersionId: v2Id }).where(eq(appStacks.id, app.stackId));
+
+    const afterUpgrade = await read(app.stackId);
+    expect(afterUpgrade.status, afterUpgrade.raw).toBe(200);
+    expect(afterUpgrade.body.data).toMatchObject({
+      role: "application",
+      acceptsLinks: false,
+      candidates: [],
+      links: [expect.objectContaining({ id: linkId, databaseStackId: database.stackId })],
+    });
+    expectRefusal(await connect(app.stackId, (await valkey(false)).stackId), 400, "VALIDATION_ERROR", {
+      field: "stackId",
+      reason: "application_no_external_databases",
+    });
+    const disconnected = await disconnect(app.stackId, linkId);
+    expect(disconnected.status, disconnected.raw).toBe(200);
+    expect(disconnected.body.data).toMatchObject({ acceptsLinks: false, candidates: [], links: [] });
   });
 
   it("a server that does not answer leaves the link waiting, and the observer applies it later", async () => {

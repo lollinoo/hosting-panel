@@ -19,9 +19,10 @@ const WORDPRESS = (() => {
   const item = builtInAppTemplateItems().find((i) => i.slug === "wordpress-mariadb")!;
   return { ...item, source: item.version.source };
 })();
-/** Versions 1 and 2 as the seed carries them; read lazily so a missing one fails the tests that need it, not the whole file. */
+/** Versions 1, 2 and 3 as the seed carries them; read lazily so a missing one fails the tests that need it, not the whole file. */
 const first = () => WORDPRESS.previousVersions![0]!;
 const second = () => WORDPRESS.previousVersions![1]!;
+const third = () => WORDPRESS.previousVersions![2]!;
 /** The seed as the release before WordPress version 2 shipped it: version 1 is the newest and the default. */
 const seededBeforeVersion2 = (): readonly BuiltInAppTemplateItem[] =>
   builtInAppTemplateItems().map((i) =>
@@ -52,7 +53,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
     expect(items.map((i) => [i.templateId, i.versionId, i.slug, i.category])).toEqual([
       ["atpl_http_cache", "atv_http_cache_1", "http-cache", "web"],
       ["atpl_worker_storage", "atv_worker_storage_1", "worker-storage", "jobs"],
-      ["atpl_wordpress_mariadb", "atv_wordpress_mariadb_3", "wordpress-mariadb", "content"],
+      ["atpl_wordpress_mariadb", "atv_wordpress_mariadb_4", "wordpress-mariadb", "content"],
       ["atpl_mariadb", "atv_mariadb_2", "mariadb", "database"],
       ["atpl_postgresql", "atv_postgresql_2", "postgresql", "database"],
       ["atpl_valkey", "atv_valkey_2", "valkey", "database"],
@@ -73,8 +74,8 @@ describe("@hosting-panel/database - built-in app templates", () => {
     expect(items.filter((i) => i.previousVersions !== undefined).map((i) => i.slug)).toEqual(["wordpress-mariadb", "mariadb", "postgresql", "valkey"]);
     const item = items.find((i) => i.slug === "wordpress-mariadb")!;
     const t = APP_BUILT_IN_TEMPLATES.find((s) => s.slug === "wordpress-mariadb")!;
-    expect(item.previousVersions).toHaveLength(2);
-    const [first, second] = item.previousVersions!;
+    expect(item.previousVersions).toHaveLength(3);
+    const [first, second, third] = item.previousVersions!;
     expect(first!.versionId).toBe("atv_wordpress_mariadb_1");
     expect(first!.version.source).toBe(t.previousVersions![0]!.source);
     expect(first!.version.specVersion).toBe(2);
@@ -90,14 +91,23 @@ describe("@hosting-panel/database - built-in app templates", () => {
     expect(second!.description).toBe((second!.version.compiledSchema as AppTemplateSpec).description);
     expect(second!.description).not.toBe(item.description);
     expect(item.version.specHash).not.toBe(second!.version.specHash);
+    expect(third!.versionId).toBe("atv_wordpress_mariadb_3");
+    expect(third!.version.source).toBe(t.previousVersions![2]!.source);
+    expect(third!.version.specHash).toBe(computeAppTemplateSpecHash(third!.version.compiledSchema as AppTemplateSpec));
+    expect(item.version.specHash).not.toBe(third!.version.specHash);
   });
 
-  it("WordPress version 3 differs from version 2 in its description only: the same components, image, environment, network and volumes (#176)", () => {
+  it("WordPress version 3 differs from version 2 in its description only, and version 4 adds only externalDatabases: false (#176, #540)", () => {
     const item = builtInAppTemplateItems().find((i) => i.slug === "wordpress-mariadb")!;
     const v2 = item.previousVersions![1]!;
+    const v3 = item.previousVersions![2]!;
     const withoutDescription = (spec: AppTemplateSpec) => ({ ...spec, description: "" });
-    expect(withoutDescription(item.version.compiledSchema as AppTemplateSpec)).toEqual(withoutDescription(v2.version.compiledSchema as AppTemplateSpec));
-    expect((item.version.compiledSchema as AppTemplateSpec).description).toBe(item.description);
+    expect(withoutDescription(v3.version.compiledSchema as AppTemplateSpec)).toEqual(withoutDescription(v2.version.compiledSchema as AppTemplateSpec));
+    const v4Spec = item.version.compiledSchema as AppTemplateSpec;
+    expect(v4Spec.externalDatabases).toBe(false);
+    const { externalDatabases: _removed, ...v4WithoutFlag } = v4Spec;
+    expect(v4WithoutFlag).toEqual(v3.version.compiledSchema as AppTemplateSpec);
+    expect(v4Spec.description).toBe(item.description);
     expect(item.description).toContain("non invia email da sola");
     expect(v2.description).not.toContain("email");
   });
@@ -156,7 +166,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
         ["atpl_mariadb", true, false, "atv_mariadb_2"],
         ["atpl_postgresql", true, false, "atv_postgresql_2"],
         ["atpl_valkey", true, false, "atv_valkey_2"],
-        ["atpl_wordpress_mariadb", true, false, "atv_wordpress_mariadb_3"],
+        ["atpl_wordpress_mariadb", true, false, "atv_wordpress_mariadb_4"],
         ["atpl_worker_storage", true, false, "atv_worker_storage_1"],
       ]);
       const stored = await db().select({ id: appTemplateVersions.id, specVersion: appTemplateVersions.specVersion }).from(appTemplateVersions);
@@ -166,6 +176,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
         atv_wordpress_mariadb_1: 2,
         atv_wordpress_mariadb_2: 2,
         atv_wordpress_mariadb_3: 2,
+        atv_wordpress_mariadb_4: 2,
         atv_mariadb_1: 1,
         atv_mariadb_2: 1,
         atv_postgresql_1: 1,
@@ -183,6 +194,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
                 ["atv_wordpress_mariadb_1", 1],
                 ["atv_wordpress_mariadb_2", 2],
                 ["atv_wordpress_mariadb_3", 3],
+                ["atv_wordpress_mariadb_4", 4],
               ]
             : t.id === "atpl_mariadb"
               ? [
@@ -277,12 +289,14 @@ describe("@hosting-panel/database - built-in app templates", () => {
         ["atv_wordpress_mariadb_1", 1, null],
         ["atv_wordpress_mariadb_2", 2, null],
         ["atv_wordpress_mariadb_3", 3, null],
+        ["atv_wordpress_mariadb_4", 4, null],
       ]);
       expect(after[0]).toEqual(before);
       expect(after[1]).toMatchObject({ source: second().version.source, specHash: second().version.specHash });
-      expect(after[2]).toMatchObject({ source: WORDPRESS.source, specHash: WORDPRESS.version.specHash });
+      expect(after[2]).toMatchObject({ source: third().version.source, specHash: third().version.specHash });
+      expect(after[3]).toMatchObject({ source: WORDPRESS.source, specHash: WORDPRESS.version.specHash });
       const template = await getAppTemplate(db(), "atpl_wordpress_mariadb");
-      expect(template).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_3", description: WORDPRESS.description, enabled: true, name: WORDPRESS.name });
+      expect(template).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_4", description: WORDPRESS.description, enabled: true, name: WORDPRESS.name });
 
       // A third start changes nothing.
       await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems());
@@ -293,10 +307,10 @@ describe("@hosting-panel/database - built-in app templates", () => {
     it("keeps a description the administrator wrote, while the default still moves", async () => {
       await updateAppTemplate(db(), { templateId: "atpl_wordpress_mariadb", description: "Il nostro WordPress" });
       await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems());
-      expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_3", description: "Il nostro WordPress" });
+      expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_4", description: "Il nostro WordPress" });
     });
 
-    it("keeps a default the administrator chose among their own versions; versions 2 and 3 take the next numbers", async () => {
+    it("keeps a default the administrator chose among their own versions; versions 2, 3 and 4 take the next numbers", async () => {
       const changed = await addAppTemplateVersion(db(), {
         templateId: "atpl_wordpress_mariadb",
         version: { ...first().version, source: `${first().version.source}# own\n` },
@@ -311,6 +325,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
         [changed.version.id, 2],
         ["atv_wordpress_mariadb_2", 3],
         ["atv_wordpress_mariadb_3", 4],
+        ["atv_wordpress_mariadb_4", 5],
       ]);
       expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: changed.version.id, description: first().description });
     });
@@ -320,7 +335,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
       await updateAppTemplate(db(), { templateId: "atpl_wordpress_mariadb", defaultVersionId: "atv_wordpress_mariadb_1" });
       await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems());
       expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_1" });
-      expect((await versionsOf("atpl_wordpress_mariadb")).map((v) => v.id)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2", "atv_wordpress_mariadb_3"]);
+      expect((await versionsOf("atpl_wordpress_mariadb")).map((v) => v.id)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2", "atv_wordpress_mariadb_3", "atv_wordpress_mariadb_4"]);
     });
   });
 
@@ -355,11 +370,13 @@ describe("@hosting-panel/database - built-in app templates", () => {
         ["atv_wordpress_mariadb_1", 1, null],
         ["atv_wordpress_mariadb_2", 2, null],
         ["atv_wordpress_mariadb_3", 3, null],
+        ["atv_wordpress_mariadb_4", 4, null],
       ]);
       expect(after.slice(0, 2)).toEqual(before);
-      expect(after[2]).toMatchObject({ source: WORDPRESS.source, specHash: WORDPRESS.version.specHash });
+      expect(after[2]).toMatchObject({ source: third().version.source, specHash: third().version.specHash });
+      expect(after[3]).toMatchObject({ source: WORDPRESS.source, specHash: WORDPRESS.version.specHash });
       const template = await getAppTemplate(db(), "atpl_wordpress_mariadb");
-      expect(template).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_3", description: WORDPRESS.description, enabled: true, name: WORDPRESS.name });
+      expect(template).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_4", description: WORDPRESS.description, enabled: true, name: WORDPRESS.name });
       expect(template!.description).toContain("non invia email da sola");
 
       // A second start changes nothing.
@@ -371,7 +388,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
     it("keeps a description the administrator wrote, while the default still moves", async () => {
       await updateAppTemplate(db(), { templateId: "atpl_wordpress_mariadb", description: "Il nostro WordPress" });
       await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems());
-      expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_3", description: "Il nostro WordPress" });
+      expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_4", description: "Il nostro WordPress" });
     });
 
     it("keeps the administrator's move back to version 2 at the next start", async () => {
@@ -379,7 +396,7 @@ describe("@hosting-panel/database - built-in app templates", () => {
       await updateAppTemplate(db(), { templateId: "atpl_wordpress_mariadb", defaultVersionId: "atv_wordpress_mariadb_2" });
       await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems());
       expect(await getAppTemplate(db(), "atpl_wordpress_mariadb")).toMatchObject({ defaultVersionId: "atv_wordpress_mariadb_2" });
-      expect((await versionsOf("atpl_wordpress_mariadb")).map((v) => v.id)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2", "atv_wordpress_mariadb_3"]);
+      expect((await versionsOf("atpl_wordpress_mariadb")).map((v) => v.id)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2", "atv_wordpress_mariadb_3", "atv_wordpress_mariadb_4"]);
     });
   });
 

@@ -59,9 +59,11 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         ) : null}
       </AppStackActions>
       <AppStackComponents components={s.components} m={m} locale={locale} />
-      <Panel title={s.isDatabase ? d.section.connection : d.section.links}>
-        <AppStackLinks {...ids} initial={links} canUpdate={canChange} />
-      </Panel>
+      {(s.isDatabase || links === null || links.acceptsLinks || links.links.length > 0) && (
+        <Panel title={s.isDatabase ? d.section.connection : d.section.links}>
+          <AppStackLinks {...ids} initial={links} canUpdate={canChange} />
+        </Panel>
+      )}
       <AppStackResources cpuMilli={s.cpuMilli} memoryBytes={s.memoryBytes} components={s.components} m={m} locale={locale} />
     </div>
   );
