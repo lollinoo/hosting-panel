@@ -37,7 +37,7 @@ jobs:
         run: bash scripts/devflow/check-pr.sh
 
   # HCP-SPEC-001 §11.3: VERIFY_CMD in .devflow/config, split so static checks (including Next.js build)
-  # run once while the test suite runs in balanced parallel shards backed by a tmpfs PostgreSQL 18 service.
+  # run once while the test suite runs in balanced parallel shards (4 API shards + 2 non-API shards).
   # A title edit only needs the guardrails above.
   static:
     name: Build, lint & typecheck
@@ -97,21 +97,6 @@ jobs:
     name: Tests API (shard ${{ matrix.shard }}/4)
     if: github.event.action != 'edited'
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18.1-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: hp_test_password
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql:rw,size=1g
-          --health-cmd="pg_isready -U postgres"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
     strategy:
       fail-fast: false
       matrix:
@@ -154,29 +139,16 @@ jobs:
         run: corepack pnpm run build:tests
 
       - name: Run API test suite (shard ${{ matrix.shard }}/4)
-        env:
-          HP_TEST_POSTGRES_URL: postgresql://postgres:hp_test_password@127.0.0.1:5432/postgres
         run: corepack pnpm run test apps/api --shard=${{ matrix.shard }}/4
 
   test-other:
-    name: Tests Packages, Web, Executor & Infra
+    name: Tests Packages, Web, Executor & Infra (shard ${{ matrix.shard }}/2)
     if: github.event.action != 'edited'
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18.1-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: hp_test_password
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql:rw,size=1g
-          --health-cmd="pg_isready -U postgres"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
 
@@ -213,7 +185,5 @@ jobs:
       - name: Build workspace packages for tests
         run: corepack pnpm run build:tests
 
-      - name: Run non-API test suite
-        env:
-          HP_TEST_POSTGRES_URL: postgresql://postgres:hp_test_password@127.0.0.1:5432/postgres
-        run: corepack pnpm run test --exclude 'apps/api/**'
+      - name: Run non-API test suite (shard ${{ matrix.shard }}/2)
+        run: corepack pnpm run test --exclude 'apps/api/**' --shard=${{ matrix.shard }}/2
