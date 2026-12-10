@@ -409,19 +409,17 @@ describe("what the form sends", () => {
 });
 
 describe("notification settings", () => {
-  it("shows what is saved of each channel and never a stored secret", () => {
+  it("shows what is saved of each channel in the catalog and never exposes a stored secret", () => {
     for (const m of [en, itMsgs]) {
       const t = m.notifications;
       const h = html(m, createElement(NotificationSettings, { csrfToken: "c", initial: settings(), base: "/api/admin/notifications" }));
       for (const text of [
-        "ops@example.org\nsecond@example.org",
-        format(t.webhook.urlStored, { host: "hooks.example.org" }),
-        format(t.webhook.keyIs, { state: t.webhook.keySet }),
-        t.webhook.keyKeep,
-        t.webhook.dropKey,
-        format(t.telegram.tokenIs, { state: t.telegram.tokenSet }),
-        t.telegram.tokenKeep,
-        'value="-1001234500000"',
+        t.email.title,
+        t.webhook.title,
+        t.telegram.title,
+        "hooks.example.org",
+        t.catalog.signedTag,
+        "-1001234500000",
         t.state.on,
         t.state.off,
         t.group.server.server,
@@ -429,11 +427,8 @@ describe("notification settings", () => {
         expect(h, text).toContain(text);
       }
       expect(h).not.toMatch(/type="password"[^>]*value="[^"]/);
-      expect(h).toMatch(/type="url"[^>]*value=""/);
-      expect(count(h, `>${t.test}<`)).toBe(3);
-      expect(count(h, `>${t.remove}<`)).toBe(3);
-      expect(count(h, 'type="checkbox"')).toBe(4 * 3 + 3 + 1); // the groups and the switch of each channel, and "remove the key"
-      expect(count(h, 'checked=""')).toBe(2 + 1 + 1 + 0 + 1 + 1); // email: two groups, on; webhook: one group, off; Telegram: one group, on
+      expect(count(h, `${t.test}</button>`)).toBe(3);
+      expect(count(h, 'role="switch"')).toBe(3);
     }
   });
 
@@ -482,34 +477,27 @@ describe("notification settings", () => {
     }
   });
 
-  it("a customer types no address for the mail, sees only their own kinds of alert and is told when mail does not leave", () => {
+  it("a customer sees only their own kinds of alert and is told when mail does not leave", () => {
     for (const m of [en, itMsgs]) {
       const t = m.notifications;
       const h = html(m, createElement(NotificationSettings, { csrfToken: "c", initial: ofCustomer({ mailReady: false }), base: "/x" }));
       expect(h).not.toContain("<textarea");
-      expect(h).toContain(t.email.intro.customer);
       expect(h).toContain(t.mailNotReady.customer);
-      expect(h).toContain(t.group.customer.certificates);
+      expect(h).toContain(t.group.customer.availability);
       expect(h).not.toContain(t.group.server.server);
-      expect(count(h, 'type="checkbox"')).toBe(3 * 3 + 3);
       expect(count(h, `>${t.state.none}<`)).toBe(2);
-      expect(count(h, `>${t.test}<`)).toBe(1);
-      expect(h).toContain(format(t.webhook.keyIs, { state: t.webhook.keyNotSet }));
-      expect(h).toContain(format(t.telegram.tokenIs, { state: t.telegram.tokenNotSet }));
-      expect(h).not.toContain(t.webhook.dropKey);
+      expect(count(h, `${t.test}</button>`)).toBe(1);
       expect(h).toContain(t.deliveries.empty);
       expect(html(m, createElement(NotificationSettings, { csrfToken: "c", initial: ofCustomer(), base: "/x" }))).not.toContain(t.mailNotReady.customer);
     }
   });
 
-  it("with nothing saved every kind of alert is ticked and there is nothing to test or remove", () => {
+  it("with nothing saved there is nothing to test or toggle", () => {
     const t = en.notifications;
     const h = html(en, createElement(NotificationSettings, { csrfToken: "c", initial: settings({ channels: { email: null, webhook: null, telegram: null }, deliveries: [] }), base: "/x" }));
     expect(count(h, `>${t.state.none}<`)).toBe(3);
-    expect(count(h, 'checked=""')).toBe(4 * 3 + 3);
-    expect(h).not.toContain(`>${t.test}<`);
-    expect(h).not.toContain(`>${t.remove}<`);
-    expect(h).not.toContain(t.testHint);
+    expect(h).not.toContain('role="switch"');
+    expect(h).not.toContain(`${t.test}</button>`);
   });
 });
 
@@ -543,12 +531,9 @@ describe("notification pages", () => {
       expect(tagsOf(h, "h1")).toEqual([m.notifications.title]);
       expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${m.admin.notifications.intro}</p>`);
       expect(h).toMatch(/^<div class="space-y-6"><header/);
-      // The channels have the customer's page's width, the header does not: the two pages look alike.
-      expect(h).toMatch(/<\/header><div class="max-w-3xl">/);
       expect(h).not.toMatch(/^<div class="max-w-3xl/);
       expect(h).not.toContain("text-2xl");
-      // The channels follow the header, as the customer's page has them.
-      expect(tagsOf(h, "h2")).toEqual([m.notifications.email.title, m.notifications.webhook.title, m.notifications.telegram.title, m.notifications.deliveries.title]);
+      expect(tagsOf(h, "h2")).toEqual([m.notifications.catalog.channelsTitle, m.notifications.deliveries.title]);
     }
     locale.current = "en";
     expect(await adminNotificationsTitle()).toEqual({ title: { absolute: "Notifications - Hosting Panel" } });
@@ -572,7 +557,7 @@ describe("notification pages", () => {
     const h = html(en, await AdminNotificationsPage());
     expect(tagsOf(h, "h1")).toEqual([en.notifications.title]);
     expect(h).toContain(en.errors.generic);
-    expect(h).toMatch(/<\/header><div class="max-w-3xl"><div[^>]*role="alert"/);
+    expect(h).toMatch(/<\/header><div[^>]*role="alert"/);
   });
 
   it("the customer's page reads the settings of the customer's own account", async () => {
@@ -581,7 +566,7 @@ describe("notification pages", () => {
     // The page sits in the customer's frame, which reads the person and the applications beside the settings.
     expect(new Set(reads())).toEqual(new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/sites?limit=100`]));
     expect(h.match(/<main/g)).toHaveLength(1);
-    for (const text of [en.notifications.intro, en.notifications.email.intro.customer]) expect(h, text).toContain(text);
+    for (const text of [en.notifications.intro, en.notifications.catalog.channelsTitle]) expect(h, text).toContain(text);
     expect(h).not.toContain(en.admin.notifications.intro);
   });
 
@@ -683,8 +668,8 @@ describe("notification copy", () => {
   });
 });
 
-// The restyle of step 6, group 1 (#505): the customer's page is a page header and one panel for each channel, and the
-// channels' blocks are the same on the administrator's page, which shares them.
+// Catalog + Drawer layout (FEAT-65): one delivery-channels CatalogSection (with 3 channel rows
+// opening a shared Drawer) and one Latest messages CatalogSection.
 describe("the notification settings, restyled", () => {
   const tags = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>][^>]*>(.*?)</${tag}>`, "g"))].map((x) => x[1]!.replace(/<[^>]*>/g, ""));
   const sections = (h: string) => h.split("<section ").slice(1).map((x) => x.slice(0, x.indexOf("</section>")));
@@ -693,101 +678,54 @@ describe("the notification settings, restyled", () => {
   it.each([
     ["en", en],
     ["it", itMsgs],
-  ] as const)("%s: one panel for each channel and one for the latest messages, each named by its h2, no card", (_l, m) => {
+  ] as const)("%s: one catalog section for delivery channels and one for the latest messages", (_l, m) => {
     const t = m.notifications;
     const h = withSaved(m);
-    expect(tags(h, "h2")).toEqual([t.email.title, t.webhook.title, t.telegram.title, t.deliveries.title]);
-    expect(sections(h)).toHaveLength(4);
-    expect(h).not.toContain("<h3");
-    expect(h).toMatch(/^<div class="space-y-6"><section /);
+    expect(tags(h, "h2")).toEqual([t.catalog.channelsTitle, t.deliveries.title]);
+    expect(tags(h, "h3")).toEqual([t.email.title, t.webhook.title, t.telegram.title]);
+    expect(sections(h)).toHaveLength(2);
+    expect(h).toMatch(/^<div class="space-y-6">/);
   });
 
   it.each([
     ["en", en],
     ["it", itMsgs],
-  ] as const)("%s: a channel's state is its pill in the panel's header, and its words are the same", (_l, m) => {
+  ] as const)("%s: each channel row carries its state pill", (_l, m) => {
     const t = m.notifications;
-    const channels = sections(withSaved(m)).slice(0, 3);
-    const header = (s: string) => s.slice(0, s.indexOf('<div class="[&amp;_tr'));
-    const body = (s: string) => s.slice(s.indexOf('<div class="[&amp;_tr'));
-    // On, off and on: the saved settings of the three channels.
-    expect(channels.map((s) => /data-tone="(\w+)"[^>]*>.*?<\/span>([^<]*)<\/span>/.exec(header(s))?.slice(1))).toEqual([
+    const channels = sections(withSaved(m))[0]!;
+    const rows = channels.split("<li ").slice(1);
+    expect(rows.map((s) => /data-tone="(\w+)"[^>]*>.*?<\/span>([^<]*)<\/span>/.exec(s)?.slice(1))).toEqual([
       ["ok", t.state.on],
       ["idle", t.state.off],
       ["ok", t.state.on],
     ]);
-    const none = sections(html(m, createElement(NotificationSettings, { csrfToken: "c", initial: settings({ channels: { email: null, webhook: null, telegram: null } }), base: "/x" })));
-    expect(none.slice(0, 3).map((s) => /data-tone="(\w+)"/.exec(header(s))?.[1])).toEqual(["idle", "idle", "idle"]);
-    for (const s of channels) expect(body(s)).not.toContain("data-tone=");
+    const none = sections(html(m, createElement(NotificationSettings, { csrfToken: "c", initial: settings({ channels: { email: null, webhook: null, telegram: null } }), base: "/x" })))[0]!;
+    expect(none.split("<li ").slice(1).map((s) => /data-tone="(\w+)"/.exec(s)?.[1])).toEqual(["idle", "idle", "idle"]);
   });
 
-  it.each([
-    ["en", en],
-    ["it", itMsgs],
-  ] as const)("%s: the kinds of alert are a fieldset with a legend, in the look of a label", (_l, m) => {
-    const h = withSaved(m);
-    const fields = [...h.matchAll(/<fieldset[^>]*>(.*?)<\/fieldset>/g)].map((x) => x[1]!);
-    expect(fields).toHaveLength(3);
-    for (const f of fields) expect(f).toMatch(new RegExp(`^<legend class="[^"]*\\btext-label\\b[^"]*">${m.notifications.groupsLegend}</legend>`));
-    expect(h).not.toMatch(/\btext-(xs|sm)\b/);
-    expect(h).not.toMatch(/text-(muted-foreground|destructive)/);
-  });
-
-  it("the polite status region of each channel stays in the accessibility tree while it is empty", () => {
+  it("the polite status region stays in the accessibility tree while empty", () => {
     const h = withSaved(en);
     const regions = [...h.matchAll(/<div role="status" class="([^"]*)"/g)].map((x) => x[1]!.split(/\s+/));
-    expect(regions).toHaveLength(3);
+    expect(regions.length).toBeGreaterThanOrEqual(1);
     for (const classes of regions) {
       expect(classes).toContain("empty:sr-only");
       expect(classes).not.toContain("empty:hidden");
     }
   });
 
-  it("each help line sits under its own field, before the next field", () => {
-    const h = withSaved(en);
-    const hint = (field: string) => new RegExp(`id="notify-${field}"[^>]*><(?:p|div) id="notify-${field}-hint" class="text-caption text-muted"`);
-    for (const field of ["webhook-url", "webhook-signingKey", "telegram-botToken", "telegram-chat"]) expect(h, field).toMatch(hint(field));
-    // A server's addresses are a textarea, which has its text inside it.
-    expect(h).toMatch(/<textarea[^>]*id="notify-email-recipients"[^>]*>[^<]*<\/textarea><p id="notify-email-recipients-hint" class="text-caption text-muted">/);
-  });
-
-  it("a channel's buttons are at the form's end, the plain Save last, and the test's hint is with them", () => {
-    const t = en.notifications;
-    const form = sections(withSaved(en))[0]!;
-    const buttons = [...form.matchAll(/<button class="[^"]*" type="(\w+)"[^>]*>([^<]*)<\/button>/g)].map((x) => [x[1], x[2]]);
-    expect(buttons).toEqual([
-      ["button", t.test],
-      ["button", t.remove],
-      ["submit", t.save],
-    ]);
-    expect(form).toMatch(new RegExp(`${t.testHint}</p><div class="[^"]*justify-end[^"]*"><button`));
-    // Nothing saved: only Save, and no hint about a test.
-    const bare = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: settings({ channels: { email: null, webhook: null, telegram: null } }), base: "/x" })))[0]!;
-    expect([...bare.matchAll(/<button class="[^"]*" type="(\w+)"[^>]*>([^<]*)<\/button>/g)].map((x) => [x[1], x[2]])).toEqual([["submit", t.save]]);
-    expect(bare).not.toContain(t.testHint);
-  });
-
-  it("the intro of a channel is in the body, as help, and not in the one-line description of the header", () => {
-    const t = en.notifications;
-    const channel = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: settings(), base: "/x" })))[1]!;
-    expect(channel).toContain(`<p class="text-body text-muted">${t.webhook.intro}</p>`);
-    expect(channel.slice(0, channel.indexOf(t.webhook.intro))).toContain("</h2></div>");
-  });
-
   it.each([
     ["en", en],
     ["it", itMsgs],
-  ] as const)("%s: the latest messages are a panel with the sentence as its description, a pill for the outcome, and the columns a phone keeps", (_l, m) => {
+  ] as const)("%s: the latest messages are a section with the sentence as its description, a pill for the outcome, and the columns a phone keeps", (_l, m) => {
     const t = m.notifications;
-    const panel = sections(withSaved(m))[3]!;
-    expect(panel).toContain(`<p class="text-caption text-muted">${t.deliveries.hint}</p>`);
+    const panel = sections(withSaved(m))[1]!;
+    expect(panel).toContain(t.deliveries.hint);
     const rows = panel.slice(panel.indexOf("<tbody"), panel.indexOf("</tbody>")).split("<tr").slice(1);
     expect(rows.map((r) => /data-tone="(\w+)"[^>]*>.*?<\/span>([^<]*)<\/span>/.exec(r)?.slice(1))).toEqual([
       ["down", t.deliveries.status.failed],
       ["ok", t.deliveries.status.sent],
       ["busy", t.deliveries.status.pending],
     ]);
-    // Channel and outcome stay below `sm`; when, what and to are hidden together with their heads.
     const heads = [...panel.matchAll(/<th class="([^"]*)"[^>]*>([^<]*)<\/th>/g)].map((x) => [x[2], /hidden (sm|md):table-cell/.exec(x[1]!)?.[0] ?? null]);
     expect(heads).toEqual([
       [t.deliveries.colWhen, "hidden sm:table-cell"],
@@ -798,12 +736,11 @@ describe("the notification settings, restyled", () => {
     ]);
     const cells = rows[0]!.split("<td").slice(1).map((c) => /class="([^"]*)"/.exec(c)?.[1] ?? "");
     expect(cells.map((c) => /hidden (sm|md):table-cell/.exec(c)?.[0] ?? null)).toEqual(["hidden sm:table-cell", null, "hidden md:table-cell", "hidden sm:table-cell", null]);
-    // The time is not lost on a phone: it sits under the channel's name there.
     expect(rows[0]!.split("<td")[2]).toMatch(/sm:hidden/);
   });
 
-  it("the empty list says so inside its panel", () => {
-    const panel = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: ofCustomer(), base: "/x" })))[3]!;
+  it("the empty list says so inside its section", () => {
+    const panel = sections(html(en, createElement(NotificationSettings, { csrfToken: "c", initial: ofCustomer(), base: "/x" })))[1]!;
     expect(panel).toContain(en.notifications.deliveries.empty);
     expect(panel).not.toContain("<table");
   });
@@ -821,14 +758,14 @@ describe("the customer's notifications page, restyled", () => {
   it.each([
     ["en", en],
     ["it", itMsgs],
-  ] as const)("%s: a page header with one sentence under it, then the channels, with no way back of its own", async (_l, m) => {
+  ] as const)("%s: a page header with one sentence under it, then the channels catalog and deliveries, with no way back of its own", async (_l, m) => {
     const h = await read(m);
     const t = m.notifications;
     expect(tags(h, "h1")).toEqual([t.title]);
     expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${t.intro}</p>`);
-    expect(sectionsOf(h)).toEqual([t.email.title, t.webhook.title, t.telegram.title, t.deliveries.title]);
+    expect(sectionsOf(h)).toEqual([t.catalog.channelsTitle, t.deliveries.title]);
     expect(h).not.toMatch(/←|>Back to your account<|>Torna al tuo account</);
-    expect(h).toMatch(/^<div class="max-w-3xl space-y-6"><header/);
+    expect(h).toMatch(/^<div class="space-y-6"><header/);
     expect(t).not.toHaveProperty("back");
   });
 

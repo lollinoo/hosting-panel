@@ -18,6 +18,7 @@ import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { StatusPill } from "@/components/ui/status-pill";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Drawer } from "@/components/ui/drawer";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
@@ -85,12 +86,19 @@ export function BackupSettings({
   initial,
   sites: initialSites,
   targets = null,
+  catalog,
 }: {
   csrfToken: string;
   initial: BackupSettingsDto;
   sites: AdminSiteBackupStatusDto[] | null;
   /** The destinations the page already read for the cards below; null when that read failed. */
   targets?: AdminBackupTargetDto[] | null;
+  /** Optional Catalog + Drawer integration used by /admin/backups to place S3 settings & test in a Drawer. */
+  catalog?: {
+    s3DrawerOpen: boolean;
+    onS3DrawerOpenChange: (open: boolean) => void;
+    renderHeader: (state: { data: BackupSettingsDto; sites: AdminSiteBackupStatusDto[] | null; destinations: ReturnType<typeof backupDestinationState> }) => React.ReactNode;
+  };
 }) {
   const router = useRouter();
   const m = useMessages();
@@ -466,9 +474,13 @@ export function BackupSettings({
         <>
           <BackupKeyNotice />
 
-          <Panel title={t.state.title}>
-            <Facts items={[siteFact(), panelFact()].filter((x): x is Fact => x !== null)} />
-          </Panel>
+          {catalog ? (
+            catalog.renderHeader({ data, sites, destinations })
+          ) : (
+            <Panel title={t.state.title}>
+              <Facts items={[siteFact(), panelFact()].filter((x): x is Fact => x !== null)} />
+            </Panel>
+          )}
 
           {error && (
             <Alert variant="destructive" role="alert">
@@ -481,25 +493,58 @@ export function BackupSettings({
             </Alert>
           )}
 
-          <BackupS3Form
-            data={data}
-            draft={draft}
-            fieldErrors={fieldErrors}
-            busy={busy}
-            targetChanged={targetChanged}
-            onChange={updateDraft}
-            onSubmit={handleFormSubmit}
-            onRemove={() => setRemoving(true)}
-          />
+          {catalog ? (
+            <Drawer
+              open={catalog.s3DrawerOpen}
+              onOpenChange={catalog.onS3DrawerOpenChange}
+              title={m.admin.catalog.backups.legacyRowTitle}
+              description={m.admin.catalog.backups.legacyRowDesc}
+            >
+              <div className="space-y-6">
+                <BackupS3Form
+                  data={data}
+                  draft={draft}
+                  fieldErrors={fieldErrors}
+                  busy={busy}
+                  targetChanged={targetChanged}
+                  onChange={updateDraft}
+                  onSubmit={handleFormSubmit}
+                  onRemove={() => setRemoving(true)}
+                />
 
-          <BackupConnectionTest
-            configured={data.configured}
-            busy={busy !== null}
-            testing={busy === "test"}
-            result={testResult}
-            error={testError}
-            onRun={handleRunTest}
-          />
+                <BackupConnectionTest
+                  configured={data.configured}
+                  busy={busy !== null}
+                  testing={busy === "test"}
+                  result={testResult}
+                  error={testError}
+                  onRun={handleRunTest}
+                />
+              </div>
+            </Drawer>
+          ) : (
+            <>
+              <BackupS3Form
+                data={data}
+                draft={draft}
+                fieldErrors={fieldErrors}
+                busy={busy}
+                targetChanged={targetChanged}
+                onChange={updateDraft}
+                onSubmit={handleFormSubmit}
+                onRemove={() => setRemoving(true)}
+              />
+
+              <BackupConnectionTest
+                configured={data.configured}
+                busy={busy !== null}
+                testing={busy === "test"}
+                result={testResult}
+                error={testError}
+                onRun={handleRunTest}
+              />
+            </>
+          )}
 
           <BackupSiteStatus
             sites={sites}

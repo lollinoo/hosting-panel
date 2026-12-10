@@ -51,6 +51,7 @@ import { BackupSettings } from "@/components/admin/backup-settings";
 import { siteBackupMenus, siteMenus } from "./backup-menus";
 import { BackupPolicyForm, policyPatch, toggleTarget } from "@/components/admin/backup-policy";
 import { SiteBackups, backupErrorText } from "@/components/customer/site-backups";
+import { BackupTargetChooser } from "@/components/customer/site-backups-parts";
 import { bothChoiceIds, statusView } from "@/lib/backup-copies";
 import { alertLink, alertText } from "@/lib/admin-alerts";
 import * as downloadRoute from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/backups/[backupId]/download/route";
@@ -502,7 +503,9 @@ describe("customer chooser: Both", () => {
         ["three", [choice(S3A, "s3"), choice(S3B, "s3"), choice(LOCAL, "local")], false],
       ];
       for (const [name, choices, expected] of offers) {
-        const out = customerPage(locale, [row()], policyOf(choices));
+        const out = choices.length
+          ? html(locale, createElement(BackupTargetChooser, { policy: policyOf(choices), policyPath: "/p", csrfToken: "csrf" }))
+          : customerPage(locale, [row()], policyOf(choices));
         expect(bothRadio(out) !== null, name).toBe(expected);
         expect(out.includes(t.both), name).toBe(expected);
         // the inherit option plus one radio per destination, plus Both when offered
@@ -512,16 +515,16 @@ describe("customer chooser: Both", () => {
 
     it(`[${locale}] the same-server warning shows for Both with a local destination and not for Both with two off-server ones`, () => {
       const t = MSGS[locale].site.backups.target;
-      const withLocal = customerPage(locale, [row()], policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [LOCAL, S3A]));
+      const withLocal = html(locale, createElement(BackupTargetChooser, { policy: policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [LOCAL, S3A]), policyPath: "/p", csrfToken: "csrf" }));
       expect(bothRadio(withLocal)).toMatch(/checked/);
       expect(withLocal).toContain(t.localWarning);
-      const twoS3 = customerPage(locale, [row()], policyOf([choice(S3A, "s3"), choice(S3B, "s3")], [S3A, S3B]));
+      const twoS3 = html(locale, createElement(BackupTargetChooser, { policy: policyOf([choice(S3A, "s3"), choice(S3B, "s3")], [S3A, S3B]), policyPath: "/p", csrfToken: "csrf" }));
       expect(bothRadio(twoS3)).toMatch(/checked/);
       expect(twoS3).not.toContain(t.localWarning);
     });
 
     it(`[${locale}] two saved destinations that are not the offered pair never mark Both as saved`, () => {
-      const out = customerPage(locale, [row()], policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [S3A, "bkt_" + "f".repeat(32)]));
+      const out = html(locale, createElement(BackupTargetChooser, { policy: policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [S3A, "bkt_" + "f".repeat(32)]), policyPath: "/p", csrfToken: "csrf" }));
       expect(bothRadio(out)).not.toMatch(/checked/);
     });
 
@@ -548,7 +551,7 @@ describe("customer chooser: Both", () => {
   // site.backups.target.bothHelp near the Both radio. Actual: the text is absent from the markup (dead catalog key).
   for (const locale of LOCALES) {
     it(`[${locale}] the Both option explains Partial with its help text`, () => {
-      const out = customerPage(locale, [row()], policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [S3A, LOCAL]));
+      const out = html(locale, createElement(BackupTargetChooser, { policy: policyOf([choice(S3A, "s3"), choice(LOCAL, "local")], [S3A, LOCAL]), policyPath: "/p", csrfToken: "csrf" }));
       expect(out).toContain(MSGS[locale].site.backups.target.bothHelp);
     });
   }

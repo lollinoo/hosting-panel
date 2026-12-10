@@ -1,6 +1,6 @@
-// The administrator's Email page (DESIGN.md, "Email, backup and notification pages"): a page header, then three panels (the
-// account with its status on top, the test email, the recent problems), the port a labelled select, "Save" at the form's
-// end and no icon on it, and every date in the person's own zone marked so the browser does not warn about it.
+// The administrator's Email page in Catalog + Drawer layout (DESIGN.md, "Catalog and drawer"):
+// a page header, then three CatalogSections (the SMTP relay catalog row whose Drawer holds the form,
+// the inline test email section, and the recent problems table).
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,11 +26,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AdminMailPage, { generateMetadata } from "@/app/admin/mail/page";
-import { FailureTime, formatFailureTime } from "@/components/admin/mail-relay-form";
+import { FailureTime, MailRelayForm, formatFailureTime } from "@/components/admin/mail-relay-form";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { callHooks, els } from "./hook-runtime";
 import { classesOf } from "./markup-helpers";
 
 const locales = [
@@ -63,7 +64,7 @@ const page = async (m: Messages, over: Partial<MailRelaySettingsDto> = {}) => {
   return markup(m, await AdminMailPage());
 };
 const tags = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>][^>]*>(.*?)</${tag}>`, "g"))].map((x) => x[1]!.replace(/<[^>]*>/g, ""));
-/** One panel, from its title to the end of its section. */
+/** One section, from its h2 title to the end of its section. */
 const panel = (h: string, title: string) => {
   const from = h.indexOf(`>${title}</h2>`);
   expect(from, title).toBeGreaterThan(-1);
@@ -78,74 +79,59 @@ beforeEach(() => {
 describe.each(locales)("the Email page (%s)", (_l, m) => {
   const t = m.admin.mail;
 
-  it("has one h1 with its sentence under it, then three panels 24 px apart and no card", async () => {
+  it("has one h1 with its sentence under it, then three CatalogSections 24 px apart", async () => {
     const h = await page(m);
     expect(tags(h, "h1")).toEqual([t.title]);
     expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${t.subtitle}</p>`);
     expect(tags(h, "h2")).toEqual([t.settingsTitle, t.testTitle, t.failuresTitle]);
     expect(h.match(/<section /g)).toHaveLength(3);
-    expect(h).not.toContain("<h3");
     expect(h).toMatch(/^<div class="[^"]*\bspace-y-6\b[^"]*"><header/);
-    // The page keeps the admin page's width: no width of its own on the wrapper.
     expect(classesOf(h, "div")).not.toContain("max-w-3xl");
   });
 
-  it("puts the status at the top of the account panel as facts, not in a panel of its own", async () => {
+  it("shows relay host, status pill, sender domain, username, and 24h count in the catalog row", async () => {
     const h = await page(m);
-    expect(tags(h, "h2")).not.toContain(t.statusTitle);
     const account = panel(h, t.settingsTitle);
-    const body = account.slice(account.indexOf('<div class="[&_tr'));
-    expect(body).toMatch(/^<div class="[^"]*">\s*<dl /);
-    const dl = body.slice(0, body.indexOf("</dl>"));
-    expect(tags(dl, "dt")).toEqual([t.statusTitle, t.failuresTitle]);
-    expect(dl).toContain(t.running);
-    expect(dl).toContain(m.admin.mail.sentLast24h.replace("{count}", "7"));
-    expect(dl).toMatch(/data-tone="ok"/);
-    // Two messages did not go out.
-    expect(tags(dl, "dd")).toContain("2");
-    // The form comes after the facts.
-    expect(body.indexOf("<form")).toBeGreaterThan(body.indexOf("</dl>"));
+    expect(account).toContain("smtp.example.com:587");
+    expect(account).toContain(t.running);
+    expect(account).toContain("hotel.it");
+    expect(account).toContain("apikey");
+    expect(account).toContain(m.admin.mail.sentLast24h.replace("{count}", "7"));
+    expect(account).toMatch(/data-tone="ok"/);
   });
 
-  it("keeps the form at a form's width, with the port as a labelled select, not a hand-made one", async () => {
-    const h = await page(m);
-    const account = panel(h, t.settingsTitle);
-    expect(account).toMatch(/<form class="max-w-2xl space-y-4"/);
-    expect(account).toMatch(new RegExp(`<label[^>]*for="mail-port"[^>]*>${t.port}</label>`));
-    const select = /<select[^>]*id="mail-port"[^>]*>/.exec(account)![0];
-    expect(select).toContain("appearance-none");
-    expect(select).toContain("h-8.5");
-    expect(select).not.toMatch(/\bh-9\b/);
-    expect(account).toContain('<option value="587" selected="">587</option>');
+  it("renders the SMTP form inside the Drawer with a NativeSelect port and Save submit button", () => {
+    const { tree } = callHooks(
+      MailRelayForm,
+      { csrfToken: "csrf", initial: dto(), adminEmail: "root@hotel.it", initialDrawerOpen: true },
+      m,
+    );
+    const all = els(tree);
+    expect(all.some((e) => e.props.id === "mail-host")).toBe(true);
+    expect(all.some((e) => e.props.id === "mail-port" && e.props.value === 587)).toBe(true);
+    expect(all.some((e) => e.props.id === "mail-password" && e.props.type === "password" && e.props.placeholder === t.passwordKeep)).toBe(true);
+    expect(all.some((e) => e.props.type === "submit")).toBe(true);
   });
 
-  it("ends the form with Save on the right, with no icon", async () => {
+  it("shows Remove in the catalog row with its icon only once the account is set up", async () => {
     const h = await page(m);
     const account = panel(h, t.settingsTitle);
-    expect(account).toMatch(new RegExp(`<div class="flex justify-end"><button class="[^"]*" type="submit">${t.save}</button></div></form>`));
-  });
-
-  it("puts Remove in the panel's header with its icon, only once the account is set up", async () => {
-    const h = await page(m);
-    const account = panel(h, t.settingsTitle);
-    const header = account.slice(0, account.indexOf('<div class="[&_tr'));
-    expect(header).toMatch(new RegExp(`<button class="[^"]*" type="button"><svg[^>]*lucide-trash-2[^>]*>.*?</svg>${t.remove}</button>`));
-    expect(account.slice(header.length)).not.toContain(`>${t.remove}</button>`);
+    expect(account).toMatch(new RegExp(`<button class="[^"]*" type="button"><svg[^>]*lucide-trash-2[^>]*>.*?</svg>${t.remove}</button>`));
 
     const bare = await page(m, { configured: false, applied: false, relayRunning: null, sentLast24h: null, failures: [], host: null, port: null, username: null, senderDomain: null, passwordSet: false });
     expect(panel(bare, t.settingsTitle)).not.toContain(`${t.remove}</button>`);
   });
 
-  it("says in the facts that the account is not set up, with what to do", async () => {
+  it("says in the catalog row that the account is not set up, with what to do", async () => {
     const h = await page(m, { configured: false, applied: false, relayRunning: null, sentLast24h: null, failures: [], host: null, port: null, username: null, senderDomain: null, passwordSet: false });
-    const dl = panel(h, t.settingsTitle);
-    expect(dl).toContain(t.notSetUp);
-    expect(dl).toContain(t.notConfigured);
-    expect(dl).toMatch(/data-tone="idle"/);
-    expect(dl).not.toContain(t.running);
+    const account = panel(h, t.settingsTitle);
+    expect(account).toContain(t.notSetUp);
+    expect(account).toContain(t.notConfigured);
+    expect(account).toMatch(/data-tone="idle"/);
+    expect(account).not.toContain(t.running);
   });
 
-  it("says the relay is starting, in the status line a screen reader hears, and when it gave up", async () => {
+  it("says the relay is starting, in the status line a screen reader hears", async () => {
     const starting = await page(m, { applied: false, relayRunning: null, sentLast24h: null });
     expect(starting).toContain(`<span role="status">${t.starting}</span>`);
     expect(starting).toContain(t.statusStarting);
@@ -173,7 +159,6 @@ describe.each(locales)("the Email page (%s)", (_l, m) => {
     expect(failures).toMatch(new RegExp(`data-tone="warn"[^>]*>.*?${t.state.deferred}`));
     expect(failures).toMatch(new RegExp(`data-tone="down"[^>]*>.*?${t.state.bounced}`));
     expect(failures).toContain("535 5.7.8 rejected");
-    // The time is written twice per row: in its own column from sm, under the recipient below it.
     expect(failures.match(/<time /g)).toHaveLength(4);
     expect(failures).toMatch(/<time [^>]*class="block text-caption text-muted sm:hidden"/);
   });
@@ -190,10 +175,8 @@ describe.each(locales)("the Email page (%s)", (_l, m) => {
     ] as const) {
       const cells = row.split("<td").slice(1);
       expect(cells).toHaveLength(4);
-      // The problem's own cell is the last one, hidden below sm.
       expect(cells[3]).toMatch(/^ class="[^"]*\bhidden\b[^"]*\bsm:table-cell\b/);
       expect(cells[3]).toContain(problem);
-      // Under the pill, a block that is there below sm only, with the same problem.
       const state = cells[2]!;
       expect(state).toMatch(/<\/span><div class="mt-1 sm:hidden">/);
       expect(state).toContain(`<p class="text-caption text-muted">${problem}</p>`);
@@ -202,7 +185,7 @@ describe.each(locales)("the Email page (%s)", (_l, m) => {
     }
   });
 
-  it("says so inside the panel when there is no problem", async () => {
+  it("says so inside the section when there is no problem", async () => {
     const h = await page(m, { failures: [] });
     const failures = panel(h, t.failuresTitle);
     expect(failures).toContain(t.noFailures);

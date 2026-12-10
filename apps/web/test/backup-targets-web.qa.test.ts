@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BACKUP_PROBLEMS } from "@hosting-panel/contracts";
-import type { AdminBackupTargetDto, BackupPolicyDto, BackupSettingsDto } from "@hosting-panel/contracts";
+import type { AdminBackupTargetDto, BackupPolicyDto, BackupSettingsDto, SiteBackupPolicyDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -40,6 +40,9 @@ vi.mock("@/app/(customer)/sites/data", () => ({
 
 import AdminBackupsPage from "@/app/admin/backups/page";
 import SiteBackupsPage from "@/app/(customer)/sites/[siteId]/backups/page";
+import { BackupPolicyForm } from "@/components/admin/backup-policy";
+import { BackupSettings } from "@/components/admin/backup-settings";
+import { BackupTargetChooser } from "@/components/customer/site-backups-parts";
 import { RestoreBackupForm, canConfirmRestore } from "@/components/customer/restore-backup-dialog";
 import { Dialog } from "@/components/ui/dialog";
 import { statusView } from "@/lib/backup-copies";
@@ -241,10 +244,13 @@ describe("customer backups page never reveals where backups live", () => {
 
   it("the chooser shows neutral labels only, whatever name or path the policy choices carry", async () => {
     const out = await customerPage("en", customerDto([row("bak_1")]), customerPolicy([TID_S3A]));
-    expect(out).toContain(en.site.backups.target.thisServer);
-    expect(out).toContain(en.site.backups.target.offServer);
     expect(out).not.toMatch(LEAK);
     expect(out).not.toContain("Canary");
+    const chooserOut = html("en", createElement(BackupTargetChooser, { policy: customerPolicy([TID_S3A]) as SiteBackupPolicyDto, policyPath: "/p", csrfToken: "csrf" }));
+    expect(chooserOut).toContain(en.site.backups.target.thisServer);
+    expect(chooserOut).toContain(en.site.backups.target.offServer);
+    expect(chooserOut).not.toMatch(LEAK);
+    expect(chooserOut).not.toContain("Canary");
   });
 
   it("every problem value has its own customer text in both languages (no silent fall-through to 'other')", () => {
@@ -360,9 +366,26 @@ describe("admin Destinations and Policy pages show the mandatory local-backup wa
     });
 
     it(`[${locale}] Policy: the verbatim sentence appears in the cards whose chosen destination is local, not for S3`, async () => {
-      const withLocal = await adminPage(locale, "policy", { policyKind: "local" });
+      const targets = [A_S3, A_LOCAL];
+      const withLocal = html(
+        locale,
+        createElement(BackupPolicyForm, {
+          csrfToken: "csrf",
+          siteDefault: adminPolicy("default_site", TID_LOCAL, "local"),
+          panel: adminPolicy("panel", TID_LOCAL, "local"),
+          targets,
+        }),
+      );
       expect(count(withLocal, WARNING[locale])).toBe(2); // sites default card + panel card
-      const withS3 = await adminPage(locale, "policy", { policyKind: "s3" });
+      const withS3 = html(
+        locale,
+        createElement(BackupPolicyForm, {
+          csrfToken: "csrf",
+          siteDefault: adminPolicy("default_site", TID_S3A, "s3"),
+          panel: adminPolicy("panel", TID_S3A, "s3"),
+          targets,
+        }),
+      );
       expect(withS3).not.toContain(WARNING[locale]);
     });
   }
@@ -370,7 +393,17 @@ describe("admin Destinations and Policy pages show the mandatory local-backup wa
   it("the warning is the same word-for-word on both admin pages (one source of truth, no paraphrase)", async () => {
     for (const locale of ["it", "en"] as const) {
       const dest = visibleText(await adminPage(locale, undefined));
-      const pol = visibleText(await adminPage(locale, "policy", { policyKind: "local" }));
+      const pol = visibleText(
+        html(
+          locale,
+          createElement(BackupPolicyForm, {
+            csrfToken: "csrf",
+            siteDefault: adminPolicy("default_site", TID_LOCAL, "local"),
+            panel: adminPolicy("panel", TID_LOCAL, "local"),
+            targets: [A_S3, A_LOCAL],
+          }),
+        ),
+      );
       expect(dest).toContain(WARNING[locale]);
       expect(pol).toContain(WARNING[locale]);
     }
@@ -389,22 +422,21 @@ describe("S3 credentials are write-only", () => {
     });
   }
 
-  it("the secret input is a password field, empty, never autofilled, and says only whether a key is saved", async () => {
-    const out = await adminPage("en", undefined);
+  it("the secret input is a password field, empty, never autofilled, and says only whether a key is saved", () => {
+    const out = html("en", createElement(BackupSettings, { csrfToken: "csrf", initial: legacySettings(), sites: [], targets: [A_S3, A_LOCAL] }));
     const input = out.match(/<input[^>]*id="backup-secret"[^>]*>/)?.[0] ?? "";
     expect(input).toContain('type="password"');
     expect(input).toMatch(/autoComplete="new-password"|autocomplete="new-password"/i);
     expect(input).not.toMatch(/value="[^"]+"/);
     expect(input).toContain(`placeholder="${en.admin.backups.secretKeep}"`);
     expect(out).toContain(en.admin.backups.secretSet);
-    // no other input anywhere on the page is pre-filled with a credential-looking value
     for (const m of out.matchAll(/<input[^>]*>/g)) {
       if (!/type="password"/.test(m[0])) expect(m[0]).not.toMatch(/value="[^"]*(secret|SECRET)[^"]*"/);
     }
   });
 
-  it("a saved destination keeps showing the key as 'saved' after a reload (state text, not the value)", async () => {
-    const out = visibleText(await adminPage("it", undefined));
+  it("a saved destination keeps showing the key as 'saved' after a reload (state text, not the value)", () => {
+    const out = visibleText(html("it", createElement(BackupSettings, { csrfToken: "csrf", initial: legacySettings(), sites: [], targets: [A_S3, A_LOCAL] })));
     expect(out).toContain(itMsgs.admin.backups.secretSet);
     expect(out).not.toContain(SECRET);
   });

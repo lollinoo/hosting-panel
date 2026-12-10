@@ -295,9 +295,8 @@ describe("the generated token CSS", () => {
     expect(tabs).toContain("bg-background p-1");
     expect(tabs).toContain("data-[state=active]:bg-surface ");
     expect(tabs).toContain("aria-[current=page]:bg-surface");
-    // The backups tabs are LinkTabs: the page draws no chip of its own, so there is one look to keep.
+    // The backups page draws no custom tab chip of its own (now uses Catalog + Drawer).
     const backups = read("src/app/admin/backups/page.tsx");
-    expect(backups).toContain("<LinkTabs");
     expect(backups).not.toContain("bg-background p-1");
     expect(backups).not.toContain("bg-surface");
   });

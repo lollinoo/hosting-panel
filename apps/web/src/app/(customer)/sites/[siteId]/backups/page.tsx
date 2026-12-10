@@ -3,8 +3,8 @@ import { notFound } from "next/navigation";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteBackups } from "@/components/customer/site-backups";
 import { LoadError } from "@/components/shared/load-error";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { FeatureOff } from "@/components/shared/page-notice";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
@@ -61,9 +61,9 @@ export async function SiteBackupsPage({
 
   if (!backupsRes.ok) {
     if (backupsRes.outcome === "notFound") notFound();
-
-    // Backups that are off are a feature that is off; a refusal says why; anything else is an unreadable page.
-    if (backupsRes.status === 422) return <FeatureOff>{m.site.backups.notAvailable}</FeatureOff>;
+    if (backupsRes.status === 422) {
+      return <FeatureOff>{m.site.backups.notAvailable}</FeatureOff>;
+    }
     if (backupsRes.status === 403) {
       return (
         <Alert variant="destructive" role="alert">
@@ -76,20 +76,17 @@ export async function SiteBackupsPage({
     return <LoadError m={m} />;
   }
 
-
   const policy = await policyPromise;
   const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
-    <>
-      <SiteBackups
-        basePath={basePath}
-        initial={backupsRes.data}
-        csrfToken={session.csrfToken}
-        siteName={siteRes.data.name}
-        initialDownloadError={initialDownloadError}
-        policy={policy}
-      />
-    </>
+    <SiteBackups
+      basePath={basePath}
+      initial={backupsRes.data}
+      csrfToken={session.csrfToken}
+      siteName={siteRes.data.name}
+      initialDownloadError={initialDownloadError}
+      policy={policy}
+    />
   );
 }
 

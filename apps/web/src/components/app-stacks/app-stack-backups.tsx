@@ -16,8 +16,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
-import { Panel } from "@/components/ui/panel";
+import { CatalogSection } from "@/components/ui/catalog";
 import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
+import { ToggleSwitch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Tone } from "@/components/ui/status-pill";
 import { LocalTime, useTimeText } from "@/components/shared/local-time";
@@ -147,10 +148,10 @@ export function AppStackBackups({
   }, [status, progress]);
 
   const title = m.apps.detail.section.backups;
-  if (backups === null) return <Panel title={title}><p className={`${BODY} ${muted}`}>{m.apps.detail.sectionError}</p></Panel>;
+  if (backups === null) return <CatalogSection title={title}><p className={`${BODY} ${muted}`}>{m.apps.detail.sectionError}</p></CatalogSection>;
   // Nothing to list and nothing to offer: one sentence says why.
   if (backups.unavailableReason !== null && backups.backups.length === 0) {
-    return <Panel title={title}><p className={`${BODY} ${muted}`}>{t.unavailable[backups.unavailableReason]}</p></Panel>;
+    return <CatalogSection title={title}><p className={`${BODY} ${muted}`}>{t.unavailable[backups.unavailableReason]}</p></CatalogSection>;
   }
 
   const when = (iso: string) => <LocalTime iso={iso} locale={locale} />;
@@ -229,7 +230,7 @@ export function AppStackBackups({
 
   const withMenu = backups.backups.some((b) => b.restorable);
   return (
-    <Panel
+    <CatalogSection
       title={title}
       actions={
         <Button type="button" disabled={block !== null} aria-describedby={block !== null ? "app-backup-block" : undefined} onClick={() => show(null)}>
@@ -252,19 +253,17 @@ export function AppStackBackups({
           </p>
         )}
         {schedule !== null && (
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <input
-                id="app-backup-schedule"
-                type="checkbox"
-                checked={schedule.enabled}
-                disabled={!schedule.canChange || busy}
-                aria-describedby="app-backup-schedule-note"
-                onChange={(e) => void changeSchedule(e.target.checked)}
-              />
-              <Label htmlFor="app-backup-schedule">{t.schedule.label}</Label>
-            </div>
-            <p id="app-backup-schedule-note" className={muted}>
+          <div className="space-y-1 rounded-lg border border-border bg-surface-2 px-4 py-3">
+            <ToggleSwitch
+              id="app-backup-schedule"
+              checked={schedule.enabled}
+              disabled={!schedule.canChange || busy}
+              ariaDescribedBy="app-backup-schedule-note"
+              label={t.schedule.label}
+              description={schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
+              onChange={(next) => void changeSchedule(next)}
+            />
+            <p id="app-backup-schedule-note" className="sr-only">
               {schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
             </p>
             {!schedule.canChange && <p className={muted}>{t.schedule.notAllowed}</p>}
@@ -407,6 +406,6 @@ export function AppStackBackups({
           )}
         </DialogContent>
       </Dialog>
-    </Panel>
+    </CatalogSection>
   );
 }

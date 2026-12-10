@@ -571,7 +571,7 @@ describe("detail page", () => {
     const t = en.apps.backups.schedule;
     const h = await page();
     expect(h).toContain(t.label);
-    expect(h).toMatch(/<input[^>]*id="app-backup-schedule"[^>]*checked=""/);
+    expect(h).toMatch(/id="app-backup-schedule"[^>]*role="switch"[^>]*aria-checked="true"/);
     expect(h).toContain(format(t.on, { kept: 3 }));
     expect(h).toContain(format(t.lastSkip, { night: "November 20, 2026", reason: t.skip.no_space }));
     answer({

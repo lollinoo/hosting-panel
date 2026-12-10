@@ -222,24 +222,21 @@ describe("the notification settings say why a change was refused", () => {
     },
     deliveries: [],
   };
-  const ERROR = 9; // the slot of the card's error text
-  const card = (m: Messages) => {
-    const { tree } = callHooks(NotificationSettings, { csrfToken: "csrf", initial: settings, base: "/api/admin/notifications" }, m);
-    const email = els(tree).find((e) => e.props.kind === "email")!;
-    return callHooks(email.type as (p: unknown) => ReactNode, email.props, m);
-  };
+  const ERROR = 7; // the slot of NotificationSettings's error text
+  const openEmail = (m: Messages, state: Record<number, unknown> = {}) =>
+    callHooks(NotificationSettings, { csrfToken: "csrf", initial: settings, base: "/api/admin/notifications", initialDrawer: "email" }, m, state);
 
   it.each(cases)("%s in %s: save, test and remove a channel", async (_code, _name, r, m) => {
     refuse(r);
-    const save = card(m);
+    const save = openEmail(m);
     await (els(save.tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
     expect(save.sets, "save").toContainEqual([ERROR, sentence(r, m)]);
 
-    const test = card(m);
+    const test = openEmail(m);
     await press(button(test.tree, m.notifications.test));
     expect(test.sets, "test").toContainEqual([ERROR, sentence(r, m)]);
 
-    const remove = card(m);
+    const remove = openEmail(m, { 4: "email" });
     await press(destructive(remove.tree));
     expect(remove.sets, "remove").toContainEqual([ERROR, sentence(r, m)]);
   });
