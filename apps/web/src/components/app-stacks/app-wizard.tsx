@@ -29,6 +29,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
+import { randomUuid } from "@/lib/random-uuid";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { appStackRefusalText, appStackSecretRefusalText, appStackSettingRefusalText, formatCpu, formatMemory } from "./app-stack-view";
 import { RoutePasswordSuggest } from "./route-password-suggest";
@@ -108,7 +109,7 @@ async function post(
   body: unknown,
   settles: (status: number, data: Envelope) => boolean = renewKeyAfter,
 ): Promise<{ ok: boolean; known: boolean; status: number; data: Envelope }> {
-  const key = (keys[name] ??= crypto.randomUUID());
+  const key = (keys[name] ??= randomUuid());
   try {
     const res = await fetch(url, {
       method: "POST",

@@ -13,6 +13,7 @@ import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
 import { followOperation } from "@/lib/follow-operation";
+import { randomUuid } from "@/lib/random-uuid";
 import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter } from "@/lib/site-setup";
 
@@ -85,7 +86,7 @@ export function SiteActions({
 
   // The key is kept after a 5xx or a lost reply, so retrying the same thing replays instead of repeating it.
   async function send(name: string, method: string, url: string, body: unknown): Promise<Sent> {
-    const key = (keys.current[name] ??= crypto.randomUUID());
+    const key = (keys.current[name] ??= randomUuid());
     try {
       const res = await fetch(url, {
         method,

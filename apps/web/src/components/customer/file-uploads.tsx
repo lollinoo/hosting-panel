@@ -18,6 +18,7 @@ import {
   parentPath,
   uploadFile,
 } from "@/lib/file-browser";
+import { randomUuid } from "@/lib/random-uuid";
 
 export type UploadStatus = "waiting" | "uploading" | "done" | "failed" | "cancelled";
 
@@ -51,7 +52,7 @@ export function prepareQueuedUploads(
   const items: UploadItem[] = incoming.map((q) => {
     if (q.file.size > MAX_UPLOAD_BYTES) {
       return {
-        id: crypto.randomUUID(),
+        id: randomUuid(),
         file: q.file,
         path: q.path,
         overwrite: q.overwrite,
@@ -62,7 +63,7 @@ export function prepareQueuedUploads(
     }
     startPump = true;
     return {
-      id: crypto.randomUUID(),
+      id: randomUuid(),
       file: q.file,
       path: q.path,
       overwrite: q.overwrite,

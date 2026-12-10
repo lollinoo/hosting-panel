@@ -7,6 +7,7 @@ import {
 } from "@hosting-panel/contracts";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
+import { randomUuid } from "@/lib/random-uuid";
 
 export const CHUNK_BYTES = SITE_FILE_CHUNK_BYTES;
 export const EDITOR_MAX_BYTES = SITE_FILE_CHUNK_BYTES;
@@ -311,7 +312,7 @@ export async function uploadFile(
   signal: AbortSignal,
   resume?: { uploadId: string; offset: number },
 ): Promise<UploadOutcome> {
-  let uploadId = resume?.uploadId ?? crypto.randomUUID();
+  let uploadId = resume?.uploadId ?? randomUuid();
   let offset = resume?.offset ?? 0;
   let attempt = 0;
   let restarted = false;
@@ -396,7 +397,7 @@ export async function uploadFile(
     if (decision.action === "restart") {
       restarted = true;
       offset = 0;
-      uploadId = crypto.randomUUID();
+      uploadId = randomUuid();
       attempt = 0;
       onProgress(0);
       continue;
