@@ -373,6 +373,10 @@ export async function fetchServerCustomerSiteTypes(orgId: string): Promise<Custo
   return orNull(await serverGet<CustomerSiteTypesDto>(`v1/organizations/${orgId}/site-types`));
 }
 
+export async function fetchServerAdminSiteTypesCatalog(): Promise<CustomerSiteTypesDto | null> {
+  return orNull(await serverGet<CustomerSiteTypesDto>("v1/admin/site-templates/catalog"));
+}
+
 // Application templates and stacks: results keep notFound and the flag-off code (NOT_SUPPORTED) apart.
 const enc = encodeURIComponent;
 /** An id that is not one path segment (`..`, `a/b`) is never put in a path: it reads as not found. */
@@ -381,6 +385,15 @@ const segments = (...ids: string[]) => ids.every(isValidPathSegment);
 
 export async function fetchServerAdminAppTemplates(): Promise<ServerResult<AdminAppTemplateSummaryDto[]>> {
   return serverGet<AdminAppTemplateSummaryDto[]>("v1/admin/app-templates", { timeoutMs: 20_000 });
+}
+
+export async function fetchServerAdminAppTemplatesCatalog(): Promise<ServerResult<CustomerAppTemplatesDto>> {
+  return serverGet<CustomerAppTemplatesDto>("v1/admin/app-templates/catalog");
+}
+
+export async function fetchServerAdminAppTemplateCatalogEntry(templateId: string): Promise<ServerResult<CustomerAppTemplateDto>> {
+  if (!segments(templateId)) return NOT_ONE_SEGMENT;
+  return serverGet<CustomerAppTemplateDto>(`v1/admin/app-templates/catalog/${enc(templateId)}`);
 }
 
 export async function fetchServerAdminAppTemplate(templateId: string): Promise<ServerResult<AdminAppTemplateDetailDto>> {

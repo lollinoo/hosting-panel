@@ -12,6 +12,7 @@ import {
   AppStackDomainEntrySchema,
   MAX_APP_STACK_DOMAINS,
   SetAppStackSecretInputSchema,
+  type AdminCreateAppStackInput,
   type AppTemplateParameter,
   type AppTemplateParameterEntry,
   type CreateAppStackInput,
@@ -69,6 +70,7 @@ export function buildDomainEntries(
 }
 
 const fieldOf = (field: string | undefined): [string, WizardStep] | null => {
+  if (field === "ownerOrganizationId") return ["ownerOrganizationId", "configure"];
   if (field === "name") return ["name", "configure"];
   if (field?.startsWith("parameters.")) return [`param:${field.slice("parameters.".length)}`, "configure"];
   const domain = field?.match(/^domains\.(\d+)\.hostname$/);
@@ -137,7 +139,29 @@ const noteClass = (error: string | undefined) => (error ? "mt-1.5 text-caption t
 const Add = ACTION_ICON.add;
 const Remove = ACTION_ICON.delete;
 
-export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToken: string; entry: CustomerAppTemplateDto }) {
+export type AppWizardCustomerOption = { organizationId: string; name: string; ownerEmail: string };
+
+export function AppWizard({
+  orgId,
+  csrfToken,
+  entry,
+  apiBase,
+  backHref = "/apps/new",
+  appsHref = "/apps",
+  detailBase = "/apps",
+  customers,
+}: {
+  orgId?: string;
+  csrfToken: string;
+  entry: CustomerAppTemplateDto;
+  /** Defaults to `/api/bff/orgs/${orgId}/app-stacks`. Administrators pass `/api/admin/app-stacks`. */
+  apiBase?: string;
+  backHref?: string;
+  appsHref?: string;
+  detailBase?: string;
+  /** When provided (administrator flow), renders a required customer picker and sends `ownerOrganizationId`. */
+  customers?: readonly AppWizardCustomerOption[];
+}) {
   const m = useMessages();
   const locale = useLocale();
   const router = useRouter();
@@ -152,7 +176,8 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   const [createdStackId, setCreatedStackId] = useState<string | null>(null);
   const [saved, setSaved] = useState<string[]>([]);
   // A create sent whose outcome is unknown: Retry sends this very body under the same key, so it replays instead of creating a second application.
-  const [unsure, setUnsure] = useState<CreateAppStackInput | null>(null);
+  const [unsure, setUnsure] = useState<CreateAppStackInput | AdminCreateAppStackInput | null>(null);
+  const [ownerOrgId, setOwnerOrgId] = useState(customers && customers.length === 1 ? customers[0]!.organizationId : "");
   const secretValues = useRef(new Map<string, string>());
   const keys = useRef<Record<string, string>>({});
   // Typed again after the application exists; an empty field keeps the value typed before.
@@ -182,7 +207,8 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   const afterInstall = appFirstRunInBrowser(entry.id);
   const steps: readonly WizardStep[] = afterInstall ? WIZARD_STEPS.filter((s) => s !== "domains") : WIZARD_STEPS;
   const domainEntries = afterInstall ? [] : buildDomainEntries(domains, entry.ingress);
-  const detailHref = (id: string) => "/apps/" + encodeURIComponent(id);
+  const detailHref = (id: string) => `${detailBase}/${encodeURIComponent(id)}`;
+  const selectedCustomer = customers?.find((c) => c.organizationId === ownerOrgId) ?? null;
   const targetText = (to: { componentKey: string; port: number }) => format(t.target, { component: to.componentKey, port: to.port });
 
   const setInput = (key: string, v: string | boolean) => setInputs({ ...inputs, [key]: v });
@@ -200,6 +226,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   const next = () => {
     const errors: Record<string, string> = {};
     if (step === "configure") {
+      if (customers && !ownerOrgId) errors.ownerOrganizationId = t.required;
       if (!name.trim()) errors.name = t.required;
       for (const k of missingSecretKeys(params, new Set(typedSecrets))) errors[`param:${k}`] = t.required;
       // The server refuses a platform mark with no reason a page can show: say it here (ADR-0041); and a value shorter than
@@ -236,10 +263,11 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
     setBusy(true);
     setError(null);
     setFieldErrors({});
-    const base = `/api/bff/orgs/${orgId}/app-stacks`;
+    const base = apiBase ?? `/api/bff/orgs/${orgId}/app-stacks`;
     let id = createdStackId;
     if (id === null) {
-      const body: CreateAppStackInput = unsure ?? {
+      const body: CreateAppStackInput | AdminCreateAppStackInput = unsure ?? {
+        ...(customers ? { ownerOrganizationId: ownerOrgId } : {}),
         templateVersionId: entry.versionId,
         name: name.trim(),
         parameters: entries,
@@ -416,6 +444,12 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
 
   const summary = (
     <dl className="grid gap-x-6 gap-y-2 text-body sm:grid-cols-[auto_1fr]">
+      {selectedCustomer && (
+        <>
+          <dt className="font-medium text-foreground">{m.admin.sites.owner}</dt>
+          <dd>{format(m.admin.sites.customerOption, { name: selectedCustomer.name, email: selectedCustomer.ownerEmail })}</dd>
+        </>
+      )}
       <dt className="font-medium text-foreground">{t.name}</dt>
       <dd>{name.trim()}</dd>
       <dt className="font-medium text-foreground">{m.apps.list.col.version}</dt>
@@ -457,6 +491,32 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
           </h2>
           {view === "configure" && (
             <>
+              {customers && (
+                <div>
+                  <Label htmlFor="app-owner" className="mb-1.5 block">
+                    {m.admin.sites.owner}
+                  </Label>
+                  <NativeSelect
+                    id="app-owner"
+                    value={ownerOrgId}
+                    onChange={(e) => setOwnerOrgId(e.target.value)}
+                    aria-invalid={fieldErrors.ownerOrganizationId ? true : undefined}
+                    aria-describedby={fieldErrors.ownerOrganizationId ? "app-owner-note" : undefined}
+                  >
+                    {customers.length !== 1 && <option value="">{m.admin.sites.selectCustomerOption}</option>}
+                    {customers.map((c) => (
+                      <option key={c.organizationId} value={c.organizationId}>
+                        {format(m.admin.sites.customerOption, { name: c.name, email: c.ownerEmail })}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                  {fieldErrors.ownerOrganizationId && (
+                    <p id="app-owner-note" className={noteClass(fieldErrors.ownerOrganizationId)}>
+                      {fieldErrors.ownerOrganizationId}
+                    </p>
+                  )}
+                </div>
+              )}
               <div>
                 <Label htmlFor="app-name" className="mb-1.5 block">
                   {t.name}
@@ -577,14 +637,14 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
           ) : unsure ? (
             // The key lives in this page only: the list is where to look before installing again from elsewhere.
             <Button asChild variant="outline">
-              <Link href="/apps">
+              <Link href={appsHref}>
                 <ACTION_ICON.open aria-hidden />
-                {t.appsLink}
+                {customers ? m.admin.sites.title : t.appsLink}
               </Link>
             </Button>
           ) : view === "configure" ? (
             <Button asChild variant="outline">
-              <Link href="/apps/new">{t.back}</Link>
+              <Link href={backHref}>{t.back}</Link>
             </Button>
           ) : (
             <Button type="button" variant="outline" disabled={busy} onClick={() => setStep(steps[steps.indexOf(step) - 1]!)}>

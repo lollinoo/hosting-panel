@@ -8,11 +8,13 @@ export function SiteTypeCards({
   m,
   types,
   limit,
+  hrefBase = "/sites/new",
 }: {
   m: Messages;
   /** null = the offered types could not be read: one generic WordPress choice. */
   types: readonly (CustomerSiteTypeDto | null)[];
   limit: SiteLimit | null;
+  hrefBase?: string;
 }) {
   return (
     <section className="space-y-3">
@@ -32,7 +34,7 @@ export function SiteTypeCards({
             return (
               <CatalogCard
                 key={type?.id ?? ""}
-                href={type ? `/sites/new?type=${encodeURIComponent(type.id)}` : "/sites/new"}
+                href={type ? `${hrefBase}?type=${encodeURIComponent(type.id)}` : hrefBase}
                 label={format(m.apps.catalog.chooseNamed, { name })}
                 title={name}
                 tag={m.apps.list.wordpress}

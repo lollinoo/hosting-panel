@@ -217,7 +217,8 @@ describe("/admin/sites page", () => {
       const searchParams = Promise.resolve(olderSettings === undefined ? {} : { olderSettings });
       return html(locale === "en" ? en : itMsgs, (await AdminSitesPage({ searchParams })) as ReactElement);
     };
-    const hrefOfFilter = (out: string, label: string) => out.match(new RegExp(`<a [^>]*href="([^"]*)"[^>]*>(?:<svg[^]*?</svg>)?${label}</a>`))?.[1];
+    const hrefOfFilter = (out: string, label: string) =>
+      [...out.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].find((m) => m[2]!.endsWith(label))?.[1];
 
     it.each(locales)("offers it, reads the whole list and shows the sites without the parameter (%s)", async (locale, m) => {
       const out = await renderWith(undefined, locale);

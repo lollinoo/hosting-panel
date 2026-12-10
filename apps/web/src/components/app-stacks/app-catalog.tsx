@@ -19,7 +19,15 @@ export function categoryLabel(m: Messages, category: string): string {
   return Object.hasOwn(labels, category) ? labels[category]! : category;
 }
 
-export function AppCatalog({ entries, categories }: { entries: CustomerAppTemplateSummaryDto[]; categories: string[] }) {
+export function AppCatalog({
+  entries,
+  categories,
+  hrefBase = "/apps/new",
+}: {
+  entries: CustomerAppTemplateSummaryDto[];
+  categories: string[];
+  hrefBase?: string;
+}) {
   const m = useMessages();
   const locale = useLocale();
   const [category, setCategory] = useState<string | null>(null);
@@ -56,7 +64,7 @@ export function AppCatalog({ entries, categories }: { entries: CustomerAppTempla
               {shown.map((e) => (
                 <CatalogCard
                   key={e.id}
-                  href={"/apps/new/" + encodeURIComponent(e.id)}
+                  href={`${hrefBase}/${encodeURIComponent(e.id)}`}
                   label={format(t.chooseNamed, { name: e.name })}
                   title={e.name}
                   tag={categoryLabel(m, e.category)}

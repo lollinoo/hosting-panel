@@ -42,7 +42,7 @@ export default async function AdminHealthPage() {
       <PageHeader title={t.title} subtitle={t.subtitle} />
       <HealthTopBar checkedAt={health?.generatedAt ?? null} />
       <div className="grid gap-3 md:grid-cols-3">
-        <TaskTile href="/admin/sites" icon={ACTION_ICON.domain} title={t.tasks.newApp.title} description={t.tasks.newApp.description} />
+        <TaskTile href="/admin/sites/new" icon={ACTION_ICON.domain} title={t.tasks.newApp.title} description={t.tasks.newApp.description} />
         <TaskTile href="/admin/users" icon={Users} title={t.tasks.users.title} description={t.tasks.users.description} />
         <TaskTile href="/admin/certificates" icon={ACTION_ICON.certificate} title={t.tasks.certificates.title} description={t.tasks.certificates.description} />
       </div>

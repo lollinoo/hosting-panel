@@ -8,6 +8,7 @@ import {
   type AdminSiteTemplatesListDto,
   type AdminSiteTemplateVersionCreatedDto,
   type AdminSiteTemplateVersionDto,
+  type CustomerSiteTypesDto,
   type SiteTemplateValidationDto,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
@@ -48,6 +49,13 @@ export class AdminSiteTemplatesController {
     const auth = await requireServerAdmin(this.authz, req, null, TARGET);
     const input = CreateSiteTemplateInputSchema.parse(raw ?? {});
     return { data: await this.templates.create(input, this.#actor(auth, req)) };
+  }
+
+  /** Offered WordPress site types in the wizard's shape, for an administrator creating a WordPress application. */
+  @Get("catalog")
+  public async catalog(@Req() req: FastifyRequest): Promise<{ data: CustomerSiteTypesDto }> {
+    await requireServerAdmin(this.authz, req, null, TARGET);
+    return { data: await this.templates.listForCustomer() };
   }
 
   @Get(":templateId")

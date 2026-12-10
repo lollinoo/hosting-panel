@@ -5151,6 +5151,27 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/site-templates/catalog:
+    get:
+      tags: [Site Templates]
+      operationId: adminListSiteTypesCatalog
+      summary: List offered WordPress site types in the creation wizard's shape (server administrator only)
+      responses:
+        "200":
+          description: The offered WordPress site types
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CustomerSiteTypes"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/site-templates/{templateId}:
     get:
       tags: [Site Templates]
@@ -5585,6 +5606,64 @@ paths:
           description: >-
             The images could not be looked up right now (`DOCKER_ENGINE_UNAVAILABLE`, retryable,
             "The server could not look up the images of the file right now. Try again in a few minutes.")
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-templates/catalog:
+    get:
+      tags: [App Templates]
+      operationId: adminListAppTemplatesCatalog
+      summary: List published application templates in the creation wizard's shape (server administrator only)
+      description: >-
+        Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationTemplatesAvailable` is false.
+      responses:
+        "200":
+          description: The published application templates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CustomerAppTemplatesDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Application templates are not available (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-templates/catalog/{templateId}:
+    get:
+      tags: [App Templates]
+      operationId: adminGetAppTemplateCatalogEntry
+      summary: Read one published application template in the creation wizard's shape (server administrator only)
+      description: >-
+        Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationTemplatesAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppTemplateIdParam"
+      responses:
+        "200":
+          description: The published application template
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CustomerAppTemplateDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Application templates are not available (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-templates/{templateId}:
@@ -6070,6 +6149,49 @@ paths:
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [App Stacks]
+      operationId: adminCreateAppStack
+      summary: Create an application stack for a chosen customer (server administrator only)
+      description: >-
+        Creates an application from a published template version in the selected customer organisation (never unassigned
+        or `PLATFORM_OPS_ORG_ID`). Returns 202 when `deploy: true` queues the initial deployment, or 201 for a draft
+        awaiting customer-supplied secrets. Requires `Idempotency-Key`. Returns 422 NOT_SUPPORTED while
+        `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminCreateAppStackInput"
+      responses:
+        "201":
+          description: Draft application created (set secrets, then deploy)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppStackAcceptedEnvelope"
+        "202":
+          description: Application created and initial deployment queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppStackAcceptedEnvelope"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-stacks/{stackId}:
     get:
@@ -6100,6 +6222,86 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Unknown or deleted application (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/secrets:
+    post:
+      tags: [App Stacks]
+      operationId: adminSetDraftAppStackSecret
+      summary: Set a secret on a draft application before its initial deploy (server administrator only, write-only)
+      description: >-
+        Refuses any application whose status is not `draft` (`409 RESOURCE_LOCKED`). Never echoes the secret value.
+        Returns 422 NOT_SUPPORTED while `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAppStackSecretInput"
+      responses:
+        "200":
+          description: Secret stored (metadata only)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackSecretStateDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/deploy:
+    post:
+      tags: [App Stacks]
+      operationId: adminDeployDraftAppStack
+      summary: Queue the initial deployment of a draft application (server administrator only)
+      description: >-
+        Queues the first deploy of a `draft` application after its secrets have been set. Refuses non-draft applications
+        with `409 RESOURCE_LOCKED`, while still replaying an already-accepted `Idempotency-Key`. Returns 422
+        NOT_SUPPORTED while `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeployAppStackInput"
+      responses:
+        "202":
+          description: Initial deployment queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppStackAcceptedEnvelope"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -16569,6 +16771,36 @@ components:
       additionalProperties: false
       required: [templateVersionId, name, deploy]
       properties:
+        templateVersionId:
+          $ref: "#/components/schemas/AppEntityId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Trimmed; no control characters; unique in the organization
+        parameters:
+          $ref: "#/components/schemas/AppTemplateParameterEntries"
+        domains:
+          type: array
+          maxItems: 8
+          default: []
+          description: Each hostname once
+          items:
+            $ref: "#/components/schemas/AppStackDomainEntry"
+        deploy:
+          type: boolean
+          description: "`false` saves a draft: set its secrets, then deploy"
+
+    AdminCreateAppStackInput:
+      type: object
+      additionalProperties: false
+      required: [ownerOrganizationId, templateVersionId, name, deploy]
+      properties:
+        ownerOrganizationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Active customer organisation ID that will own the application
         templateVersionId:
           $ref: "#/components/schemas/AppEntityId"
         name:

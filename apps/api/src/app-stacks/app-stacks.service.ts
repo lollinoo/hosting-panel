@@ -614,8 +614,14 @@ export class AppStacksService {
   }
 
   /** "Make it match the current inputs": a new revision only when the plan or the given parameters changed. */
-  public async deploy(ctx: AppStackRequestContext, stack: AppStackRow, input: DeployAppStackInput): Promise<AppStackWriteResult> {
+  public async deploy(
+    ctx: AppStackRequestContext,
+    stack: AppStackRow,
+    input: DeployAppStackInput,
+    options: { readonly draftOnly?: boolean } = {},
+  ): Promise<AppStackWriteResult> {
     if (await this.#keyUsed(ctx)) return this.#enqueue(ctx, stack, "stack.deploy", input, null);
+    if (options.draftOnly && stack.status !== "draft") throw statusLocked(stack.status);
     const candidate = await this.#deployCandidate(stack, input.parameters);
     if (candidate.newRevision) await this.#assertDomainTargets(stack, candidate.plan);
     return this.#enqueue(

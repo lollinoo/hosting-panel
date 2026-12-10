@@ -1,12 +1,17 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
   APP_STACK_ID_PATTERN,
+  PLATFORM_OPS_ORG_ID,
   SetAppStackBackupTargetsInputSchema,
   AdminAppStackRecreateRequestSchema,
   type AdminAppStackDto,
   type AdminAppStackRecreateAcceptedDto,
+  type AdminCreateAppStackInput,
   type AppStackBackupTargetsDto,
   type AppStackComponentLogsDto,
+  type AppStackSecretStateDto,
+  type DeployAppStackInput,
+  type SetAppStackSecretInput,
 } from "@hosting-panel/contracts";
 import {
   BackupTargetsRepositoryError,
@@ -14,10 +19,12 @@ import {
   appStacks,
   eq,
   getAppStackTargetIds,
+  hostAllocations,
   isNull,
   organizations,
   setAppStackTargets,
   type AppStackRow,
+  type AppStackWriteResult,
   type DatabaseClient,
   type DatabaseExecutor,
 } from "@hosting-panel/database";
@@ -50,6 +57,88 @@ export class AdminAppStacksService {
       .limit(1);
     if (!row) throw appNotFound();
     return row;
+  }
+
+  /** Resolves an active customer organisation for an admin-created application stack; refuses unassigned or removed customers. */
+  public async resolveCustomerOrganization(ownerOrganizationId: string): Promise<string> {
+    if (ownerOrganizationId === PLATFORM_OPS_ORG_ID) {
+      throw new ControlPlaneError("VALIDATION_ERROR", "Choose a customer.", {
+        details: [{ field: "ownerOrganizationId", message: "Choose a customer." }],
+      });
+    }
+    const [row] = await this.dbClient.db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .innerJoin(hostAllocations, and(eq(hostAllocations.organizationId, organizations.id), eq(hostAllocations.status, "active")))
+      .where(and(eq(organizations.id, ownerOrganizationId), isNull(organizations.deletedAt)))
+      .limit(1);
+    if (!row) throw new ControlPlaneError("NOT_FOUND", "This customer was not found. Pick one from the list.");
+    return row.id;
+  }
+
+  /** Creates an application stack for a chosen customer organisation using the customer's own validation, limits and compile rules. */
+  public async create(
+    rawInput: AdminCreateAppStackInput,
+    who: {
+      readonly userId: string;
+      readonly idempotencyKey: string;
+      readonly audit: (organizationId: string) => AppStackRequestContext["audit"];
+    },
+  ): Promise<{ readonly organizationId: string; readonly result: AppStackWriteResult }> {
+    const { ownerOrganizationId, ...input } = rawInput;
+    const organizationId = await this.resolveCustomerOrganization(ownerOrganizationId);
+    const ctx: AppStackRequestContext = {
+      organizationId,
+      userId: who.userId,
+      idempotencyKey: who.idempotencyKey,
+      audit: who.audit(organizationId),
+    };
+    const result = await this.stacks.create(ctx, input);
+    return { organizationId, result };
+  }
+
+  /** Sets a customer-supplied secret on a draft application before its initial deploy; refuses already-deployed stacks. */
+  public async setDraftSecret(
+    stackId: string,
+    input: SetAppStackSecretInput,
+    who: {
+      readonly userId: string;
+      readonly audit: (organizationId: string) => AppStackRequestContext["audit"];
+    },
+  ): Promise<AppStackSecretStateDto> {
+    const { stack } = await this.require(stackId);
+    if (stack.status !== "draft") {
+      const message = `This action is not possible while the application is ${stack.status}.`;
+      throw appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: stack.status }, false);
+    }
+    const ctx: AppStackRequestContext = {
+      organizationId: stack.organizationId,
+      userId: who.userId,
+      idempotencyKey: "",
+      audit: who.audit(stack.organizationId),
+    };
+    return this.stacks.setSecret(ctx, stack, input);
+  }
+
+  /** Queues the initial deploy of a draft application after its secrets are stored; idempotent retries still replay. */
+  public async deployDraft(
+    stackId: string,
+    input: DeployAppStackInput,
+    who: {
+      readonly userId: string;
+      readonly idempotencyKey: string;
+      readonly audit: (organizationId: string) => AppStackRequestContext["audit"];
+    },
+  ): Promise<{ readonly organizationId: string; readonly result: AppStackWriteResult }> {
+    const { stack } = await this.require(stackId);
+    const ctx: AppStackRequestContext = {
+      organizationId: stack.organizationId,
+      userId: who.userId,
+      idempotencyKey: who.idempotencyKey,
+      audit: who.audit(stack.organizationId),
+    };
+    const result = await this.stacks.deploy(ctx, stack, input, { draftOnly: true });
+    return { organizationId: stack.organizationId, result };
   }
 
   /** The page of one application: who it belongs to, its components and the keys of its volumes; no parameter, secret, volume name or plan. */

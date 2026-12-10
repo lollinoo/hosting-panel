@@ -13,7 +13,6 @@ import { pageTitle } from "@/lib/page-title";
 import { CertificateAlerts } from "@/components/admin/certificate-alerts";
 import { CustomerSiteLimits } from "@/components/admin/customer-site-limits";
 import { SitesTable } from "@/components/admin/sites-table";
-import { CreateSiteForCustomerDialog } from "@/components/admin/create-site-for-customer-dialog";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +34,16 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
       <PageHeader
         title={t.title}
         subtitle={t.subtitle}
-        actions={list ? <CreateSiteForCustomerDialog customers={list.customers} csrfToken={session.csrfToken} /> : null}
+        actions={
+          list ? (
+            <Button asChild>
+              <Link href="/admin/sites/new">
+                <ACTION_ICON.add aria-hidden />
+                {t.newApp}
+              </Link>
+            </Button>
+          ) : null
+        }
       />
       {support === "ended" && (
         <Alert role="status">

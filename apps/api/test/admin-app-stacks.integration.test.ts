@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, AdminAppStackRecreateAcceptedDtoSchema, isTerminalOperationStatus } from "@hosting-panel/contracts";
+import {
+  APP_BUILT_IN_TEMPLATES,
+  APP_IMAGE_ALLOWLIST,
+  AdminAppStackRecreateAcceptedDtoSchema,
+  PLATFORM_OPS_ORG_ID,
+  isTerminalOperationStatus,
+} from "@hosting-panel/contracts";
 import {
   and,
   appStackComponents,
@@ -606,5 +612,153 @@ describe("POST /v1/admin/app-stacks/:stackId/components/:componentKey/recreate (
     // The customer has no route of their own for it.
     const route = await h.call(h.a.token, "POST", customer(`/${stackId}/components/storage/recreate`), {}, idem());
     expect([403, 404]).toContain(route.status);
+  });
+});
+
+describe("Admin catalog and app-stack creation (#546)", () => {
+  let h: AppStackHarness;
+  let plain: { templateId: string; versionId: string };
+  let withSecrets: { templateId: string; versionId: string };
+  const idem = (key = `adm-${randomUUID()}`) => ({ "Idempotency-Key": key });
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({
+      allowlist: [...APP_IMAGE_ALLOWLIST, ...APP_TEST_ALLOWLIST],
+    });
+    await h.dbClient.db
+      .update(resourceQuotas)
+      .set({ maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) })
+      .where(eq(resourceQuotas.organizationId, h.a.orgId));
+    plain = await h.publish(APP_BUILT_IN_TEMPLATES[0]!.source);
+    const mariadbSource = APP_BUILT_IN_TEMPLATES.find((t) => t.templateId === "atpl_mariadb")!.source;
+    withSecrets = await h.publish(mariadbSource);
+  }, 120_000);
+  afterAll(async () => {
+    await h?.close();
+  });
+
+  const settle = async (stackId: string): Promise<string> => {
+    const worker = h.app.nestApp.get(OutboxWorkerService);
+    for (let i = 0; i < 12; i += 1) {
+      await worker.processPendingOnce();
+      const [row] = await h.dbClient.db.select({ status: appStacks.status }).from(appStacks).where(eq(appStacks.id, stackId));
+      if (row && ["running", "stopped", "failed", "degraded", "deleted"].includes(row.status)) return row.status;
+    }
+    throw new Error(`stack ${stackId} did not settle`);
+  };
+
+  it("exposes admin site-type and app-template catalogs in wizard shape", async () => {
+    const siteCatalog = await h.call(h.adminToken, "GET", "/v1/admin/site-templates/catalog");
+    expect(siteCatalog.status, siteCatalog.raw).toBe(200);
+    expect(Array.isArray(siteCatalog.body.data.siteTypes)).toBe(true);
+
+    const appCatalog = await h.call(h.adminToken, "GET", "/v1/admin/app-templates/catalog");
+    expect(appCatalog.status, appCatalog.raw).toBe(200);
+    const templates = appCatalog.body.data.templates as { id: string; versionId: string }[];
+    expect(templates.map((t) => t.id)).toEqual(expect.arrayContaining([plain.templateId, withSecrets.templateId]));
+
+    const detail = await h.call(h.adminToken, "GET", `/v1/admin/app-templates/catalog/${plain.templateId}`);
+    expect(detail.status, detail.raw).toBe(200);
+    expect(detail.body.data.id).toBe(plain.templateId);
+    expect(detail.body.data.versionId).toBe(plain.versionId);
+
+    const missing = await h.call(h.adminToken, "GET", "/v1/admin/app-templates/catalog/atpl_000000000000000000000000");
+    expect(missing.status, missing.raw).toBe(404);
+  });
+
+  it("creates and immediately deploys an application stack for an existing customer, and replays idempotently", async () => {
+    const headers = idem("admin-create-direct");
+    const body = { ownerOrganizationId: h.a.orgId, templateVersionId: plain.versionId, name: "Admin Direct Stack", deploy: true };
+
+    const first = await h.call(h.adminToken, "POST", ROUTE, body, headers);
+    expect(first.status, first.raw).toBe(202);
+    const stackId = first.body.data.stackId as string;
+    expect(typeof first.body.data.operationId).toBe("string");
+
+    // Idempotent replay answers with the same stack and operation without duplicating audit rows.
+    const replay = await h.call(h.adminToken, "POST", ROUTE, body, headers);
+    expect(replay.status, replay.raw).toBe(202);
+    expect(replay.body.data).toMatchObject({ stackId, operationId: first.body.data.operationId });
+    const adminAudits = await h.dbClient.db
+      .select()
+      .from(auditEvents)
+      .where(and(eq(auditEvents.action, "admin.app_stack.create"), eq(auditEvents.targetId, stackId)));
+    expect(adminAudits).toHaveLength(1);
+    expect(adminAudits[0]!.organizationId).toBe(h.a.orgId);
+
+    expect(await settle(stackId)).toBe("running");
+  });
+
+  it("supports the draft -> secret -> initial deploy flow and locks secrets/deploy once no longer a draft", async () => {
+    const draftRes = await h.call(
+      h.adminToken,
+      "POST",
+      ROUTE,
+      { ownerOrganizationId: h.a.orgId, templateVersionId: withSecrets.versionId, name: "Admin MariaDB", deploy: false },
+      idem(),
+    );
+    expect(draftRes.status, draftRes.raw).toBe(201);
+    const stackId = draftRes.body.data.stackId as string;
+    expect(draftRes.body.data.status).toBe("draft");
+
+    const detail = await h.call(h.adminToken, "GET", `/v1/admin/app-templates/catalog/${withSecrets.templateId}`);
+    expect(detail.status, detail.raw).toBe(200);
+    const secretKeys = (detail.body.data.parameters as { key: string; type: string; customer: boolean }[])
+      .filter((p) => p.type === "secret" && p.customer)
+      .map((p) => p.key);
+    expect(secretKeys.length).toBeGreaterThan(0);
+
+    // Short secret is refused with value_too_short and never echoed.
+    const shortRes = await h.call(h.adminToken, "POST", `${ROUTE}/${stackId}/secrets`, { parameterKey: secretKeys[0]!, value: "x9k2" });
+    expect(shortRes.status, shortRes.raw).toBe(400);
+    expect(shortRes.body.error.details?.[0]?.reason).toBe("value_too_short");
+    expect(shortRes.raw).not.toContain("x9k2");
+
+    // Valid secrets succeed write-only.
+    for (const parameterKey of secretKeys) {
+      const secretRes = await h.call(h.adminToken, "POST", `${ROUTE}/${stackId}/secrets`, { parameterKey, value: "super-strong-secret-value-1" });
+      expect(secretRes.status, secretRes.raw).toBe(200);
+      expect(secretRes.raw).not.toContain("super-strong-secret-value-1");
+    }
+
+    // Initial deploy queues work, and its own idempotency key replays even after status leaves draft.
+    const deployHeaders = idem("admin-deploy-draft");
+    const deployRes = await h.call(h.adminToken, "POST", `${ROUTE}/${stackId}/deploy`, {}, deployHeaders);
+    expect(deployRes.status, deployRes.raw).toBe(202);
+    const replayDeploy = await h.call(h.adminToken, "POST", `${ROUTE}/${stackId}/deploy`, {}, deployHeaders);
+    expect(replayDeploy.status, replayDeploy.raw).toBe(202);
+    expect(replayDeploy.body.data.operationId).toBe(deployRes.body.data.operationId);
+
+    expect(await settle(stackId)).toBe("running");
+
+    // Once deployed, admin cannot rotate secrets or trigger another deploy via the draft routes.
+    const lockedSecret = await h.call(h.adminToken, "POST", `${ROUTE}/${stackId}/secrets`, { parameterKey: secretKeys[0]!, value: "another-secret-value-2" });
+    expect(lockedSecret.status, lockedSecret.raw).toBe(409);
+    expect(lockedSecret.body.error.code).toBe("RESOURCE_LOCKED");
+
+    const lockedDeploy = await h.call(h.adminToken, "POST", `${ROUTE}/${stackId}/deploy`, {}, idem("fresh-deploy-key"));
+    expect(lockedDeploy.status, lockedDeploy.raw).toBe(409);
+    expect(lockedDeploy.body.error.code).toBe("RESOURCE_LOCKED");
+  });
+
+  it("refuses unassigned/platform org and unknown customer organizations", async () => {
+    const platformOrg = await h.call(
+      h.adminToken,
+      "POST",
+      ROUTE,
+      { ownerOrganizationId: PLATFORM_OPS_ORG_ID, templateVersionId: plain.versionId, name: "No Owner", deploy: true },
+      idem(),
+    );
+    expect(platformOrg.status, platformOrg.raw).toBe(400);
+    expect(platformOrg.body.error.details?.[0]?.field).toBe("ownerOrganizationId");
+
+    const missingOrg = await h.call(
+      h.adminToken,
+      "POST",
+      ROUTE,
+      { ownerOrganizationId: "org_does_not_exist", templateVersionId: plain.versionId, name: "Missing Owner", deploy: true },
+      idem(),
+    );
+    expect(missingOrg.status, missingOrg.raw).toBe(404);
   });
 });
