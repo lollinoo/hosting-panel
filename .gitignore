@@ -9,6 +9,7 @@ build/
 .next/
 out/
 *.tsbuildinfo
+.eslintcache
 
 # Local runtime data & PGlite state
 .data/
