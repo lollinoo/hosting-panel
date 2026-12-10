@@ -8307,9 +8307,10 @@ paths:
         `stackId` is the application. The link starts `pending` and becomes `active` once the database is attached to
         the private network of the application; nothing is restarted, and a link that cannot be applied yet stays
         `pending` and is retried. A database of another customer does not exist (404). Refused with `VALIDATION_ERROR`
-        when `stackId` is itself a database (`details[0].reason: database_as_application`), when the other application
-        is not a database (`not_a_database`) or is a database with more than one component or port
-        (`database_not_linkable`), and past 4 databases for an application or 8 applications for a database
+        when `stackId` is itself a database (`details[0].reason: database_as_application`), when the application's
+        template version declares `externalDatabases: false` (`details[0].reason: application_no_external_databases`),
+        when the other application is not a database (`not_a_database`) or is a database with more than one component
+        or port (`database_not_linkable`), and past 4 databases for an application or 8 applications for a database
         (`details[0].field: links`, `details[0].reason: STACK_QUOTA_EXCEEDED`). No Idempotency-Key. Returns 422
         NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
       parameters:
@@ -17656,7 +17657,7 @@ components:
 
     AppStackLinksDto:
       type: object
-      required: [stackId, role, connection, links, candidates, limit]
+      required: [stackId, role, connection, links, candidates, limit, acceptsLinks]
       properties:
         stackId:
           $ref: "#/components/schemas/AppEntityId"
@@ -17675,7 +17676,7 @@ components:
             $ref: "#/components/schemas/AppStackLinkDto"
         candidates:
           type: array
-          description: "For an application, the customer's databases it can still be connected to; always empty for a database"
+          description: "For an application that accepts external databases, the customer's databases it can still be connected to; always empty for a database or when acceptsLinks is false"
           items:
             type: object
             required: [stackId, name, kind]
@@ -17689,6 +17690,9 @@ components:
         limit:
           type: integer
           minimum: 1
+        acceptsLinks:
+          type: boolean
+          description: "Whether this application accepts new external database links (`false` for databases and templates with `externalDatabases: false`)"
           description: The most links this side can have (4 for an application, 8 for a database)
 
     AppStackPlanDiffDto:

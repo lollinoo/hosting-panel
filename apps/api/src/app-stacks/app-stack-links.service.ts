@@ -9,6 +9,7 @@ import {
   appStackLinkAlias,
   appStackLinkNames,
   appStackLinkTarget,
+  appTemplateStoredSpecAcceptsExternalDatabases,
   type AppStackLinkConnectionDto,
   type AppStackLinkDto,
   type AppStackLinksDto,
@@ -101,6 +102,7 @@ export class AppStackLinksService {
     const self = described.get(stack.id);
     if (self === undefined) throw appNotFound();
     const isDatabase = isDatabaseCategory(self.category);
+    const acceptsLinks = isDatabase ? false : await this.#acceptsLinks(db, stack);
     const rows = all.filter((row) => (isDatabase ? row.providerStackId : row.consumerStackId) === stack.id);
 
     const connections = new Map<string, AppStackLinkConnectionDto | null>();
@@ -131,8 +133,9 @@ export class AppStackLinksService {
       role: isDatabase ? "database" : "application",
       connection: isDatabase ? await connectionOf(stack) : null,
       links,
-      candidates: isDatabase ? [] : await this.#candidates(db, stack, new Set(rows.map((row) => row.providerStackId)), may),
+      candidates: acceptsLinks ? await this.#candidates(db, stack, new Set(rows.map((row) => row.providerStackId)), may) : [],
       limit: isDatabase ? MAX_APP_STACK_LINKS_PER_DATABASE : MAX_APP_STACK_LINKS_PER_APPLICATION,
+      acceptsLinks,
     };
   }
 
@@ -149,6 +152,9 @@ export class AppStackLinksService {
     const described = await this.#describe(db, stack.organizationId, [stack.id, database.id]);
     if (isDatabaseCategory(described.get(stack.id)?.category)) {
       throw refusal("stackId", "database_as_application", "A database cannot be connected to another database.");
+    }
+    if (!(await this.#acceptsLinks(db, stack))) {
+      throw refusal("stackId", "application_no_external_databases", "This application does not accept external databases.");
     }
     if (!isDatabaseCategory(described.get(database.id)?.category)) {
       throw refusal("databaseStackId", "not_a_database", "This application is not a database.");
@@ -321,6 +327,13 @@ export class AppStackLinksService {
       after = rows[rows.length - 1]!.stack;
     }
     return candidates;
+  }
+
+  /** Whether the application's template version accepts external catalog database links (ADR-0039). */
+  async #acceptsLinks(db: DatabaseExecutor, stack: AppStackRow): Promise<boolean> {
+    const version = await getAppTemplateVersion(db, { templateId: stack.templateId, versionId: stack.templateVersionId });
+    if (version === null) return true;
+    return appTemplateStoredSpecAcceptsExternalDatabases(version.compiledSchema);
   }
 
   /** Where a linked application reaches this database; null when it is not something to link to. */
