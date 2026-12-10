@@ -163,6 +163,7 @@ export const it = {
       adminEmail: "Email amministratore",
       adminPassword: "Password amministratore",
       passwordHint: "Almeno 12 caratteri.",
+      passwordSuggested: "Nel campo c'è una nuova password, mostrata ora. Copiala prima di continuare: ti servirà per accedere a WordPress.",
       showPassword: "Mostra password",
       hidePassword: "Nascondi password",
       advanced: "Avanzate",

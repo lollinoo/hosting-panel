@@ -27,8 +27,8 @@ import { useMessages } from "@/i18n/provider";
 /** phpVersion is absent when the site type offers no PHP choice: the API then uses the type's own. */
 export type SiteFormBody = Omit<CreateManagedSiteInput, "phpVersion" | "includeWww"> & { phpVersion?: string; includeWww: boolean };
 
-type SiteTypeParameter = CustomerSiteTypeDto["parameters"][number];
-type ParameterInputs = Readonly<Record<string, string | boolean>>;
+export type SiteTypeParameter = CustomerSiteTypeDto["parameters"][number];
+export type SiteParameterInputs = Readonly<Record<string, string | boolean>>;
 
 /** The field errors this form can show; an option's is `param:<key>`. A refusal naming any other field needs a sentence of its own. */
 export const SITE_FORM_FIELDS: readonly string[] = ["name", "domain", "title", "adminUser", "adminEmail", "adminPassword", "phpVersion"];
@@ -38,7 +38,7 @@ export const SITE_FORM_FIELDS: readonly string[] = ["name", "domain", "title", "
  * named `constructor` or `__proto__`. What was typed for another site type's option of the same key counts only if this option can take it
  * (a number option: whatever a number field can hold, untrimmed, so the browser still blocks a decimal itself).
  */
-const shownValue = (p: SiteTypeParameter, inputs: ParameterInputs): string | number | boolean => {
+export const shownSiteParameterValue = (p: SiteTypeParameter, inputs: SiteParameterInputs): string | number | boolean => {
   const typed = Object.hasOwn(inputs, p.key) ? inputs[p.key] : undefined;
   const fits =
     p.type === "boolean"
@@ -48,12 +48,12 @@ const shownValue = (p: SiteTypeParameter, inputs: ParameterInputs): string | num
 };
 
 /** The values to send: what the controls show, converted to the option's type; a blank one falls back to the default, or is omitted without one. */
-export function buildParameterValues(defs: readonly SiteTypeParameter[], inputs: ParameterInputs): { key: string; value: string | number | boolean }[] {
+export function buildParameterValues(defs: readonly SiteTypeParameter[], inputs: SiteParameterInputs): { key: string; value: string | number | boolean }[] {
   const entries: { key: string; value: string | number | boolean }[] = [];
   for (const p of defs) {
     // The PHP version travels as phpVersion, never as an option.
     if (p.key === PHP_VERSION_PARAMETER_KEY) continue;
-    const shown = shownValue(p, inputs);
+    const shown = shownSiteParameterValue(p, inputs);
     if (p.type === "boolean") {
       entries.push({ key: p.key, value: shown === true });
       continue;
@@ -68,7 +68,7 @@ export function buildParameterValues(defs: readonly SiteTypeParameter[], inputs:
 export const adminUserRule = (sentence: string): string => format(sentence, { min: SITE_ADMIN_USER_MIN, max: SITE_ADMIN_USER_MAX });
 
 /** A field of the form: the label above the control, and under it the error, which takes the place of the help. */
-function Field({ forId: id, label, help, error, children }: { forId: string; label?: React.ReactNode; help?: string; error?: string; children: React.ReactNode }) {
+export function SiteFormField({ forId: id, label, help, error, children }: { forId: string; label?: React.ReactNode; help?: string; error?: string; children: React.ReactNode }) {
   const note = error ?? help;
   return (
     <div>
@@ -109,7 +109,7 @@ export function SiteForm({
   const [php, setPhp] = useState<string | null>(null); // null = the default of the site type
   const [show, setShow] = useState(false);
   const [wwwChoice, setWwwChoice] = useState<boolean | null>(null); // null = follow the suggestion
-  const [inputs, setInputs] = useState<ParameterInputs>({});
+  const [inputs, setInputs] = useState<SiteParameterInputs>({});
   const domainName = v.domain.trim().toLowerCase();
   const includeWww = wwwChoice ?? suggestWwwPair(domainName);
   const phpVersions: readonly string[] = siteType ? siteType.phpVersions : SUPPORTED_PHP_VERSIONS;
@@ -125,7 +125,7 @@ export function SiteForm({
     label: string,
     extra: { type?: string; hint?: string; autoComplete?: string; minLength?: number; maxLength?: number; pattern?: string } = {},
   ) => (
-    <Field forId={`site-${key}`} label={label} help={extra.hint} error={fieldErrors[key]}>
+    <SiteFormField forId={`site-${key}`} label={label} help={extra.hint} error={fieldErrors[key]}>
       <Input
         id={`site-${key}`}
         type={extra.type ?? "text"}
@@ -139,7 +139,7 @@ export function SiteForm({
         aria-invalid={fieldErrors[key] ? true : undefined}
         aria-describedby={fieldErrors[key] || extra.hint ? `site-${key}-note` : undefined}
       />
-    </Field>
+    </SiteFormField>
   );
 
   return (
@@ -170,7 +170,7 @@ export function SiteForm({
         pattern: SITE_ADMIN_USER_PATTERN,
       })}
       {field("adminEmail", t.adminEmail, { type: "email" })}
-      <Field forId="site-adminPassword" label={t.adminPassword} help={t.passwordHint} error={fieldErrors.adminPassword}>
+      <SiteFormField forId="site-adminPassword" label={t.adminPassword} help={t.passwordHint} error={fieldErrors.adminPassword}>
         <div className="flex gap-2">
           <Input
             id="site-adminPassword"
@@ -188,17 +188,17 @@ export function SiteForm({
             {show ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
           </Button>
         </div>
-      </Field>
+      </SiteFormField>
       {options.length > 0 && (
         <div className="space-y-4">
           <h2 className="text-body font-semibold text-foreground">{t.options}</h2>
           {options.map((p) => {
             const id = `site-param-${p.key}`;
-            const shown = shownValue(p, inputs);
+            const shown = shownSiteParameterValue(p, inputs);
             const error = fieldErrors[`param:${p.key}`];
             const describedBy = error ? `${id}-note` : undefined;
             return (
-              <Field key={p.key} forId={id} label={p.type === "boolean" ? undefined : p.label} error={error}>
+              <SiteFormField key={p.key} forId={id} label={p.type === "boolean" ? undefined : p.label} error={error}>
                 {p.type === "boolean" ? (
                   <label className="flex items-center gap-2 text-body text-foreground">
                     <input id={id} type="checkbox" checked={shown === true} onChange={(e) => setInput(p.key, e.target.checked)} aria-describedby={describedBy} />
@@ -224,7 +224,7 @@ export function SiteForm({
                     aria-describedby={describedBy}
                   />
                 )}
-              </Field>
+              </SiteFormField>
             );
           })}
         </div>
@@ -232,7 +232,7 @@ export function SiteForm({
       {phpChoice && (
         <Disclosure summary={t.advanced} defaultOpen={Boolean(fieldErrors.phpVersion)}>
           <div className="pt-3">
-            <Field forId="site-php" label={t.phpVersion} error={fieldErrors.phpVersion}>
+            <SiteFormField forId="site-php" label={t.phpVersion} error={fieldErrors.phpVersion}>
               <NativeSelect
                 id="site-php"
                 value={effectivePhp}
@@ -246,7 +246,7 @@ export function SiteForm({
                   </option>
                 ))}
               </NativeSelect>
-            </Field>
+            </SiteFormField>
           </div>
         </Disclosure>
       )}

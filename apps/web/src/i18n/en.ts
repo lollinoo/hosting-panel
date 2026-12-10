@@ -162,6 +162,7 @@ export const en: Messages = {
       adminEmail: "Admin email",
       adminPassword: "Admin password",
       passwordHint: "At least 12 characters.",
+      passwordSuggested: "A new password is in the field, shown now. Copy it before continuing: you will need it to sign in to WordPress.",
       showPassword: "Show password",
       hidePassword: "Hide password",
       advanced: "Advanced",

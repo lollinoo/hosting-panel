@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { DOMAIN_HELD_REASON, SITE_LIMIT_REACHED_REASON, SITE_NAME_MAX, SITE_TITLE_MAX, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
-import { SITE_FORM_FIELDS, SiteForm, adminUserRule, type SiteFormBody } from "@/components/customer/site-form";
+import { SITE_FORM_FIELDS, adminUserRule, type SiteFormBody } from "@/components/customer/site-form";
+import { SiteWizard, type SiteWizardSubmitResult } from "@/components/customer/site-wizard";
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
@@ -87,6 +88,7 @@ export function NewSite({
   limit,
   noSiteTypes = false,
   initialTypeId,
+  backHref = "/apps/new",
 }: {
   orgId: string;
   csrfToken: string;
@@ -96,23 +98,19 @@ export function NewSite({
   noSiteTypes?: boolean;
   /** The type the chooser picked; one not offered falls back to the first, as a reloaded list does. */
   initialTypeId?: string | null;
+  /** Where Back from the Configure step returns to. */
+  backHref?: string;
 }) {
   const m = useMessages();
   const router = useRouter();
   // One key per page instance: a double click or a retry after a lost reply cannot create two sites.
   const idempotencyKey = useRef(crypto.randomUUID());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [typeId, setTypeId] = useState<string | null>(initialTypeId ?? siteTypes[0]?.id ?? null);
   // A choice that is no longer offered (the list was reloaded) falls back to the first one, as the chooser shows.
   const selected = siteTypes.find((type) => type.id === typeId) ?? siteTypes[0] ?? null;
 
-  async function submit(form: SiteFormBody) {
+  async function submit(form: SiteFormBody): Promise<SiteWizardSubmitResult> {
     const body = selected ? { ...form, templateId: selected.id } : form;
-    setBusy(true);
-    setError(null);
-    setFieldErrors({});
     try {
       const res = await fetch(`/api/bff/orgs/${orgId}/managed-sites`, {
         method: "POST",
@@ -122,18 +120,21 @@ export function NewSite({
       const data = await res.json().catch(() => null);
       if (res.status === 202 && data?.data?.siteId) {
         router.push(`/sites/${data.data.siteId}`);
-        return;
+        return { ok: true };
       }
       const view = createErrorView(m, data?.error?.code ?? "", data?.error?.details ?? [], selected !== null, selected?.parameters.map((p) => p.key));
-      setError(view.error);
-      setFieldErrors(view.fieldErrors);
       if (view.refresh) router.refresh();
       // A 4xx is not stored under its key and a fixed form is a new request; after a 5xx the same key must replay.
-      if (renewKeyAfter(res.status)) idempotencyKey.current = crypto.randomUUID();
+      const known = renewKeyAfter(res.status);
+      if (known) idempotencyKey.current = crypto.randomUUID();
+      return {
+        ok: false,
+        error: known ? view.error : m.apps.wizard.createUnknown,
+        fieldErrors: known ? view.fieldErrors : {},
+        unknown: !known,
+      };
     } catch {
-      setError(m.errors.generic);
-    } finally {
-      setBusy(false);
+      return { ok: false, error: m.apps.wizard.createUnknown, fieldErrors: {}, unknown: true };
     }
   }
 
@@ -154,15 +155,12 @@ export function NewSite({
             <AlertDescription>{blocked}</AlertDescription>
           </Alert>
         ) : (
-          <>
-            {error && (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            {siteTypes.length > 1 && <SiteTypeChooser siteTypes={siteTypes} value={selected?.id ?? null} onChange={setTypeId} />}
-            <SiteForm onSubmit={submit} submitting={busy} fieldErrors={fieldErrors} siteType={selected} />
-          </>
+          <SiteWizard
+            onSubmit={submit}
+            siteType={selected}
+            backHref={backHref}
+            siteTypeChooser={siteTypes.length > 1 ? <SiteTypeChooser siteTypes={siteTypes} value={selected?.id ?? null} onChange={setTypeId} /> : undefined}
+          />
         )}
       </div>
     </div>

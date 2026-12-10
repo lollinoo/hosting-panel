@@ -45,6 +45,7 @@ import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { NewSite } from "@/components/customer/new-site";
 import { SiteForm, buildParameterValues, type SiteFormBody } from "@/components/customer/site-form";
+import { SiteWizard, type SiteWizardSubmitResult } from "@/components/customer/site-wizard";
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 
 const locales = [
@@ -480,13 +481,12 @@ describe("the customer chooser and the creation body", () => {
 
   const newSite = (siteTypes: CustomerSiteTypeDto[], over: Record<number, unknown> = {}) => {
     const { tree } = callHooks(NewSite, { orgId: "org_1", csrfToken: "csrf", siteTypes, limit: null }, en, over);
-    return {
-      chooser: els(tree).find((e) => e.type === SiteTypeChooser),
-      form: els(tree).find((e) => e.type === SiteForm)!,
-    };
+    const wizard = els(tree).find((e) => e.type === SiteWizard)!;
+    const chooser = els(wizard.props.siteTypeChooser).find((e) => e.type === SiteTypeChooser);
+    return { chooser, form: wizard };
   };
   const post = async (form: El) => {
-    await (form.props.onSubmit as (b: SiteFormBody) => Promise<void>)(formBody);
+    await (form.props.onSubmit as (b: SiteFormBody) => Promise<SiteWizardSubmitResult>)(formBody);
     return JSON.parse(fetchMock.mock.calls.at(-1)![1].body as string) as Record<string, unknown>;
   };
 
@@ -502,7 +502,7 @@ describe("the customer chooser and the creation body", () => {
   });
 
   it("a remembered choice that is no longer offered falls back to the first type in the chooser and in the body", async () => {
-    const { chooser, form } = newSite([type("stpl_a"), type("stpl_b")], { 3: "stpl_gone" });
+    const { chooser, form } = newSite([type("stpl_a"), type("stpl_b")], { 0: "stpl_gone" });
     expect(chooser!.props.value).toBe("stpl_a");
     expect(await post(form)).toMatchObject({ templateId: "stpl_a" });
   });
@@ -511,16 +511,16 @@ describe("the customer chooser and the creation body", () => {
     const options = [{ key: "cache", label: "Cache", type: "enum" as const, options: ["a", "b"], default: "a" }];
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: { code: "VALIDATION_ERROR", details: [{ field: "parameters.cache", reason }] } }), { status: 400 }));
     router.refresh.mockReset();
-    const { tree, sets } = callHooks(NewSite, { orgId: "org_1", csrfToken: "csrf", siteTypes: [type("stpl_a", { parameters: options })], limit: null }, en);
-    expect(els(tree).find((e) => e.type === SiteForm)!.props.siteType).toMatchObject({ parameters: [{ key: "cache" }] });
-    await (els(tree).find((e) => e.type === SiteForm)!.props.onSubmit as (b: SiteFormBody) => Promise<void>)(formBody);
-    expect(sets.filter(([k]) => k === 1).at(-1)).toEqual([1, en.site.create.optionsChanged]);
-    expect(sets.filter(([k]) => k === 2).at(-1)).toEqual([2, {}]);
+    const { tree } = callHooks(NewSite, { orgId: "org_1", csrfToken: "csrf", siteTypes: [type("stpl_a", { parameters: options })], limit: null }, en);
+    const wizard = els(tree).find((e) => e.type === SiteWizard)!;
+    expect(wizard.props.siteType).toMatchObject({ parameters: [{ key: "cache" }] });
+    const res = await (wizard.props.onSubmit as (b: SiteFormBody) => Promise<SiteWizardSubmitResult>)(formBody);
+    expect(res).toEqual({ ok: false, error: en.site.create.optionsChanged, fieldErrors: {}, unknown: false });
     expect(router.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("the second type's choice is the one posted", async () => {
-    expect(await post(newSite([type("stpl_a"), type("stpl_b")], { 3: "stpl_b" }).form)).toMatchObject({ templateId: "stpl_b" });
+    expect(await post(newSite([type("stpl_a"), type("stpl_b")], { 0: "stpl_b" }).form)).toMatchObject({ templateId: "stpl_b" });
   });
 
   it("the radios check only the chosen type; no value checks none, and picking reports the id", () => {
