@@ -137,6 +137,8 @@ export default async function setup(project: TestProject): Promise<() => Promise
     await admin.connect();
     try {
       await admin.query(`CREATE DATABASE ${quoteIdent(templateDb)}`);
+      // Every cloned test database inherits synchronous_commit = off (fast even without server -c flags).
+      await admin.query(`ALTER DATABASE ${quoteIdent(templateDb)} SET synchronous_commit = off`);
     } finally {
       await admin.end();
     }
