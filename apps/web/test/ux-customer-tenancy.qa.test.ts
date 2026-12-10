@@ -71,7 +71,8 @@ import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import NewSitePage from "@/app/(customer)/sites/new/page";
 import { NewSite } from "@/components/customer/new-site";
-import { SiteForm, type SiteFormBody } from "@/components/customer/site-form";
+import { type SiteFormBody } from "@/components/customer/site-form";
+import { SiteWizard } from "@/components/customer/site-wizard";
 import { SiteTypeCards } from "@/components/customer/site-type-cards";
 import { getSiteAddresses } from "@/lib/customer-reads";
 
@@ -392,10 +393,10 @@ async function postedBy(props: Record<string, unknown>, fetchMock: ReturnType<ty
   } finally {
     internals.H = prev;
   }
-  const find = (node: unknown): ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<void> }> | undefined => {
+  const find = (node: unknown): ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<unknown> }> | undefined => {
     if (Array.isArray(node)) return node.map(find).find(Boolean);
     if (!isValidElement(node)) return undefined;
-    if (node.type === SiteForm) return node as ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<void> }>;
+    if (node.type === SiteWizard) return node as ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<unknown> }>;
     return find((node.props as { children?: unknown }).children);
   };
   await find(tree)!.props.onSubmit(formBody);

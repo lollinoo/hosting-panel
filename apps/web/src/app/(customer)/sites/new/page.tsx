@@ -27,6 +27,7 @@ export default async function NewSitePage({ searchParams }: { searchParams?: Pro
       limit={siteLimitOf(org)}
       noSiteTypes={types?.siteTypes?.length === 0}
       initialTypeId={typeof type === "string" ? type : null}
+      backHref={support ? "/apps" : "/apps/new"}
     />
   );
 }
