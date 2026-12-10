@@ -37,6 +37,7 @@ const WORDPRESS = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-maria
 const V1 = "atv_wordpress_mariadb_1";
 const V2 = "atv_wordpress_mariadb_2";
 const V3 = "atv_wordpress_mariadb_3";
+const V4 = "atv_wordpress_mariadb_4";
 const UPLOADS_ARGV = ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"];
 
 /** The seed as the release before version 2 shipped it: version 1 the newest and the default. */
@@ -57,7 +58,16 @@ function seededAtVersion2(): readonly BuiltInAppTemplateItem[] {
   });
 }
 
-describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), then to version 3 (#176)", () => {
+/** The seed as the release that shipped version 3 had it: version 3 the newest and the default, versions 1 and 2 before it. */
+function seededAtVersion3(): readonly BuiltInAppTemplateItem[] {
+  return builtInAppTemplateItems().map((item) => {
+    if (item.slug !== "wordpress-mariadb") return item;
+    const [first, second, third] = item.previousVersions!;
+    return { ...item, versionId: third!.versionId, description: third!.description, version: third!.version, previousVersions: [first!, second!] };
+  });
+}
+
+describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), then to version 3 (#176) and version 4 (#540)", () => {
   let h: AppStackHarness;
   let sim: InMemoryDockerSimulatorAdapter;
   let stackId = "";
@@ -187,7 +197,7 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), 
   let containersBefore: Record<string, unknown> = {};
 
   it("the next start adds version 3 as the default, with the description that says the application sends no mail, and the customer is offered it", async () => {
-    await ensureBuiltInAppTemplates(h.dbClient.db, builtInAppTemplateItems());
+    await ensureBuiltInAppTemplates(h.dbClient.db, seededAtVersion3());
     const after = await versions();
     expect(after.map((v) => [v.id, v.versionNumber])).toEqual([
       [V1, 1],
@@ -239,5 +249,33 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), 
     const after = await detail();
     expect(after.upgrade).toBeNull();
     expect(after.templateVersionNumber).toBe(3);
+  }, 60_000);
+
+  it("the next start adds version 4 (externalDatabases: false) as the default and upgrading replaces no container (#540)", async () => {
+    await ensureBuiltInAppTemplates(h.dbClient.db, builtInAppTemplateItems());
+    const after = await versions();
+    expect(after.map((v) => [v.id, v.versionNumber])).toEqual([
+      [V1, 1],
+      [V2, 2],
+      [V3, 3],
+      [V4, 4],
+    ]);
+    expect(await template()).toMatchObject({ defaultVersionId: V4, enabled: true });
+    expect((await detail()).upgrade).toEqual({ templateVersionId: V4, versionNumber: 4 });
+
+    const planRes = await h.call(h.a.token, "POST", stacksPath(`/${stackId}/plan`), { templateVersionId: V4 });
+    expect(planRes.status, planRes.raw).toBe(200);
+    const diff = AppStackPlanDiffDtoSchema.parse(planRes.body.data);
+    expect(diff.components.every((c) => c.change === "unchanged" && !c.restart)).toBe(true);
+
+    const mutationsBefore = stackMutations();
+    const upRes = await h.call(h.a.token, "POST", stacksPath(`/${stackId}/upgrade`), { templateVersionId: V4, planHash: diff.planHash }, idem());
+    expect(upRes.status, upRes.raw).toBe(202);
+    await drain();
+    const changed = stackMutations().slice(mutationsBefore.length);
+    expect(changed.filter((m) => /^(container_|network|volume|pull)/.test(m))).toEqual([]);
+    const linksRes = await h.call(h.a.token, "GET", stacksPath(`/${stackId}/links`));
+    expect(linksRes.status, linksRes.raw).toBe(200);
+    expect(linksRes.body.data).toMatchObject({ role: "application", acceptsLinks: false, candidates: [], links: [] });
   }, 60_000);
 });

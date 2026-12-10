@@ -147,7 +147,7 @@ async function expectBuiltInsOnly(db: DatabaseClient["db"]): Promise<void> {
     ["atpl_mariadb", "mariadb", true, "atv_mariadb_2"],
     ["atpl_postgresql", "postgresql", true, "atv_postgresql_2"],
     ["atpl_valkey", "valkey", true, "atv_valkey_2"],
-    ["atpl_wordpress_mariadb", "wordpress-mariadb", true, "atv_wordpress_mariadb_3"],
+    ["atpl_wordpress_mariadb", "wordpress-mariadb", true, "atv_wordpress_mariadb_4"],
     ["atpl_worker_storage", "worker-storage", true, "atv_worker_storage_1"],
   ]);
   const versions = await db.select().from(appTemplateVersions).orderBy(appTemplateVersions.id);
@@ -163,7 +163,8 @@ async function expectBuiltInsOnly(db: DatabaseClient["db"]): Promise<void> {
     ["atv_valkey_2", "atpl_valkey", 2, source("valkey")],
     ["atv_wordpress_mariadb_1", "atpl_wordpress_mariadb", 1, earlierSource("wordpress-mariadb")],
     ["atv_wordpress_mariadb_2", "atpl_wordpress_mariadb", 2, earlierSource("wordpress-mariadb", 1)],
-    ["atv_wordpress_mariadb_3", "atpl_wordpress_mariadb", 3, source("wordpress-mariadb")],
+    ["atv_wordpress_mariadb_3", "atpl_wordpress_mariadb", 3, earlierSource("wordpress-mariadb", 2)],
+    ["atv_wordpress_mariadb_4", "atpl_wordpress_mariadb", 4, source("wordpress-mariadb")],
     ["atv_worker_storage_1", "atpl_worker_storage", 1, source("worker-storage")],
   ]);
 }
@@ -229,7 +230,7 @@ describe("HCP-SPEC-005 §20 boot sentinel: an API boot without application stack
       await ensureBuiltInAppTemplates(db, builtInAppTemplateItems());
       const after = [await db.select().from(appTemplates).orderBy(appTemplates.id), await db.select().from(appTemplateVersions).orderBy(appTemplateVersions.id)];
       expect(after[0]).toHaveLength(6);
-      expect(after[1]).toHaveLength(11);
+      expect(after[1]).toHaveLength(12);
       expect(after).toEqual(before);
     });
 
