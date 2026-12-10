@@ -9,15 +9,15 @@ VERIFY_CMD="corepack pnpm run build && corepack pnpm run lint && corepack pnpm r
 # Lighter check for .githooks/pre-push when CI already runs VERIFY_CMD in full, e.g. only the
 # tests related to the change. Empty = VERIFY_CMD. A push of commits that already passed it
 # from a clean checkout, or a push that only deletes branches, skips the check.
-# Here: only the tests related to the change since origin/main; forceRerunTriggers in
-# vitest.config.ts runs the whole suite when shared packages, migrations or infra change.
-PUSH_VERIFY_CMD="corepack pnpm run build && corepack pnpm run lint && corepack pnpm run typecheck && corepack pnpm run test --changed origin/main --passWithNoTests"
+# Here: incremental build/typecheck of affected workspaces, changed-file ESLint with cache,
+# and targeted tests (without triggering all 717 files on shared package edits); full suite runs in CI.
+PUSH_VERIFY_CMD="node scripts/devflow/push-verify.mjs"
 
 # Paths whose changes bump no package and stay out of the release notes (bash globs, * also
 # matches /). Default: CI and the workflow tooling. A merge that only touches them is not released
 # when RELEASE_TAG is set; those commits stay out of the changelog.
 # Here also the agent contract, lint/test configuration, tests and docs: they do not change the archive.
-BUMP_IGNORE='.github/* .woodpecker/* .githooks/* .devflow/* scripts/devflow/* .agents/* AGENTS.md CLAUDE.md HARNESS.md vitest.config.ts eslint.config.mjs .editorconfig test/* *.test.ts apps/*/test/* packages/*/test/* infra/*/test/* docs/*'
+BUMP_IGNORE='.github/* .woodpecker/* .githooks/* .devflow/* scripts/devflow/* .agents/* AGENTS.md CLAUDE.md HARNESS.md vitest.config.ts vitest.push.config.ts eslint.config.mjs .editorconfig test/* *.test.ts apps/*/test/* packages/*/test/* infra/*/test/* docs/*'
 
 # Timezone of the release tags (YYYYMMDD-HHMM) and of the changelog dates.
 RELEASE_TZ=Europe/Rome

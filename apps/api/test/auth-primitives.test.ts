@@ -1,13 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   assertPasswordPolicy,
   generateTemporaryPassword,
   hashPassword,
+  TEST_SCRYPT_N_KEY,
   verifyPassword,
 } from "../src/auth/password.js";
 import { buildOtpauthUri, generateTotpSecret, totpCodeAt, verifyTotp } from "../src/auth/totp.js";
 
 const SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const savedScryptN = (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY];
+beforeAll(() => {
+  delete (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY];
+});
+afterAll(() => {
+  if (savedScryptN !== undefined) {
+    (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY] = savedScryptN;
+  }
+});
 
 describe("password", () => {
   it("hashes and verifies a password", async () => {

@@ -8,10 +8,11 @@
     "node": ">=26.0.0"
   },
   "scripts": {
-    "lint": "eslint .",
+    "lint": "eslint . --concurrency auto --cache",
     "typecheck": "node packages/config/scripts/run-workspaces.mjs typecheck",
     "test": "vitest run",
     "build": "node packages/config/scripts/run-workspaces.mjs build",
+    "build:tests": "node packages/config/scripts/run-workspaces.mjs build --exclude @hosting-panel/web",
     "dev:api": "ENABLE_DEV_OIDC=true HP_SEED_DEMO=true corepack pnpm -C apps/api run dev",
     "dev:api:sim": "ENABLE_DEV_OIDC=true HP_SEED_DEMO=true HP_RUNTIME_BACKEND=local-simulator corepack pnpm -C apps/api run dev",
     "dev:web": "corepack pnpm -C apps/web run dev",

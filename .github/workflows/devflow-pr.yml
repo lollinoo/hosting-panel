@@ -6,7 +6,7 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
     # Start only when the PR changes at least one file ('**' matches every path, dotfiles included): the draft PR
-    # that scripts/devflow/start.sh opens holds only an empty commit, and checking it again costs ~30 runner minutes.
+    # that scripts/devflow/start.sh opens holds only an empty commit, and checking it again costs runner minutes.
     paths: ['**']
 
 concurrency:
@@ -15,6 +15,9 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
 
 jobs:
   check:
@@ -33,8 +36,9 @@ jobs:
           BASE_REF: origin/${{ github.base_ref }}
         run: bash scripts/devflow/check-pr.sh
 
-  # HCP-SPEC-001 §11.3: VERIFY_CMD in .devflow/config, split so the slow test suite runs in parallel
-  # shards (vitest --shard). A title edit only needs the guardrails above.
+  # HCP-SPEC-001 §11.3: VERIFY_CMD in .devflow/config, split so static checks (including Next.js build)
+  # run once while the test suite runs in balanced parallel shards (4 API shards + 2 non-API shards).
+  # A title edit only needs the guardrails above.
   static:
     name: Build, lint & typecheck
     if: github.event_name == 'pull_request' && github.event.action != 'edited'
@@ -50,6 +54,33 @@ jobs:
       - name: Enable Corepack package manager
         run: corepack enable
 
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "store=$(corepack pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Cache Next.js, ESLint and TypeScript incremental outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/web/.next/cache
+            .eslintcache
+            packages/*/tsconfig.typecheck.tsbuildinfo
+            apps/*/tsconfig.typecheck.tsbuildinfo
+          key: ${{ runner.os }}-static-cache-${{ github.ref_name }}-${{ hashFiles('**/pnpm-lock.yaml', 'tsconfig.base.json', 'eslint.config.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-static-cache-${{ github.ref_name }}-${{ hashFiles('**/pnpm-lock.yaml', 'tsconfig.base.json', 'eslint.config.mjs') }}-
+            ${{ runner.os }}-static-cache-main-${{ hashFiles('**/pnpm-lock.yaml', 'tsconfig.base.json', 'eslint.config.mjs') }}-
+            ${{ runner.os }}-static-cache-
+
       - name: Install dependencies
         run: corepack pnpm install --frozen-lockfile
 
@@ -62,8 +93,8 @@ jobs:
       - name: Typecheck monorepo
         run: corepack pnpm run typecheck
 
-  test:
-    name: Tests (shard ${{ matrix.shard }}/4)
+  test-api:
+    name: Tests API (shard ${{ matrix.shard }}/4)
     if: github.event.action != 'edited'
     runs-on: ubuntu-latest
     strategy:
@@ -87,12 +118,72 @@ jobs:
       - name: Enable Corepack package manager
         run: corepack enable
 
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "store=$(corepack pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
       - name: Install dependencies
         run: corepack pnpm install --frozen-lockfile
 
-      # The tests read the built packages.
-      - name: Build monorepo packages and applications
-        run: corepack pnpm run build
+      # Tests read built workspace packages and backend apps; Next.js build is checked in the static job.
+      - name: Build workspace packages for tests
+        run: corepack pnpm run build:tests
 
-      - name: Run automated test suite (shard ${{ matrix.shard }}/4)
-        run: corepack pnpm run test --shard=${{ matrix.shard }}/4
+      - name: Run API test suite (shard ${{ matrix.shard }}/4)
+        run: corepack pnpm run test apps/api --shard=${{ matrix.shard }}/4
+
+  test-other:
+    name: Tests Packages, Web, Executor & Infra (shard ${{ matrix.shard }}/2)
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+
+      - name: Check PHP is available (sendmail shim test)
+        run: php --version
+
+      - name: Check PHP ZipArchive extension is available
+        run: php -r 'exit(class_exists("ZipArchive")?0:1);'
+
+      - name: Enable Corepack package manager
+        run: corepack enable
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "store=$(corepack pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Build workspace packages for tests
+        run: corepack pnpm run build:tests
+
+      - name: Run non-API test suite (shard ${{ matrix.shard }}/2)
+        run: corepack pnpm run test --exclude 'apps/api/**' --shard=${{ matrix.shard }}/2

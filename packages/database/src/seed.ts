@@ -89,40 +89,37 @@ export const DEMO_IDS = Object.freeze({
 
 /** Idempotently inserts preset roles, permission keys and role grants (needed in production, not only demo). */
 export async function ensurePresetRolesAndPermissions(db: HostingPanelDatabase): Promise<void> {
-  for (const roleName of PRESET_ROLE_NAMES) {
-    await db
-      .insert(roles)
-      .values({
+  await db
+    .insert(roles)
+    .values(
+      PRESET_ROLE_NAMES.map((roleName) => ({
         id: DEMO_IDS.roles[roleName],
         name: roleName,
         description: `Preset role: ${roleName}`,
         isPreset: true,
-      })
-      .onConflictDoNothing();
-  }
+      })),
+    )
+    .onConflictDoNothing();
 
-  for (const permKey of PERMISSION_KEYS) {
-    await db
-      .insert(permissions)
-      .values({
+  await db
+    .insert(permissions)
+    .values(
+      PERMISSION_KEYS.map((permKey) => ({
         key: permKey,
         description: `Permission key: ${permKey}`,
-      })
-      .onConflictDoNothing();
-  }
+      })),
+    )
+    .onConflictDoNothing();
 
-  for (const roleName of PRESET_ROLE_NAMES) {
+  const roleGrantRows = PRESET_ROLE_NAMES.flatMap((roleName) => {
     const roleId = DEMO_IDS.roles[roleName];
-    const perms = PRESET_ROLE_PERMISSIONS[roleName];
-    for (const permKey of perms) {
-      await db
-        .insert(rolePermissions)
-        .values({
-          roleId,
-          permissionKey: permKey,
-        })
-        .onConflictDoNothing();
-    }
+    return PRESET_ROLE_PERMISSIONS[roleName].map((permissionKey) => ({
+      roleId,
+      permissionKey,
+    }));
+  });
+  if (roleGrantRows.length > 0) {
+    await db.insert(rolePermissions).values(roleGrantRows).onConflictDoNothing();
   }
 }
 
@@ -130,14 +127,29 @@ export async function ensurePresetRolesAndPermissions(db: HostingPanelDatabase):
 export const DEMO_PASSWORD = "demo-password-123";
 export const DEMO_INFRA_TOTP_SECRET = "JBSWY3DPEHPK3PXP";
 
+const TEST_SCRYPT_N_KEY = Symbol.for("hosting-panel.test-scrypt-n");
+const cachedDemoHashes = new Map<number, Promise<string>>();
+
+function activeDemoScryptN(): number {
+  const override = (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY];
+  return typeof override === "number" && override >= 16 && (override & (override - 1)) === 0
+    ? override
+    : 32768;
+}
+
 // Same format as apps/api/src/auth/password.ts (the database package cannot import from apps/api).
 function demoPasswordHash(): Promise<string> {
+  const n = activeDemoScryptN();
+  const cached = cachedDemoHashes.get(n);
+  if (cached) return cached;
   const salt = randomBytes(16);
-  return new Promise((resolve, reject) =>
-    scrypt(DEMO_PASSWORD, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) =>
-      e ? reject(e) : resolve(["scrypt", 32768, 8, 1, salt.toString("base64"), k.toString("base64")].join("$")),
+  const promise = new Promise<string>((resolve, reject) =>
+    scrypt(DEMO_PASSWORD, salt, 64, { N: n, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) =>
+      e ? reject(e) : resolve(["scrypt", n, 8, 1, salt.toString("base64"), k.toString("base64")].join("$")),
     ),
   );
+  cachedDemoHashes.set(n, promise);
+  return promise;
 }
 
 export async function seedPhase1Dataset(

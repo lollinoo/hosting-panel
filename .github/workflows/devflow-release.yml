@@ -2,6 +2,12 @@ name: devflow release
 
 on:
   workflow_dispatch:
+    inputs:
+      run_full_tests:
+        description: 'Re-run full lint, typecheck and test suite even when main already passed devflow checks'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: devflow-release
@@ -9,6 +15,7 @@ concurrency:
 
 permissions:
   contents: write # updates main, pushes the tag and publishes the release
+  actions: read # verifies that devflow checks passed on the base main commit
 
 jobs:
   release:
@@ -28,31 +35,69 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/devflow/release-main.sh prepare "$RUNNER_TEMP/release-notes.md"
 
+      - name: Verify main already passed devflow checks
+        if: steps.prepare.outputs.release_tag != '' && steps.prepare.outputs.expected_main != '' && !inputs.run_full_tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ steps.prepare.outputs.expected_main }}
+        run: |
+          passed="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/devflow-pr.yml/runs?head_sha=${EXPECTED_MAIN}&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+          if [ "${passed:-0}" -lt 1 ]; then
+            echo "ERROR: devflow checks has not succeeded for main commit ${EXPECTED_MAIN}." >&2
+            echo "Wait for the push workflow on main to pass, or re-run devflow release with run_full_tests=true." >&2
+            exit 1
+          fi
+          echo "Verified: devflow checks passed on main commit ${EXPECTED_MAIN} (version bump only touches package.json, README.md, CHANGELOG.md)."
+
       - name: Setup Node.js runtime
         if: steps.prepare.outputs.release_tag != ''
         uses: actions/setup-node@v4
         with:
           node-version-file: '.node-version'
 
-      - name: Verify the release and build the archive
+      - name: Enable Corepack package manager
+        if: steps.prepare.outputs.release_tag != ''
+        run: corepack enable
+
+      - name: Get pnpm store directory
+        if: steps.prepare.outputs.release_tag != ''
+        id: pnpm-cache
+        shell: bash
+        run: echo "store=$(corepack pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        if: steps.prepare.outputs.release_tag != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Build and smoke-test the release archive
         if: steps.prepare.outputs.release_tag != ''
         env:
           TAG: ${{ steps.prepare.outputs.release_tag }}
+          RUN_FULL_TESTS: ${{ inputs.run_full_tests }}
         run: |
-          php --version
-          php -r 'exit(class_exists("ZipArchive")?0:1);'
-          corepack enable
           corepack pnpm install --frozen-lockfile
           version="$(node -p "require('./package.json').version")"
           if [ "$TAG" != "v$version" ]; then
             echo "Tag $TAG does not match package.json version v$version" >&2
             exit 1
           fi
-          # The archive build also builds the workspace packages used by the tests.
+          # The archive build also builds the workspace packages and checks listReleaseViolations.
           corepack pnpm run release:build
-          corepack pnpm run lint
-          corepack pnpm run typecheck
-          corepack pnpm run test
+          corepack pnpm run test infra/release/release-manifest.test.ts
+          if [ "$RUN_FULL_TESTS" = "true" ]; then
+            php --version
+            php -r 'exit(class_exists("ZipArchive")?0:1);'
+            corepack pnpm run lint
+            corepack pnpm run typecheck
+            corepack pnpm run test
+          fi
           corepack pnpm run release:smoke "dist-release/hosting-panel-${version}-linux-x64.tar.gz"
 
       - name: Push the bump and publish the archive

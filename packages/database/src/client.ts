@@ -97,15 +97,126 @@ function loadMigrationFiles(): ReadonlyArray<{ readonly filename: string; readon
 
 /**
  * Tests only: the key under which the vitest setup publishes, on `globalThis`, a PGlite `dumpDataDir()`
- * tarball of a freshly initialised empty cluster (`test/pglite-template.setup.ts`). An in-memory client
- * loads it instead of running initdb, about 1 s less per database. Nothing sets it outside the tests.
+ * tarball of a pre-migrated cluster (`test/pglite-template.setup.ts`). An in-memory client loads it
+ * instead of running initdb + migrations. Nothing sets it outside the tests.
  */
 export const PGLITE_TEMPLATE_KEY = Symbol.for("hosting-panel.pglite-template");
+
+/**
+ * Tests only: optional worker-scoped PGlite reuse pool configuration published on `globalThis` by
+ * `test/pglite-template.setup.ts`. Reuses pre-migrated PGlite instances per worker by resetting dirty
+ * tables, dropping extra test triggers, and restoring migration-seeded baseline rows on `close()`.
+ * Nothing sets it outside tests.
+ */
+export const PGLITE_TEST_POOL_KEY = Symbol.for("hosting-panel.pglite-test-pool");
+
+export interface PgliteTestPoolConfig {
+  readonly mode: "pglite-pool";
+  readonly migrations: readonly string[];
+  readonly baselineTriggers: readonly string[];
+  readonly baselineTableCount: number;
+  readonly baselineConstraintCount: number;
+  readonly restoreBaselineSql: string;
+}
 
 function pgliteTemplate(): Blob | undefined {
   const template = (globalThis as unknown as Record<symbol, unknown>)[PGLITE_TEMPLATE_KEY];
   return template instanceof Blob ? template : undefined;
 }
+
+function pgliteTestPoolConfig(): PgliteTestPoolConfig | undefined {
+  const cfg = (globalThis as unknown as Record<symbol, unknown>)[PGLITE_TEST_POOL_KEY];
+  if (cfg && typeof cfg === "object" && (cfg as { mode?: unknown }).mode === "pglite-pool") {
+    return cfg as PgliteTestPoolConfig;
+  }
+  return undefined;
+}
+
+const RESET_DIRTY_TABLES_SQL = `
+DO $$
+DECLARE
+  dirty text;
+BEGIN
+  SELECT string_agg(format('%I.%I', 'public', c.relname), ', ')
+  INTO dirty
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'schema_migrations'
+    AND pg_relation_size(c.oid) > 0;
+  IF dirty IS NOT NULL THEN
+    EXECUTE 'TRUNCATE TABLE ' || dirty || ' RESTART IDENTITY CASCADE';
+  END IF;
+END $$;
+`;
+
+const CHECK_BASELINE_META_SQL = `
+SELECT
+  (SELECT count(*)::int FROM schema_migrations) AS mig_count,
+  (SELECT count(*)::int FROM pg_tables WHERE schemaname = 'public') AS tbl_count,
+  (SELECT count(*)::int FROM pg_constraint WHERE connamespace = 'public'::regnamespace) AS con_count,
+  COALESCE((
+    SELECT array_agg(t.tgrelid::regclass::text || '.' || t.tgname)
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE NOT t.tgisinternal AND n.nspname = 'public'
+  ), ARRAY[]::text[]) AS triggers
+`;
+
+interface BaselineMetaRow {
+  mig_count: number;
+  tbl_count: number;
+  con_count: number;
+  triggers: string[];
+}
+
+function quoteIdent(ident: string): string {
+  return `"${ident.replace(/"/g, "\"\"")}"`;
+}
+
+async function resetPooledPglite(
+  pglite: PGlite,
+  poolCfg: PgliteTestPoolConfig,
+): Promise<boolean> {
+  try {
+    // Clear any dangling open transaction left by a failing test.
+    try {
+      await pglite.exec("ROLLBACK");
+    } catch {
+      // Not in a transaction.
+    }
+
+    const meta = (await pglite.query<BaselineMetaRow>(CHECK_BASELINE_META_SQL)).rows[0]!;
+    if (
+      meta.mig_count !== poolCfg.migrations.length ||
+      meta.tbl_count !== poolCfg.baselineTableCount ||
+      meta.con_count !== poolCfg.baselineConstraintCount
+    ) {
+      return false;
+    }
+
+    const baselineTriggers = new Set(poolCfg.baselineTriggers);
+    for (const entry of meta.triggers ?? []) {
+      if (baselineTriggers.has(entry)) continue;
+      const dot = entry.indexOf(".");
+      if (dot === -1) return false;
+      const tbl = entry.slice(0, dot).replace(/^public\./, "").replace(/^"|"$/g, "");
+      const tg = entry.slice(dot + 1);
+      await pglite.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(tg)} ON public.${quoteIdent(tbl)}`);
+    }
+
+    await pglite.exec(RESET_DIRTY_TABLES_SQL);
+    if (poolCfg.restoreBaselineSql.length > 0) {
+      await pglite.exec(poolCfg.restoreBaselineSql);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Worker-scoped pool of clean, pre-migrated PGlite instances for fast test reuse.
+const freePglites: PGlite[] = [];
 
 function createPglite(dataDir: string | undefined): PGlite {
   if (dataDir) return new PGlite(dataDir);
@@ -115,7 +226,9 @@ function createPglite(dataDir: string | undefined): PGlite {
 
 export function createDatabaseClient(config: DatabaseClientConfig): DatabaseClient {
   if (config.mode === "pglite") {
-    const pglite = createPglite(config.dataDir);
+    const poolCfg = config.dataDir ? undefined : pgliteTestPoolConfig();
+    const fromPool = poolCfg ? freePglites.pop() : undefined;
+    const pglite = fromPool ?? createPglite(config.dataDir);
     const db = drizzlePglite(pglite, { schema }) as unknown as HostingPanelDatabase;
     let isClosed = false;
 
@@ -160,9 +273,17 @@ export function createDatabaseClient(config: DatabaseClientConfig): DatabaseClie
         }
         isClosed = true;
         await pglite.waitReady;
-        if (!pglite.closed) {
-          await pglite.close();
+        if (pglite.closed) {
+          return;
         }
+        if (poolCfg) {
+          const reusable = await resetPooledPglite(pglite, poolCfg);
+          if (reusable) {
+            freePglites.push(pglite);
+            return;
+          }
+        }
+        await pglite.close();
       },
     };
   }

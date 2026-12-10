@@ -1,6 +1,16 @@
 import * as crypto from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { hashPassword, verifyPassword } from "../src/auth/password.js";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { hashPassword, TEST_SCRYPT_N_KEY, verifyPassword } from "../src/auth/password.js";
+
+const savedScryptN = (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY];
+beforeAll(() => {
+  delete (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY];
+});
+afterAll(() => {
+  if (savedScryptN !== undefined) {
+    (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY] = savedScryptN;
+  }
+});
 
 // Counts the scrypt calls in flight; each one ends on a later macrotask, never in the tick that started it.
 let inside = 0;
