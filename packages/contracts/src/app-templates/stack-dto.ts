@@ -74,6 +74,10 @@ export const CreateAppStackInputSchema = z
   })
   .strict();
 export type CreateAppStackInput = z.infer<typeof CreateAppStackInputSchema>;
+export const AdminCreateAppStackInputSchema = CreateAppStackInputSchema.extend({
+  ownerOrganizationId: z.string().min(1).max(128).refine(noControl),
+}).strict();
+export type AdminCreateAppStackInput = z.infer<typeof AdminCreateAppStackInputSchema>;
 export const DeployAppStackInputSchema = z.object({ parameters: AppTemplateParameterEntriesSchema.optional() }).strict();
 export type DeployAppStackInput = z.infer<typeof DeployAppStackInputSchema>;
 /** start, stop, restart: an empty object (or no body). */

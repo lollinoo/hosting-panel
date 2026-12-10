@@ -15,6 +15,8 @@ import {
   type AppTemplateValidationDto,
   type ComposeImportDto,
   type CursorPage,
+  type CustomerAppTemplateDto,
+  type CustomerAppTemplatesDto,
   type ReadMeta,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
@@ -84,6 +86,20 @@ export class AdminAppTemplatesController {
   public async create(@Req() req: FastifyRequest, @Body() raw: unknown): Promise<{ data: AdminAppTemplateDetailDto }> {
     const actor = await this.#admin(req, null);
     return { data: await this.templates.create(CreateAppTemplateInputSchema.parse(raw ?? {}), actor) };
+  }
+
+  /** Published templates in the wizard's shape, for an administrator creating an application for a customer. */
+  @Get("catalog")
+  public async catalog(@Req() req: FastifyRequest): Promise<{ data: CustomerAppTemplatesDto }> {
+    await this.#admin(req, null);
+    return { data: await this.templates.listForCustomer() };
+  }
+
+  /** One published template in the wizard's shape (default version parameters, ingress and resource totals). */
+  @Get("catalog/:templateId")
+  public async catalogEntry(@Req() req: FastifyRequest, @Param("templateId") templateId: string): Promise<{ data: CustomerAppTemplateDto }> {
+    await this.#admin(req, templateId);
+    return { data: await this.templates.getForCustomer(templateId) };
   }
 
   @Get(":templateId")

@@ -1,11 +1,15 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Param, Post, Put, Query, Req } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Param, Post, Put, Query, Req, Res } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
   APP_AUDIT_TARGET_TYPES,
   APP_STACK_LOG_TAIL_DEFAULT,
+  APP_STACK_SECRET_MIN_LENGTH,
   AdminAppStacksQuerySchema,
+  AdminCreateAppStackInputSchema,
   AppStackLogsQuerySchema,
+  DeployAppStackInputSchema,
   PrepareAppStackDownloadInputSchema,
+  SetAppStackSecretInputSchema,
   SiteFileDeleteRequestSchema,
   SiteFileFolderRequestSchema,
   SiteFileListQuerySchema,
@@ -17,19 +21,23 @@ import {
   type AdminAppStackDto,
   type AdminAppStackRecreateAcceptedDto,
   type AdminAppStacksDto,
+  type AppStackAcceptedEnvelope,
   type AppStackArchiveChunkDto,
   type AppStackBackupTargetsDto,
   type AppStackComponentLogsDto,
+  type AppStackSecretStateDto,
   type AppTerminalSessionDto,
   type SiteFileChunkDto,
   type SiteFileListDto,
   type SiteFileWriteResultDto,
 } from "@hosting-panel/contracts";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { AdminAppStacksService } from "../app-stacks/admin-app-stacks.service.js";
 import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
+import { appStackAcceptedEnvelope } from "../app-stacks/app-stack-dto.js";
 import { AppStackDownloadsService } from "../app-stacks/app-stack-downloads.service.js";
 import { AppStackFilesService } from "../app-stacks/app-stack-files.service.js";
+import { appRefusal } from "../app-templates/app-template-errors.js";
 import { AppTemplatesService } from "../app-templates/app-templates.service.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
@@ -42,13 +50,11 @@ type RawQuery = Record<string, string | string[] | undefined>;
 const ArchiveReadQuerySchema = SiteFileReadQuerySchema.omit({ path: true });
 
 /**
- * The server administrator's routes on customers' applications. The list and the page of one application only read;
- * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041), download one backup
- * as a tar archive (ADR-0038 K13), choose the destinations its backups go to (ADR-0038 K14), open the files of a volume
- * of a stopped application (ADR-0045) and recreate one component. The recreation is the one change they make to an
- * application as such: the container of that component alone is replaced and its dependants restart. Nothing here
- * deploys, stops or deletes an application: that stays with its customer. The download reads the copy in the
- * repository, never the application, and the files are written only while every container of the application is at rest.
+ * The server administrator's routes on customers' applications. Besides reading the list, a stack page and component logs,
+ * an administrator can create an application for an existing customer (including setting secrets on the draft and starting its
+ * initial deploy), open a terminal in a component (ADR-0041), download one backup as a tar archive (ADR-0038 K13), choose
+ * backup destinations (ADR-0038 K14), open the files of a volume of a stopped application (ADR-0045) and recreate one
+ * component. Stopping, upgrading, rotating secrets of live stacks, or deleting stays with the customer.
  */
 @Controller("v1/admin/app-stacks")
 export class AdminAppStacksController {
@@ -69,6 +75,79 @@ export class AdminAppStacksController {
     await requireServerAdmin(this.authz, req, null, "app_stack");
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return { data: await this.templates.adminStacks(AdminAppStacksQuerySchema.parse(rawQuery ?? {})) };
+  }
+
+  /** Creates an application stack for a chosen customer: 202 when the first deploy is queued, 201 for a draft awaiting secrets. */
+  @Post()
+  public async create(@Req() req: FastifyRequest, @Res() reply: FastifyReply, @Body() raw: unknown): Promise<FastifyReply> {
+    const auth = await requireServerAdmin(this.authz, req, null, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    const idempotencyKey = requireIdempotencyKey(req.headers as Record<string, string | string[] | undefined>);
+    const input = AdminCreateAppStackInputSchema.parse(raw ?? {});
+    const { organizationId, result } = await this.stacks.create(input, {
+      userId: auth.user.id,
+      idempotencyKey,
+      audit: (orgId) => (tx, event) => this.authz.recordAudit(auth, req, { organizationId: orgId, ...event }, tx),
+    });
+    if (!result.idempotentReplay) {
+      await this.authz.recordAudit(auth, req, {
+        organizationId,
+        action: "admin.app_stack.create",
+        targetType: "app_stack",
+        targetId: result.stack.id,
+        details: { operationId: result.operation?.id ?? null },
+      });
+      if (result.operation) this.outboxWorker.triggerAsync();
+    }
+    const envelope = appStackAcceptedEnvelope(organizationId, result);
+    return reply.status(result.operation ? HttpStatus.ACCEPTED : HttpStatus.CREATED).send(envelope);
+  }
+
+  /** Write-only secret setup for a draft application before its initial deploy; refuses already-deployed stacks. */
+  @Post(":stackId/secrets")
+  @HttpCode(HttpStatus.OK)
+  public async setDraftSecret(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Body() raw: unknown,
+  ): Promise<{ data: AppStackSecretStateDto }> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    const parsed = SetAppStackSecretInputSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.path[0] === "value" && issue.code === "too_small")) {
+        const message = `This value is too short: at least ${String(APP_STACK_SECRET_MIN_LENGTH)} characters.`;
+        throw appRefusal("VALIDATION_ERROR", message, { field: "value", message, reason: "value_too_short" });
+      }
+      throw parsed.error;
+    }
+    return {
+      data: await this.stacks.setDraftSecret(stackId, parsed.data, {
+        userId: auth.user.id,
+        audit: (orgId) => (tx, event) => this.authz.recordAudit(auth, req, { organizationId: orgId, ...event }, tx),
+      }),
+    };
+  }
+
+  /** Queues the initial deploy of a draft application after its secrets have been set; refuses non-draft stacks (replays still succeed). */
+  @Post(":stackId/deploy")
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async deployDraft(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Body() raw: unknown,
+  ): Promise<AppStackAcceptedEnvelope> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    const idempotencyKey = requireIdempotencyKey(req.headers as Record<string, string | string[] | undefined>);
+    const input = DeployAppStackInputSchema.parse(raw ?? {});
+    const { organizationId, result } = await this.stacks.deployDraft(stackId, input, {
+      userId: auth.user.id,
+      idempotencyKey,
+      audit: (orgId) => (tx, event) => this.authz.recordAudit(auth, req, { organizationId: orgId, ...event }, tx),
+    });
+    if (!result.idempotentReplay && result.operation) this.outboxWorker.triggerAsync();
+    return appStackAcceptedEnvelope(organizationId, result, { announceReplay: true });
   }
 
   /** The page of one customer's application: its customer and its components. */

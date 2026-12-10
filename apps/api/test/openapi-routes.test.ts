@@ -166,7 +166,10 @@ describe("controller routes and docs/api/openapi.yaml agree", () => {
 
   it("documents the application template and stack routes", () => {
     for (const route of [
+      "GET /v1/admin/site-templates/catalog",
       "GET /v1/admin/app-templates",
+      "GET /v1/admin/app-templates/catalog",
+      "GET /v1/admin/app-templates/catalog/{templateId}",
       "POST /v1/admin/app-templates/validate",
       "POST /v1/admin/app-templates/import-compose",
       "POST /v1/admin/app-templates",
@@ -177,6 +180,9 @@ describe("controller routes and docs/api/openapi.yaml agree", () => {
       "POST /v1/admin/app-templates/{templateId}/archive",
       "GET /v1/admin/app-templates/{templateId}/usage",
       "GET /v1/admin/app-stacks",
+      "POST /v1/admin/app-stacks",
+      "POST /v1/admin/app-stacks/{stackId}/secrets",
+      "POST /v1/admin/app-stacks/{stackId}/deploy",
       "GET /v1/admin/app-stacks/{stackId}/backup-targets",
       "PUT /v1/admin/app-stacks/{stackId}/backup-targets",
       "GET /v1/organizations/{orgId}/app-templates",
