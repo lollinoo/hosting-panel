@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APP_STACK_COMPONENT_KEY_MAX, APP_STACK_ID_PATTERN, APP_STACK_KEY_PATTERN } from "../src/app-templates/limits.js";
 import { APP_ID_PREFIXES } from "../src/app-templates/stack-ids.js";
+import { appTemplateAcceptsExternalDatabases, appTemplateStoredSpecAcceptsExternalDatabases } from "../src/app-templates/spec.js";
 import {
   APP_DATABASE_TEMPLATE_CATEGORY,
   APP_STACK_LINK_OUTCOMES,
@@ -156,13 +157,14 @@ describe("private links between a database and an application (ADR-0039)", () =>
       applicationName: "Negozio",
       connection: { host: appStackLinkAlias(DB), port: 3306, database: "app", user: "app" },
     };
-    const list = { stackId: DB, role: "database", connection: link.connection, links: [link], candidates: [], limit: 8 };
+    const list = { stackId: DB, role: "database", connection: link.connection, links: [link], candidates: [], limit: 8, acceptsLinks: false };
 
     it("accepts a link and a list", () => {
       expect(AppStackLinkDtoSchema.safeParse(link).success).toBe(true);
       expect(AppStackLinkDtoSchema.safeParse({ ...link, connection: null }).success).toBe(true);
       expect(AppStackLinksDtoSchema.safeParse(list).success).toBe(true);
-      expect(AppStackLinksDtoSchema.safeParse({ ...list, role: "application", connection: null, limit: 4 }).success).toBe(true);
+      expect(AppStackLinksDtoSchema.safeParse({ ...list, role: "application", connection: null, limit: 4, acceptsLinks: true }).success).toBe(true);
+      expect(AppStackLinksDtoSchema.safeParse({ ...list, role: "application", connection: null, limit: 4, acceptsLinks: false }).success).toBe(true);
     });
 
     it("names no Docker object and no reserved value", () => {
@@ -213,7 +215,7 @@ describe("private links between a database and an application (ADR-0039)", () =>
           applicationName: "Negozio",
           connection,
         };
-        const parsed = AppStackLinksDtoSchema.parse({ stackId: DB, role: "database", connection, links: [link], candidates: [], limit: 8 });
+        const parsed = AppStackLinksDtoSchema.parse({ stackId: DB, role: "database", connection, links: [link], candidates: [], limit: 8, acceptsLinks: false });
         expect(parsed.connection).toEqual(connection);
         expect(parsed.links[0]!.connection).toEqual(connection);
       });
@@ -242,6 +244,19 @@ describe("private links between a database and an application (ADR-0039)", () =>
       for (const value of [{}, { databaseStackId: DB, alias: "db" }, { databaseStackId: DB, port: 3306 }, { databaseStackId: "x y" }]) {
         expect(CreateAppStackLinkInputSchema.safeParse(value).success).toBe(false);
       }
+    });
+
+    it("evaluates externalDatabases defaults and database-category exclusion", () => {
+      expect(appTemplateAcceptsExternalDatabases({ category: "web" })).toBe(true);
+      expect(appTemplateAcceptsExternalDatabases({ category: "web", externalDatabases: true })).toBe(true);
+      expect(appTemplateAcceptsExternalDatabases({ category: "web", externalDatabases: false })).toBe(false);
+      expect(appTemplateAcceptsExternalDatabases({ category: "database" })).toBe(false);
+      expect(appTemplateAcceptsExternalDatabases({ category: "database", externalDatabases: false })).toBe(false);
+
+      expect(appTemplateStoredSpecAcceptsExternalDatabases({ category: "web" })).toBe(true);
+      expect(appTemplateStoredSpecAcceptsExternalDatabases({ category: "web", externalDatabases: false })).toBe(false);
+      expect(appTemplateStoredSpecAcceptsExternalDatabases({ category: "database" })).toBe(false);
+      expect(appTemplateStoredSpecAcceptsExternalDatabases(null)).toBe(true);
     });
   });
 });

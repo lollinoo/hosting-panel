@@ -26,7 +26,7 @@ export const APP_TEMPLATE_KEY_LEVELS: Readonly<Record<
     KEY_FORBIDDEN_HOST_ACCESS: ["secrets", "configs", "include", "extends"],
     KEY_UNSUPPORTED: ["x-hp-ports", "name", "version", "models"],
   }),
-  header: level(["schemaVersion", "name", "category", "description"]),
+  header: level(["schemaVersion", "name", "category", "description", "externalDatabases"]),
   parameter: level(["key", "label", "type", "default", "customer", "options", "min", "max", "required"]),
   service: level(["image", "command", "environment", "volumes", "expose", "depends_on", "healthcheck", "deploy"], {
     KEY_FORBIDDEN_SECURITY: [

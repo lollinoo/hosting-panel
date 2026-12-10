@@ -171,3 +171,38 @@ describe("lone UTF-16 surrogates", () => {
     expect(validateAppTemplateSource(SOURCE.replace("name: Notes Demo", "name: Notes \u{1F600} Demo"), options).ok).toBe(true);
   });
 });
+
+describe("externalDatabases header option", () => {
+  const withHeader = (line: string) => SOURCE.replace(/^ {2}name: Notes Demo\n/m, `  name: Notes Demo\n  ${line}\n`);
+
+  it("omits externalDatabases from the spec when absent so existing stored specs keep their shape", () => {
+    const res = validateAppTemplateSource(SOURCE, options);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect("externalDatabases" in res.spec).toBe(false);
+  });
+
+  it.each([true, false])("accepts externalDatabases: %s on an application template", (flag) => {
+    const res = validateAppTemplateSource(withHeader(`externalDatabases: ${String(flag)}`), options);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.spec.externalDatabases).toBe(flag);
+  });
+
+  it("refuses a non-boolean externalDatabases value with TYPE_MISMATCH", () => {
+    expect(errorsOf(withHeader('externalDatabases: "no"')).map((issue) => [issue.path, issue.code])).toEqual([
+      ["x-hp-stack.externalDatabases", "TYPE_MISMATCH"],
+    ]);
+    expect(errorsOf(withHeader("externalDatabases: ~")).map((issue) => [issue.path, issue.code])).toEqual([
+      ["x-hp-stack.externalDatabases", "TYPE_MISMATCH"],
+    ]);
+  });
+
+  it("refuses externalDatabases: true on a database template and allows false", () => {
+    const dbSource = (line: string) => SOURCE.replace(/^ {2}category: .*\n/m, `  category: database\n  ${line}\n`);
+    expect(errorsOf(dbSource("externalDatabases: true")).map((issue) => [issue.path, issue.code])).toEqual([
+      ["x-hp-stack.externalDatabases", "HEADER_EXTERNAL_DATABASES_INVALID"],
+    ]);
+    const res = validateAppTemplateSource(dbSource("externalDatabases: false"), options);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.spec.externalDatabases).toBe(false);
+  });
+});

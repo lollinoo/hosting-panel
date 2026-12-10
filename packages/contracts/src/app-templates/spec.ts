@@ -21,6 +21,7 @@ import {
   AppTemplateParameterKeySchema,
 } from "./limits.js";
 import { appTemplateStoredValueProblem, appTemplateValueProblem } from "./parameters.js";
+import { APP_DATABASE_TEMPLATE_CATEGORY } from "./stack-links.js";
 import {
   AppStackHealthTiming,
   AppStackHealthcheckSchema,
@@ -231,6 +232,8 @@ export type AppTemplateTask = z.infer<typeof AppTemplateTaskSchema>;
 type Path = (string | number)[];
 type SpecShape = {
   readonly schemaVersion: number;
+  readonly category: string;
+  readonly externalDatabases?: boolean;
   readonly parameters: readonly { readonly key: string; readonly type: string }[];
   readonly services: readonly AppTemplateService[];
   readonly volumes: readonly { readonly key: string }[];
@@ -255,6 +258,9 @@ function appTemplateSpecRefine(spec: SpecShape, ctx: z.RefinementCtx): void {
   };
   /** v2 only: a secret entry whose name does not end in "_FILE" is delivered as an environment variable. */
   const environmentSecrets = spec.schemaVersion === APP_TEMPLATE_SPEC_VERSION_2;
+  if (spec.category === APP_DATABASE_TEMPLATE_CATEGORY && spec.externalDatabases === true) {
+    refuse(["externalDatabases"], "A database template cannot accept external databases");
+  }
 
   unique(spec.parameters.map((parameter) => parameter.key), (i) => ["parameters", i, "key"], "Duplicate parameter key");
   const secretKeys = new Set(spec.parameters.filter((parameter) => parameter.type === "secret").map((parameter) => parameter.key));
@@ -320,6 +326,8 @@ const SpecHead = {
   category: z.string().regex(APP_TEMPLATE_CATEGORY_PATTERN),
   /** "" when the source has none. */
   description: z.string().max(APP_TEMPLATE_LIMITS.stackDescription).refine(noControlCharacter),
+  /** Whether the application accepts external catalog database links (ADR-0039). Omitted when absent so existing stored specs keep their hash. */
+  externalDatabases: z.boolean().optional(),
 };
 const STORED_SERVICE_V2 = serviceV2For("stored");
 /**
@@ -438,3 +446,19 @@ export const StoredAppTemplateSpecSchema: typeof AppTemplateSpecSchema = STORED_
 export type AppTemplateSpecV1 = z.infer<typeof AppTemplateSpecV1Schema>;
 export type AppTemplateSpecV2 = z.infer<typeof AppTemplateSpecV2Schema>;
 export type AppTemplateSpec = z.infer<typeof AppTemplateSpecSchema>;
+
+/** Whether a template accepts external catalog database links (ADR-0039): omitted defaults to true for non-database templates. */
+export function appTemplateAcceptsExternalDatabases(spec: {
+  readonly category: string;
+  readonly externalDatabases?: boolean;
+}): boolean {
+  return spec.category !== APP_DATABASE_TEMPLATE_CATEGORY && spec.externalDatabases !== false;
+}
+
+/** Reads `externalDatabases` from a stored template version spec JSON without requiring full re-validation. */
+export function appTemplateStoredSpecAcceptsExternalDatabases(spec: unknown): boolean {
+  if (typeof spec !== "object" || spec === null) return true;
+  const record = spec as { readonly category?: unknown; readonly externalDatabases?: unknown };
+  if (record.category === APP_DATABASE_TEMPLATE_CATEGORY) return false;
+  return record.externalDatabases !== false;
+}

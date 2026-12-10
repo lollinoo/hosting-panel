@@ -7,6 +7,7 @@
  * Pure, synchronous and never throws; a message never echoes a value.
  */
 import {
+  APP_DATABASE_TEMPLATE_CATEGORY,
   APP_IMAGE_ALLOWLIST,
   APP_SECRET_GENERATE_BOUNDS,
   APP_SECRET_GENERATE_KINDS,
@@ -171,7 +172,7 @@ function declaredVersion(root: unknown): AppTemplateSpecVersion {
   return isMapping(header) && own(header, "schemaVersion") === APP_TEMPLATE_SPEC_VERSION_2 ? APP_TEMPLATE_SPEC_VERSION_2 : APP_TEMPLATE_SPEC_VERSION;
 }
 
-function validateHeader(issues: Issues, root: Mapping): Pick<AppTemplateSpec, "name" | "category" | "description"> | null {
+function validateHeader(issues: Issues, root: Mapping): Pick<AppTemplateSpec, "name" | "category" | "description" | "externalDatabases"> | null {
   const path: TemplatePath = ["x-hp-stack"];
   const header = own(root, "x-hp-stack");
   if (header === undefined) {
@@ -188,6 +189,7 @@ function validateHeader(issues: Issues, root: Mapping): Pick<AppTemplateSpec, "n
   const name = own(header, "name");
   const category = own(header, "category");
   const description = ownOr(header, "description", "");
+  const externalDatabases = own(header, "externalDatabases");
   if (version !== APP_TEMPLATE_SPEC_VERSION && version !== APP_TEMPLATE_SPEC_VERSION_2) {
     issues.add(
       "HEADER_VERSION_UNSUPPORTED",
@@ -205,8 +207,13 @@ function validateHeader(issues: Issues, root: Mapping): Pick<AppTemplateSpec, "n
   else if (!isText(description, LIMITS.stackDescription)) {
     issues.add("HEADER_DESCRIPTION_INVALID", at("description"), `The description is at most ${LIMITS.stackDescription} characters of plain text.`);
   }
+  if (externalDatabases !== undefined && typeof externalDatabases !== "boolean") {
+    issues.mismatch(at("externalDatabases"), "a boolean");
+  } else if (externalDatabases === true && category === APP_DATABASE_TEMPLATE_CATEGORY) {
+    issues.add("HEADER_EXTERNAL_DATABASES_INVALID", at("externalDatabases"), "A database template cannot accept external databases.");
+  }
   return isText(name, LIMITS.stackName, 1) && typeof category === "string" && isText(description, LIMITS.stackDescription)
-    ? { name, category, description }
+    ? { name, category, description, ...(typeof externalDatabases === "boolean" ? { externalDatabases } : {}) }
     : null;
 }
 
