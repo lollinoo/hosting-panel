@@ -21,9 +21,9 @@ export default async function AppStackDataPage({ params }: { params: Promise<{ s
   return (
     <div className="space-y-6">
       <AppStackData volumes={s.volumes} m={m} />
-        {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
-            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). For the same
-            reason a draft database is offered a suggested password, and an installed one is not. */}
+      {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
+          would be false there. `installed` cannot tell (it is set only after a change that failed halfway). For the same
+          reason a draft database is offered a suggested password, and an installed one is not. */}
       <AppStackSecrets
         {...ids}
         secrets={s.secretParameters}
@@ -32,16 +32,16 @@ export default async function AppStackDataPage({ params }: { params: Promise<{ s
         suggest={s.isDatabase && s.status === "draft"}
       />
       <AppStackBackups
-          {...ids}
-          stackName={s.name}
-          status={s.status}
-          stale={stale}
-          actions={s.allowedActions}
-          busy={s.activeOperationId !== null || s.platformWork !== null}
-          backups={backups}
-          schedule={backupSchedule}
-          database={s.isDatabase}
-          linkedDatabases={hasLinkedDatabases(links)}
+        {...ids}
+        stackName={s.name}
+        status={s.status}
+        stale={stale}
+        actions={s.allowedActions}
+        busy={s.activeOperationId !== null || s.platformWork !== null}
+        backups={backups}
+        schedule={backupSchedule}
+        database={s.isDatabase}
+        linkedDatabases={hasLinkedDatabases(links)}
       />
     </div>
   );

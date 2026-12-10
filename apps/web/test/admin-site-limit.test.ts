@@ -166,11 +166,15 @@ describe("/admin/sites page", () => {
     return html(en, (await AdminSitesPage({ searchParams: Promise.resolve({}) })) as ReactElement);
   };
 
-  it("shows the customers card above the sites when there are customers", async () => {
-    const out = await render([ACME, FULL]);
-    expect(out).toContain(en.admin.sites.customers.title);
-    expect(out).toContain(siteUsageText(en.admin.sites.customers, 2, 2));
-    expect(out.indexOf(en.admin.sites.customers.title)).toBeLessThan(out.indexOf(en.admin.sites.empty));
+  it("wires CustomerSiteLimits into the limits drawer and shows the summary card above the sites", async () => {
+    fetchUpstream.mockResolvedValue(list([ACME, FULL]));
+    const tree = (await AdminSitesPage({ searchParams: Promise.resolve({}) })) as ReactElement;
+    const out = html(en, tree);
+    expect(out).toContain(en.admin.catalog.sites.limitsLabel);
+    expect(out.indexOf(en.admin.catalog.sites.limitsLabel)).toBeLessThan(out.indexOf(en.admin.sites.empty));
+    const limitsOut = html(en, createElement(CustomerSiteLimits, { customers: [ACME, FULL], csrfToken: "csrf" }));
+    expect(limitsOut).toContain(en.admin.sites.customers.title);
+    expect(limitsOut).toContain(siteUsageText(en.admin.sites.customers, 2, 2));
   });
 
   it("shows no card without customers, and none when the list cannot be loaded", async () => {

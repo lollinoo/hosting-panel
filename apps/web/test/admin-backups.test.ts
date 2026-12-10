@@ -736,14 +736,20 @@ describe("admin backups page and component states (d, e, f)", () => {
     getServerSession.mockResolvedValueOnce(null);
     await expect(AdminBackupsPage()).rejects.toThrow("REDIRECT:/login");
 
-    fetchUpstream.mockResolvedValueOnce({ ok: false, status: 500 });
-    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 200, data: { data: [] } });
+    fetchUpstream.mockImplementation(async (path: string) => {
+      if (path === "v1/admin/backups") return { ok: false, status: 500 };
+      if (path === "v1/admin/backups/sites") return { ok: true, status: 200, data: { data: [] } };
+      return { ok: false, status: 404 };
+    });
     const errEl = await AdminBackupsPage();
-    const errHtml = decodeHtml(renderToStaticMarkup(errEl));
+    const errHtml = decodeHtml(renderToStaticMarkup(wrap(en, errEl)));
     expect(errHtml).toContain(en.errors.generic);
 
-    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 200, data: { data: makeSettings() } });
-    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 200, data: { data: [makeSiteRow()] } });
+    fetchUpstream.mockImplementation(async (path: string) => {
+      if (path === "v1/admin/backups") return { ok: true, status: 200, data: { data: makeSettings() } };
+      if (path === "v1/admin/backups/sites") return { ok: true, status: 200, data: { data: [makeSiteRow()] } };
+      return { ok: false, status: 404 };
+    });
     const okEl = await AdminBackupsPage();
     const okHtml = decodeHtml(renderToStaticMarkup(wrap(en, okEl)));
     expect(okHtml).toContain(en.admin.backups.title);

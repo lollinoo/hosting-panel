@@ -27,6 +27,7 @@ import {
   triggerPrepareDownload,
   triggerRestoreBackup,
 } from "@/components/customer/site-backups";
+import { BackupTargetChooser } from "@/components/customer/site-backups-parts";
 
 const T = en.site.backups;
 const BASE = "/api/bff/orgs/org_1/managed-sites/site_1/backups";
@@ -95,6 +96,13 @@ function page(backups: SiteBackupDto[], policy?: SiteBackupPolicyDto | null, loc
   );
 }
 
+function chooser(policy: SiteBackupPolicyDto, locale: "en" | "it" = "en") {
+  return render(
+    locale,
+    createElement(BackupTargetChooser, { policy, policyPath: "/api/bff/orgs/org_1/managed-sites/site_1/backup-policy", csrfToken: "csrf" }),
+  );
+}
+
 const choice = (id: string, kind: "s3" | "local") => ({ id, kind });
 
 describe("backup-copies", () => {
@@ -144,7 +152,9 @@ describe("destination chooser", () => {
   });
 
   it("shows inherit plus neutral choices and no technical word", () => {
-    const html = page([row()], inherited([choice(S3A, "s3"), choice(LOCAL, "local")]));
+    const policy = inherited([choice(S3A, "s3"), choice(LOCAL, "local")]);
+    expect(page([row()], policy)).toContain(T.catalog.changeDestination);
+    const html = chooser(policy);
     expect(html).toContain(T.target.title);
     expect(html).toContain(T.target.inherit);
     expect(html).toContain(T.target.offServer);
@@ -158,10 +168,12 @@ describe("destination chooser", () => {
     const policy: SiteBackupPolicyDto = { targetIds: [LOCAL], inherited: false, choices: [choice(LOCAL, "local")] };
     expect(page([row()], policy)).toContain(T.target.localWarning);
     expect(page([row()], policy, "it")).toContain(itCatalog.site.backups.target.localWarning);
+    expect(chooser(policy)).toContain(T.target.localWarning);
+    expect(chooser(policy, "it")).toContain(itCatalog.site.backups.target.localWarning);
   });
 
   it("numbers two off-server choices", () => {
-    const html = page([row()], inherited([choice(S3A, "s3"), choice(S3B, "s3")]));
+    const html = chooser(inherited([choice(S3A, "s3"), choice(S3B, "s3")]));
     expect(html).toContain("Off-server copy 1");
     expect(html).toContain("Off-server copy 2");
   });
@@ -178,20 +190,20 @@ describe("destination chooser: both", () => {
     expect(bothChoiceIds([choice(S3A, "s3"), choice(LOCAL, "local")])).toEqual([S3A, LOCAL]);
     expect(bothChoiceIds([choice(S3A, "s3")])).toBeNull();
     expect(bothChoiceIds([choice(S3A, "s3"), choice(S3B, "s3"), choice(LOCAL, "local")])).toBeNull();
-    expect(page([row()], both())).toContain(T.target.both);
-    expect(page([row()], { targetIds: [], inherited: true, choices: [choice(LOCAL, "local")] })).not.toContain(T.target.both);
-    expect(page([row()], { targetIds: [], inherited: true, choices: [choice(S3A, "s3")] })).not.toContain(T.target.both);
+    expect(chooser(both())).toContain(T.target.both);
+    expect(chooser({ targetIds: [], inherited: true, choices: [choice(LOCAL, "local")] })).not.toContain(T.target.both);
+    expect(chooser({ targetIds: [], inherited: true, choices: [choice(S3A, "s3")] })).not.toContain(T.target.both);
   });
 
   it("marks Both as saved and warns about the local copy when the policy holds both", () => {
-    const html = page([row()], both([S3A, LOCAL]));
+    const html = chooser(both([S3A, LOCAL]));
     expect(html).toMatch(/type="radio"[^>]*checked=""[^>]*value="both"/);
     expect(html).toContain(T.target.localWarning);
-    expect(page([row()], both([S3A]))).not.toContain(T.target.localWarning);
+    expect(chooser(both([S3A]))).not.toContain(T.target.localWarning);
   });
 
   it("has an Italian text for Both", () => {
-    expect(page([row()], both(), "it")).toContain(itCatalog.site.backups.target.both);
+    expect(chooser(both(), "it")).toContain(itCatalog.site.backups.target.both);
   });
 
   it("never offers an encrypted .zip.age download while the export is unavailable", () => {

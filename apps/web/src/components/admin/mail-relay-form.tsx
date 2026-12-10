@@ -1,24 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Server, Settings2 } from "lucide-react";
 import { MAIL_RELAY_PORTS, MailRelaySettingsInputSchema } from "@hosting-panel/contracts";
 import type { MailFailureDto, MailRelaySettingsDto, MailTestResult } from "@hosting-panel/contracts";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CatalogList, CatalogRow, CatalogSection } from "@/components/ui/catalog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Facts, type Fact } from "@/components/ui/facts";
+import { Drawer } from "@/components/ui/drawer";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { Panel } from "@/components/ui/panel";
 import { EmptyState } from "@/components/ui/states";
 import { StatusPill, type Tone } from "@/components/ui/status-pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format } from "@/i18n";
-import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { refusalCode } from "@/lib/csrf-stale";
 import { startMailRelayPolling } from "@/lib/mail-relay-poll";
 
 const EXAMPLE_HOST = "smtp.example.com"; // examples, not copy
@@ -46,20 +48,29 @@ export function FailureTime({ at, locale, className }: { at: string; locale: str
   );
 }
 
+/**
+ * Outbound SMTP relay management in Catalog + Drawer layout:
+ * compact relay status row on the page, full SMTP configuration form in a right Drawer,
+ * inline test-email row, and responsive recent-problems table.
+ */
 export function MailRelayForm({
   csrfToken,
   initial,
   adminEmail,
+  initialDrawerOpen = false,
 }: {
   csrfToken: string;
   initial: MailRelaySettingsDto;
   adminEmail: string;
+  initialDrawerOpen?: boolean;
 }) {
   const m = useMessages();
   const t = m.admin.mail;
+  const c = m.admin.catalog.mail;
   const locale = useLocale();
   const [data, setData] = useState(initial);
   const [gaveUp, setGaveUp] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(initialDrawerOpen);
   const [host, setHost] = useState(initial.host ?? "");
   const [port, setPort] = useState(initial.port ?? 587);
   const [username, setUsername] = useState(initial.username ?? "");
@@ -131,6 +142,7 @@ export function MailRelayForm({
         setGaveUp(false);
         setPassword("");
         setNotice(t.saved);
+        setDrawerOpen(false);
         return;
       }
       const code: string = refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
@@ -165,6 +177,7 @@ export function MailRelayForm({
         setSenderDomain("");
         setPort(587);
         setTestResult(null);
+        setDrawerOpen(false);
       } else {
         setError(errorMessage(m, refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason)));
       }
@@ -209,27 +222,32 @@ export function MailRelayForm({
   const hint = "text-caption text-muted";
   const DeleteIcon = ACTION_ICON.delete;
 
-  // What the server is doing at the top of the account panel: its state, and how many messages did not go out.
-  const problems: Fact = { label: t.failuresTitle, value: data.failures.length };
-  const facts: Fact[] = !data.configured
-    ? [{ label: t.statusTitle, value: <StatusPill tone="idle">{t.notSetUp}</StatusPill>, context: t.notConfigured }]
-    : data.applied
-      ? [
-          {
-            label: t.statusTitle,
-            value: <StatusPill tone={data.relayRunning === null ? "idle" : data.relayRunning ? "ok" : "down"}>{running}</StatusPill>,
-            context: data.sentLast24h !== null ? format(t.sentLast24h, { count: data.sentLast24h }) : undefined,
-          },
-          problems,
-        ]
-      : [
-          {
-            label: t.statusTitle,
-            value: <StatusPill tone={gaveUp ? "warn" : "busy"}>{gaveUp ? t.statusNotStarted : t.statusStarting}</StatusPill>,
-            context: <span role="status">{gaveUp ? t.notStarted : t.starting}</span>,
-          },
-          problems,
-        ];
+  const statusTone: Tone = !data.configured
+    ? "idle"
+    : !data.applied
+      ? gaveUp
+        ? "warn"
+        : "busy"
+      : data.relayRunning === null
+        ? "idle"
+        : data.relayRunning
+          ? "ok"
+          : "down";
+  const statusLabel = !data.configured
+    ? t.notSetUp
+    : !data.applied
+      ? gaveUp
+        ? t.statusNotStarted
+        : t.statusStarting
+      : running;
+
+  const relaySummary = !data.configured ? (
+    t.notConfigured
+  ) : !data.applied ? (
+    <span role="status">{gaveUp ? t.notStarted : t.starting}</span>
+  ) : data.sentLast24h !== null ? (
+    format(t.sentLast24h, { count: data.sentLast24h })
+  ) : undefined;
 
   return (
     <div className="space-y-6">
@@ -244,72 +262,44 @@ export function MailRelayForm({
         </Alert>
       )}
 
-      <Panel
-        title={t.settingsTitle}
-        actions={
-          data.configured ? (
-            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
-              <DeleteIcon aria-hidden />
-              {t.remove}
-            </Button>
-          ) : undefined
-        }
-      >
-        <Facts items={facts} />
-        <div className="border-t px-5 py-4">
-          <form className="max-w-2xl space-y-4" onSubmit={save} noValidate>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-host">{t.host}</Label>
-              <Input id="mail-host" value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" placeholder={EXAMPLE_HOST} aria-invalid={!!fieldErrors.host} aria-describedby={fieldErrors.host ? "mail-host-err" : undefined} />
-              {err("host")}
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-port">{t.port}</Label>
-              <NativeSelect id="mail-port" wrapperClassName="max-w-xs" value={port} onChange={(e) => setPort(Number(e.target.value))}>
-                {MAIL_RELAY_PORTS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-user">{t.username}</Label>
-              <Input id="mail-user" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" aria-invalid={!!fieldErrors.username} aria-describedby={fieldErrors.username ? "mail-username-err" : undefined} />
-              {err("username")}
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-password">{t.password}</Label>
-              <Input
-                id="mail-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="new-password"
-                placeholder={data.passwordSet ? t.passwordKeep : undefined}
-                aria-invalid={!!fieldErrors.password}
-                aria-describedby={fieldErrors.password ? "mail-password-hint mail-password-err" : "mail-password-hint"}
-              />
-              <p id="mail-password-hint" className={hint}>{format(t.passwordIs, { state: data.passwordSet ? t.passwordSet : t.passwordNotSet })}</p>
-              {err("password")}
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-domain">{t.senderDomain}</Label>
-              <Input id="mail-domain" value={senderDomain} onChange={(e) => setSenderDomain(e.target.value)} autoComplete="off" placeholder={EXAMPLE_DOMAIN} aria-invalid={!!fieldErrors.senderDomain} aria-describedby={fieldErrors.senderDomain ? "mail-senderDomain-err" : undefined} />
-              <p className={hint}>{t.senderHint}</p>
-              {err("senderDomain")}
-              {senderDomain.trim() && <p className="text-body text-muted">{format(t.domainHint, { domain: senderDomain.trim() })}</p>}
-            </div>
-            <div className="flex justify-end">
-              <Button type="submit" disabled={busy !== null}>
-                {busy === "save" ? t.saving : t.save}
-              </Button>
-            </div>
-          </form>
-        </div>
-      </Panel>
+      <CatalogSection title={t.settingsTitle} description={c.relaySectionDesc}>
+        <CatalogList>
+          <CatalogRow
+            icon={<Server className="size-5" aria-hidden />}
+            highlighted={data.configured}
+            title={data.configured && data.host ? `${data.host}:${data.port}` : t.notSetUp}
+            meta={
+              <>
+                <StatusPill tone={statusTone}>{statusLabel}</StatusPill>
+                {data.senderDomain ? <Tag>{data.senderDomain}</Tag> : null}
+                {data.username ? <Tag>{data.username}</Tag> : null}
+              </>
+            }
+            summary={relaySummary}
+            actions={
+              <>
+                <Button
+                  type="button"
+                  variant={data.configured ? "outline" : "default"}
+                  disabled={busy !== null}
+                  onClick={() => setDrawerOpen(true)}
+                >
+                  <Settings2 className="size-3.5" aria-hidden />
+                  {data.configured ? c.editRelay : c.configureRelay}
+                </Button>
+                {data.configured ? (
+                  <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setRemoving(true)}>
+                    <DeleteIcon aria-hidden />
+                    {t.remove}
+                  </Button>
+                ) : null}
+              </>
+            }
+          />
+        </CatalogList>
+      </CatalogSection>
 
-      <Panel title={t.testTitle}>
+      <CatalogSection title={t.testTitle}>
         <div className="px-5 py-4">
           <form className="max-w-2xl" onSubmit={sendTest}>
             <FieldRow>
@@ -334,9 +324,9 @@ export function MailRelayForm({
             {testError && <p className="text-down">{testError}</p>}
           </div>
         </div>
-      </Panel>
+      </CatalogSection>
 
-      <Panel title={t.failuresTitle}>
+      <CatalogSection title={t.failuresTitle} badge={<Tag>{data.failures.length}</Tag>}>
         {data.failures.length === 0 ? (
           <div className="p-5">
             <EmptyState title={t.noFailures} />
@@ -379,7 +369,92 @@ export function MailRelayForm({
             </TableBody>
           </Table>
         )}
-      </Panel>
+      </CatalogSection>
+
+      <Drawer open={drawerOpen} onOpenChange={setDrawerOpen} title={t.settingsTitle} description={c.drawerDesc}>
+        <form className="space-y-4" onSubmit={save} noValidate>
+          <div className="space-y-1.5">
+            <Label htmlFor="mail-host">{t.host}</Label>
+            <Input
+              id="mail-host"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              autoComplete="off"
+              placeholder={EXAMPLE_HOST}
+              aria-invalid={!!fieldErrors.host}
+              aria-describedby={fieldErrors.host ? "mail-host-err" : undefined}
+            />
+            {err("host")}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mail-port">{t.port}</Label>
+            <NativeSelect id="mail-port" wrapperClassName="max-w-xs" value={port} onChange={(e) => setPort(Number(e.target.value))}>
+              {MAIL_RELAY_PORTS.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mail-user">{t.username}</Label>
+            <Input
+              id="mail-user"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="off"
+              aria-invalid={!!fieldErrors.username}
+              aria-describedby={fieldErrors.username ? "mail-username-err" : undefined}
+            />
+            {err("username")}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mail-password">{t.password}</Label>
+            <Input
+              id="mail-password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              placeholder={data.passwordSet ? t.passwordKeep : undefined}
+              aria-invalid={!!fieldErrors.password}
+              aria-describedby={fieldErrors.password ? "mail-password-hint mail-password-err" : "mail-password-hint"}
+            />
+            <p id="mail-password-hint" className={hint}>
+              {format(t.passwordIs, { state: data.passwordSet ? t.passwordSet : t.passwordNotSet })}
+            </p>
+            {err("password")}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mail-domain">{t.senderDomain}</Label>
+            <Input
+              id="mail-domain"
+              value={senderDomain}
+              onChange={(e) => setSenderDomain(e.target.value)}
+              autoComplete="off"
+              placeholder={EXAMPLE_DOMAIN}
+              aria-invalid={!!fieldErrors.senderDomain}
+              aria-describedby={fieldErrors.senderDomain ? "mail-senderDomain-err" : undefined}
+            />
+            <p className={hint}>{t.senderHint}</p>
+            {err("senderDomain")}
+            {senderDomain.trim() && <p className="text-body text-muted">{format(t.domainHint, { domain: senderDomain.trim() })}</p>}
+          </div>
+          {error && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setDrawerOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" disabled={busy !== null}>
+              {busy === "save" ? t.saving : t.save}
+            </Button>
+          </div>
+        </form>
+      </Drawer>
 
       <Dialog open={removing} onOpenChange={(o) => !o && setRemoving(false)}>
         <DialogContent>

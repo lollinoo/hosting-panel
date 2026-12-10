@@ -575,7 +575,7 @@ describe("the account page, for a customer", () => {
     expect(anchor(h, "/account/notifications")).not.toContain("aria-current");
     expectHome(h);
     expect(entry(h)?.tag).not.toContain("aria-current");
-    expect(h).toContain(en.account.currentPassword);
+    expect(h).toContain(en.account.passwordTitle);
     expect(h.match(/<main/g)).toHaveLength(1);
     // The layout reads the context and the lists, the page reads the person: Vitest does not cache, so the paths are a set.
     expect(new Set(reads())).toEqual(new Set(["v1/me", STACKS]));
@@ -589,7 +589,7 @@ describe("the account page, for a customer", () => {
     answer({});
     const h = html(await inGroup(AccountPage()));
     expect(h).toContain("<aside");
-    expect(inMain(h)).toContain(en.account.currentPassword);
+    expect(inMain(h)).toContain(en.account.passwordTitle);
     expect(inMain(h)).toContain(en.account.loadError);
     expect(h.match(/<main/g)).toHaveLength(1);
     expect(h).not.toContain(en.shell.loadErrorTitle);

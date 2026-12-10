@@ -1,8 +1,11 @@
 import { redirect } from "next/navigation";
+import { BackupCatalog } from "@/components/admin/backup-catalog";
+import { BackupDisasterRecovery } from "@/components/admin/backup-disaster-recovery";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
-import { getServerSession } from "@/lib/server-session";
 import {
   fetchServerAdminBackupPolicy,
   fetchServerAdminBackups,
@@ -10,24 +13,18 @@ import {
   fetchServerAdminBackupTargets,
   fetchServerMe,
 } from "@/lib/server-api";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { PageHeader } from "@/components/ui/page-header";
-import { LinkTabs } from "@/components/ui/tabs";
-import { BackupDisasterRecovery } from "@/components/admin/backup-disaster-recovery";
-import { BackupNotAvailable } from "@/components/admin/backup-not-available";
-import { BackupPolicyForm } from "@/components/admin/backup-policy";
-import { BackupSettings } from "@/components/admin/backup-settings";
-import { BackupTargets } from "@/components/admin/backup-targets";
+import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
 
-/** One title for every tab: the tab is the page the person is on, and its name is on the strip. */
 export const generateMetadata = () => pageTitle((m) => m.admin.backups.title);
 
-const TABS = ["destinations", "policy", "recovery"] as const;
-type Tab = (typeof TABS)[number];
+const DRAWER_TABS = ["destinations", "policy", "recovery"] as const;
 
-const tabOf = (raw: string | string[] | undefined): Tab => TABS.find((x) => x === raw) ?? "destinations";
+function drawerFromTab(raw: string | string[] | undefined): "destinations" | "policy" | "recovery" | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return DRAWER_TABS.find((x) => x === value) ?? null;
+}
 
 /** A secondary read that fails (or throws) leaves its own block empty; a dead session still redirects. */
 async function optional<T>(read: Promise<T | null>): Promise<T | null> {
@@ -39,7 +36,7 @@ async function optional<T>(read: Promise<T | null>): Promise<T | null> {
   }
 }
 
-/** The administrator's backups: destinations, policy and what to do if the server is lost, one tab per page load. */
+/** Unified administrator backups page in Catalog + Drawer layout. */
 export default async function AdminBackupsPage({
   searchParams,
 }: {
@@ -47,80 +44,40 @@ export default async function AdminBackupsPage({
 } = {}) {
   const session = await getServerSession();
   if (!session) redirect("/login");
-  const tab = tabOf((await searchParams)?.tab);
-  const [m] = await Promise.all([getRequestLocale().then(getMessages)]);
+  const initialDrawer = drawerFromTab((await searchParams)?.tab);
+  const [m, settings, sites, targets, siteDefault, panel, me] = await Promise.all([
+    getRequestLocale().then(getMessages),
+    optional(fetchServerAdminBackups()),
+    optional(fetchServerAdminBackupSites()),
+    optional(fetchServerAdminBackupTargets()),
+    optional(fetchServerAdminBackupPolicy("default")),
+    optional(fetchServerAdminBackupPolicy("panel")),
+    optional(fetchServerMe()),
+  ]);
   const t = m.admin.backups;
-  const failed = (text: string) => (
+
+  const recoveryContent = targets ? (
+    <BackupDisasterRecovery m={m} targets={targets.targets} />
+  ) : (
     <Alert variant="destructive" role="alert">
-      <AlertDescription>{text}</AlertDescription>
+      <AlertDescription>{t.targets.loadFailed}</AlertDescription>
     </Alert>
   );
-
-  // A server that cannot make backups says so on every tab, and shows nothing else beside the tabs. A read that
-  // failed says nothing about it, so the tab keeps what it can show.
-  const notAvailable = (settings: { available: boolean } | null) => settings?.available === false;
-
-  let body;
-  if (tab === "destinations") {
-    const [settings, sites, targets, me] = await Promise.all([
-      fetchServerAdminBackups(),
-      fetchServerAdminBackupSites(),
-      optional(fetchServerAdminBackupTargets()),
-      optional(fetchServerMe()),
-    ]);
-    body = notAvailable(settings) ? (
-      <BackupNotAvailable t={t} />
-    ) : (
-      <>
-        {settings ? (
-          <BackupSettings csrfToken={session.csrfToken} initial={settings} sites={sites} targets={targets?.targets ?? null} />
-        ) : (
-          failed(m.errors.generic)
-        )}
-        {targets ? (
-          <BackupTargets
-            csrfToken={session.csrfToken}
-            initial={targets}
-            localAvailable={me?.platformCapabilities.localBackupTargetsAvailable === true}
-          />
-        ) : (
-          failed(t.targets.loadFailed)
-        )}
-      </>
-    );
-  } else if (tab === "policy") {
-    const [siteDefault, panel, targets, settings] = await Promise.all([
-      optional(fetchServerAdminBackupPolicy("default")),
-      optional(fetchServerAdminBackupPolicy("panel")),
-      optional(fetchServerAdminBackupTargets()),
-      optional(fetchServerAdminBackups()),
-    ]);
-    body = notAvailable(settings) ? (
-      <BackupNotAvailable t={t} />
-    ) : siteDefault && panel && targets ? (
-      <BackupPolicyForm csrfToken={session.csrfToken} siteDefault={siteDefault} panel={panel} targets={targets.targets} />
-    ) : (
-      failed(t.policy.loadFailed)
-    );
-  } else {
-    const [targets, settings] = await Promise.all([optional(fetchServerAdminBackupTargets()), optional(fetchServerAdminBackups())]);
-    body = notAvailable(settings) ? (
-      <BackupNotAvailable t={t} />
-    ) : targets ? (
-      <BackupDisasterRecovery m={m} targets={targets.targets} />
-    ) : (
-      failed(t.targets.loadFailed)
-    );
-  }
 
   return (
     <div className="space-y-6">
       <PageHeader title={t.title} subtitle={t.subtitle} />
-      <LinkTabs
-        label={t.tabs.label}
-        items={TABS.map((x) => ({ href: `/admin/backups?tab=${x}`, label: t.tabs[x], current: x === tab }))}
+      <BackupCatalog
+        csrfToken={session.csrfToken}
+        initialSettings={settings}
+        initialSites={sites}
+        initialTargets={targets}
+        initialSitePolicy={siteDefault}
+        initialPanelPolicy={panel}
+        localAvailable={me?.platformCapabilities.localBackupTargetsAvailable === true}
+        recoveryContent={recoveryContent}
+        initialDrawer={initialDrawer}
       />
-      {body}
     </div>
   );
 }

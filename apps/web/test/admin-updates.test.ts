@@ -32,6 +32,10 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
+// Drawers render in a Radix Portal only when open; render children inline to inspect every drawer's controls.
+vi.mock("@/components/ui/drawer", () => ({
+  Drawer: ({ children }: { children?: ReactNode }) => createElement("div", { "data-drawer": "" }, children),
+}));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -206,14 +210,13 @@ describe("the Updates page", () => {
   const fill = (s: string, v: Record<string, string | number>) => Object.entries(v).reduce((a, [k, x]) => a.replaceAll(`{${k}}`, String(x)), s);
   const updateButton = `>${t.panel.update}</button>`;
 
-  it("the panels in their order, the installed version, pins and the updater's lines", async () => {
+  it("renders the catalog rows in order with the installed version and updater lines", async () => {
     const h = await page(updates(), pkgs());
-    // The pins sentence sits under the title of the containers' panel, the one it explains.
-    const order = [t.panel.title, t.components.title, t.pins, t.sites.title, t.packages.title].map((s) => h.indexOf(s));
+    const c = en.admin.catalog.updates;
+    const order = [c.panelRowTitle, c.componentsRowTitle, c.sitesRowTitle, c.osRowTitle].map((s) => h.indexOf(s));
     expect(order.every((v) => v >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(h).toContain(`>${t.panel.factInstalled}</dt>`);
-    expect(h).toContain(">1.4.0</dd>");
+    expect(h).toContain("1.4.0");
     expect(h).toContain(t.panel.linesTitle);
     expect(h).not.toMatch(/sha256|ghcr\.io|:\d+\.\d+-/);
   });

@@ -113,7 +113,7 @@ describe("admin mail page", () => {
   it("renders settings without the password and lists failures", () => {
     for (const m of [en, itMsgs]) {
       const html = renderToStaticMarkup(wrap(m, createElement(MailRelayForm, { csrfToken: "c", initial: dto(), adminEmail: "root@hotel.it" })));
-      for (const s of ["smtp.example.com", "apikey", "hotel.it", "guest@example.org", "535 5.7.8 rejected", m.admin.mail.passwordKeep, "root@hotel.it", m.admin.mail.problem.auth_failed]) expect(html).toContain(s);
+      for (const s of ["smtp.example.com", "apikey", "hotel.it", "guest@example.org", "535 5.7.8 rejected", "root@hotel.it", m.admin.mail.problem.auth_failed]) expect(html).toContain(s);
       expect(html).not.toMatch(/type="password"[^>]*value="[^"]/);
     }
   });

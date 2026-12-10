@@ -207,7 +207,7 @@ describe("the shadow sweep sees every way a class can add a shadow", () => {
 });
 
 describe("only menus, dialogs and the drawer carry a shadow", () => {
-  const FLOATING = ["dialog.tsx", "dropdown-menu.tsx", "select.tsx", "sheet.tsx"];
+  const FLOATING = ["dialog.tsx", "drawer.tsx", "dropdown-menu.tsx", "select.tsx", "sheet.tsx"];
 
   it("keeps every other ui component flat", () => {
     const files = fs.readdirSync(UI_DIR).filter((f) => f.endsWith(".tsx"));

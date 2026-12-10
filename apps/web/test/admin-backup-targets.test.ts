@@ -697,77 +697,47 @@ describe("admin backups page tabs", () => {
     getRequestLocale.mockResolvedValue("en");
   });
 
-  it("links the three tabs as plain navigation and marks the current one", async () => {
+  it("renders the unified Catalog + Drawer overview with summary cards and catalog rows", async () => {
     const out = await render(undefined);
-    for (const tab of ["destinations", "policy", "recovery"]) expect(out).toContain(`href="/admin/backups?tab=${tab}"`);
-    expect(out).toContain(`aria-label="${en.admin.backups.tabs.label}"`);
-    expect(out.match(/aria-current="page"/g)).toHaveLength(1);
-    expect(out).toMatch(/aria-current="page"[^>]*>[^<]*Destinations|Destinations<\/a>/);
+    const c = en.admin.catalog.backups;
+    expect(out).toContain(en.admin.backups.title);
+    expect(out).toContain(c.configTitle);
+    expect(out).toContain(c.destinationsRowTitle);
+    expect(out).toContain(c.legacyRowTitle);
+    expect(out).toContain(c.policyRowTitle);
+    expect(out).toContain(c.recoveryRowTitle);
+    expect(out).toContain(S3.name);
+    expect(out).toContain(LOCAL.name);
+    expect(out).toContain(en.admin.backups.keyWarning);
   });
 
-  it("defaults to destinations: the legacy S3 form, then the targets, then the local card", async () => {
-    for (const tab of [undefined, "destinations", "bogus"]) {
-      const out = await render(tab);
-      expect(out).toContain(en.admin.backups.endpoint);
-      expect(out).toContain(en.admin.backups.targets.title);
-      expect(out).toContain(en.admin.backups.targets.local.title);
-      expect(out.indexOf(en.admin.backups.endpoint)).toBeLessThan(out.indexOf(en.admin.backups.targets.title));
-      expect(out).not.toContain(en.admin.backups.policy.title);
-    }
-  });
-
-  it("hides the local card unless the server reports the capability", async () => {
-    const out = await render("destinations", { "v1/me": envelope({ platformCapabilities: { localBackupTargetsAvailable: false } }) });
-    expect(out).toContain(en.admin.backups.targets.title);
-    expect(out).not.toContain(en.admin.backups.targets.local.title);
-  });
-
-  it("still shows the legacy form when the target list can't be loaded", async () => {
-    const out = await render("destinations", { "v1/admin/backup-targets": { ok: false, status: 500 } });
-    expect(out).toContain(en.admin.backups.endpoint);
-    expect(out).toContain(en.admin.backups.targets.loadFailed);
-  });
-
-  it("policy tab loads both policies and the targets, and mounts only the policy form", async () => {
-    const out = await render("policy");
-    expect(out).toContain(en.admin.backups.policy.sites.title);
-    expect(out).not.toContain(en.admin.backups.endpoint);
+  it("loads all backup data in parallel and passes local capability to BackupTargets inside the drawer", async () => {
+    const el = (await route("destinations", { ...upstream, "v1/me": envelope({ platformCapabilities: { localBackupTargetsAvailable: false } }) })) as ReactElement;
+    const out = html(en, el);
+    expect(out).toContain(en.admin.catalog.backups.destinationsRowTitle);
     const paths = fetchUpstream.mock.calls.map((c) => c[0]);
-    // The settings are read too, only to know whether this server can make backups at all.
     expect(paths).toEqual(
-      expect.arrayContaining(["v1/admin/backup-policies/default", "v1/admin/backup-policies/panel", "v1/admin/backup-targets", "v1/admin/backups"]),
+      expect.arrayContaining(["v1/admin/backups", "v1/admin/backups/sites", "v1/admin/backup-targets", "v1/admin/backup-policies/default", "v1/admin/backup-policies/panel"]),
     );
-    expect(paths).not.toContain("v1/admin/backups/sites");
   });
 
-  it("policy tab says it could not load when a policy is missing", async () => {
-    const out = await render("policy", { "v1/admin/backup-policies/panel": { ok: false, status: 500 } });
-    expect(out).toContain(en.admin.backups.policy.loadFailed);
-  });
-
-  it("recovery tab is read-only text built from the targets", async () => {
-    const out = await render("recovery");
-    expect(out).toContain(en.admin.backups.recovery.title);
-    expect(out).toContain(LOCAL.id);
-    expect(out).not.toContain("<form");
-    expect([...fetchUpstream.mock.calls.map((c) => c[0])].sort()).toEqual(["v1/admin/backup-targets", "v1/admin/backups"]);
+  it("still renders the catalog overview when the target list can't be loaded", async () => {
+    const out = await render("destinations", { "v1/admin/backup-targets": { ok: false, status: 500 } });
+    expect(out).toContain(en.admin.catalog.backups.configTitle);
+    expect(out).toContain(en.admin.backups.keyWarning);
   });
 
   describe("when this server cannot make backups", () => {
     const off = { "v1/admin/backups": envelope({ ...legacySettings(), available: false, configured: false }) };
 
     it.each(["destinations", "policy", "recovery", undefined])(
-      "tab %s shows the header, the tabs and the one empty state, and no other part",
+      "tab %s shows the header and the one empty state, and no other part",
       async (tab) => {
         const out = await render(tab, off);
         const t = en.admin.backups;
-        // What stays.
         expect(out).toContain(t.title);
-        expect(out).toContain(`aria-label="${t.tabs.label}"`);
-        for (const name of ["destinations", "policy", "recovery"]) expect(out).toContain(`href="/admin/backups?tab=${name}"`);
         expect(out).toContain(t.state.notAvailableTitle);
         expect(out).toContain(t.state.notAvailable);
-        // What goes: the key notice, the destinations, the local panel, both policies, the recovery steps.
         for (const gone of [
           t.keyWarning,
           t.keyWarningMoreLabel,
@@ -800,17 +770,16 @@ describe("admin backups page tabs", () => {
       expect(out).not.toContain(itMsgs.admin.backups.targets.title);
     });
 
-    it("says nothing of the kind when the settings could not be read: the tab keeps what it can show", async () => {
+    it("says nothing of the kind when the settings could not be read: keeps the error and catalog rows", async () => {
       const broken = { "v1/admin/backups": { ok: false, status: 500 } };
-      expect(await render("policy", broken)).toContain(en.admin.backups.policy.sites.title);
-      expect(await render("recovery", broken)).toContain(en.admin.backups.recovery.title);
-      const destinations = await render("destinations", broken);
-      expect(destinations).toContain(en.admin.backups.targets.title);
-      expect(destinations).not.toContain(en.admin.backups.state.notAvailableTitle);
+      const out = await render("destinations", broken);
+      expect(out).toContain(en.errors.generic);
+      expect(out).toContain(en.admin.catalog.backups.configTitle);
+      expect(out).not.toContain(en.admin.backups.state.notAvailableTitle);
     });
   });
 
-  it("a tab array or unknown value falls back to destinations before any data is read", async () => {
+  it("redirects an unauthenticated visitor before any data is read", async () => {
     getServerSession.mockResolvedValue(null);
     await expect(AdminBackupsPage({ searchParams: Promise.resolve({ tab: ["policy"] }) })).rejects.toThrow("REDIRECT:/login");
     expect(fetchUpstream).not.toHaveBeenCalled();

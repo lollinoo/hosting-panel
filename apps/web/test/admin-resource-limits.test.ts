@@ -350,7 +350,30 @@ describe("/admin/sites page", () => {
       if (path === "v1/admin/app-stacks") return { ok: true, status: 200, data: { data: { stacks: [], truncated: false } } };
       return { ok: true, status: 200, data: { data: { sites: [], customers, certificateAlerts: [] } } };
     });
-    return html(en, (await AdminSitesPage({ searchParams: Promise.resolve({}) })) as ReactElement);
+    const tree = (await AdminSitesPage({ searchParams: Promise.resolve({}) })) as ReactElement;
+    // CustomerSiteLimits is passed to SitesCatalog's limitsContent prop (rendered inside the limits Drawer).
+    const findLimits = (node: unknown): ReactElement | null => {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findLimits(item);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const el = node as ReactElement<Record<string, unknown>>;
+      if (el.type === CustomerSiteLimits) return el;
+      const props = el.props ?? {};
+      for (const key of ["children", "limitsContent"]) {
+        if (key in props) {
+          const hit = findLimits(props[key]);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const limitsEl = findLimits(tree);
+    return html(en, tree) + (limitsEl ? html(en, limitsEl) : "");
   };
 
   it("shows the processor and memory of each customer when applications are on", async () => {

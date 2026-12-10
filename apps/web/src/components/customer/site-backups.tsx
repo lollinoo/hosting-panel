@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Settings2 } from "lucide-react";
 import type { SiteBackupDto, SiteBackupPolicyDto, SiteBackupsDto } from "@hosting-panel/contracts";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
 import {
@@ -25,9 +26,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
+import { CatalogSection } from "@/components/ui/catalog";
+import { Drawer } from "@/components/ui/drawer";
 import { NativeSelect } from "@/components/ui/native-select";
 import { FeatureOff } from "@/components/shared/page-notice";
-import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -113,6 +115,7 @@ export function SiteBackups({
   const [downloadError, setDownloadError] = useState<"gone" | "failed" | null>(initialDownloadError);
   const [restoreTarget, setRestoreTarget] = useState<SiteBackupDto | null>(null);
   const [downloadSource, setDownloadSource] = useState<Record<string, string>>({});
+  const [destDrawerOpen, setDestDrawerOpen] = useState(false);
   const inFlightRef = useRef(false);
   const latestDataRef = useRef<SiteBackupsDto>(initial);
   const keys = useRef<KeptKeys>({});
@@ -256,6 +259,11 @@ export function SiteBackups({
   const hasReadyArchive = data.backups.some((row) => isArchiveReady(row.archive));
   const currentRestoreBanner = restoreBanner(m, data.lastRestore, locale);
   const policyPath = basePath.replace(/\/backups$/, "/backup-policy");
+  const savedHasLocal = Boolean(
+    policy &&
+      !policy.inherited &&
+      policy.targetIds.some((id) => policy.choices.find((c) => c.id === id)?.kind === "local"),
+  );
   const restoreSources = restoreTarget ? labelledCopies(t.target, restorableCopies(restoreTarget)) : [];
   const restoreOptions = restoreSources.length > 0 ? restoreSources : undefined;
 
@@ -287,14 +295,28 @@ export function SiteBackups({
         </Alert>
       ) : null}
 
-      <Panel
+      {savedHasLocal ? (
+        <Alert role="note">
+          <AlertDescription>{t.target.localWarning}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <CatalogSection
         title={t.title}
         description={format(t.subtitle, { days: data.retentionDays })}
         actions={
-          <Button type="button" onClick={handleBackupNow} disabled={submitting || busy}>
-            <ACTION_ICON.backup aria-hidden />
-            {t.backupNow}
-          </Button>
+          <>
+            {policy && policy.choices.length > 0 ? (
+              <Button type="button" variant="outline" onClick={() => setDestDrawerOpen(true)}>
+                <Settings2 className="size-3.5" aria-hidden />
+                {t.catalog.changeDestination}
+              </Button>
+            ) : null}
+            <Button type="button" onClick={handleBackupNow} disabled={submitting || busy}>
+              <ACTION_ICON.backup aria-hidden />
+              {t.backupNow}
+            </Button>
+          </>
         }
       >
         <div className="space-y-1 border-b px-5 py-3 text-caption text-muted">
@@ -467,10 +489,17 @@ export function SiteBackups({
             </TableBody>
           </Table>
         )}
-      </Panel>
+      </CatalogSection>
 
       {policy && policy.choices.length > 0 ? (
-        <BackupTargetChooser policy={policy} policyPath={policyPath} csrfToken={csrfToken} />
+        <Drawer
+          open={destDrawerOpen}
+          onOpenChange={setDestDrawerOpen}
+          title={t.catalog.destinationDrawerTitle}
+          description={t.catalog.destinationDrawerDesc}
+        >
+          <BackupTargetChooser policy={policy} policyPath={policyPath} csrfToken={csrfToken} />
+        </Drawer>
       ) : null}
 
       <RestoreBackupDialog

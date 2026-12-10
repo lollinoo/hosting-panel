@@ -1035,15 +1035,16 @@ describe("backups of an application: the nightly switch (ADR-0038 K12)", () => {
   const box = (tree: unknown) => els(tree).find((e) => e.props.id === SWITCH);
   const nightOf = (m: Messages, night: string) => appStackBackupNightText(night, m === en ? "en" : "it");
 
-  it.each(locales)("%s: off says the application is saved only by hand, and the switch is a checkbox that is not checked", (_n, m) => {
+  it.each(locales)("%s: off says the application is saved only by hand, and the switch is unchecked", (_n, m) => {
     const t = m.apps.backups.schedule;
     const { out, markup } = run({ schedule: schedule() }, m);
     expect(markup).toContain(t.label);
     expect(markup).toContain(t.off);
     expect(markup).not.toContain(t.on);
-    expect(box(out)!.props.type).toBe("checkbox");
     expect(box(out)!.props.checked).toBe(false);
     expect(box(out)!.props.disabled).toBe(false);
+    expect(markup).toContain('role="switch"');
+    expect(markup).toContain('aria-checked="false"');
     expect(markup).not.toMatch(/\{\w+\}/);
   });
 
@@ -1097,7 +1098,7 @@ describe("backups of an application: the nightly switch (ADR-0038 K12)", () => {
   it("changing it sends the new value under its own key, then reads the page again", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: { data: schedule({ enabled: true }) } });
     const { out, sets } = run({ schedule: schedule() });
-    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: true } });
+    await (box(out)!.props.onChange as (next: boolean) => Promise<void>)(true);
     expect(keyedSend).toHaveBeenCalledTimes(1);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "schedule", "PUT", SCHEDULE_URL, { enabled: true });
     expect(sets).toEqual([
@@ -1111,14 +1112,14 @@ describe("backups of an application: the nightly switch (ADR-0038 K12)", () => {
   it("turning it off sends false", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: { data: schedule() } });
     const { out } = run({ schedule: schedule({ enabled: true }) });
-    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: false } });
+    await (box(out)!.props.onChange as (next: boolean) => Promise<void>)(false);
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "schedule", "PUT", SCHEDULE_URL, { enabled: false });
   });
 
   it.each(locales)("%s: a refusal is said beside the switch, in words, and the page is not read again", async (_n, m) => {
     keyedSend.mockResolvedValue({ ok: false, code: "NOT_FOUND", reason: undefined });
     const { out, sets } = run({ schedule: schedule() }, m);
-    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: true } });
+    await (box(out)!.props.onChange as (next: boolean) => Promise<void>)(true);
     expect(sets).toEqual([
       [3, true],
       [6, null],

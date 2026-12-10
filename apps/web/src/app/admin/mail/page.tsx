@@ -1,12 +1,12 @@
 import { redirect } from "next/navigation";
+import { MailRelayForm } from "@/components/admin/mail-relay-form";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
-import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminMailRelay } from "@/lib/server-api";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { PageHeader } from "@/components/ui/page-header";
-import { MailRelayForm } from "@/components/admin/mail-relay-form";
+import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
 
