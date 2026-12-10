@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { refusalCode } from "@/lib/csrf-stale";
 import { randomUuid } from "@/lib/random-uuid";
 import { renewKeyAfter } from "@/lib/site-setup";
 
@@ -59,8 +60,8 @@ export function AdminNewSite({
         router.refresh();
         return { ok: true };
       }
-      const code = (data?.error?.code as string | undefined) ?? "";
       const details = (data?.error?.details as { field?: string; reason?: string }[] | undefined) ?? [];
+      const code = refusalCode(data?.error?.code as string | undefined, details[0]?.reason);
       const view = createErrorView(m, code, details, selected !== null, selected?.parameters.map((p) => p.key));
       if (view.refresh) router.refresh();
       const known = renewKeyAfter(res.status);
