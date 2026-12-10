@@ -31,6 +31,7 @@ import { POST as adminSetDraftSecret } from "@/app/api/admin/app-stacks/[stackId
 import { POST as adminDeployDraft } from "@/app/api/admin/app-stacks/[stackId]/deploy/route";
 import AdminNewAppPage from "@/app/admin/sites/new/page";
 import AdminAppWizardPage from "@/app/admin/sites/new/[templateId]/page";
+import AdminNewWordPressPage from "@/app/admin/sites/new/wordpress/page";
 import { AppWizard } from "@/components/app-stacks/app-wizard";
 
 const html = (node: ReactNode, m: Messages = en) =>
@@ -45,7 +46,6 @@ const req = (url: string, body: unknown, headers: Record<string, string> = {}) =
 
 const entry: CustomerAppTemplateDto = {
   id: "atpl_mariadb",
-  slug: "mariadb",
   name: "MariaDB",
   description: "Standalone database",
   category: "database",
@@ -53,11 +53,12 @@ const entry: CustomerAppTemplateDto = {
   versionNumber: 1,
   parameters: [{ key: "db_password", label: "Database password", type: "secret", required: true, customer: true }],
   ingress: [],
+  components: [{ key: "db", cpuMilli: 500, memoryBytes: String(512 * 1024 * 1024) }],
   componentCount: 1,
   volumeCount: 1,
+  hasIngress: false,
   cpuMilli: 500,
   memoryBytes: String(512 * 1024 * 1024),
-  externalDatabases: false,
 };
 
 const customers = [
@@ -184,5 +185,31 @@ describe("Admin unified catalog and template wizard pages", () => {
       expect(out).toContain("Acme (owner@acme.test)");
       expect(out).toContain('href="/admin/sites/new"');
     }
+  });
+
+  it("renders the 5-step WordPress wizard on /admin/sites/new/wordpress with owner selector and back link to /admin/sites/new", async () => {
+    fetchUpstream.mockImplementation(async (path: string) => {
+      if (path === "v1/admin/sites") return { ok: true, status: 200, data: { data: { sites: [], customers, certificateAlerts: [] } } };
+      if (path === "v1/admin/site-templates/catalog") {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            data: {
+              siteTypes: [{ id: "stpl_wp", name: "WordPress", description: null, module: "wordpress", phpVersions: ["8.3", "8.4"], defaultPhpVersion: "8.4", parameters: [] }],
+            },
+          },
+        };
+      }
+      return { ok: false, status: 404, error: { code: "NOT_FOUND" } };
+    });
+
+    const out = html(await AdminNewWordPressPage({ searchParams: Promise.resolve({ type: "stpl_wp" }) }));
+    expect(out).toContain(en.apps.wizard.stepsLabel);
+    expect(out).toContain('id="create-owner"');
+    expect(out).toContain(en.admin.sites.unassignedOption);
+    expect(out).toContain("Acme (owner@acme.test)");
+    expect(out).toContain('id="site-adminPassword-suggest"');
+    expect(out).toContain('href="/admin/sites/new"');
   });
 });
