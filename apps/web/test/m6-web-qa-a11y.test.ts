@@ -511,8 +511,9 @@ const LINKS: AppStackLinksDto = {
   links: [LINK],
   candidates: [{ stackId: "stk_db2", name: "cache", kind: "Archivio Valkey" }],
   limit: 4,
+  acceptsLinks: true,
 };
-const DATABASE_LINKS: AppStackLinksDto = { stackId: "stk_db1", role: "database", connection: LINK.connection, links: [LINK], candidates: [], limit: 8 };
+const DATABASE_LINKS: AppStackLinksDto = { stackId: "stk_db1", role: "database", connection: LINK.connection, links: [LINK], candidates: [], limit: 8, acceptsLinks: false };
 const linksProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS as AppStackLinksDto | null, canUpdate: true };
 const backupsProps = {
   orgId: ORG,
@@ -701,6 +702,7 @@ const SCENARIOS: Scenario[] = [
   { name: "links · refused", ids: ["app-link-database"], alerts: 1, render: (m) => withState(AppStackLinks, linksProps, m, { 3: m.apps.reasons.plan_changed }) },
   { name: "links · disconnect dialog", ids: ["app-link-database"], render: (m) => withState(AppStackLinks, linksProps, m, { 4: "slnk_1" }) },
   { name: "links · none, no database to pick", render: (m) => withState(AppStackLinks, { ...linksProps, initial: { ...LINKS, links: [], candidates: [] } }, m) },
+  { name: "links · external databases disabled, remaining link", render: (m) => withState(AppStackLinks, { ...linksProps, initial: { ...LINKS, acceptsLinks: false, candidates: [] } }, m) },
   {
     name: "links · at the limit",
     render: (m) =>

@@ -239,6 +239,11 @@ export function AppStackLinks({
             {canUpdate && <p className={note}>{t.usedByHint}</p>}
           </div>
         </>
+      ) : !data.acceptsLinks ? (
+        <>
+          {links.length === 0 ? <p className={note}>{t.notAcceptedNone}</p> : rows}
+          {links.length > 0 && <p className={note}>{t.notAccepted}</p>}
+        </>
       ) : (
         <>
           {links.length === 0 ? <p className={note}>{t.none}</p> : rows}

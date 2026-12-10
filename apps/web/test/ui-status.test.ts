@@ -421,7 +421,7 @@ describe("every status map names a tone", () => {
       connection: null,
     };
     const stateOf = (state: AppStackLinkDto["state"]): string => {
-      const initial: AppStackLinksDto = { stackId: "stk_a1", role: "application", connection: null, links: [{ ...LINK, state }], candidates: [], limit: 4 };
+      const initial: AppStackLinksDto = { stackId: "stk_a1", role: "application", connection: null, links: [{ ...LINK, state }], candidates: [], limit: 4, acceptsLinks: true };
       const markup = renderToStaticMarkup(
         createElement(I18nProvider, {
           locale: "en",

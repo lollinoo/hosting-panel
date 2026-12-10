@@ -220,8 +220,9 @@ const LINKS: AppStackLinksDto = {
     { stackId: "stk_db3", name: "reports-db", kind: "Database PostgreSQL" },
   ],
   limit: 4,
+  acceptsLinks: true,
 };
-const DATABASE_LINKS: AppStackLinksDto = { stackId: "stk_db1", role: "database", connection: LINK.connection, links: [LINK], candidates: [], limit: 8 };
+const DATABASE_LINKS: AppStackLinksDto = { stackId: "stk_db1", role: "database", connection: LINK.connection, links: [LINK], candidates: [], limit: 8, acceptsLinks: false };
 
 const decode = (s: string) => s.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 const html = (node: ReactNode, m: Messages = en) =>
@@ -2644,13 +2645,38 @@ describe("databases", () => {
     expect(failed.sets).toEqual([]);
   });
 
-  it("the page names the section by what the application is: «Databases» or «Connection»", async () => {
+  it("the page names the section by what the application is: «External databases» or «Connection», and hides it when external databases are disabled with no links (#540)", async () => {
     expect(h2s(await page())).toContain(en.apps.detail.section.links);
     answer({ [UP]: ok({ ...DETAIL, isDatabase: true }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: ok(DATABASE_LINKS) });
     const h = await page();
     expect(h2s(h)).toContain(en.apps.detail.section.connection);
     expect(h2s(h)).not.toContain(en.apps.detail.section.links);
     expect(h).toContain(en.apps.links.addressTitle);
+
+    // Self-contained template (externalDatabases: false) with no links: the panel is omitted.
+    answer({
+      [UP]: ok(DETAIL),
+      [`${UP}/deployments?limit=20`]: ok([]),
+      [`${UP}/domains`]: ok([]),
+      [`${UP}/links`]: ok({ ...LINKS, acceptsLinks: false, links: [], candidates: [] }),
+    });
+    const hidden = await page();
+    expect(h2s(hidden)).not.toContain(en.apps.detail.section.links);
+    expect(hidden).not.toContain(en.apps.links.catalog);
+
+    // Upgraded from an older version while a link remained: the panel stays so the user can disconnect it, without a connect form.
+    answer({
+      [UP]: ok(DETAIL),
+      [`${UP}/deployments?limit=20`]: ok([]),
+      [`${UP}/domains`]: ok([]),
+      [`${UP}/links`]: ok({ ...LINKS, acceptsLinks: false, candidates: [] }),
+    });
+    const remaining = await page();
+    expect(h2s(remaining)).toContain(en.apps.detail.section.links);
+    expect(remaining).toContain(LINK.databaseName);
+    expect(remaining).toContain(en.apps.links.notAccepted);
+    expect(remaining).not.toContain(en.apps.links.catalog);
+    expect(remaining).not.toContain(en.apps.links.connect);
   });
 
   it("issue #269: the backup section is told about linked databases from the links the page already read, with no other request", async () => {
