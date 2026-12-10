@@ -623,7 +623,6 @@ describe("Admin catalog and app-stack creation (#546)", () => {
 
   beforeAll(async () => {
     h = await startAppStackHarness({
-      capabilities: { applicationTemplatesAvailable: true, applicationStacksAvailable: true },
       allowlist: [...APP_IMAGE_ALLOWLIST, ...APP_TEST_ALLOWLIST],
     });
     await h.dbClient.db
