@@ -6,6 +6,18 @@ const R = 8;
 const P = 1;
 const KEY_LEN = 64;
 const MAXMEM = 64 * 1024 * 1024;
+/**
+ * Tests only: optional scrypt cost N published on `globalThis` by Vitest setup.
+ * Production never sets it and always derives with N = 32768.
+ */
+export const TEST_SCRYPT_N_KEY = Symbol.for("hosting-panel.test-scrypt-n");
+
+function activeScryptN(): number {
+  const override = (globalThis as unknown as Record<symbol, unknown>)[TEST_SCRYPT_N_KEY];
+  return typeof override === "number" && override >= 16 && (override & (override - 1)) === 0
+    ? override
+    : N;
+}
 const TEMP_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 // scrypt runs on the 4 threads of the pool that also checks every session token: keep 2 free.
 const MAX_RUNNING = 2;
@@ -60,9 +72,10 @@ async function derive(plain: string, salt: Buffer, n: number, r: number, p: numb
 
 /** admitted: as for verifyPassword. */
 export async function hashPassword(plain: string, admitted = false): Promise<string> {
+  const n = activeScryptN();
   const salt = randomBytes(16);
-  const key = await derive(plain, salt, N, R, P, admitted);
-  return `scrypt$${N}$${R}$${P}$${salt.toString("base64")}$${key.toString("base64")}`;
+  const key = await derive(plain, salt, n, R, P, admitted);
+  return `scrypt$${n}$${R}$${P}$${salt.toString("base64")}$${key.toString("base64")}`;
 }
 
 /** admitted: the caller passed assertPasswordGateOpen before counting the try, so the check is never refused. */

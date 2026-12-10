@@ -5,10 +5,15 @@ import type { BuiltInAppTemplateVersionSeed, ensureBuiltInAppTemplates, NewAppTe
 
 export type BuiltInAppTemplateItem = Parameters<typeof ensureBuiltInAppTemplates>[1][number];
 
+let cachedDefaultItems: readonly BuiltInAppTemplateItem[] | undefined;
+
 /** Validated, hashed seed rows. Throws Error("built-in app template <slug> is invalid: <CODE,CODE>") when a source does
  *  not validate: only a code change of the same release can cause it, and its unit test fails first. */
 export function builtInAppTemplateItems(allowlist: readonly AppImageAllowlistEntry[] = APP_IMAGE_ALLOWLIST): readonly BuiltInAppTemplateItem[] {
-  return APP_BUILT_IN_TEMPLATES.map((t) => {
+  if (allowlist === APP_IMAGE_ALLOWLIST && cachedDefaultItems) {
+    return cachedDefaultItems;
+  }
+  const items = APP_BUILT_IN_TEMPLATES.map((t) => {
     const item = {
       templateId: t.templateId,
       versionId: t.versionId,
@@ -22,6 +27,10 @@ export function builtInAppTemplateItems(allowlist: readonly AppImageAllowlistEnt
     const previousVersions = t.previousVersions.map((p): BuiltInAppTemplateVersionSeed => ({ versionId: p.versionId, ...validated(t.slug, p.source, allowlist) }));
     return { ...item, previousVersions };
   });
+  if (allowlist === APP_IMAGE_ALLOWLIST) {
+    cachedDefaultItems = items;
+  }
+  return items;
 }
 
 /** One source, validated and hashed, with the description its catalog entry showed. */
