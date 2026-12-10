@@ -24,7 +24,8 @@ import { I18nProvider } from "@/i18n/provider";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import NewSitePage from "@/app/(customer)/sites/new/page";
 import { NewSite } from "@/components/customer/new-site";
-import { SiteForm, type SiteFormBody } from "@/components/customer/site-form";
+import { type SiteFormBody } from "@/components/customer/site-form";
+import { SiteWizard } from "@/components/customer/site-wizard";
 import { SiteTypeCards } from "@/components/customer/site-type-cards";
 
 const NOW = "2026-11-22T10:00:00.000Z";
@@ -210,10 +211,10 @@ describe("NewSite with a pre-selected type", () => {
     } finally {
       internals.H = prev;
     }
-    const find = (node: unknown): ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<void> }> | undefined => {
+    const find = (node: unknown): ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<unknown> }> | undefined => {
       if (Array.isArray(node)) return node.map(find).find(Boolean);
       if (!React.isValidElement(node)) return undefined;
-      if (node.type === SiteForm) return node as ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<void> }>;
+      if (node.type === SiteWizard) return node as ReactElement<{ onSubmit: (b: SiteFormBody) => Promise<unknown> }>;
       return find((node.props as { children?: unknown }).children);
     };
     await find(tree)!.props.onSubmit(formBody);
