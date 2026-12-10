@@ -497,7 +497,7 @@ describe("Health page (e)", () => {
       expect(h).toMatch(new RegExp(`<h1[^>]*>${t.title}</h1>`));
       expect(h).toContain(t.subtitle);
       const tiles = (h.match(/<a [^>]*>/g) ?? []).filter((tag) => tag.includes("rounded-lg")).map((tag) => /href="([^"]*)"/.exec(tag)?.[1]);
-      expect(tiles).toEqual(["/admin/sites", "/admin/users", "/admin/certificates"]);
+      expect(tiles).toEqual(["/admin/sites/new", "/admin/users", "/admin/certificates"]);
       for (const k of ["newApp", "users", "certificates"] as const) {
         expect(h).toContain(t.tasks[k].title);
         expect(h).toContain(t.tasks[k].description);

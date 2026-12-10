@@ -14,10 +14,10 @@ import { StatusPill as Pill } from "@/components/ui/status-pill";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ChangeOwnerDialog, type Customers } from "@/components/admin/change-owner-dialog";
-import { CreateSiteForCustomerDialog } from "@/components/admin/create-site-for-customer-dialog";
 import { DeleteSiteDialog, type ConfirmDelete } from "@/components/customer/delete-site-dialog";
 import { UpgradeSiteTemplateDialog, upgradeTarget } from "@/components/admin/upgrade-site-template-dialog";
 import { StatusPill } from "@/components/customer/status-pill";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { errorMessage, format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
@@ -97,7 +97,16 @@ export function SitesTable({
       <div className="p-4">
         <EmptyState
           title={olderOnly ? t.olderEmpty : t.empty}
-          action={olderOnly ? undefined : <CreateSiteForCustomerDialog customers={customers} csrfToken={csrfToken} />}
+          action={
+            olderOnly ? undefined : (
+              <Button asChild>
+                <Link href="/admin/sites/new">
+                  <ACTION_ICON.add aria-hidden />
+                  {t.newApp}
+                </Link>
+              </Button>
+            )
+          }
         />
       </div>
     );
