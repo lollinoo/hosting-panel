@@ -162,10 +162,10 @@ describe("admin certificates page", () => {
     expect(inventoryPaths()).toEqual(["v1/admin/tls-certificates?filter=all&q=a%26b%3Dc+d"]);
   });
 
-  it("keeps the DNS provider form below the inventory", async () => {
+  it("shows the DNS automation catalog row alongside the certificate inventory", async () => {
     const out = await render({});
     expect(out).toContain(en.admin.certificates.inventory.title);
-    expect(out.indexOf(en.admin.certificates.inventory.title)).toBeLessThan(out.indexOf(en.admin.certificates.providerChoose));
+    expect(out).toContain(en.admin.catalog.certificates.dnsSectionTitle);
   });
 
   it("shows an error alert instead of an empty table when the list cannot be loaded", async () => {

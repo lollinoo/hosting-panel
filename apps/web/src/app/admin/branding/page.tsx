@@ -1,12 +1,13 @@
 import { redirect } from "next/navigation";
+import { BrandingCatalog } from "@/components/admin/branding-catalog";
+import { BrandingForm } from "@/components/admin/branding-form";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
-import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminBranding } from "@/lib/server-api";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { PageHeader } from "@/components/ui/page-header";
-import { BrandingForm } from "@/components/admin/branding-form";
+import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,10 @@ export default async function AdminBrandingPage() {
     <div className="space-y-6">
       <PageHeader title={t.title} subtitle={t.subtitle} />
       {branding ? (
-        <BrandingForm csrfToken={session.csrfToken} initial={branding} />
+        <BrandingCatalog
+          initial={branding}
+          brandingForm={<BrandingForm csrfToken={session.csrfToken} initial={branding} />}
+        />
       ) : (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{m.errors.generic}</AlertDescription>

@@ -153,7 +153,7 @@ afterEach(() => {
 });
 
 describe("the page", () => {
-  it("renders the form for an administrator, with the brief's words in both languages", async () => {
+  it("renders the catalog overview and preview for an administrator, and the form words in BrandingForm", async () => {
     const words = {
       en: ["Branding", "Panel name", "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.", "Accent colour", "Blue (default)", "Teal", "Violet", "Rose", "Light", "Dark", "Save"],
       it: ["Marchio", "Nome del pannello", "Compare nella scheda del browser e nelle pagine di accesso; nella barra laterale compaiono le sue iniziali. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
@@ -161,21 +161,26 @@ describe("the page", () => {
     for (const [code, m] of locales) {
       locale.current = code;
       const h = markup(m, await AdminBrandingPage());
-      for (const w of words[code]) expect(h, `${code}: ${w}`).toContain(w);
       expect(h).toContain("<h1");
       expect(h.match(/<h1/g)).toHaveLength(1);
-      expect(h).toContain(`maxLength="${BRANDING_NAME_MAX}"`);
-      expect(h).toContain('role="radiogroup"');
-      expect(h).toContain('value="Studio Rossi"');
+      expect(h).toContain("Studio Rossi");
+      expect(h).toContain(m.admin.branding.accents.teal);
+      expect(h).toContain(m.admin.branding.previewTitle);
+      const formHtml = markup(m, createElement(BrandingForm, { csrfToken: "csrf", initial: stored.current as { name: string; accent: "blue" | "teal" | "violet" | "rose" } }));
+      for (const w of words[code]) expect(formHtml + h, `${code}: ${w}`).toContain(w);
+      expect(formHtml).toContain(`maxLength="${BRANDING_NAME_MAX}"`);
+      expect(formHtml).toContain('role="radiogroup"');
+      expect(formHtml).toContain('value="Studio Rossi"');
     }
   });
 
-  it("shows the stored choice: the stored accent checked, the stored name in both preview boxes", async () => {
+  it("shows the stored choice: the stored accent in the catalog and form, and the stored name in both preview boxes", async () => {
     const h = markup(en, await AdminBrandingPage());
-    expect(h).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>(?:(?!<\/button>)[\s\S])*Teal/);
-    expect(h.match(/aria-checked="true"/g)).toHaveLength(1);
     expect(h.match(/data-theme="light" data-accent="teal"[^>]*role="group"|role="group"[^>]*data-theme="light"[^>]*data-accent="teal"/g)).toHaveLength(1);
     expect(h.match(/>Studio Rossi<\/span>/g)!.length).toBeGreaterThanOrEqual(2);
+    const formHtml = markup(en, createElement(BrandingForm, { csrfToken: "csrf", initial: stored.current as { name: string; accent: "blue" | "teal" | "violet" | "rose" } }));
+    expect(formHtml).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>(?:(?!<\/button>)[\s\S])*Teal/);
+    expect(formHtml.match(/aria-checked="true"/g)).toHaveLength(1);
   });
 
   it("sends a visitor with no session to the sign-in page", async () => {

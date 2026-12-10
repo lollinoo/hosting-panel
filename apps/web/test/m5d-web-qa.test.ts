@@ -49,6 +49,10 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => lang.locale }));
+// Drawers render in a Radix Portal only when open; render children inline to inspect every drawer's controls and security invariants.
+vi.mock("@/components/ui/drawer", () => ({
+  Drawer: ({ children }: { children?: ReactNode }) => createElement("div", { "data-drawer": "" }, children),
+}));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -147,11 +151,24 @@ const els = (node: unknown): El[] => {
  * Every element of a page tree that was not rendered: what `els` finds, and the ones a Panel holds in its `actions`. The
  * Updates page puts its buttons there, and its rows' confirmed actions are `ConfirmRowCells` (three dots with one item).
  */
+const SLOT_PROPS = [
+  "actions",
+  "children",
+  "applyBase",
+  "notInForceBanner",
+  "portsContent",
+  "blocksContent",
+  "panelActions",
+  "panelLogsContent",
+  "componentsContent",
+  "sitesContent",
+  "packagesContent",
+] as const;
 const pageEls = (node: unknown): El[] => {
   if (Array.isArray(node)) return node.flatMap(pageEls);
   if (!isValidElement(node)) return [];
   const props = node.props as Record<string, unknown>;
-  return [node as El, ...pageEls(props.actions), ...pageEls(props.children)];
+  return [node as El, ...SLOT_PROPS.flatMap((k) => pageEls(props[k]))];
 };
 /** The `ConfirmRowCells` of a firewall row: the row is called once and the cells it hands down are what a menu item acts on. */
 const rowCells = (C: (p: never) => ReactNode, props: object, m: Messages = en) => els(callHooks(C as (p: unknown) => ReactNode, props, m).tree).find((e) => e.type === ConfirmRowCells)!;
@@ -682,8 +699,8 @@ describe("4. no self-lockout, and the page tells the truth", () => {
         const t = m.admin.firewall;
         expect(html(m, tree)).toContain(t.base[state]);
         expect(t.base[state]).toMatch(/appl/i);
-        const ports = els(tree).find((e) => e.type === FirewallPorts)!;
-        const blocks = els(tree).find((e) => e.type === FirewallBlocks)!;
+        const ports = pageEls(tree).find((e) => e.type === FirewallPorts)!;
+        const blocks = pageEls(tree).find((e) => e.type === FirewallBlocks)!;
         expect(ports.props.disabled).toBe(true);
         expect(blocks.props.disabled).toBe(true);
         // Inside the components: every port row, the form and every Unblock are disabled.
@@ -709,8 +726,8 @@ describe("4. no self-lockout, and the page tells the truth", () => {
       const tree = await firewallPage(fw(), m);
       const t = m.admin.firewall;
       expect(html(m, tree)).toContain(t.base.current);
-      expect(els(tree).find((e) => e.type === FirewallPorts)!.props.disabled).toBe(false);
-      expect(els(tree).find((e) => e.type === FirewallBlocks)!.props.disabled).toBe(false);
+      expect(pageEls(tree).find((e) => e.type === FirewallPorts)!.props.disabled).toBe(false);
+      expect(pageEls(tree).find((e) => e.type === FirewallBlocks)!.props.disabled).toBe(false);
       const apply = pageEls(tree).filter((e) => e.type === ConfirmAction);
       expect(apply.map((e) => e.props.label)).toEqual([t.base.apply]);
       expect(apply[0]!.props.url).toBe("/api/bff/hosts/host_a1/security");

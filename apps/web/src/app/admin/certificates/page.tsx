@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
+import { CertificateInventory } from "@/components/admin/certificate-inventory";
+import { CertificatesCatalog } from "@/components/admin/certificates-catalog";
+import { DnsProviderForm } from "@/components/admin/dns-provider-form";
+import { TlsAlerts } from "@/components/admin/tls-alerts";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { PageHeader } from "@/components/ui/page-header";
 import { getMessages, type Messages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
-import { getServerSession } from "@/lib/server-session";
+import { pageTitle } from "@/lib/page-title";
 import {
   fetchServerAdminDnsProvider,
   fetchServerAdminSiteDomainsResult,
@@ -11,20 +17,15 @@ import {
   fetchServerAdminTlsCertificates,
   fetchServerMe,
 } from "@/lib/server-api";
+import { getServerSession } from "@/lib/server-session";
 import { parseInventoryQuery } from "@/lib/tls-view";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { DnsProviderForm } from "@/components/admin/dns-provider-form";
-import { CertificateInventory } from "@/components/admin/certificate-inventory";
-import { TlsAlerts } from "@/components/admin/tls-alerts";
-import { PageHeader } from "@/components/ui/page-header";
-import { pageTitle } from "@/lib/page-title";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = () => pageTitle((m) => m.admin.certificates.title);
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
-/** Alerts, filters and the table; loads its own data so the DNS form below does not wait for it. */
+/** Alerts, filters and the table; loads its own data so the DNS form does not wait for it. */
 async function InventorySection({ searchParams, csrfToken, m }: { searchParams: SearchParams; csrfToken: string; m: Messages }) {
   const { filter, q, site } = parseInventoryQuery(searchParams);
   const [items, alerts, sitesList, me] = await Promise.all([
@@ -74,17 +75,20 @@ export default async function AdminCertificatesPage({ searchParams }: { searchPa
   const [m, settings, sp] = await Promise.all([getRequestLocale().then(getMessages), fetchServerAdminDnsProvider(), searchParams ?? {}]);
   const t = m.admin.certificates;
 
+  const inventorySection = <InventorySection searchParams={sp} csrfToken={session.csrfToken} m={m} />;
+  const dnsProviderPanel = settings ? (
+    <DnsProviderForm csrfToken={session.csrfToken} initial={settings} />
+  ) : (
+    <Alert variant="destructive" role="alert">
+      <AlertDescription>{m.errors.generic}</AlertDescription>
+    </Alert>
+  );
+
   return (
     <div className="space-y-6">
       <PageHeader title={t.title} subtitle={t.subtitle} />
-      <InventorySection searchParams={sp} csrfToken={session.csrfToken} m={m} />
-      {settings ? (
-        <DnsProviderForm csrfToken={session.csrfToken} initial={settings} />
-      ) : (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{m.errors.generic}</AlertDescription>
-        </Alert>
-      )}
+      <CertificatesCatalog dnsSettings={settings}>{dnsProviderPanel}</CertificatesCatalog>
+      {inventorySection}
     </div>
   );
 }

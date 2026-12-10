@@ -35,6 +35,10 @@ vi.mock("@/lib/server-session", () => ({
 }));
 vi.mock("@/lib/server-api", () => ({ fetchServerAdminFirewall: (...a: unknown[]) => fetchServerAdminFirewall(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => lang.locale }));
+// Drawers render in a Radix Portal only when open; render children inline to inspect every drawer's controls.
+vi.mock("@/components/ui/drawer", () => ({
+  Drawer: ({ children }: { children?: ReactNode }) => createElement("div", { "data-drawer": "" }, children),
+}));
 // Records the props each ConfirmAction gets, then renders the real one (R203 3.5).
 const confirmProps = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock("@/components/admin/confirm-action", async (importOriginal) => {
