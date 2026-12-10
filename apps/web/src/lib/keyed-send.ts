@@ -1,4 +1,5 @@
 import { refusalCode } from "@/lib/csrf-stale";
+import { randomUuid } from "@/lib/random-uuid";
 import { renewKeyAfter } from "@/lib/site-setup";
 
 /** Keys kept per action name, each with the JSON text it was sent with. Lives in a component ref, never in storage. */
@@ -8,10 +9,7 @@ export type KeptKeys = Record<string, { key: string; body: string }>;
 export function keyFor(keys: KeptKeys, name: string, body: string): string {
   const kept = keys[name];
   if (kept && kept.body === body) return kept.key;
-  const key =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const key = randomUuid();
   keys[name] = { key, body };
   return key;
 }
@@ -30,7 +28,7 @@ export async function keyedSend(
   url: string,
   body: unknown,
 ): Promise<{ ok: true; data: unknown } | { ok: false; code: string; reason?: string; message?: string; field?: string; fields?: string[]; limit?: string }> {
-  const key = (keys[name] ??= crypto.randomUUID());
+  const key = (keys[name] ??= randomUuid());
   try {
     const res = await fetch(url, {
       method,

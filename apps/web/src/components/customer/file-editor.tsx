@@ -22,6 +22,7 @@ import {
   parentPath,
   precheckDownload,
 } from "@/lib/file-browser";
+import { randomUuid } from "@/lib/random-uuid";
 
 export type OpenedFileMeta = {
   size: number;
@@ -115,7 +116,7 @@ export async function saveEditorFile(opts: {
       },
       body: JSON.stringify({
         path: opts.path,
-        uploadId: crypto.randomUUID(),
+        uploadId: randomUuid(),
         offset: 0,
         dataBase64: bytesToBase64(wireBytes),
         final: true,

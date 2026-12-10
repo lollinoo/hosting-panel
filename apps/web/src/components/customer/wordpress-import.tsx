@@ -32,6 +32,7 @@ import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatDate, formatSize, isValidRelativePath } from "@/lib/file-browser";
 import type { KeptKeys } from "@/lib/keyed-send";
+import { randomUuid } from "@/lib/random-uuid";
 
 type ImportTexts = Messages["site"]["wordpress"]["import"];
 type RunningImport = NonNullable<SiteWordpressImportDto["runningOperation"]>;
@@ -389,7 +390,7 @@ function ImportSlot(props: {
     } catch {
       // No record: a fresh upload.
     }
-    resume ??= { uploadId: crypto.randomUUID(), offset: 0 };
+    resume ??= { uploadId: randomUuid(), offset: 0 };
     try {
       sessionStorage.setItem(
         storeKey,

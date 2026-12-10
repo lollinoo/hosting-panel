@@ -9,6 +9,7 @@ import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { formatDate } from "@/lib/file-browser";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { randomUuid } from "@/lib/random-uuid";
 import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 const DAY_MS = 86_400_000;
@@ -47,10 +48,7 @@ function parseSiteBackupsEnvelope(body: unknown): SiteBackupsDto | null {
 }
 
 function defaultIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return randomUuid();
 }
 
 export function formatExpiryDate(date: Date, locale: string): string {

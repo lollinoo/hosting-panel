@@ -10,6 +10,7 @@ import { SiteWizard, type SiteWizardSubmitResult } from "@/components/customer/s
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
+import { randomUuid } from "@/lib/random-uuid";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { useMessages } from "@/i18n/provider";
 
@@ -104,7 +105,7 @@ export function NewSite({
   const m = useMessages();
   const router = useRouter();
   // One key per page instance: a double click or a retry after a lost reply cannot create two sites.
-  const idempotencyKey = useRef(crypto.randomUUID());
+  const idempotencyKey = useRef(randomUuid());
   const [typeId, setTypeId] = useState<string | null>(initialTypeId ?? siteTypes[0]?.id ?? null);
   // A choice that is no longer offered (the list was reloaded) falls back to the first one, as the chooser shows.
   const selected = siteTypes.find((type) => type.id === typeId) ?? siteTypes[0] ?? null;
@@ -126,7 +127,7 @@ export function NewSite({
       if (view.refresh) router.refresh();
       // A 4xx is not stored under its key and a fixed form is a new request; after a 5xx the same key must replay.
       const known = renewKeyAfter(res.status);
-      if (known) idempotencyKey.current = crypto.randomUUID();
+      if (known) idempotencyKey.current = randomUuid();
       return {
         ok: false,
         error: known ? view.error : m.apps.wizard.createUnknown,

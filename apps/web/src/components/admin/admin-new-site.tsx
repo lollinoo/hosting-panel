@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
+import { randomUuid } from "@/lib/random-uuid";
 import { renewKeyAfter } from "@/lib/site-setup";
 
 /**
@@ -35,7 +36,7 @@ export function AdminNewSite({
   const m = useMessages();
   const t = m.admin.sites;
   const router = useRouter();
-  const idempotencyKey = useRef(crypto.randomUUID());
+  const idempotencyKey = useRef(randomUuid());
   const [owner, setOwner] = useState(customers.length === 1 ? customers[0]!.organizationId : "");
   const [typeId, setTypeId] = useState<string | null>(initialTypeId ?? siteTypes[0]?.id ?? null);
   const selected = siteTypes.find((type) => type.id === typeId) ?? siteTypes[0] ?? null;
@@ -64,7 +65,7 @@ export function AdminNewSite({
       const view = createErrorView(m, code, details, selected !== null, selected?.parameters.map((p) => p.key));
       if (view.refresh) router.refresh();
       const known = renewKeyAfter(res.status);
-      if (known) idempotencyKey.current = crypto.randomUUID();
+      if (known) idempotencyKey.current = randomUuid();
       const error =
         !known
           ? m.apps.wizard.createUnknown
