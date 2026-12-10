@@ -52,13 +52,8 @@ export function FirewallCatalog({
       {notInForceBanner}
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <SummaryCard label={c.statusLabel} action={applyBase}>
+        <SummaryCard label={c.statusLabel}>
           <StatusPill tone={baseTone}>{baseLabel}</StatusPill>
-          {loaded ? (
-            <p className="mt-1.5 text-caption text-muted">
-              {t.base.current} {t.base.currentWhen}
-            </p>
-          ) : null}
         </SummaryCard>
         <SummaryCard label={c.openPortsLabel}>
           <p className="text-body font-semibold tabular-nums text-foreground">
@@ -70,7 +65,11 @@ export function FirewallCatalog({
         </SummaryCard>
       </div>
 
-      <CatalogSection title={c.sectionTitle} description={c.sectionDesc}>
+      <CatalogSection
+        title={c.sectionTitle}
+        description={loaded ? `${t.base.current} ${t.base.currentWhen}` : c.sectionDesc}
+        actions={applyBase}
+      >
         <CatalogList>
           <CatalogRow
             icon={<Shield className="size-5" aria-hidden />}
