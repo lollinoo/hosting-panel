@@ -1,3 +1,4 @@
+import { createPublicKey } from "node:crypto";
 import dns from "node:dns";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -31,6 +32,7 @@ import {
   type IngressCapableDockerExecutor,
   type IpcTransportMode,
 } from "./server.js";
+import { OutboundExecutorTunnelClient } from "./outbound-connector.js";
 import { InMemoryDockerSimulatorAdapter } from "./simulator-adapter.js";
 import {
   DEFAULT_INGRESS_HTTP_PORT,
@@ -143,6 +145,48 @@ export async function loadExecutorVerificationKeyringFromEnv(
   const explicitKeyId = env.HP_IPC_KEY_ID?.trim();
   const primaryKeyId = explicitKeyId && explicitKeyId.length > 0 ? explicitKeyId : "ipc-v1";
 
+  const keyring: Record<string, IpcVerificationKey> = {};
+  const cpPubKeyFile = env.HP_CP_ED25519_PUBKEY_FILE?.trim();
+  const cpKeyId = env.HP_CP_ED25519_KEY_ID?.trim();
+
+  if (cpPubKeyFile) {
+    let cpPubKeyPem: string;
+    try {
+      cpPubKeyPem = (await readFile(cpPubKeyFile, "utf8")).trim();
+    } catch {
+      throw new ExecutorCodedError(
+        "Failed to load Control Plane Ed25519 public key file",
+        "UNAUTHENTICATED",
+      );
+    }
+    try {
+      const keyObj = createPublicKey(cpPubKeyPem);
+      if (keyObj.asymmetricKeyType !== "ed25519") {
+        throw new Error("not ed25519");
+      }
+    } catch {
+      throw new ExecutorCodedError(
+        "Configured Control Plane Ed25519 public key is invalid",
+        "UNAUTHENTICATED",
+      );
+    }
+    if (cpKeyId) {
+      keyring[cpKeyId] = {
+        keyId: cpKeyId,
+        algorithm: "ed25519",
+        publicKey: cpPubKeyPem,
+      };
+    } else {
+      for (const fallbackId of ["cp-ed25519-v1", "ed25519-v1", "ipc-v1", "default"] as const) {
+        keyring[fallbackId] = {
+          keyId: fallbackId,
+          algorithm: "ed25519",
+          publicKey: cpPubKeyPem,
+        };
+      }
+    }
+  }
+
   let rawMaterial: string | null = null;
   const inlineEd25519Pem = env.HP_IPC_ED25519_PUBLIC_KEY_PEM?.trim();
   const ed25519File = env.HP_IPC_ED25519_PUBLIC_KEY_FILE?.trim();
@@ -152,6 +196,7 @@ export async function loadExecutorVerificationKeyringFromEnv(
     env.HP_IPC_SECRET
   )?.trim();
   const keyFile = env.HP_IPC_KEY_FILE?.trim();
+  const hasExplicitIpcSource = Boolean(inlineEd25519Pem || ed25519File || inlineSecret || keyFile);
 
   if (inlineEd25519Pem) {
     rawMaterial = inlineEd25519Pem;
@@ -159,7 +204,7 @@ export async function loadExecutorVerificationKeyringFromEnv(
     rawMaterial = (await readFile(ed25519File, "utf8")).trim();
   } else if (inlineSecret) {
     rawMaterial = inlineSecret;
-  } else {
+  } else if (hasExplicitIpcSource || Object.keys(keyring).length === 0) {
     const targetFile = keyFile && keyFile.length > 0 ? keyFile : DEFAULT_IPC_KEY_FILE;
     try {
       rawMaterial = (await readFile(targetFile, "utf8")).trim();
@@ -169,39 +214,105 @@ export async function loadExecutorVerificationKeyringFromEnv(
         "UNAUTHENTICATED",
       );
     }
+  } else {
+    try {
+      rawMaterial = (await readFile(DEFAULT_IPC_KEY_FILE, "utf8")).trim();
+    } catch {
+      rawMaterial = null;
+    }
   }
 
-  if (!rawMaterial || rawMaterial.length === 0) {
+  if (rawMaterial !== null) {
+    if (rawMaterial.length === 0) {
+      throw new ExecutorCodedError(
+        "Configured IPC authentication key material is empty",
+        "UNAUTHENTICATED",
+      );
+    }
+
+    const buildKey = (keyId: string): IpcVerificationKey => {
+      if (rawMaterial.startsWith("-----BEGIN PUBLIC KEY-----")) {
+        return {
+          keyId,
+          algorithm: "ed25519",
+          publicKey: rawMaterial,
+        };
+      }
+      return {
+        keyId,
+        algorithm: "hmac-sha256",
+        secret: rawMaterial,
+      };
+    };
+
+    if (!(primaryKeyId in keyring)) {
+      keyring[primaryKeyId] = buildKey(primaryKeyId);
+    }
+
+    if (!explicitKeyId && primaryKeyId !== "default" && !("default" in keyring)) {
+      keyring.default = buildKey("default");
+    }
+  }
+
+  if (Object.keys(keyring).length === 0) {
     throw new ExecutorCodedError(
-      "Configured IPC authentication key material is empty",
+      "Failed to load required IPC authentication key material",
       "UNAUTHENTICATED",
     );
   }
 
-  const buildKey = (keyId: string): IpcVerificationKey => {
-    if (rawMaterial.startsWith("-----BEGIN PUBLIC KEY-----")) {
-      return {
-        keyId,
-        algorithm: "ed25519",
-        publicKey: rawMaterial,
-      };
-    }
-    return {
-      keyId,
-      algorithm: "hmac-sha256",
-      secret: rawMaterial,
-    };
-  };
+  return Object.freeze(keyring);
+}
 
-  const keyring: Record<string, IpcVerificationKey> = {
-    [primaryKeyId]: buildKey(primaryKeyId),
-  };
+export async function createOutboundExecutorTunnelFromEnv(
+  server: DockerExecutorIpcServer,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<OutboundExecutorTunnelClient | null> {
+  const controlPlaneUrl = env.HP_CONTROL_PLANE_URL?.trim() ?? "";
+  const nodeId = env.HP_NODE_ID?.trim() ?? "";
+  const nodeKeyFile = env.HP_NODE_ED25519_KEY_FILE?.trim() ?? "";
+  const cpPubKeyFile = env.HP_CP_ED25519_PUBKEY_FILE?.trim() ?? "";
+  const cpKeyId = env.HP_CP_ED25519_KEY_ID?.trim() ?? "";
 
-  if (!explicitKeyId && primaryKeyId !== "default") {
-    keyring.default = buildKey("default");
+  if (!controlPlaneUrl && !nodeId && !nodeKeyFile) {
+    return null;
   }
 
-  return Object.freeze(keyring);
+  const hasCpKeyConfig = Boolean(
+    cpPubKeyFile ||
+      cpKeyId ||
+      env.HP_IPC_ED25519_PUBLIC_KEY_FILE?.trim() ||
+      env.HP_IPC_ED25519_PUBLIC_KEY_PEM?.trim(),
+  );
+
+  if (!controlPlaneUrl || !nodeId || !nodeKeyFile || !hasCpKeyConfig) {
+    throw new ExecutorCodedError(
+      "Incomplete outbound tunnel configuration: HP_CONTROL_PLANE_URL, HP_NODE_ID, HP_NODE_ED25519_KEY_FILE, and HP_CP_ED25519_PUBKEY_FILE (or HP_CP_ED25519_KEY_ID) are required together",
+      "VALIDATION_ERROR",
+    );
+  }
+
+  let privateKeyPem: string;
+  try {
+    privateKeyPem = (await readFile(nodeKeyFile, "utf8")).trim();
+  } catch {
+    throw new ExecutorCodedError(
+      "Failed to load Node Ed25519 private key file",
+      "UNAUTHENTICATED",
+    );
+  }
+
+  const nodeKeyId = env.HP_NODE_ED25519_KEY_ID?.trim() || nodeId;
+  return new OutboundExecutorTunnelClient({
+    server,
+    controlPlaneUrl,
+    nodeId,
+    nodeSigningKey: {
+      keyId: nodeKeyId,
+      algorithm: "ed25519",
+      privateKey: privateKeyPem,
+    },
+  });
 }
 
 export async function bootstrapDockerExecutorDaemon(
@@ -419,7 +530,20 @@ export async function bootstrapDockerExecutorDaemon(
     });
   }
 
+  const outboundTunnel = await createOutboundExecutorTunnelFromEnv(server, env);
   const endpoint = await server.start();
+  if (outboundTunnel) {
+    server.attachLifecycleHook(outboundTunnel);
+    outboundTunnel.start();
+    console.info(
+      JSON.stringify({
+        component: "hp-docker-executor",
+        event: "outbound_tunnel_started",
+        nodeId: env.HP_NODE_ID?.trim(),
+        timestamp: new Date().toISOString(),
+      }),
+    );
+  }
   console.info(
     JSON.stringify({
       component: "hp-docker-executor",

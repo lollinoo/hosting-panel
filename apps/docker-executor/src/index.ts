@@ -103,6 +103,7 @@ export {
   assertContainedPath,
   assertSafeDomain,
   assertSafeIdentifier,
+  buildEdgeMultiUpstreamTraefikYaml,
   buildIngressProxyContainerPayload,
   buildPanelDynamicYaml,
   buildSiteDynamicTraefikYaml,
@@ -119,6 +120,8 @@ export {
   MANUAL_CERTS_DIR_NAME,
   MANUAL_TLS_STATE_FILE,
   type DockerIngressProxyCreatePayload,
+  type EdgeMultiUpstreamRouteInput,
+  type EdgeUpstreamTarget,
   type IngressProxyContainerConfigInput,
   type PanelDnsLookup,
   type PanelIngressConfig,
@@ -145,10 +148,18 @@ export {
   DockerExecutorIpcServer,
   createDockerExecutorIpcServer,
   type BoundExecutorEndpoint,
+  type DockerExecutorInternalRpcRequest,
+  type DockerExecutorInternalRpcResponse,
   type DockerExecutorIpcServerOptions,
+  type DockerExecutorLifecycleHook,
   type IngressCapableDockerExecutor,
   type IpcTransportMode,
 } from "./server.js";
+
+export {
+  OutboundExecutorTunnelClient,
+  type OutboundExecutorTunnelClientOptions,
+} from "./outbound-connector.js";
 
 export {
   APP_STACK_COMPONENT_TIMEOUT_MS,
@@ -187,6 +198,7 @@ export {
 
 export {
   bootstrapDockerExecutorDaemon,
+  createOutboundExecutorTunnelFromEnv,
   loadExecutorVerificationKeyringFromEnv,
   parsePanelIngressConfigFromEnv,
   parsePhpMyAdminPortFromEnv,

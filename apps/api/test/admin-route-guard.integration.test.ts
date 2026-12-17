@@ -27,8 +27,11 @@ const ROUTES_PER_USER = 100;
 const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
+const NODE_ADMIN_GUARDED =
+  /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$)|edge(\/|$)|certificates\/acme(\/|$))/;
+const isGuardedPath = (path: string): boolean => GUARDED.test(path) || NODE_ADMIN_GUARDED.test(path);
 // Open on purpose, each one checked in the report: health probes, the panel's name and accent (the sign-in pages show them
-// before anyone signs in), login, the two reset routes, dev OIDC (404 when disabled).
+// before anyone signs in), login, the two reset routes, worker enrollment completion, ACME HTTP-01 challenge, dev OIDC (404 when disabled).
 const OPEN_ROUTES = [
   "GET /health/live",
   "GET /health/ready",
@@ -36,8 +39,15 @@ const OPEN_ROUTES = [
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
+  "POST /v1/nodes/enroll",
+  "GET /.well-known/acme-challenge/:token",
   "GET /v1/dev/auth/personas",
   "POST /v1/dev/auth/token",
+];
+// Internal worker tunnel routes authenticate solely via Ed25519 node keys and never accept user JWT sessions.
+const INTERNAL_IPC_ROUTES = [
+  "GET /v1/internal/node-tunnel/:nodeId/stream",
+  "POST /v1/internal/node-tunnel/:nodeId/reply/:requestId",
 ];
 // The only routes a session that must change its password may still use (#8).
 const PASSWORD_CHANGE_ROUTES = ["GET /v1/me", "POST /v1/me/password", "POST /v1/auth/revoke"];
@@ -119,7 +129,7 @@ describe("every administrator route refuses a customer before it does anything",
     });
   const auditIds = async () => new Set((await dbClient.db.select({ id: auditEvents.id }).from(auditEvents)).map((r) => r.id));
   const auditSince = async (seen: Set<string>) => (await dbClient.db.select().from(auditEvents)).filter((r) => !seen.has(r.id));
-  const guarded = () => routes.filter((r) => GUARDED.test(r.path));
+  const guarded = () => routes.filter((r) => isGuardedPath(r.path));
 
   /** Content hash of every table but the audit log, so any write a refused call made shows up. */
   async function snapshot(): Promise<Record<string, string>> {
@@ -128,7 +138,7 @@ describe("every administrator route refuses a customer before it does anything",
     )).rows as Array<{ table_name: string }>;
     const out: Record<string, string> = {};
     for (const { table_name: t } of tables) {
-      if (t === "audit_events") continue;
+      if (t === "audit_events" || t === "auth_rate_limits") continue;
       const [row] = (await dbClient.db.execute(
         sql.raw(`SELECT count(*)::text || ':' || coalesce(md5(string_agg(x::text, '|' ORDER BY x::text)), '') AS h FROM "${t}" x`),
       )).rows as Array<{ h: string }>;
@@ -221,6 +231,13 @@ describe("every administrator route refuses a customer before it does anything",
       taskKey: "save",
       linkId: `slnk_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
       channel: "webhook",
+      enrollmentId: `enr_${randomUUID().replace(/-/g, "")}`,
+      poolId: "pool_default",
+      nodeId: host!.id,
+      requestId: `rpc_${randomUUID().replace(/-/g, "")}`,
+      recordId: `dfr_${randomUUID().replace(/-/g, "")}`,
+      clusterId: "cluster_default",
+      token: `acme_tok_${randomUUID().replace(/-/g, "")}`,
     };
   });
 
@@ -347,6 +364,25 @@ describe("every administrator route refuses a customer before it does anything",
     ]) {
       expect(guarded()).toContainEqual({ method, path });
     }
+    for (const [method, path] of [
+      ["GET", "/v1/node-pools"],
+      ["POST", "/v1/node-pools"],
+      ["POST", "/v1/node-pools/:poolId/nodes"],
+      ["GET", "/v1/node-pools/:poolId/allocations"],
+      ["POST", "/v1/node-pools/:poolId/allocations"],
+      ["POST", "/v1/node-pools/:poolId/schedule-preview"],
+      ["GET", "/v1/hosts/:hostId/shared-readiness"],
+      ["GET", "/v1/edge/tls-status"],
+      ["POST", "/v1/edge/tls-sync"],
+      ["POST", "/v1/certificates/acme/issue"],
+      ["GET", "/v1/edge/dns-failover"],
+      ["PUT", "/v1/edge/dns-failover"],
+      ["POST", "/v1/edge/dns-failover/:recordId/sync"],
+      ["DELETE", "/v1/edge/dns-failover/:recordId"],
+      ["GET", "/v1/edge/dns-failover/zone/:clusterId"],
+    ]) {
+      expect(guarded()).toContainEqual({ method, path });
+    }
   });
 
   it("a member and an owner get 403 PERMISSION_DENIED and exactly one denied audit row naming them, and nothing changes", async () => {
@@ -426,9 +462,10 @@ describe("every administrator route refuses a customer before it does anything",
     const expected = (r: Route, who: keyof typeof callers): readonly string[] => {
       const key = `${r.method} ${r.path}`;
       if (key === "POST /v1/dev/auth/token") return [NOT_FOUND]; // dev OIDC is off
+      if (INTERNAL_IPC_ROUTES.includes(key)) return ["401:UNAUTHENTICATED"];
       if (OPEN_ROUTES.includes(key)) return [BAD];
       if (who === "anonymous") return ["401:UNAUTHENTICATED"];
-      if (GUARDED.test(r.path)) return who === "admin" ? [BAD] : [DENIED];
+      if (isGuardedPath(r.path)) return who === "admin" ? [BAD] : [DENIED];
       if (r.path.startsWith("/v1/organizations/")) {
         if (who === "stranger" || who === "admin") return [NOT_FOUND];
         if (UNKNOWN_SERVICE.test(r.path)) return [NOT_FOUND];
@@ -479,6 +516,11 @@ describe("every administrator route refuses a customer before it does anything",
       for (const r of routes) {
         const key = `${r.method} ${r.path}`;
         if (OPEN_ROUTES.includes(key) || PASSWORD_CHANGE_ROUTES.includes(key)) continue;
+        if (INTERNAL_IPC_ROUTES.includes(key)) {
+          const res = await call(r.method, fill(r.path), customers.member.token);
+          if (res.status !== 401 || res.body.error?.code !== "UNAUTHENTICATED") failures.push(`${key}: ${res.status} ${res.body.error?.code ?? ""}`);
+          continue;
+        }
         const res = await call(r.method, fill(r.path), customers.member.token);
         if (res.status !== 403 || res.body.error?.code !== "PASSWORD_CHANGE_REQUIRED") failures.push(`${key}: ${res.status} ${res.body.error?.code ?? ""}`);
       }

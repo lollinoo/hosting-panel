@@ -23,6 +23,7 @@ import {
   completeOutboxEvent,
   eq,
   failOutboxEvent,
+  hostAllocations,
   inArray,
   isNull,
   latestSiteOperation,
@@ -40,6 +41,7 @@ import {
   runWithRecoveryFinish,
   serviceInstances,
   settleOperation,
+  sites,
   sql,
   stackRevisions,
   transitionOperation,
@@ -65,6 +67,12 @@ import {
   HOST_AGENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "./control-plane-leader.service.js";
 import { buildApprovedServiceSpec, recordDeployedState, resolveRevisionSecrets } from "./service-spec.js";
 import { previousRevisionStillRuns, readDeployReplaces, takeBackDeploy, type DeployReplaces } from "./deploy-replaces.js";
 import { executePanelContainerRestart, recoverPanelContainerRestart } from "../health/panel-restart.js";
@@ -291,6 +299,8 @@ export class OutboxWorkerService {
     @Optional() @Inject(SiteTlsApplier) private readonly siteTlsApplier?: SiteTlsApplier,
     @Optional() @Inject(AppStackRuntime) appStackRuntime?: AppStackRuntime,
     @Optional() @Inject(AppStackTaskRuntime) appStackTaskRuntime?: AppStackTaskRuntime,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {
     this.#backupsApplier =
       siteBackupsApplier ?? new SiteBackupsApplier(dbClient, dockerExecutor, config);
@@ -317,11 +327,19 @@ export class OutboxWorkerService {
       return;
     }
 
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     this.#pollTimer = setInterval(() => {
       if (this.#stopped) {
         return;
       }
-      void this.#runPass("recovery", () => this.recoverUnknownOperations());
+      void this.#runPass("recovery", () =>
+        runWithLeaderIfEnabled(
+          this.leader,
+          "loop:outbox-recovery",
+          ttlMs,
+          () => (this.#stopped ? undefined : this.recoverUnknownOperations()),
+        ),
+      );
       void this.#runPass("pending", () => this.processPendingOnce());
     }, intervalMs);
     this.#pollTimer.unref();
@@ -559,9 +577,9 @@ export class OutboxWorkerService {
       );
 
       if (op.kind === "service.deploy") {
-        await this.#executeServiceDeploy(op);
+        await this.#executeServiceDeploy(op, payload);
       } else if (op.kind === "service.restart" || op.kind === "service.stop") {
-        await this.#executeServiceLifecycleAction(op, op.kind);
+        await this.#executeServiceLifecycleAction(op, op.kind, payload);
       } else if (op.kind === "panel.container.restart") {
         await executePanelContainerRestart(db, this.dockerExecutor, op);
       } else if (op.kind === PANEL_CONTAINER_APPLY_KIND) {
@@ -707,6 +725,49 @@ export class OutboxWorkerService {
     }
   }
 
+  async #resolveSiteHostId(siteId: string): Promise<string | null> {
+    const [row] = await this.dbClient.db
+      .select({ hostId: hostAllocations.hostId })
+      .from(sites)
+      .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+      .where(eq(sites.id, siteId))
+      .limit(1);
+    return row?.hostId ?? null;
+  }
+
+  async #resolveTargetHostId(
+    op: typeof operations.$inferSelect,
+    payload: Record<string, unknown>,
+    siteId?: string | null,
+  ): Promise<string | null> {
+    if (op.targetHostId) {
+      return op.targetHostId;
+    }
+    const payloadHostId = payload["hostId"];
+    if (typeof payloadHostId === "string" && payloadHostId.length > 0) {
+      return payloadHostId;
+    }
+    if (siteId) {
+      return this.#resolveSiteHostId(siteId);
+    }
+    if (op.resourceType === "host") {
+      return op.resourceId;
+    }
+    return null;
+  }
+
+  async #executorForHost(hostId: string | null): Promise<DockerExecutorPort> {
+    return this.nodeRouter && hostId
+      ? this.nodeRouter.getExecutorForHost(hostId)
+      : this.dockerExecutor;
+  }
+
+  async #hostAgentForHost(hostId: string | null): Promise<HostAgentPort> {
+    return this.nodeRouter && hostId
+      ? this.nodeRouter.getHostAgentForHost(hostId)
+      : this.hostAgent;
+  }
+
   /**
    * What a failed deploy of a change of a site's version takes back: what the request recorded, when the executor
    * still has the container of the revision it replaced; nothing otherwise (#319).
@@ -714,20 +775,34 @@ export class OutboxWorkerService {
   async #deployToTakeBack(op: typeof operations.$inferSelect, payload: Record<string, unknown>): Promise<DeployReplaces | null> {
     const replaces = readDeployReplaces(payload);
     if (!replaces) return null;
-    return (await previousRevisionStillRuns(this.dbClient.db, this.dockerExecutor, op.resourceId, replaces)) ? replaces : null;
+    const [svc] = await this.dbClient.db
+      .select({ siteId: serviceInstances.siteId })
+      .from(serviceInstances)
+      .where(eq(serviceInstances.id, op.resourceId))
+      .limit(1);
+    const hostId = await this.#resolveTargetHostId(op, payload, svc?.siteId ?? null);
+    const executor = await this.#executorForHost(hostId).catch(() => this.dockerExecutor);
+    return (await previousRevisionStillRuns(this.dbClient.db, executor, op.resourceId, replaces)) ? replaces : null;
   }
 
-  async #executeServiceDeploy(op: typeof operations.$inferSelect): Promise<void> {
-    if (!this.dockerExecutor.isRuntimeAvailable) {
-      throw new ControlPlaneError(
-        "NOT_SUPPORTED",
-        "Docker executor runtime is unavailable",
-      );
-    }
-
+  async #executeServiceDeploy(
+    op: typeof operations.$inferSelect,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
     const db = this.dbClient.db;
     // A site whose delete ever started is not rebuilt, even when the delete failed halfway (R195 1.2, #322).
     const [owner] = await db.select({ siteId: serviceInstances.siteId }).from(serviceInstances).where(eq(serviceInstances.id, op.resourceId)).limit(1);
+    const hostId = await this.#resolveTargetHostId(op, payload, owner?.siteId ?? null);
+    const executor = await this.#executorForHost(hostId);
+    if (!executor.isRuntimeAvailable) {
+      throw new ControlPlaneError(
+        executor === this.dockerExecutor ? "NOT_SUPPORTED" : "NODE_TUNNEL_OFFLINE",
+        executor === this.dockerExecutor
+          ? "Docker executor runtime is unavailable"
+          : `Outbound tunnel for host '${String(hostId)}' (docker-executor) is offline.`,
+      );
+    }
+
     if (owner && (await latestSiteOperation(db, { siteId: owner.siteId, kind: "site.delete" }))) {
       throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
     }
@@ -752,7 +827,7 @@ export class OutboxWorkerService {
 
     // An image pull can outlive the 60 s claim lease.
     await renewOperationLease(db, op.id, DEPLOY_LEASE_MS);
-    const execResult = await this.dockerExecutor.deployService(spec);
+    const execResult = await executor.deployService(spec);
 
     await transitionOperation(db, op.id, "accepted");
     await this.#safeUpdateStep(
@@ -770,7 +845,7 @@ export class OutboxWorkerService {
       "Verifying observed container state",
     );
 
-    const observedStatus = await recordDeployedState(db, this.dockerExecutor, spec, execResult);
+    const observedStatus = await recordDeployedState(db, executor, spec, execResult);
 
     await this.#safeUpdateStep(
       op.id,
@@ -799,14 +874,8 @@ export class OutboxWorkerService {
   async #executeServiceLifecycleAction(
     op: typeof operations.$inferSelect,
     kind: "service.restart" | "service.stop",
+    payload: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.dockerExecutor.isRuntimeAvailable) {
-      throw new ControlPlaneError(
-        "NOT_SUPPORTED",
-        "Docker executor runtime is unavailable",
-      );
-    }
-
     const db = this.dbClient.db;
     const [svc] = await db
       .select()
@@ -818,6 +887,17 @@ export class OutboxWorkerService {
         ),
       )
       .limit(1);
+
+    const hostId = await this.#resolveTargetHostId(op, payload, svc?.siteId ?? null);
+    const executor = await this.#executorForHost(hostId);
+    if (!executor.isRuntimeAvailable) {
+      throw new ControlPlaneError(
+        executor === this.dockerExecutor ? "NOT_SUPPORTED" : "NODE_TUNNEL_OFFLINE",
+        executor === this.dockerExecutor
+          ? "Docker executor runtime is unavailable"
+          : `Outbound tunnel for host '${String(hostId)}' (docker-executor) is offline.`,
+      );
+    }
 
     if (!svc) {
       throw new ControlPlaneError(
@@ -850,8 +930,8 @@ export class OutboxWorkerService {
     let gone = false;
     const execResult =
       kind === "service.restart"
-        ? await this.#restartOrRecreate(op, svc, rev)
-        : await this.dockerExecutor.stopService(svc.id).catch((err: unknown): DockerExecutionResult => {
+        ? await this.#restartOrRecreate(op, svc, rev, executor)
+        : await executor.stopService(svc.id).catch((err: unknown): DockerExecutionResult => {
             // D8: a container that is gone is already stopped; it is recorded missing and nothing is created.
             if (extractErrorCode(err) !== "NOT_FOUND") throw err;
             gone = true;
@@ -874,7 +954,7 @@ export class OutboxWorkerService {
       "Reconciling observed container state",
     );
 
-    const obs = await this.dockerExecutor.getObservedState(svc.id);
+    const obs = await executor.getObservedState(svc.id);
     const expectedFallbackStatus = kind === "service.stop" ? "stopped" : "running";
     const observedStatus = gone
       ? "missing"
@@ -912,6 +992,7 @@ export class OutboxWorkerService {
     op: typeof operations.$inferSelect,
     svc: typeof serviceInstances.$inferSelect,
     rev: typeof stackRevisions.$inferSelect | undefined,
+    executor: DockerExecutorPort,
   ): Promise<DockerExecutionResult> {
     // #7: the secret files are on tmpfs, gone after a reboot or a stop; the executor writes them again.
     const secrets = rev
@@ -923,8 +1004,8 @@ export class OutboxWorkerService {
       : undefined;
     try {
       return await (secrets && Object.keys(secrets).length > 0
-        ? this.dockerExecutor.restartService(svc.id, secrets)
-        : this.dockerExecutor.restartService(svc.id));
+        ? executor.restartService(svc.id, secrets)
+        : executor.restartService(svc.id));
     } catch (err) {
       if (extractErrorCode(err) !== "NOT_FOUND") throw err;
       const db = this.dbClient.db;
@@ -936,8 +1017,8 @@ export class OutboxWorkerService {
         serviceInstanceId: svc.id,
       });
       await renewOperationLease(db, op.id, DEPLOY_LEASE_MS);
-      const result = await this.dockerExecutor.deployService(spec);
-      await recordDeployedState(db, this.dockerExecutor, spec, result);
+      const result = await executor.deployService(spec);
+      await recordDeployedState(db, executor, spec, result);
       return result;
     }
   }
@@ -946,10 +1027,14 @@ export class OutboxWorkerService {
     op: typeof operations.$inferSelect,
     payload: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.hostAgent.isRuntimeAvailable) {
+    const targetHostId = (await this.#resolveTargetHostId(op, payload)) ?? op.resourceId;
+    const hostAgent = await this.#hostAgentForHost(targetHostId);
+    if (!hostAgent.isRuntimeAvailable) {
       throw new ControlPlaneError(
-        "NOT_SUPPORTED",
-        "Host agent runtime is unavailable",
+        hostAgent === this.hostAgent ? "NOT_SUPPORTED" : "NODE_TUNNEL_OFFLINE",
+        hostAgent === this.hostAgent
+          ? "Host agent runtime is unavailable"
+          : `Outbound tunnel for host '${targetHostId}' (host-agent) is offline.`,
       );
     }
 
@@ -962,7 +1047,7 @@ export class OutboxWorkerService {
         : undefined;
 
     const command = createApprovedHostMaintenanceCommand({
-      hostId: op.resourceId,
+      hostId: targetHostId,
       action: hostAction,
       reason,
     });
@@ -980,7 +1065,7 @@ export class OutboxWorkerService {
       "Dispatching signed maintenance request to host-agent",
     );
 
-    const result = await this.hostAgent.executeMaintenance(command);
+    const result = await hostAgent.executeMaintenance(command);
 
     await transitionOperation(db, op.id, "accepted");
     if (result.status === "failed") {
@@ -1013,10 +1098,14 @@ export class OutboxWorkerService {
     op: typeof operations.$inferSelect,
     payload: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.hostAgent.isRuntimeAvailable) {
+    const targetHostId = (await this.#resolveTargetHostId(op, payload)) ?? op.resourceId;
+    const hostAgent = await this.#hostAgentForHost(targetHostId);
+    if (!hostAgent.isRuntimeAvailable) {
       throw new ControlPlaneError(
-        "NOT_SUPPORTED",
-        "Host agent runtime is unavailable",
+        hostAgent === this.hostAgent ? "NOT_SUPPORTED" : "NODE_TUNNEL_OFFLINE",
+        hostAgent === this.hostAgent
+          ? "Host agent runtime is unavailable"
+          : `Outbound tunnel for host '${targetHostId}' (host-agent) is offline.`,
       );
     }
 
@@ -1029,7 +1118,7 @@ export class OutboxWorkerService {
         : undefined;
 
     const command = createApprovedHostSecurityCommand({
-      hostId: op.resourceId,
+      hostId: targetHostId,
       policyRef,
       reason,
     });
@@ -1047,7 +1136,7 @@ export class OutboxWorkerService {
       "Dispatching signed security policy request to host-agent",
     );
 
-    const result = await this.hostAgent.executeSecurityPolicy(command);
+    const result = await hostAgent.executeSecurityPolicy(command);
 
     await transitionOperation(db, op.id, "accepted");
     if (result.status === "failed") {
@@ -1073,7 +1162,9 @@ export class OutboxWorkerService {
         ? redactSensitiveString(result.output.slice(0, 500))
         : "Host security posture verified",
     );
-    if (command.policyRef === "apply_dedicated_nftables_22_80_443") await this.firewall?.sync();
+    if (command.policyRef === "apply_dedicated_nftables_22_80_443" && hostAgent === this.hostAgent) {
+      await this.firewall?.sync();
+    }
     await settleOperation(db, op.id, { status: "succeeded" });
   }
 
@@ -1230,7 +1321,16 @@ export class OutboxWorkerService {
           op.kind === "service.restart" ||
           op.kind === "service.stop"
         ) {
-          if (!this.dockerExecutor.isRuntimeAvailable) {
+          const [svc] = await db
+            .select()
+            .from(serviceInstances)
+            .where(eq(serviceInstances.id, op.resourceId))
+            .limit(1);
+
+          const hostId = await this.#resolveTargetHostId(op, {}, svc?.siteId ?? null);
+          const executor = await this.#executorForHost(hostId);
+
+          if (!executor.isRuntimeAvailable) {
             await this.#convergeUnknownToFailed(
               op,
               "Operation interrupted while Docker executor runtime was unavailable; read-only recovery could not verify target state",
@@ -1238,12 +1338,6 @@ export class OutboxWorkerService {
             convergedFailed += 1;
             continue;
           }
-
-          const [svc] = await db
-            .select()
-            .from(serviceInstances)
-            .where(eq(serviceInstances.id, op.resourceId))
-            .limit(1);
 
           const [currentRev] =
             svc?.currentRevisionId
@@ -1257,7 +1351,7 @@ export class OutboxWorkerService {
           // Strictly read-only inspection (AC-F2-07)
           let obs: Awaited<ReturnType<DockerExecutorPort["getObservedState"]>>;
           try {
-            obs = await this.dockerExecutor.getObservedState(op.resourceId);
+            obs = await executor.getObservedState(op.resourceId);
           } catch (err) {
             // Executor IPC temporarily unreachable; preserve 'unknown' status and lockKey for the next pass, until a
             // read that waiting does not cure has failed for the whole bound (issue #183). Then the operation is closed

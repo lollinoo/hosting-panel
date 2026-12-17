@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SharedReadinessReportSchema } from "./pools.js";
 import { CERT_CHALLENGES, CERT_PROBLEMS } from "./site-domains.js";
 import { TLS_FINGERPRINT_PATTERN, TLS_VERSION_ID_PATTERN } from "./tls-certificates.js";
 import { SNI_VIOLATIONS } from "./tls-sni.js";
@@ -498,6 +499,9 @@ export const HostAgentHealthResponseSchema = z.object({
   checkedAt: z.string().datetime({ offset: true }),
 });
 export type HostAgentHealthResponse = z.infer<typeof HostAgentHealthResponseSchema>;
+
+export const SharedReadinessReportWireSchema = SharedReadinessReportSchema;
+export type SharedReadinessReportWire = z.infer<typeof SharedReadinessReportWireSchema>;
 
 export const MailRelayApplyRequestSchema = z.object({
   host: MailRelayHostSchema,

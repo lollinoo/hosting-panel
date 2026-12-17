@@ -73,6 +73,8 @@ import { AdminHealthService } from "./health/admin-health.service.js";
 import { AuthController } from "./controllers/auth.controller.js";
 import { HealthController } from "./controllers/health.controller.js";
 import { HostsController } from "./controllers/hosts.controller.js";
+import { NodePoolsController } from "./controllers/node-pools.controller.js";
+import { NodesController } from "./controllers/nodes.controller.js";
 import { ManagedSitesController } from "./controllers/managed-sites.controller.js";
 import { MeController } from "./controllers/me.controller.js";
 import { OrganizationsController } from "./controllers/organizations.controller.js";
@@ -88,6 +90,20 @@ import { SiteWordpressController } from "./controllers/site-wordpress.controller
 import { SiteWordpressImportController } from "./controllers/site-wordpress-import.controller.js";
 import { SupportAccessController } from "./controllers/support-access.controller.js";
 import { DriftReconcilerService } from "./runtime/drift-reconciler.service.js";
+import {
+  CONTROL_PLANE_LEADER_OPTIONS_TOKEN,
+  ControlPlaneLeaderService,
+  type ControlPlaneLeaderOptions,
+} from "./runtime/control-plane-leader.service.js";
+import {
+  CONTROL_PLANE_IDENTITY_TOKEN,
+  createEphemeralControlPlaneIdentity,
+  type ControlPlaneIdentity,
+} from "./nodes/control-plane-identity.js";
+import { NodeRouterService } from "./nodes/node-router.service.js";
+import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
+import { NodePoolsService } from "./nodes/node-pools.service.js";
+import { NodesService } from "./nodes/nodes.service.js";
 import { AdminTerminalService } from "./terminal/admin-terminal.service.js";
 import { OutboxWorkerService } from "./runtime/outbox-worker.service.js";
 import { SiteProvisioner } from "./runtime/site-provisioner.js";
@@ -131,6 +147,18 @@ import { TlsCertificatesService } from "./certificates/tls-certificates.service.
 import { SiteTlsApplier } from "./certificates/site-tls-applier.js";
 import { TlsPublishService } from "./certificates/tls-publish.service.js";
 import {
+  ACME_BROKER_OPTIONS,
+  AcmeBrokerService,
+  type AcmeBrokerOptions,
+} from "./certificates/acme-broker.service.js";
+import {
+  DNS_RECORD_SYNC_PORT_TOKEN,
+  EdgeDnsFailoverService,
+  type DnsRecordSyncPort,
+} from "./dns/edge-dns-failover.service.js";
+import { AcmeChallengeController } from "./controllers/acme-challenge.controller.js";
+import { EdgeTlsDnsController } from "./controllers/edge-tls-dns.controller.js";
+import {
   TLS_VALIDATOR_OPTIONS,
   TlsCertificateValidator,
   TlsValidationGate,
@@ -145,12 +173,18 @@ export interface AppModuleOptions {
   readonly dnsLookup?: DnsLookup;
   /** Test seam of the certificate validator (clock, trust anchors); production registers `{}`. */
   readonly tlsValidatorOptions?: TlsValidatorOptions;
+  /** Test seam of the centralized ACME v2 broker (directory URL, fetch implementation). */
+  readonly acmeBrokerOptions?: AcmeBrokerOptions;
+  /** Optional external DNS record sync port for edge DNS failover. */
+  readonly dnsRecordSyncPort?: DnsRecordSyncPort;
   /** Tests only: HCP-SPEC-005 feature switches over those of the runtime backend; production registers the backend's own. */
   readonly appFeatures?: Partial<AppFeatureFlags>;
   /** Tests only: image allowlist rows for HCP-STACK/v1 validation; production registers `{}` (the code allowlist). */
   readonly appTemplateValidation?: AppTemplateValidationOptions;
   /** Tests only: what stands in for the calls to the outside; production builds the real module on the DNS lookup. */
   readonly notificationOutbound?: OutboundHttpPort;
+  readonly controlPlaneIdentity?: ControlPlaneIdentity;
+  readonly controlPlaneLeaderOptions?: ControlPlaneLeaderOptions;
 }
 
 @Module({})
@@ -210,6 +244,10 @@ export class AppModule {
         AdminNotificationsController,
         NotificationsController,
         AppStackTasksController,
+        NodesController,
+        NodePoolsController,
+        EdgeTlsDnsController,
+        AcmeChallengeController,
       ],
       providers: [
         {
@@ -243,6 +281,18 @@ export class AppModule {
           useValue: options.tlsValidatorOptions ?? {},
         },
         {
+          provide: ACME_BROKER_OPTIONS,
+          useValue: options.acmeBrokerOptions ?? {},
+        },
+        ...(options.dnsRecordSyncPort !== undefined
+          ? [
+              {
+                provide: DNS_RECORD_SYNC_PORT_TOKEN,
+                useValue: options.dnsRecordSyncPort,
+              },
+            ]
+          : []),
+        {
           provide: APP_FEATURE_GATE_TOKEN,
           useValue: resolveAppFeatureGate(options.config.runtimeBackend, options.appFeatures),
         },
@@ -250,6 +300,23 @@ export class AppModule {
           provide: APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN,
           useValue: resolveAppTemplateValidationOptions(options.appTemplateValidation),
         },
+        {
+          provide: CONTROL_PLANE_IDENTITY_TOKEN,
+          useValue: options.controlPlaneIdentity ?? createEphemeralControlPlaneIdentity(),
+        },
+        ...(options.controlPlaneLeaderOptions !== undefined
+          ? [
+              {
+                provide: CONTROL_PLANE_LEADER_OPTIONS_TOKEN,
+                useValue: options.controlPlaneLeaderOptions,
+              },
+            ]
+          : []),
+        ControlPlaneLeaderService,
+        NodeTunnelHubService,
+        NodeRouterService,
+        NodesService,
+        NodePoolsService,
         OidcService,
         AuthzContextService,
         LoginService,
@@ -282,6 +349,8 @@ export class AppModule {
         TlsValidationGate,
         TlsCertificatesService,
         TlsPublishService,
+        AcmeBrokerService,
+        EdgeDnsFailoverService,
         PasswordResetService,
         SupportAccessService,
         AdminHealthService,
@@ -321,6 +390,12 @@ export class AppModule {
         DATABASE_CLIENT_TOKEN,
         DOCKER_EXECUTOR_TOKEN,
         HOST_AGENT_TOKEN,
+        CONTROL_PLANE_IDENTITY_TOKEN,
+        ControlPlaneLeaderService,
+        NodeTunnelHubService,
+        NodeRouterService,
+        NodesService,
+        NodePoolsService,
         OidcService,
         AuthzContextService,
         OutboxWorkerService,
@@ -333,6 +408,9 @@ export class AppModule {
         SiteRestoreService,
         SiteWordpressService,
         BackupSchedulerService,
+        TlsPublishService,
+        AcmeBrokerService,
+        EdgeDnsFailoverService,
         AppStackRuntime,
         AppStackObserverService,
         AppStackTaskRuntime,

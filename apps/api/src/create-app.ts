@@ -46,6 +46,8 @@ import {
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import type { DnsLookup } from "./sites/dns-check.js";
 import type { TlsValidatorOptions } from "./certificates/tls-certificate-validator.js";
+import { AcmeBrokerService, type AcmeBrokerOptions } from "./certificates/acme-broker.service.js";
+import { EdgeDnsFailoverService, type DnsRecordSyncPort } from "./dns/edge-dns-failover.service.js";
 import { DomainReconcilerService } from "./sites/domain-reconciler.service.js";
 import { SiteSftpService } from "./sites/site-sftp.service.js";
 import { MailRelayService } from "./mail/mail-relay.service.js";
@@ -64,6 +66,7 @@ import { APP_STACK_TASK_SCHEDULE_INTERVAL_MS, AppStackTaskSchedulerService } fro
 import { AuthzContextService } from "./auth/authz-context.service.js";
 import { OidcService } from "./auth/oidc.service.js";
 import { deferMalformedBody } from "./common/deferred-body-error.js";
+import { setRawJsonBody } from "./common/raw-body.js";
 import {
   DEFAULT_BREAKGLASS_KEY_FILE,
   parseBreakglassSigningKey,
@@ -72,6 +75,15 @@ import {
   ControlPlaneError,
   resolveRequestId,
 } from "./common/control-plane.error.js";
+import { loadOrCreateControlPlaneIdentity } from "./nodes/control-plane-identity.js";
+import { NodeRouterService } from "./nodes/node-router.service.js";
+import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
+import {
+  ControlPlaneLeaderService,
+  DEFAULT_CONTROL_PLANE_LEASE_TTL_MS,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "./runtime/control-plane-leader.service.js";
 import { DriftReconcilerService } from "./runtime/drift-reconciler.service.js";
 import { AdminTerminalService, TERMINAL_SWEEP_INTERVAL_MS } from "./terminal/admin-terminal.service.js";
 import { FirewallService } from "./firewall/firewall.service.js";
@@ -248,6 +260,10 @@ export interface CreateControlPlaneAppOptions {
   readonly dnsLookup?: DnsLookup;
   /** Tests only: the certificate validator's clock and trust anchors. No environment variable widens them. */
   readonly tlsValidatorOptions?: TlsValidatorOptions;
+  /** Tests only: centralized ACME broker directory/fetch overrides. */
+  readonly acmeBrokerOptions?: AcmeBrokerOptions;
+  /** Optional pluggable DNS record sync port for multi-A DNS failover. */
+  readonly dnsRecordSyncPort?: DnsRecordSyncPort;
   /** Tests only: HCP-SPEC-005 feature switches; production passes nothing, so they are those of the runtime backend. No environment variable sets them. */
   readonly appFeatures?: Partial<AppFeatureFlags>;
   /** Tests only: image allowlist rows for HCP-STACK/v1 validation; production passes nothing. No environment variable sets it. */
@@ -277,6 +293,10 @@ export interface CreateControlPlaneAppOptions {
   readonly oidcAudience?: string;
   readonly enableDevOidc?: boolean;
   readonly corsOrigin?: string | boolean;
+  readonly controlPlaneHa?: boolean;
+  readonly controlPlaneIdentityKeyFile?: string | null;
+  readonly controlPlaneEd25519PrivateKeyPem?: string;
+  readonly controlPlaneWireguardPublicKey?: string | null;
 }
 
 export interface ControlPlaneAppHandle {
@@ -298,7 +318,12 @@ export interface ControlPlaneAppHandle {
   readonly siteSftp: SiteSftpService;
   readonly backupScheduler: BackupSchedulerService;
   readonly tlsPublish: TlsPublishService;
+  readonly acmeBroker: AcmeBrokerService;
+  readonly edgeDnsFailover: EdgeDnsFailoverService;
   readonly notifications: NotificationDispatchService;
+  readonly controlPlaneLeader: ControlPlaneLeaderService;
+  readonly nodeTunnelHub: NodeTunnelHubService;
+  readonly nodeRouter: NodeRouterService;
   close(): Promise<void>;
 }
 
@@ -334,6 +359,17 @@ export async function createControlPlaneApp(
     runtimeBackend,
     options?.jwtSigningKeyPem,
   );
+  const controlPlaneIdentity = await loadOrCreateControlPlaneIdentity({
+    ...(options?.controlPlaneIdentityKeyFile !== undefined
+      ? { keyFilePath: options.controlPlaneIdentityKeyFile }
+      : {}),
+    ...(options?.controlPlaneEd25519PrivateKeyPem !== undefined
+      ? { privateKeyPem: options.controlPlaneEd25519PrivateKeyPem }
+      : {}),
+    ...(options?.controlPlaneWireguardPublicKey !== undefined
+      ? { wireguardPublicKey: options.controlPlaneWireguardPublicKey }
+      : {}),
+  });
 
   let dockerExecutor = options?.dockerExecutor;
   let hostAgent = options?.hostAgent;
@@ -537,6 +573,13 @@ export async function createControlPlaneApp(
 
   const fastifyInstance = fastifyAdapter.getInstance();
 
+  fastifyInstance.addHook("onRoute", (routeOptions) => {
+    const configLimit = (routeOptions.config as { bodyLimit?: unknown } | undefined)?.bodyLimit;
+    if (typeof configLimit === "number" && Number.isInteger(configLimit) && configLimit > 0) {
+      routeOptions.bodyLimit = configLimit;
+    }
+  });
+
   // Tolerate empty bodies when Content-Type: application/json is sent on POST endpoints
   if (fastifyInstance.hasContentTypeParser("application/json")) {
     fastifyInstance.removeContentTypeParser("application/json");
@@ -545,7 +588,9 @@ export async function createControlPlaneApp(
     "application/json",
     { parseAs: "string" },
     (req, body, done) => {
-      const text = typeof body === "string" ? body.trim() : "";
+      const rawText = typeof body === "string" ? body : "";
+      setRawJsonBody(req, rawText);
+      const text = rawText.trim();
       if (text.length === 0) {
         done(null, {});
         return;
@@ -593,9 +638,15 @@ export async function createControlPlaneApp(
       hostAgent,
       ...(options?.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
       ...(options?.tlsValidatorOptions ? { tlsValidatorOptions: options.tlsValidatorOptions } : {}),
+      ...(options?.acmeBrokerOptions ? { acmeBrokerOptions: options.acmeBrokerOptions } : {}),
+      ...(options?.dnsRecordSyncPort ? { dnsRecordSyncPort: options.dnsRecordSyncPort } : {}),
       ...(options?.appFeatures ? { appFeatures: options.appFeatures } : {}),
       ...(options?.appTemplateValidation ? { appTemplateValidation: options.appTemplateValidation } : {}),
       ...(options?.notificationOutbound ? { notificationOutbound: options.notificationOutbound } : {}),
+      controlPlaneIdentity,
+      ...(options?.controlPlaneHa !== undefined
+        ? { controlPlaneLeaderOptions: { enabled: options.controlPlaneHa } }
+        : {}),
     }),
     fastifyAdapter,
     { logger: false, bodyParser: false },
@@ -636,18 +687,33 @@ export async function createControlPlaneApp(
   const backupScheduler = nestApp.get(BackupSchedulerService);
   const terminal = nestApp.get(AdminTerminalService);
   const tlsPublish = nestApp.get(TlsPublishService);
+  const acmeBroker = nestApp.get(AcmeBrokerService);
+  const edgeDnsFailover = nestApp.get(EdgeDnsFailoverService);
   const notifications = nestApp.get(NotificationDispatchService);
   const firewall = nestApp.get(FirewallService);
+  const controlPlaneLeader = nestApp.get(ControlPlaneLeaderService);
+  const nodeTunnelHub = nestApp.get(NodeTunnelHubService);
+  const nodeRouter = nestApp.get(NodeRouterService);
 
   if (options?.recoverUnknownOnStart ?? runtimeBackend !== "disabled") {
     // A recovery that throws as a whole never stops the start: it is logged by code, and the timer's passes go on.
-    await outboxWorker.recoverUnknownOperations().catch((err: unknown) => outboxWorker.reportPassFailure("recovery", err));
+    await runWithLeaderIfEnabled(
+      controlPlaneLeader,
+      "loop:outbox-recovery",
+      DEFAULT_CONTROL_PLANE_LEASE_TTL_MS,
+      () => outboxWorker.recoverUnknownOperations(),
+    ).catch((err: unknown) => outboxWorker.reportPassFailure("recovery", err));
     await nestApp.get(SiteBackupsApplier).panel.sweepStaleDumps().catch(() => undefined);
   }
 
   outboxWorker.startBackgroundLoop();
   if (driftReconcileIntervalMs !== null && driftReconcileIntervalMs > 0) {
-    void driftReconciler.reconcileAllOnce().catch(() => undefined);
+    void runWithLeaderIfEnabled(
+      controlPlaneLeader,
+      "loop:drift-reconciler",
+      loopLeaseTtlMs(driftReconcileIntervalMs),
+      () => driftReconciler.reconcileAllOnce(),
+    ).catch(() => undefined);
   }
   driftReconciler.startBackgroundLoop();
   domainReconciler.startBackgroundLoop();
@@ -683,13 +749,20 @@ export async function createControlPlaneApp(
     siteSftp,
     backupScheduler,
     tlsPublish,
+    acmeBroker,
+    edgeDnsFailover,
     notifications,
+    controlPlaneLeader,
+    nodeTunnelHub,
+    nodeRouter,
     async close(): Promise<void> {
       if (isClosed) {
         return;
       }
       isClosed = true;
 
+      nodeTunnelHub.closeAll();
+      await controlPlaneLeader.releaseAll();
       await terminal.stop();
       await notifications.stop();
       await firewall.stop();

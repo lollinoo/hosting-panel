@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { SITE_TYPE_KEYS, isTerminalOperationStatus, redactSensitiveString, type CertProblem, type DnsStatus } from "@hosting-panel/contracts";
 import {
   and,
@@ -17,6 +17,11 @@ import {
   type DomainRow,
 } from "@hosting-panel/database";
 import type { CertificateStatusReport, DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -61,13 +66,21 @@ export class DomainReconcilerService {
     @Inject(DNS_LOOKUP_TOKEN) private readonly dns: DnsLookup,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public startBackgroundLoop(): void {
     const intervalMs = this.config.domainReconcileIntervalMs;
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     this.#timer = setInterval(() => {
-      if (!this.#stopped) void this.reconcileOnce().catch(() => undefined);
+      if (this.#stopped) return;
+      void runWithLeaderIfEnabled(
+        this.leader,
+        "loop:domain-reconciler",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.reconcileOnce()),
+      ).catch(() => undefined);
     }, intervalMs);
     this.#timer.unref();
   }

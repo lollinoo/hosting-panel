@@ -46,6 +46,8 @@ import type {
   CertChallenge,
   CertProblem,
   CertStatus,
+  DnsFailoverHealthStatus,
+  DnsFailoverMode,
   DnsProvider,
   DnsStatus,
   DomainStatus,
@@ -57,6 +59,10 @@ import type {
   HostDaemonStatus,
   HostStatus,
   HostingMode,
+  NodeEnrollmentStatus,
+  NodePoolStatus,
+  NodeRole,
+  NodeTransportMode,
   NotificationChannelKind,
   NotificationDeliveryStatus,
   NotificationEvent,
@@ -70,9 +76,12 @@ import type {
   OrganizationStatus,
   PermissionKey,
   PhpVersion,
+  PoolAllocationStatus,
+  PoolIsolationPolicy,
   PresetRoleName,
   QuotaReservationStatus,
   ServiceDesiredStatus,
+  SharedReadinessReport,
   SiteHostRoute,
   SiteStatus,
   SiteTemplateParameterEntry,
@@ -80,6 +89,7 @@ import type {
   SiteTypeKey,
   TerminalEndReason,
   TlsCertMode,
+  TlsCertificateSource,
   TlsKeyType,
   TlsVersionProblem,
   TlsVersionStatus,
@@ -94,29 +104,28 @@ export const platformInstallations = pgTable("platform_installations", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const hosts = pgTable(
-  "hosts",
+export const clusters = pgTable("clusters", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  wireguardCidr: text("wireguard_cidr").notNull().default("10.200.0.0/16"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const faultDomains = pgTable(
+  "fault_domains",
   {
     id: text("id").primaryKey(),
-    platformInstallationId: text("platform_installation_id")
+    clusterId: text("cluster_id")
       .notNull()
-      .references(() => platformInstallations.id, { onDelete: "restrict" }),
+      .references(() => clusters.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    hostname: text("hostname").notNull().unique(),
-    ipv4Address: text("ipv4_address").notNull(),
-    ipv6Address: text("ipv6_address"),
-    status: text("status").$type<HostStatus>().notNull().default("ready"),
-    hostingMode: text("hosting_mode").$type<HostingMode>().notNull().default("dedicated"),
-    totalCpuMilli: integer("total_cpu_milli").notNull(),
-    totalMemoryBytes: text("total_memory_bytes").notNull(),
-    totalStorageBytes: text("total_storage_bytes").notNull(),
-    securityReviewed: boolean("security_reviewed").notNull().default(false),
-    sharedApproved: boolean("shared_approved").notNull().default(false),
-    metadata: jsonb("metadata").notNull().default({}),
+    slug: text("slug").notNull(),
+    providerLabel: text("provider_label").notNull().default("self-hosted"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("idx_hosts_status_mode").on(t.status, t.hostingMode)],
+  (t) => [unique("uq_fault_domains_cluster_slug").on(t.clusterId, t.slug)],
 );
 
 export const organizations = pgTable(
@@ -137,6 +146,106 @@ export const organizations = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [index("idx_organizations_slug").on(t.slug)],
+);
+
+export const nodePools = pgTable(
+  "node_pools",
+  {
+    id: text("id").primaryKey(),
+    clusterId: text("cluster_id")
+      .notNull()
+      .references(() => clusters.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    isolationPolicy: text("isolation_policy").$type<PoolIsolationPolicy>().notNull().default("dedicated"),
+    dedicatedOrganizationId: text("dedicated_organization_id").references(() => organizations.id, {
+      onDelete: "set null",
+    }),
+    allowCustomCompose: boolean("allow_custom_compose").notNull().default(false),
+    status: text("status").$type<NodePoolStatus>().notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_node_pools_cluster_slug").on(t.clusterId, t.slug)],
+);
+
+export const poolAllocations = pgTable(
+  "pool_allocations",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    nodePoolId: text("node_pool_id")
+      .notNull()
+      .references(() => nodePools.id, { onDelete: "cascade" }),
+    status: text("status").$type<PoolAllocationStatus>().notNull().default("active"),
+    maxWorkloads: integer("max_workloads").notNull().default(10),
+    maxReplicas: integer("max_replicas").notNull().default(20),
+    maxCpuMilli: integer("max_cpu_milli").notNull().default(4000),
+    maxMemoryBytes: bigint("max_memory_bytes", { mode: "number" }).notNull().default(4294967296),
+    maxStorageBytes: bigint("max_storage_bytes", { mode: "number" }).notNull().default(53687091200),
+    usedWorkloads: integer("used_workloads").notNull().default(0),
+    usedReplicas: integer("used_replicas").notNull().default(0),
+    usedCpuMilli: integer("used_cpu_milli").notNull().default(0),
+    usedMemoryBytes: bigint("used_memory_bytes", { mode: "number" }).notNull().default(0),
+    usedStorageBytes: bigint("used_storage_bytes", { mode: "number" }).notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_pool_allocations_org_pool").on(t.organizationId, t.nodePoolId)],
+);
+
+export const hosts = pgTable(
+  "hosts",
+  {
+    id: text("id").primaryKey(),
+    platformInstallationId: text("platform_installation_id")
+      .notNull()
+      .references(() => platformInstallations.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    hostname: text("hostname").notNull().unique(),
+    ipv4Address: text("ipv4_address").notNull(),
+    ipv6Address: text("ipv6_address"),
+    status: text("status").$type<HostStatus>().notNull().default("ready"),
+    hostingMode: text("hosting_mode").$type<HostingMode>().notNull().default("dedicated"),
+    totalCpuMilli: integer("total_cpu_milli").notNull(),
+    totalMemoryBytes: text("total_memory_bytes").notNull(),
+    totalStorageBytes: text("total_storage_bytes").notNull(),
+    securityReviewed: boolean("security_reviewed").notNull().default(false),
+    sharedApproved: boolean("shared_approved").notNull().default(false),
+    metadata: jsonb("metadata").notNull().default({}),
+    clusterId: text("cluster_id").references(() => clusters.id),
+    faultDomainId: text("fault_domain_id").references(() => faultDomains.id),
+    nodeRoles: jsonb("node_roles")
+      .$type<NodeRole[]>()
+      .notNull()
+      .default(["control-plane", "edge", "worker", "data"]),
+    transportMode: text("transport_mode").$type<NodeTransportMode>().notNull().default("local-uds"),
+    wireguardPublicKey: text("wireguard_public_key"),
+    wireguardIp: text("wireguard_ip"),
+    ipcEd25519PublicKey: text("ipc_ed25519_public_key"),
+    enrollmentStatus: text("enrollment_status")
+      .$type<"pending" | "enrolled" | "revoked">()
+      .notNull()
+      .default("enrolled"),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
+    nodePoolId: text("node_pool_id").references(() => nodePools.id, { onDelete: "set null" }),
+    sharedReadinessSnapshot: jsonb("shared_readiness_snapshot").$type<SharedReadinessReport | null>(),
+    sharedReadinessCheckedAt: timestamp("shared_readiness_checked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_hosts_status_mode").on(t.status, t.hostingMode),
+    index("idx_hosts_node_pool_id")
+      .on(t.nodePoolId)
+      .where(sql`${t.nodePoolId} IS NOT NULL`),
+    uniqueIndex("uq_hosts_cluster_wireguard_ip")
+      .on(t.clusterId, t.wireguardIp)
+      .where(sql`${t.wireguardIp} IS NOT NULL`),
+  ],
 );
 
 export const users = pgTable("users", {
@@ -925,6 +1034,8 @@ export const tlsCertificates = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    source: text("source").$type<TlsCertificateSource>().notNull().default("manual"),
+    autoRenew: boolean("auto_renew").notNull().default(false),
     createdForSiteId: text("created_for_site_id"),
     activeVersionId: text("active_version_id"),
     createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
@@ -1069,6 +1180,9 @@ export const operations = pgTable(
     requestedByUserId: text("requested_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    targetHostId: text("target_host_id").references(() => hosts.id, {
+      onDelete: "set null",
+    }),
     idempotencyKey: text("idempotency_key"),
     // sha-256 hex of the canonical request: the same Idempotency-Key with another payload is refused (0021).
     requestHash: text("request_hash"),
@@ -1086,6 +1200,7 @@ export const operations = pgTable(
     index("idx_operations_lock_key").on(t.lockKey),
     index("idx_operations_resource_submitted").on(t.resourceId, t.submittedAt),
     index("idx_operations_org_submitted").on(t.organizationId, t.submittedAt),
+    index("idx_operations_target_host").on(t.targetHostId).where(sql`${t.targetHostId} IS NOT NULL`),
   ],
 );
 
@@ -1120,8 +1235,14 @@ export const outboxEvents = pgTable(
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
+    targetHostId: text("target_host_id").references(() => hosts.id, {
+      onDelete: "set null",
+    }),
   },
-  (t) => [index("idx_outbox_events_status").on(t.status)],
+  (t) => [
+    index("idx_outbox_events_status").on(t.status),
+    index("idx_outbox_events_target_host").on(t.targetHostId).where(sql`${t.targetHostId} IS NOT NULL`),
+  ],
 );
 
 export const schemaMigrations = pgTable("schema_migrations", {
@@ -1729,5 +1850,111 @@ export const notificationDeliveries = pgTable(
   (t) => [
     index("idx_notification_deliveries_due").on(t.nextAttemptAt).where(sql`${t.status} = 'pending'`),
     index("idx_notification_deliveries_channel_created").on(t.channelId, t.createdAt),
+  ],
+);
+
+export const nodeEnrollments = pgTable("node_enrollments", {
+  id: text("id").primaryKey(),
+  clusterId: text("cluster_id")
+    .notNull()
+    .references(() => clusters.id, { onDelete: "cascade" }),
+  faultDomainId: text("fault_domain_id")
+    .notNull()
+    .references(() => faultDomains.id, { onDelete: "restrict" }),
+  label: text("label").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  intendedRoles: jsonb("intended_roles").$type<NodeRole[]>().notNull().default(["worker"]),
+  status: text("status").$type<NodeEnrollmentStatus>().notNull().default("pending"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedHostId: text("consumed_host_id").references(() => hosts.id, { onDelete: "set null" }),
+  createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+});
+
+export const controlPlaneLeases = pgTable("control_plane_leases", {
+  leaseKey: text("lease_key").primaryKey(),
+  holderId: text("holder_id").notNull(),
+  fencingToken: bigint("fencing_token", { mode: "number" }).notNull().default(1),
+  acquiredAt: timestamp("acquired_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authRateLimits = pgTable(
+  "auth_rate_limits",
+  {
+    bucketKey: text("bucket_key").primaryKey(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    hitCount: integer("hit_count").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_auth_rate_limits_updated_at").on(t.updatedAt)],
+);
+
+export const edgeTlsPublishState = pgTable("edge_tls_publish_state", {
+  hostId: text("host_id")
+    .primaryKey()
+    .references(() => hosts.id, { onDelete: "cascade" }),
+  desiredGeneration: integer("desired_generation").notNull().default(0),
+  confirmedGeneration: integer("confirmed_generation").notNull().default(0),
+  lastError: text("last_error"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const acmeChallenges = pgTable(
+  "acme_challenges",
+  {
+    token: text("token").primaryKey(),
+    domain: text("domain").notNull(),
+    keyAuthorization: text("key_authorization").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_acme_challenges_expires_at").on(t.expiresAt)],
+);
+
+export const acmeAccounts = pgTable("acme_accounts", {
+  id: text("id").primaryKey(),
+  directoryUrl: text("directory_url").notNull().unique(),
+  accountUrl: text("account_url").notNull(),
+  contactEmail: text("contact_email"),
+  keyCiphertextBase64: text("key_ciphertext_base64").notNull(),
+  keyIvBase64: text("key_iv_base64").notNull(),
+  keyAuthTagBase64: text("key_auth_tag_base64").notNull(),
+  keyVersion: integer("key_version").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const dnsFailoverRecords = pgTable(
+  "dns_failover_records",
+  {
+    id: text("id").primaryKey(),
+    clusterId: text("cluster_id")
+      .notNull()
+      .references(() => clusters.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    hostname: text("hostname").notNull(),
+    mode: text("mode").$type<DnsFailoverMode>().notNull().default("managed-multi-a"),
+    ttlSeconds: integer("ttl_seconds").notNull().default(30),
+    targetEdgeHostIds: jsonb("target_edge_host_ids").$type<string[]>().notNull().default([]),
+    activeIps: jsonb("active_ips").$type<string[]>().notNull().default([]),
+    providerRecordIds: jsonb("provider_record_ids")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    healthStatus: text("health_status").$type<DnsFailoverHealthStatus>().notNull().default("unknown"),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_dns_failover_records_cluster_hostname").on(t.clusterId, t.hostname),
+    index("idx_dns_failover_records_org").on(t.organizationId),
   ],
 );

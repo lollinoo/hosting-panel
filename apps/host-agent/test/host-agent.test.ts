@@ -656,6 +656,7 @@ describe("@hosting-panel/host-agent & Linux/systemd infrastructure (HCP-SPEC-003
         "/usr/bin/systemctl",
         "/usr/bin/journalctl",
         "/usr/bin/apt-get",
+        "/usr/bin/wg",
       ]);
     });
   });

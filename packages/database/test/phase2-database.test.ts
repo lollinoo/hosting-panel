@@ -99,6 +99,9 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0043_app_stack_component_unhealthy_since.sql",
       "0044_app_stack_backup_open_address.sql",
       "0045_panel_branding.sql",
+      "0046_multi_node_control_plane.sql",
+      "0047_node_pools_and_pool_allocations.sql",
+      "0048_edge_tls_and_dns_failover.sql",
     ]);
     await seedPhase1Dataset(client.db);
   });
@@ -155,6 +158,9 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0043_app_stack_component_unhealthy_since.sql",
       "0044_app_stack_backup_open_address.sql",
       "0045_panel_branding.sql",
+      "0046_multi_node_control_plane.sql",
+      "0047_node_pools_and_pool_allocations.sql",
+      "0048_edge_tls_and_dns_failover.sql",
     ]);
 
     const firstTimestamps = firstRows.map((r) => r.appliedAt.getTime());
@@ -207,6 +213,9 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0043_app_stack_component_unhealthy_since.sql",
       "0044_app_stack_backup_open_address.sql",
       "0045_panel_branding.sql",
+      "0046_multi_node_control_plane.sql",
+      "0047_node_pools_and_pool_allocations.sql",
+      "0048_edge_tls_and_dns_failover.sql",
     ]);
 
     const secondRows = await client.db.select().from(schemaMigrations);

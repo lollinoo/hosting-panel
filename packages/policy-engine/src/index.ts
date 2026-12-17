@@ -12,3 +12,5 @@ export * from "./app-template-validation.js";
 export * from "./app-template-platform.js";
 export * from "./app-template-compile.js";
 export * from "./compose-import.js";
+export * from "./node-pools.js";
+export * from "./scheduler.js";

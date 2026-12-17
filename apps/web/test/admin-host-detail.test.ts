@@ -97,13 +97,30 @@ const allocation = (id: string, status: string, over: Record<string, unknown> = 
   ...over,
 });
 
-type Served = { host?: Record<string, unknown>; backend?: string; telemetry?: unknown; daemons?: unknown[]; allocations?: unknown[] | null; telemetryFails?: boolean };
-const serve = ({ host: h = host(), backend = "linux-systemd", telemetry: tel = telemetry(), daemons = [], allocations = [], telemetryFails = false }: Served = {}) =>
+type Served = {
+  host?: Record<string, unknown>;
+  backend?: string;
+  telemetry?: unknown;
+  daemons?: unknown[];
+  allocations?: unknown[] | null;
+  clusters?: unknown[] | null;
+  telemetryFails?: boolean;
+};
+const serve = ({
+  host: h = host(),
+  backend = "linux-systemd",
+  telemetry: tel = telemetry(),
+  daemons = [],
+  allocations = [],
+  clusters = [{ id: "cluster_default", name: "Primary Cluster", slug: "default", wireguardCidr: "10.200.0.0/24", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }],
+  telemetryFails = false,
+}: Served = {}) =>
   fetchUpstream.mockImplementation(async (p: string) => {
     if (p === "v1/hosts/host_1") return ok(h);
     if (p === "v1/me") return ok({ platformCapabilities: { runtimeBackend: backend } });
     if (p === "v1/hosts/host_1/telemetry") return telemetryFails ? { ok: false, status: 504, data: null, error: null } : ok({ hostId: "host_1", runtimeBackend: backend, telemetry: tel, daemons });
     if (p === "v1/hosts/host_1/allocations") return allocations === null ? { ok: false, status: 500, data: null, error: null } : ok(allocations);
+    if (p === "v1/clusters") return clusters === null ? { ok: false, status: 500, data: null, error: null } : ok(clusters);
     return { ok: false, status: 404, data: null, error: null };
   });
 
@@ -375,12 +392,24 @@ describe("the overview's two panels", () => {
     }
   });
 
-  it("puts the identity and the reviews in the configuration panel as facts, the reviews as pills", async () => {
+  it("puts the identity, reviews and multi-node topology in the configuration panel as facts", async () => {
     serve();
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
       const config = sections(await page(m))[1]!;
-      expect(labels(config)).toEqual([t.uniqueId, t.ipv6, t.securityReview, t.sharedApproval]);
+      expect(labels(config)).toEqual([
+        t.uniqueId,
+        t.ipv6,
+        t.securityReview,
+        t.sharedApproval,
+        t.cluster,
+        t.faultDomain,
+        t.nodeRoles,
+        t.fencingEpoch,
+        t.transportMode,
+        t.wireguardIp,
+        t.outboundTunnel,
+      ]);
       expect(config).toContain(">host_1<");
       expect(config).toContain(t.notConfigured);
       expect(pills(config)).toEqual([
@@ -388,17 +417,71 @@ describe("the overview's two panels", () => {
         { tone: "idle", text: t.sharedDisabled },
       ]);
     }
-    serve({ host: host({ securityReviewed: false, ipv6Address: "2001:db8::1" }) });
-    const config = sections(await page())[1]!;
-    expect(pills(config)[0]).toEqual({ tone: "warn", text: en.admin.host.notVerified });
-    expect(config).toContain("2001:db8::1");
-    expect(config).not.toContain(en.admin.host.notConfigured);
+    serve({
+      host: host({
+        securityReviewed: false,
+        ipv6Address: "2001:db8::1",
+        clusterId: "cluster_default",
+        faultDomainId: "fd_se_mi",
+        faultDomainName: "ServerEasy Milan",
+        nodeRoles: ["worker", "edge"],
+        transportMode: "remote-outbound",
+        wireguardIp: "10.200.0.2",
+        fencingEpoch: 3,
+        tunnelConnected: true,
+      }),
+    });
+    for (const [, m] of LOCALES) {
+      const config = sections(await page(m))[1]!;
+      expect(config).toContain("Primary Cluster");
+      expect(config).toContain("ServerEasy Milan");
+      expect(config).toContain("10.200.0.2");
+      expect(config).toContain(">3<");
+      expect(config).toContain(m.admin.hosts.roles.worker);
+      expect(config).toContain(m.admin.hosts.roles.edge);
+      expect(config).toContain(m.admin.hosts.transports["remote-outbound"]);
+      expect(pills(config)).toContainEqual({ tone: "ok", text: m.admin.hosts.tunnel.connected });
+    }
+    serve({
+      host: host({
+        transportMode: "remote-outbound",
+        tunnelConnected: false,
+      }),
+    });
+    const disconnectedConfig = sections(await page())[1]!;
+    expect(pills(disconnectedConfig)).toContainEqual({ tone: "warn", text: en.admin.hosts.tunnel.disconnected });
+
+    serve({
+      host: host({
+        transportMode: "local-uds",
+        tunnelConnected: false,
+      }),
+    });
+    const localConfig = sections(await page())[1]!;
+    expect(pills(localConfig)).toContainEqual({ tone: "ok", text: en.admin.hosts.tunnel.local });
   });
 
   it("writes no label of a fact with a colon, in either language", () => {
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
-      for (const label of [t.kernel, t.uptime, t.docker, t.uniqueId, t.ipv6, t.securityReview, t.sharedApproval]) expect(label).not.toMatch(/:\s*$/);
+      for (const label of [
+        t.kernel,
+        t.uptime,
+        t.docker,
+        t.uniqueId,
+        t.ipv6,
+        t.securityReview,
+        t.sharedApproval,
+        t.cluster,
+        t.faultDomain,
+        t.nodeRoles,
+        t.fencingEpoch,
+        t.transportMode,
+        t.wireguardIp,
+        t.outboundTunnel,
+      ]) {
+        expect(label).not.toMatch(/:\s*$/);
+      }
     }
   });
 });
@@ -459,14 +542,16 @@ describe("the services tab", () => {
       const t = m.admin.host;
       const out = await tab("boundaries", m);
       const found = sections(out);
-      // The two services, then the three panels of the actions.
-      expect(found.length).toBe(5);
+      // The two services, shared readiness diagnostics, then the three panels of the actions.
+      expect(found.length).toBe(6);
       // The two services side by side at the recipe's grid gap, 20 px.
       expect(out).toContain('<div class="grid gap-5 md:grid-cols-2">');
       expect(found[0]).toContain(`>${t.executorTitle}</h2>`);
       expect(found[0]).toContain(t.executorBody);
       expect(found[1]).toContain(`>${t.agentTitle}</h2>`);
       expect(found[1]).toContain(t.agentBody);
+      expect(found[2]).toContain(`>${t.sharedReadiness.title}</h2>`);
+      expect(found[2]).toContain(t.sharedReadiness.checkButton);
       // The engine is named as the header names it, not as the code.
       const active = t.runtimeActive.replace("{backend}", t.backends["linux-systemd"]);
       expect(active).not.toContain("linux-systemd");
@@ -500,7 +585,7 @@ describe("the actions on the services tab", () => {
     serve();
     for (const [, m] of LOCALES) {
       const t = m.admin.actions;
-      const [, , gating = "", maintenance = "", security = ""] = sections(await tab("boundaries", m));
+      const [, , , gating = "", maintenance = "", security = ""] = sections(await tab("boundaries", m));
       expect(gating).toContain(`>${t.gatingTitle}</h2>`);
       expect(gating).toContain(t.gatingHint);
       expect(gating).toContain(t.gatingButton);

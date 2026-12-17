@@ -1,7 +1,10 @@
 import { redirect } from "next/navigation";
+import { EdgeTlsFleetStatusDtoSchema } from "@hosting-panel/contracts";
 import { CertificateInventory } from "@/components/admin/certificate-inventory";
 import { CertificatesCatalog } from "@/components/admin/certificates-catalog";
 import { DnsProviderForm } from "@/components/admin/dns-provider-form";
+import { EdgeDnsFailoverPanel } from "@/components/admin/edge-dns-failover-panel";
+import { EdgeTlsFleetPanel } from "@/components/admin/edge-tls-fleet-panel";
 import { TlsAlerts } from "@/components/admin/tls-alerts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
@@ -15,6 +18,9 @@ import {
   fetchServerAdminSites,
   fetchServerAdminTlsAlerts,
   fetchServerAdminTlsCertificates,
+  fetchServerClustersResult,
+  fetchServerDnsFailoverRecordsResult,
+  fetchServerEdgeTlsStatusResult,
   fetchServerMe,
 } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
@@ -69,6 +75,58 @@ async function InventorySection({ searchParams, csrfToken, m }: { searchParams: 
   );
 }
 
+/** Edge TLS fleet convergence and Two-Tier DNS failover panels; loads independently from the inventory. */
+async function EdgeSection({ csrfToken }: { csrfToken: string }) {
+  const [tlsRes, dnsRes, clustersRes, sitesList] = await Promise.all([
+    fetchServerEdgeTlsStatusResult(),
+    fetchServerDnsFailoverRecordsResult(),
+    fetchServerClustersResult(),
+    fetchServerAdminSites(),
+  ]);
+
+  const parsedTls = tlsRes.ok ? EdgeTlsFleetStatusDtoSchema.safeParse(tlsRes.data) : null;
+  const tlsStatus = parsedTls?.success ? parsedTls.data : null;
+  const tlsReadFailed = !tlsRes.ok || !parsedTls?.success;
+
+  const dnsRecords = dnsRes.ok && Array.isArray(dnsRes.data) ? dnsRes.data : [];
+  const dnsReadFailed = !dnsRes.ok || !Array.isArray(dnsRes.data);
+
+  const clusters = clustersRes.ok && Array.isArray(clustersRes.data) ? clustersRes.data : [];
+
+  const orgMap = new Map<string, string>();
+  if (Array.isArray(sitesList?.customers)) {
+    for (const c of sitesList.customers) {
+      if (c?.organizationId) orgMap.set(c.organizationId, c.name || c.organizationId);
+    }
+  }
+  if (Array.isArray(sitesList?.sites)) {
+    for (const s of sitesList.sites) {
+      if (s?.owner?.organizationId && !orgMap.has(s.owner.organizationId)) {
+        orgMap.set(s.owner.organizationId, s.owner.name || s.owner.organizationId);
+      }
+    }
+  }
+  const organizations = [...orgMap.entries()]
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const edgeNodes = (tlsStatus?.edges ?? []).map((e) => ({ hostId: e.hostId, hostname: e.hostname }));
+
+  return (
+    <>
+      <EdgeTlsFleetPanel csrfToken={csrfToken} initialStatus={tlsStatus} readFailed={tlsReadFailed} />
+      <EdgeDnsFailoverPanel
+        csrfToken={csrfToken}
+        initialRecords={dnsRecords}
+        initialClusters={clusters}
+        organizations={organizations}
+        edgeNodes={edgeNodes}
+        readFailed={dnsReadFailed}
+      />
+    </>
+  );
+}
+
 export default async function AdminCertificatesPage({ searchParams }: { searchParams?: Promise<SearchParams> } = {}) {
   const session = await getServerSession();
   if (!session) redirect("/login");
@@ -76,6 +134,7 @@ export default async function AdminCertificatesPage({ searchParams }: { searchPa
   const t = m.admin.certificates;
 
   const inventorySection = <InventorySection searchParams={sp} csrfToken={session.csrfToken} m={m} />;
+  const edgeSection = <EdgeSection csrfToken={session.csrfToken} />;
   const dnsProviderPanel = settings ? (
     <DnsProviderForm csrfToken={session.csrfToken} initial={settings} />
   ) : (
@@ -89,6 +148,7 @@ export default async function AdminCertificatesPage({ searchParams }: { searchPa
       <PageHeader title={t.title} subtitle={t.subtitle} />
       <CertificatesCatalog dnsSettings={settings}>{dnsProviderPanel}</CertificatesCatalog>
       {inventorySection}
+      {edgeSection}
     </div>
   );
 }

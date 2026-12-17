@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_STACK_BUSY_STATUSES,
   APP_STACK_ID_PATTERN,
@@ -46,6 +46,11 @@ import { reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { checkUserTotp, saveTotpStep } from "../auth/totp-secret.js";
 import { ControlPlaneError, extractClientIp, extractRawHeader, resolveRequestId } from "../common/control-plane.error.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { sanitizeContainerIdentifier } from "../runtime/service-spec.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -112,6 +117,7 @@ export class AdminTerminalService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   /** Opens a session on the site's container after the TOTP code. */
@@ -297,9 +303,15 @@ export class AdminTerminalService {
   /** Starts the unref'd sweep timer; null or 0 starts nothing. */
   public startBackgroundLoop(intervalMs: number | null): void {
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     this.#timer = setInterval(() => {
       if (this.#stopped) return;
-      void this.sweepOnce().catch(() => undefined);
+      void runWithLeaderIfEnabled(
+        this.leader,
+        "loop:admin-terminal",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.sweepOnce()),
+      ).catch(() => undefined);
     }, intervalMs);
     this.#timer.unref();
   }
