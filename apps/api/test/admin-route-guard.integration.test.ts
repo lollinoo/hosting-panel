@@ -28,7 +28,7 @@ const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
 const NODE_ADMIN_GUARDED =
-  /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$)|edge(\/|$)|certificates\/acme(\/|$)|ha(\/|$))/;
+  /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|nodes\/bootstrap-info(\/|$)|nodes\/provisioning(\/|$)|node-pools(\/|$)|edge(\/|$)|certificates\/acme(\/|$)|ha(\/|$))/;
 const isGuardedPath = (path: string): boolean => GUARDED.test(path) || NODE_ADMIN_GUARDED.test(path);
 // Open on purpose, each one checked in the report: health probes, the panel's name and accent (the sign-in pages show them
 // before anyone signs in), login, the two reset routes, worker enrollment completion, ACME HTTP-01 challenge, dev OIDC (404 when disabled).
@@ -40,6 +40,7 @@ const OPEN_ROUTES = [
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
   "POST /v1/nodes/enroll",
+  "GET /v1/nodes/bootstrap-script",
   "GET /.well-known/acme-challenge/:token",
   "GET /v1/dev/auth/personas",
   "POST /v1/dev/auth/token",
@@ -106,7 +107,8 @@ describe("every administrator route refuses a customer before it does anything",
       body: method === "GET" || method === "DELETE" ? undefined : JSON.stringify(body),
     });
     const raw = await res.text();
-    return { status: res.status, body: raw ? (JSON.parse(raw) as Json) : {} };
+    const isJson = (res.headers.get("content-type") ?? "").includes("application/json");
+    return { status: res.status, body: raw && isJson ? (JSON.parse(raw) as Json) : {} };
   }
 
   /** A user in the first customer's organisation (or in none: no role) that has written no audit row yet. */
@@ -232,6 +234,7 @@ describe("every administrator route refuses a customer before it does anything",
       linkId: `slnk_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
       channel: "webhook",
       enrollmentId: `enr_${randomUUID().replace(/-/g, "")}`,
+      jobId: `nprov_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
       poolId: "pool_default",
       nodeId: host!.id,
       requestId: `rpc_${randomUUID().replace(/-/g, "")}`,

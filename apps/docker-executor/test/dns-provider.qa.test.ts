@@ -210,11 +210,11 @@ describe("routes", () => {
     const panelFile = path.join(root, "dynamic", "hp-panel.yml");
     const resolvers = async () =>
       (await readFile(panelFile, "utf8")).match(/certResolver: \S+/g);
-    expect(await resolvers()).toEqual(["certResolver: le"]);
+    expect(await resolvers()).toEqual(["certResolver: le", "certResolver: le"]);
 
     const good = async () => ({ a: [PANEL.ipv4], aaaa: [] });
     expect(await manager.gatePanelCertificate(PANEL, good)).toBe(true);
-    expect(await resolvers()).toEqual(["certResolver: le"]);
+    expect(await resolvers()).toEqual(["certResolver: le", "certResolver: le"]);
     expect(await readFile(path.join(root, "static", "traefik.yml"), "utf8")).toContain("  le-dns:");
   });
 });

@@ -10,7 +10,7 @@ export const FIREWALL_SAFE_PORTS: Readonly<Record<FirewallPortName, number>> = O
 
 /** Static lines of infra/linux/nftables-dedicated.conf; a test compares the tcp dport numbers with the file. */
 export const FIREWALL_STATIC_RULES = [
-  { key: "ssh", ports: [22] }, { key: "web", ports: [80, 443] }, { key: "panel", ports: [3000] },
+  { key: "ssh", ports: [22] }, { key: "web", ports: [80, 443] }, { key: "panel", ports: [3000, 4000] },
   { key: "icmp", ports: [] }, { key: "replies", ports: [] },
 ] as const;
 
