@@ -73,6 +73,8 @@ tags:
     description: Centralized ACME v2 certificate issuance and per-Edge atomic TLS fleet convergence
   - name: Edge DNS Failover
     description: Two-tier Multi-A Edge DNS failover management and authoritative BIND/CoreDNS zone rendering
+  - name: HA Workloads
+    description: Managed HA services, workload HA tiers, tenant backup keys, and quorum anti-split-brain failover
   - name: Admin Backups
     description: Platform backup destinations (S3-compatible and local), backup policies, connectivity tests, and per-site backup status (server administrator only)
   - name: Admin Health
@@ -12658,7 +12660,357 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
-components:
+  /v1/organizations/{orgId}/managed-services:
+    get:
+      tags: [HA Workloads]
+      summary: List Managed Services owned by an organization
+      operationId: listManagedServices
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      responses:
+        "200":
+          description: Organization Managed Services list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ManagedServiceDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [HA Workloads]
+      summary: Provision an encrypted Managed Service for an organization
+      operationId: createManagedService
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateManagedServiceRequest"
+      responses:
+        "201":
+          description: Managed Service created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ManagedServiceDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/managed-services/{serviceId}/rotate-credentials:
+    post:
+      tags: [HA Workloads]
+      summary: Rotate encrypted credentials and increment fencing epoch on a Managed Service
+      operationId: rotateManagedServiceCredentials
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/ServiceIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Rotated Managed Service metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ManagedServiceDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/app-stacks/{stackId}/managed-services:
+    get:
+      tags: [HA Workloads]
+      summary: List Managed Service bindings attached to a workload
+      operationId: listWorkloadManagedServiceBindings
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: Workload Managed Service bindings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkloadManagedServiceBindingDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [HA Workloads]
+      summary: Bind an organization Managed Service to an application workload
+      operationId: bindManagedServiceToWorkload
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindManagedServiceRequest"
+      responses:
+        "201":
+          description: Managed Service bound to workload
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/WorkloadManagedServiceBindingDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/app-stacks/{stackId}/replicas:
+    get:
+      tags: [HA Workloads]
+      summary: List scheduled replicas for an application workload
+      operationId: listWorkloadReplicas
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: Scheduled workload replicas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkloadReplicaDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/app-stacks/{stackId}/ha:
+    put:
+      tags: [HA Workloads]
+      summary: Configure workload HA tier, backup target policy, and replica placement
+      operationId: configureWorkloadHa
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigureWorkloadHaRequest"
+      responses:
+        "200":
+          description: Configured workload HA state and scheduled replicas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ConfigureWorkloadHaResultDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/app-stacks/import-compose:
+    post:
+      tags: [HA Workloads]
+      summary: Validate and preview a custom Docker Compose file on a dedicated node pool
+      operationId: importTenantCompose
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TenantComposeImportRequest"
+      responses:
+        "200":
+          description: Validated Compose plan preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/TenantComposeImportPreviewDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/backup-key/ensure:
+    post:
+      tags: [HA Workloads]
+      summary: Ensure a per-tenant AES-256-GCM encrypted backup key exists and return metadata
+      operationId: ensureTenantBackupKey
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Tenant backup encryption key metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/TenantBackupKeyMetadataDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/ha/observer-reports:
+    post:
+      tags: [HA Workloads]
+      summary: Record a peer observer reachability report for quorum failure detection
+      operationId: recordHaObserverReport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordObserverReportRequest"
+      responses:
+        "200":
+          description: Recorded observer report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NodeObserverReportDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/ha/nodes/{hostId}/evaluate-failover:
+    post:
+      tags: [HA Workloads]
+      summary: Evaluate quorum offline status for a node and execute fencing and failover
+      operationId: evaluateHaNodeFailover
+      parameters:
+        - $ref: "#/components/parameters/HostIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvaluateNodeFailoverRequest"
+      responses:
+        "200":
+          description: Quorum failover evaluation and execution result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NodeFailoverDecisionDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
   securitySchemes:
     bearerAuth:
       type: http
@@ -21828,4 +22180,406 @@ components:
         clusterId:
           type: string
         zoneText:
+          type: string
+
+    ManagedServiceDto:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - organizationId
+        - clusterId
+        - nodePoolId
+        - kind
+        - name
+        - haTier
+        - status
+        - endpointHost
+        - endpointPort
+        - fencingEpoch
+        - credentialVersion
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        organizationId:
+          type: string
+        clusterId:
+          type: string
+        nodePoolId:
+          type: string
+          nullable: true
+        kind:
+          type: string
+          enum: [postgres-ha, mariadb-ha, s3-ha, valkey-ha]
+        name:
+          type: string
+        haTier:
+          type: string
+          enum: [single, warm-failover, active-active]
+        status:
+          type: string
+          enum: [provisioning, ready, degraded, stopped]
+        endpointHost:
+          type: string
+        endpointPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        fencingEpoch:
+          type: integer
+          minimum: 1
+        credentialVersion:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateManagedServiceRequest:
+      type: object
+      required: [clusterId, kind, name]
+      properties:
+        clusterId:
+          type: string
+        nodePoolId:
+          type: string
+        kind:
+          type: string
+          enum: [postgres-ha, mariadb-ha, s3-ha, valkey-ha]
+        name:
+          type: string
+          minLength: 2
+          maxLength: 63
+        haTier:
+          type: string
+          enum: [single, warm-failover, active-active]
+          default: warm-failover
+
+    WorkloadManagedServiceBindingDto:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - stackId
+        - managedServiceId
+        - managedServiceName
+        - managedServiceKind
+        - organizationId
+        - envPrefix
+        - credentialVersion
+        - createdAt
+      properties:
+        id:
+          type: string
+        stackId:
+          type: string
+        managedServiceId:
+          type: string
+        managedServiceName:
+          type: string
+        managedServiceKind:
+          type: string
+          enum: [postgres-ha, mariadb-ha, s3-ha, valkey-ha]
+        organizationId:
+          type: string
+        envPrefix:
+          type: string
+        credentialVersion:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+
+    BindManagedServiceRequest:
+      type: object
+      required: [managedServiceId, envPrefix]
+      properties:
+        managedServiceId:
+          type: string
+        envPrefix:
+          type: string
+
+    WorkloadReplicaDto:
+      type: object
+      required:
+        - id
+        - stackId
+        - organizationId
+        - hostId
+        - replicaIndex
+        - role
+        - status
+        - fencingEpoch
+        - wireguardIp
+        - publishedPort
+        - leaseExpiresAt
+        - lastSeenAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        stackId:
+          type: string
+        organizationId:
+          type: string
+        hostId:
+          type: string
+        hostname:
+          type: string
+        faultDomainId:
+          type: string
+          nullable: true
+        replicaIndex:
+          type: integer
+          minimum: 0
+        role:
+          type: string
+          enum: [primary, active, standby]
+        status:
+          type: string
+          enum: [provisioning, running, degraded, fenced, stopped]
+        fencingEpoch:
+          type: integer
+          minimum: 1
+        wireguardIp:
+          type: string
+          nullable: true
+        publishedPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          nullable: true
+        leaseExpiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastSeenAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ConfigureWorkloadHaRequest:
+      type: object
+      required: [haTier, desiredReplicas, nodePoolId]
+      properties:
+        haTier:
+          type: string
+          enum: [single, warm-failover, active-active]
+        desiredReplicas:
+          type: integer
+          minimum: 1
+          maximum: 32
+        nodePoolId:
+          type: string
+        usesLocalPosixStorage:
+          type: boolean
+          default: false
+        backupTargetId:
+          type: string
+        requireDistinctFaultDomains:
+          type: boolean
+          default: false
+
+    ConfigureWorkloadHaResultDto:
+      type: object
+      required: [stackId, haTier, desiredReplicas, fencingEpoch, nodePoolId, replicas]
+      properties:
+        stackId:
+          type: string
+        haTier:
+          type: string
+          enum: [single, warm-failover, active-active]
+        desiredReplicas:
+          type: integer
+          minimum: 1
+          maximum: 32
+        fencingEpoch:
+          type: integer
+          minimum: 1
+        nodePoolId:
+          type: string
+        replicas:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkloadReplicaDto"
+
+    TenantComposeImportRequest:
+      type: object
+      required: [nodePoolId, name, composeYaml]
+      properties:
+        nodePoolId:
+          type: string
+        name:
+          type: string
+          minLength: 2
+          maxLength: 63
+        composeYaml:
+          type: string
+          minLength: 1
+          maxLength: 65536
+
+    TenantComposeImportPreviewDto:
+      type: object
+      required: [accepted, nodePoolId, name, services, warnings]
+      properties:
+        accepted:
+          type: boolean
+        nodePoolId:
+          type: string
+        name:
+          type: string
+        services:
+          type: array
+          items:
+            type: object
+            required: [key, image, profile, expose, dependsOn, volumes, limits]
+            properties:
+              key:
+                type: string
+              image:
+                type: string
+              profile:
+                type: string
+                enum: [strict, standard]
+              expose:
+                type: array
+                items:
+                  type: integer
+              dependsOn:
+                type: array
+                items:
+                  type: string
+              volumes:
+                type: array
+                items:
+                  type: object
+                  required: [volumeKey, containerPath, readOnly]
+                  properties:
+                    volumeKey:
+                      type: string
+                    containerPath:
+                      type: string
+                    readOnly:
+                      type: boolean
+              limits:
+                type: object
+                required: [cpuMilli, memoryBytes]
+                properties:
+                  cpuMilli:
+                    type: integer
+                  memoryBytes:
+                    type: string
+        warnings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ComposeImportNote"
+
+    TenantBackupKeyMetadataDto:
+      type: object
+      additionalProperties: false
+      required: [organizationId, keyVersion, createdAt]
+      properties:
+        organizationId:
+          type: string
+        keyVersion:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+
+    RecordObserverReportRequest:
+      type: object
+      required: [targetHostId, observerHostId, observerFaultDomainId, observedStatus]
+      properties:
+        targetHostId:
+          type: string
+        observerHostId:
+          type: string
+        observerFaultDomainId:
+          type: string
+        observedStatus:
+          type: string
+          enum: [healthy, unreachable]
+        observedAt:
+          type: string
+          format: date-time
+
+    NodeObserverReportDto:
+      type: object
+      required: [targetHostId, observerHostId, observerFaultDomainId, observedStatus, firstObservedAt, lastObservedAt]
+      properties:
+        targetHostId:
+          type: string
+        observerHostId:
+          type: string
+        observerFaultDomainId:
+          type: string
+        observedStatus:
+          type: string
+          enum: [healthy, unreachable]
+        firstObservedAt:
+          type: string
+          format: date-time
+        lastObservedAt:
+          type: string
+          format: date-time
+
+    EvaluateNodeFailoverRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        graceWindowMs:
+          type: integer
+          minimum: 0
+          maximum: 3600000
+        now:
+          type: string
+          format: date-time
+
+    NodeFailoverDecisionDto:
+      type: object
+      required:
+        - targetHostId
+        - confirmedOffline
+        - distinctObserverFaultDomains
+        - graceWindowElapsed
+        - fencedWorkloads
+        - rotatedManagedServices
+        - promotedReplicas
+        - reason
+      properties:
+        targetHostId:
+          type: string
+        confirmedOffline:
+          type: boolean
+        distinctObserverFaultDomains:
+          type: integer
+          minimum: 0
+        graceWindowElapsed:
+          type: boolean
+        fencedWorkloads:
+          type: integer
+          minimum: 0
+        rotatedManagedServices:
+          type: integer
+          minimum: 0
+        promotedReplicas:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkloadReplicaDto"
+        reason:
           type: string

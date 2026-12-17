@@ -120,7 +120,12 @@ describe("support access tenancy over every organization route", () => {
       (a, b) => Number(a.method === "DELETE" && a.path.endsWith("/:siteId")) - Number(b.method === "DELETE" && b.path.endsWith("/:siteId")),
     );
     const out: Answer[] = [];
-    for (const r of ordered) {
+    for (let i = 0; i < ordered.length; i += 1) {
+      // A single walk now exceeds the 120 denied-rows-per-minute actor cap: clear the bucket every 100 routes so every refusal writes its audit row.
+      if (i > 0 && i % 100 === 0) {
+        (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
+      }
+      const r = ordered[i]!;
       const seen = await auditIds();
       // The lifecycle route takes its permission from the action, so it gets one.
       const body = r.path.endsWith("/lifecycle") ? { action: "restart" } : {};
