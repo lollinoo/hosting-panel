@@ -135,6 +135,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0043_app_stack_component_unhealthy_since.sql",
       "0044_app_stack_backup_open_address.sql",
       "0045_panel_branding.sql",
+      "0046_multi_node_control_plane.sql",
     ]);
 
     const after0008 = await db().execute(
