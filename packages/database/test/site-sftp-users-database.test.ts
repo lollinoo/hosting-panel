@@ -138,6 +138,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0046_multi_node_control_plane.sql",
       "0047_node_pools_and_pool_allocations.sql",
       "0048_edge_tls_and_dns_failover.sql",
+      "0049_ha_workloads_managed_services_fencing.sql",
     ]);
 
     const after0008 = await db().execute(

@@ -54,11 +54,14 @@ import type {
   ErrorCode,
   FirewallFamily,
   GrantEffect,
+  HaTier,
   HostAllocationStatus,
   HeartbeatRowComponent,
   HostDaemonStatus,
   HostStatus,
   HostingMode,
+  ManagedServiceKind,
+  ManagedServiceStatus,
   NodeEnrollmentStatus,
   NodePoolStatus,
   NodeRole,
@@ -69,6 +72,7 @@ import type {
   NotificationGroup,
   NotificationLocale,
   NotificationProblem,
+  ObserverHostStatus,
   OperationKind,
   OperationResourceType,
   OperationStatus,
@@ -93,6 +97,8 @@ import type {
   TlsKeyType,
   TlsVersionProblem,
   TlsVersionStatus,
+  WorkloadReplicaRole,
+  WorkloadReplicaStatus,
 } from "@hosting-panel/contracts";
 
 export const platformInstallations = pgTable("platform_installations", {
@@ -533,6 +539,11 @@ export const appStacks = pgTable(
     appliedRoutesHash: text("applied_routes_hash"),
     // 0026 (ADR-0037): the addresses and options the routes of applied_routes_hash were published from; NULL = not known.
     appliedAddressesHash: text("applied_addresses_hash"),
+    haTier: text("ha_tier").$type<HaTier>().notNull().default("single"),
+    desiredReplicas: integer("desired_replicas").notNull().default(1),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    nodePoolId: text("node_pool_id").references(() => nodePools.id, { onDelete: "set null" }),
+    poolAllocationId: text("pool_allocation_id").references(() => poolAllocations.id, { onDelete: "set null" }),
     idempotencyKey: text("idempotency_key"),
     requestHash: text("request_hash"),
     createdBy: text("created_by"),
@@ -1476,6 +1487,7 @@ export const backupTargets = pgTable(
     lastTestTotalBytes: bigint("last_test_total_bytes", { mode: "number" }),
     localRoot: text("local_root"),
     initializedAt: timestamp("initialized_at", { withTimezone: true }),
+    faultDomainId: text("fault_domain_id").references(() => faultDomains.id, { onDelete: "set null" }),
     createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
     updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1957,4 +1969,119 @@ export const dnsFailoverRecords = pgTable(
     unique("uq_dns_failover_records_cluster_hostname").on(t.clusterId, t.hostname),
     index("idx_dns_failover_records_org").on(t.organizationId),
   ],
+);
+
+export const workloadReplicas = pgTable(
+  "workload_replicas",
+  {
+    id: text("id").primaryKey(),
+    stackId: text("stack_id")
+      .notNull()
+      .references(() => appStacks.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    hostId: text("host_id")
+      .notNull()
+      .references(() => hosts.id, { onDelete: "restrict" }),
+    replicaIndex: integer("replica_index").notNull(),
+    role: text("role").$type<WorkloadReplicaRole>().notNull().default("active"),
+    status: text("status").$type<WorkloadReplicaStatus>().notNull().default("provisioning"),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    wireguardIp: text("wireguard_ip"),
+    publishedPort: integer("published_port"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_workload_replicas_stack_index").on(t.stackId, t.replicaIndex),
+    index("idx_workload_replicas_host_status").on(t.hostId, t.status),
+  ],
+);
+
+export const managedServices = pgTable(
+  "managed_services",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    clusterId: text("cluster_id")
+      .notNull()
+      .references(() => clusters.id, { onDelete: "cascade" }),
+    nodePoolId: text("node_pool_id").references(() => nodePools.id, { onDelete: "set null" }),
+    kind: text("kind").$type<ManagedServiceKind>().notNull(),
+    name: text("name").notNull(),
+    haTier: text("ha_tier").$type<HaTier>().notNull().default("warm-failover"),
+    status: text("status").$type<ManagedServiceStatus>().notNull().default("ready"),
+    endpointHost: text("endpoint_host").notNull(),
+    endpointPort: integer("endpoint_port").notNull(),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    credentialVersion: integer("credential_version").notNull().default(1),
+    credentialsCiphertextBase64: text("credentials_ciphertext_base64").notNull(),
+    credentialsIvBase64: text("credentials_iv_base64").notNull(),
+    credentialsAuthTagBase64: text("credentials_auth_tag_base64").notNull(),
+    credentialsKeyVersion: integer("credentials_key_version").notNull().default(1),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_managed_services_org_name").on(t.organizationId, t.name)],
+);
+
+export const workloadManagedServiceBindings = pgTable(
+  "workload_managed_service_bindings",
+  {
+    id: text("id").primaryKey(),
+    stackId: text("stack_id")
+      .notNull()
+      .references(() => appStacks.id, { onDelete: "cascade" }),
+    managedServiceId: text("managed_service_id")
+      .notNull()
+      .references(() => managedServices.id, { onDelete: "restrict" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    envPrefix: text("env_prefix").notNull(),
+    credentialVersion: integer("credential_version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_workload_managed_service_bindings_stack_svc").on(t.stackId, t.managedServiceId)],
+);
+
+export const nodeObserverReports = pgTable(
+  "node_observer_reports",
+  {
+    targetHostId: text("target_host_id")
+      .notNull()
+      .references(() => hosts.id, { onDelete: "cascade" }),
+    observerHostId: text("observer_host_id")
+      .notNull()
+      .references(() => hosts.id, { onDelete: "cascade" }),
+    observerFaultDomainId: text("observer_fault_domain_id")
+      .notNull()
+      .references(() => faultDomains.id, { onDelete: "cascade" }),
+    observedStatus: text("observed_status").$type<ObserverHostStatus>().notNull(),
+    firstObservedAt: timestamp("first_observed_at", { withTimezone: true }).notNull().defaultNow(),
+    lastObservedAt: timestamp("last_observed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.targetHostId, t.observerHostId] })],
+);
+
+export const tenantBackupKeys = pgTable(
+  "tenant_backup_keys",
+  {
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    keyVersion: integer("key_version").notNull().default(1),
+    ciphertextBase64: text("ciphertext_base64").notNull(),
+    ivBase64: text("iv_base64").notNull(),
+    authTagBase64: text("auth_tag_base64").notNull(),
+    masterKeyVersion: integer("master_key_version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.organizationId, t.keyVersion] })],
 );

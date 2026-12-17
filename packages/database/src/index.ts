@@ -51,3 +51,4 @@ export * from "./admin-terminal-repository.js";
 export * from "./nodes-repository.js";
 export * from "./pools-repository.js";
 export * from "./edge-tls-dns-repository.js";
+export * from "./ha-workloads-repository.js";
