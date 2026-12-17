@@ -46,6 +46,8 @@ import type {
   CertChallenge,
   CertProblem,
   CertStatus,
+  DnsFailoverHealthStatus,
+  DnsFailoverMode,
   DnsProvider,
   DnsStatus,
   DomainStatus,
@@ -87,6 +89,7 @@ import type {
   SiteTypeKey,
   TerminalEndReason,
   TlsCertMode,
+  TlsCertificateSource,
   TlsKeyType,
   TlsVersionProblem,
   TlsVersionStatus,
@@ -1031,6 +1034,8 @@ export const tlsCertificates = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    source: text("source").$type<TlsCertificateSource>().notNull().default("manual"),
+    autoRenew: boolean("auto_renew").notNull().default(false),
     createdForSiteId: text("created_for_site_id"),
     activeVersionId: text("active_version_id"),
     createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
@@ -1886,4 +1891,70 @@ export const authRateLimits = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("idx_auth_rate_limits_updated_at").on(t.updatedAt)],
+);
+
+export const edgeTlsPublishState = pgTable("edge_tls_publish_state", {
+  hostId: text("host_id")
+    .primaryKey()
+    .references(() => hosts.id, { onDelete: "cascade" }),
+  desiredGeneration: integer("desired_generation").notNull().default(0),
+  confirmedGeneration: integer("confirmed_generation").notNull().default(0),
+  lastError: text("last_error"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const acmeChallenges = pgTable(
+  "acme_challenges",
+  {
+    token: text("token").primaryKey(),
+    domain: text("domain").notNull(),
+    keyAuthorization: text("key_authorization").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_acme_challenges_expires_at").on(t.expiresAt)],
+);
+
+export const acmeAccounts = pgTable("acme_accounts", {
+  id: text("id").primaryKey(),
+  directoryUrl: text("directory_url").notNull().unique(),
+  accountUrl: text("account_url").notNull(),
+  contactEmail: text("contact_email"),
+  keyCiphertextBase64: text("key_ciphertext_base64").notNull(),
+  keyIvBase64: text("key_iv_base64").notNull(),
+  keyAuthTagBase64: text("key_auth_tag_base64").notNull(),
+  keyVersion: integer("key_version").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const dnsFailoverRecords = pgTable(
+  "dns_failover_records",
+  {
+    id: text("id").primaryKey(),
+    clusterId: text("cluster_id")
+      .notNull()
+      .references(() => clusters.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    hostname: text("hostname").notNull(),
+    mode: text("mode").$type<DnsFailoverMode>().notNull().default("managed-multi-a"),
+    ttlSeconds: integer("ttl_seconds").notNull().default(30),
+    targetEdgeHostIds: jsonb("target_edge_host_ids").$type<string[]>().notNull().default([]),
+    activeIps: jsonb("active_ips").$type<string[]>().notNull().default([]),
+    providerRecordIds: jsonb("provider_record_ids")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    healthStatus: text("health_status").$type<DnsFailoverHealthStatus>().notNull().default("unknown"),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_dns_failover_records_cluster_hostname").on(t.clusterId, t.hostname),
+    index("idx_dns_failover_records_org").on(t.organizationId),
+  ],
 );

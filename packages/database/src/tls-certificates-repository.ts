@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   ErrorCode,
+  TlsCertificateSource,
   TlsKeyType,
   TlsVersionProblem,
   TlsVersionStatus,
@@ -89,6 +90,8 @@ export interface TlsCertificateRecord {
   readonly id: string;
   readonly organizationId: string;
   readonly name: string;
+  readonly source: TlsCertificateSource;
+  readonly autoRenew: boolean;
   readonly createdForSiteId: string | null;
   readonly activeVersionId: string | null;
   readonly createdByUserId: string | null;
@@ -270,6 +273,8 @@ async function insertVersionRow(tx: DatabaseExecutor, i: VersionRowInput): Promi
 export interface InsertTlsCertificateWithVersionInput {
   readonly organizationId: string;
   readonly name: string;
+  readonly source?: TlsCertificateSource;
+  readonly autoRenew?: boolean;
   readonly createdForSiteId: string | null;
   readonly createdByUserId: string | null;
   readonly version: NewTlsVersion;
@@ -300,6 +305,8 @@ export async function insertTlsCertificateWithVersion(
         id: certificateId,
         organizationId: i.organizationId,
         name: i.name,
+        ...(i.source === undefined ? {} : { source: i.source }),
+        ...(i.autoRenew === undefined ? {} : { autoRenew: i.autoRenew }),
         createdForSiteId: i.createdForSiteId,
         createdByUserId: i.createdByUserId,
       });
