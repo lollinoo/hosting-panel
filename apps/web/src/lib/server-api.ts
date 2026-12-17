@@ -65,6 +65,10 @@ import type {
   AppStackBackupsDto,
   AppStackLinksDto,
   AppStackTasksDto,
+  ClusterDto,
+  FaultDomainDto,
+  NodeEnrollmentDto,
+  NodePoolDto,
 } from "@hosting-panel/contracts";
 
 export interface HostTelemetryOverviewDto {
@@ -164,6 +168,38 @@ export async function fetchServerHosts(): Promise<HostDto[] | null> {
 /** The result, not null: the host page tells a missing host (404) from a read that failed. */
 export async function fetchServerHost(hostId: string): Promise<ServerResult<HostDto>> {
   return serverGet<HostDto>(`v1/hosts/${hostId}`);
+}
+
+export async function fetchServerClustersResult(): Promise<ServerResult<ClusterDto[]>> {
+  return serverGet<ClusterDto[]>("v1/clusters");
+}
+
+export async function fetchServerClusters(): Promise<ClusterDto[] | null> {
+  return orNull(await fetchServerClustersResult());
+}
+
+export async function fetchServerFaultDomainsResult(): Promise<ServerResult<FaultDomainDto[]>> {
+  return serverGet<FaultDomainDto[]>("v1/fault-domains");
+}
+
+export async function fetchServerFaultDomains(): Promise<FaultDomainDto[] | null> {
+  return orNull(await fetchServerFaultDomainsResult());
+}
+
+export async function fetchServerNodeEnrollmentsResult(): Promise<ServerResult<NodeEnrollmentDto[]>> {
+  return serverGet<NodeEnrollmentDto[]>("v1/nodes/enrollments");
+}
+
+export async function fetchServerNodeEnrollments(): Promise<NodeEnrollmentDto[] | null> {
+  return orNull(await fetchServerNodeEnrollmentsResult());
+}
+
+export async function fetchServerNodePoolsResult(): Promise<ServerResult<NodePoolDto[]>> {
+  return serverGet<NodePoolDto[]>("v1/node-pools");
+}
+
+export async function fetchServerNodePools(): Promise<NodePoolDto[]> {
+  return orEmpty(await fetchServerNodePoolsResult());
 }
 
 /** null = the read failed: an empty list is a list that was read and has no allocation. */

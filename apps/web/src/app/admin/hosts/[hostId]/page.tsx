@@ -6,15 +6,26 @@ import { PageLoadError } from "@/components/shared/page-notice";
 import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
-import { allocationStatusView, daemonStatusView, hostModeLabel, hostStatusView, runtimeBackendLabel } from "@/lib/host-status";
+import {
+  allocationStatusView,
+  daemonStatusView,
+  hostModeLabel,
+  hostStatusView,
+  hostTransportLabel,
+  nodeRoleLabel,
+  runtimeBackendLabel,
+  tunnelStatusView,
+} from "@/lib/host-status";
 import { pageTitle } from "@/lib/page-title";
 import {
+  fetchServerClusters,
   fetchServerMe,
   fetchServerHost,
   fetchServerHostAllocations,
   fetchServerHostTelemetry,
 } from "@/lib/server-api";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
+import { SharedReadinessPanel } from "@/components/admin/shared-readiness-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { Facts, type Fact } from "@/components/ui/facts";
@@ -85,10 +96,11 @@ export default async function AdminHostDetailPage({
   }
   const host = hostRead.data;
 
-  const [me, allocations, telemetryOverview] = await Promise.all([
+  const [me, allocations, telemetryOverview, clusters] = await Promise.all([
     fetchServerMe(),
     fetchServerHostAllocations(hostId),
     fetchServerHostTelemetry(hostId),
+    host.clusterId ? fetchServerClusters() : Promise.resolve(null),
   ]);
 
   // Both reads failing leaves the backend unknown: that is a failed read, not a disabled runtime.
@@ -160,6 +172,15 @@ export default async function AdminHostDetailPage({
   const runtimeLine = isRuntimeEnabled ? format(t.runtimeActive, { backend: backendLabel }) : t.runtimePlanned;
   const runtimeTone = isRuntimeEnabled ? "ok" : "idle";
   const allocationWords = { statuses: t.allocStatuses, unknown: m.admin.hosts.unknown };
+  const clusterName = host.clusterId
+    ? (clusters?.find((c) => c.id === host.clusterId)?.name ?? host.clusterId)
+    : null;
+  const faultDomainDisplay = host.faultDomainName ?? host.faultDomainId ?? null;
+  const tunnelView = tunnelStatusView(
+    { ...m.admin.hosts.tunnel, unknown: m.admin.hosts.unknown },
+    host.transportMode,
+    host.tunnelConnected,
+  );
 
   return (
     <div className="space-y-6">
@@ -238,6 +259,88 @@ export default async function AdminHostDetailPage({
                 { label: t.sharedApproval, value: <StatusPill tone="idle">{t.sharedDisabled}</StatusPill> },
               ]}
             />
+            <div className="border-t">
+              <Facts
+                items={[
+                  {
+                    label: t.cluster,
+                    value: clusterName ? (
+                      clusterName === host.clusterId ? (
+                        <span className={`${CODE} break-all`}>{clusterName}</span>
+                      ) : (
+                        clusterName
+                      )
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                  {
+                    label: t.faultDomain,
+                    value: faultDomainDisplay ? (
+                      host.faultDomainName ? (
+                        faultDomainDisplay
+                      ) : (
+                        <span className={`${CODE} break-all`}>{faultDomainDisplay}</span>
+                      )
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                  {
+                    label: t.nodeRoles,
+                    value:
+                      host.nodeRoles && host.nodeRoles.length > 0 ? (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {host.nodeRoles.map((role) => (
+                            <Tag key={role}>{nodeRoleLabel(m.admin.hosts, role)}</Tag>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                      ),
+                  },
+                  {
+                    label: t.fencingEpoch,
+                    value:
+                      host.fencingEpoch !== undefined ? (
+                        <span className={CODE}>{host.fencingEpoch}</span>
+                      ) : (
+                        <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                      ),
+                  },
+                ]}
+              />
+            </div>
+            <div className="border-t">
+              <Facts
+                items={[
+                  {
+                    label: t.transportMode,
+                    value: host.transportMode ? (
+                      hostTransportLabel(m.admin.hosts, host.transportMode)
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                  {
+                    label: t.wireguardIp,
+                    value: host.wireguardIp ? (
+                      <span className={`${CODE} break-all`}>{host.wireguardIp}</span>
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                  {
+                    label: t.outboundTunnel,
+                    value: tunnelView ? (
+                      <StatusPill tone={tunnelView.tone}>{tunnelView.label}</StatusPill>
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                ]}
+              />
+            </div>
           </Panel>
         </TabsContent>
 
@@ -306,6 +409,13 @@ export default async function AdminHostDetailPage({
               ))}
             </div>
           )}
+
+          <SharedReadinessPanel
+            hostId={host.id}
+            initialNodePoolId={host.nodePoolId}
+            initialReport={host.sharedReadiness}
+            initialCheckedAt={host.sharedReadinessCheckedAt}
+          />
 
           <HostDetailActions hostId={host.id} csrfToken={session?.csrfToken} />
         </TabsContent>

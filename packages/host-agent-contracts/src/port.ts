@@ -1,4 +1,5 @@
-import type { HostDiskPath } from "@hosting-panel/contracts";
+import type { HostDiskPath, SharedReadinessReport } from "@hosting-panel/contracts";
+export type { SharedReadinessReport } from "@hosting-panel/contracts";
 import type { ApprovedHostMaintenanceCommand } from "./maintenance.js";
 import type { ApprovedHostSecurityCommand } from "./security.js";
 import type {
@@ -64,4 +65,5 @@ export interface HostAgentPort {
   readOsPackages(): Promise<HostOsPackages>;
   requestHostJob(job: HostJob): Promise<HostJobState>;
   readHostJob(job: HostJob): Promise<HostJobState>;
+  getSharedReadiness?(): Promise<SharedReadinessReport>;
 }

@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Inject,
+  Optional,
   Param,
   Patch,
   Post,
@@ -16,6 +17,7 @@ import {
   HostMaintenanceInputSchema,
   HostSecurityInputSchema,
   PLATFORM_OPS_ORG_ID,
+  SharedReadinessReportSchema,
   UpdateHostModeInputSchema,
   type AsyncAcceptedEnvelope,
   type HostAllocationDto,
@@ -25,6 +27,7 @@ import {
   type OperationDto,
   type ReadMeta,
   type RuntimeBackend,
+  type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
   allocateHostTransactional,
@@ -33,6 +36,7 @@ import {
   desc,
   enqueueOperationTransactional,
   eq,
+  faultDomains,
   hostAllocations,
   hosts,
   inArray,
@@ -62,6 +66,7 @@ import {
   resolveRequestId,
 } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -83,7 +88,19 @@ function toIsoString(date: Date | string | null | undefined): string {
   return date instanceof Date ? date.toISOString() : String(date);
 }
 
-function mapHostToDto(host: typeof hosts.$inferSelect): HostDto {
+export function parseSharedReadinessSnapshot(raw: unknown): SharedReadinessReport | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const parsed = SharedReadinessReportSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function mapHostToDto(
+  host: typeof hosts.$inferSelect,
+  faultDomainName: string | null = null,
+  tunnelConnected: boolean = false,
+): HostDto {
   return {
     id: host.id,
     name: host.name,
@@ -100,6 +117,20 @@ function mapHostToDto(host: typeof hosts.$inferSelect): HostDto {
     metadata: (host.metadata ?? {}) as Record<string, unknown>,
     createdAt: toIsoString(host.createdAt),
     updatedAt: toIsoString(host.updatedAt),
+    ...(host.clusterId ? { clusterId: host.clusterId } : {}),
+    ...(host.faultDomainId ? { faultDomainId: host.faultDomainId } : {}),
+    faultDomainName,
+    nodeRoles: [...host.nodeRoles],
+    transportMode: host.transportMode,
+    wireguardIp: host.wireguardIp ?? null,
+    enrollmentStatus: host.enrollmentStatus,
+    fencingEpoch: Number(host.fencingEpoch),
+    tunnelConnected,
+    nodePoolId: host.nodePoolId ?? null,
+    sharedReadiness: parseSharedReadinessSnapshot(host.sharedReadinessSnapshot),
+    sharedReadinessCheckedAt: host.sharedReadinessCheckedAt
+      ? toIsoString(host.sharedReadinessCheckedAt)
+      : null,
   };
 }
 
@@ -179,6 +210,7 @@ export class HostsController {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(AuthzContextService) private readonly authzService: AuthzContextService,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   @Get("hosts")
@@ -195,11 +227,21 @@ export class HostsController {
 
     const pagination = parsePaginationQuery(rawQuery);
     const rows = await this.dbClient.db
-      .select()
+      .select({
+        host: hosts,
+        faultDomainName: faultDomains.name,
+      })
       .from(hosts)
+      .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
       .orderBy(asc(hosts.name));
 
-    const dtoList = rows.map(mapHostToDto);
+    const dtoList = rows.map((row) =>
+      mapHostToDto(
+        row.host,
+        row.faultDomainName ?? null,
+        this.nodeRouter?.isTunnelConnected(row.host.id) ?? false,
+      ),
+    );
     const paginated = paginateItems(dtoList, pagination);
 
     return {
@@ -222,17 +264,27 @@ export class HostsController {
     const auth = await this.authzService.authenticateRequest(req);
     await this.authzService.requirePlatformPermission(auth, req, "host.read", "host", hostId);
 
-    const [host] = await this.dbClient.db
-      .select()
+    const [row] = await this.dbClient.db
+      .select({
+        host: hosts,
+        faultDomainName: faultDomains.name,
+      })
       .from(hosts)
+      .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
       .where(eq(hosts.id, hostId))
       .limit(1);
 
-    if (!host) {
+    if (!row) {
       throw new ControlPlaneError("NOT_FOUND", `Host '${hostId}' not found.`);
     }
 
-    return { data: mapHostToDto(host) };
+    return {
+      data: mapHostToDto(
+        row.host,
+        row.faultDomainName ?? null,
+        this.nodeRouter?.isTunnelConnected(row.host.id) ?? false,
+      ),
+    };
   }
 
   @Get("hosts/:hostId/telemetry")
@@ -272,9 +324,13 @@ export class HostsController {
       executorDaemon?.status === "online" &&
       executorDaemon.telemetrySnapshot["dockerEngineReachable"] !== false;
 
+    const hostAgent = this.nodeRouter
+      ? await this.nodeRouter.getHostAgentForHost(hostId).catch(() => null)
+      : this.hostAgent;
+
     // The page keeps its heartbeats when the host agent cannot be read, whatever the reason.
-    const rawTelemetry = this.hostAgent.isRuntimeAvailable
-      ? await this.hostAgent.getHostTelemetry(hostId).catch(() => null)
+    const rawTelemetry = hostAgent?.isRuntimeAvailable
+      ? await hostAgent.getHostTelemetry(hostId).catch(() => null)
       : null;
 
     const telemetry: HostTelemetryDto | null = rawTelemetry
@@ -321,15 +377,20 @@ export class HostsController {
 
     const body = UpdateHostModeInputSchema.parse(rawBody ?? {});
 
-    const [host] = await this.dbClient.db
-      .select()
+    const [row] = await this.dbClient.db
+      .select({
+        host: hosts,
+        faultDomainName: faultDomains.name,
+      })
       .from(hosts)
+      .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
       .where(eq(hosts.id, hostId))
       .limit(1);
 
-    if (!host) {
+    if (!row) {
       throw new ControlPlaneError("NOT_FOUND", `Host '${hostId}' not found.`);
     }
+    const host = row.host;
 
     const transition = evaluateHostModeTransition(
       host.hostingMode,
@@ -379,7 +440,13 @@ export class HostsController {
       },
     });
 
-    return { data: mapHostToDto(updatedHost) };
+    return {
+      data: mapHostToDto(
+        updatedHost,
+        row.faultDomainName ?? null,
+        this.nodeRouter?.isTunnelConnected(updatedHost.id) ?? false,
+      ),
+    };
   }
 
   @Post("hosts/:hostId/maintenance")
@@ -425,13 +492,24 @@ export class HostsController {
       );
     }
 
-    if (!this.hostAgent.isRuntimeAvailable) {
+    const hostAgent = this.nodeRouter
+      ? await this.nodeRouter.getHostAgentForHost(hostId)
+      : this.hostAgent;
+
+    if (!hostAgent.isRuntimeAvailable) {
+      if (host.transportMode === "remote-outbound") {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          `Outbound tunnel for host '${hostId}' (host-agent) is offline.`,
+          { retryable: true },
+        );
+      }
       const command = createApprovedHostMaintenanceCommand({
         hostId,
         action: body.action,
         reason: body.reason,
       });
-      await this.hostAgent.executeMaintenance(command);
+      await hostAgent.executeMaintenance(command);
       throw new ControlPlaneError(
         "NOT_SUPPORTED",
         "Host agent runtime execution is disabled in Phase 1",
@@ -505,7 +583,18 @@ export class HostsController {
       throw new ControlPlaneError("NOT_FOUND", `Host '${hostId}' not found.`);
     }
 
-    if (!this.hostAgent.isRuntimeAvailable) {
+    const hostAgent = this.nodeRouter
+      ? await this.nodeRouter.getHostAgentForHost(hostId)
+      : this.hostAgent;
+
+    if (!hostAgent.isRuntimeAvailable) {
+      if (host.transportMode === "remote-outbound") {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          `Outbound tunnel for host '${hostId}' (host-agent) is offline.`,
+          { retryable: true },
+        );
+      }
       throw new ControlPlaneError(
         "NOT_SUPPORTED",
         "Host agent runtime execution is disabled in Phase 1 (HCP-SPEC-002 §1.3 & ADR-006)",
@@ -819,6 +908,7 @@ export class HostsController {
         kind: input.kind,
         resourceType: "host",
         resourceId: input.hostId,
+        targetHostId: input.hostId,
         requestedByUserId: auth.user.id,
         idempotencyKey: input.idempotencyKey,
         requestHash: input.requestHash,

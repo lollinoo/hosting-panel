@@ -7,6 +7,12 @@ import { buildImmutableStackRevision } from "@hosting-panel/hosting-domain";
 import { randomBytes, scrypt } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { HostingPanelDatabase } from "./client.js";
+import {
+  DEFAULT_CLUSTER_ID,
+  DEFAULT_FAULT_DOMAIN_ID,
+  ensureDefaultClusterAndFaultDomain,
+} from "./nodes-repository.js";
+import { DEFAULT_NODE_POOL_ID, ensureDefaultNodePool } from "./pools-repository.js";
 import { encryptSecretAesGcm } from "./secrets-crypto.js";
 import {
   auditEvents,
@@ -362,7 +368,9 @@ export async function seedPhase1Dataset(
     ])
     .onConflictDoNothing();
 
-  // 7. Demo Hosts
+  // 7. Default Cluster, Fault Domain & Node Pool + Demo Hosts
+  await ensureDefaultClusterAndFaultDomain(db);
+  await ensureDefaultNodePool(db);
   await db
     .insert(hosts)
     .values([
@@ -379,6 +387,9 @@ export async function seedPhase1Dataset(
         totalStorageBytes: "107374182400", // 100GB
         securityReviewed: true,
         sharedApproved: false,
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
       },
       {
         id: DEMO_IDS.hosts.beta,
@@ -393,6 +404,9 @@ export async function seedPhase1Dataset(
         totalStorageBytes: "107374182400",
         securityReviewed: true,
         sharedApproved: false,
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
       },
       {
         id: DEMO_IDS.hosts.gamma,
@@ -407,6 +421,9 @@ export async function seedPhase1Dataset(
         totalStorageBytes: "53687091200",
         securityReviewed: true,
         sharedApproved: false,
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
       },
       {
         id: DEMO_IDS.hosts.free,
@@ -421,6 +438,9 @@ export async function seedPhase1Dataset(
         totalStorageBytes: "107374182400",
         securityReviewed: true,
         sharedApproved: false,
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
       },
       {
         id: DEMO_IDS.hosts.maint,
@@ -435,6 +455,9 @@ export async function seedPhase1Dataset(
         totalStorageBytes: "53687091200",
         securityReviewed: false,
         sharedApproved: false,
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
       },
     ])
     .onConflictDoNothing();

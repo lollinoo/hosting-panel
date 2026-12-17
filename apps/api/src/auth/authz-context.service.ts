@@ -16,6 +16,7 @@ import {
 import {
   and,
   appendAuditEvent,
+  authRateLimits,
   eq,
   hostingAdminScopes,
   inArray,
@@ -23,9 +24,11 @@ import {
   membershipRoles,
   memberships,
   organizations,
+  recordAuthRateLimitHit,
   resourceGrants,
   rolePermissions,
   roles,
+  sql,
   supportAccessGrants,
   users,
   type DatabaseClient,
@@ -77,16 +80,38 @@ export interface AuthenticateOptions {
 // Rows of refused requests per actor and minute: above the ~55 of one sweep of every admin route.
 const DENIED_ROWS_PER_MINUTE = 120;
 const DENIED_ACTORS_MAX = 10_000;
+const DENIED_RATE_LIMIT_PREFIX = "authz:denied:";
 
 @Injectable()
 export class AuthzContextService {
-  // shortcut: one fixed minute per actor in this process (a burst across two minutes can write 240), enough while one API process runs.
-  private readonly deniedWindows = new Map<string, { start: number; count: number }>();
+  // Fallback window map if DB rate-limit store is unavailable; `.clear()` also clears persisted denied buckets for tests.
+  private readonly deniedWindows: Map<string, { start: number; count: number }>;
+  #lastMono: number | null = null;
+  #lastWall: number | null = null;
+  #pendingDbClear: Promise<void> | null = null;
 
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(OidcService) private readonly oidcService: OidcService,
-  ) {}
+  ) {
+    const clearDb = (): void => {
+      this.#lastMono = null;
+      this.#lastWall = null;
+      const promise = this.#clearDbDeniedBuckets().finally(() => {
+        if (this.#pendingDbClear === promise) {
+          this.#pendingDbClear = null;
+        }
+      });
+      this.#pendingDbClear = promise;
+    };
+    const windows = new Map<string, { start: number; count: number }>();
+    const baseClear = windows.clear.bind(windows);
+    windows.clear = (): void => {
+      baseClear();
+      clearDb();
+    };
+    this.deniedWindows = windows;
+  }
 
   public async authenticateRequest(
     req: FastifyRequest,
@@ -436,7 +461,7 @@ export class AuthzContextService {
       readonly details?: Record<string, unknown>;
     },
   ): Promise<void> {
-    if (!this.#deniedRowAllowed(auth.user.id)) return;
+    if (!(await this.#isDeniedRowAllowed(auth.user.id))) return;
     await appendAuditEvent(this.dbClient.db, {
       actorId: auth.user.id,
       actorType: "user",
@@ -457,6 +482,52 @@ export class AuthzContextService {
         ...(input.details ?? {}),
       },
     });
+  }
+
+  async #clearDbDeniedBuckets(): Promise<void> {
+    try {
+      await this.dbClient.db
+        .delete(authRateLimits)
+        .where(sql`${authRateLimits.bucketKey} LIKE ${`${DENIED_RATE_LIMIT_PREFIX}%`}`);
+    } catch {
+      // Ignore if DB is closed or unavailable during test teardown/fallback
+    }
+  }
+
+  #monotonicWallTimeMs(): number {
+    const wall = Date.now();
+    const mono = performance.now();
+    if (this.#lastMono === null || this.#lastWall === null || mono < this.#lastMono) {
+      this.#lastMono = mono;
+      this.#lastWall = wall;
+      return wall;
+    }
+    const deltaMono = mono - this.#lastMono;
+    const nextWall = Math.max(wall, this.#lastWall + deltaMono);
+    this.#lastMono = mono;
+    this.#lastWall = nextWall;
+    return nextWall;
+  }
+
+  async #isDeniedRowAllowed(actorId: string): Promise<boolean> {
+    if (this.#pendingDbClear !== null) {
+      await this.#pendingDbClear;
+    }
+    try {
+      const result = await recordAuthRateLimitHit(this.dbClient.db, {
+        bucketKey: `${DENIED_RATE_LIMIT_PREFIX}${actorId}`,
+        windowMs: 60_000,
+        maxHits: DENIED_ROWS_PER_MINUTE,
+        now: new Date(this.#monotonicWallTimeMs()),
+      });
+      // R207 a.6: the first row the cap drops in a window leaves one trace, nothing of the request.
+      if (result.hitCount === DENIED_ROWS_PER_MINUTE + 1) {
+        console.warn(JSON.stringify({ event: "audit_denied_rows_capped", actorId }));
+      }
+      return result.allowed;
+    } catch {
+      return this.#deniedRowAllowed(actorId);
+    }
   }
 
   /**

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   type ErrorCode,
   ERROR_CODES,
@@ -33,6 +33,10 @@ import {
   updateSiteSftpUserPassword,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+} from "../runtime/control-plane-leader.service.js";
 import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -179,6 +183,7 @@ export class SiteSftpService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   /** Returns true when the configured runtime backend supports SFTP management. */
@@ -525,10 +530,29 @@ export class SiteSftpService {
     if (intervalMs === null || intervalMs === undefined || intervalMs <= 0) {
       return;
     }
-    void this.tick();
-    this.#timer = setInterval(() => {
-      void this.tick();
-    }, intervalMs);
+    const ttlMs = loopLeaseTtlMs(intervalMs);
+    const run = () => {
+      if (this.#stopped) {
+        return;
+      }
+      if (this.leader?.isEnabled()) {
+        const queued = (this.#running ?? Promise.resolve())
+          .then(() =>
+            this.#stopped
+              ? undefined
+              : this.leader!.runIfLeader("loop:site-sftp", ttlMs, () => this.tick()),
+          )
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+        this.#running = queued;
+      } else {
+        void this.tick();
+      }
+    };
+    run();
+    this.#timer = setInterval(run, intervalMs);
     this.#timer.unref();
   }
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   mailSenderAddress,
   type MailRelaySettingsDto,
@@ -17,6 +17,11 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, PanelMailRequest } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -63,6 +68,7 @@ export class MailRelayService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public get(): Promise<MailRelaySettingsDto> {
@@ -194,10 +200,18 @@ export class MailRelayService {
   public startBackgroundLoop(): void {
     const intervalMs = this.config.mailRelayRetryIntervalMs;
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     const run = () => {
       // A tick still waiting on a slow apply is not stacked with another.
       if (this.#stopped || this.#running) return;
-      this.#running = this.tick().finally(() => (this.#running = null));
+      this.#running = runWithLeaderIfEnabled(
+        this.leader,
+        "loop:mail-relay",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.tick()),
+      )
+        .catch(() => undefined)
+        .finally(() => (this.#running = null));
     };
     run();
     this.#timer = setInterval(run, intervalMs);

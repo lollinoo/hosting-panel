@@ -13,6 +13,7 @@ import {
   redactSensitiveValue,
   type HostAgentHealthResponse,
   type HostDiskPath,
+  type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
   createApprovedHostMaintenanceCommand,
@@ -59,6 +60,11 @@ import {
   parseJournalJson,
   parseSystemctlShow,
 } from "./host-parsers.js";
+import {
+  DEFAULT_DOCKER_DATA_ROOT,
+  DEFAULT_XFS_QUOTA_PATHS,
+  buildSharedReadinessReport,
+} from "./shared-readiness.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -72,6 +78,7 @@ export const ALLOWED_LINUX_BINARIES = [
   "/usr/bin/systemctl",
   "/usr/bin/journalctl",
   "/usr/bin/apt-get",
+  "/usr/bin/wg",
 ] as const;
 
 export type AllowedLinuxBinary = (typeof ALLOWED_LINUX_BINARIES)[number];
@@ -99,6 +106,7 @@ export type ExecFileRunner = (
 ) => Promise<ExecFileResult>;
 
 const SAFE_ARG_PATTERN = /^[^\r\n\0]{1,512}$/;
+const SAFE_WG_IFACE_PATTERN = /^[a-zA-Z0-9_-]{1,15}$/;
 
 const NFT_LIST_FORM = ["-j", "list", "table", "inet", "hp_dedicated_filter"] as const;
 const SYSTEMCTL_SERVICES_FORM: readonly string[] = [
@@ -126,6 +134,13 @@ export function isClosedArgumentForm(binaryPath: AllowedLinuxBinary, args: reado
     }
     case "/usr/bin/apt-get":
       return sameArgs(args, ["-s", "upgrade"]);
+    case "/usr/bin/wg":
+      return (
+        args.length === 3 &&
+        args[0] === "show" &&
+        SAFE_WG_IFACE_PATTERN.test(args[1] ?? "") &&
+        args[2] === "dump"
+      );
     default:
       return true;
   }
@@ -326,7 +341,11 @@ export interface LinuxSystemHostAdapterOptions {
   readonly dockerSocketPath?: string;
   readonly procStatPath?: string;
   readonly procMeminfoPath?: string;
+  readonly procMountsPath?: string;
   readonly cgroupControllersPath?: string;
+  readonly dockerDaemonJsonPath?: string;
+  readonly dockerDataRoot?: string;
+  readonly xfsQuotaPaths?: readonly string[];
   readonly nftablesRulesetPath?: string;
   readonly nftablesInstalledPath?: string;
   readonly expectedRulesetSha256?: string;
@@ -350,7 +369,11 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
   private readonly dockerSocketPath: string;
   private readonly procStatPath: string;
   private readonly procMeminfoPath: string;
+  private readonly procMountsPath: string;
   private readonly cgroupControllersPath: string;
+  private readonly dockerDaemonJsonPath: string;
+  private readonly dockerDataRoot: string;
+  private readonly xfsQuotaPaths: readonly string[];
   private readonly nftablesRulesetPath: string;
   private readonly nftablesInstalledPath: string;
   private readonly expectedRulesetSha256: string;
@@ -378,8 +401,15 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
     this.dockerSocketPath = options?.dockerSocketPath ?? "/var/run/docker.sock";
     this.procStatPath = options?.procStatPath ?? "/proc/stat";
     this.procMeminfoPath = options?.procMeminfoPath ?? "/proc/meminfo";
+    this.procMountsPath = options?.procMountsPath ?? "/proc/mounts";
     this.cgroupControllersPath =
       options?.cgroupControllersPath ?? "/sys/fs/cgroup/cgroup.controllers";
+    this.dockerDaemonJsonPath = options?.dockerDaemonJsonPath ?? "/etc/docker/daemon.json";
+    this.dockerDataRoot =
+      options?.dockerDataRoot?.trim() ||
+      process.env.HP_DOCKER_DATA_ROOT?.trim() ||
+      DEFAULT_DOCKER_DATA_ROOT;
+    this.xfsQuotaPaths = options?.xfsQuotaPaths ?? DEFAULT_XFS_QUOTA_PATHS;
     this.nftablesRulesetPath =
       options?.nftablesRulesetPath ?? resolveDefaultNftablesRulesetPath();
     this.nftablesInstalledPath = options?.nftablesInstalledPath ?? INSTALLED_NFTABLES_RULESET_PATH;
@@ -1003,5 +1033,62 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
   public async readHostJob(job: HostJob): Promise<HostJobState> {
     this.assertHostJob(job);
     return this.jobRead(this.readJobBlocks(job).then(async (blocks) => hostJobState(job, blocks, await this.triggerExists(job))));
+  }
+
+  private async readOptionalUtf8(filePath: string): Promise<string | null> {
+    try {
+      return await readFile(filePath, "utf8");
+    } catch {
+      return null;
+    }
+  }
+
+  private async isXfsQuotaBinaryPresent(): Promise<boolean> {
+    for (const candidate of this.xfsQuotaPaths) {
+      try {
+        await access(candidate, fsConstants.X_OK);
+        return true;
+      } catch {
+        // Try next candidate path
+      }
+    }
+    return false;
+  }
+
+  private async isNftablesBaselinePresent(): Promise<boolean> {
+    try {
+      const firewall = await this.readFirewall();
+      return firewall.baseRules === "current";
+    } catch {
+      return false;
+    }
+  }
+
+  public async getSharedReadiness(): Promise<SharedReadinessReport> {
+    const [
+      procMountsContent,
+      cgroupControllersContent,
+      dockerDaemonJsonContent,
+      xfsQuotaBinaryPresent,
+      nftablesTablePresent,
+      dockerSocketPresent,
+    ] = await Promise.all([
+      this.readOptionalUtf8(this.procMountsPath),
+      this.readOptionalUtf8(this.cgroupControllersPath),
+      this.readOptionalUtf8(this.dockerDaemonJsonPath),
+      this.isXfsQuotaBinaryPresent(),
+      this.isNftablesBaselinePresent(),
+      this.isDockerSocketPresent(),
+    ]);
+
+    return buildSharedReadinessReport({
+      procMountsContent,
+      dockerDataRoot: this.dockerDataRoot,
+      xfsQuotaBinaryPresent,
+      cgroupControllersContent,
+      dockerDaemonJsonContent,
+      nftablesTablePresent,
+      dockerSocketPresent,
+    });
   }
 }
