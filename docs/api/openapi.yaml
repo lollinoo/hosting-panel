@@ -69,6 +69,10 @@ tags:
     description: The logins the server uses to download application images from a registry that asks for one, one per registry host (ADR-0036, server administrator only)
   - name: TLS Certificates
     description: Imported (PEM) certificates, their versions and which domains serve them; the administrator's inventory and alerts
+  - name: Edge TLS
+    description: Centralized ACME v2 certificate issuance and per-Edge atomic TLS fleet convergence
+  - name: Edge DNS Failover
+    description: Two-tier Multi-A Edge DNS failover management and authoritative BIND/CoreDNS zone rendering
   - name: Admin Backups
     description: Platform backup destinations (S3-compatible and local), backup policies, connectivity tests, and per-site backup status (server administrator only)
   - name: Admin Health
@@ -12412,6 +12416,248 @@ paths:
         "409":
           $ref: "#/components/responses/ErrorResponse"
 
+  /.well-known/acme-challenge/{token}:
+    get:
+      tags: [Edge TLS]
+      summary: Public RFC 8555 ACME HTTP-01 challenge validation endpoint
+      operationId: getAcmeHttp01Challenge
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/AcmeTokenParam"
+      responses:
+        "200":
+          description: Active HTTP-01 key authorization
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Challenge token not found or expired
+
+  /v1/edge/tls-status:
+    get:
+      tags: [Edge TLS]
+      summary: Read per-Edge TLS manifest generation convergence status
+      operationId: getEdgeTlsFleetStatus
+      parameters:
+        - in: query
+          name: clusterId
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Edge TLS fleet convergence status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EdgeTlsFleetStatusDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/edge/tls-sync:
+    post:
+      tags: [Edge TLS]
+      summary: Fan-out atomic TLS certificate set to all enrolled Edge nodes
+      operationId: syncEdgeTlsFleet
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                clusterId:
+                  type: string
+      responses:
+        "200":
+          description: Edge TLS fleet sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EdgeTlsFleetStatusDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/certificates/acme/issue:
+    post:
+      tags: [Edge TLS]
+      summary: Issue an ACME v2 certificate centrally and fan out to Edge nodes
+      operationId: issueAcmeCertificate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestAcmeCertificateInput"
+      responses:
+        "201":
+          description: Certificate issued and pushed to Edge fleet
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AcmeIssueResultDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/edge/dns-failover:
+    get:
+      tags: [Edge DNS Failover]
+      summary: List two-tier Edge DNS failover records
+      operationId: listEdgeDnsFailoverRecords
+      parameters:
+        - in: query
+          name: clusterId
+          schema:
+            type: string
+        - in: query
+          name: organizationId
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Edge DNS failover records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DnsFailoverRecordDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [Edge DNS Failover]
+      summary: Create or update a two-tier Edge DNS failover record and evaluate active Edge IPs
+      operationId: upsertEdgeDnsFailoverRecord
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertDnsFailoverRecordRequest"
+      responses:
+        "200":
+          description: Upserted and synchronized DNS failover record
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DnsFailoverRecordDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/edge/dns-failover/{recordId}/sync:
+    post:
+      tags: [Edge DNS Failover]
+      summary: Re-evaluate live Edge node health and sync DNS failover A records
+      operationId: syncEdgeDnsFailoverRecord
+      parameters:
+        - $ref: "#/components/parameters/DnsFailoverRecordIdParam"
+      responses:
+        "200":
+          description: Synchronized DNS failover record
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DnsFailoverRecordDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/edge/dns-failover/{recordId}:
+    delete:
+      tags: [Edge DNS Failover]
+      summary: Delete an Edge DNS failover record
+      operationId: deleteEdgeDnsFailoverRecord
+      parameters:
+        - $ref: "#/components/parameters/DnsFailoverRecordIdParam"
+      responses:
+        "204":
+          description: DNS failover record deleted
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/edge/dns-failover/zone/{clusterId}:
+    get:
+      tags: [Edge DNS Failover]
+      summary: Render BIND and CoreDNS authoritative zone file for a cluster
+      operationId: getEdgeDnsFailoverZone
+      parameters:
+        - $ref: "#/components/parameters/ClusterIdParam"
+      responses:
+        "200":
+          description: Rendered authoritative zone file
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EdgeDnsZoneResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -12453,6 +12699,24 @@ components:
     PoolIdParam:
       in: path
       name: poolId
+      required: true
+      schema:
+        type: string
+    ClusterIdParam:
+      in: path
+      name: clusterId
+      required: true
+      schema:
+        type: string
+    DnsFailoverRecordIdParam:
+      in: path
+      name: recordId
+      required: true
+      schema:
+        type: string
+    AcmeTokenParam:
+      in: path
+      name: token
       required: true
       schema:
         type: string
@@ -21372,3 +21636,196 @@ components:
         reason:
           type: string
           nullable: true
+
+    EdgeTlsNodeStatusDto:
+      type: object
+      required: [hostId, hostname, faultDomainId, desiredGeneration, confirmedGeneration, converged, lastError, updatedAt]
+      properties:
+        hostId:
+          type: string
+        hostname:
+          type: string
+        faultDomainId:
+          type: string
+          nullable: true
+        desiredGeneration:
+          type: integer
+          minimum: 0
+        confirmedGeneration:
+          type: integer
+          minimum: 0
+        converged:
+          type: boolean
+        lastError:
+          type: string
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+
+    EdgeTlsFleetStatusDto:
+      type: object
+      required: [desiredGeneration, totalEdges, convergedEdges, allConverged, edges]
+      properties:
+        desiredGeneration:
+          type: integer
+          minimum: 0
+        totalEdges:
+          type: integer
+          minimum: 0
+        convergedEdges:
+          type: integer
+          minimum: 0
+        allConverged:
+          type: boolean
+        edges:
+          type: array
+          items:
+            $ref: "#/components/schemas/EdgeTlsNodeStatusDto"
+
+    RequestAcmeCertificateInput:
+      type: object
+      required: [organizationId, domains]
+      properties:
+        organizationId:
+          type: string
+        domains:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+        challengeKind:
+          type: string
+          enum: [http-01, dns-01]
+          default: http-01
+        siteId:
+          type: string
+        name:
+          type: string
+
+    AcmeIssueResultDto:
+      type: object
+      required: [certificateId, versionId, domains, source, notAfter, edgeSyncTriggered]
+      properties:
+        certificateId:
+          type: string
+        versionId:
+          type: string
+        domains:
+          type: array
+          items:
+            type: string
+        source:
+          type: string
+          enum: [acme]
+        notAfter:
+          type: string
+          format: date-time
+        edgeSyncTriggered:
+          type: boolean
+
+    DnsFailoverRecordDto:
+      type: object
+      required:
+        - id
+        - clusterId
+        - organizationId
+        - hostname
+        - mode
+        - ttlSeconds
+        - targetEdgeHostIds
+        - activeIps
+        - healthStatus
+        - healthyEdgeCount
+        - distinctFaultDomains
+        - slaLevel
+        - slaNotice
+        - lastSyncedAt
+        - lastError
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        clusterId:
+          type: string
+        organizationId:
+          type: string
+        hostname:
+          type: string
+        mode:
+          type: string
+          enum: [managed-multi-a, static-single-a]
+        ttlSeconds:
+          type: integer
+          minimum: 10
+          maximum: 3600
+        targetEdgeHostIds:
+          type: array
+          items:
+            type: string
+        activeIps:
+          type: array
+          items:
+            type: string
+        healthStatus:
+          type: string
+          enum: [healthy, degraded, down, unknown]
+        healthyEdgeCount:
+          type: integer
+          minimum: 0
+        distinctFaultDomains:
+          type: integer
+          minimum: 0
+        slaLevel:
+          type: string
+          enum: [full-cross-provider-ha, worker-failover-only]
+        slaNotice:
+          type: string
+        lastSyncedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpsertDnsFailoverRecordRequest:
+      type: object
+      required: [clusterId, organizationId, hostname, mode]
+      properties:
+        clusterId:
+          type: string
+        organizationId:
+          type: string
+        hostname:
+          type: string
+        mode:
+          type: string
+          enum: [managed-multi-a, static-single-a]
+        ttlSeconds:
+          type: integer
+          minimum: 10
+          maximum: 3600
+          default: 30
+        targetEdgeHostIds:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+
+    EdgeDnsZoneResponse:
+      type: object
+      required: [clusterId, zoneText]
+      properties:
+        clusterId:
+          type: string
+        zoneText:
+          type: string

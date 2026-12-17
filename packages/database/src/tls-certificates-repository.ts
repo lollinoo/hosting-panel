@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   ErrorCode,
+  TlsCertificateSource,
   TlsKeyType,
   TlsVersionProblem,
   TlsVersionStatus,
@@ -89,6 +90,8 @@ export interface TlsCertificateRecord {
   readonly id: string;
   readonly organizationId: string;
   readonly name: string;
+  readonly source: TlsCertificateSource;
+  readonly autoRenew: boolean;
   readonly createdForSiteId: string | null;
   readonly activeVersionId: string | null;
   readonly createdByUserId: string | null;
@@ -270,6 +273,8 @@ async function insertVersionRow(tx: DatabaseExecutor, i: VersionRowInput): Promi
 export interface InsertTlsCertificateWithVersionInput {
   readonly organizationId: string;
   readonly name: string;
+  readonly source?: TlsCertificateSource;
+  readonly autoRenew?: boolean;
   readonly createdForSiteId: string | null;
   readonly createdByUserId: string | null;
   readonly version: NewTlsVersion;
@@ -300,6 +305,8 @@ export async function insertTlsCertificateWithVersion(
         id: certificateId,
         organizationId: i.organizationId,
         name: i.name,
+        ...(i.source === undefined ? {} : { source: i.source }),
+        ...(i.autoRenew === undefined ? {} : { autoRenew: i.autoRenew }),
         createdForSiteId: i.createdForSiteId,
         createdByUserId: i.createdByUserId,
       });
@@ -406,11 +413,19 @@ export async function getTlsCertificate(
   ex: DatabaseExecutor,
   organizationId: string,
   certificateId: string,
+  options: { readonly source?: TlsCertificateSource | "all" } = {},
 ): Promise<TlsCertificateRecord | null> {
+  const source = options.source ?? "manual";
   const [certificate] = await ex
     .select()
     .from(tlsCertificates)
-    .where(and(eq(tlsCertificates.id, certificateId), eq(tlsCertificates.organizationId, organizationId)))
+    .where(
+      and(
+        eq(tlsCertificates.id, certificateId),
+        eq(tlsCertificates.organizationId, organizationId),
+        ...(source === "all" ? [] : [eq(tlsCertificates.source, source)]),
+      ),
+    )
     .limit(1);
   if (!certificate) return null;
   const versions = await ex
@@ -425,11 +440,18 @@ export async function getTlsCertificate(
 export async function listTlsCertificatesForOrganization(
   ex: DatabaseExecutor,
   organizationId: string,
+  options: { readonly source?: TlsCertificateSource | "all" } = {},
 ): Promise<TlsCertificateRecord[]> {
+  const source = options.source ?? "manual";
   const certificates = await ex
     .select()
     .from(tlsCertificates)
-    .where(eq(tlsCertificates.organizationId, organizationId))
+    .where(
+      and(
+        eq(tlsCertificates.organizationId, organizationId),
+        ...(source === "all" ? [] : [eq(tlsCertificates.source, source)]),
+      ),
+    )
     .orderBy(asc(tlsCertificates.createdAt), asc(tlsCertificates.id));
   if (certificates.length === 0) return [];
   const versions = await ex

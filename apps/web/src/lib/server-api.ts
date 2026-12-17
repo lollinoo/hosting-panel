@@ -69,6 +69,8 @@ import type {
   FaultDomainDto,
   NodeEnrollmentDto,
   NodePoolDto,
+  EdgeTlsFleetStatusDto,
+  DnsFailoverRecordDto,
 } from "@hosting-panel/contracts";
 
 export interface HostTelemetryOverviewDto {
@@ -362,6 +364,16 @@ export async function fetchServerAdminTlsCertificates(
 
 export async function fetchServerAdminTlsAlerts(): Promise<TlsCertificateAlertDto[] | null> {
   return orNull(await serverGet<TlsCertificateAlertDto[]>("v1/admin/tls-certificates/alerts"));
+}
+
+/** Fleet-wide Edge TLS generation convergence snapshot. */
+export async function fetchServerEdgeTlsStatusResult(): Promise<ServerResult<EdgeTlsFleetStatusDto>> {
+  return serverGet<EdgeTlsFleetStatusDto>("v1/edge/tls-status");
+}
+
+/** Two-Tier Edge DNS failover records configured in the control plane. */
+export async function fetchServerDnsFailoverRecordsResult(): Promise<ServerResult<DnsFailoverRecordDto[]>> {
+  return serverGet<DnsFailoverRecordDto[]>("v1/edge/dns-failover");
 }
 
 /** The administrator's backup destinations; null = could not be loaded. */

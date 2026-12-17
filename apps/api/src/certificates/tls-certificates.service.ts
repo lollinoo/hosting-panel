@@ -177,6 +177,9 @@ function certificateDto(
   siteNames: ReadonlyMap<string, string>,
   now: Date,
 ): TlsCertificateDto {
+  if (record.source !== "manual") {
+    throw notFound();
+  }
   const versionIds = new Set(record.versions.map((v) => v.id));
   const covered = orgDomains
     .filter((d) => record.versions.some((v) => v.sanDns.some((name) => traefikNameMatches(d.hostname, name))))
@@ -197,7 +200,7 @@ function certificateDto(
   return {
     id: record.id,
     name: record.name,
-    source: "manual",
+    source: record.source,
     createdForSiteId: record.createdForSiteId,
     activeVersionId: record.activeVersionId,
     versions: record.versions.map(versionDto),
@@ -234,16 +237,16 @@ export class TlsCertificatesService {
   // Reads
   // ---------------------------------------------------------------------------------------------------------------
 
-  /** Every imported certificate of the organisation, oldest first. */
+  /** Every imported manual certificate of the organisation, oldest first. */
   public async list(organizationId: string): Promise<TlsCertificateDto[]> {
     const db = this.dbClient.db;
-    const records = await listTlsCertificatesForOrganization(db, organizationId);
+    const records = await listTlsCertificatesForOrganization(db, organizationId, { source: "manual" });
     return this.#dtos(db, organizationId, records);
   }
 
   public async get(organizationId: string, certificateId: string): Promise<TlsCertificateDto> {
     const db = this.dbClient.db;
-    const record = await getTlsCertificate(db, organizationId, certificateId);
+    const record = await getTlsCertificate(db, organizationId, certificateId, { source: "manual" });
     if (!record) throw notFound();
     return (await this.#dtos(db, organizationId, [record]))[0]!;
   }
@@ -333,7 +336,7 @@ export class TlsCertificatesService {
     readonly audit: TlsAuditFn;
   }): Promise<TlsCertificateDto> {
     const { organizationId, siteId } = input.scope;
-    const record = await getTlsCertificate(this.dbClient.db, organizationId, input.certificateId);
+    const record = await getTlsCertificate(this.dbClient.db, organizationId, input.certificateId, { source: "manual" });
     if (!record) throw notFound();
     const requestHash = canonicalRequestHash({
       route: "tls.version",
@@ -758,7 +761,12 @@ export class TlsCertificatesService {
     try {
       await this.dbClient.db.transaction(async (tx) => {
         await lockTlsPublishState(tx);
-        const record = await getTlsCertificate(tx, organizationId, certificateId);
+        const record = await getTlsCertificate(
+          tx,
+          organizationId,
+          certificateId,
+          input.siteId !== undefined ? { source: "manual" } : { source: "all" },
+        );
         if (!record) throw notFound();
         if (record.versions.some((v) => v.status === "applying" || v.status === "active")) throw inUse();
         if (await this.#namedByOpenOperation(tx, organizationId, record.versions.map((v) => v.id))) throw inUse();
@@ -813,18 +821,27 @@ export class TlsCertificatesService {
     const db = this.dbClient.db;
     const items: AdminTlsInventoryItemDto[] = [];
 
-    if (query.filter !== "automatic") {
+    const sourceFilter =
+      query.filter === "manual"
+        ? eq(tlsCertificates.source, "manual")
+        : query.filter === "automatic"
+          ? eq(tlsCertificates.source, "acme")
+          : undefined;
+
+    {
       const certificates = await db
         .select({
           id: tlsCertificates.id,
           name: tlsCertificates.name,
+          source: tlsCertificates.source,
           activeVersionId: tlsCertificates.activeVersionId,
           organizationId: tlsCertificates.organizationId,
           organizationName: organizations.name,
           siteId: tlsCertificates.createdForSiteId,
         })
         .from(tlsCertificates)
-        .innerJoin(organizations, eq(organizations.id, tlsCertificates.organizationId));
+        .innerJoin(organizations, eq(organizations.id, tlsCertificates.organizationId))
+        .where(sourceFilter);
       const versions = certificates.length
         ? await db
             .select({
@@ -837,6 +854,7 @@ export class TlsCertificatesService {
               status: tlsCertificateVersions.status,
             })
             .from(tlsCertificateVersions)
+            .where(inArray(tlsCertificateVersions.certificateId, certificates.map((c) => c.id)))
             .orderBy(asc(tlsCertificateVersions.certificateId), asc(tlsCertificateVersions.versionNumber))
         : [];
       const siteIds = [...new Set(certificates.flatMap((c) => (c.siteId ? [c.siteId] : [])))];
@@ -847,7 +865,7 @@ export class TlsCertificatesService {
         const v = own.find((x) => x.id === c.activeVersionId) ?? own[own.length - 1];
         if (!v) continue;
         items.push({
-          source: "manual",
+          source: c.source,
           certificateId: c.id,
           name: c.name,
           organizationId: c.organizationId,

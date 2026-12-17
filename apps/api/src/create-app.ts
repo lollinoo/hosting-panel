@@ -46,6 +46,8 @@ import {
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import type { DnsLookup } from "./sites/dns-check.js";
 import type { TlsValidatorOptions } from "./certificates/tls-certificate-validator.js";
+import { AcmeBrokerService, type AcmeBrokerOptions } from "./certificates/acme-broker.service.js";
+import { EdgeDnsFailoverService, type DnsRecordSyncPort } from "./dns/edge-dns-failover.service.js";
 import { DomainReconcilerService } from "./sites/domain-reconciler.service.js";
 import { SiteSftpService } from "./sites/site-sftp.service.js";
 import { MailRelayService } from "./mail/mail-relay.service.js";
@@ -258,6 +260,10 @@ export interface CreateControlPlaneAppOptions {
   readonly dnsLookup?: DnsLookup;
   /** Tests only: the certificate validator's clock and trust anchors. No environment variable widens them. */
   readonly tlsValidatorOptions?: TlsValidatorOptions;
+  /** Tests only: centralized ACME broker directory/fetch overrides. */
+  readonly acmeBrokerOptions?: AcmeBrokerOptions;
+  /** Optional pluggable DNS record sync port for multi-A DNS failover. */
+  readonly dnsRecordSyncPort?: DnsRecordSyncPort;
   /** Tests only: HCP-SPEC-005 feature switches; production passes nothing, so they are those of the runtime backend. No environment variable sets them. */
   readonly appFeatures?: Partial<AppFeatureFlags>;
   /** Tests only: image allowlist rows for HCP-STACK/v1 validation; production passes nothing. No environment variable sets it. */
@@ -312,6 +318,8 @@ export interface ControlPlaneAppHandle {
   readonly siteSftp: SiteSftpService;
   readonly backupScheduler: BackupSchedulerService;
   readonly tlsPublish: TlsPublishService;
+  readonly acmeBroker: AcmeBrokerService;
+  readonly edgeDnsFailover: EdgeDnsFailoverService;
   readonly notifications: NotificationDispatchService;
   readonly controlPlaneLeader: ControlPlaneLeaderService;
   readonly nodeTunnelHub: NodeTunnelHubService;
@@ -630,6 +638,8 @@ export async function createControlPlaneApp(
       hostAgent,
       ...(options?.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
       ...(options?.tlsValidatorOptions ? { tlsValidatorOptions: options.tlsValidatorOptions } : {}),
+      ...(options?.acmeBrokerOptions ? { acmeBrokerOptions: options.acmeBrokerOptions } : {}),
+      ...(options?.dnsRecordSyncPort ? { dnsRecordSyncPort: options.dnsRecordSyncPort } : {}),
       ...(options?.appFeatures ? { appFeatures: options.appFeatures } : {}),
       ...(options?.appTemplateValidation ? { appTemplateValidation: options.appTemplateValidation } : {}),
       ...(options?.notificationOutbound ? { notificationOutbound: options.notificationOutbound } : {}),
@@ -677,6 +687,8 @@ export async function createControlPlaneApp(
   const backupScheduler = nestApp.get(BackupSchedulerService);
   const terminal = nestApp.get(AdminTerminalService);
   const tlsPublish = nestApp.get(TlsPublishService);
+  const acmeBroker = nestApp.get(AcmeBrokerService);
+  const edgeDnsFailover = nestApp.get(EdgeDnsFailoverService);
   const notifications = nestApp.get(NotificationDispatchService);
   const firewall = nestApp.get(FirewallService);
   const controlPlaneLeader = nestApp.get(ControlPlaneLeaderService);
@@ -737,6 +749,8 @@ export async function createControlPlaneApp(
     siteSftp,
     backupScheduler,
     tlsPublish,
+    acmeBroker,
+    edgeDnsFailover,
     notifications,
     controlPlaneLeader,
     nodeTunnelHub,

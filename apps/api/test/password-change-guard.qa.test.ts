@@ -30,6 +30,7 @@ const OPEN = new Set([
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
   "POST /v1/nodes/enroll",
+  "GET /.well-known/acme-challenge/:token",
   "GET /v1/dev/auth/personas",
   "POST /v1/dev/auth/token",
 ]);

@@ -147,6 +147,18 @@ import { TlsCertificatesService } from "./certificates/tls-certificates.service.
 import { SiteTlsApplier } from "./certificates/site-tls-applier.js";
 import { TlsPublishService } from "./certificates/tls-publish.service.js";
 import {
+  ACME_BROKER_OPTIONS,
+  AcmeBrokerService,
+  type AcmeBrokerOptions,
+} from "./certificates/acme-broker.service.js";
+import {
+  DNS_RECORD_SYNC_PORT_TOKEN,
+  EdgeDnsFailoverService,
+  type DnsRecordSyncPort,
+} from "./dns/edge-dns-failover.service.js";
+import { AcmeChallengeController } from "./controllers/acme-challenge.controller.js";
+import { EdgeTlsDnsController } from "./controllers/edge-tls-dns.controller.js";
+import {
   TLS_VALIDATOR_OPTIONS,
   TlsCertificateValidator,
   TlsValidationGate,
@@ -161,6 +173,10 @@ export interface AppModuleOptions {
   readonly dnsLookup?: DnsLookup;
   /** Test seam of the certificate validator (clock, trust anchors); production registers `{}`. */
   readonly tlsValidatorOptions?: TlsValidatorOptions;
+  /** Test seam of the centralized ACME v2 broker (directory URL, fetch implementation). */
+  readonly acmeBrokerOptions?: AcmeBrokerOptions;
+  /** Optional external DNS record sync port for edge DNS failover. */
+  readonly dnsRecordSyncPort?: DnsRecordSyncPort;
   /** Tests only: HCP-SPEC-005 feature switches over those of the runtime backend; production registers the backend's own. */
   readonly appFeatures?: Partial<AppFeatureFlags>;
   /** Tests only: image allowlist rows for HCP-STACK/v1 validation; production registers `{}` (the code allowlist). */
@@ -230,6 +246,8 @@ export class AppModule {
         AppStackTasksController,
         NodesController,
         NodePoolsController,
+        EdgeTlsDnsController,
+        AcmeChallengeController,
       ],
       providers: [
         {
@@ -262,6 +280,18 @@ export class AppModule {
           provide: TLS_VALIDATOR_OPTIONS,
           useValue: options.tlsValidatorOptions ?? {},
         },
+        {
+          provide: ACME_BROKER_OPTIONS,
+          useValue: options.acmeBrokerOptions ?? {},
+        },
+        ...(options.dnsRecordSyncPort !== undefined
+          ? [
+              {
+                provide: DNS_RECORD_SYNC_PORT_TOKEN,
+                useValue: options.dnsRecordSyncPort,
+              },
+            ]
+          : []),
         {
           provide: APP_FEATURE_GATE_TOKEN,
           useValue: resolveAppFeatureGate(options.config.runtimeBackend, options.appFeatures),
@@ -319,6 +349,8 @@ export class AppModule {
         TlsValidationGate,
         TlsCertificatesService,
         TlsPublishService,
+        AcmeBrokerService,
+        EdgeDnsFailoverService,
         PasswordResetService,
         SupportAccessService,
         AdminHealthService,
@@ -376,6 +408,9 @@ export class AppModule {
         SiteRestoreService,
         SiteWordpressService,
         BackupSchedulerService,
+        TlsPublishService,
+        AcmeBrokerService,
+        EdgeDnsFailoverService,
         AppStackRuntime,
         AppStackObserverService,
         AppStackTaskRuntime,

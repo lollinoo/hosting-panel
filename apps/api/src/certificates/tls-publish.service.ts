@@ -1,11 +1,20 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { OPERATION_TERMINAL_STATUSES, MANUAL_TLS_MAX_EXPECTATIONS } from "@hosting-panel/contracts";
+import {
+  EdgeTlsFleetStatusDtoSchema,
+  OPERATION_TERMINAL_STATUSES,
+  MANUAL_TLS_MAX_EXPECTATIONS,
+  type EdgeTlsFleetStatusDto,
+  type EdgeTlsNodeStatusDto,
+} from "@hosting-panel/contracts";
 import {
   and,
+  desc,
   domains,
   eq,
   inArray,
   isNotNull,
+  listEdgeNodes,
+  listEdgeTlsPublishStates,
   lockTlsPublishState,
   operations,
   readTlsVersionKey,
@@ -13,10 +22,14 @@ import {
   tlsCertificateVersions,
   tlsCertificates,
   tlsPublishState,
+  upsertEdgeTlsPublishState,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, ManualTlsResult } from "@hosting-panel/executor-contracts";
+import { sanitizePublicErrorMessage } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -87,6 +100,7 @@ export class TlsPublishService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** In-process mutex: `work` starts when every earlier call has finished (its own failure does not block the next). */
@@ -103,13 +117,15 @@ export class TlsPublishService {
   }
 
   /**
-   * The manual set after `overlay` (domainId -> version, or null when the domain returns to ACME) is applied to the
-   * domain rows. Without an overlay it is the set the database serves right now.
+   * The active TLS set after `overlay` (domainId -> version, or null when the domain returns to ACME) is applied to
+   * the domain rows, combined with active centralized ACME broker certificates not claimed by a manual domain.
    */
-  public async buildSet(overlay: ReadonlyMap<string, string | null> = new Map()): Promise<TlsSet> {
-    const db = this.dbClient.db;
+  public async buildSet(
+    overlay: ReadonlyMap<string, string | null> = new Map(),
+    ex: DatabaseExecutor = this.dbClient.db,
+  ): Promise<TlsSet> {
     const overlayIds = [...overlay.keys()];
-    const rows = await db
+    const rows = await ex
       .select({
         id: domains.id,
         hostname: domains.hostname,
@@ -123,18 +139,65 @@ export class TlsPublishService {
           : eq(domains.certMode, "manual"),
       );
     const hostsByVersion = new Map<string, string[]>();
+    const claimedHosts = new Set<string>();
+    const excludedHosts = new Set<string>();
     for (const row of rows) {
+      const host = row.hostname.toLowerCase();
+      if (overlay.has(row.id) && overlay.get(row.id) === null) {
+        excludedHosts.add(host);
+        continue;
+      }
       const versionId = overlay.has(row.id) ? overlay.get(row.id)! : row.certMode === "manual" ? row.versionId : null;
       if (versionId === null || versionId === undefined) continue;
-      hostsByVersion.set(versionId, [...(hostsByVersion.get(versionId) ?? []), row.hostname.toLowerCase()]);
+      claimedHosts.add(host);
+      hostsByVersion.set(versionId, [...(hostsByVersion.get(versionId) ?? []), host]);
     }
-    const versionIds = [...hostsByVersion.keys()].sort();
+
     const fingerprints = new Map<string, string>();
-    if (versionIds.length > 0) {
-      const found = await db
+    const acmeRows = await ex
+      .select({
+        versionId: tlsCertificateVersions.id,
+        fingerprint: tlsCertificateVersions.fingerprintSha256,
+        sanDns: tlsCertificateVersions.sanDns,
+      })
+      .from(tlsCertificates)
+      .innerJoin(
+        tlsCertificateVersions,
+        eq(tlsCertificates.activeVersionId, tlsCertificateVersions.id),
+      )
+      .where(
+        and(
+          eq(tlsCertificates.source, "acme"),
+          eq(tlsCertificateVersions.status, "active"),
+        ),
+      )
+      .orderBy(
+        desc(tlsCertificateVersions.activatedAt),
+        desc(tlsCertificateVersions.createdAt),
+        desc(tlsCertificates.id),
+      );
+    for (const row of acmeRows) {
+      const availableHosts = [
+        ...new Set(row.sanDns.map((h) => h.toLowerCase())),
+      ].filter((host) => !claimedHosts.has(host) && !excludedHosts.has(host));
+      if (availableHosts.length === 0) continue;
+      for (const host of availableHosts) {
+        claimedHosts.add(host);
+      }
+      hostsByVersion.set(row.versionId, [
+        ...(hostsByVersion.get(row.versionId) ?? []),
+        ...availableHosts,
+      ]);
+      fingerprints.set(row.versionId, row.fingerprint);
+    }
+
+    const versionIds = [...hostsByVersion.keys()].sort();
+    const missingFingerprints = versionIds.filter((id) => !fingerprints.has(id));
+    if (missingFingerprints.length > 0) {
+      const found = await ex
         .select({ id: tlsCertificateVersions.id, fingerprint: tlsCertificateVersions.fingerprintSha256 })
         .from(tlsCertificateVersions)
-        .where(inArray(tlsCertificateVersions.id, versionIds));
+        .where(inArray(tlsCertificateVersions.id, missingFingerprints));
       for (const v of found) fingerprints.set(v.id, v.fingerprint);
     }
     return {
@@ -146,21 +209,37 @@ export class TlsPublishService {
   }
 
   /** Sends the key material of the versions the executor does not hold (JIT decrypt; the plaintext never leaves this frame). */
-  public async putMissing(set: TlsSet, inventory?: ManualInventory): Promise<string[]> {
-    const inv = inventory ?? (await this.executor.manualTls({ action: "inventory" }));
+  public putMissing(set: TlsSet, inventory?: ManualInventory): Promise<string[]> {
+    return this.#putMissingOnExecutor(this.executor, set, inventory);
+  }
+
+  async #putMissingOnExecutor(
+    executor: DockerExecutorPort,
+    set: TlsSet,
+    inventory?: ManualInventory,
+  ): Promise<string[]> {
+    const inv = inventory ?? (await executor.manualTls({ action: "inventory" }));
     const held = new Set(inv.versions.map((v) => v.versionId));
     for (const id of inv.missing) held.delete(id);
     const missing = set.entries.map((e) => e.versionId).filter((id) => !held.has(id));
-    await this.putVersions(missing, set);
+    await this.#putVersionsOnExecutor(executor, missing, set);
     return missing;
   }
 
   async putVersions(versionIds: readonly string[], set: TlsSet): Promise<void> {
+    await this.#putVersionsOnExecutor(this.executor, versionIds, set);
+  }
+
+  async #putVersionsOnExecutor(
+    executor: DockerExecutorPort,
+    versionIds: readonly string[],
+    set: TlsSet,
+  ): Promise<void> {
     for (const versionId of versionIds) {
       const fingerprintSha256 = set.fingerprints.get(versionId);
       if (fingerprintSha256 === undefined) continue;
       const material = await readTlsVersionKey(this.dbClient.db, { versionId, masterKey: this.config.secretsMasterKey });
-      await this.executor.manualTls({
+      await executor.manualTls({
         action: "putVersion",
         versionId,
         fullchainPem: material.fullchainPem,
@@ -175,16 +254,29 @@ export class TlsPublishService {
    * versions, publishes with `expect`. A manifest conflict or missing versions are re-read and retried once; any other
    * executor error is the caller's. The result may be a refusal (`outcome` other than `served`): nothing was changed.
    */
-  public async publishSet(
+  public publishSet(
+    set: TlsSet,
+    opts: { readonly expect: readonly TlsExpectation[]; readonly evictAcme?: boolean },
+  ): Promise<TlsPublishResult> {
+    return this.#publishSetOnExecutor(this.executor, set, opts);
+  }
+
+  public async publishCurrentSet(): Promise<TlsPublishResult> {
+    const set = await this.buildSet();
+    return this.publishSet(set, { expect: this.expectAll(set) });
+  }
+
+  async #publishSetOnExecutor(
+    executor: DockerExecutorPort,
     set: TlsSet,
     opts: { readonly expect: readonly TlsExpectation[]; readonly evictAcme?: boolean },
   ): Promise<TlsPublishResult> {
     let lastError: unknown;
     for (let attempt = 0; attempt < PUBLISH_PUT_ATTEMPTS; attempt += 1) {
-      const inventory = await this.executor.manualTls({ action: "inventory" });
-      await this.putMissing(set, inventory);
+      const inventory = await executor.manualTls({ action: "inventory" });
+      await this.#putMissingOnExecutor(executor, set, inventory);
       try {
-        return await this.executor.manualTls({
+        return await executor.manualTls({
           action: "publish",
           baseGeneration: inventory.generation,
           entries: set.entries.map((e) => ({ versionId: e.versionId, assignedHosts: e.assignedHosts })),
@@ -198,6 +290,118 @@ export class TlsPublishService {
       }
     }
     throw lastError;
+  }
+
+  /** Reads per-Edge TLS generation convergence across all enrolled Edge Nodes. */
+  public async getEdgeFleetStatus(clusterId?: string): Promise<EdgeTlsFleetStatusDto> {
+    const db = this.dbClient.db;
+    const desiredGeneration = await this.readDesiredGeneration();
+    const edgeNodes = await listEdgeNodes(db, clusterId);
+    const states = await listEdgeTlsPublishStates(db, clusterId);
+    const stateByHostId = new Map(states.map((s) => [s.hostId, s]));
+
+    const edges: EdgeTlsNodeStatusDto[] = edgeNodes.map((edge) => {
+      const state = stateByHostId.get(edge.id);
+      const effectiveDesired = Math.max(desiredGeneration, state?.desiredGeneration ?? 0);
+      const confirmedGeneration = state?.confirmedGeneration ?? 0;
+      const lastError = state?.lastError ?? null;
+      const converged =
+        state !== undefined &&
+        lastError === null &&
+        confirmedGeneration >= effectiveDesired;
+      return {
+        hostId: edge.id,
+        hostname: edge.hostname,
+        faultDomainId: edge.faultDomainId ?? null,
+        desiredGeneration: effectiveDesired,
+        confirmedGeneration,
+        converged,
+        lastError,
+        updatedAt: (state?.updatedAt ?? edge.updatedAt).toISOString(),
+      };
+    });
+
+    const convergedEdges = edges.filter((e) => e.converged).length;
+    return EdgeTlsFleetStatusDtoSchema.parse({
+      desiredGeneration,
+      totalEdges: edges.length,
+      convergedEdges,
+      allConverged: convergedEdges === edges.length,
+      edges,
+    });
+  }
+
+  /**
+   * Fan-out atomic TLS publish across all enrolled Edge Nodes (local and remote outbound tunnels).
+   * A failure on one Edge Node is isolated and recorded in `edge_tls_publish_state.last_error`
+   * without blocking healthy Edge Nodes.
+   */
+  public publishToEdgeFleet(clusterId?: string): Promise<EdgeTlsFleetStatusDto> {
+    return this.runExclusive(() => this.#publishToEdgeFleet(clusterId));
+  }
+
+  async #publishToEdgeFleet(clusterId?: string): Promise<EdgeTlsFleetStatusDto> {
+    const db = this.dbClient.db;
+    const { desiredGeneration, set, edgeNodes, existingStates } = await db.transaction(async (tx) => {
+      const state = await lockTlsPublishState(tx);
+      const snapshotSet = await this.buildSet(new Map(), tx);
+      const nodes = await listEdgeNodes(tx, clusterId);
+      const states = await listEdgeTlsPublishStates(tx, clusterId);
+      return {
+        desiredGeneration: state.desiredGeneration,
+        set: snapshotSet,
+        edgeNodes: nodes,
+        existingStates: states,
+      };
+    });
+
+    const expect = this.expectAll(set);
+    const stateByHostId = new Map(existingStates.map((s) => [s.hostId, s]));
+
+    await Promise.allSettled(
+      edgeNodes.map(async (edge) => {
+        const prevConfirmed = stateByHostId.get(edge.id)?.confirmedGeneration ?? 0;
+        try {
+          const targetExecutor = this.nodeRouter
+            ? await this.nodeRouter.getExecutorForHost(edge.id)
+            : this.executor;
+          const result = await this.#publishSetOnExecutor(targetExecutor, set, { expect });
+          if (result.outcome !== "served") {
+            throw new Error(`TLS publish rejected with outcome '${result.outcome}'`);
+          }
+          await targetExecutor
+            .manualTls({ action: "gc", baseGeneration: result.generation })
+            .catch(() => undefined);
+          await upsertEdgeTlsPublishState(db, {
+            hostId: edge.id,
+            desiredGeneration,
+            confirmedGeneration: desiredGeneration,
+            lastError: null,
+          });
+        } catch (err) {
+          const rawMessage =
+            err instanceof Error ? err.message : "Failed to publish TLS certificates to edge node.";
+          const safeMessage =
+            sanitizePublicErrorMessage(rawMessage).slice(0, 500) || "TLS publish failed";
+          await upsertEdgeTlsPublishState(db, {
+            hostId: edge.id,
+            desiredGeneration,
+            confirmedGeneration: Math.min(prevConfirmed, desiredGeneration),
+            lastError: safeMessage,
+          }).catch(() => undefined);
+        }
+      }),
+    );
+
+    const fleetStatus = await this.getEdgeFleetStatus(clusterId);
+    if (
+      clusterId === undefined &&
+      fleetStatus.allConverged &&
+      (await this.#activeApplyCount(db)) === 0
+    ) {
+      await this.#settleConverged(desiredGeneration).catch(() => undefined);
+    }
+    return fleetStatus;
   }
 
   /** Fingerprint expectations for every host of `set` (capped at the wire limit). */
@@ -277,13 +481,15 @@ export class TlsPublishService {
     });
   }
 
-  /** Published versions no domain uses any more: `inactive`, and no longer the certificate's active version. */
+  /** Published manual versions no domain uses any more: `inactive`, and no longer the certificate's active version. */
   public async inactivateUnused(tx: HostingPanelDatabase): Promise<string[]> {
     const unused = await tx
       .select({ id: tlsCertificateVersions.id })
       .from(tlsCertificateVersions)
+      .innerJoin(tlsCertificates, eq(tlsCertificateVersions.certificateId, tlsCertificates.id))
       .where(
         and(
+          eq(tlsCertificates.source, "manual"),
           eq(tlsCertificateVersions.status, "active"),
           sql`${tlsCertificateVersions.id} NOT IN (SELECT ${domains.manualCertificateVersionId} FROM ${domains} WHERE ${isNotNull(domains.manualCertificateVersionId)})`,
         ),

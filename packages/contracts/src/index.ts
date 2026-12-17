@@ -40,3 +40,4 @@ export * from "./notification-texts.js";
 export * from "./app-templates/stack-tasks.js";
 export * from "./nodes.js";
 export * from "./pools.js";
+export * from "./edge-tls-dns.js";
