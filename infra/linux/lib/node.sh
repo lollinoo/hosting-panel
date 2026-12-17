@@ -2,6 +2,8 @@
 # The Node.js of a release: the exact version its RELEASE.json names ("node"), unpacked from nodejs.org into
 # <dir>/node-v<version> and reached through /usr/bin/node, which all four panel units start.
 # Source this file (after lib/release.sh, for _hp_semver_re); functions return non-zero, never exit.
+# Fallback keeps standalone sourcing safe under `set -u`.
+_hp_semver_re="${_hp_semver_re:-^[0-9]+\.[0-9]+\.[0-9]+$}"
 
 # The link, the folder of the unpacked versions and the download address. Tests (stubs) override them; as root
 # they cannot, so a variable left in the environment never moves the real system.

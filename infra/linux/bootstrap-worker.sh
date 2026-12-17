@@ -322,7 +322,7 @@ emit_step "preflight" "succeeded" "Verified ${OS_ID} ${OS_CODENAME} (SSH: ${SSH_
 CURRENT_STEP="packages_docker"
 emit_step "packages_docker" "running" "Installing prerequisites, wireguard-tools, nftables, and Docker CE"
 
-WORKER_PACKAGES=(ca-certificates curl gnupg lsb-release nftables wireguard-tools openssl iproute2)
+WORKER_PACKAGES=(ca-certificates curl gnupg lsb-release nftables wireguard-tools openssl iproute2 tar xz-utils libatomic1)
 if ((DRY_RUN)); then
   plan "apt-get install -y --no-install-recommends ${WORKER_PACKAGES[*]}"
   plan "ensure Docker CE (API >= 1.48) via https://download.docker.com/linux/${OS_ID} ${OS_CODENAME}"
@@ -400,16 +400,20 @@ else
   [[ "${ARCHIVE_VERSION}" == "${VERSION}" ]] ||
     die 2 "Archive VERSION '${ARCHIVE_VERSION}' does not match expected '${VERSION}'"
 
-  install -d -m 0755 "${ROOT}/releases"
+  install -d -m 0755 "${ROOT}" "${ROOT}/releases"
   if [[ ! -d "${ROOT}/releases/${VERSION}" ]]; then
     STAGE_DIR="${WORK_DIR}/stage"
     mkdir -p "${STAGE_DIR}"
-    tar -xzf "${ARCHIVE}" -C "${STAGE_DIR}"
+    # Extract under umask 022 so non-root worker daemons (hp-executor, hp-agent) can read the release.
+    (umask 022 && tar -xzf "${ARCHIVE}" --no-same-owner --no-same-permissions -C "${STAGE_DIR}")
     mv -- "${STAGE_DIR}/hosting-panel-${VERSION}" "${ROOT}/releases/${VERSION}"
   fi
-  ln -sfn "${ROOT}/releases/${VERSION}" "${ROOT}/current"
+  chmod -R a+rX "${ROOT}/releases/${VERSION}"
+  ln -sfn "releases/${VERSION}" "${ROOT}/current.new" && mv -T -- "${ROOT}/current.new" "${ROOT}/current"
 
-  # Source the exact release's Node.js library to fetch & activate the pinned Node version
+  # Source lib/release.sh before lib/node.sh (lib/node.sh requires _hp_semver_re).
+  # shellcheck disable=SC1091
+  . "${ROOT}/current/infra/linux/lib/release.sh"
   # shellcheck disable=SC1091
   . "${ROOT}/current/infra/linux/lib/node.sh"
   NODE_VERSION="$(release_node_version < "${ROOT}/current/RELEASE.json")" ||

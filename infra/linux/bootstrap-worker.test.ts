@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 const BOOTSTRAP_WORKER = path.resolve(__dirname, "bootstrap-worker.sh");
 const ENROLL_WORKER = path.resolve(__dirname, "enroll-worker.sh");
 const UPDATE_SCRIPT = path.resolve(__dirname, "update.sh");
+const RELEASE_LIB = path.resolve(__dirname, "lib/release.sh");
+const NODE_LIB = path.resolve(__dirname, "lib/node.sh");
 
 const tempDirs: string[] = [];
 function mkTmp(): string {
@@ -93,6 +95,9 @@ describe("bootstrap-worker.sh (ADR-0054)", () => {
     expect(workerRes.stdout).toContain("hp-docker-executor.service");
     expect(workerRes.stdout).toContain("hp-host-agent.service");
     expect(workerRes.stdout).toContain("no PostgreSQL, hp-api, or hp-web");
+    expect(workerRes.stdout).toContain("xz-utils");
+    expect(workerRes.stdout).toContain("libatomic1");
+    expect(workerRes.stdout).toContain("tar");
     expect(workerRes.stdout).not.toContain(token);
 
     const edgeRes = spawnSync(
@@ -216,5 +221,33 @@ describe("bootstrap-worker.sh (ADR-0054)", () => {
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain("systemctl restart hp-host-agent hp-docker-executor");
     expect(res.stdout).not.toContain("systemctl restart hp-host-agent hp-docker-executor hp-api hp-web");
+  });
+
+  it("parses RELEASE.json via lib/node.sh under set -euo pipefail (standalone and after lib/release.sh)", () => {
+    const releaseJson = '{"version":"0.24.0","node":"26.15.0"}\n';
+
+    const standalone = spawnSync(
+      "bash",
+      ["-euo", "pipefail", "-c", `. "$1" && release_node_version`, "_", NODE_LIB],
+      { encoding: "utf8", input: releaseJson },
+    );
+    expect(standalone.status, standalone.stderr).toBe(0);
+    expect(standalone.stdout.trim()).toBe("26.15.0");
+
+    const withRelease = spawnSync(
+      "bash",
+      ["-euo", "pipefail", "-c", `. "$1" && . "$2" && release_node_version`, "_", RELEASE_LIB, NODE_LIB],
+      { encoding: "utf8", input: releaseJson },
+    );
+    expect(withRelease.status, withRelease.stderr).toBe(0);
+    expect(withRelease.stdout.trim()).toBe("26.15.0");
+
+    const script = readFileSync(BOOTSTRAP_WORKER, "utf8");
+    const releaseIdx = script.indexOf('/infra/linux/lib/release.sh"');
+    const nodeIdx = script.indexOf('/infra/linux/lib/node.sh"');
+    expect(releaseIdx).toBeGreaterThan(-1);
+    expect(nodeIdx).toBeGreaterThan(releaseIdx);
+    expect(script).toContain("umask 022 && tar -xzf");
+    expect(script).toContain('chmod -R a+rX "${ROOT}/releases/${VERSION}"');
   });
 });

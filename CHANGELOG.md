@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Fix worker bootstrap node.sh sourcing, packages, and permissions (2026-12-18)
+*hosting-panel v0.24.1*
+
+**Bug Fixes & Stability**
+- **nodes**: Fix worker bootstrap node.sh sourcing, packages, and permissions
+
+---
+
 ### Add dual-mode worker provisioning wizard and path-scoped tunnel ingress (2026-12-17)
 *hosting-panel v0.24.0*
 
