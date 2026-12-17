@@ -156,10 +156,9 @@ export class NodesService {
     return mapEnrollmentDto(revoked);
   }
 
-  public async completeEnrollment(
-    input: CompleteNodeEnrollmentRequest,
+  public async assertEnrollmentNotRateLimited(
     req: FastifyRequest,
-  ): Promise<CompleteNodeEnrollmentResponse> {
+  ): Promise<{ readonly clientIp: string | null; readonly bucketKey: string }> {
     const clientIp = extractClientIp(req);
     const bucketKey = enrollIpBucketKey(clientIp);
     const limited = await isAuthRateLimited(this.dbClient.db, bucketKey);
@@ -170,6 +169,24 @@ export class NodesService {
         { retryable: true, retryAfterMs: ENROLL_RATE_LIMIT_LOCK_MS },
       );
     }
+    return { clientIp, bucketKey };
+  }
+
+  public async recordEnrollmentRateLimitHit(req: FastifyRequest): Promise<void> {
+    const bucketKey = enrollIpBucketKey(extractClientIp(req));
+    await recordAuthRateLimitHit(this.dbClient.db, {
+      bucketKey,
+      windowMs: ENROLL_RATE_LIMIT_WINDOW_MS,
+      maxHits: ENROLL_RATE_LIMIT_MAX_FAILURES - 1,
+      lockMs: ENROLL_RATE_LIMIT_LOCK_MS,
+    }).catch(() => undefined);
+  }
+
+  public async completeEnrollment(
+    input: CompleteNodeEnrollmentRequest,
+    req: FastifyRequest,
+  ): Promise<CompleteNodeEnrollmentResponse> {
+    const { clientIp, bucketKey } = await this.assertEnrollmentNotRateLimited(req);
 
     let result: Awaited<ReturnType<typeof consumeNodeEnrollmentTransactional>>;
     try {
@@ -190,7 +207,7 @@ export class NodesService {
         await recordAuthRateLimitHit(this.dbClient.db, {
           bucketKey,
           windowMs: ENROLL_RATE_LIMIT_WINDOW_MS,
-          maxHits: ENROLL_RATE_LIMIT_MAX_FAILURES,
+          maxHits: ENROLL_RATE_LIMIT_MAX_FAILURES - 1,
           lockMs: ENROLL_RATE_LIMIT_LOCK_MS,
         }).catch(() => undefined);
       }

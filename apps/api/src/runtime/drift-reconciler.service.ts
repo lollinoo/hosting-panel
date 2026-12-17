@@ -20,6 +20,11 @@ import type { DockerExecutorPort, PanelContainerStatus } from "@hosting-panel/ex
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "./control-plane-leader.service.js";
+import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
   DOCKER_EXECUTOR_TOKEN,
@@ -57,6 +62,7 @@ export class DriftReconcilerService {
     @Inject(HOST_AGENT_TOKEN) private readonly hostAgent: HostAgentPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -65,11 +71,17 @@ export class DriftReconcilerService {
       return;
     }
 
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     this.#timer = setInterval(() => {
       if (this.#stopped) {
         return;
       }
-      void this.reconcileAllOnce().catch(() => undefined);
+      void runWithLeaderIfEnabled(
+        this.leader,
+        "loop:drift-reconciler",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.reconcileAllOnce()),
+      ).catch(() => undefined);
     }, intervalMs);
     this.#timer.unref();
   }
@@ -142,15 +154,18 @@ export class DriftReconcilerService {
       if (this.#stopped) {
         break;
       }
+      if (host.transportMode === "remote-outbound" && host.enrollmentStatus === "revoked") {
+        continue;
+      }
 
       const hostExecutor = this.nodeRouter
-        ? await this.nodeRouter.getExecutorForHost(host.id)
+        ? await this.nodeRouter.getExecutorForHost(host.id).catch(() => null)
         : this.dockerExecutor;
       const hostAgent = this.nodeRouter
-        ? await this.nodeRouter.getHostAgentForHost(host.id)
+        ? await this.nodeRouter.getHostAgentForHost(host.id).catch(() => null)
         : this.hostAgent;
 
-      if (hostExecutor.isRuntimeAvailable) {
+      if (hostExecutor?.isRuntimeAvailable) {
         const executorHealth =
           hostExecutor === this.dockerExecutor
             ? await getLocalExecutorHealth()
@@ -166,7 +181,7 @@ export class DriftReconcilerService {
         heartbeatsUpdated += 1;
       }
 
-      if (hostAgent.isRuntimeAvailable) {
+      if (hostAgent?.isRuntimeAvailable) {
         const hostAgentHealth =
           hostAgent === this.hostAgent
             ? await getLocalHostAgentHealth()
@@ -203,9 +218,9 @@ export class DriftReconcilerService {
     const panelHost = allHosts.find((h) => h.transportMode === "local-uds") ?? allHosts[0];
     if (panelHost && !this.#stopped) {
       const panelExecutor = this.nodeRouter
-        ? await this.nodeRouter.getExecutorForHost(panelHost.id)
+        ? await this.nodeRouter.getExecutorForHost(panelHost.id).catch(() => null)
         : this.dockerExecutor;
-      if (panelExecutor.isRuntimeAvailable) {
+      if (panelExecutor?.isRuntimeAvailable) {
         const panelExecutorHealth =
           panelExecutor === this.dockerExecutor
             ? await getLocalExecutorHealth()
@@ -246,10 +261,10 @@ export class DriftReconcilerService {
         const svc = row.service;
         const svcExecutor =
           this.nodeRouter && row.hostId
-            ? await this.nodeRouter.getExecutorForHost(row.hostId)
+            ? await this.nodeRouter.getExecutorForHost(row.hostId).catch(() => null)
             : this.dockerExecutor;
 
-        if (!svcExecutor.isRuntimeAvailable) {
+        if (!svcExecutor?.isRuntimeAvailable) {
           continue;
         }
 

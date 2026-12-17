@@ -310,11 +310,11 @@ export class HostsController {
       executorDaemon.telemetrySnapshot["dockerEngineReachable"] !== false;
 
     const hostAgent = this.nodeRouter
-      ? await this.nodeRouter.getHostAgentForHost(hostId)
+      ? await this.nodeRouter.getHostAgentForHost(hostId).catch(() => null)
       : this.hostAgent;
 
     // The page keeps its heartbeats when the host agent cannot be read, whatever the reason.
-    const rawTelemetry = hostAgent.isRuntimeAvailable
+    const rawTelemetry = hostAgent?.isRuntimeAvailable
       ? await hostAgent.getHostTelemetry(hostId).catch(() => null)
       : null;
 
@@ -482,6 +482,13 @@ export class HostsController {
       : this.hostAgent;
 
     if (!hostAgent.isRuntimeAvailable) {
+      if (host.transportMode === "remote-outbound") {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          `Outbound tunnel for host '${hostId}' (host-agent) is offline.`,
+          { retryable: true },
+        );
+      }
       const command = createApprovedHostMaintenanceCommand({
         hostId,
         action: body.action,
@@ -566,6 +573,13 @@ export class HostsController {
       : this.hostAgent;
 
     if (!hostAgent.isRuntimeAvailable) {
+      if (host.transportMode === "remote-outbound") {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          `Outbound tunnel for host '${hostId}' (host-agent) is offline.`,
+          { retryable: true },
+        );
+      }
       throw new ControlPlaneError(
         "NOT_SUPPORTED",
         "Host agent runtime execution is disabled in Phase 1 (HCP-SPEC-002 §1.3 & ADR-006)",
@@ -879,6 +893,7 @@ export class HostsController {
         kind: input.kind,
         resourceType: "host",
         resourceId: input.hostId,
+        targetHostId: input.hostId,
         requestedByUserId: auth.user.id,
         idempotencyKey: input.idempotencyKey,
         requestHash: input.requestHash,

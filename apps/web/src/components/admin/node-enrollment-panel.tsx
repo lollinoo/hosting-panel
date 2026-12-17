@@ -325,6 +325,7 @@ export function NodeEnrollmentPanel({
   }
 
   const enrollmentWords = { statuses: e.statuses, unknown: t.unknown };
+  const hasPending = enrollments.some((item) => item.status === "pending");
 
   return (
     <>
@@ -363,9 +364,11 @@ export function NodeEnrollmentPanel({
                 <TableHead className={FROM_MD}>{e.colRoles}</TableHead>
                 <TableHead>{e.colStatus}</TableHead>
                 <TableHead className={`${FROM_MD} text-right tabular-nums`}>{e.colExpires}</TableHead>
-                <TableHead className="w-12 text-right">
-                  <span className="sr-only">{t.colActions}</span>
-                </TableHead>
+                {hasPending ? (
+                  <TableHead className="w-12 text-right">
+                    <span className="sr-only">{t.colActions}</span>
+                  </TableHead>
+                ) : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -401,23 +404,25 @@ export function NodeEnrollmentPanel({
                     <TableCell className={`${FROM_MD} text-right font-mono text-muted tabular-nums`}>
                       <LocalTime iso={item.expiresAt} locale={locale} />
                     </TableCell>
-                    <TableCell className="w-12 text-right">
-                      {item.status === "pending" ? (
-                        <RowActions label={format(e.actionsFor, { label: item.label })}>
-                          <RowActionsItem
-                            icon={RevokeIcon}
-                            tone="destructive"
-                            disabled={busy !== null}
-                            onSelect={() => {
-                              setRevokeError(null);
-                              setRevoking(item);
-                            }}
-                          >
-                            {e.revoke}
-                          </RowActionsItem>
-                        </RowActions>
-                      ) : null}
-                    </TableCell>
+                    {hasPending ? (
+                      <TableCell className="w-12 text-right">
+                        {item.status === "pending" ? (
+                          <RowActions label={format(e.actionsFor, { label: item.label })}>
+                            <RowActionsItem
+                              icon={RevokeIcon}
+                              tone="destructive"
+                              disabled={busy !== null}
+                              onSelect={() => {
+                                setRevokeError(null);
+                                setRevoking(item);
+                              }}
+                            >
+                              {e.revoke}
+                            </RowActionsItem>
+                          </RowActions>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
                   </TableRow>
                 );
               })}
@@ -438,7 +443,7 @@ export function NodeEnrollmentPanel({
       >
         {createdEnrollment ? (
           <div className="space-y-4">
-            <Alert variant="warning" role="status">
+            <Alert variant="warn" role="status">
               <AlertDescription>{e.commandNotice}</AlertDescription>
             </Alert>
 
@@ -502,8 +507,8 @@ export function NodeEnrollmentPanel({
           <form onSubmit={handleCreateEnrollment} className="space-y-5" noValidate>
             {topologyReadFailed ? <LoadError m={m} /> : null}
 
-            {clusters.length === 0 ? (
-              <Alert variant="warning" role="status">
+            {!topologyReadFailed && clusters.length === 0 ? (
+              <Alert variant="warn" role="status">
                 <AlertDescription>{e.noClusters}</AlertDescription>
               </Alert>
             ) : clusters.length > 1 ? (
@@ -581,6 +586,7 @@ export function NodeEnrollmentPanel({
                     <Label htmlFor="node-fd-slug">{e.fdSlugLabel}</Label>
                     <Input
                       id="node-fd-slug"
+                      aria-describedby="node-fd-slug-hint"
                       value={fdSlug}
                       onChange={(ev) => {
                         setFdSlugEdited(true);
@@ -589,7 +595,7 @@ export function NodeEnrollmentPanel({
                       className="font-mono"
                       disabled={busy !== null}
                     />
-                    <p className="text-caption text-muted">{e.fdSlugHint}</p>
+                    <p id="node-fd-slug-hint" className="text-caption text-muted">{e.fdSlugHint}</p>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="node-fd-provider">{e.fdProviderLabel}</Label>
@@ -619,13 +625,14 @@ export function NodeEnrollmentPanel({
               <Label htmlFor="node-enroll-label">{e.nodeLabel}</Label>
               <Input
                 id="node-enroll-label"
+                aria-describedby="node-enroll-label-hint"
                 value={label}
                 onChange={(ev) => setLabel(ev.target.value)}
                 placeholder={e.nodeLabelPlaceholder}
                 maxLength={120}
                 disabled={busy !== null}
               />
-              <p className="text-caption text-muted">{e.nodeLabelHint}</p>
+              <p id="node-enroll-label-hint" className="text-caption text-muted">{e.nodeLabelHint}</p>
             </div>
 
             <fieldset className="space-y-2.5">

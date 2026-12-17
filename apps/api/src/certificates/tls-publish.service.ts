@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { OPERATION_TERMINAL_STATUSES, MANUAL_TLS_MAX_EXPECTATIONS } from "@hosting-panel/contracts";
 import {
   and,
@@ -17,6 +17,11 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, ManualTlsResult } from "@hosting-panel/executor-contracts";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -81,6 +86,7 @@ export class TlsPublishService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   /** In-process mutex: `work` starts when every earlier call has finished (its own failure does not block the next). */
@@ -304,19 +310,24 @@ export class TlsPublishService {
   /** Runs once at start (boot converge: the executor may have been restored) and then every `intervalMs`. */
   public startBackgroundLoop(intervalMs: number | null): void {
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     const run = (boot: boolean): void => {
       if (this.#stopped) return;
-      this.#serial = this.#serial.then(async () => {
-        if (this.#stopped) return;
-        if (boot) this.#bootPending = true;
-        if (this.#bootPending) {
-          this.#bootPending = await this.converge({ boot: true }).then(
-            (r) => r.status === "busy" || r.status === "unconverged",
-            () => true,
-          );
-        }
-        await this.tick();
-      });
+      if (boot) this.#bootPending = true;
+      this.#serial = this.#serial.then(() =>
+        this.#stopped
+          ? undefined
+          : runWithLeaderIfEnabled(this.leader, "loop:tls-publish", ttlMs, async () => {
+              if (this.#stopped) return;
+              if (this.#bootPending) {
+                this.#bootPending = await this.converge({ boot: true }).then(
+                  (r) => r.status === "busy" || r.status === "unconverged",
+                  () => true,
+                );
+              }
+              await this.tick();
+            }).catch(() => undefined),
+      );
     };
     run(true);
     this.#timer = setInterval(() => run(false), intervalMs);

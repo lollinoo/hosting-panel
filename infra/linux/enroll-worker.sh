@@ -377,12 +377,23 @@ for (const key of ["nodeId", "wireguardIp", "wireguardCidr", "controlPlaneKeyId"
     throw new Error(`Unsafe newline in enrollment response field: ${key}`);
   }
 }
+if (!/^[^/\s]+\/(?:[1-9]|[12][0-9]|3[0-2])$/.test(data.wireguardCidr.trim())) {
+  throw new Error("Invalid wireguardCidr in enrollment response");
+}
+const cpWgPub =
+  typeof data.controlPlaneWireguardPublicKey === "string"
+    ? data.controlPlaneWireguardPublicKey.trim()
+    : "";
+if (cpWgPub.length > 0 && !/^[A-Za-z0-9+/]{43}=$/.test(cpWgPub)) {
+  throw new Error("Invalid controlPlaneWireguardPublicKey in enrollment response");
+}
 writeFileSync(process.argv[2], data.controlPlaneEd25519PublicKey.trim() + "\n", { mode: 0o644 });
 const envLines = [
   `nodeId=${data.nodeId}`,
   `wireguardIp=${data.wireguardIp}`,
   `wireguardCidr=${data.wireguardCidr}`,
   `controlPlaneKeyId=${data.controlPlaneKeyId}`,
+  `controlPlaneWireguardPublicKey=${cpWgPub}`,
 ].join("\n") + "\n";
 writeFileSync(process.argv[3], envLines, { mode: 0o600 });
 ' "${ENROLL_RESPONSE_FILE}" "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${PARSED_OUTPUT_FILE}" \
@@ -397,6 +408,7 @@ NODE_ID="$(get_parsed_field nodeId)"
 WIREGUARD_IP="$(get_parsed_field wireguardIp)"
 WIREGUARD_CIDR="$(get_parsed_field wireguardCidr)"
 CP_KEY_ID="$(get_parsed_field controlPlaneKeyId)"
+CP_WG_PUBKEY="$(get_parsed_field controlPlaneWireguardPublicKey)"
 
 chmod 0644 "${WORK_TMP_DIR}/cp-ed25519.pub.tmp"
 mv -f -- "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${CP_ED25519_PUBKEY_FILE}"
@@ -415,8 +427,35 @@ EOF
 chmod 0640 "${TMP_NODE_ENV}"
 mv -f -- "${TMP_NODE_ENV}" "${NODE_ENV_FILE}"
 chmod 0640 "${NODE_ENV_FILE}"
-if [[ "${EUID}" -eq 0 ]] && getent group hp-ipc >/dev/null 2>&1; then
-  chgrp hp-ipc "${NODE_ENV_FILE}" "${CP_ED25519_PUBKEY_FILE}" || true
+if getent group hp-ipc >/dev/null 2>&1; then
+  if [[ "${EUID}" -eq 0 ]]; then
+    chgrp hp-ipc "${NODE_ENV_FILE}" "${CP_ED25519_PUBKEY_FILE}" "${NODE_ED25519_KEY_FILE}" || true
+    chmod 0640 "${NODE_ED25519_KEY_FILE}"
+  elif chgrp hp-ipc "${NODE_ED25519_KEY_FILE}" 2>/dev/null; then
+    chmod 0640 "${NODE_ED25519_KEY_FILE}"
+  fi
+fi
+
+if [[ "${DRY_RUN}" -eq 0 && -n "${CP_WG_PUBKEY}" ]]; then
+  WG_CONF_FILE="${STATE_DIR}/wireguard-hp-wg0.conf"
+  WG_PREFIX="${WIREGUARD_CIDR##*/}"
+  WG_PRIVATE_KEY="$(tr -d '\r\n' < "${WG_KEY_FILE}")"
+  TMP_WG_CONF="${WORK_TMP_DIR}/wireguard-hp-wg0.conf.tmp"
+  cat > "${TMP_WG_CONF}" <<EOF
+# Hosting Panel WireGuard mesh interface: hp-wg0
+[Interface]
+Address = ${WIREGUARD_IP}/${WG_PREFIX}
+PrivateKey = ${WG_PRIVATE_KEY}
+
+[Peer]
+PublicKey = ${CP_WG_PUBKEY}
+AllowedIPs = ${WIREGUARD_CIDR}
+PersistentKeepalive = 25
+EOF
+  chmod 0600 "${TMP_WG_CONF}"
+  mv -f -- "${TMP_WG_CONF}" "${WG_CONF_FILE}"
+  chmod 0600 "${WG_CONF_FILE}"
+  log_info "Saved WireGuard configuration: ${WG_CONF_FILE}"
 fi
 
 log_info "Worker node enrolled successfully (nodeId=${NODE_ID}, wireguardIp=${WIREGUARD_IP})"

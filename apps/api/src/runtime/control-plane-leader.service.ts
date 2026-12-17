@@ -14,6 +14,23 @@ export const CONTROL_PLANE_LEADER_OPTIONS_TOKEN = Symbol.for(
 
 export const DEFAULT_CONTROL_PLANE_LEASE_TTL_MS = 30_000;
 
+export function loopLeaseTtlMs(intervalMs: number): number {
+  return Math.max(DEFAULT_CONTROL_PLANE_LEASE_TTL_MS, intervalMs * 2);
+}
+
+export async function runWithLeaderIfEnabled(
+  leader: ControlPlaneLeaderService | undefined,
+  leaseKey: string,
+  ttlMs: number,
+  fn: () => Promise<unknown> | unknown,
+): Promise<void> {
+  if (leader?.isEnabled()) {
+    await leader.runIfLeader(leaseKey, ttlMs, () => fn());
+    return;
+  }
+  await fn();
+}
+
 export interface ControlPlaneLeaderOptions {
   readonly enabled?: boolean;
   readonly holderId?: string;
@@ -44,6 +61,10 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
     this.holderId =
       options?.holderId ??
       `cp-${os.hostname()}-${String(process.pid)}-${randomUUID().slice(0, 8)}`;
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
   }
 
   public async tryAcquire(

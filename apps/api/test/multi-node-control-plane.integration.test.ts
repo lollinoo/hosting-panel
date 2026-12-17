@@ -19,14 +19,17 @@ import {
   createDatabaseClient,
   eq,
   hostAgentHeartbeats,
+  hosts,
   nodeEnrollments,
+  operations,
+  outboxEvents,
   sql,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import { createApprovedHostMaintenanceCommand } from "@hosting-panel/host-agent-contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { LoginService } from "../src/auth/login.service.js";
 import { OidcService } from "../src/auth/oidc.service.js";
@@ -96,9 +99,10 @@ describe("Wave 1.2 — Multi-Node Control Plane, Outbound SSE Tunnel & HA Primit
     options?: {
       readonly token?: string;
       readonly body?: unknown;
+      readonly headers?: Record<string, string>;
     },
   ): Promise<{ status: number; body: T; raw: string }> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...(options?.headers ?? {}) };
     if (options?.token) {
       headers["Authorization"] = `Bearer ${options.token}`;
     }
@@ -874,5 +878,409 @@ describe("Wave 1.2 — Multi-Node Control Plane, Outbound SSE Tunnel & HA Primit
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("ensures only the lease holder executes periodic background loop callbacks when HA leader election is enabled on 2 instances", async () => {
+    const exec1 = new InMemoryDockerSimulatorAdapter();
+    const exec2 = new InMemoryDockerSimulatorAdapter();
+    const agent1 = new InMemoryHostSimulatorAdapter();
+    const agent2 = new InMemoryHostSimulatorAdapter();
+    const telemetrySpy1 = vi.spyOn(agent1, "getHostTelemetry");
+    const telemetrySpy2 = vi.spyOn(agent2, "getHostTelemetry");
+
+    const sharedOpts = {
+      listen: false,
+      databaseClient: dbClient,
+      secretsMasterKey: MASTER_KEY,
+      seedPhase1: false,
+      runtimeBackend: "local-simulator" as const,
+      autoProcessOutbox: false,
+      outboxPollIntervalMs: null,
+      driftReconcileIntervalMs: 30,
+      domainReconcileIntervalMs: null,
+      mailRelayRetryIntervalMs: null,
+      tlsConvergeIntervalMs: null,
+      notificationsIntervalMs: null,
+      appTaskScheduleIntervalMs: null,
+      terminalSweepIntervalMs: null,
+      recoverUnknownOnStart: false,
+      controlPlaneHa: true,
+    };
+
+    const cp1 = await createControlPlaneApp({
+      ...sharedOpts,
+      dockerExecutor: exec1,
+      hostAgent: agent1,
+    });
+    expect(cp1.controlPlaneLeader.isEnabled()).toBe(true);
+
+    // Wait until cp1 holds loop:drift-reconciler and has ticked at least once
+    const start1 = Date.now();
+    while (telemetrySpy1.mock.calls.length === 0 && Date.now() - start1 < 2_000) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(telemetrySpy1.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+    const cp2 = await createControlPlaneApp({
+      ...sharedOpts,
+      dockerExecutor: exec2,
+      hostAgent: agent2,
+    });
+
+    try {
+      await new Promise((r) => setTimeout(r, 160));
+      const count1BeforeClose = telemetrySpy1.mock.calls.length;
+      expect(count1BeforeClose).toBeGreaterThanOrEqual(2);
+      expect(telemetrySpy2.mock.calls.length).toBe(0);
+
+      // Closing cp1 releases its leases cleanly so cp2 takes over the periodic loop
+      await cp1.close();
+      const start2 = Date.now();
+      while (telemetrySpy2.mock.calls.length === 0 && Date.now() - start2 < 2_000) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(telemetrySpy2.mock.calls.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await cp1.close();
+      await cp2.close();
+    }
+  });
+
+  it("persists target_host_id on POST /v1/hosts/:remoteHostId/maintenance and routes execution over the remote outbound tunnel", async () => {
+    const issued = await apiCall<{ data: NodeEnrollmentCreatedDto }>("POST", "/v1/nodes/enrollments", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        faultDomainId: "fd_default",
+        label: "remote-maint-worker",
+        intendedRoles: ["worker"],
+      },
+    });
+    expect(issued.status).toBe(201);
+
+    const workerKeys = generateEd25519IpcKeyPair("worker-maint");
+    const enrolled = await apiCall("POST", "/v1/nodes/enroll", {
+      body: {
+        token: issued.body.data.enrollmentToken,
+        hostname: "remote-maint.internal",
+        ipv4Address: "198.51.100.55",
+        wireguardPublicKey: SAMPLE_WG_PUB_1,
+        ipcEd25519PublicKey: workerKeys.publicKeyPem,
+        totalCpuMilli: 4000,
+        totalMemoryBytes: "8589934592",
+        totalStorageBytes: "107374182400",
+      },
+    });
+    expect(enrolled.status).toBe(201);
+    const remoteHostId = enrolled.body.data.nodeId as string;
+
+    const localSpy = vi.spyOn(app.hostAgent, "executeMaintenance");
+
+    // Offline remote node -> 503 NODE_TUNNEL_OFFLINE
+    const offlineRes = await apiCall("POST", `/v1/hosts/${remoteHostId}/maintenance`, {
+      token: adminToken,
+      headers: { "Idempotency-Key": "maint-offline-1" },
+      body: { action: "collect_diagnostics", reason: "offline check" },
+    });
+    expect(offlineRes.status).toBe(503);
+    expect(offlineRes.body.error.code).toBe("NODE_TUNNEL_OFFLINE");
+    expect(localSpy).not.toHaveBeenCalled();
+
+    const streamPath = `/v1/internal/node-tunnel/${remoteHostId}/stream?component=host-agent`;
+    const streamHeaders = signIpcRequest({
+      method: "GET",
+      pathWithQuery: streamPath,
+      key: workerKeys.signingKey,
+    });
+    const parsedBase = new URL(app.baseUrl!);
+    let sseBuffer = "";
+    const receivedMaintRpcs: Array<{ requestId: string; body: Json }> = [];
+
+    const streamState = await new Promise<{ close: () => void }>((resolveReady, rejectReady) => {
+      const sseReq = http.request(
+        {
+          hostname: parsedBase.hostname,
+          port: Number(parsedBase.port),
+          path: streamPath,
+          method: "GET",
+          headers: streamHeaders,
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            rejectReady(new Error(`Unexpected SSE status: ${String(res.statusCode)}`));
+            return;
+          }
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => {
+            sseBuffer += chunk;
+            const parsed = parseSseChunks(sseBuffer);
+            sseBuffer = parsed.rest;
+            for (const ev of parsed.events) {
+              if (ev.event === "ready") {
+                resolveReady({
+                  close: () => {
+                    res.destroy();
+                    sseReq.destroy();
+                  },
+                });
+              } else if (ev.event === "rpc") {
+                const rpcFrame = NodeTunnelRpcRequestFrameSchema.parse(JSON.parse(ev.data));
+                const rawBody = Buffer.from(rpcFrame.bodyBase64, "base64").toString("utf8");
+                const parsedBody = (rawBody ? JSON.parse(rawBody) : {}) as Json;
+                let responseBody: unknown = {};
+                if (rpcFrame.pathWithQuery === "/v1/maintenance") {
+                  receivedMaintRpcs.push({ requestId: rpcFrame.requestId, body: parsedBody });
+                  responseBody = {
+                    data: {
+                      operationId: parsedBody.operationId ?? "op_remote",
+                      hostId: remoteHostId,
+                      action: parsedBody.action,
+                      status: "succeeded",
+                      output: "remote diagnostics ok",
+                    },
+                  };
+                }
+                const replyFrame: NodeTunnelRpcResponseFrame = {
+                  type: "rpc_response",
+                  requestId: rpcFrame.requestId,
+                  statusCode: 200,
+                  headers: { "content-type": "application/json" },
+                  bodyBase64: Buffer.from(JSON.stringify(responseBody), "utf8").toString("base64"),
+                };
+                const replyBodyStr = JSON.stringify(replyFrame);
+                const replyPath = `/v1/internal/node-tunnel/${remoteHostId}/reply/${rpcFrame.requestId}`;
+                void fetch(`${app.baseUrl!}${replyPath}`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    ...signIpcRequest({
+                      method: "POST",
+                      pathWithQuery: replyPath,
+                      body: replyBodyStr,
+                      key: workerKeys.signingKey,
+                    }),
+                  },
+                  body: replyBodyStr,
+                });
+              }
+            }
+          });
+        },
+      );
+      sseReq.on("error", rejectReady);
+      sseReq.end();
+    });
+
+    try {
+      const maintRes = await apiCall<{ data: { operationId: string; status: string } }>(
+        "POST",
+        `/v1/hosts/${remoteHostId}/maintenance`,
+        {
+          token: adminToken,
+          headers: { "Idempotency-Key": "maint-remote-1" },
+          body: { action: "collect_diagnostics", reason: "remote check" },
+        },
+      );
+      expect(maintRes.status).toBe(202);
+      const opId = maintRes.body.data.operationId;
+
+      const [opRow] = await dbClient.db
+        .select()
+        .from(operations)
+        .where(eq(operations.id, opId))
+        .limit(1);
+      expect(opRow?.targetHostId).toBe(remoteHostId);
+
+      const [outboxRow] = await dbClient.db
+        .select()
+        .from(outboxEvents)
+        .where(sql`${outboxEvents.payload}->>'operationId' = ${opId}`)
+        .limit(1);
+      expect(outboxRow?.targetHostId).toBe(remoteHostId);
+
+      const processed = await app.outboxWorker.processPendingOnce();
+      expect(processed.succeeded).toBe(1);
+      expect(localSpy).not.toHaveBeenCalled();
+      expect(receivedMaintRpcs).toHaveLength(1);
+      expect(receivedMaintRpcs[0]!.body).toMatchObject({
+        hostId: remoteHostId,
+        action: "collect_diagnostics",
+        reason: "remote check",
+      });
+
+      const [completedOp] = await dbClient.db
+        .select()
+        .from(operations)
+        .where(eq(operations.id, opId))
+        .limit(1);
+      expect(completedOp?.status).toBe("succeeded");
+    } finally {
+      streamState.close();
+    }
+  });
+
+  it("enforces dynamic adapter availability, rejects revoked nodes, accepts 900 KiB tunnel replies, and checks enrollment rate limits before parsing", async () => {
+    const issued = await apiCall<{ data: NodeEnrollmentCreatedDto }>("POST", "/v1/nodes/enrollments", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        faultDomainId: "fd_default",
+        label: "remote-hardened",
+        intendedRoles: ["worker"],
+      },
+    });
+    const workerKeys = generateEd25519IpcKeyPair("worker-hardened");
+    const enrolled = await apiCall("POST", "/v1/nodes/enroll", {
+      body: {
+        token: issued.body.data.enrollmentToken,
+        hostname: "remote-hardened.internal",
+        ipv4Address: "198.51.100.77",
+        wireguardPublicKey: SAMPLE_WG_PUB_2,
+        ipcEd25519PublicKey: workerKeys.publicKeyPem,
+        totalCpuMilli: 4000,
+        totalMemoryBytes: "8589934592",
+        totalStorageBytes: "107374182400",
+      },
+    });
+    expect(enrolled.status).toBe(201);
+    const nodeId = enrolled.body.data.nodeId as string;
+
+    // 1. Dynamic isRuntimeAvailable getters reflect live tunnel state
+    const hostAgentAdapter = await app.nodeRouter.getHostAgentForHost(nodeId);
+    const executorAdapter = await app.nodeRouter.getExecutorForHost(nodeId);
+    expect(hostAgentAdapter.isRuntimeAvailable).toBe(false);
+    expect(executorAdapter.isRuntimeAvailable).toBe(false);
+
+    const streamPath = `/v1/internal/node-tunnel/${nodeId}/stream?component=host-agent`;
+    const parsedBase = new URL(app.baseUrl!);
+    let sseBuffer = "";
+    const largeJournalLine = "x".repeat(3072);
+    const largeJournalCount = 300;
+    let replyPromise: Promise<Response> | null = null;
+
+    const streamState = await new Promise<{ close: () => void }>((resolveReady, rejectReady) => {
+      const sseReq = http.request(
+        {
+          hostname: parsedBase.hostname,
+          port: Number(parsedBase.port),
+          path: streamPath,
+          method: "GET",
+          headers: signIpcRequest({
+            method: "GET",
+            pathWithQuery: streamPath,
+            key: workerKeys.signingKey,
+          }),
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            rejectReady(new Error(`Unexpected SSE status: ${String(res.statusCode)}`));
+            return;
+          }
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => {
+            sseBuffer += chunk;
+            const parsed = parseSseChunks(sseBuffer);
+            sseBuffer = parsed.rest;
+            for (const ev of parsed.events) {
+              if (ev.event === "ready") {
+                resolveReady({
+                  close: () => {
+                    res.destroy();
+                    sseReq.destroy();
+                  },
+                });
+              } else if (ev.event === "rpc") {
+                const rpcFrame = NodeTunnelRpcRequestFrameSchema.parse(JSON.parse(ev.data));
+                const nowIso = new Date().toISOString();
+                const largeBody = JSON.stringify({
+                  data: Array.from({ length: largeJournalCount }, () => ({
+                    at: nowIso,
+                    message: largeJournalLine,
+                  })),
+                });
+                const replyFrame: NodeTunnelRpcResponseFrame = {
+                  type: "rpc_response",
+                  requestId: rpcFrame.requestId,
+                  statusCode: 200,
+                  headers: { "content-type": "application/json" },
+                  bodyBase64: Buffer.from(largeBody, "utf8").toString("base64"),
+                };
+                const replyBodyStr = JSON.stringify(replyFrame);
+                const replyPath = `/v1/internal/node-tunnel/${nodeId}/reply/${rpcFrame.requestId}`;
+                replyPromise = fetch(`${app.baseUrl!}${replyPath}`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    ...signIpcRequest({
+                      method: "POST",
+                      pathWithQuery: replyPath,
+                      body: replyBodyStr,
+                      key: workerKeys.signingKey,
+                    }),
+                  },
+                  body: replyBodyStr,
+                });
+              }
+            }
+          });
+        },
+      );
+      sseReq.on("error", rejectReady);
+      sseReq.end();
+    });
+
+    try {
+      expect(hostAgentAdapter.isRuntimeAvailable).toBe(true);
+      expect(executorAdapter.isRuntimeAvailable).toBe(false);
+
+      // 2. >900 KiB payload (~1.25 MiB base64 JSON reply) succeeds via route-level 2 MiB bodyLimit
+      const lines = await hostAgentAdapter.readHostJournal("hp-host-agent", largeJournalCount);
+      const replyRes = await replyPromise!;
+      expect(replyRes.status).toBe(204);
+      expect(lines).toHaveLength(largeJournalCount);
+      expect(lines[0]!.message).toHaveLength(3072);
+    } finally {
+      streamState.close();
+    }
+
+    // Disconnecting flips isRuntimeAvailable back to false
+    await new Promise((r) => setTimeout(r, 30));
+    expect(hostAgentAdapter.isRuntimeAvailable).toBe(false);
+
+    // 3. Revoked host is rejected by NodeRouterService
+    await dbClient.db
+      .update(hosts)
+      .set({ enrollmentStatus: "revoked" })
+      .where(eq(hosts.id, nodeId));
+    await expect(app.nodeRouter.getHostAgentForHost(nodeId)).rejects.toMatchObject({
+      code: "NODE_ENROLLMENT_INVALID",
+    });
+    await expect(app.nodeRouter.getExecutorForHost(nodeId)).rejects.toMatchObject({
+      code: "NODE_ENROLLMENT_INVALID",
+    });
+
+    // 4. completeEnrollment checks IP rate limit BEFORE parsing body/JSON so malformed payloads cannot bypass
+    for (let i = 0; i < 20; i += 1) {
+      const badRes = await fetch(`${app.baseUrl!}/v1/nodes/enroll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{malformed json",
+      });
+      expect(badRes.status).toBe(400);
+    }
+    const lockedMalformed = await fetch(`${app.baseUrl!}/v1/nodes/enroll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{malformed json",
+    });
+    expect(lockedMalformed.status).toBe(429);
+    expect(((await lockedMalformed.json()) as Json).error.code).toBe("RATE_LIMITED");
+    const lockedSchemaInvalid = await fetch(`${app.baseUrl!}/v1/nodes/enroll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(lockedSchemaInvalid.status).toBe(429);
+    expect(((await lockedSchemaInvalid.json()) as Json).error.code).toBe("RATE_LIMITED");
   });
 });

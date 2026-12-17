@@ -188,6 +188,7 @@ import {
   type HostTelemetry,
 } from "@hosting-panel/host-agent-contracts";
 import { z } from "zod";
+import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
   DATABASE_CLIENT_TOKEN,
   DOCKER_EXECUTOR_TOKEN,
@@ -335,12 +336,14 @@ export class TunnelDockerExecutorAdapter
     AppStackFilesPort,
     StackTaskExecutorPort
 {
-  public readonly isRuntimeAvailable = true;
-
   public constructor(
     private readonly hostId: string,
     private readonly hub: NodeTunnelHubService,
   ) {}
+
+  public get isRuntimeAvailable(): boolean {
+    return this.hub.isConnected(this.hostId, "docker-executor");
+  }
 
   public async checkHealth(): Promise<ExecutorHealthResponse> {
     const json = await this.#sendSignedJsonRequest("GET", "/v1/health");
@@ -1130,12 +1133,14 @@ export class TunnelDockerExecutorAdapter
 }
 
 export class TunnelHostAgentAdapter implements HostAgentPort {
-  public readonly isRuntimeAvailable = true;
-
   public constructor(
     private readonly hostId: string,
     private readonly hub: NodeTunnelHubService,
   ) {}
+
+  public get isRuntimeAvailable(): boolean {
+    return this.hub.isConnected(this.hostId, "host-agent");
+  }
 
   public async checkHealth(): Promise<HostAgentHealthResponse> {
     const { statusCode, bodyText } = await this.#requestJson("GET", "/v1/health");
@@ -1368,10 +1373,22 @@ export class NodeRouterService {
 
   async #isRemoteOutboundHost(hostId: string): Promise<boolean> {
     const [row] = await this.dbClient.db
-      .select({ transportMode: hosts.transportMode })
+      .select({
+        transportMode: hosts.transportMode,
+        enrollmentStatus: hosts.enrollmentStatus,
+      })
       .from(hosts)
       .where(eq(hosts.id, hostId))
       .limit(1);
-    return row?.transportMode === "remote-outbound";
+    if (!row || row.transportMode !== "remote-outbound") {
+      return false;
+    }
+    if (row.enrollmentStatus === "revoked") {
+      throw new ControlPlaneError(
+        "NODE_ENROLLMENT_INVALID",
+        `Remote node '${hostId}' enrollment has been revoked.`,
+      );
+    }
+    return true;
   }
 }

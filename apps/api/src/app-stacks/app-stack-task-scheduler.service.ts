@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { appStackTaskDueSlot, type AppStackTaskSkipReason } from "@hosting-panel/contracts";
 import {
   appStackTaskScheduleOf,
@@ -16,6 +16,11 @@ import {
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { appStackTaskPort, installedAppStackTasks, type InstalledAppStackTasks } from "./app-stack-tasks.js";
@@ -50,13 +55,20 @@ export class AppStackTaskSchedulerService {
     @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public startBackgroundLoop(intervalMs: number | null | undefined): void {
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     const run = (): void => {
       if (this.#stopped || this.#running) return;
-      this.#running = this.tick()
+      this.#running = runWithLeaderIfEnabled(
+        this.leader,
+        "loop:app-stack-task-scheduler",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.tick()),
+      )
         .catch((err: unknown) => {
           if (this.#stopped) return;
           const code = (err as { code?: unknown } | null)?.code;

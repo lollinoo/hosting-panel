@@ -12981,31 +12981,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     ServiceTemplateDto:
       type: object
@@ -13058,31 +13033,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     CreateServiceTemplateInput:
       type: object
@@ -13132,31 +13082,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     ResourceQuotaDto:
       type: object
@@ -13214,31 +13139,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     OrganizationDetailDto:
       allOf:
@@ -13285,31 +13185,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     CreateInvitationInput:
       type: object
@@ -13415,31 +13290,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     StackRevisionDto:
       type: object
@@ -13513,31 +13363,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     DriftSummary:
       type: object
@@ -14828,31 +14653,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     BackupTargets:
       type: object
@@ -15910,31 +15710,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     AdminSiteTemplateVersionSummary:
       type: object
@@ -19332,31 +19107,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     SiteDetailDto:
       allOf:
@@ -19983,31 +19733,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        clusterId:
-          type: string
-        faultDomainId:
-          type: string
-        faultDomainName:
-          type: string
-          nullable: true
-        nodeRoles:
-          type: array
-          items:
-            type: string
-            enum: [control-plane, edge, worker, data]
-        transportMode:
-          type: string
-          enum: [local-uds, remote-outbound]
-        wireguardIp:
-          type: string
-          nullable: true
-        enrollmentStatus:
-          type: string
-          enum: [pending, enrolled, revoked]
-        fencingEpoch:
-          type: integer
-        tunnelConnected:
-          type: boolean
 
     UpsertEncryptedSecretInput:
       type: object

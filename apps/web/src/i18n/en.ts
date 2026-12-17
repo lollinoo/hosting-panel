@@ -1625,7 +1625,7 @@ export const en: Messages = {
         fdSlugLabel: "Slug",
         fdSlugHint: "Lowercase letters, numbers and hyphens.",
         fdProviderLabel: "Provider / location label",
-        fdProviderPlaceholder: "e.g. ServerEasy / Host.it / DC Privato",
+        fdProviderPlaceholder: "e.g. ServerEasy / Host.it / Private DC",
         createFaultDomain: "Create fault domain",
         creatingFaultDomain: "Creating...",
         fdCreated: "Fault domain created and selected.",

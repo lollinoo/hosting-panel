@@ -627,4 +627,43 @@ describe("NodeEnrollmentPanel interactions", () => {
     expect(src).toContain("RowActions");
     expect(src).toContain("refusalCode");
   });
+
+  it("omits the actions column when no pending enrollments exist and suppresses noClusters when topologyReadFailed is true", () => {
+    const noPendingHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          locale: "en",
+          messages: en,
+          children: createElement(NodeEnrollmentPanel, {
+            ...baseProps,
+            initialEnrollments: [ENROLLMENT_ENROLLED],
+          }),
+        }),
+      ),
+    );
+    expect(noPendingHtml).toContain("data-mi-01");
+    expect(noPendingHtml).not.toContain(en.admin.hosts.colActions);
+    expect(noPendingHtml).not.toContain("w-12 text-right");
+
+    const mountedFailed = mountWithHooks(
+      NodeEnrollmentPanel,
+      {
+        ...baseProps,
+        initialClusters: [],
+        initialFaultDomains: [],
+        topologyReadFailed: true,
+      },
+      en,
+    );
+    const addBtn = els(mountedFailed.tree).find((e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.addNode))!;
+    (addBtn.props.onClick as () => void)();
+    mountedFailed.render();
+    const drawerHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mountedFailed.tree as ReactElement }),
+      ),
+    );
+    expect(drawerHtml).toContain(en.shell.loadErrorTitle);
+    expect(drawerHtml).not.toContain(en.admin.hosts.enrollments.noClusters);
+  });
 });

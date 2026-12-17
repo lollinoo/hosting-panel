@@ -76,7 +76,12 @@ import {
 import { loadOrCreateControlPlaneIdentity } from "./nodes/control-plane-identity.js";
 import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
-import { ControlPlaneLeaderService } from "./runtime/control-plane-leader.service.js";
+import {
+  ControlPlaneLeaderService,
+  DEFAULT_CONTROL_PLANE_LEASE_TTL_MS,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "./runtime/control-plane-leader.service.js";
 import { DriftReconcilerService } from "./runtime/drift-reconciler.service.js";
 import { AdminTerminalService, TERMINAL_SWEEP_INTERVAL_MS } from "./terminal/admin-terminal.service.js";
 import { FirewallService } from "./firewall/firewall.service.js";
@@ -560,6 +565,13 @@ export async function createControlPlaneApp(
 
   const fastifyInstance = fastifyAdapter.getInstance();
 
+  fastifyInstance.addHook("onRoute", (routeOptions) => {
+    const configLimit = (routeOptions.config as { bodyLimit?: unknown } | undefined)?.bodyLimit;
+    if (typeof configLimit === "number" && Number.isInteger(configLimit) && configLimit > 0) {
+      routeOptions.bodyLimit = configLimit;
+    }
+  });
+
   // Tolerate empty bodies when Content-Type: application/json is sent on POST endpoints
   if (fastifyInstance.hasContentTypeParser("application/json")) {
     fastifyInstance.removeContentTypeParser("application/json");
@@ -673,13 +685,23 @@ export async function createControlPlaneApp(
 
   if (options?.recoverUnknownOnStart ?? runtimeBackend !== "disabled") {
     // A recovery that throws as a whole never stops the start: it is logged by code, and the timer's passes go on.
-    await outboxWorker.recoverUnknownOperations().catch((err: unknown) => outboxWorker.reportPassFailure("recovery", err));
+    await runWithLeaderIfEnabled(
+      controlPlaneLeader,
+      "loop:outbox-recovery",
+      DEFAULT_CONTROL_PLANE_LEASE_TTL_MS,
+      () => outboxWorker.recoverUnknownOperations(),
+    ).catch((err: unknown) => outboxWorker.reportPassFailure("recovery", err));
     await nestApp.get(SiteBackupsApplier).panel.sweepStaleDumps().catch(() => undefined);
   }
 
   outboxWorker.startBackgroundLoop();
   if (driftReconcileIntervalMs !== null && driftReconcileIntervalMs > 0) {
-    void driftReconciler.reconcileAllOnce().catch(() => undefined);
+    void runWithLeaderIfEnabled(
+      controlPlaneLeader,
+      "loop:drift-reconciler",
+      loopLeaseTtlMs(driftReconcileIntervalMs),
+      () => driftReconciler.reconcileAllOnce(),
+    ).catch(() => undefined);
   }
   driftReconciler.startBackgroundLoop();
   domainReconciler.startBackgroundLoop();

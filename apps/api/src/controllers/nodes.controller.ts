@@ -12,6 +12,7 @@ import {
   Req,
   Res,
 } from "@nestjs/common";
+import { RouteConfig } from "@nestjs/platform-fastify";
 import {
   CompleteNodeEnrollmentRequestSchema,
   CreateClusterRequestSchema,
@@ -20,6 +21,7 @@ import {
   NodeTunnelComponentSchema,
   NodeTunnelRpcResponseFrameSchema,
   type ClusterDto,
+  type CompleteNodeEnrollmentRequest,
   type CompleteNodeEnrollmentResponse,
   type FaultDomainDto,
   type NodeEnrollmentCreatedDto,
@@ -288,8 +290,15 @@ export class NodesController {
     @Req() req: FastifyRequest,
     @Body() rawBody: unknown,
   ): Promise<{ data: CompleteNodeEnrollmentResponse }> {
-    raiseDeferredBodyError(req);
-    const body = CompleteNodeEnrollmentRequestSchema.parse(rawBody ?? {});
+    await this.nodesService.assertEnrollmentNotRateLimited(req);
+    let body: CompleteNodeEnrollmentRequest;
+    try {
+      raiseDeferredBodyError(req);
+      body = CompleteNodeEnrollmentRequestSchema.parse(rawBody ?? {});
+    } catch (err) {
+      await this.nodesService.recordEnrollmentRateLimitHit(req);
+      throw err;
+    }
     const result = await this.nodesService.completeEnrollment(body, req);
     return { data: result };
   }
@@ -335,6 +344,7 @@ export class NodesController {
   }
 
   @Post("internal/node-tunnel/:nodeId/reply/:requestId")
+  @RouteConfig({ bodyLimit: 2 * 1024 * 1024 })
   @HttpCode(HttpStatus.NO_CONTENT)
   public async postNodeTunnelReply(
     @Req() req: FastifyRequest,

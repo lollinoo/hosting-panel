@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   dnsCredentialIssues,
   type DnsProviderSettingsDto,
@@ -18,6 +18,11 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -62,6 +67,7 @@ export class DnsProviderService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public get(): Promise<DnsProviderSettingsDto> {
@@ -148,11 +154,22 @@ export class DnsProviderService {
   /** At once, then every `intervalMs`; every 10th tick re-applies even when nothing changed. */
   public startBackgroundLoop(intervalMs: number | null | undefined): void {
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     const run = () => {
       // A tick still waiting on a slow apply is not stacked with another.
       if (this.#stopped || this.#running) return;
-      this.#ticks += 1;
-      this.#running = this.ensureApplied(this.#ticks % FORCED_EVERY_TICKS === 0).finally(() => (this.#running = null));
+      this.#running = runWithLeaderIfEnabled(
+        this.leader,
+        "loop:dns-provider",
+        ttlMs,
+        () => {
+          if (this.#stopped) return;
+          this.#ticks += 1;
+          return this.ensureApplied(this.#ticks % FORCED_EVERY_TICKS === 0);
+        },
+      )
+        .catch(() => undefined)
+        .finally(() => (this.#running = null));
     };
     run();
     this.#timer = setInterval(run, intervalMs);
