@@ -44,7 +44,7 @@ const EmptyBodySchema = z.object({}).strict();
 
 const RecordObserverReportBodySchema = RecordObserverReportRequestSchema.extend({
   observedAt: z.string().datetime({ offset: true }).optional(),
-});
+}).strict();
 
 const EvaluateFailoverBodySchema = z
   .object({

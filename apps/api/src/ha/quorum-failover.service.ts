@@ -16,6 +16,7 @@ import {
   appStacks,
   eq,
   fenceHostReplicasAndBumpEpoch,
+  findHostById,
   findNodePoolById,
   hosts,
   inArray,
@@ -148,6 +149,46 @@ export class QuorumFailoverService {
       throw new ControlPlaneError(
         "VALIDATION_ERROR",
         "Self-reports are rejected: observerHostId must differ from targetHostId.",
+      );
+    }
+
+    const [observerRecord, targetRecord] = await Promise.all([
+      findHostById(this.dbClient.db, parsed.observerHostId),
+      findHostById(this.dbClient.db, parsed.targetHostId),
+    ]);
+
+    if (!targetRecord) {
+      throw new ControlPlaneError("NOT_FOUND", `Host '${parsed.targetHostId}' not found.`);
+    }
+    if (!observerRecord) {
+      throw new ControlPlaneError("NOT_FOUND", `Host '${parsed.observerHostId}' not found.`);
+    }
+
+    const observerHost = observerRecord.host;
+    const targetHost = targetRecord.host;
+
+    if (observerHost.enrollmentStatus !== "enrolled" || observerHost.status !== "ready") {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "Observer host must be enrolled and ready to submit quorum reports.",
+      );
+    }
+
+    if (
+      observerHost.clusterId === null ||
+      targetHost.clusterId === null ||
+      observerHost.clusterId !== targetHost.clusterId
+    ) {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "Observer host must belong to the same cluster as target host.",
+      );
+    }
+
+    if (observerHost.faultDomainId !== parsed.observerFaultDomainId) {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "observerFaultDomainId does not match the observer host's fault domain.",
       );
     }
 
@@ -303,7 +344,9 @@ export class QuorumFailoverService {
           const survivingActive = existingReplicas.filter((r) =>
             ACTIVE_REPLICA_STATUSES.includes(r.status),
           );
-          const survivingHostIds = new Set(survivingActive.map((r) => r.hostId));
+          const nonFencedHostIds = new Set(
+            existingReplicas.filter((r) => r.status !== "fenced").map((r) => r.hostId),
+          );
 
           if (survivingActive.length > 0) {
             await tx
@@ -355,11 +398,11 @@ export class QuorumFailoverService {
           const healthyCandidates = candidates.filter((c) => c.hostId !== lockedHost.id);
           const otherFdUnusedCandidates = healthyCandidates.filter(
             (c) =>
-              !survivingHostIds.has(c.hostId) &&
+              !nonFencedHostIds.has(c.hostId) &&
               (lockedHost.faultDomainId === null || c.faultDomainId !== lockedHost.faultDomainId),
           );
           const anyFdUnusedCandidates = healthyCandidates.filter(
-            (c) => !survivingHostIds.has(c.hostId),
+            (c) => !nonFencedHostIds.has(c.hostId),
           );
 
           const scheduleAttempt = (
@@ -383,7 +426,7 @@ export class QuorumFailoverService {
           if (!scheduleResult.scheduled) {
             scheduleResult = scheduleAttempt(anyFdUnusedCandidates, true);
           }
-          if (!scheduleResult.scheduled) {
+          if (!scheduleResult.scheduled && stack.haTier !== "active-active") {
             scheduleResult = scheduleAttempt(healthyCandidates, false);
           }
 

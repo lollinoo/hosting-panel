@@ -918,6 +918,24 @@ describe("Customer app settings and data page integration & DESIGN.md compliance
     const failedDataHtml = renderHtml(en, await AppStackDataPage({ params: Promise.resolve({ stackId: STACK }) }));
     expect(failedDataHtml).toContain(en.shell.loadErrorTitle);
     expect(failedDataHtml).not.toContain(en.apps.managedServices.emptyTitle);
+
+    // SSR populates HA tier, desiredReplicas, fencingEpoch, and nodePoolId directly from AppStackDetailDto
+    fetchUpstream.mockImplementation(async (p: string) => {
+      if (p === `v1/organizations/${ORG}/app-stacks/${STACK}`) {
+        return ok({
+          ...STACK_DETAIL,
+          haTier: "active-active",
+          desiredReplicas: 2,
+          fencingEpoch: 4,
+          nodePoolId: "pool_eu",
+        } satisfies AppStackDetailDto);
+      }
+      if (p === `v1/organizations/${ORG}/app-stacks/${STACK}/replicas`) return ok(REPLICAS);
+      return { ok: false, status: 404, error: { error: { code: "NOT_FOUND" } } };
+    });
+    const haSettingsHtml = renderHtml(en, await AppStackSettingsPage({ params: Promise.resolve({ stackId: STACK }) }));
+    expect(haSettingsHtml).toContain(en.apps.ha.tiers["active-active"]);
+    expect(haSettingsHtml).toContain("pool_eu");
   });
 
   it("documents WorkloadHaPanel and ManagedServicesPanel in DESIGN.md and keeps ADR numbers out of customer copy", () => {

@@ -565,6 +565,11 @@ export async function rotateManagedServiceCredentials(
       .where(eq(managedServices.id, current.id))
       .returning(MANAGED_SERVICE_SAFE_COLUMNS);
 
+    await tx
+      .update(workloadManagedServiceBindings)
+      .set({ credentialVersion: nextCredentialVersion })
+      .where(eq(workloadManagedServiceBindings.managedServiceId, current.id));
+
     return mapManagedService(updated!);
   });
 }

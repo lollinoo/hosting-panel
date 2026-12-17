@@ -60,6 +60,22 @@ export function generateManagedServiceCredentials(
   };
 }
 
+export function assertNodePoolTenantAccess(
+  pool: {
+    readonly isolationPolicy: "dedicated" | "shared";
+    readonly dedicatedOrganizationId: string | null;
+  },
+  organizationId: string,
+): void {
+  if (
+    pool.isolationPolicy === "dedicated" &&
+    pool.dedicatedOrganizationId !== null &&
+    pool.dedicatedOrganizationId !== organizationId
+  ) {
+    throw new ControlPlaneError("NOT_FOUND", "Node pool was not found.");
+  }
+}
+
 export async function recordHaAuditEvent(
   db: DatabaseExecutor,
   input: {

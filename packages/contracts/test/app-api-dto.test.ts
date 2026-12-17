@@ -280,6 +280,25 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     expect(AdminAppStacksDtoSchema.safeParse({ ...list, stacks: [{ ...row, olderSettings: 1 }] }).success).toBe(false);
   });
 
+  it("accepts optional HA fields on stack detail without exposing forbidden keys", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    const withHa = AppStackDetailDtoSchema.parse({
+      ...detail,
+      haTier: "active-active",
+      desiredReplicas: 2,
+      fencingEpoch: 3,
+      nodePoolId: "pool_1",
+    });
+    expect(withHa).toMatchObject({
+      haTier: "active-active",
+      desiredReplicas: 2,
+      fencingEpoch: 3,
+      nodePoolId: "pool_1",
+    });
+    expect(findForbiddenPublicDtoKeys(withHa)).toEqual([]);
+    expect(findPlaintextSecretKeys(withHa)).toEqual([]);
+  });
+
   it("the §5.3 key list has no forbidden key", () => {
     const all = Object.fromEntries(KEYS.map((key) => [key, "x"]));
     expect(findForbiddenPublicDtoKeys(all)).toEqual([]);

@@ -460,6 +460,20 @@ describe("@hosting-panel/database — HA Workloads, Managed Services, Fencing & 
       organizationId: "org_ha_a",
     });
     expect(bindings).toHaveLength(1);
+    expect(bindings[0]!.credentialVersion).toBe(1);
+
+    // Rotating credentials updates workload_managed_service_bindings.credential_version atomically
+    await rotateManagedServiceCredentials(client.db, {
+      id: s3Service.id,
+      organizationId: "org_ha_a",
+      masterKey,
+    });
+    const bindingsAfterRotate = await listWorkloadManagedServiceBindings(client.db, {
+      stackId: "stk_ha_a1",
+      organizationId: "org_ha_a",
+    });
+    expect(bindingsAfterRotate).toHaveLength(1);
+    expect(bindingsAfterRotate[0]!.credentialVersion).toBe(2);
     expect(
       await listWorkloadManagedServiceBindings(client.db, {
         stackId: "stk_ha_a1",

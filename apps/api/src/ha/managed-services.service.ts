@@ -30,6 +30,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import {
   MANAGED_SERVICE_ENDPOINT_PORTS,
+  assertNodePoolTenantAccess,
   generateManagedServiceCredentials,
   recordHaAuditEvent,
   rethrowAsControlPlaneError,
@@ -102,18 +103,12 @@ export class ManagedServicesService {
       if (!pool) {
         throw new ControlPlaneError("NOT_FOUND", `Node pool '${parsed.nodePoolId}' not found.`);
       }
+      assertNodePoolTenantAccess(pool, input.organizationId);
       if (pool.clusterId !== cluster.id) {
         throw new ControlPlaneError(
           "VALIDATION_ERROR",
           `Node pool '${pool.id}' does not belong to cluster '${cluster.id}'.`,
         );
-      }
-      if (
-        pool.isolationPolicy === "dedicated" &&
-        pool.dedicatedOrganizationId !== null &&
-        pool.dedicatedOrganizationId !== input.organizationId
-      ) {
-        throw new ControlPlaneError("NOT_FOUND", `Node pool '${parsed.nodePoolId}' not found.`);
       }
     }
 

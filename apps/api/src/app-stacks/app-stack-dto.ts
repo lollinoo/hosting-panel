@@ -223,6 +223,10 @@ export function appStackDetailDto(input: {
     }),
     cpuMilli: totals.cpuMilli,
     memoryBytes: totals.memoryBytes,
+    haTier: stack.haTier,
+    desiredReplicas: stack.desiredReplicas,
+    fencingEpoch: Number(stack.fencingEpoch),
+    nodePoolId: stack.nodePoolId,
     upgrade: input.upgrade,
     rollback: input.rollback,
   };

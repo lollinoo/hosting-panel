@@ -31,6 +31,12 @@ export const BackupTargetIdSchema = z.string().regex(BACKUP_TARGET_ID_PATTERN);
 export type BackupTargetId = z.infer<typeof BackupTargetIdSchema>;
 
 const TargetNameSchema = z.string().trim().min(1).max(128);
+const FaultDomainIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .refine((v) => !/[\p{Cc}\p{Cs}]/u.test(v));
 
 const areDistinct = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
 const NOT_DISTINCT = { error: "target_ids_not_distinct" } as const;
@@ -57,6 +63,7 @@ export const CreateBackupTargetInputSchema = z.discriminatedUnion("kind", [
       prefix: BackupPrefixSchema.default(""),
       accessKeyId: BackupAccessKeyIdSchema,
       secretAccessKey: BackupSecretAccessKeySchema,
+      faultDomainId: FaultDomainIdSchema.nullable().optional(),
     })
     .strict(),
   z
@@ -65,6 +72,7 @@ export const CreateBackupTargetInputSchema = z.discriminatedUnion("kind", [
       name: TargetNameSchema,
       enabled: z.boolean().default(true),
       customerSelectable: z.boolean().default(false),
+      faultDomainId: FaultDomainIdSchema.nullable().optional(),
     })
     .strict(),
 ]);
@@ -85,6 +93,7 @@ export const UpdateBackupTargetInputSchema = z
     prefix: BackupPrefixSchema,
     accessKeyId: BackupAccessKeyIdSchema,
     secretAccessKey: BackupSecretAccessKeySchema,
+    faultDomainId: FaultDomainIdSchema.nullable(),
   })
   .partial()
   .strict()
@@ -102,6 +111,7 @@ export const AdminBackupTargetDtoSchema = z
     legacy: z.boolean(),
     archivedAt: IsoDateTimeSchema.nullable(),
     retentionDays: RetentionDaysSchema.nullable(),
+    faultDomainId: z.string().min(1).max(128).nullable().optional(),
     s3: S3BackupTargetConfigSchema.extend({ secretAccessKeySet: z.literal(true) }).strict().nullable(),
     local: z
       .object({ root: z.string().nullable(), initializedAt: IsoDateTimeSchema.nullable() })

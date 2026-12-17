@@ -15347,6 +15347,11 @@ paths:
               pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
               writeOnly: true
               description: Printable ASCII, 1 to 256 characters, with no space and no backtick
+            faultDomainId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              nullable: true
         - type: object
           additionalProperties: false
           required: [kind, name]
@@ -15364,6 +15369,11 @@ paths:
             customerSelectable:
               type: boolean
               default: false
+            faultDomainId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              nullable: true
 
     UpdateBackupTargetInput:
       type: object
@@ -15423,6 +15433,11 @@ paths:
           pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
           writeOnly: true
           description: Printable ASCII, 1 to 256 characters, with no space and no backtick
+        faultDomainId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
 
     AdminBackupTarget:
       type: object
@@ -15447,6 +15462,11 @@ paths:
           nullable: true
         retentionDays:
           type: integer
+          nullable: true
+        faultDomainId:
+          type: string
+          minLength: 1
+          maxLength: 128
           nullable: true
         s3:
           type: object
@@ -18584,6 +18604,21 @@ paths:
             memoryBytes:
               type: string
               pattern: "^[0-9]{1,20}$"
+            haTier:
+              type: string
+              enum: [single, warm-failover, active-active]
+            desiredReplicas:
+              type: integer
+              minimum: 1
+              maximum: 32
+            fencingEpoch:
+              type: integer
+              minimum: 1
+            nodePoolId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              nullable: true
             upgrade:
               type: object
               nullable: true

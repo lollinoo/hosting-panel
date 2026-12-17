@@ -295,6 +295,61 @@ describe("SelfFencingWatchdog", () => {
     expect(promoted.replicaId).toBe("rep_b");
   });
 
+  it("stops epoch 1 containers when registerLease advances directly to epoch 2 while epoch 1 is active", async () => {
+    const clockMs = 20_000;
+    const stopped: string[] = [];
+    const events: SelfFencingEvent[] = [];
+
+    const watchdog = new SelfFencingWatchdog({
+      stopContainer: async (name) => {
+        await Promise.resolve();
+        stopped.push(name);
+      },
+      now: () => clockMs,
+      onEvent: (evt) => events.push(evt),
+      logger: () => undefined,
+    });
+
+    watchdog.registerLease({
+      workloadId: "wl_direct_epoch_bump",
+      replicaId: "rep_epoch1",
+      containerNames: ["hp_v1_app", "hp_v1_sidecar"],
+      fencingEpoch: 1,
+      leaseTtlMs: 10_000,
+    });
+
+    const epoch2 = watchdog.registerLease({
+      workloadId: "wl_direct_epoch_bump",
+      replicaId: "rep_epoch2",
+      containerNames: ["hp_v2_app"],
+      fencingEpoch: 2,
+      leaseTtlMs: 10_000,
+    });
+
+    expect(epoch2).toEqual({
+      workloadId: "wl_direct_epoch_bump",
+      replicaId: "rep_epoch2",
+      containerNames: ["hp_v2_app"],
+      fencingEpoch: 2,
+      leaseExpiresAtMs: 30_000,
+      status: "active",
+    });
+
+    await watchdog.stop();
+
+    expect(stopped).toEqual(["hp_v1_app", "hp_v1_sidecar"]);
+    expect(events).toEqual([
+      {
+        event: "self_fencing_triggered",
+        workloadId: "wl_direct_epoch_bump",
+        replicaId: "rep_epoch1",
+        fencingEpoch: 1,
+        reason: "superseded_epoch",
+      },
+    ]);
+    expect(watchdog.listLeases()).toEqual([epoch2]);
+  });
+
   it("releases leases cleanly without triggering fencing and validates epoch/TTL bounds", async () => {
     let clockMs = 1_000;
     const stopped: string[] = [];

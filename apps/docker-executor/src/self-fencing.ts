@@ -169,6 +169,7 @@ export class SelfFencingWatchdog {
   ) => void;
   readonly #leases = new Map<string, MutableLeaseRecord>();
   readonly #activeSweeps = new Set<Promise<readonly FencedLeaseRecord[]>>();
+  readonly #pendingSupersededFences = new Set<Promise<void>>();
   #timer: ReturnType<typeof setInterval> | null = null;
 
   public constructor(options: SelfFencingWatchdogOptions) {
@@ -205,6 +206,13 @@ export class SelfFencingWatchdog {
         existing.containerNames = containerNames;
         existing.leaseExpiresAtMs = this.#now() + input.leaseTtlMs;
         return toSnapshot(existing);
+      }
+      if (existing.status === "active") {
+        const fencePromise = this.#fenceLease(existing, "superseded_epoch").catch(() => undefined);
+        this.#pendingSupersededFences.add(fencePromise);
+        void fencePromise.finally(() => {
+          this.#pendingSupersededFences.delete(fencePromise);
+        });
       }
     }
 
@@ -288,14 +296,15 @@ export class SelfFencingWatchdog {
     this.#timer = handle;
   }
 
-  /** Stops the background lease sweep timer and waits for any in-flight sweep to settle. */
+  /** Stops the background lease sweep timer and waits for any in-flight sweep or fencing task to settle. */
   public async stop(): Promise<void> {
     if (this.#timer !== null) {
       clearInterval(this.#timer);
       this.#timer = null;
     }
-    if (this.#activeSweeps.size > 0) {
-      await Promise.allSettled([...this.#activeSweeps]);
+    const pending = [...this.#activeSweeps, ...this.#pendingSupersededFences];
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
     }
   }
 

@@ -67,7 +67,6 @@ export function evaluateHaTierPolicy(input: EvaluateHaTierPolicyInput): HaTierPo
     haTier,
     desiredReplicas,
     usesLocalPosixStorage,
-    boundManagedServiceKinds = [],
     backupTargetKind,
     backupTargetFaultDomainId,
     primaryFaultDomainId,
@@ -122,16 +121,6 @@ export function evaluateHaTierPolicy(input: EvaluateHaTierPolicyInput): HaTierPo
       errorCode: "HOST_POLICY_DENIED",
       reason:
         "HA tier 'active-active' forbids local POSIX storage; externalize state to Managed Services per ADR-0052 §1.2",
-    };
-  }
-
-  // Explicitly ensure active-active has either bound Managed Services or stateless declaration (!usesLocalPosixStorage).
-  if (boundManagedServiceKinds.length === 0 && usesLocalPosixStorage) {
-    return {
-      allowed: false,
-      errorCode: "HOST_POLICY_DENIED",
-      reason:
-        "HA tier 'active-active' requires at least one bound Managed Service or a stateless workload declaration",
     };
   }
 

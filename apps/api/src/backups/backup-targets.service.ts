@@ -109,6 +109,7 @@ function toDto(row: BackupTargetRow, usage: Usage): AdminBackupTargetDto {
     legacy: row.legacySettings,
     archivedAt: row.archivedAt?.toISOString() ?? null,
     retentionDays: null,
+    faultDomainId: row.faultDomainId,
     s3,
     local:
       row.kind === "local"
@@ -209,9 +210,15 @@ export class BackupTargetsService {
                 accessKeyId: input.accessKeyId,
                 secretAccessKey: input.secretAccessKey,
                 customerSelectable: input.customerSelectable,
+                ...(input.faultDomainId !== undefined ? { faultDomainId: input.faultDomainId } : {}),
                 actorId,
               })
-            : await insertLocalTarget(tx, { name: input.name, customerSelectable: input.customerSelectable, actorId });
+            : await insertLocalTarget(tx, {
+                name: input.name,
+                customerSelectable: input.customerSelectable,
+                ...(input.faultDomainId !== undefined ? { faultDomainId: input.faultDomainId } : {}),
+                actorId,
+              });
         if (!input.enabled) {
           await updateBackupTarget(tx, id, { enabled: false, actorId }, this.config.secretsMasterKey);
         }

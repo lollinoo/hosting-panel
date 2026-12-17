@@ -9,7 +9,10 @@ import {
   type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
+  DEFAULT_CLUSTER_ID,
+  DEFAULT_FAULT_DOMAIN_ID,
   DEMO_IDS,
+  appStackVolumes,
   appStacks,
   appTemplateVersions,
   appTemplates,
@@ -81,12 +84,16 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
   const host1Id = "hst_wave4_1";
   const host2Id = "hst_wave4_2";
   const host3Id = "hst_wave4_3";
+  const host4Id = "hst_wave4_4";
+  const host5Id = "hst_wave4_5";
   const dedicatedComposePoolId = "pool_ded_compose";
   const dedicatedNoComposePoolId = "pool_ded_nocompose";
   const sharedPoolId = "pool_shared_wave4";
   const foreignDedicatedPoolId = "pool_ded_orgb";
+  const foreignInactiveDedicatedPoolId = "pool_ded_orgb_draining";
   const stackActiveActiveId = "stk_wave4_aa";
   const stackWarmFailoverId = "stk_wave4_wf";
+  const stackWithLocalVolId = "stk_wave4_vol";
   const stackOrgBId = "stk_wave4_orgb";
   const s3Fd1TargetId = "bkt_wave4_s3_fd1";
   const s3Fd3TargetId = "bkt_wave4_s3_fd3";
@@ -213,6 +220,16 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
         allowCustomCompose: true,
         status: "active",
       },
+      {
+        id: foreignInactiveDedicatedPoolId,
+        clusterId,
+        name: "Beta Draining Dedicated Pool",
+        slug: "beta-ded-draining",
+        isolationPolicy: "dedicated",
+        dedicatedOrganizationId: orgBId,
+        allowCustomCompose: false,
+        status: "draining",
+      },
     ]);
 
     const readySnapshot = makeReadySharedSnapshot();
@@ -274,6 +291,66 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
         nodeRoles: ["edge", "worker"],
         transportMode: "remote-outbound",
         wireguardIp: "10.210.0.4",
+        enrollmentStatus: "enrolled",
+        sharedReadinessSnapshot: readySnapshot,
+      },
+      {
+        id: host4Id,
+        platformInstallationId: DEMO_IDS.installation,
+        name: "Observer Node 4",
+        hostname: "w4.wave4.internal",
+        ipv4Address: "198.51.100.104",
+        status: "ready",
+        hostingMode: "dedicated",
+        totalCpuMilli: 8000,
+        totalMemoryBytes: String(16 * 1024 ** 3),
+        totalStorageBytes: String(100 * 1024 ** 3),
+        clusterId,
+        faultDomainId: fd2Id,
+        nodePoolId: sharedPoolId,
+        nodeRoles: ["edge", "worker"],
+        transportMode: "remote-outbound",
+        wireguardIp: "10.210.0.5",
+        enrollmentStatus: "enrolled",
+        sharedReadinessSnapshot: readySnapshot,
+      },
+      {
+        id: host5Id,
+        platformInstallationId: DEMO_IDS.installation,
+        name: "Observer Node 5",
+        hostname: "w5.wave4.internal",
+        ipv4Address: "198.51.100.105",
+        status: "ready",
+        hostingMode: "dedicated",
+        totalCpuMilli: 8000,
+        totalMemoryBytes: String(16 * 1024 ** 3),
+        totalStorageBytes: String(100 * 1024 ** 3),
+        clusterId,
+        faultDomainId: fd1Id,
+        nodePoolId: sharedPoolId,
+        nodeRoles: ["edge", "worker"],
+        transportMode: "remote-outbound",
+        wireguardIp: "10.210.0.6",
+        enrollmentStatus: "enrolled",
+        sharedReadinessSnapshot: readySnapshot,
+      },
+      {
+        id: "hst_wave4_other_cluster",
+        platformInstallationId: DEMO_IDS.installation,
+        name: "Other Cluster Ready Host",
+        hostname: "w-other.wave4.internal",
+        ipv4Address: "198.51.100.199",
+        status: "ready",
+        hostingMode: "dedicated",
+        totalCpuMilli: 8000,
+        totalMemoryBytes: String(16 * 1024 ** 3),
+        totalStorageBytes: String(100 * 1024 ** 3),
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: null,
+        nodeRoles: ["worker"],
+        transportMode: "remote-outbound",
+        wireguardIp: "10.211.0.2",
         enrollmentStatus: "enrolled",
         sharedReadinessSnapshot: readySnapshot,
       },
@@ -342,6 +419,15 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
         status: "running",
       },
       {
+        id: stackWithLocalVolId,
+        organizationId: orgAId,
+        hostAllocationId: "hal_wave4_a",
+        templateId: "atpl_wave4",
+        templateVersionId: "atv_wave4_1",
+        name: "stateful-vol-stack",
+        status: "running",
+      },
+      {
         id: stackOrgBId,
         organizationId: orgBId,
         hostAllocationId: "hal_wave4_b",
@@ -351,6 +437,14 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
         status: "running",
       },
     ]);
+
+    await dbClient.db.insert(appStackVolumes).values({
+      stackId: stackWithLocalVolId,
+      organizationId: orgAId,
+      volumeKey: "data",
+      retentionPolicy: "retain",
+      status: "present",
+    });
 
     await dbClient.db.insert(backupTargets).values([
       {
@@ -500,6 +594,16 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     );
     expect(crossListBindings.status).toBe(404);
 
+    // Anti-BOLA: creating a Managed Service against another tenant's dedicated nodePoolId returns 404 (even if clusterId mismatches)
+    const crossPoolCreate = await apiCall("POST", `/v1/organizations/${orgAId}/managed-services`, elenaToken, {
+      clusterId: DEFAULT_CLUSTER_ID,
+      nodePoolId: foreignDedicatedPoolId,
+      kind: "valkey-ha",
+      name: "vk-bola-probe",
+    });
+    expect(crossPoolCreate.status, crossPoolCreate.raw).toBe(404);
+    expect(crossPoolCreate.body.error.code).toBe("NOT_FOUND");
+
     // Collaborator without app permissions gets 403
     const collabCreate = await apiCall("POST", `/v1/organizations/${orgAId}/managed-services`, marcoToken, {
       clusterId,
@@ -617,6 +721,40 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     );
     expect(localPosixDenied.status, localPosixDenied.raw).toBe(403);
     expect(localPosixDenied.body.error.code).toBe("HOST_POLICY_DENIED");
+
+    // 1b. active-active with a row in app_stack_volumes is rejected server-side even if usesLocalPosixStorage: false
+    const serverVolumeBypassDenied = await apiCall(
+      "PUT",
+      `/v1/organizations/${orgAId}/app-stacks/${stackWithLocalVolId}/ha`,
+      elenaToken,
+      {
+        haTier: "active-active",
+        desiredReplicas: 2,
+        nodePoolId: dedicatedComposePoolId,
+        usesLocalPosixStorage: false,
+        backupTargetId: s3Fd3TargetId,
+      },
+    );
+    expect(serverVolumeBypassDenied.status, serverVolumeBypassDenied.raw).toBe(403);
+    expect(serverVolumeBypassDenied.body.error.code).toBe("HOST_POLICY_DENIED");
+
+    // 1c. Anti-BOLA: configuring HA against another tenant's dedicated nodePoolId (active or draining) returns 404 NOT_FOUND
+    for (const targetPoolId of [foreignDedicatedPoolId, foreignInactiveDedicatedPoolId]) {
+      const crossHaPool = await apiCall(
+        "PUT",
+        `/v1/organizations/${orgAId}/app-stacks/${stackActiveActiveId}/ha`,
+        elenaToken,
+        {
+          haTier: "warm-failover",
+          desiredReplicas: 1,
+          nodePoolId: targetPoolId,
+          usesLocalPosixStorage: false,
+          backupTargetId: s3Fd3TargetId,
+        },
+      );
+      expect(crossHaPool.status, crossHaPool.raw).toBe(404);
+      expect(crossHaPool.body.error.code).toBe("NOT_FOUND");
+    }
 
     // 2. active-active with local backup target -> 403 HOST_POLICY_DENIED
     const localBackupDenied = await apiCall(
@@ -768,18 +906,21 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     expect(dedDisabledRes.status, dedDisabledRes.raw).toBe(403);
     expect(dedDisabledRes.body.error.code).toBe("HOST_POLICY_DENIED");
 
-    // 3. Dedicated pool belonging to another tenant -> 403 HOST_POLICY_DENIED
-    const foreignPoolRes = await apiCall(
-      "POST",
-      `/v1/organizations/${orgAId}/app-stacks/import-compose`,
-      elenaToken,
-      {
-        nodePoolId: foreignDedicatedPoolId,
-        name: "My Nginx App",
-        composeYaml: safeCompose,
-      },
-    );
-    expect(foreignPoolRes.status, foreignPoolRes.raw).toBe(403);
+    // 3. Dedicated pool belonging to another tenant (active or draining/no-compose) -> 404 NOT_FOUND (Anti-BOLA)
+    for (const targetPoolId of [foreignDedicatedPoolId, foreignInactiveDedicatedPoolId]) {
+      const foreignPoolRes = await apiCall(
+        "POST",
+        `/v1/organizations/${orgAId}/app-stacks/import-compose`,
+        elenaToken,
+        {
+          nodePoolId: targetPoolId,
+          name: "My Nginx App",
+          composeYaml: safeCompose,
+        },
+      );
+      expect(foreignPoolRes.status, foreignPoolRes.raw).toBe(404);
+      expect(foreignPoolRes.body.error.code).toBe("NOT_FOUND");
+    }
 
     // 4. Dedicated pool with allowCustomCompose: true + privileged: true -> 400 VALIDATION_ERROR
     const privilegedCompose = [
@@ -898,6 +1039,36 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     });
     expect(selfReport.status).toBe(400);
 
+    // Spoofed observerFaultDomainId rejected -> 400 VALIDATION_ERROR (host3Id is in fd3Id, cannot claim fd2Id)
+    const spoofedFdReport = await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
+      targetHostId: host1Id,
+      observerHostId: host3Id,
+      observerFaultDomainId: fd2Id,
+      observedStatus: "unreachable",
+    });
+    expect(spoofedFdReport.status, spoofedFdReport.raw).toBe(400);
+    expect(spoofedFdReport.body.error.code).toBe("VALIDATION_ERROR");
+
+    // Cross-cluster observer rejected -> 400 VALIDATION_ERROR
+    const crossClusterReport = await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
+      targetHostId: host1Id,
+      observerHostId: "hst_wave4_other_cluster",
+      observerFaultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+      observedStatus: "unreachable",
+    });
+    expect(crossClusterReport.status, crossClusterReport.raw).toBe(400);
+    expect(crossClusterReport.body.error.code).toBe("VALIDATION_ERROR");
+
+    // Non-enrolled observer rejected -> 400 VALIDATION_ERROR
+    const unenrolledReport = await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
+      targetHostId: host1Id,
+      observerHostId: DEMO_IDS.hosts.acme,
+      observerFaultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+      observedStatus: "unreachable",
+    });
+    expect(unenrolledReport.status, unenrolledReport.raw).toBe(400);
+    expect(unenrolledReport.body.error.code).toBe("VALIDATION_ERROR");
+
     const t0 = new Date("2026-12-17T12:00:00.000Z");
     const t20 = new Date("2026-12-17T12:00:20.000Z");
     const t40 = new Date("2026-12-17T12:00:40.000Z");
@@ -925,15 +1096,15 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     expect(dec1.rotatedManagedServices).toBe(0);
     expect(dec1.promotedReplicas).toEqual([]);
 
-    // 2. Second observer in SAME fault domain (fd2) -> still only 1 distinct FD -> confirmedOffline: false
-    // (Use host3Id reporting fd2Id to simulate same-FD second observer)
-    await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
+    // 2. Second observer in SAME fault domain (host4Id in fd2) -> still only 1 distinct FD -> confirmedOffline: false
+    const repSameFd = await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
       targetHostId: host1Id,
-      observerHostId: host3Id,
+      observerHostId: host4Id,
       observerFaultDomainId: fd2Id,
       observedStatus: "unreachable",
       observedAt: t0.toISOString(),
     });
+    expect(repSameFd.status, repSameFd.raw).toBe(200);
     const evalSameFd = await apiCall(
       "POST",
       `/v1/ha/nodes/${host1Id}/evaluate-failover`,
@@ -944,14 +1115,15 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     expect(evalSameFd.body.data.confirmedOffline).toBe(false);
     expect(evalSameFd.body.data.distinctObserverFaultDomains).toBe(1);
 
-    // 3. Second observer moved to distinct fault domain (fd3), BEFORE 35s grace window (at t20) -> confirmedOffline: false
-    await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
+    // 3. Observer in distinct fault domain (host3Id in fd3Id), BEFORE 35s grace window (at t20) -> confirmedOffline: false
+    const rep3 = await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
       targetHostId: host1Id,
       observerHostId: host3Id,
       observerFaultDomainId: fd3Id,
       observedStatus: "unreachable",
       observedAt: t0.toISOString(),
     });
+    expect(rep3.status, rep3.raw).toBe(200);
     // Refresh at t20 (still within 35s of t0)
     await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
       targetHostId: host1Id,
@@ -1006,6 +1178,21 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     const [host1After] = await dbClient.db.select().from(hosts).where(eq(hosts.id, host1Id));
     expect(host1After!.status).toBe("offline");
 
+    // 2-node active-active failover MUST NOT place two replicas on the same surviving node (host2Id)!
+    const aaReplicasAfter = await dbClient.db
+      .select()
+      .from(workloadReplicas)
+      .where(eq(workloadReplicas.stackId, stackActiveActiveId));
+    expect(aaReplicasAfter).toHaveLength(2);
+    const aaFencedOnHost1 = aaReplicasAfter.filter((r) => r.hostId === host1Id);
+    const aaSurvivingOnHost2 = aaReplicasAfter.filter((r) => r.hostId === host2Id);
+    expect(aaFencedOnHost1).toHaveLength(1);
+    expect(aaFencedOnHost1[0]!.status).toBe("fenced");
+    expect(aaSurvivingOnHost2).toHaveLength(1);
+    expect(aaSurvivingOnHost2[0]!.status).toBe("running");
+    expect(Number(aaSurvivingOnHost2[0]!.fencingEpoch)).toBe(2);
+    expect(decision.promotedReplicas.some((r) => r.stackId === stackActiveActiveId)).toBe(false);
+
     // Old warm-failover replica marked fenced & stack fencingEpoch bumped 1 -> 2
     const [wfStackAfter] = await dbClient.db
       .select()
@@ -1036,7 +1223,8 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     expect(credsAfter.fencingEpoch).toBe(2);
     expect((credsAfter.credentials as Record<string, string>).password).not.toBe(wfPasswordBefore);
 
-    // Promoted replica present in decision DTOs
+    // Promoted replica present in decision DTOs (only warm-failover, never duplicate active-active on host2Id)
+    expect(decision.promotedReplicas).toHaveLength(1);
     expect(
       decision.promotedReplicas.some(
         (r) => r.stackId === stackWarmFailoverId && r.hostId === host2Id && r.fencingEpoch === 2,
@@ -1044,6 +1232,16 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     ).toBe(true);
     expect(findForbiddenPublicDtoKeys(decision)).toEqual([]);
     expect(findPlaintextSecretKeys(decision)).toEqual([]);
+
+    // Offline host cannot submit new observer reports -> 400 VALIDATION_ERROR
+    const offlineObserverReport = await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
+      targetHostId: host3Id,
+      observerHostId: host1Id,
+      observerFaultDomainId: fd1Id,
+      observedStatus: "unreachable",
+    });
+    expect(offlineObserverReport.status, offlineObserverReport.raw).toBe(400);
+    expect(offlineObserverReport.body.error.code).toBe("VALIDATION_ERROR");
 
     // Anti-flapping guard: a recent healthy observation within 10s blocks failover even if another FD reached 35s
     const tBase = new Date("2026-12-17T14:00:00.000Z");
@@ -1059,14 +1257,14 @@ describe("Wave 4.3 — Managed Services HA, Per-Tenant Backup Keys, Workload HA,
     });
     await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
       targetHostId: host3Id,
-      observerHostId: host1Id,
+      observerHostId: host5Id,
       observerFaultDomainId: fd1Id,
       observedStatus: "unreachable",
       observedAt: tBase.toISOString(),
     });
     await apiCall("POST", "/v1/ha/observer-reports", adminToken, {
       targetHostId: host3Id,
-      observerHostId: host1Id,
+      observerHostId: host5Id,
       observerFaultDomainId: fd1Id,
       observedStatus: "healthy",
       observedAt: tRecentHealthy.toISOString(),

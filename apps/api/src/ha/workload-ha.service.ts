@@ -12,6 +12,7 @@ import {
 import {
   and,
   appStackRevisions,
+  appStackVolumes,
   appStacks,
   backupTargets,
   configureWorkloadHaSettings,
@@ -48,7 +49,12 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { recordHaAuditEvent, rethrowAsControlPlaneError, type AuditRequestContext } from "./ha-helpers.js";
+import {
+  assertNodePoolTenantAccess,
+  recordHaAuditEvent,
+  rethrowAsControlPlaneError,
+  type AuditRequestContext,
+} from "./ha-helpers.js";
 
 const DEFAULT_REPLICA_CPU_MILLI = 250;
 const DEFAULT_REPLICA_MEMORY_BYTES = 256 * 1024 * 1024;
@@ -138,21 +144,12 @@ export class WorkloadHaService {
       throw new ControlPlaneError("NOT_FOUND", `Node pool '${parsed.nodePoolId}' not found.`);
     }
 
+    assertNodePoolTenantAccess(pool, params.organizationId);
+
     if (pool.status !== "active") {
       throw new ControlPlaneError(
         "HOST_POLICY_DENIED",
         `Node pool '${pool.id}' is not active for workload placement.`,
-      );
-    }
-
-    if (
-      pool.isolationPolicy === "dedicated" &&
-      pool.dedicatedOrganizationId !== null &&
-      pool.dedicatedOrganizationId !== params.organizationId
-    ) {
-      throw new ControlPlaneError(
-        "HOST_POLICY_DENIED",
-        "Dedicated node pool belongs to a different organization.",
       );
     }
 
@@ -201,6 +198,13 @@ export class WorkloadHaService {
     });
     const boundManagedServiceKinds = bindings.map((binding) => binding.managedServiceKind);
 
+    const stackVolumes = await this.dbClient.db
+      .select({ volumeKey: appStackVolumes.volumeKey })
+      .from(appStackVolumes)
+      .where(eq(appStackVolumes.stackId, stack.id));
+    const effectiveUsesLocalPosixStorage =
+      parsed.usesLocalPosixStorage || stackVolumes.length > 0;
+
     let backupTargetKind: "s3" | "local" | null = null;
     let backupTargetFaultDomainId: string | null = null;
     if (parsed.backupTargetId !== undefined) {
@@ -237,7 +241,7 @@ export class WorkloadHaService {
     const preSchedulePolicy = evaluateHaTierPolicy({
       haTier: parsed.haTier,
       desiredReplicas: parsed.desiredReplicas,
-      usesLocalPosixStorage: parsed.usesLocalPosixStorage,
+      usesLocalPosixStorage: effectiveUsesLocalPosixStorage,
       boundManagedServiceKinds,
       backupTargetKind,
       backupTargetFaultDomainId,
@@ -272,7 +276,7 @@ export class WorkloadHaService {
     const finalPolicy = evaluateHaTierPolicy({
       haTier: parsed.haTier,
       desiredReplicas: parsed.desiredReplicas,
-      usesLocalPosixStorage: parsed.usesLocalPosixStorage,
+      usesLocalPosixStorage: effectiveUsesLocalPosixStorage,
       boundManagedServiceKinds,
       backupTargetKind,
       backupTargetFaultDomainId,
@@ -396,29 +400,21 @@ export class WorkloadHaService {
       throw new ControlPlaneError("NOT_FOUND", `Node pool '${parsed.nodePoolId}' not found.`);
     }
 
-    const policy = evaluateTenantComposeImportPolicy({
-      poolIsolationPolicy: pool.isolationPolicy,
-      allowCustomCompose: pool.allowCustomCompose,
-    });
-    if (!policy.allowed) {
-      throw new ControlPlaneError(policy.errorCode, policy.reason);
-    }
-
-    if (
-      pool.dedicatedOrganizationId !== null &&
-      pool.dedicatedOrganizationId !== params.organizationId
-    ) {
-      throw new ControlPlaneError(
-        "HOST_POLICY_DENIED",
-        "Dedicated node pool belongs to a different organization.",
-      );
-    }
+    assertNodePoolTenantAccess(pool, params.organizationId);
 
     if (pool.status !== "active") {
       throw new ControlPlaneError(
         "HOST_POLICY_DENIED",
         `Node pool '${pool.id}' is not active for workload import.`,
       );
+    }
+
+    const policy = evaluateTenantComposeImportPolicy({
+      poolIsolationPolicy: pool.isolationPolicy,
+      allowCustomCompose: pool.allowCustomCompose,
+    });
+    if (!policy.allowed) {
+      throw new ControlPlaneError(policy.errorCode, policy.reason);
     }
 
     const digests = await this.#resolveImageDigests(listComposeImages(parsed.composeYaml));
