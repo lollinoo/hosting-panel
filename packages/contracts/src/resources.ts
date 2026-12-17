@@ -4,6 +4,7 @@ import { SiteDomainSchema, SUPPORTED_PHP_VERSIONS } from "./site-runtime.js";
 import { CertificateAlertDtoSchema } from "./site-domains.js";
 import { AdminSiteTemplateRefDtoSchema } from "./site-templates/dto.js";
 import { SiteTypeKeySchema } from "./site-types/keys.js";
+import { NodeRoleSchema, NodeTransportModeSchema } from "./nodes.js";
 
 export const PLATFORM_OPS_ORG_ID = "org_platform_ops";
 
@@ -594,8 +595,19 @@ export const HostDtoSchema = z.object({
   metadata: z.record(z.string(), z.unknown()),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
+  clusterId: z.string().optional(),
+  faultDomainId: z.string().optional(),
+  faultDomainName: z.string().nullable().optional(),
+  nodeRoles: z.array(NodeRoleSchema).optional(),
+  transportMode: NodeTransportModeSchema.optional(),
+  wireguardIp: z.string().nullable().optional(),
+  enrollmentStatus: z.enum(["pending", "enrolled", "revoked"]).optional(),
+  fencingEpoch: z.number().int().positive().optional(),
+  tunnelConnected: z.boolean().optional(),
 });
 export type HostDto = z.infer<typeof HostDtoSchema>;
+export const HostSummaryDtoSchema = HostDtoSchema;
+export type HostSummaryDto = HostDto;
 
 export const UpdateHostModeInputSchema = z.object({
   hostingMode: HostingModeSchema,

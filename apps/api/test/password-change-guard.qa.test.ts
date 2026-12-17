@@ -29,8 +29,13 @@ const OPEN = new Set([
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
+  "POST /v1/nodes/enroll",
   "GET /v1/dev/auth/personas",
   "POST /v1/dev/auth/token",
+]);
+const INTERNAL_IPC = new Set([
+  "GET /v1/internal/node-tunnel/:nodeId/stream",
+  "POST /v1/internal/node-tunnel/:nodeId/reply/:requestId",
 ]);
 const EXEMPT = new Set(["GET /v1/me", "POST /v1/me/password", "POST /v1/auth/revoke"]);
 
@@ -215,7 +220,7 @@ describe("password change guard (#8)", () => {
       .filter((r) => /\/auth\/|token|\/me\/(refresh|session)|\/sessions?\b/i.test(r.path))
       .map((r) => `${r.method} ${r.path}`)
       .sort();
-    expect(tokenRoutes).toEqual([...OPEN, "POST /v1/auth/revoke"].filter((k) => !["GET /health/live", "GET /health/ready", "GET /v1/branding"].includes(k)).sort());
+    expect(tokenRoutes).toEqual([...OPEN, "POST /v1/auth/revoke"].filter((k) => !["GET /health/live", "GET /health/ready", "GET /v1/branding", "POST /v1/nodes/enroll"].includes(k)).sort());
 
     const u = await seed();
     const first = await login(u.email, PW);
@@ -245,7 +250,7 @@ describe("password change guard (#8)", () => {
       let checked = 0;
       for (const r of routes) {
         const key = `${r.method} ${r.path}`;
-        if (OPEN.has(key) || EXEMPT.has(key)) continue;
+        if (OPEN.has(key) || EXEMPT.has(key) || INTERNAL_IPC.has(key)) continue;
         const res = await call(token, r.method, r.path.replace(/:\w+/g, "x"), {});
         checked += 1;
         if (res.status !== 403 || res.body.error?.code !== "PASSWORD_CHANGE_REQUIRED") failures.push(`${key}: ${res.status} ${res.body.error?.code ?? ""}`);

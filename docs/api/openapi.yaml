@@ -39,6 +39,8 @@ tags:
     description: Principal identity, assigned roles, and tenant memberships
   - name: Hosts
     description: Linux host nodes, telemetry, maintenance, security posture, operations, and allocations
+  - name: Nodes
+    description: Multi-node clusters, fault domains, node enrollment, and outbound worker tunnels
   - name: Service Templates
     description: Approved service catalog templates
   - name: Admin Audit
@@ -11867,6 +11869,313 @@ paths:
           description: A test message was sent on this channel less than thirty seconds ago (`RATE_LIMITED`, retryable)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/clusters:
+    get:
+      tags: [Nodes]
+      summary: List managed clusters
+      operationId: listClusters
+      parameters:
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Paginated cluster list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, page]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ClusterDto"
+                  meta:
+                    $ref: "#/components/schemas/ReadMeta"
+                  page:
+                    $ref: "#/components/schemas/CursorPage"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Nodes]
+      summary: Create a cluster
+      operationId: createCluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateClusterRequest"
+      responses:
+        "201":
+          description: Cluster created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ClusterDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/fault-domains:
+    get:
+      tags: [Nodes]
+      summary: List fault domains
+      operationId: listFaultDomains
+      parameters:
+        - in: query
+          name: clusterId
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Paginated fault domain list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, page]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FaultDomainDto"
+                  meta:
+                    $ref: "#/components/schemas/ReadMeta"
+                  page:
+                    $ref: "#/components/schemas/CursorPage"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Nodes]
+      summary: Create a fault domain
+      operationId: createFaultDomain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFaultDomainRequest"
+      responses:
+        "201":
+          description: Fault domain created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/FaultDomainDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/enrollments:
+    get:
+      tags: [Nodes]
+      summary: List node enrollment tokens without raw secrets
+      operationId: listNodeEnrollments
+      parameters:
+        - in: query
+          name: clusterId
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Paginated node enrollment list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, page]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodeEnrollmentDto"
+                  meta:
+                    $ref: "#/components/schemas/ReadMeta"
+                  page:
+                    $ref: "#/components/schemas/CursorPage"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Nodes]
+      summary: Issue a single-use node enrollment token
+      operationId: createNodeEnrollment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNodeEnrollmentRequest"
+      responses:
+        "201":
+          description: Enrollment issued with one-time token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NodeEnrollmentCreatedDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/enrollments/{enrollmentId}:
+    delete:
+      tags: [Nodes]
+      summary: Revoke a pending node enrollment
+      operationId: revokeNodeEnrollment
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentIdParam"
+      responses:
+        "200":
+          description: Enrollment revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NodeEnrollmentDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/enroll:
+    post:
+      tags: [Nodes]
+      summary: Complete remote worker node enrollment with one-time token
+      operationId: completeNodeEnrollment
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteNodeEnrollmentRequest"
+      responses:
+        "201":
+          description: Node enrolled and assigned WireGuard address plus control-plane Ed25519 identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CompleteNodeEnrollmentResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          description: Invalid, revoked, or already consumed enrollment token (`NODE_ENROLLMENT_INVALID`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "410":
+          description: Expired enrollment token (`NODE_ENROLLMENT_EXPIRED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/internal/node-tunnel/{nodeId}/stream:
+    get:
+      tags: [Nodes]
+      summary: Open an outbound Ed25519-authenticated SSE RPC stream from a worker node
+      operationId: openNodeTunnelStream
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/NodeIdParam"
+        - in: query
+          name: component
+          required: true
+          schema:
+            type: string
+            enum: [docker-executor, host-agent]
+      responses:
+        "200":
+          description: Server-sent events stream delivering ready, ping, and signed rpc frames
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/internal/node-tunnel/{nodeId}/reply/{requestId}:
+    post:
+      tags: [Nodes]
+      summary: Deliver an Ed25519-authenticated RPC reply from a worker node
+      operationId: postNodeTunnelReply
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/NodeIdParam"
+        - $ref: "#/components/parameters/TunnelRequestIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeTunnelRpcResponseFrame"
+      responses:
+        "204":
+          description: Reply accepted
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -11902,6 +12211,24 @@ components:
     HostIdParam:
       in: path
       name: hostId
+      required: true
+      schema:
+        type: string
+    EnrollmentIdParam:
+      in: path
+      name: enrollmentId
+      required: true
+      schema:
+        type: string
+    NodeIdParam:
+      in: path
+      name: nodeId
+      required: true
+      schema:
+        type: string
+    TunnelRequestIdParam:
+      in: path
+      name: requestId
       required: true
       schema:
         type: string
@@ -12170,6 +12497,9 @@ components:
             - CERTIFICATE_UPLOAD_TOO_LARGE
             - CERTIFICATE_FORMAT_UNSUPPORTED
             - BACKUP_TARGET_IN_USE
+            - NODE_ENROLLMENT_INVALID
+            - NODE_ENROLLMENT_EXPIRED
+            - NODE_TUNNEL_OFFLINE
         message:
           type: string
         requestId:
@@ -12573,6 +12903,31 @@ components:
         updatedAt:
           type: string
           format: date-time
+        clusterId:
+          type: string
+        faultDomainId:
+          type: string
+        faultDomainName:
+          type: string
+          nullable: true
+        nodeRoles:
+          type: array
+          items:
+            type: string
+            enum: [control-plane, edge, worker, data]
+        transportMode:
+          type: string
+          enum: [local-uds, remote-outbound]
+        wireguardIp:
+          type: string
+          nullable: true
+        enrollmentStatus:
+          type: string
+          enum: [pending, enrolled, revoked]
+        fencingEpoch:
+          type: integer
+        tunnelConnected:
+          type: boolean
 
     UpdateHostModeInput:
       type: object
@@ -20320,3 +20675,198 @@ components:
           minimum: 100
           maximum: 599
           nullable: true
+
+    ClusterDto:
+      type: object
+      required: [id, name, slug, wireguardCidr, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        wireguardCidr:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateClusterRequest:
+      type: object
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        wireguardCidr:
+          type: string
+
+    FaultDomainDto:
+      type: object
+      required: [id, clusterId, name, slug, providerLabel, createdAt]
+      properties:
+        id:
+          type: string
+        clusterId:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        providerLabel:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateFaultDomainRequest:
+      type: object
+      required: [clusterId, name, slug, providerLabel]
+      properties:
+        clusterId:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        providerLabel:
+          type: string
+
+    NodeEnrollmentDto:
+      type: object
+      required: [id, clusterId, faultDomainId, label, intendedRoles, status, expiresAt, consumedHostId, createdAt, consumedAt]
+      properties:
+        id:
+          type: string
+        clusterId:
+          type: string
+        faultDomainId:
+          type: string
+        label:
+          type: string
+        intendedRoles:
+          type: array
+          items:
+            type: string
+            enum: [control-plane, edge, worker, data]
+        status:
+          type: string
+          enum: [pending, enrolled, revoked, expired]
+        expiresAt:
+          type: string
+          format: date-time
+        consumedHostId:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        consumedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    NodeEnrollmentCreatedDto:
+      type: object
+      required: [enrollment, enrollmentToken]
+      properties:
+        enrollment:
+          $ref: "#/components/schemas/NodeEnrollmentDto"
+        enrollmentToken:
+          type: string
+
+    CreateNodeEnrollmentRequest:
+      type: object
+      required: [clusterId, faultDomainId, label, intendedRoles]
+      properties:
+        clusterId:
+          type: string
+        faultDomainId:
+          type: string
+        label:
+          type: string
+        intendedRoles:
+          type: array
+          items:
+            type: string
+            enum: [control-plane, edge, worker, data]
+        ttlMinutes:
+          type: integer
+          minimum: 5
+          maximum: 1440
+
+    CompleteNodeEnrollmentRequest:
+      type: object
+      required: [token, hostname, ipv4Address, wireguardPublicKey, ipcEd25519PublicKey, totalCpuMilli, totalMemoryBytes, totalStorageBytes]
+      properties:
+        token:
+          type: string
+        hostname:
+          type: string
+        ipv4Address:
+          type: string
+        ipv6Address:
+          type: string
+          nullable: true
+        wireguardPublicKey:
+          type: string
+        ipcEd25519PublicKey:
+          type: string
+        totalCpuMilli:
+          type: integer
+        totalMemoryBytes:
+          type: string
+        totalStorageBytes:
+          type: string
+
+    CompleteNodeEnrollmentResponse:
+      type: object
+      required: [nodeId, clusterId, faultDomainId, nodeRoles, wireguardIp, wireguardCidr, controlPlaneWireguardPublicKey, controlPlaneEd25519PublicKey, controlPlaneKeyId]
+      properties:
+        nodeId:
+          type: string
+        clusterId:
+          type: string
+        faultDomainId:
+          type: string
+        nodeRoles:
+          type: array
+          items:
+            type: string
+            enum: [control-plane, edge, worker, data]
+        wireguardIp:
+          type: string
+        wireguardCidr:
+          type: string
+        controlPlaneWireguardPublicKey:
+          type: string
+          nullable: true
+        controlPlaneEd25519PublicKey:
+          type: string
+        controlPlaneKeyId:
+          type: string
+
+    NodeTunnelRpcResponseFrame:
+      type: object
+      required: [type, requestId, statusCode, headers, bodyBase64]
+      properties:
+        type:
+          type: string
+          enum: [rpc_response]
+        requestId:
+          type: string
+        statusCode:
+          type: integer
+          minimum: 100
+          maximum: 599
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        bodyBase64:
+          type: string

@@ -1,9 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { LoginInput, LoginResultDto } from "@hosting-panel/contracts";
 import {
   appendAuditEvent,
   eq,
+  isAuthRateLimited,
+  recordAuthRateLimitHit,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -40,9 +42,14 @@ const UNKNOWN_ADDRESSES_MAX = 10_000;
 
 type UserRow = typeof users.$inferSelect;
 
+function unknownEmailBucketKey(normalizedEmail: string): string {
+  const digest = createHash("sha256").update(normalizedEmail, "utf8").digest("hex");
+  return `login:unknown:${digest}`;
+}
+
 @Injectable()
 export class LoginService {
-  // shortcut: counted in this process only (a restart empties it), enough while one API process runs.
+  // Process-local LRU shadow cache for fallback & existing unit/QA contract visibility; primary lockout state lives in auth_rate_limits.
   private readonly unknownTries = new Map<string, { count: number; lockedUntil: number }>();
 
   public constructor(
@@ -60,12 +67,32 @@ export class LoginService {
   }
 
   private async loginNow(input: LoginInput, ip: string | null): Promise<LoginResultDto> {
-    const [user] = await this.dbClient.db.select().from(users).where(eq(users.email, input.email)).limit(1);
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const [user] = await this.dbClient.db.select().from(users).where(eq(users.email, normalizedEmail)).limit(1);
     const now = Date.now();
     if (!user) {
-      const entry = this.unknownTries.get(input.email);
-      if (entry && entry.lockedUntil > now) return this.fail(undefined, ip, "ACCOUNT_LOCKED", "locked");
-      this.countUnknownTry(input.email, entry, now);
+      const entry = this.unknownTries.get(normalizedEmail);
+      const bucketKey = unknownEmailBucketKey(normalizedEmail);
+      const nowDate = new Date(now);
+      let locked: boolean;
+      try {
+        locked = await isAuthRateLimited(this.dbClient.db, bucketKey, nowDate);
+      } catch {
+        locked = Boolean(entry && entry.lockedUntil > now);
+      }
+      if (locked) return this.fail(undefined, ip, "ACCOUNT_LOCKED", "locked");
+      try {
+        await recordAuthRateLimitHit(this.dbClient.db, {
+          bucketKey,
+          windowMs: LOCK_MS,
+          maxHits: MAX_FAILURES - 1,
+          lockMs: LOCK_MS,
+          now: nowDate,
+        });
+      } catch {
+        // Fall back to in-memory tracking if auth_rate_limits is unavailable
+      }
+      this.countUnknownTry(normalizedEmail, entry, now);
       const dummy = await getDummyHash();
       // The test and the entry run in the same tick, so a burst cannot pass the test together.
       if (passwordGateLoad() < UNKNOWN_ADDRESS_SHARE) await verifyPassword(input.password, dummy);

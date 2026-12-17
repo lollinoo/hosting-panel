@@ -185,14 +185,14 @@ describe("M5c QA: the API of the terminal and of Restart", () => {
     expect(r.closedAt).not.toBeNull();
   }
 
-  /** Content hash of every table but the audit log. */
+  /** Content hash of every table except the audit log and persisted auth rate-limit windows. */
   async function snapshot(): Promise<Record<string, string>> {
     const tables = (await dbClient.db.execute(
       sql.raw("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"),
     )).rows as Array<{ table_name: string }>;
     const out: Record<string, string> = {};
     for (const { table_name: t } of tables) {
-      if (t === "audit_events") continue;
+      if (t === "audit_events" || t === "auth_rate_limits") continue;
       const [r] = (await dbClient.db.execute(
         sql.raw(`SELECT count(*)::text || ':' || coalesce(md5(string_agg(x::text, '|' ORDER BY x::text)), '') AS h FROM "${t}" x`),
       )).rows as Array<{ h: string }>;

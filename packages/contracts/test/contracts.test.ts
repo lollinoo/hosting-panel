@@ -278,6 +278,9 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
       "CERTIFICATE_UPLOAD_TOO_LARGE",
       "CERTIFICATE_FORMAT_UNSUPPORTED",
       "BACKUP_TARGET_IN_USE",
+      "NODE_ENROLLMENT_INVALID",
+      "NODE_ENROLLMENT_EXPIRED",
+      "NODE_TUNNEL_OFFLINE",
     ]);
 
     for (const code of ERROR_CODES) {
@@ -298,8 +301,9 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
   });
 
   it("maps the manual TLS and backup target codes to their HTTP status and never retries them", () => {
+    const manualTlsAndBackupCodes = ERROR_CODES.slice(-15, -3);
     expect(
-      Object.fromEntries(ERROR_CODES.slice(-12).map((code) => [code, ERROR_CODE_HTTP_STATUS[code]])),
+      Object.fromEntries(manualTlsAndBackupCodes.map((code) => [code, ERROR_CODE_HTTP_STATUS[code]])),
     ).toEqual({
       CERTIFICATE_INVALID: 422,
       CERTIFICATE_KEY_MISMATCH: 422,
@@ -314,10 +318,19 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
       CERTIFICATE_FORMAT_UNSUPPORTED: 422,
       BACKUP_TARGET_IN_USE: 409,
     });
-    for (const code of ERROR_CODES.slice(-12)) {
+    for (const code of manualTlsAndBackupCodes) {
       expect(isDefaultRetryableErrorCode(code)).toBe(false);
       expect(ErrorCodeSchema.parse(code)).toBe(code);
     }
+  });
+
+  it("maps multi-node enrollment and tunnel error codes", () => {
+    expect(ERROR_CODE_HTTP_STATUS.NODE_ENROLLMENT_INVALID).toBe(401);
+    expect(ERROR_CODE_HTTP_STATUS.NODE_ENROLLMENT_EXPIRED).toBe(410);
+    expect(ERROR_CODE_HTTP_STATUS.NODE_TUNNEL_OFFLINE).toBe(503);
+    expect(isDefaultRetryableErrorCode("NODE_ENROLLMENT_INVALID")).toBe(false);
+    expect(isDefaultRetryableErrorCode("NODE_ENROLLMENT_EXPIRED")).toBe(false);
+    expect(isDefaultRetryableErrorCode("NODE_TUNNEL_OFFLINE")).toBe(false);
   });
 
   it("maps status codes accurately", () => {

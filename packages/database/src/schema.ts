@@ -57,6 +57,9 @@ import type {
   HostDaemonStatus,
   HostStatus,
   HostingMode,
+  NodeEnrollmentStatus,
+  NodeRole,
+  NodeTransportMode,
   NotificationChannelKind,
   NotificationDeliveryStatus,
   NotificationEvent,
@@ -94,6 +97,30 @@ export const platformInstallations = pgTable("platform_installations", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const clusters = pgTable("clusters", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  wireguardCidr: text("wireguard_cidr").notNull().default("10.200.0.0/16"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const faultDomains = pgTable(
+  "fault_domains",
+  {
+    id: text("id").primaryKey(),
+    clusterId: text("cluster_id")
+      .notNull()
+      .references(() => clusters.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    providerLabel: text("provider_label").notNull().default("self-hosted"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_fault_domains_cluster_slug").on(t.clusterId, t.slug)],
+);
+
 export const hosts = pgTable(
   "hosts",
   {
@@ -113,10 +140,31 @@ export const hosts = pgTable(
     securityReviewed: boolean("security_reviewed").notNull().default(false),
     sharedApproved: boolean("shared_approved").notNull().default(false),
     metadata: jsonb("metadata").notNull().default({}),
+    clusterId: text("cluster_id").references(() => clusters.id),
+    faultDomainId: text("fault_domain_id").references(() => faultDomains.id),
+    nodeRoles: jsonb("node_roles")
+      .$type<NodeRole[]>()
+      .notNull()
+      .default(["control-plane", "edge", "worker", "data"]),
+    transportMode: text("transport_mode").$type<NodeTransportMode>().notNull().default("local-uds"),
+    wireguardPublicKey: text("wireguard_public_key"),
+    wireguardIp: text("wireguard_ip"),
+    ipcEd25519PublicKey: text("ipc_ed25519_public_key"),
+    enrollmentStatus: text("enrollment_status")
+      .$type<"pending" | "enrolled" | "revoked">()
+      .notNull()
+      .default("enrolled"),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("idx_hosts_status_mode").on(t.status, t.hostingMode)],
+  (t) => [
+    index("idx_hosts_status_mode").on(t.status, t.hostingMode),
+    uniqueIndex("uq_hosts_cluster_wireguard_ip")
+      .on(t.clusterId, t.wireguardIp)
+      .where(sql`${t.wireguardIp} IS NOT NULL`),
+  ],
 );
 
 export const organizations = pgTable(
@@ -1069,6 +1117,9 @@ export const operations = pgTable(
     requestedByUserId: text("requested_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    targetHostId: text("target_host_id").references(() => hosts.id, {
+      onDelete: "set null",
+    }),
     idempotencyKey: text("idempotency_key"),
     // sha-256 hex of the canonical request: the same Idempotency-Key with another payload is refused (0021).
     requestHash: text("request_hash"),
@@ -1086,6 +1137,7 @@ export const operations = pgTable(
     index("idx_operations_lock_key").on(t.lockKey),
     index("idx_operations_resource_submitted").on(t.resourceId, t.submittedAt),
     index("idx_operations_org_submitted").on(t.organizationId, t.submittedAt),
+    index("idx_operations_target_host").on(t.targetHostId).where(sql`${t.targetHostId} IS NOT NULL`),
   ],
 );
 
@@ -1120,8 +1172,14 @@ export const outboxEvents = pgTable(
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
+    targetHostId: text("target_host_id").references(() => hosts.id, {
+      onDelete: "set null",
+    }),
   },
-  (t) => [index("idx_outbox_events_status").on(t.status)],
+  (t) => [
+    index("idx_outbox_events_status").on(t.status),
+    index("idx_outbox_events_target_host").on(t.targetHostId).where(sql`${t.targetHostId} IS NOT NULL`),
+  ],
 );
 
 export const schemaMigrations = pgTable("schema_migrations", {
@@ -1730,4 +1788,44 @@ export const notificationDeliveries = pgTable(
     index("idx_notification_deliveries_due").on(t.nextAttemptAt).where(sql`${t.status} = 'pending'`),
     index("idx_notification_deliveries_channel_created").on(t.channelId, t.createdAt),
   ],
+);
+
+export const nodeEnrollments = pgTable("node_enrollments", {
+  id: text("id").primaryKey(),
+  clusterId: text("cluster_id")
+    .notNull()
+    .references(() => clusters.id, { onDelete: "cascade" }),
+  faultDomainId: text("fault_domain_id")
+    .notNull()
+    .references(() => faultDomains.id, { onDelete: "restrict" }),
+  label: text("label").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  intendedRoles: jsonb("intended_roles").$type<NodeRole[]>().notNull().default(["worker"]),
+  status: text("status").$type<NodeEnrollmentStatus>().notNull().default("pending"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedHostId: text("consumed_host_id").references(() => hosts.id, { onDelete: "set null" }),
+  createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+});
+
+export const controlPlaneLeases = pgTable("control_plane_leases", {
+  leaseKey: text("lease_key").primaryKey(),
+  holderId: text("holder_id").notNull(),
+  fencingToken: bigint("fencing_token", { mode: "number" }).notNull().default(1),
+  acquiredAt: timestamp("acquired_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authRateLimits = pgTable(
+  "auth_rate_limits",
+  {
+    bucketKey: text("bucket_key").primaryKey(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    hitCount: integer("hit_count").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_auth_rate_limits_updated_at").on(t.updatedAt)],
 );

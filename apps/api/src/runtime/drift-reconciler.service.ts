@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import type {
   ExecutorHealthResponse,
   HostAgentHealthResponse,
@@ -7,14 +7,23 @@ import type {
 import {
   asc,
   dockerResources,
+  eq,
+  hostAllocations,
   hosts,
   recordObservedStateReconciliationTransactional,
   serviceInstances,
+  sites,
   upsertHostAgentHeartbeat,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, PanelContainerStatus } from "@hosting-panel/executor-contracts";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
+import { NodeRouterService } from "../nodes/node-router.service.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "./control-plane-leader.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -52,6 +61,8 @@ export class DriftReconcilerService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(HOST_AGENT_TOKEN) private readonly hostAgent: HostAgentPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -60,11 +71,17 @@ export class DriftReconcilerService {
       return;
     }
 
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     this.#timer = setInterval(() => {
       if (this.#stopped) {
         return;
       }
-      void this.reconcileAllOnce().catch(() => undefined);
+      void runWithLeaderIfEnabled(
+        this.leader,
+        "loop:drift-reconciler",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.reconcileAllOnce()),
+      ).catch(() => undefined);
     }, intervalMs);
     this.#timer.unref();
   }
@@ -116,15 +133,44 @@ export class DriftReconcilerService {
       .from(hosts)
       .orderBy(asc(hosts.id));
 
-    const executorHealth = await this.#probeDockerExecutorHealth();
-    const hostAgentHealth = await this.#probeHostAgentHealth();
+    type ProbedDaemonHealth = {
+      readonly status: HostDaemonStatus;
+      readonly version: string;
+      readonly snapshot: Record<string, unknown>;
+    };
+
+    let cachedLocalExecutorHealth: ProbedDaemonHealth | null = null;
+    let cachedLocalHostAgentHealth: ProbedDaemonHealth | null = null;
+    const getLocalExecutorHealth = async (): Promise<ProbedDaemonHealth> => {
+      cachedLocalExecutorHealth ??= await this.#probeDockerExecutorHealth(this.dockerExecutor);
+      return cachedLocalExecutorHealth;
+    };
+    const getLocalHostAgentHealth = async (): Promise<ProbedDaemonHealth> => {
+      cachedLocalHostAgentHealth ??= await this.#probeHostAgentHealth(this.hostAgent);
+      return cachedLocalHostAgentHealth;
+    };
 
     for (const host of allHosts) {
       if (this.#stopped) {
         break;
       }
+      if (host.transportMode === "remote-outbound" && host.enrollmentStatus === "revoked") {
+        continue;
+      }
 
-      if (this.dockerExecutor.isRuntimeAvailable) {
+      const hostExecutor = this.nodeRouter
+        ? await this.nodeRouter.getExecutorForHost(host.id).catch(() => null)
+        : this.dockerExecutor;
+      const hostAgent = this.nodeRouter
+        ? await this.nodeRouter.getHostAgentForHost(host.id).catch(() => null)
+        : this.hostAgent;
+
+      if (hostExecutor?.isRuntimeAvailable) {
+        const executorHealth =
+          hostExecutor === this.dockerExecutor
+            ? await getLocalExecutorHealth()
+            : await this.#probeDockerExecutorHealth(hostExecutor);
+
         await upsertHostAgentHeartbeat(db, {
           hostId: host.id,
           component: "docker_executor",
@@ -135,10 +181,15 @@ export class DriftReconcilerService {
         heartbeatsUpdated += 1;
       }
 
-      if (this.hostAgent.isRuntimeAvailable) {
+      if (hostAgent?.isRuntimeAvailable) {
+        const hostAgentHealth =
+          hostAgent === this.hostAgent
+            ? await getLocalHostAgentHealth()
+            : await this.#probeHostAgentHealth(hostAgent);
+
         let telemetrySnapshot: Record<string, unknown> = { ...hostAgentHealth.snapshot };
         try {
-          const telemetry = await this.hostAgent.getHostTelemetry(host.id);
+          const telemetry = await hostAgent.getHostTelemetry(host.id);
           if (telemetry) {
             telemetrySnapshot = {
               ...telemetrySnapshot,
@@ -164,21 +215,37 @@ export class DriftReconcilerService {
       }
     }
 
-    const panelHost = allHosts[0];
-    if (panelHost && this.dockerExecutor.isRuntimeAvailable && !this.#stopped) {
-      await this.#storePanelContainers(panelHost.id, executorHealth).catch(() => undefined);
+    const panelHost = allHosts.find((h) => h.transportMode === "local-uds") ?? allHosts[0];
+    if (panelHost && !this.#stopped) {
+      const panelExecutor = this.nodeRouter
+        ? await this.nodeRouter.getExecutorForHost(panelHost.id).catch(() => null)
+        : this.dockerExecutor;
+      if (panelExecutor?.isRuntimeAvailable) {
+        const panelExecutorHealth =
+          panelExecutor === this.dockerExecutor
+            ? await getLocalExecutorHealth()
+            : await this.#probeDockerExecutorHealth(panelExecutor);
+        await this.#storePanelContainers(panelHost.id, panelExecutor, panelExecutorHealth).catch(
+          () => undefined,
+        );
+      }
     }
 
     let reconciledServices = 0;
     let driftedServices = 0;
     let newlyDriftedServices = 0;
 
-    if (this.dockerExecutor.isRuntimeAvailable) {
-      const svcs = await db
-        .select()
-        .from(serviceInstances)
-        .orderBy(asc(serviceInstances.id));
+    const svcs = await db
+      .select({
+        service: serviceInstances,
+        hostId: hostAllocations.hostId,
+      })
+      .from(serviceInstances)
+      .leftJoin(sites, eq(serviceInstances.siteId, sites.id))
+      .leftJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+      .orderBy(asc(serviceInstances.id));
 
+    if (svcs.length > 0) {
       const dockRows = await db.select().from(dockerResources);
       const dockerRefByServiceId = new Map<string, string>();
       for (const row of dockRows) {
@@ -187,14 +254,23 @@ export class DriftReconcilerService {
         }
       }
 
-      for (const svc of svcs) {
+      for (const row of svcs) {
         if (this.#stopped) {
           break;
+        }
+        const svc = row.service;
+        const svcExecutor =
+          this.nodeRouter && row.hostId
+            ? await this.nodeRouter.getExecutorForHost(row.hostId).catch(() => null)
+            : this.dockerExecutor;
+
+        if (!svcExecutor?.isRuntimeAvailable) {
+          continue;
         }
 
         let obs: Awaited<ReturnType<DockerExecutorPort["getObservedState"]>>;
         try {
-          obs = await this.dockerExecutor.getObservedState(svc.id);
+          obs = await svcExecutor.getObservedState(svc.id);
         } catch {
           // Runtime unreachable; leave existing observed_states row untouched so staleness window applies
           continue;
@@ -267,10 +343,14 @@ export class DriftReconcilerService {
   }
 
   /** Stores the five panel containers, or that the executor could not list them. */
-  async #storePanelContainers(hostId: string, executorHealth: { readonly status: HostDaemonStatus; readonly version: string }): Promise<void> {
+  async #storePanelContainers(
+    hostId: string,
+    executor: DockerExecutorPort,
+    executorHealth: { readonly status: HostDaemonStatus; readonly version: string },
+  ): Promise<void> {
     let containers: readonly PanelContainerStatus[] | null = null;
     if (executorHealth.status === "online") {
-      containers = await this.dockerExecutor.getPanelContainers().catch(() => null);
+      containers = await executor.getPanelContainers().catch(() => null);
     }
     await upsertHostAgentHeartbeat(this.dbClient.db, {
       hostId,
@@ -281,16 +361,16 @@ export class DriftReconcilerService {
     });
   }
 
-  async #probeDockerExecutorHealth(): Promise<{
+  async #probeDockerExecutorHealth(executor: DockerExecutorPort): Promise<{
     readonly status: HostDaemonStatus;
     readonly version: string;
     readonly snapshot: Record<string, unknown>;
   }> {
-    if (!this.dockerExecutor.isRuntimeAvailable) {
+    if (!executor.isRuntimeAvailable) {
       return { status: "offline", version: DEFAULT_DAEMON_VERSION, snapshot: {} };
     }
 
-    const checkable = this.dockerExecutor as HealthCheckableExecutor;
+    const checkable = executor as HealthCheckableExecutor;
     try {
       if (typeof checkable.checkHealth === "function") {
         const health = await checkable.checkHealth();
@@ -324,16 +404,16 @@ export class DriftReconcilerService {
     }
   }
 
-  async #probeHostAgentHealth(): Promise<{
+  async #probeHostAgentHealth(hostAgent: HostAgentPort): Promise<{
     readonly status: HostDaemonStatus;
     readonly version: string;
     readonly snapshot: Record<string, unknown>;
   }> {
-    if (!this.hostAgent.isRuntimeAvailable) {
+    if (!hostAgent.isRuntimeAvailable) {
       return { status: "offline", version: DEFAULT_DAEMON_VERSION, snapshot: {} };
     }
 
-    const checkable = this.hostAgent as HealthCheckableHostAgent;
+    const checkable = hostAgent as HealthCheckableHostAgent;
     try {
       if (typeof checkable.checkHealth === "function") {
         const health = await checkable.checkHealth();

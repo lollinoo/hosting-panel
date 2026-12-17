@@ -121,6 +121,24 @@ export interface BoundExecutorEndpoint {
   readonly port?: number;
 }
 
+export interface DockerExecutorInternalRpcRequest {
+  readonly method: string;
+  readonly pathWithQuery: string;
+  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  readonly body: Buffer;
+}
+
+export interface DockerExecutorInternalRpcResponse {
+  readonly statusCode: number;
+  readonly headers: Record<string, string>;
+  readonly body: Buffer;
+}
+
+export interface DockerExecutorLifecycleHook {
+  start?(): void;
+  stop?(): Promise<void>;
+}
+
 function validateTransportOptions(options: DockerExecutorIpcServerOptions): {
   readonly transport: IpcTransportMode;
   readonly socketPath?: string;
@@ -239,14 +257,28 @@ function readRawRequestBody(req: http.IncomingMessage, maxBytes: number): Promis
   });
 }
 
-function writeJson(res: http.ServerResponse, statusCode: number, payload: unknown): void {
-  const serialized = Buffer.from(JSON.stringify(payload), "utf8");
-  res.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": serialized.length,
-    "Cache-Control": "no-store",
-  });
-  res.end(serialized);
+function createJsonRpcResponse(
+  statusCode: number,
+  payload: unknown,
+): DockerExecutorInternalRpcResponse {
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  return {
+    statusCode,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": String(body.length),
+      "cache-control": "no-store",
+    },
+    body,
+  };
+}
+
+function writeRpcResponse(
+  res: http.ServerResponse,
+  response: DockerExecutorInternalRpcResponse,
+): void {
+  res.writeHead(response.statusCode, response.headers);
+  res.end(response.body);
 }
 
 export class DockerExecutorIpcServer {
@@ -261,6 +293,7 @@ export class DockerExecutorIpcServer {
   private readonly maxClockSkewMs?: number;
   private readonly nowMs?: () => number;
   private readonly server: http.Server;
+  private readonly lifecycleHooks: DockerExecutorLifecycleHook[] = [];
   private boundEndpoint: BoundExecutorEndpoint | null = null;
 
   public constructor(options: DockerExecutorIpcServerOptions) {
@@ -286,6 +319,10 @@ export class DockerExecutorIpcServer {
 
   public getBoundEndpoint(): BoundExecutorEndpoint | null {
     return this.boundEndpoint;
+  }
+
+  public attachLifecycleHook(hook: DockerExecutorLifecycleHook): void {
+    this.lifecycleHooks.push(hook);
   }
 
   public async start(): Promise<BoundExecutorEndpoint> {
@@ -333,6 +370,9 @@ export class DockerExecutorIpcServer {
         transport: "uds",
         socketPath,
       });
+      for (const hook of this.lifecycleHooks) {
+        hook.start?.();
+      }
       return this.boundEndpoint;
     }
 
@@ -356,6 +396,9 @@ export class DockerExecutorIpcServer {
         transport: "pipe",
         socketPath: pipePath,
       });
+      for (const hook of this.lifecycleHooks) {
+        hook.start?.();
+      }
       return this.boundEndpoint;
     }
 
@@ -387,12 +430,17 @@ export class DockerExecutorIpcServer {
       host: "127.0.0.1",
       port: address.port,
     });
+    for (const hook of this.lifecycleHooks) {
+      hook.start?.();
+    }
     return this.boundEndpoint;
   }
 
   public async stop(): Promise<void> {
     const endpoint = this.boundEndpoint;
     this.boundEndpoint = null;
+
+    await Promise.allSettled(this.lifecycleHooks.map((hook) => hook.stop?.()));
 
     if (this.server.listening) {
       await new Promise<void>((resolve, reject) => {
@@ -411,6 +459,80 @@ export class DockerExecutorIpcServer {
     }
   }
 
+  public async handleInternalRpc(
+    input: DockerExecutorInternalRpcRequest,
+  ): Promise<DockerExecutorInternalRpcResponse> {
+    const requestId = `ipc_req_${randomUUID()}`;
+    const method = input.method.trim().toUpperCase();
+    const rawUrl = input.pathWithQuery;
+    const rawBody = input.body;
+
+    if (rawBody.byteLength > MAX_IPC_BODY_BYTES) {
+      return createJsonRpcResponse(
+        400,
+        createErrorEnvelope({
+          code: "VALIDATION_ERROR",
+          message: "IPC request body exceeds maximum allowed size",
+          requestId,
+        }),
+      );
+    }
+
+    const verification = verifyIpcRequest({
+      method,
+      pathWithQuery: rawUrl,
+      headers: input.headers,
+      body: rawBody,
+      keyring: this.keyring,
+      nonceCache: this.nonceCache,
+      ...(this.maxClockSkewMs !== undefined ? { maxClockSkewMs: this.maxClockSkewMs } : {}),
+      ...(this.nowMs !== undefined ? { nowMs: this.nowMs() } : {}),
+    });
+
+    if (!verification.ok) {
+      return createJsonRpcResponse(
+        verification.statusCode,
+        createErrorEnvelope({
+          code: verification.code,
+          message: verification.reason,
+          requestId,
+          details: ipcRefusalDetails(verification),
+        }),
+      );
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl, "http://hp-executor.internal");
+    } catch {
+      return createJsonRpcResponse(
+        400,
+        createErrorEnvelope({
+          code: "VALIDATION_ERROR",
+          message: "Invalid IPC request URL",
+          requestId,
+        }),
+      );
+    }
+    const pathname = parsedUrl.pathname;
+
+    try {
+      return await this.dispatchVerifiedRpc(method, pathname, parsedUrl, rawBody, requestId);
+    } catch (err) {
+      const { statusCode, errorCode, safeMessage } = this.classifyError(err);
+      const details = this.errorDetails(err, safeMessage);
+      return createJsonRpcResponse(
+        statusCode,
+        createErrorEnvelope({
+          code: errorCode,
+          message: safeMessage,
+          requestId,
+          ...(details.length > 0 ? { details } : {}),
+        }),
+      );
+    }
+  }
+
   private async handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -424,367 +546,312 @@ export class DockerExecutorIpcServer {
       rawBody = await readRawRequestBody(req, MAX_IPC_BODY_BYTES);
     } catch (err) {
       if (err instanceof RequestPayloadTooLargeError) {
-        writeJson(
+        writeRpcResponse(
           res,
-          400,
-          createErrorEnvelope({
-            code: "VALIDATION_ERROR",
-            message: err.message,
-            requestId,
-          }),
+          createJsonRpcResponse(
+            400,
+            createErrorEnvelope({
+              code: "VALIDATION_ERROR",
+              message: err.message,
+              requestId,
+            }),
+          ),
         );
         return;
       }
-      writeJson(
+      writeRpcResponse(
         res,
-        400,
-        createErrorEnvelope({
-          code: "VALIDATION_ERROR",
-          message: "Failed to read IPC request body",
-          requestId,
-        }),
+        createJsonRpcResponse(
+          400,
+          createErrorEnvelope({
+            code: "VALIDATION_ERROR",
+            message: "Failed to read IPC request body",
+            requestId,
+          }),
+        ),
       );
       return;
     }
 
-    const verification = verifyIpcRequest({
+    const response = await this.handleInternalRpc({
       method,
       pathWithQuery: rawUrl,
       headers: req.headers,
       body: rawBody,
-      keyring: this.keyring,
-      nonceCache: this.nonceCache,
-      ...(this.maxClockSkewMs !== undefined ? { maxClockSkewMs: this.maxClockSkewMs } : {}),
-      ...(this.nowMs !== undefined ? { nowMs: this.nowMs() } : {}),
     });
+    writeRpcResponse(res, response);
+  }
 
-    if (!verification.ok) {
-      writeJson(
-        res,
-        verification.statusCode,
-        createErrorEnvelope({
-          code: verification.code,
-          message: verification.reason,
-          requestId,
-          details: ipcRefusalDetails(verification),
-        }),
-      );
-      return;
+  private async dispatchVerifiedRpc(
+    method: string,
+    pathname: string,
+    parsedUrl: URL,
+    rawBody: Buffer,
+    requestId: string,
+  ): Promise<DockerExecutorInternalRpcResponse> {
+    if (method === "GET" && pathname === "/v1/health") {
+      const health = await this.buildHealthResponse();
+      return createJsonRpcResponse(200, health);
     }
 
-    const parsedUrl = new URL(rawUrl, "http://hp-executor.internal");
-    const pathname = parsedUrl.pathname;
-
-    try {
-      if (method === "GET" && pathname === "/v1/health") {
-        const health = await this.buildHealthResponse();
-        writeJson(res, 200, health);
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/services/deploy") {
-        const result = await this.handleDeployService(rawBody);
-        writeJson(res, 200, { data: result });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/services/action") {
-        const result = await this.handleServiceAction(rawBody);
-        writeJson(res, 200, { data: result });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/jobs/run") {
-        const req = this.parseBody(SiteJobIpcRequestSchema, rawBody, "site job");
-        const result = await this.executor.runSiteJob(req);
-        writeJson(res, 200, { data: result });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/sites/purge") {
-        const { siteId } = this.parseBody(SitePurgeIpcRequestSchema, rawBody, "site purge");
-        assertSafeIdentifier(siteId, "siteId");
-        await this.executor.purgeSite(siteId);
-        writeJson(res, 200, { data: { siteId } });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/sites/routes") {
-        const req = this.parseBody(SiteRoutesIpcRequestSchema, rawBody, "site routes");
-        assertSafeIdentifier(req.siteId, "siteId");
-        assertSafeIdentifier(req.serviceInstanceId, "serviceInstanceId");
-        await this.executor.applySiteRoutes(req);
-        writeJson(res, 200, { data: { siteId: req.siteId } });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/ingress/certificates") {
-        const req = this.parseBody(CertificateStatusIpcRequestSchema, rawBody, "certificate status");
-        writeJson(res, 200, { data: await this.executor.getCertificateStatus(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/ingress/dns-provider/apply") {
-        const { config } = this.parseBody(DnsProviderApplyIpcRequestSchema, rawBody, "DNS provider");
-        await this.executor.applyDnsProvider(config);
-        writeJson(res, 200, { data: { applied: config !== null } });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/mail-relay/apply") {
-        const { config } = this.parseBody(MailRelayApplyIpcRequestSchema, rawBody, "mail relay");
-        await this.executor.applyMailRelay(config);
-        writeJson(res, 200, { data: { applied: config !== null } });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/mail-relay/status") {
-        const req = this.parseBody(MailRelayStatusIpcRequestSchema, rawBody, "mail relay status");
-        writeJson(res, 200, { data: await this.executor.getMailRelayStatus(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/mail-relay/test") {
-        const req = this.parseBody(MailTestIpcRequestSchema, rawBody, "test email");
-        writeJson(res, 200, { data: await this.executor.sendTestMail(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/mail-relay/panel") {
-        const req = this.parseBody(PanelMailIpcRequestSchema, rawBody, "panel email");
-        writeJson(res, 200, { data: await this.executor.sendPanelMail(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/sites/files") {
-        const req = parseSiteFilesRequest(this.parseJsonBody(rawBody));
-        writeJson(res, 200, { data: await this.executor.siteFiles(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/sites/databases") {
-        const req = this.parseBody(SiteDatabasesIpcRequestSchema, rawBody, "site databases");
-        writeJson(res, 200, { data: await this.executor.siteDatabases(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/sftp/apply") {
-        const req = this.parseBody(SftpAccessApplyIpcRequestSchema, rawBody, "sftp access");
-        const { applied } = await this.executor.applySftpAccess(req);
-        writeJson(res, 200, { data: { applied } });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/sftp/status") {
-        this.parseBody(EmptyObjectIpcRequestSchema, rawBody, "sftp status");
-        writeJson(res, 200, { data: await this.executor.getSftpStatus() });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/ingress/manual-tls") {
-        // PEM goes in, fingerprints come out: a failed parse names the field, never the value.
-        const req = this.parseBody(ManualTlsIpcRequestSchema, rawBody, "manual TLS");
-        writeJson(res, 200, { data: await this.executor.manualTls(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/backups") {
-        const req = this.parseBody(BackupsIpcRequestSchema, rawBody, "backups");
-        writeJson(res, 200, { data: await this.executor.backups(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/services/logs") {
-        const { serviceInstanceId, tail } = this.parseBody(
-          ServiceLogsIpcRequestSchema,
-          rawBody,
-          "service logs",
-        );
-        assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
-        const lines = await this.executor.getServiceLogs(serviceInstanceId, tail);
-        writeJson(res, 200, { data: lines });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/v1/panel/containers") {
-        writeJson(res, 200, { data: await this.executor.getPanelContainers() });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/v1/panel/logs") {
-        // A name given twice reaches the schema as an array, which it refuses.
-        const param = (name: string) => {
-          const all = parsedUrl.searchParams.getAll(name);
-          return all.length > 1 ? all : (all[0] ?? null);
-        };
-        const tail = param("tail");
-        const req = this.parseValue(
-          PanelContainerLogsIpcRequestSchema,
-          {
-            component: param("component"),
-            tail: Array.isArray(tail) ? tail : Number(tail),
-          },
-          "panel logs",
-        );
-        writeJson(res, 200, { data: await this.executor.getPanelContainerLogs(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/panel/restart") {
-        const req = this.parseBody(PanelContainerRestartIpcRequestSchema, rawBody, "panel restart");
-        writeJson(res, 200, { data: await this.executor.restartPanelContainer(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/panel/apply") {
-        const req = this.parseBody(PanelContainerApplyIpcRequestSchema, rawBody, "panel apply");
-        writeJson(res, 200, { data: PanelContainerStatusWireSchema.parse(await this.executor.applyPanelContainerPin(req.component)) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/terminal/open") {
-        const req = this.parseBody(TerminalOpenIpcRequestSchema, rawBody, "terminal open");
-        writeJson(res, 200, { data: await this.executor.openTerminal(req) });
-        return;
-      }
-
-      // A terminal in one component of an application (ADR-0041). It is its own optional port, so it is answered here,
-      // before the application routes; the session then lives with the sites' ones (write, read, close and list below).
-      if (method === "POST" && pathname === "/v1/app-stacks/terminal/open") {
-        if (!isAppStackTerminalExecutor(this.executor)) {
-          throw new ExecutorCodedError("Application terminals are not supported by the active executor backend", "NOT_SUPPORTED");
-        }
-        const req = this.parseBody(AppStackTerminalOpenIpcRequestSchema, rawBody, "application terminal open");
-        writeJson(res, 200, { data: await this.executor.openAppStackTerminal(req) });
-        return;
-      }
-
-      // The files of one volume of an application (ADR-0045): its own optional port, parsed by the helper's own schema.
-      if (method === "POST" && pathname === "/v1/app-stacks/files") {
-        if (!isAppStackFilesExecutor(this.executor)) {
-          throw new ExecutorCodedError("Application files are not supported by the active executor backend", "NOT_SUPPORTED");
-        }
-        const req = parseAppStackFilesRequest(this.parseJsonBody(rawBody));
-        writeJson(res, 200, { data: await this.executor.appStackFiles(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/terminal/write") {
-        // The schema's messages are fixed sentences, so a refusal never carries the input.
-        const req = this.parseBody(TerminalWriteIpcRequestSchema, rawBody, "terminal write");
-        await this.executor.writeTerminal(req);
-        writeJson(res, 200, { data: null });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/terminal/read") {
-        const req = this.parseBody(TerminalReadIpcRequestSchema, rawBody, "terminal read");
-        writeJson(res, 200, { data: await this.executor.readTerminal(req) });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/terminal/close") {
-        const req = this.parseBody(TerminalSessionIpcRequestSchema, rawBody, "terminal close");
-        writeJson(res, 200, { data: await this.executor.closeTerminal(req) });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/v1/terminal/sessions") {
-        writeJson(res, 200, { data: await this.executor.listTerminals() });
-        return;
-      }
-
-      const observedMatch = /^\/v1\/services\/([^/]+)\/observed-state$/.exec(pathname);
-      if (method === "GET" && observedMatch && observedMatch[1]) {
-        let serviceInstanceId: string;
-        try {
-          serviceInstanceId = decodeURIComponent(observedMatch[1]);
-        } catch {
-          // A malformed escape is a bad request; left untyped, the URIError would end as a 500.
-          throw new ExecutorCodedError("Malformed percent-escape in serviceInstanceId", "VALIDATION_ERROR");
-        }
-        assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
-        // The site the API reads for, when it asks whether a job, a purge or a database drop of the site runs (#459, #480).
-        // The query is signed with the path, so it cannot be added on the way.
-        const siteId = parsedUrl.searchParams.get("siteId") ?? undefined;
-        if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
-        const state = await this.executor.getObservedState(serviceInstanceId, siteId);
-        if (state === null) {
-          writeJson(res, 200, { data: null });
-          return;
-        }
-        const observedAtIso =
-          state.observedAt instanceof Date
-            ? state.observedAt.toISOString()
-            : typeof state.observedAt === "string"
-              ? state.observedAt
-              : new Date().toISOString();
-        const extraState = state as unknown as Record<string, unknown>;
-        const validatedWire = ObservedServiceStateWireSchema.parse({
-          serviceInstanceId,
-          observedStatus: state.observedStatus,
-          observedRevisionHash: state.observedRevisionHash ?? null,
-          outOfBandModified: Boolean(state.outOfBandModified),
-          observedAt: observedAtIso,
-          ...(typeof extraState.restartCount === "number"
-            ? { restartCount: extraState.restartCount }
-            : {}),
-          ...(typeof extraState.internalDockerRef === "string"
-            ? { internalDockerRef: extraState.internalDockerRef }
-            : {}),
-          ...(typeof extraState.changing === "boolean" ? { changing: extraState.changing } : {}),
-        });
-        writeJson(res, 200, { data: validatedWire });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/v1/ingress/ensure") {
-        if (!this.executor.ensureIngressProxy) {
-          throw new ExecutorCodedError(
-            "Ingress proxy management is not supported by active executor backend",
-            "NOT_SUPPORTED",
-          );
-        }
-        const ensured = await this.executor.ensureIngressProxy();
-        writeJson(res, 200, { data: ensured });
-        return;
-      }
-
-      // Tasks of applications (ADR-0042): an optional port of their own, answered before the application routes.
-      const taskRoute = appStackTaskIpcRoute(method, pathname, parsedUrl, rawBody);
-      if (taskRoute !== null) {
-        writeJson(res, 200, { data: await taskRoute(this.executor) });
-        return;
-      }
-
-      if (pathname.startsWith("/v1/app-stacks/")) {
-        await this.handleAppStackRoute(method, pathname, parsedUrl, rawBody, res);
-        return;
-      }
-
-      writeJson(
-        res,
-        404,
-        createErrorEnvelope({
-          code: "NOT_FOUND",
-          message: `Unknown executor IPC route: ${method} ${pathname}`,
-          requestId,
-        }),
-      );
-    } catch (err) {
-      const { statusCode, errorCode, safeMessage } = this.classifyError(err);
-      const details = this.errorDetails(err, safeMessage);
-      writeJson(
-        res,
-        statusCode,
-        createErrorEnvelope({
-          code: errorCode,
-          message: safeMessage,
-          requestId,
-          ...(details.length > 0 ? { details } : {}),
-        }),
-      );
+    if (method === "POST" && pathname === "/v1/services/deploy") {
+      const result = await this.handleDeployService(rawBody);
+      return createJsonRpcResponse(200, { data: result });
     }
+
+    if (method === "POST" && pathname === "/v1/services/action") {
+      const result = await this.handleServiceAction(rawBody);
+      return createJsonRpcResponse(200, { data: result });
+    }
+
+    if (method === "POST" && pathname === "/v1/jobs/run") {
+      const req = this.parseBody(SiteJobIpcRequestSchema, rawBody, "site job");
+      const result = await this.executor.runSiteJob(req);
+      return createJsonRpcResponse(200, { data: result });
+    }
+
+    if (method === "POST" && pathname === "/v1/sites/purge") {
+      const { siteId } = this.parseBody(SitePurgeIpcRequestSchema, rawBody, "site purge");
+      assertSafeIdentifier(siteId, "siteId");
+      await this.executor.purgeSite(siteId);
+      return createJsonRpcResponse(200, { data: { siteId } });
+    }
+
+    if (method === "POST" && pathname === "/v1/sites/routes") {
+      const req = this.parseBody(SiteRoutesIpcRequestSchema, rawBody, "site routes");
+      assertSafeIdentifier(req.siteId, "siteId");
+      assertSafeIdentifier(req.serviceInstanceId, "serviceInstanceId");
+      await this.executor.applySiteRoutes(req);
+      return createJsonRpcResponse(200, { data: { siteId: req.siteId } });
+    }
+
+    if (method === "POST" && pathname === "/v1/ingress/certificates") {
+      const req = this.parseBody(CertificateStatusIpcRequestSchema, rawBody, "certificate status");
+      return createJsonRpcResponse(200, { data: await this.executor.getCertificateStatus(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/ingress/dns-provider/apply") {
+      const { config } = this.parseBody(DnsProviderApplyIpcRequestSchema, rawBody, "DNS provider");
+      await this.executor.applyDnsProvider(config);
+      return createJsonRpcResponse(200, { data: { applied: config !== null } });
+    }
+
+    if (method === "POST" && pathname === "/v1/mail-relay/apply") {
+      const { config } = this.parseBody(MailRelayApplyIpcRequestSchema, rawBody, "mail relay");
+      await this.executor.applyMailRelay(config);
+      return createJsonRpcResponse(200, { data: { applied: config !== null } });
+    }
+
+    if (method === "POST" && pathname === "/v1/mail-relay/status") {
+      const req = this.parseBody(MailRelayStatusIpcRequestSchema, rawBody, "mail relay status");
+      return createJsonRpcResponse(200, { data: await this.executor.getMailRelayStatus(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/mail-relay/test") {
+      const req = this.parseBody(MailTestIpcRequestSchema, rawBody, "test email");
+      return createJsonRpcResponse(200, { data: await this.executor.sendTestMail(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/mail-relay/panel") {
+      const req = this.parseBody(PanelMailIpcRequestSchema, rawBody, "panel email");
+      return createJsonRpcResponse(200, { data: await this.executor.sendPanelMail(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/sites/files") {
+      const req = parseSiteFilesRequest(this.parseJsonBody(rawBody));
+      return createJsonRpcResponse(200, { data: await this.executor.siteFiles(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/sites/databases") {
+      const req = this.parseBody(SiteDatabasesIpcRequestSchema, rawBody, "site databases");
+      return createJsonRpcResponse(200, { data: await this.executor.siteDatabases(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/sftp/apply") {
+      const req = this.parseBody(SftpAccessApplyIpcRequestSchema, rawBody, "sftp access");
+      const { applied } = await this.executor.applySftpAccess(req);
+      return createJsonRpcResponse(200, { data: { applied } });
+    }
+
+    if (method === "POST" && pathname === "/v1/sftp/status") {
+      this.parseBody(EmptyObjectIpcRequestSchema, rawBody, "sftp status");
+      return createJsonRpcResponse(200, { data: await this.executor.getSftpStatus() });
+    }
+
+    if (method === "POST" && pathname === "/v1/ingress/manual-tls") {
+      // PEM goes in, fingerprints come out: a failed parse names the field, never the value.
+      const req = this.parseBody(ManualTlsIpcRequestSchema, rawBody, "manual TLS");
+      return createJsonRpcResponse(200, { data: await this.executor.manualTls(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/backups") {
+      const req = this.parseBody(BackupsIpcRequestSchema, rawBody, "backups");
+      return createJsonRpcResponse(200, { data: await this.executor.backups(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/services/logs") {
+      const { serviceInstanceId, tail } = this.parseBody(
+        ServiceLogsIpcRequestSchema,
+        rawBody,
+        "service logs",
+      );
+      assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+      const lines = await this.executor.getServiceLogs(serviceInstanceId, tail);
+      return createJsonRpcResponse(200, { data: lines });
+    }
+
+    if (method === "GET" && pathname === "/v1/panel/containers") {
+      return createJsonRpcResponse(200, { data: await this.executor.getPanelContainers() });
+    }
+
+    if (method === "GET" && pathname === "/v1/panel/logs") {
+      // A name given twice reaches the schema as an array, which it refuses.
+      const param = (name: string) => {
+        const all = parsedUrl.searchParams.getAll(name);
+        return all.length > 1 ? all : (all[0] ?? null);
+      };
+      const tail = param("tail");
+      const req = this.parseValue(
+        PanelContainerLogsIpcRequestSchema,
+        {
+          component: param("component"),
+          tail: Array.isArray(tail) ? tail : Number(tail),
+        },
+        "panel logs",
+      );
+      return createJsonRpcResponse(200, { data: await this.executor.getPanelContainerLogs(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/panel/restart") {
+      const req = this.parseBody(PanelContainerRestartIpcRequestSchema, rawBody, "panel restart");
+      return createJsonRpcResponse(200, { data: await this.executor.restartPanelContainer(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/panel/apply") {
+      const req = this.parseBody(PanelContainerApplyIpcRequestSchema, rawBody, "panel apply");
+      return createJsonRpcResponse(200, {
+        data: PanelContainerStatusWireSchema.parse(
+          await this.executor.applyPanelContainerPin(req.component),
+        ),
+      });
+    }
+
+    if (method === "POST" && pathname === "/v1/terminal/open") {
+      const req = this.parseBody(TerminalOpenIpcRequestSchema, rawBody, "terminal open");
+      return createJsonRpcResponse(200, { data: await this.executor.openTerminal(req) });
+    }
+
+    // A terminal in one component of an application (ADR-0041). It is its own optional port, so it is answered here,
+    // before the application routes; the session then lives with the sites' ones (write, read, close and list below).
+    if (method === "POST" && pathname === "/v1/app-stacks/terminal/open") {
+      if (!isAppStackTerminalExecutor(this.executor)) {
+        throw new ExecutorCodedError("Application terminals are not supported by the active executor backend", "NOT_SUPPORTED");
+      }
+      const req = this.parseBody(AppStackTerminalOpenIpcRequestSchema, rawBody, "application terminal open");
+      return createJsonRpcResponse(200, { data: await this.executor.openAppStackTerminal(req) });
+    }
+
+    // The files of one volume of an application (ADR-0045): its own optional port, parsed by the helper's own schema.
+    if (method === "POST" && pathname === "/v1/app-stacks/files") {
+      if (!isAppStackFilesExecutor(this.executor)) {
+        throw new ExecutorCodedError("Application files are not supported by the active executor backend", "NOT_SUPPORTED");
+      }
+      const req = parseAppStackFilesRequest(this.parseJsonBody(rawBody));
+      return createJsonRpcResponse(200, { data: await this.executor.appStackFiles(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/terminal/write") {
+      // The schema's messages are fixed sentences, so a refusal never carries the input.
+      const req = this.parseBody(TerminalWriteIpcRequestSchema, rawBody, "terminal write");
+      await this.executor.writeTerminal(req);
+      return createJsonRpcResponse(200, { data: null });
+    }
+
+    if (method === "POST" && pathname === "/v1/terminal/read") {
+      const req = this.parseBody(TerminalReadIpcRequestSchema, rawBody, "terminal read");
+      return createJsonRpcResponse(200, { data: await this.executor.readTerminal(req) });
+    }
+
+    if (method === "POST" && pathname === "/v1/terminal/close") {
+      const req = this.parseBody(TerminalSessionIpcRequestSchema, rawBody, "terminal close");
+      return createJsonRpcResponse(200, { data: await this.executor.closeTerminal(req) });
+    }
+
+    if (method === "GET" && pathname === "/v1/terminal/sessions") {
+      return createJsonRpcResponse(200, { data: await this.executor.listTerminals() });
+    }
+
+    const observedMatch = /^\/v1\/services\/([^/]+)\/observed-state$/.exec(pathname);
+    if (method === "GET" && observedMatch && observedMatch[1]) {
+      let serviceInstanceId: string;
+      try {
+        serviceInstanceId = decodeURIComponent(observedMatch[1]);
+      } catch {
+        // A malformed escape is a bad request; left untyped, the URIError would end as a 500.
+        throw new ExecutorCodedError("Malformed percent-escape in serviceInstanceId", "VALIDATION_ERROR");
+      }
+      assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+      // The site the API reads for, when it asks whether a job, a purge or a database drop of the site runs (#459, #480).
+      // The query is signed with the path, so it cannot be added on the way.
+      const siteId = parsedUrl.searchParams.get("siteId") ?? undefined;
+      if (siteId !== undefined) assertSafeIdentifier(siteId, "siteId");
+      const state = await this.executor.getObservedState(serviceInstanceId, siteId);
+      if (state === null) {
+        return createJsonRpcResponse(200, { data: null });
+      }
+      const observedAtIso =
+        state.observedAt instanceof Date
+          ? state.observedAt.toISOString()
+          : typeof state.observedAt === "string"
+            ? state.observedAt
+            : new Date().toISOString();
+      const extraState = state as unknown as Record<string, unknown>;
+      const validatedWire = ObservedServiceStateWireSchema.parse({
+        serviceInstanceId,
+        observedStatus: state.observedStatus,
+        observedRevisionHash: state.observedRevisionHash ?? null,
+        outOfBandModified: Boolean(state.outOfBandModified),
+        observedAt: observedAtIso,
+        ...(typeof extraState.restartCount === "number"
+          ? { restartCount: extraState.restartCount }
+          : {}),
+        ...(typeof extraState.internalDockerRef === "string"
+          ? { internalDockerRef: extraState.internalDockerRef }
+          : {}),
+        ...(typeof extraState.changing === "boolean" ? { changing: extraState.changing } : {}),
+      });
+      return createJsonRpcResponse(200, { data: validatedWire });
+    }
+
+    if (method === "POST" && pathname === "/v1/ingress/ensure") {
+      if (!this.executor.ensureIngressProxy) {
+        throw new ExecutorCodedError(
+          "Ingress proxy management is not supported by active executor backend",
+          "NOT_SUPPORTED",
+        );
+      }
+      const ensured = await this.executor.ensureIngressProxy();
+      return createJsonRpcResponse(200, { data: ensured });
+    }
+
+    // Tasks of applications (ADR-0042): an optional port of their own, answered before the application routes.
+    const taskRoute = appStackTaskIpcRoute(method, pathname, parsedUrl, rawBody);
+    if (taskRoute !== null) {
+      return createJsonRpcResponse(200, { data: await taskRoute(this.executor) });
+    }
+
+    if (pathname.startsWith("/v1/app-stacks/")) {
+      return await this.handleAppStackRoute(method, pathname, parsedUrl, rawBody);
+    }
+
+    return createJsonRpcResponse(
+      404,
+      createErrorEnvelope({
+        code: "NOT_FOUND",
+        message: `Unknown executor IPC route: ${method} ${pathname}`,
+        requestId,
+      }),
+    );
   }
 
   private async buildHealthResponse(): Promise<ExecutorHealthResponse> {
@@ -808,8 +875,7 @@ export class DockerExecutorIpcServer {
     pathname: string,
     parsedUrl: URL,
     rawBody: Buffer,
-    res: http.ServerResponse,
-  ): Promise<void> {
+  ): Promise<DockerExecutorInternalRpcResponse> {
     const route = this.appStackRoute(method, pathname, parsedUrl, rawBody);
     if (route === null) {
       throw new ExecutorCodedError(`Unknown executor IPC route: ${method} ${pathname}`, "NOT_FOUND");
@@ -817,7 +883,7 @@ export class DockerExecutorIpcServer {
     if (!isStackExecutor(this.executor)) {
       throw new ExecutorCodedError("Application stacks are not supported by the active executor backend", "NOT_SUPPORTED");
     }
-    writeJson(res, 200, { data: await route(this.executor) });
+    return createJsonRpcResponse(200, { data: await route(this.executor) });
   }
 
   private appStackRoute(
