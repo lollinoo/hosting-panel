@@ -33,7 +33,6 @@ import { Panel } from "@/components/ui/panel";
 import {
   RowActions,
   RowActionsItem,
-  forgetRowActionsOpener,
   returnFocusToRowActions,
 } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
@@ -154,6 +153,9 @@ export function NodePoolsPanel({
   const gatesText = m.admin.host.sharedReadiness.gates;
 
   const [pools, setPools] = React.useState<NodePoolDto[]>(initialPools);
+  React.useEffect(() => {
+    setPools(initialPools);
+  }, [initialPools]);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
 
   const [clusterId, setClusterId] = React.useState<string>(initialClusters[0]?.id ?? "");
@@ -206,7 +208,7 @@ export function NodePoolsPanel({
   function handlePolicyChange(nextPolicy: PoolIsolationPolicy) {
     setIsolationPolicy(nextPolicy);
     if (nextPolicy === "shared") {
-      // ADR-0052/0053: shared pools strictly prohibit custom Compose definitions.
+      // Shared pools strictly prohibit custom Compose definitions.
       setAllowCustomCompose(false);
       setDedicatedOrganizationId("");
     }
@@ -320,21 +322,52 @@ export function NodePoolsPanel({
         return;
       }
 
-      setPools((prev) =>
-        prev.map((item) =>
-          item.id === assignPoolId
-            ? {
+      const selectedHost = hosts.find((h) => h.id === assignHostId) ?? null;
+      const previousPoolId = selectedHost?.nodePoolId ?? null;
+      const updatedHost =
+        json && typeof json === "object" && "data" in json
+          ? (json as { data?: HostDto }).data
+          : undefined;
+      const wasSharedReady = Boolean(
+        selectedHost &&
+          selectedHost.status === "ready" &&
+          selectedHost.enrollmentStatus !== "revoked" &&
+          selectedHost.sharedReadiness?.ready === true,
+      );
+      const effectiveHost = updatedHost ?? selectedHost;
+      const isSharedReadyAfter = Boolean(
+        effectiveHost &&
+          effectiveHost.status === "ready" &&
+          effectiveHost.enrollmentStatus !== "revoked" &&
+          effectiveHost.sharedReadiness?.ready === true,
+      );
+
+      if (previousPoolId !== assignPoolId) {
+        setPools((prev) =>
+          prev.map((item) => {
+            if (previousPoolId && item.id === previousPoolId) {
+              return {
+                ...item,
+                nodeCount: Math.max(0, (item.nodeCount ?? 0) - 1),
+                sharedReadyNodeCount: wasSharedReady
+                  ? Math.max(0, (item.sharedReadyNodeCount ?? 0) - 1)
+                  : (item.sharedReadyNodeCount ?? 0),
+              };
+            }
+            if (item.id === assignPoolId) {
+              return {
                 ...item,
                 nodeCount: (item.nodeCount ?? 0) + 1,
                 sharedReadyNodeCount:
-                  item.isolationPolicy === "shared"
+                  isSharedReadyAfter || item.isolationPolicy === "shared"
                     ? (item.sharedReadyNodeCount ?? 0) + 1
-                    : item.sharedReadyNodeCount,
-              }
-            : item,
-        ),
-      );
-      forgetRowActionsOpener();
+                    : (item.sharedReadyNodeCount ?? 0),
+              };
+            }
+            return item;
+          }),
+        );
+      }
       setAssignOpen(false);
       setListNotice({ tone: "ok", text: p.assignedNotice });
       router.refresh();
@@ -389,7 +422,7 @@ export function NodePoolsPanel({
             <TableHeader>
               <TableRow>
                 <TableHead>{p.colName}</TableHead>
-                <TableHead>{p.colPolicy}</TableHead>
+                <TableHead className={FROM_SM}>{p.colPolicy}</TableHead>
                 <TableHead className={FROM_MD}>{p.colCompose}</TableHead>
                 <TableHead className={`${FROM_SM} text-right tabular-nums`}>{p.colNodes}</TableHead>
                 <TableHead>{p.colStatus}</TableHead>
@@ -416,7 +449,7 @@ export function NodePoolsPanel({
                         <div className="font-mono text-caption text-muted">{pool.dedicatedOrganizationId}</div>
                       ) : null}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className={FROM_SM}>
                       <Tag>{poolIsolationLabel(policyWords, pool.isolationPolicy)}</Tag>
                     </TableCell>
                     <TableCell className={FROM_MD}>
@@ -545,6 +578,9 @@ export function NodePoolsPanel({
               id="node-pool-custom-compose"
               checked={isolationPolicy === "shared" ? false : allowCustomCompose}
               disabled={busy !== null || isolationPolicy === "shared"}
+              ariaDescribedBy={
+                isolationPolicy === "shared" ? "node-pool-shared-catalog-notice" : undefined
+              }
               onChange={(next) => {
                 if (isolationPolicy !== "shared") setAllowCustomCompose(next);
               }}
@@ -552,7 +588,7 @@ export function NodePoolsPanel({
               description={p.customComposeHint}
             />
             {isolationPolicy === "shared" ? (
-              <Alert variant="idle" role="status">
+              <Alert id="node-pool-shared-catalog-notice" variant="idle" role="status">
                 <AlertDescription>{p.sharedCatalogOnlyNotice}</AlertDescription>
               </Alert>
             ) : null}
@@ -653,7 +689,7 @@ export function NodePoolsPanel({
 
             {assignGated ? (
               <Alert variant="warn" role="alert">
-                <AlertTriangle aria-hidden className="h-4 w-4" />
+                <AlertTriangle aria-hidden className="size-4" />
                 <AlertTitle>{format(p.gatedTitle, { code: assignGated.code })}</AlertTitle>
                 <AlertDescription className="space-y-2">
                   <p>{p.gatedSummary}</p>

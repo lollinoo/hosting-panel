@@ -349,92 +349,148 @@ export async function assignHostToNodePool(
   db: DatabaseExecutor,
   input: AssignHostToNodePoolInput,
 ): Promise<typeof hosts.$inferSelect> {
-  const [host] = await db.select().from(hosts).where(eq(hosts.id, input.hostId)).limit(1);
-  if (!host) {
-    throw createRepoError(`Host '${input.hostId}' not found`, "NOT_FOUND");
-  }
+  return db.transaction(async (tx) => {
+    const [pool] = await tx
+      .select()
+      .from(nodePools)
+      .where(eq(nodePools.id, input.nodePoolId))
+      .limit(1)
+      .for("update");
+    if (!pool) {
+      throw createRepoError(`Node pool '${input.nodePoolId}' not found`, "NOT_FOUND");
+    }
 
-  const [pool] = await db
-    .select()
-    .from(nodePools)
-    .where(eq(nodePools.id, input.nodePoolId))
-    .limit(1);
-  if (!pool) {
-    throw createRepoError(`Node pool '${input.nodePoolId}' not found`, "NOT_FOUND");
-  }
+    const [host] = await tx
+      .select()
+      .from(hosts)
+      .where(eq(hosts.id, input.hostId))
+      .limit(1)
+      .for("update");
+    if (!host) {
+      throw createRepoError(`Host '${input.hostId}' not found`, "NOT_FOUND");
+    }
 
-  if (host.clusterId && host.clusterId !== pool.clusterId) {
-    throw createRepoError(
-      `Host '${host.id}' belongs to cluster '${host.clusterId}' and cannot join pool '${pool.id}' in cluster '${pool.clusterId}'`,
-      "VALIDATION_ERROR",
-    );
-  }
-
-  let existingHostDedicatedOrgId: string | null = null;
-  if (pool.isolationPolicy === "dedicated") {
-    const activeAllocations = await db
-      .select({ organizationId: hostAllocations.organizationId })
-      .from(hostAllocations)
-      .where(
-        and(
-          eq(hostAllocations.hostId, host.id),
-          inArray(hostAllocations.status, ["pending", "active", "suspended"]),
-        ),
-      );
-
-    const customerOrgIds = [
-      ...new Set(
-        activeAllocations
-          .map((row) => row.organizationId)
-          .filter((orgId) => orgId !== PLATFORM_OPS_ORG_ID),
-      ),
-    ];
-
-    if (customerOrgIds.length > 1) {
+    if (host.clusterId && host.clusterId !== pool.clusterId) {
       throw createRepoError(
-        `Host '${host.id}' has multiple tenant allocations and cannot join a dedicated node pool`,
-        "DEDICATED_HOST_OCCUPIED",
+        `Host '${host.id}' belongs to cluster '${host.clusterId}' and cannot join pool '${pool.id}' in cluster '${pool.clusterId}'`,
+        "VALIDATION_ERROR",
       );
     }
-    existingHostDedicatedOrgId = customerOrgIds[0] ?? null;
-  }
 
-  const admission = evaluateNodePoolAdmission({
-    pool: {
-      id: pool.id,
-      isolationPolicy: pool.isolationPolicy,
-      dedicatedOrganizationId: pool.dedicatedOrganizationId,
-      status: pool.status,
-    },
-    host: {
-      id: host.id,
-      status: host.status,
-      enrollmentStatus: host.enrollmentStatus,
-    },
-    sharedReadiness: host.sharedReadinessSnapshot ?? null,
-    existingPoolDedicatedOrgId: existingHostDedicatedOrgId,
-  });
+    let existingHostDedicatedOrgId: string | null = null;
+    let existingPoolDedicatedOrgId: string | null = null;
+    if (pool.isolationPolicy === "dedicated") {
+      const activeAllocations = await tx
+        .select({ organizationId: hostAllocations.organizationId })
+        .from(hostAllocations)
+        .where(
+          and(
+            eq(hostAllocations.hostId, host.id),
+            inArray(hostAllocations.status, ["pending", "active", "suspended"]),
+          ),
+        );
 
-  if (!admission.allowed) {
-    const err = createRepoError(admission.reason, admission.errorCode ?? "HOST_POLICY_DENIED");
-    if (admission.failedGates) {
-      (err as unknown as { failedGates?: readonly SharedReadinessGateKey[] }).failedGates =
-        admission.failedGates;
+      const customerOrgIds = [
+        ...new Set(
+          activeAllocations
+            .map((row) => row.organizationId)
+            .filter((orgId) => orgId !== PLATFORM_OPS_ORG_ID),
+        ),
+      ];
+
+      if (customerOrgIds.length > 1) {
+        throw createRepoError(
+          `Host '${host.id}' has multiple tenant allocations and cannot join a dedicated node pool`,
+          "DEDICATED_HOST_OCCUPIED",
+        );
+      }
+      existingHostDedicatedOrgId = customerOrgIds[0] ?? null;
+
+      const activePoolAllocations = await tx
+        .select({ organizationId: poolAllocations.organizationId })
+        .from(poolAllocations)
+        .where(
+          and(
+            eq(poolAllocations.nodePoolId, pool.id),
+            inArray(poolAllocations.status, ["active", "suspended"]),
+          ),
+        );
+
+      const otherPoolHosts = await tx
+        .select({ id: hosts.id })
+        .from(hosts)
+        .where(eq(hosts.nodePoolId, pool.id));
+      const otherPoolHostIds = otherPoolHosts
+        .map((row) => row.id)
+        .filter((id) => id !== host.id);
+
+      const otherHostAllocations =
+        otherPoolHostIds.length > 0
+          ? await tx
+              .select({ organizationId: hostAllocations.organizationId })
+              .from(hostAllocations)
+              .where(
+                and(
+                  inArray(hostAllocations.hostId, otherPoolHostIds),
+                  inArray(hostAllocations.status, ["pending", "active", "suspended"]),
+                ),
+              )
+          : [];
+
+      const poolCustomerOrgIds = [
+        ...new Set(
+          [...activePoolAllocations, ...otherHostAllocations]
+            .map((row) => row.organizationId)
+            .filter((orgId) => orgId !== PLATFORM_OPS_ORG_ID),
+        ),
+      ];
+      if (poolCustomerOrgIds.length > 1) {
+        throw createRepoError(
+          `Dedicated node pool '${pool.id}' is occupied by multiple organizations`,
+          "DEDICATED_HOST_OCCUPIED",
+        );
+      }
+      existingPoolDedicatedOrgId = poolCustomerOrgIds[0] ?? null;
     }
-    throw err;
-  }
 
-  const now = new Date();
-  const [updated] = await db
-    .update(hosts)
-    .set({
-      nodePoolId: pool.id,
-      updatedAt: now,
-    })
-    .where(eq(hosts.id, host.id))
-    .returning();
+    const admission = evaluateNodePoolAdmission({
+      pool: {
+        id: pool.id,
+        isolationPolicy: pool.isolationPolicy,
+        dedicatedOrganizationId: pool.dedicatedOrganizationId,
+        status: pool.status,
+      },
+      host: {
+        id: host.id,
+        status: host.status,
+        enrollmentStatus: host.enrollmentStatus,
+      },
+      sharedReadiness: host.sharedReadinessSnapshot ?? null,
+      existingPoolDedicatedOrgId,
+      organizationId: existingHostDedicatedOrgId,
+    });
 
-  return updated!;
+    if (!admission.allowed) {
+      const err = createRepoError(admission.reason, admission.errorCode ?? "HOST_POLICY_DENIED");
+      if (admission.failedGates) {
+        (err as unknown as { failedGates?: readonly SharedReadinessGateKey[] }).failedGates =
+          admission.failedGates;
+      }
+      throw err;
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(hosts)
+      .set({
+        nodePoolId: pool.id,
+        updatedAt: now,
+      })
+      .where(eq(hosts.id, host.id))
+      .returning();
+
+    return updated!;
+  });
 }
 
 export interface UpdateHostSharedReadinessInput {

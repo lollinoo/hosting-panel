@@ -167,14 +167,8 @@ export function SharedReadinessPanel({
         </div>
       ) : null}
 
-      <div className="border-t">
-        {!report ? (
-          !probeError ? (
-            <div className="p-4">
-              <EmptyState title={r.empty} body={r.emptyHint} />
-            </div>
-          ) : null
-        ) : (
+      {report ? (
+        <div className="border-t">
           <Table>
             <TableHeader>
               <TableRow>
@@ -220,8 +214,12 @@ export function SharedReadinessPanel({
               })}
             </TableBody>
           </Table>
-        )}
-      </div>
+        </div>
+      ) : !probeError ? (
+        <div className="border-t p-4">
+          <EmptyState title={r.empty} body={r.emptyHint} />
+        </div>
+      ) : null}
     </Panel>
   );
 }

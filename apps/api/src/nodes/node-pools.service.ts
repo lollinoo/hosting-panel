@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+  ERROR_CODES,
   NodePoolDtoSchema,
   PLATFORM_OPS_ORG_ID,
   PoolAllocationDtoSchema,
@@ -8,12 +9,14 @@ import {
   SharedReadinessReportWireSchema,
   type CreateNodePoolRequest,
   type CreatePoolAllocationRequest,
+  type ErrorCode,
   type ErrorDetail,
   type HostDto,
   type NodePoolDto,
   type PoolAllocationDto,
   type SchedulePreviewRequest,
   type SchedulePreviewResponse,
+  type SharedReadinessGateKey,
   type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
@@ -38,14 +41,13 @@ import {
   type PoolAllocationRecord,
 } from "@hosting-panel/database";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
-import {
-  evaluateNodePoolAdmission,
-  scheduleWorkloadReplicas,
-} from "@hosting-panel/policy-engine";
+import { scheduleWorkloadReplicas } from "@hosting-panel/policy-engine";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { mapHostToDto, parseSharedReadinessSnapshot } from "../controllers/hosts.controller.js";
 import { DATABASE_CLIENT_TOKEN, HOST_AGENT_TOKEN } from "../tokens.js";
 import { NodeRouterService } from "./node-router.service.js";
+
+const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
 
 function mapNodePoolDto(row: NodePoolRecord): NodePoolDto {
   return NodePoolDtoSchema.parse({
@@ -150,135 +152,70 @@ export class NodePoolsService {
           });
           sharedReadiness = probed;
         } catch {
-          // Fall back to stored host.sharedReadinessSnapshot if daemon probe is unavailable.
+          if (pool.isolationPolicy === "shared") {
+            throw new ControlPlaneError(
+              "SHARED_MODE_GATED",
+              "Shared mode gated: live shared-readiness probe failed while host-agent runtime is available.",
+              {
+                details: [
+                  {
+                    field: "sharedReadiness",
+                    message:
+                      "Live shared-readiness probe failed while host-agent runtime is available; cannot fall back to cached readiness snapshot.",
+                    reason: "SHARED_READINESS_PROBE_FAILED",
+                  },
+                ],
+              },
+            );
+          }
         }
       }
     }
 
-    let hostDedicatedOrgId: string | null = null;
-    let existingPoolDedicatedOrgId: string | null = null;
-    if (pool.isolationPolicy === "dedicated") {
-      const activeHostAllocs = await this.dbClient.db
-        .select({ organizationId: hostAllocations.organizationId })
-        .from(hostAllocations)
-        .where(
-          and(
-            eq(hostAllocations.hostId, host.id),
-            inArray(hostAllocations.status, ["pending", "active", "suspended"]),
-          ),
-        );
-
-      const hostOrgIds = [
-        ...new Set(
-          activeHostAllocs
-            .map((row) => row.organizationId)
-            .filter((orgId) => orgId !== PLATFORM_OPS_ORG_ID),
-        ),
-      ];
-      if (hostOrgIds.length > 1) {
-        throw new ControlPlaneError(
-          "DEDICATED_HOST_OCCUPIED",
-          `Host '${host.id}' has multiple tenant allocations and cannot join a dedicated node pool.`,
-        );
+    let updated: typeof hosts.$inferSelect;
+    try {
+      updated = await assignHostToNodePool(this.dbClient.db, {
+        hostId: host.id,
+        nodePoolId: pool.id,
+      });
+    } catch (err) {
+      if (err instanceof ControlPlaneError) {
+        throw err;
       }
-      hostDedicatedOrgId = hostOrgIds[0] ?? null;
-
-      const activePoolAllocs = await this.dbClient.db
-        .select({ organizationId: poolAllocations.organizationId })
-        .from(poolAllocations)
-        .where(
-          and(
-            eq(poolAllocations.nodePoolId, pool.id),
-            inArray(poolAllocations.status, ["active", "suspended"]),
-          ),
-        );
-
-      const otherPoolHosts = await this.dbClient.db
-        .select({ id: hosts.id })
-        .from(hosts)
-        .where(eq(hosts.nodePoolId, pool.id));
-      const otherPoolHostIds = otherPoolHosts
-        .map((row) => row.id)
-        .filter((id) => id !== host.id);
-
-      const otherHostAllocs =
-        otherPoolHostIds.length > 0
-          ? await this.dbClient.db
-              .select({ organizationId: hostAllocations.organizationId })
-              .from(hostAllocations)
-              .where(
-                and(
-                  inArray(hostAllocations.hostId, otherPoolHostIds),
-                  inArray(hostAllocations.status, ["pending", "active", "suspended"]),
-                ),
-              )
-          : [];
-
-      const poolOrgIds = [
-        ...new Set(
-          [...activePoolAllocs, ...otherHostAllocs]
-            .map((row) => row.organizationId)
-            .filter((orgId) => orgId !== PLATFORM_OPS_ORG_ID),
-        ),
-      ];
-      if (poolOrgIds.length > 1) {
-        throw new ControlPlaneError(
-          "DEDICATED_HOST_OCCUPIED",
-          `Dedicated node pool '${pool.id}' is occupied by multiple organizations.`,
-        );
-      }
-      existingPoolDedicatedOrgId = poolOrgIds[0] ?? null;
-    }
-
-    const admission = evaluateNodePoolAdmission({
-      pool: {
-        id: pool.id,
-        isolationPolicy: pool.isolationPolicy,
-        dedicatedOrganizationId: pool.dedicatedOrganizationId,
-        status: pool.status,
-      },
-      host: {
-        id: host.id,
-        status: host.status,
-        enrollmentStatus: host.enrollmentStatus,
-      },
-      sharedReadiness,
-      existingPoolDedicatedOrgId,
-      organizationId: hostDedicatedOrgId,
-    });
-
-    if (!admission.allowed) {
-      const details: ErrorDetail[] = [];
-      if (admission.errorCode === "SHARED_MODE_GATED") {
-        const gatesToReport =
-          admission.failedGates && admission.failedGates.length > 0
-            ? admission.failedGates
-            : SHARED_READINESS_GATE_KEYS;
-        for (const gateKey of gatesToReport) {
-          const gate = sharedReadiness?.gates?.[gateKey];
-          details.push({
-            field: gateKey,
-            message: gate
-              ? gate.remediation
-                ? `${gate.detail} (${gate.remediation})`
-                : gate.detail
-              : "Shared-readiness gate has not been verified by host-agent.",
-            reason: gate ? "SHARED_READINESS_GATE_FAILED" : "SHARED_READINESS_UNPROBED",
-          });
+      const repoErr = err as {
+        code?: ErrorCode;
+        message?: string;
+        failedGates?: readonly SharedReadinessGateKey[];
+      } | null;
+      if (repoErr && typeof repoErr.code === "string" && ERROR_CODE_SET.has(repoErr.code)) {
+        const details: ErrorDetail[] = [];
+        if (repoErr.code === "SHARED_MODE_GATED") {
+          const gatesToReport =
+            repoErr.failedGates && repoErr.failedGates.length > 0
+              ? repoErr.failedGates
+              : SHARED_READINESS_GATE_KEYS;
+          for (const gateKey of gatesToReport) {
+            const gate = sharedReadiness?.gates?.[gateKey];
+            details.push({
+              field: gateKey,
+              message: gate
+                ? gate.remediation
+                  ? `${gate.detail} (${gate.remediation})`
+                  : gate.detail
+                : "Shared-readiness gate has not been verified by host-agent.",
+              reason: gate ? "SHARED_READINESS_GATE_FAILED" : "SHARED_READINESS_UNPROBED",
+            });
+          }
         }
+
+        throw new ControlPlaneError(
+          repoErr.code,
+          repoErr.message || `Error code: ${repoErr.code}`,
+          { details },
+        );
       }
-
-      throw new ControlPlaneError(
-        admission.errorCode ?? "HOST_POLICY_DENIED",
-        admission.reason,
-        { details },
-      );
+      throw err;
     }
-
-    const updated = await assignHostToNodePool(this.dbClient.db, {
-      hostId: host.id,
-      nodePoolId: pool.id,
-    });
 
     let faultDomainName: string | null = null;
     if (updated.faultDomainId) {

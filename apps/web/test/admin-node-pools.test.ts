@@ -157,11 +157,11 @@ function makeReadiness(ready: boolean): SharedReadinessReport {
     diskQuotaBackend: ready ? "xfs-pquota" : "none",
     gates: {
       diskQuota: ready
-        ? { passed: true, detail: "XFS project quotas (pquota) active on /var/lib/docker" }
+        ? { passed: true, detail: "XFS project quotas (pquota) active on Docker data-root filesystem" }
         : {
             passed: false,
-            detail: "Filesystem ext4 on / lacks XFS pquota or ZFS refquota",
-            remediation: "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset (ADR-0053).",
+            detail: "Filesystem ext4 on Docker data-root filesystem lacks XFS pquota or ZFS refquota",
+            remediation: "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset.",
           },
       cgroupV2: {
         passed: true,
@@ -180,7 +180,7 @@ function makeReadiness(ready: boolean): SharedReadinessReport {
       },
       catalogOnlyPolicy: {
         passed: true,
-        detail: "Shared pools enforce catalog-only approved templates (ADR-0052/0053)",
+        detail: "Shared pools enforce catalog-only approved templates (custom Compose disabled)",
       },
     },
   };
@@ -222,7 +222,7 @@ afterEach(() => {
 });
 
 describe("admin node pools & shared-readiness BFF proxy routes", () => {
-  it("GET and POST /api/admin/node-pools enforce auth, CSRF, query/schema validation, and ADR-0052/0053", async () => {
+  it("GET and POST /api/admin/node-pools enforce auth, CSRF, query/schema validation, and catalog-only shared policy", async () => {
     fetchUpstream.mockResolvedValueOnce(ok([POOL_DEDICATED, POOL_SHARED]));
     const listRes = await nodePoolsRoute.GET(
       makeRequest("http://localhost:3000/api/admin/node-pools?clusterId=cluster_default", "GET"),
@@ -494,9 +494,13 @@ describe("NodePoolsPanel rendering and interactions", () => {
     expect(html).toContain(m.admin.hosts.pools.statuses.active);
     expect(html).toContain(m.admin.hosts.pools.nodesMany.replace("{n}", "2"));
     expect(html).toContain(m.admin.hosts.pools.readyOne.replace("{n}", "1"));
+
+    // Operator i18n copy must not leak internal ADR numbers
+    expect(JSON.stringify(m.admin.hosts.pools)).not.toContain("ADR-");
+    expect(JSON.stringify(m.admin.host.sharedReadiness)).not.toContain("ADR-");
   });
 
-  it("creates a shared pool (auto-disabling allowCustomCompose with ADR-0052/0053 note) and shows SHARED_MODE_GATED warn alert on blocked host admission", async () => {
+  it("creates a shared pool (auto-disabling allowCustomCompose with catalog-only notice) and shows SHARED_MODE_GATED warn alert on blocked host admission", async () => {
     const createdSharedPool: NodePoolDto = {
       ...POOL_SHARED,
       id: "pool_shared_new",
@@ -553,11 +557,12 @@ describe("NodePoolsPanel rendering and interactions", () => {
     const composeSwitchBefore = els(mounted.tree).find((e) => e.type === ToggleSwitch)!;
     expect(composeSwitchBefore.props.disabled).toBe(false);
     expect(composeSwitchBefore.props.checked).toBe(false);
+    expect(composeSwitchBefore.props.ariaDescribedBy).toBeUndefined();
     (composeSwitchBefore.props.onChange as (next: boolean) => void)(true);
     mounted.render();
     expect(els(mounted.tree).find((e) => e.type === ToggleSwitch)!.props.checked).toBe(true);
 
-    // Switch isolation policy to "shared" -> allowCustomCompose automatically flips to false & disables switch, showing ADR-0052/0053 notice
+    // Switch isolation policy to "shared" -> allowCustomCompose automatically flips to false & disables switch with ariaDescribedBy notice
     const policySelect = els(mounted.tree).find((e) => e.type === NativeSelect && e.props.id === "node-pool-policy")!;
     (policySelect.props.onChange as (ev: { target: { value: string } }) => void)({ target: { value: "shared" } });
     mounted.render();
@@ -565,6 +570,7 @@ describe("NodePoolsPanel rendering and interactions", () => {
     const composeSwitchShared = els(mounted.tree).find((e) => e.type === ToggleSwitch)!;
     expect(composeSwitchShared.props.checked).toBe(false);
     expect(composeSwitchShared.props.disabled).toBe(true);
+    expect(composeSwitchShared.props.ariaDescribedBy).toBe("node-pool-shared-catalog-notice");
 
     const drawerHtml = unescape(
       renderToStaticMarkup(
@@ -677,6 +683,125 @@ describe("NodePoolsPanel rendering and interactions", () => {
     expect(src).toContain("RowActions");
     expect(src).toContain("refusalCode");
     expect(src).not.toContain('variant="warning"');
+    expect(src).not.toContain("h-4 w-4");
+    expect(src).not.toContain("forgetRowActionsOpener");
+    expect(src).toContain("size-4");
+
+    // DESIGN.md: max 3 columns below `sm` (colName, colStatus, actions); colPolicy, colNodes, colCompose hidden below sm/md
+    const tableHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          locale: "en",
+          messages: en,
+          children: createElement(NodePoolsPanel, baseProps),
+        }),
+      ),
+    );
+    expect(tableHtml).toMatch(/<th class="[^"]*hidden sm:table-cell[^"]*">Isolation<\/th>/);
+    expect(tableHtml).toMatch(/<td class="[^"]*hidden sm:table-cell[^"]*">.*?Dedicated.*?<\/td>/);
+  });
+
+  it("syncs pools with initialPools updates and updates source/target pool counts accurately on assign/re-assign", async () => {
+    const readyHost: HostDto = {
+      ...HOST_1,
+      nodePoolId: "pool_default",
+      sharedReadiness: makeReadiness(true),
+    };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/node-pools/pool_shared_eu/nodes" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ data: { ...readyHost, nodePoolId: "pool_shared_eu" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/admin/node-pools/pool_default/nodes" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ data: readyHost }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      NodePoolsPanel,
+      {
+        ...baseProps,
+        hosts: [readyHost],
+      },
+      en,
+    );
+
+    // 1. Re-assigning readyHost to its current pool (pool_default) must NOT change counts
+    const assignItems = els(mounted.tree).filter(
+      (e) => e.type === RowActionsItem && textOf(e) === en.admin.hosts.pools.assignHost,
+    );
+    (assignItems[0]!.props.onSelect as () => void)();
+    mounted.render();
+
+    const samePoolForm = els(mounted.tree).find(
+      (e) => e.type === "form" && e.props.id === "node-pool-assign-form",
+    )!;
+    await (samePoolForm.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const afterSameHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(afterSameHtml).toContain("2 nodes");
+    expect(afterSameHtml).toContain("1 node");
+
+    // 2. Moving readyHost from pool_default -> pool_shared_eu decrements pool_default (2->1 nodes, 1->0 ready)
+    //    and increments pool_shared_eu (1->2 nodes, 1->2 ready)
+    const assignItemsAfter = els(mounted.tree).filter(
+      (e) => e.type === RowActionsItem && textOf(e) === en.admin.hosts.pools.assignHost,
+    );
+    (assignItemsAfter[1]!.props.onSelect as () => void)();
+    mounted.render();
+
+    const moveForm = els(mounted.tree).find(
+      (e) => e.type === "form" && e.props.id === "node-pool-assign-form",
+    )!;
+    await (moveForm.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const afterMoveHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(afterMoveHtml).toContain("0 shared-ready");
+    expect(afterMoveHtml).toContain("2 shared-ready");
+    expect(afterMoveHtml).toContain("1 node");
+    expect(afterMoveHtml).toContain("2 nodes");
+
+    // 3. Updating initialPools prop syncs local pools state via useEffect
+    const refreshedPool: NodePoolDto = {
+      ...POOL_DEDICATED,
+      name: "Synced Pool Name",
+    };
+    mounted.setProps({
+      ...baseProps,
+      initialPools: [refreshedPool],
+      hosts: [readyHost],
+    });
+    mounted.render();
+    mounted.render();
+
+    const syncedHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(syncedHtml).toContain("Synced Pool Name");
+    expect(syncedHtml).not.toContain("Shared EU Milan");
   });
 });
 
@@ -830,6 +955,7 @@ describe("SharedReadinessPanel 5-gate diagnostics and live probe", () => {
     );
     expect(afterErrorHtml).toContain(en.errors.generic);
     expect(afterErrorHtml).not.toContain(en.admin.host.sharedReadiness.empty);
+    expect(afterErrorHtml).not.toMatch(/<div class="border-t"><\/div>/);
   });
 
   it("mounts SharedReadinessPanel on /admin/hosts/[hostId] boundaries tab with initial report", async () => {

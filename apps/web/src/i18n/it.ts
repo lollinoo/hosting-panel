@@ -1717,7 +1717,7 @@ export const it = {
         customComposeLabel: "Consenti definizioni Compose personalizzate",
         customComposeHint: "Consente modelli Docker Compose personalizzati nei pool dedicati.",
         sharedCatalogOnlyNotice:
-          "Criterio solo catalogo ADR-0052/0053: i pool condivisi disabilitano sempre i carichi Compose personalizzati ed eseguono solo modelli approvati dal catalogo.",
+          "Criterio solo catalogo: i pool condivisi disabilitano sempre i carichi Compose personalizzati ed eseguono solo modelli approvati dal catalogo.",
         dedicatedOrgLabel: "ID organizzazione dedicata (facoltativo)",
         dedicatedOrgPlaceholder: "es. org_acme",
         dedicatedOrgHint: "Lascia vuoto per associare il pool alla prima allocazione del cliente.",
@@ -1822,7 +1822,7 @@ export const it = {
         "Nessuna shell arbitraria. Accetta solo le azioni di manutenzione pre-approvate e i profili nftables statici.",
       sharedReadiness: {
         title: "Idoneità alla modalità condivisa",
-        hint: "Verifica dei cinque requisiti ADR-0007 e ADR-0053 necessari prima di ammettere il server in un pool condiviso.",
+        hint: "Verifica dei cinque requisiti necessari prima di ammettere il server in un pool condiviso.",
         checkButton: "Verifica idoneità",
         checking: "Verifica in corso...",
         nodePool: "Pool di nodi",
@@ -1869,7 +1869,7 @@ export const it = {
           },
           catalogOnlyPolicy: {
             label: "Regola solo catalogo",
-            hint: "Vincolo ADR-0052/0053 che vieta Compose personalizzati nei pool condivisi.",
+            hint: "Vincolo di piattaforma che vieta Compose personalizzati nei pool condivisi.",
             remediationFallback: "Usa un pool condiviso solo catalogo (Compose personalizzati disabilitati).",
           },
         },

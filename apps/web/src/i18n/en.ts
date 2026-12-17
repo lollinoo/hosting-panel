@@ -1692,7 +1692,7 @@ export const en: Messages = {
         customComposeLabel: "Allow custom Compose definitions",
         customComposeHint: "Permits custom Docker Compose templates inside dedicated pools.",
         sharedCatalogOnlyNotice:
-          "ADR-0052/0053 catalog-only policy: shared pools strictly disable custom Compose workloads and only run platform-approved catalog templates.",
+          "Catalog-only policy: shared pools strictly disable custom Compose workloads and only run platform-approved catalog templates.",
         dedicatedOrgLabel: "Dedicated organization ID (optional)",
         dedicatedOrgPlaceholder: "e.g. org_acme",
         dedicatedOrgHint: "Leave empty to bind dynamically on first tenant allocation.",
@@ -1797,7 +1797,7 @@ export const en: Messages = {
         "No arbitrary shell. It only accepts the pre-approved maintenance actions and static nftables profiles.",
       sharedReadiness: {
         title: "Shared-hosting readiness",
-        hint: "ADR-0007 and ADR-0053 five-gate runtime posture required before a server can join a shared node pool.",
+        hint: "Five-gate runtime posture required before a server can join a shared node pool.",
         checkButton: "Check readiness",
         checking: "Checking...",
         nodePool: "Node pool",
@@ -1844,7 +1844,7 @@ export const en: Messages = {
           },
           catalogOnlyPolicy: {
             label: "Catalog-only policy",
-            hint: "ADR-0052/0053 restriction disallowing custom Compose definitions on shared pools.",
+            hint: "Platform policy disallowing custom Compose definitions on shared pools.",
             remediationFallback: "Use a catalog-only shared pool configuration (custom Compose disabled).",
           },
         },

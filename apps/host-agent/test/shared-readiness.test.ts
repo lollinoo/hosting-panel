@@ -81,7 +81,20 @@ function makeNftablesCurrentJson(): string {
   });
 }
 
-describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
+const HOST_PATH_REGEX = /(?:^|[\s"'(])\/(?:[a-z0-9._-]|$)/i;
+
+function assertNoHostPathsOrInternalAdrs(report: SharedReadinessReport): void {
+  for (const gate of Object.values(report.gates)) {
+    expect(gate.detail).not.toMatch(HOST_PATH_REGEX);
+    expect(gate.detail).not.toContain("ADR-");
+    if (gate.remediation) {
+      expect(gate.remediation).not.toMatch(HOST_PATH_REGEX);
+      expect(gate.remediation).not.toContain("ADR-");
+    }
+  }
+}
+
+describe("Shared-readiness pure evaluator", () => {
   it("parses /proc/mounts including escaped spaces and resolves longest-prefix mount cleanly", () => {
     const content = [
       "# synthetic /proc/mounts",
@@ -123,8 +136,13 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
     const ext4Res = detectDiskQuotaGate(ext4Only, "/var/lib/docker", true);
     expect(ext4Res.backend).toBe("none");
     expect(ext4Res.gate.passed).toBe(false);
-    expect(ext4Res.gate.detail).toBe("Filesystem ext4 on / lacks XFS pquota or ZFS refquota");
-    expect(ext4Res.gate.remediation).toContain("ADR-0053");
+    expect(ext4Res.gate.detail).toBe(
+      "Filesystem ext4 on Docker data-root filesystem lacks XFS pquota or ZFS refquota",
+    );
+    expect(ext4Res.gate.remediation).toBe(
+      "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset.",
+    );
+    expect(ext4Res.gate.remediation).not.toContain("ADR-");
 
     const xfsPquota = parseProcMounts(
       "/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /var/lib/docker xfs rw,relatime,pquota 0 0\n",
@@ -134,7 +152,7 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
       backend: "xfs-pquota",
       gate: {
         passed: true,
-        detail: "XFS project quotas (pquota) active on /var/lib/docker",
+        detail: "XFS project quotas (pquota) active on Docker data-root filesystem",
       },
     });
 
@@ -142,6 +160,9 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
     const xfsMissingBinary = detectDiskQuotaGate(xfsPquota, "/var/lib/docker", false);
     expect(xfsMissingBinary.backend).toBe("xfs-pquota");
     expect(xfsMissingBinary.gate.passed).toBe(false);
+    expect(xfsMissingBinary.gate.detail).toBe(
+      "XFS project quotas (pquota) mounted on Docker data-root filesystem, but xfs_quota binary is missing",
+    );
     expect(xfsMissingBinary.gate.remediation).toBe("Install xfsprogs (xfs_quota)");
 
     // prjquota alias passes
@@ -150,7 +171,7 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
       backend: "xfs-pquota",
       gate: {
         passed: true,
-        detail: "XFS project quotas (pquota) active on /var/lib/docker",
+        detail: "XFS project quotas (pquota) active on Docker data-root filesystem",
       },
     });
 
@@ -172,15 +193,17 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
       backend: "zfs-refquota",
       gate: {
         passed: true,
-        detail: "ZFS dataset (refquota-capable) mounted at /var/lib/docker",
+        detail: "ZFS dataset (refquota-capable) mounted on Docker data-root filesystem",
       },
     });
 
-    // Bounded text even with huge mount points
+    // Bounded text even with huge mount points and zero host path leakage
     const longMount = `/mnt/${"a".repeat(350)}`;
     const longMounts = parseProcMounts(`/dev/sdb1 ${longMount} xfs rw,pquota 0 0\n`);
     const bounded = detectDiskQuotaGate(longMounts, longMount, true);
     expect(bounded.gate.detail.length).toBeLessThanOrEqual(300);
+    expect(bounded.gate.detail).not.toContain("/mnt/");
+    expect(bounded.gate.detail).not.toContain("aaaa");
     expect(SharedReadinessGateSchema.parse(bounded.gate)).toEqual(bounded.gate);
   });
 
@@ -250,7 +273,7 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
     expect(evaluateIsolatedNetworksGate({ dockerSocketPresent: true }).passed).toBe(true);
     expect(evaluateCatalogOnlyGate()).toEqual({
       passed: true,
-      detail: "Shared pools enforce catalog-only approved templates (ADR-0052/0053)",
+      detail: "Shared pools enforce catalog-only approved templates (custom Compose disabled)",
     });
 
     const report = buildSharedReadinessReport({
@@ -269,6 +292,8 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
     expect(report.diskQuotaBackend).toBe("xfs-pquota");
     expect(findForbiddenPublicDtoKeys(report)).toEqual([]);
     expect(findUnsafeDockerInputFields(report)).toEqual([]);
+    expect(JSON.stringify(report)).not.toContain("/var/lib/docker");
+    assertNoHostPathsOrInternalAdrs(report);
 
     const unreadyReport = buildSharedReadinessReport({
       procMountsContent: "/dev/sda1 / ext4 rw 0 0\n",
@@ -286,6 +311,8 @@ describe("Shared-readiness pure evaluator (ADR-0007 / ADR-0053)", () => {
     expect(unreadyReport.gates.usernsAndHardening.passed).toBe(false);
     expect(unreadyReport.gates.isolatedNetworks.passed).toBe(false);
     expect(unreadyReport.gates.catalogOnlyPolicy.passed).toBe(true);
+    expect(JSON.stringify(unreadyReport)).not.toContain("/var/lib/docker");
+    assertNoHostPathsOrInternalAdrs(unreadyReport);
   });
 });
 
@@ -363,6 +390,9 @@ describe("LinuxSystemHostAdapter, Simulator & IPC shared-readiness integration",
     expect(failingReport.gates.isolatedNetworks.passed).toBe(false);
     expect(failingReport.gates.catalogOnlyPolicy.passed).toBe(true);
     expect(JSON.stringify(failingReport)).not.toContain(dir);
+    expect(JSON.stringify(failingReport)).not.toContain("/var/lib/docker");
+    expect(JSON.stringify(failingReport)).not.toContain("/tmp/");
+    assertNoHostPathsOrInternalAdrs(failingReport);
 
     // 2) Passing XFS pquota host with all 4 cgroup controllers, userns-remap, nftables, xfs_quota & docker socket
     await writeFile(
@@ -400,8 +430,11 @@ describe("LinuxSystemHostAdapter, Simulator & IPC shared-readiness integration",
     expect(findForbiddenPublicDtoKeys(passingReport)).toEqual([]);
     expect(findUnsafeDockerInputFields(passingReport)).toEqual([]);
     expect(JSON.stringify(passingReport)).not.toContain(dir);
+    expect(JSON.stringify(passingReport)).not.toContain("/var/lib/docker");
+    expect(JSON.stringify(passingReport)).not.toContain("/tmp/");
+    assertNoHostPathsOrInternalAdrs(passingReport);
 
-    // 3) Custom dockerDataRoot resolves its own mount point (e.g. /srv/docker-xfs)
+    // 3) Custom dockerDataRoot resolves its own mount point without leaking host paths in the report
     await writeFile(
       mountsPath,
       "/dev/sda1 / ext4 rw 0 0\n/dev/sdc1 /srv/docker-xfs xfs rw,prjquota 0 0\n",
@@ -419,7 +452,11 @@ describe("LinuxSystemHostAdapter, Simulator & IPC shared-readiness integration",
     });
     const customRootReport = await customRootAdapter.getSharedReadiness();
     expect(customRootReport.ready).toBe(true);
-    expect(customRootReport.gates.diskQuota.detail).toContain("/srv/docker-xfs");
+    expect(customRootReport.gates.diskQuota.detail).toContain("Docker data-root filesystem");
+    expect(JSON.stringify(customRootReport)).not.toContain("/srv/docker-xfs");
+    expect(JSON.stringify(customRootReport)).not.toContain("/var/lib/docker");
+    expect(JSON.stringify(customRootReport)).not.toContain(dir);
+    assertNoHostPathsOrInternalAdrs(customRootReport);
   });
 
   it("supports default unverified and overridden reports on InMemoryHostSimulatorAdapter", async () => {

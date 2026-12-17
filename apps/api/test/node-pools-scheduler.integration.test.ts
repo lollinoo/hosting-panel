@@ -397,6 +397,58 @@ describe("Wave 2.3 — Node Pools, Shared-Readiness Probe, Pool Allocations & Sc
     ).toBe(true);
   });
 
+  it("fails closed (409 SHARED_MODE_GATED) when a live getSharedReadiness probe throws on a previously-ready host", async () => {
+    const sharedPoolRes = await apiCall<{ data: NodePoolDto }>("POST", "/v1/node-pools", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        name: "Fail-Closed Shared Pool",
+        slug: "fail-closed-shared",
+        isolationPolicy: "shared",
+      },
+    });
+    expect(sharedPoolRes.status).toBe(201);
+    const sharedPoolId = sharedPoolRes.body.data.id;
+
+    // 1. Probe host while ready -> persists ready: true snapshot in DB
+    const passedReport = makeAllPassedReadiness("2026-12-17T18:06:00.000Z");
+    hostAgentSim.setSharedReadiness(passedReport);
+    const initialProbe = await apiCall<{ data: SharedReadinessReport }>(
+      "GET",
+      `/v1/hosts/${DEMO_IDS.hosts.free}/shared-readiness`,
+      { token: adminToken },
+    );
+    expect(initialProbe.status).toBe(200);
+    expect(initialProbe.body.data.ready).toBe(true);
+
+    // 2. Host agent runtime remains available (isRuntimeAvailable === true), but getSharedReadiness() throws
+    hostAgentSim.setUnavailable(true);
+    try {
+      const assignRes = await apiCall<ApiErrorEnvelope>(
+        "POST",
+        `/v1/node-pools/${sharedPoolId}/nodes`,
+        {
+          token: adminToken,
+          body: { hostId: DEMO_IDS.hosts.free },
+        },
+      );
+      expect([409, 503]).toContain(assignRes.status);
+      expect(assignRes.status).toBe(409);
+      expect(assignRes.body.error.code).toBe("SHARED_MODE_GATED");
+    } finally {
+      hostAgentSim.setUnavailable(false);
+    }
+
+    // Host must NOT have moved into the shared pool
+    const hostAfter = await apiCall<{ data: HostDto }>(
+      "GET",
+      `/v1/hosts/${DEMO_IDS.hosts.free}`,
+      { token: adminToken },
+    );
+    expect(hostAfter.status).toBe(200);
+    expect(hostAfter.body.data.nodePoolId).toBe(DEFAULT_NODE_POOL_ID);
+  });
+
   it("enforces PoolAllocations multi-tenant sharing vs dedicated isolation (409 DEDICATED_HOST_OCCUPIED)", async () => {
     const sharedPool = await apiCall<{ data: NodePoolDto }>("POST", "/v1/node-pools", {
       token: adminToken,

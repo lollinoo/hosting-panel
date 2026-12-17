@@ -236,6 +236,7 @@ describe("@hosting-panel/database — Multi-Node Repository, Leases & Auth Rate 
     expect(enrolled1.host.transportMode).toBe("remote-outbound");
     expect(enrolled1.host.status).toBe("ready");
     expect(enrolled1.host.hostingMode).toBe("dedicated");
+    expect(enrolled1.host.nodePoolId).toBe("pool_default");
     expect(enrolled1.host.nodeRoles).toEqual(["worker", "data"]);
     expect(enrolled1.host.enrollmentStatus).toBe("enrolled");
     expect(enrolled1.host.fencingEpoch).toBe(1);

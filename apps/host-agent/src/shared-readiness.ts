@@ -11,7 +11,6 @@ export const DEFAULT_XFS_QUOTA_PATHS = ["/usr/sbin/xfs_quota", "/usr/bin/xfs_quo
 export const REQUIRED_CGROUP_V2_CONTROLLERS = ["cpu", "memory", "io", "pids"] as const;
 
 const MAX_GATE_TEXT_LENGTH = 300;
-const MAX_MOUNT_LABEL_LENGTH = 160;
 const MAX_FS_TYPE_LABEL_LENGTH = 48;
 
 export interface ProcMountEntry {
@@ -169,14 +168,13 @@ export function detectDiskQuotaGate(
       backend: "none",
       gate: {
         passed: false,
-        detail: "Unable to resolve mounted filesystem for Docker data root",
+        detail: "Unable to resolve mounted filesystem for Docker data-root filesystem",
         remediation:
-          "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset (ADR-0053).",
+          "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset.",
       },
     };
   }
 
-  const mountLabel = truncateGateText(mount.mountPoint, MAX_MOUNT_LABEL_LENGTH);
   const fsLabel = truncateGateText(mount.fsType || "unknown", MAX_FS_TYPE_LABEL_LENGTH);
 
   if (mount.fsType === "xfs") {
@@ -191,9 +189,8 @@ export function detectDiskQuotaGate(
           backend: "xfs-pquota",
           gate: {
             passed: false,
-            detail: truncateGateText(
-              `XFS project quotas (pquota) mounted on ${mountLabel}, but xfs_quota binary is missing`,
-            ),
+            detail:
+              "XFS project quotas (pquota) mounted on Docker data-root filesystem, but xfs_quota binary is missing",
             remediation: "Install xfsprogs (xfs_quota)",
           },
         };
@@ -202,7 +199,7 @@ export function detectDiskQuotaGate(
         backend: "xfs-pquota",
         gate: {
           passed: true,
-          detail: truncateGateText(`XFS project quotas (pquota) active on ${mountLabel}`),
+          detail: "XFS project quotas (pquota) active on Docker data-root filesystem",
         },
       };
     }
@@ -213,7 +210,7 @@ export function detectDiskQuotaGate(
       backend: "zfs-refquota",
       gate: {
         passed: true,
-        detail: truncateGateText(`ZFS dataset (refquota-capable) mounted at ${mountLabel}`),
+        detail: "ZFS dataset (refquota-capable) mounted on Docker data-root filesystem",
       },
     };
   }
@@ -223,10 +220,10 @@ export function detectDiskQuotaGate(
     gate: {
       passed: false,
       detail: truncateGateText(
-        `Filesystem ${fsLabel} on ${mountLabel} lacks XFS pquota or ZFS refquota`,
+        `Filesystem ${fsLabel} on Docker data-root filesystem lacks XFS pquota or ZFS refquota`,
       ),
       remediation:
-        "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset (ADR-0053).",
+        "Mount Docker data root on XFS with pquota/prjquota or ZFS dataset.",
     },
   };
 }
@@ -346,7 +343,7 @@ export function evaluateIsolatedNetworksGate(
 export function evaluateCatalogOnlyGate(): SharedReadinessGate {
   return {
     passed: true,
-    detail: "Shared pools enforce catalog-only approved templates (ADR-0052/0053)",
+    detail: "Shared pools enforce catalog-only approved templates (custom Compose disabled)",
   };
 }
 

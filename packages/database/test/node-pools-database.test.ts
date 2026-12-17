@@ -346,6 +346,83 @@ describe("@hosting-panel/database — Node Pools, Shared Readiness & Pool Alloca
     expect((await findPoolAllocation(client.db, "org_pool_a", sharedPool.id))?.id).toBe(allocA.id);
     expect(await listPoolAllocations(client.db, { nodePoolId: sharedPool.id })).toHaveLength(1);
     expect(await listPoolAllocations(client.db, { organizationId: "org_pool_a" })).toHaveLength(1);
+
+    // Direct assignHostToNodePool enforces dedicated pool tenant occupancy inside FOR UPDATE transaction
+    const unpinnedDedPool = await createNodePool(client.db, {
+      clusterId: DEFAULT_CLUSTER_ID,
+      name: "Unpinned Dedicated Pool",
+      slug: "unpinned-ded-pool",
+      isolationPolicy: "dedicated",
+    });
+
+    await client.db.insert(hosts).values([
+      {
+        id: "hst_ded_org_a",
+        platformInstallationId: "pi_alloc",
+        name: "Ded Host A",
+        hostname: "ded-a.internal",
+        ipv4Address: "198.51.100.81",
+        status: "ready",
+        hostingMode: "dedicated",
+        totalCpuMilli: 4000,
+        totalMemoryBytes: "8589934592",
+        totalStorageBytes: "53687091200",
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
+      },
+      {
+        id: "hst_ded_org_b",
+        platformInstallationId: "pi_alloc",
+        name: "Ded Host B",
+        hostname: "ded-b.internal",
+        ipv4Address: "198.51.100.82",
+        status: "ready",
+        hostingMode: "dedicated",
+        totalCpuMilli: 4000,
+        totalMemoryBytes: "8589934592",
+        totalStorageBytes: "53687091200",
+        clusterId: DEFAULT_CLUSTER_ID,
+        faultDomainId: DEFAULT_FAULT_DOMAIN_ID,
+        nodePoolId: DEFAULT_NODE_POOL_ID,
+      },
+    ]);
+
+    await client.db.insert(hostAllocations).values([
+      {
+        id: "alloc_ded_a",
+        hostId: "hst_ded_org_a",
+        organizationId: "org_pool_a",
+        status: "active",
+        hostingMode: "dedicated",
+        dedicatedScope: true,
+      },
+      {
+        id: "alloc_ded_b",
+        hostId: "hst_ded_org_b",
+        organizationId: "org_pool_b",
+        status: "active",
+        hostingMode: "dedicated",
+        dedicatedScope: true,
+      },
+    ]);
+
+    // Concurrent assignment of two hosts owned by different orgs into an unpinned dedicated pool:
+    // exactly one wins and the other fails with DEDICATED_HOST_OCCUPIED.
+    const concurrentResults = await Promise.allSettled([
+      assignHostToNodePool(client.db, { hostId: "hst_ded_org_a", nodePoolId: unpinnedDedPool.id }),
+      assignHostToNodePool(client.db, { hostId: "hst_ded_org_b", nodePoolId: unpinnedDedPool.id }),
+    ]);
+    const fulfilled = concurrentResults.filter((r) => r.status === "fulfilled");
+    const rejected = concurrentResults.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(getErrorCode(rejected[0]!.reason)).toBe("DEDICATED_HOST_OCCUPIED");
+
+    // Existing pool_allocations on dedicated pool also blocks assigning a host occupied by a different org
+    await expect(
+      assignHostToNodePool(client.db, { hostId: "hst_ded_org_b", nodePoolId: dedPool.id }),
+    ).rejects.toSatisfy((err: unknown) => getErrorCode(err) === "DEDICATED_HOST_OCCUPIED");
   });
 
   it("computes candidate node free capacity from allocations, pending reservations, and telemetry and schedules across FDs", async () => {
