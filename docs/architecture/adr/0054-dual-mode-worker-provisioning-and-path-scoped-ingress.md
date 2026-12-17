@@ -46,4 +46,4 @@ Per eliminare i passaggi manuali di preparazione delle VPS worker (installazione
 
 - L'onboarding di una VPS Linux pulita passa da una procedura manuale multi-step soggetta a errori a un wizard guidato a 4 step direttamente in `/admin/hosts` (con verifica automatica del tunnel outbound `executor` + `host-agent` e primo heartbeat).
 - `HARNESS.md` registra `ssh2` come unica dipendenza consentita per il client SSH pure-JS in `apps/api` (senza eccezioni al divieto di `child_process`) e le nuove variabili d'ambiente approvate.
-- `infra/release/build-release.mjs` include obbligatoriamente `bootstrap-worker.sh`, `enroll-worker.sh` e `nftables-worker.conf` nell'archivio di release.
+- `infra/release/build-release.mjs` include obbligatoriamente `bootstrap-worker.sh` (che renderizza dinamicamente il ruleset `nftables` role-aware del worker) ed `enroll-worker.sh` nell'archivio di release.

@@ -11,7 +11,8 @@ umask 077
 
 DRY_RUN=0
 CONTROL_PLANE_URL=""
-ENROLLMENT_TOKEN=""
+ENROLLMENT_TOKEN="${HP_ENROLLMENT_TOKEN:-}"
+unset HP_ENROLLMENT_TOKEN 2>/dev/null || true
 NODE_HOSTNAME=""
 NODE_IPV4=""
 CA_CERT_SRC=""
@@ -26,7 +27,7 @@ Usage: enroll-worker.sh --control-plane-url <url> --token <token>
 
 Options:
   --control-plane-url <url>  Base URL of the Control Plane API (http:// or https://).
-  --token <token>            Single-use node enrollment token issued by Control Plane.
+  --token <token>            Single-use node enrollment token (or pass via HP_ENROLLMENT_TOKEN env).
   --hostname <fqdn>          Worker hostname reported on enrollment (default: hostname -f).
   --ipv4 <addr>              Worker IPv4 address (auto-detected if omitted).
   --ca-cert <path>           Pinned PEM certificate/CA for staging or private Control Plane TLS.

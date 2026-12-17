@@ -15,9 +15,11 @@ import {
   type StartNodeSshProvisioningRequest,
 } from "@hosting-panel/contracts";
 import {
+  and,
   eq,
   hosts,
   nodeEnrollments,
+  nodePools,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
@@ -112,15 +114,25 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+const ANSI_ESCAPE_REGEX = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[A-Za-z]`, "g");
+
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if ((code >= 0x20 && code !== 0x7f) || code === 0x09) {
+      out += input[i]!;
+    }
+  }
+  return out;
+}
+
 export function sanitizeProvisioningLogLine(
   rawLine: string,
   secrets: readonly string[],
 ): string {
   // Strip ANSI escape codes and control characters
-  let line = rawLine
-    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
-    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
-    .trimEnd();
+  let line = stripControlChars(rawLine.replace(ANSI_ESCAPE_REGEX, "")).trimEnd();
 
   for (const secret of secrets) {
     if (secret && secret.length >= 4) {
@@ -376,7 +388,7 @@ const PREFLIGHT_PROBE_SCRIPT = [
   'docker_api=""',
   'if command -v docker >/dev/null 2>&1; then docker_inst=1; docker_api="$(docker version --format "{{.Server.APIVersion}}" 2>/dev/null || true)"; else docker_inst=0; fi',
   'if command -v wg >/dev/null 2>&1; then wg_inst=1; else wg_inst=0; fi',
-  'ssh_ports="$(ss -ltnH 2>/dev/null | awk \'$4 ~ /:22$/ {print 22}\' | sort -un | paste -sd, - || true)"',
+  'ssh_ports="$(ss -ltnpH 2>/dev/null | awk \'/"sshd"/ {n=split($4,a,":"); print a[n]}\' | sort -un | paste -sd, - || true)"',
   'if [ "$(id -u)" -eq 0 ]; then sudo_ok=1; elif command -v sudo >/dev/null 2>&1; then sudo_ok=1; else sudo_ok=0; fi',
   'printf "OS_ID=%s\\nOS_VERSION=%s\\nOS_CODENAME=%s\\nARCH=%s\\nKERNEL=%s\\nHOSTNAME=%s\\nIPV4=%s\\nCPUS=%s\\nMEM_KB=%s\\nDISK_BYTES=%s\\nDOCKER=%s\\nDOCKER_API=%s\\nWG=%s\\nSSH_PORTS=%s\\nSUDO=%s\\n" "$os_id" "$os_ver" "$os_code" "$arch" "$kern" "$hn" "$ip4" "$cpus" "$mem_kb" "$disk_b" "$docker_inst" "$docker_api" "$wg_inst" "$ssh_ports" "$sudo_ok"',
 ].join("\n");
@@ -562,6 +574,19 @@ export class NodeProvisioningService implements OnModuleDestroy {
     fallbackOrigin?: string,
   ): Promise<NodeProvisioningJobDto> {
     const resolved = await resolveAndValidateSshTarget(input.ssh.host, this.dnsLookup);
+    if (input.nodePoolId) {
+      const [pool] = await this.dbClient.db
+        .select({ id: nodePools.id })
+        .from(nodePools)
+        .where(and(eq(nodePools.id, input.nodePoolId), eq(nodePools.clusterId, input.clusterId)))
+        .limit(1);
+      if (!pool) {
+        throw new ControlPlaneError(
+          "NOT_FOUND",
+          `Node pool '${input.nodePoolId}' was not found in cluster '${input.clusterId}'.`,
+        );
+      }
+    }
     const createdEnrollment = await this.nodesService.createEnrollment(
       {
         clusterId: input.clusterId,
@@ -578,6 +603,15 @@ export class NodeProvisioningService implements OnModuleDestroy {
       /\/+$/,
       "",
     );
+    const tlsPin =
+      input.controlPlaneUrl &&
+      controlPlaneUrl !== bootstrapInfo.controlPlaneUrl.replace(/\/+$/, "")
+        ? await this.bootstrapService.inspectControlPlaneTlsPin(controlPlaneUrl)
+        : {
+            tlsPinRequired: bootstrapInfo.tlsPinRequired,
+            tlsCaCertPem: bootstrapInfo.tlsCaCertPem,
+            tlsCaFingerprintSha256: bootstrapInfo.tlsCaFingerprintSha256,
+          };
     const jobId = `nprov_${randomBytes(12).toString("hex")}`;
     const nowIso = new Date().toISOString();
 
@@ -632,9 +666,9 @@ export class NodeProvisioningService implements OnModuleDestroy {
       enrollmentToken: ephemeralToken,
       controlPlaneUrl,
       releaseVersion: bootstrapInfo.releaseVersion,
-      tlsCaCertPem: bootstrapInfo.tlsPinRequired ? bootstrapInfo.tlsCaCertPem : null,
-      tlsCaFingerprintSha256: bootstrapInfo.tlsPinRequired
-        ? bootstrapInfo.tlsCaFingerprintSha256
+      tlsCaCertPem: tlsPin.tlsPinRequired ? tlsPin.tlsCaCertPem : null,
+      tlsCaFingerprintSha256: tlsPin.tlsPinRequired
+        ? tlsPin.tlsCaFingerprintSha256
         : null,
       roles: input.intendedRoles,
       hostname: input.hostname,
@@ -829,6 +863,7 @@ export class NodeProvisioningService implements OnModuleDestroy {
     ].filter((s) => s.length > 0);
 
     let session: SshSessionHandle | null = null;
+    let remoteDir: string | null = null;
     try {
       this.updateStep(
         job,
@@ -855,7 +890,7 @@ export class NodeProvisioningService implements OnModuleDestroy {
       job.activeSession = session;
 
       const scriptText = await this.bootstrapService.readBootstrapWorkerScript();
-      const remoteDir = `/tmp/hp-worker-prov-${randomBytes(8).toString("hex")}`;
+      remoteDir = `/tmp/hp-worker-prov-${randomBytes(8).toString("hex")}`;
       const mkdirRes = await session.exec(
         `mkdir -p -m 0700 ${shellSingleQuote(remoteDir)}`,
         { timeoutMs: 10_000 },
@@ -887,6 +922,8 @@ export class NodeProvisioningService implements OnModuleDestroy {
         shellSingleQuote(ctx.controlPlaneUrl),
         "--roles",
         shellSingleQuote(ctx.roles.join(",")),
+        "--ssh-port",
+        shellSingleQuote(String(ctx.ssh.port)),
       ];
       if (/^\d+\.\d+\.\d+$/.test(ctx.releaseVersion)) {
         args.push("--version", shellSingleQuote(ctx.releaseVersion));
@@ -1085,6 +1122,11 @@ export class NodeProvisioningService implements OnModuleDestroy {
       });
     } finally {
       if (session) {
+        if (remoteDir) {
+          await session
+            .exec(`rm -rf -- ${shellSingleQuote(remoteDir)}`, { timeoutMs: 5_000 })
+            .catch(() => undefined);
+        }
         session.close();
       }
       job.activeSession = null;

@@ -87,11 +87,28 @@ function certSha256Hex(pem: string): string {
   return new X509Certificate(pem).fingerprint256.replace(/:/g, "").toLowerCase();
 }
 
-function selectStagingRootForChain(chainText: string): string | null {
-  if (!chainText.includes("(STAGING)")) {
+function selectStagingRootForChain(
+  chainPems: readonly string[],
+  issuerSummary: string,
+): string | null {
+  if (!issuerSummary.includes("(STAGING)")) {
     return null;
   }
-  if (/Bogus Broccoli X2|ECDSA|E5|E6|E7|E8|E9/i.test(chainText)) {
+  const topPem = chainPems.at(-1);
+  if (topPem) {
+    try {
+      const topCert = new X509Certificate(topPem);
+      for (const rootPem of [LETSENCRYPT_STAGING_ROOT_X1_PEM, LETSENCRYPT_STAGING_ROOT_X2_PEM]) {
+        const rootCert = new X509Certificate(rootPem);
+        if (topCert.checkIssued(rootCert)) {
+          return rootPem;
+        }
+      }
+    } catch {
+      // Fall back to issuer CN match below
+    }
+  }
+  if (/Bogus Broccoli X2|\bE[5-9]\b/.test(issuerSummary)) {
     return LETSENCRYPT_STAGING_ROOT_X2_PEM;
   }
   return LETSENCRYPT_STAGING_ROOT_X1_PEM;
@@ -135,9 +152,9 @@ function probeLocalHttpsTls(
             if (typeof v === "string") issuerParts.push(v);
             else if (Array.isArray(v)) issuerParts.push(...v);
           };
+          // Exclude subject.CN so a panel hostname containing "e5".."e9" never triggers ECDSA root selection.
           pushField(current.issuer?.CN);
           pushField(current.issuer?.O);
-          pushField(current.subject?.CN);
           if (!current.issuerCertificate || current.issuerCertificate === current) break;
           current = current.issuerCertificate;
         }
@@ -257,7 +274,7 @@ export class ControlPlaneBootstrapService {
       if (probe.authorized) {
         return { tlsPinRequired: false, tlsCaFingerprintSha256: null, tlsCaCertPem: null };
       }
-      const stagingRoot = selectStagingRootForChain(probe.issuerSummary);
+      const stagingRoot = selectStagingRootForChain(probe.chainPems, probe.issuerSummary);
       const chosenPem = stagingRoot ?? probe.chainPems.at(-1) ?? null;
       if (!chosenPem) {
         return { tlsPinRequired: false, tlsCaFingerprintSha256: null, tlsCaCertPem: null };

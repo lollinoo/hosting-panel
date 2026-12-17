@@ -23,7 +23,7 @@ import { LocalTime } from "@/components/shared/local-time";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -44,9 +44,10 @@ import {
   returnFocusToRowActions,
 } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
-import { StatusPill, type StatusTone } from "@/components/ui/status-pill";
+import { StatusPill, type Tone } from "@/components/ui/status-pill";
 import { ChipToggle } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
@@ -106,10 +107,11 @@ export function buildEnrollCommand(
   if (info?.tlsPinRequired && info.tlsCaCertPem && info.tlsCaFingerprintSha256) {
     const caB64 = encodeBase64Utf8(info.tlsCaCertPem);
     return (
-      `printf '%s' '${caB64}' | base64 -d > /tmp/hp-cp-ca.pem && ` +
-      `curl -fsSL --cacert /tmp/hp-cp-ca.pem ${scriptUrl} | ` +
+      `CA="$(mktemp)" && trap 'rm -f -- "$CA"' EXIT && ` +
+      `printf '%s' '${caB64}' | base64 -d > "$CA" && ` +
+      `curl -fsSL --cacert "$CA" ${scriptUrl} | ` +
       `sudo bash -s -- --control-plane-url ${base} --token ${token}${rolesFlag}${versionFlag} ` +
-      `--ca-cert /tmp/hp-cp-ca.pem --ca-sha256 ${info.tlsCaFingerprintSha256}`
+      `--ca-cert "$CA" --ca-sha256 ${info.tlsCaFingerprintSha256}`
     );
   }
 
@@ -122,18 +124,18 @@ export function resolveEnrollErrorText(m: Messages, payload: unknown): string {
   return code ? errorMessage(m, code) : m.errors.generic;
 }
 
-function stepStatusTone(status: NodeProvisioningStepStatus): StatusTone {
+function stepStatusTone(status: NodeProvisioningStepStatus): Tone {
   switch (status) {
     case "succeeded":
       return "ok";
     case "running":
-      return "info";
+      return "busy";
     case "warning":
       return "warn";
     case "failed":
       return "down";
     default:
-      return "neutral";
+      return "idle";
   }
 }
 
@@ -478,13 +480,10 @@ export function NodeEnrollmentPanel({
         (typeof window !== "undefined" && window.location?.origin
           ? window.location.origin
           : "https://control-plane.example.com");
-      const command = buildEnrollCommand(
-        origin,
-        json.data.enrollmentToken,
-        bootstrapInfo
-          ? { roles: json.data.enrollment.intendedRoles, bootstrapInfo }
-          : undefined,
-      );
+      const command = buildEnrollCommand(origin, json.data.enrollmentToken, {
+        roles: json.data.enrollment.intendedRoles,
+        bootstrapInfo,
+      });
       setEnrollments((prev) => [json.data!.enrollment, ...prev]);
       setCreatedEnrollment({
         command,
@@ -674,6 +673,9 @@ export function NodeEnrollmentPanel({
   const enrollmentWords = { statuses: e.statuses, unknown: t.unknown };
   const hasPending = enrollments.some((item) => item.status === "pending");
 
+  const hasSshCredentials =
+    sshAuthMode === "password" ? sshPassword.length > 0 : sshPrivateKey.trim().length >= 32;
+
   const wizardStepLabels: readonly [WizardStep, string][] = [
     [1, w.stepTopology],
     [2, w.stepSshPreflight],
@@ -804,13 +806,14 @@ export function NodeEnrollmentPanel({
         className="max-w-2xl"
       >
         {mode === "ssh" && !createdEnrollment ? (
-          <ol className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={w.modeLegend}>
+          <ol className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={e.drawerTitle}>
             {wizardStepLabels.map(([num, title]) => {
               const active = step === num;
               const done = step > num;
               return (
                 <li
                   key={num}
+                  aria-current={active ? "step" : undefined}
                   className={
                     active
                       ? "rounded-md border border-border bg-surface-2 px-3 py-2 text-caption font-medium text-foreground"
@@ -1218,14 +1221,14 @@ export function NodeEnrollmentPanel({
               <>
                 <div className="space-y-1.5">
                   <Label htmlFor="ssh-private-key">{w.sshPrivateKeyLabel}</Label>
-                  <textarea
+                  <Textarea
                     id="ssh-private-key"
                     rows={5}
                     value={sshPrivateKey}
                     onChange={(ev) => setSshPrivateKey(ev.target.value)}
                     placeholder={w.sshPrivateKeyPlaceholder}
                     disabled={busy !== null}
-                    className="w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-caption text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="font-mono"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1353,7 +1356,7 @@ export function NodeEnrollmentPanel({
               </Button>
               <Button
                 type="button"
-                disabled={busy !== null || !preflight || !hostKeyConfirmed}
+                disabled={busy !== null || !preflight || !hostKeyConfirmed || !hasSshCredentials}
                 onClick={handleStartSshProvisioning}
               >
                 {busy === "startJob" ? w.startingProvisioning : w.startProvisioning}
@@ -1425,6 +1428,8 @@ export function NodeEnrollmentPanel({
                     variant="outline"
                     onClick={() => {
                       setActiveJob(null);
+                      setHostKeyConfirmed(false);
+                      setFormError(null);
                       setStep(2);
                     }}
                   >
@@ -1482,7 +1487,7 @@ export function NodeEnrollmentPanel({
               {activeJob.enrolledHostId ? (
                 <Link
                   href={`/admin/hosts/${activeJob.enrolledHostId}`}
-                  className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-4 text-body font-medium text-foreground hover:bg-surface-2"
+                  className={buttonVariants({ variant: "outline" })}
                 >
                   {w.openHostDetail}
                 </Link>

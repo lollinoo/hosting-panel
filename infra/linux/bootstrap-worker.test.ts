@@ -73,6 +73,8 @@ describe("bootstrap-worker.sh (ADR-0054)", () => {
         token,
         "--roles",
         "worker",
+        "--ssh-port",
+        "22022",
         "--dry-run",
       ],
       {
@@ -80,13 +82,13 @@ describe("bootstrap-worker.sh (ADR-0054)", () => {
         env: {
           ...process.env,
           HP_OS_RELEASE_FILE: osRelease,
-          HP_SSHD_PORTS: "22022",
+          HP_SSHD_PORTS: "22 2222",
         },
       },
     );
     expect(workerRes.status, workerRes.stderr).toBe(0);
     expect(workerRes.stdout).toContain("[HP-STEP preflight succeeded]");
-    expect(workerRes.stdout).toContain("SSH: 22022");
+    expect(workerRes.stdout).toContain("SSH: 22, 2222, 22022");
     expect(workerRes.stdout).toContain("edge 80/443=0");
     expect(workerRes.stdout).toContain("hp-docker-executor.service");
     expect(workerRes.stdout).toContain("hp-host-agent.service");

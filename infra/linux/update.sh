@@ -2,7 +2,8 @@
 # ==============================================================================
 # Hosting Panel — updater with health check and automatic rollback.
 # Installed as /usr/local/sbin/hp-update (a wrapper that runs the current release's copy).
-# Never touches docker.service, containers, the ingress proxy or nftables.
+# Never touches docker.service, containers or the ingress proxy; on live Control Plane upgrades
+# refreshes the isolated hp_dedicated_filter table without touching Docker's tables.
 # The new release's bootstrap (step 5) installs the OS packages that release needs and the server lacks.
 # Step 4 installs the Node.js the new release names (RELEASE.json "node") next to the release; step 6 points
 # /usr/bin/node at it together with `current`, and a rollback points it back.
@@ -108,6 +109,10 @@ append_env_key_if_missing() { # <file> <key> <value>
   [[ -z "$(env_value "${file}" "${key}")" ]] || return 0
   tmp="$(mktemp "$(dirname -- "${file}")/.env.XXXXXX")" || return 1
   cat "${file}" >"${tmp}"
+  # Ensure trailing newline before appending so the previous last line is never corrupted
+  if [[ -s "${tmp}" ]] && [[ "$(tail -c 1 "${tmp}" | wc -l)" -eq 0 ]]; then
+    printf '\n' >>"${tmp}"
+  fi
   printf '%s=%s\n' "${key}" "${value}" >>"${tmp}"
   install -m 0400 -o root -g root "${tmp}" "${file}.new" && mv -f -- "${file}.new" "${file}"
   rm -f -- "${tmp}"
@@ -207,7 +212,7 @@ main() {
   fi
   local root="${HP_ROOT:-${HP_DEFAULT_ROOT}}"
   STATE_DIR="${HP_STATE_DIR:-/etc/hosting-panel}"
-  if [[ -f "${STATE_DIR}/worker-mode" ]]; then
+  if [[ -f "${STATE_DIR}/worker-mode" || ( -f "${STATE_DIR}/node.env" && ! -f "${STATE_DIR}/api.env" ) ]]; then
     WORKER_MODE=1
     UNITS=("${WORKER_UNITS[@]}")
   fi
@@ -250,22 +255,30 @@ main() {
       plan "would install the Node.js that RELEASE.json (node) of the release names, unless $(node_link) already runs it; pass --archive to print its version"
     fi
     step 5 "Bootstrap (units, wrappers, tmpfiles) and daemon-reload"
-    plan "would run ${root}/releases/${version}/infra/linux/bootstrap-dedicated.sh ${BOOTSTRAP_ARGS[*]}; systemctl daemon-reload"
-    if [[ -n "${staged}" ]]; then
-      tar -xzf "${staged}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/infra" ||
-        die 1 "Cannot read hosting-panel-${version}/infra from ${archive}."
-      # A release built before the image list has no IMAGES; its bootstrap does not read it either.
-      tar -xzf "${staged}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/IMAGES" 2>/dev/null || true
-      bash "${DOWNLOAD_DIR}/hosting-panel-${version}/infra/linux/bootstrap-dedicated.sh" --dry-run "${BOOTSTRAP_ARGS[@]}" | sed 's/^/    /'
+    if ((WORKER_MODE)); then
+      plan "worker-mode: would refresh worker systemd units (hp-docker-executor, hp-host-agent), tmpfiles and hp-update; systemctl daemon-reload"
     else
-      plan "pass --archive to print the new release's packages, users, keys, directories, units, images and ports"
+      plan "would run ${root}/releases/${version}/infra/linux/bootstrap-dedicated.sh ${BOOTSTRAP_ARGS[*]}; systemctl daemon-reload"
+      if [[ -n "${staged}" ]]; then
+        tar -xzf "${staged}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/infra" ||
+          die 1 "Cannot read hosting-panel-${version}/infra from ${archive}."
+        # A release built before the image list has no IMAGES; its bootstrap does not read it either.
+        tar -xzf "${staged}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/IMAGES" 2>/dev/null || true
+        bash "${DOWNLOAD_DIR}/hosting-panel-${version}/infra/linux/bootstrap-dedicated.sh" --dry-run "${BOOTSTRAP_ARGS[@]}" | sed 's/^/    /'
+      else
+        plan "pass --archive to print the new release's packages, users, keys, directories, units, images and ports"
+      fi
     fi
     step 6 "Switch current"
     plan "would point ${root}/current at releases/${version}"
     step 7 "Restart services"
     plan "would systemctl restart ${UNITS[*]}"
     step 8 "Health check"
-    plan "would wait up to 90 s for http://127.0.0.1:4000/health/ready and http://<HP_WEB_BIND_ADDRESS>:3000/login and hp_ingress_proxy (if the panel ingress is on); on failure roll back to ${prev:-<previous>}"
+    if ((WORKER_MODE)); then
+      plan "worker-mode: would wait up to 30 s for hp-host-agent and hp-docker-executor active; on failure roll back to ${prev:-<previous>}"
+    else
+      plan "would wait up to 90 s for http://127.0.0.1:4000/health/ready and http://<HP_WEB_BIND_ADDRESS>:3000/login and hp_ingress_proxy (if the panel ingress is on); on failure roll back to ${prev:-<previous>}"
+    fi
     step 9 "Prune old releases"
     plan "would keep the 3 newest releases"
     STEP=0

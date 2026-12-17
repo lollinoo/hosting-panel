@@ -26,6 +26,7 @@ VERSION="latest"
 ARCHIVE=""
 CA_CERT_SRC=""
 CA_CERT_SHA256=""
+EXTRA_SSH_PORT=""
 SKIP_FIREWALL=0
 ALLOW_OTHER_LINUX=0
 DRY_RUN=0
@@ -49,6 +50,7 @@ Options:
   --archive <path>           Local hosting-panel-<v>-linux-x64.tar.gz (+ .sha256 alongside).
   --ca-cert <path>           Pinned PEM certificate/CA for staging or private Control Plane TLS.
   --ca-sha256 <hex>          Expected 64-hex SHA-256 fingerprint of --ca-cert (X.509 DER).
+  --ssh-port <port>          Preserve this SSH port in worker nftables alongside detected sshd ports.
   --skip-firewall            Do not configure worker nftables ruleset.
   --allow-other-linux        Allow non-Ubuntu-24.04/Debian-12 Linux distros (CI/lab hosts).
   --dry-run                  Validate inputs and print the 7-step plan without modifying host state.
@@ -89,6 +91,7 @@ while [[ $# -gt 0 ]]; do
     --archive) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; ARCHIVE="$2"; shift 2 ;;
     --ca-cert) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; CA_CERT_SRC="$2"; shift 2 ;;
     --ca-sha256) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; CA_CERT_SHA256="${2,,}"; shift 2 ;;
+    --ssh-port) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; EXTRA_SSH_PORT="$2"; shift 2 ;;
     --skip-firewall) SKIP_FIREWALL=1; shift ;;
     --allow-other-linux) ALLOW_OTHER_LINUX=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -126,6 +129,11 @@ if [[ -n "${CA_CERT_SHA256}" ]]; then
 fi
 if [[ -n "${CA_CERT_SRC}" && ! -r "${CA_CERT_SRC}" ]]; then
   die 2 "--ca-cert file is not readable: ${CA_CERT_SRC}"
+fi
+if [[ -n "${EXTRA_SSH_PORT}" ]]; then
+  if [[ ! "${EXTRA_SSH_PORT}" =~ ^[1-9][0-9]*$ ]] || (( EXTRA_SSH_PORT < 1 || EXTRA_SSH_PORT > 65535 )); then
+    die 2 "--ssh-port must be an integer between 1 and 65535"
+  fi
 fi
 
 HAS_EDGE_ROLE=0
@@ -183,19 +191,33 @@ detect_os() {
 }
 
 detect_ssh_ports() {
+  local raw="" unit listen=""
   if [[ -n "${HP_SSHD_PORTS:-}" ]]; then
-    tr ' ' '\n' <<<"${HP_SSHD_PORTS}" | grep -E '^[0-9]+$' | sort -un
-    return 0
+    raw="$(tr ' ' '\n' <<<"${HP_SSHD_PORTS}")"
+  else
+    raw="$(ss -ltnpH 2>/dev/null | awk '/"sshd"/ {n = split($4, a, ":"); print a[n]}' || true)"
+    if [[ -z "${raw}" ]]; then
+      for unit in ssh.socket sshd.socket; do
+        if systemctl is-active --quiet "${unit}" 2>/dev/null; then
+          listen="$(systemctl show -p Listen --value "${unit}" 2>/dev/null || true)"
+          raw="$(awk '{for (i = 2; i <= NF; i++) if ($i == "(Stream)") {n = split($(i - 1), a, ":"); print a[n]}}' <<<"${listen}")"
+          break
+        fi
+      done
+    fi
+    if [[ -z "${raw}" ]]; then
+      raw="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' || true)"
+    fi
   fi
-  local p=""
-  p="$(ss -ltnpH 2>/dev/null | awk '/"sshd"/ {n = split($4, a, ":"); print a[n]}' | grep -E '^[0-9]+$' | sort -un || true)"
-  if [[ -z "${p}" ]]; then
-    p="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' | grep -E '^[0-9]+$' | sort -un || true)"
+  if [[ -n "${EXTRA_SSH_PORT}" ]]; then
+    raw="${raw}"$'\n'"${EXTRA_SSH_PORT}"
   fi
-  if [[ -z "${p}" ]]; then
+  local cleaned
+  cleaned="$(printf '%s\n' "${raw}" | grep -E '^[0-9]+$' | sort -un || true)"
+  if [[ -z "${cleaned}" ]]; then
     printf '22\n'
   else
-    printf '%s\n' "${p}"
+    printf '%s\n' "${cleaned}"
   fi
 }
 
@@ -289,7 +311,7 @@ if ((DRY_RUN == 0)); then
   [[ -e /sys/fs/cgroup/cgroup.controllers ]] || die 3 "cgroups v2 unified hierarchy is required"
 fi
 
-SSH_PORTS_CSV="$(detect_ssh_ports | paste -sd', ' -)"
+SSH_PORTS_CSV="$(detect_ssh_ports | paste -sd',' - | sed 's/,/, /g')"
 [[ -n "${SSH_PORTS_CSV}" ]] || SSH_PORTS_CSV="22"
 info "Detected ${OS_ID} ${OS_CODENAME}; SSH ports: ${SSH_PORTS_CSV}; roles: ${NODE_ROLES}"
 emit_step "preflight" "succeeded" "Verified ${OS_ID} ${OS_CODENAME} (SSH: ${SSH_PORTS_CSV})"
@@ -531,7 +553,6 @@ emit_step "enroll_tls" "running" "Enrolling worker node with Control Plane and p
 
 ENROLL_ARGS=(
   --control-plane-url "${CONTROL_PLANE_URL}"
-  --token "${ENROLLMENT_TOKEN}"
 )
 [[ -z "${NODE_HOSTNAME}" ]] || ENROLL_ARGS+=(--hostname "${NODE_HOSTNAME}")
 [[ -z "${NODE_IPV4}" ]] || ENROLL_ARGS+=(--ipv4 "${NODE_IPV4}")
@@ -539,10 +560,10 @@ ENROLL_ARGS=(
 [[ -z "${CA_CERT_SHA256}" ]] || ENROLL_ARGS+=(--ca-sha256 "${CA_CERT_SHA256}")
 
 if ((DRY_RUN)); then
-  plan "would execute enroll-worker.sh --control-plane-url ${CONTROL_PLANE_URL} --token <redacted>${CA_CERT_SRC:+ --ca-cert <pinned>}"
+  plan "would execute enroll-worker.sh --control-plane-url ${CONTROL_PLANE_URL} (token via HP_ENROLLMENT_TOKEN env)${CA_CERT_SRC:+ --ca-cert <pinned>}"
   emit_step "enroll_tls" "succeeded" "Dry-run: Control Plane enrollment planned"
 else
-  bash "${ROOT}/current/infra/linux/enroll-worker.sh" "${ENROLL_ARGS[@]}"
+  HP_ENROLLMENT_TOKEN="${ENROLLMENT_TOKEN}" bash "${ROOT}/current/infra/linux/enroll-worker.sh" "${ENROLL_ARGS[@]}"
   unset ENROLLMENT_TOKEN ENROLL_ARGS
   emit_step "enroll_tls" "succeeded" "Worker enrolled with Ed25519 identity and outbound node.env"
 fi

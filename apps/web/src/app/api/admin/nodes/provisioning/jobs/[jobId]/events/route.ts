@@ -29,8 +29,16 @@ export async function GET(
       signal: req.signal,
     });
     if (!upstream.ok || !upstream.body) {
+      const code =
+        upstream.status === 401
+          ? "UNAUTHENTICATED"
+          : upstream.status === 403
+            ? "PERMISSION_DENIED"
+            : upstream.status === 404
+              ? "NOT_FOUND"
+              : "HOST_JOB_FAILED";
       return bffErrorResponse(
-        upstream.status === 404 ? "NOT_FOUND" : "HOST_JOB_FAILED",
+        code,
         "Impossibile aprire lo stream degli eventi di provisioning",
         upstream.status || 502,
       );

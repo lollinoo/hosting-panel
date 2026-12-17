@@ -578,8 +578,10 @@ describe("NodeEnrollmentPanel interactions", () => {
       }),
     );
 
-    // 4. Verify one-time command + notice are displayed
-    const expectedCmd = buildEnrollCommand("https://panel.example.test", TOKEN);
+    // 4. Verify one-time command + notice are displayed (preserving selected roles even when bootstrap-info is unavailable)
+    const expectedCmd = buildEnrollCommand("https://panel.example.test", TOKEN, {
+      roles: ["worker", "edge"],
+    });
     const cmdPre = els(mounted.tree).find((e) => e.props["data-testid"] === "enrollment-command")!;
     expect(textOf(cmdPre)).toBe(expectedCmd);
     const markupOpen = renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }));
@@ -682,11 +684,13 @@ describe("NodeEnrollmentPanel interactions", () => {
         wireguardUdpPort: 51820,
       },
     });
-    expect(cmd).toContain("--cacert /tmp/hp-cp-ca.pem");
-    expect(cmd).toContain("--ca-cert /tmp/hp-cp-ca.pem");
+    expect(cmd).toContain('CA="$(mktemp)"');
+    expect(cmd).toContain('--cacert "$CA"');
+    expect(cmd).toContain('--ca-cert "$CA"');
     expect(cmd).toContain(`--ca-sha256 ${fakeSha}`);
     expect(cmd).toContain("--roles worker,edge");
     expect(cmd).toContain("--version 0.24.0");
+    expect(cmd).not.toContain("/tmp/hp-cp-ca.pem");
     expect(cmd).not.toContain(" -k ");
     expect(cmd).not.toContain("--insecure");
   });
