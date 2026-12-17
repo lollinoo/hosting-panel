@@ -1,6 +1,6 @@
 # ADR 0011 — Architettura di Storage Condiviso e Meccanismo di Quote Disco per Volumi
 
-- **Stato:** `OPEN — prima di Shared`  
+- **Stato:** `CHIUSO DA ADR-0053` *(originariamente `OPEN — prima di Shared`; risolto con XFS `pquota` come standard minimo e ZFS `refquota` opzionale in `ADR-0053`)*  
 - **Data:** 2026-11-07  
 - **Riferimento di specifica:** `HCP-SPEC-002` §5.1, §8 Step 5, §10  
 - **Autore:** Core Architecture Group  

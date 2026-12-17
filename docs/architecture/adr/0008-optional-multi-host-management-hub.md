@@ -1,6 +1,6 @@
 # ADR 0008 — Hub di Gestione Multi-Host Opzionale con «Single-Writer Fencing»
 
-- **Stato:** `OPZIONALE FUTURO`  
+- **Stato:** `SUPERATO DA ADR-0048` *(originariamente `OPZIONALE FUTURO`; sostituito dal modello Control Plane centrale + Worker Node sottili in `ADR-0048` e generalizzazione del fencing in `ADR-0050`)*  
 - **Data:** 2026-11-07  
 - **Riferimento di specifica:** `HCP-SPEC-002` §1.2, §2.1, §10  
 - **Autore:** Core Architecture Group  
