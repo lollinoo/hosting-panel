@@ -80,6 +80,10 @@ import {
   startNodeBridgeListener,
   type NodeBridgeListenerHandle,
 } from "./nodes/node-bridge-listener.js";
+import type {
+  NodeProvisioningServiceOptions,
+  SshTransportAdapter,
+} from "./nodes/node-provisioning.service.js";
 import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
 import {
@@ -302,6 +306,8 @@ export interface CreateControlPlaneAppOptions {
   readonly controlPlaneEd25519PrivateKeyPem?: string;
   readonly controlPlaneWireguardPublicKey?: string | null;
   readonly internalNodeBindHost?: string | null;
+  readonly sshTransportAdapter?: SshTransportAdapter;
+  readonly nodeProvisioningOptions?: NodeProvisioningServiceOptions;
 }
 
 export interface ControlPlaneAppHandle {
@@ -652,6 +658,12 @@ export async function createControlPlaneApp(
       controlPlaneIdentity,
       ...(options?.controlPlaneHa !== undefined
         ? { controlPlaneLeaderOptions: { enabled: options.controlPlaneHa } }
+        : {}),
+      ...(options?.sshTransportAdapter !== undefined
+        ? { sshTransportAdapter: options.sshTransportAdapter }
+        : {}),
+      ...(options?.nodeProvisioningOptions !== undefined
+        ? { nodeProvisioningOptions: options.nodeProvisioningOptions }
         : {}),
     }),
     fastifyAdapter,
