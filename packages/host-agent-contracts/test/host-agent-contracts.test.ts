@@ -12,10 +12,13 @@ import {
   HostSecurityIpcRequestSchema,
   HostTelemetryWireSchema,
   Phase1DisabledHostAgent,
+  SharedReadinessReportWireSchema,
   createApprovedHostMaintenanceCommand,
   createApprovedHostSecurityCommand,
   isAllowlistedHostMaintenanceAction,
   isAllowlistedHostSecurityPolicy,
+  type HostAgentPort,
+  type SharedReadinessReport,
 } from "../src/index.js";
 
 describe("@hosting-panel/host-agent-contracts — Maintenance & Security Allowlists (AC-F2-04)", () => {
@@ -199,5 +202,25 @@ describe("@hosting-panel/host-agent-contracts — M5d host jobs", () => {
       () => agent.readHostJob("os_refresh"),
     ];
     for (const call of calls) await expect(call()).rejects.toMatchObject({ code: "NOT_SUPPORTED" });
+  });
+
+  it("re-exports SharedReadinessReport and exposes optional getSharedReadiness on HostAgentPort", async () => {
+    const sampleReport: SharedReadinessReport = SharedReadinessReportWireSchema.parse({
+      ready: true,
+      checkedAt: "2026-12-17T12:00:00.000Z",
+      diskQuotaBackend: "xfs-pquota",
+      gates: {
+        diskQuota: { passed: true, detail: "XFS pquota active" },
+        cgroupV2: { passed: true, detail: "cgroup v2 unified" },
+        usernsAndHardening: { passed: true, detail: "userns-remap active" },
+        isolatedNetworks: { passed: true, detail: "nftables isolation active" },
+        catalogOnlyPolicy: { passed: true, detail: "catalog-only enforced" },
+      },
+    });
+    const mockWithReadiness: Partial<HostAgentPort> = {
+      isRuntimeAvailable: true,
+      getSharedReadiness: async () => sampleReport,
+    };
+    await expect(mockWithReadiness.getSharedReadiness?.()).resolves.toEqual(sampleReport);
   });
 });

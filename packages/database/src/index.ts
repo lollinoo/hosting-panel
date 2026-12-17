@@ -49,3 +49,4 @@ export * from "./site-wordpress-state-repository.js";
 export * from "./password-reset-repository.js";
 export * from "./admin-terminal-repository.js";
 export * from "./nodes-repository.js";
+export * from "./pools-repository.js";
