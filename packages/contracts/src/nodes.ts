@@ -166,6 +166,11 @@ export const CompleteNodeEnrollmentResponseSchema = z.object({
   wireguardIp: z.string().ipv4(),
   wireguardCidr: WireguardCidrSchema,
   controlPlaneWireguardPublicKey: WireguardPublicKeySchema.nullable(),
+  controlPlaneWireguardEndpoint: z
+    .string()
+    .regex(/^[A-Za-z0-9._:-]{1,253}:[1-9]\d{0,4}$/)
+    .nullable()
+    .optional(),
   controlPlaneEd25519PublicKey: Ed25519PublicKeyPemSchema,
   controlPlaneKeyId: z.string().min(1).max(128),
 });
@@ -215,3 +220,248 @@ export const ControlPlaneLeaseDtoSchema = z.object({
   expiresAt: IsoDateTimeSchema,
 });
 export type ControlPlaneLeaseDto = z.infer<typeof ControlPlaneLeaseDtoSchema>;
+
+// ============================================================================
+// Dual-Mode Worker Node Provisioning & TLS Pinning Contracts (ADR-0054)
+// ============================================================================
+
+export const NODE_PROVISIONING_AUTH_MODES = ["password", "private-key"] as const;
+export const NodeProvisioningAuthModeSchema = z.enum(NODE_PROVISIONING_AUTH_MODES);
+export type NodeProvisioningAuthMode = z.infer<typeof NodeProvisioningAuthModeSchema>;
+
+export const NODE_PROVISIONING_STEP_KEYS = [
+  "preflight",
+  "packages_docker",
+  "node_release",
+  "system_firewall",
+  "enroll_tls",
+  "wireguard",
+  "start_verify",
+] as const;
+export const NodeProvisioningStepKeySchema = z.enum(NODE_PROVISIONING_STEP_KEYS);
+export type NodeProvisioningStepKey = z.infer<typeof NodeProvisioningStepKeySchema>;
+
+export const NODE_PROVISIONING_STEP_STATUSES = [
+  "pending",
+  "running",
+  "succeeded",
+  "warning",
+  "failed",
+  "skipped",
+] as const;
+export const NodeProvisioningStepStatusSchema = z.enum(NODE_PROVISIONING_STEP_STATUSES);
+export type NodeProvisioningStepStatus = z.infer<typeof NodeProvisioningStepStatusSchema>;
+
+export const NODE_PROVISIONING_JOB_STATUSES = [
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+] as const;
+export const NodeProvisioningJobStatusSchema = z.enum(NODE_PROVISIONING_JOB_STATUSES);
+export type NodeProvisioningJobStatus = z.infer<typeof NodeProvisioningJobStatusSchema>;
+
+export const NODE_WIREGUARD_PROVISIONING_STATUSES = [
+  "connected",
+  "configured_pending_udp",
+  "skipped",
+  "unknown",
+] as const;
+export const NodeWireguardProvisioningStatusSchema = z.enum(NODE_WIREGUARD_PROVISIONING_STATUSES);
+export type NodeWireguardProvisioningStatus = z.infer<typeof NodeWireguardProvisioningStatusSchema>;
+
+export const SshHostKeyFingerprintSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^SHA256:[A-Za-z0-9+/=]{32,64}$/,
+    "SSH host key fingerprint must be formatted as SHA256:<base64>",
+  );
+
+const SshTargetHostSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(253)
+  .regex(/^[A-Za-z0-9.:_-]+$/, "SSH target host must be a valid hostname or IP address");
+
+const SshUsernameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[a-zA-Z_][a-zA-Z0-9._-]{0,63}$/, "SSH username contains invalid characters");
+
+/**
+ * Ephemeral SSH connection input (RAM-only on the Control Plane; never stored in DB/DTO/audit/logs).
+ */
+export const NodeSshConnectionInputSchema = z
+  .object({
+    host: SshTargetHostSchema,
+    port: z.number().int().min(1).max(65535).optional().default(22),
+    username: SshUsernameSchema.optional().default("root"),
+    authMode: NodeProvisioningAuthModeSchema,
+    sshPassword: z.string().min(1).max(1024).optional(),
+    sshPrivateKey: z.string().min(32).max(32_768).optional(),
+    sshPassphrase: z.string().min(1).max(1024).optional(),
+    sudoPassword: z.string().min(1).max(1024).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.authMode === "password" && !value.sshPassword) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sshPassword"],
+        message: "sshPassword is required when authMode is password",
+      });
+    }
+    if (value.authMode === "private-key" && !value.sshPrivateKey) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sshPrivateKey"],
+        message: "sshPrivateKey is required when authMode is private-key",
+      });
+    }
+  });
+export type NodeSshConnectionInput = z.infer<typeof NodeSshConnectionInputSchema>;
+
+export const NodeSshPreflightRequestSchema = z.object({
+  ssh: NodeSshConnectionInputSchema,
+  expectedHostKeyFingerprintSha256: SshHostKeyFingerprintSchema.optional(),
+});
+export type NodeSshPreflightRequest = z.infer<typeof NodeSshPreflightRequestSchema>;
+
+/**
+ * Public DTO for SSH pre-flight inspection (strictly zero credentials).
+ */
+export const NodeSshPreflightResultDtoSchema = z
+  .object({
+    host: SshTargetHostSchema,
+    port: z.number().int().min(1).max(65535),
+    username: SshUsernameSchema,
+    hostKeyAlgorithm: z.string().min(1).max(64),
+    hostKeyFingerprintSha256: SshHostKeyFingerprintSchema,
+    osId: z.string().max(64).nullable(),
+    osVersion: z.string().max(64).nullable(),
+    osCodename: z.string().max(64).nullable(),
+    osSupported: z.boolean(),
+    architecture: z.string().max(64).nullable(),
+    kernelRelease: z.string().max(128).nullable(),
+    hostname: z.string().max(253).nullable(),
+    detectedIpv4: z.string().ipv4().nullable(),
+    totalCpuMilli: z.number().int().positive().nullable(),
+    totalMemoryBytes: z.string().regex(/^\d+$/).nullable(),
+    totalStorageBytes: z.string().regex(/^\d+$/).nullable(),
+    dockerInstalled: z.boolean(),
+    dockerApiVersion: z.string().max(32).nullable(),
+    wireguardInstalled: z.boolean(),
+    detectedSshPorts: z.array(z.number().int().min(1).max(65535)),
+    sudoAvailable: z.boolean(),
+    warnings: z.array(z.string().max(512)),
+  })
+  .strict();
+export type NodeSshPreflightResultDto = z.infer<typeof NodeSshPreflightResultDtoSchema>;
+
+const SafeControlPlaneUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine((raw) => {
+    try {
+      const parsed = new URL(raw);
+      return (
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        !parsed.username &&
+        !parsed.password
+      );
+    } catch {
+      return false;
+    }
+  }, "controlPlaneUrl must be a valid http(s):// URL without embedded credentials");
+
+export const StartNodeSshProvisioningRequestSchema = z.object({
+  clusterId: EntityIdSchema,
+  faultDomainId: EntityIdSchema,
+  label: z.string().trim().min(1).max(120),
+  intendedRoles: UniqueNodeRolesSchema,
+  nodePoolId: EntityIdSchema.nullable().optional(),
+  ttlMinutes: z.number().int().min(5).max(1440).optional().default(60),
+  hostname: HostnameSchema.optional(),
+  ipv4Address: z.string().ipv4().optional(),
+  skipFirewall: z.boolean().optional().default(false),
+  controlPlaneUrl: SafeControlPlaneUrlSchema.optional(),
+  ssh: NodeSshConnectionInputSchema,
+  confirmedHostKeyFingerprintSha256: SshHostKeyFingerprintSchema,
+});
+export type StartNodeSshProvisioningRequest = z.infer<typeof StartNodeSshProvisioningRequestSchema>;
+
+export const NodeProvisioningStepDtoSchema = z
+  .object({
+    key: NodeProvisioningStepKeySchema,
+    status: NodeProvisioningStepStatusSchema,
+    message: z.string().max(512).nullable(),
+    startedAt: IsoDateTimeSchema.nullable(),
+    finishedAt: IsoDateTimeSchema.nullable(),
+  })
+  .strict();
+export type NodeProvisioningStepDto = z.infer<typeof NodeProvisioningStepDtoSchema>;
+
+export const NodeProvisioningTunnelStatusDtoSchema = z
+  .object({
+    executorConnected: z.boolean(),
+    hostAgentConnected: z.boolean(),
+    heartbeatReceived: z.boolean(),
+  })
+  .strict();
+export type NodeProvisioningTunnelStatusDto = z.infer<typeof NodeProvisioningTunnelStatusDtoSchema>;
+
+/**
+ * Public DTO for an SSH worker provisioning job (strictly zero credentials).
+ */
+export const NodeProvisioningJobDtoSchema = z
+  .object({
+    jobId: EntityIdSchema,
+    enrollmentId: EntityIdSchema,
+    clusterId: EntityIdSchema,
+    faultDomainId: EntityIdSchema,
+    label: z.string().min(1).max(120),
+    intendedRoles: z.array(NodeRoleSchema).min(1),
+    nodePoolId: EntityIdSchema.nullable(),
+    targetHost: SshTargetHostSchema,
+    targetPort: z.number().int().min(1).max(65535),
+    hostKeyFingerprintSha256: SshHostKeyFingerprintSchema,
+    status: NodeProvisioningJobStatusSchema,
+    currentStep: NodeProvisioningStepKeySchema.nullable(),
+    steps: z.array(NodeProvisioningStepDtoSchema),
+    logs: z.array(z.string().max(1024)),
+    enrolledHostId: EntityIdSchema.nullable(),
+    wireguardIp: z.string().ipv4().nullable(),
+    wireguardStatus: NodeWireguardProvisioningStatusSchema,
+    tunnelStatus: NodeProvisioningTunnelStatusDtoSchema,
+    errorCode: z.string().max(128).nullable(),
+    errorMessage: z.string().max(512).nullable(),
+    startedAt: IsoDateTimeSchema,
+    finishedAt: IsoDateTimeSchema.nullable(),
+  })
+  .strict();
+export type NodeProvisioningJobDto = z.infer<typeof NodeProvisioningJobDtoSchema>;
+
+export const ControlPlaneBootstrapInfoDtoSchema = z
+  .object({
+    controlPlaneUrl: SafeControlPlaneUrlSchema,
+    releaseVersion: z.string().min(1).max(64),
+    tlsPinRequired: z.boolean(),
+    tlsCaFingerprintSha256: z
+      .string()
+      .regex(/^[A-Fa-f0-9]{64}$/)
+      .nullable(),
+    tlsCaCertPem: z
+      .string()
+      .regex(/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\s*$/)
+      .max(32_768)
+      .nullable(),
+    bootstrapScriptPath: z.literal("/v1/nodes/bootstrap-script"),
+    wireguardUdpPort: z.number().int().min(1).max(65535),
+  })
+  .strict();
+export type ControlPlaneBootstrapInfoDto = z.infer<typeof ControlPlaneBootstrapInfoDtoSchema>;

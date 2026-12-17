@@ -4,6 +4,7 @@ import {
   ClusterDtoSchema,
   CompleteNodeEnrollmentRequestSchema,
   CompleteNodeEnrollmentResponseSchema,
+  ControlPlaneBootstrapInfoDtoSchema,
   ControlPlaneLeaseDtoSchema,
   CreateClusterRequestSchema,
   CreateFaultDomainRequestSchema,
@@ -20,13 +21,18 @@ import {
   NodeEnrollmentCreatedDtoSchema,
   NodeEnrollmentDtoSchema,
   NodeEnrollmentStatusSchema,
+  NodeProvisioningJobDtoSchema,
   NodeRoleSchema,
+  NodeSshConnectionInputSchema,
+  NodeSshPreflightRequestSchema,
+  NodeSshPreflightResultDtoSchema,
   NodeTransportModeSchema,
   NodeTunnelComponentSchema,
   NodeTunnelFrameSchema,
   NodeTunnelHeartbeatFrameSchema,
   NodeTunnelRpcRequestFrameSchema,
   NodeTunnelRpcResponseFrameSchema,
+  StartNodeSshProvisioningRequestSchema,
   findForbiddenPublicDtoKeys,
 } from "../src/index.js";
 
@@ -316,5 +322,136 @@ describe("@hosting-panel/contracts — Multi-Node & Outbound Enrollment Contract
     expect(ERROR_CODE_HTTP_STATUS.NODE_ENROLLMENT_INVALID).toBe(401);
     expect(ERROR_CODE_HTTP_STATUS.NODE_ENROLLMENT_EXPIRED).toBe(410);
     expect(ERROR_CODE_HTTP_STATUS.NODE_TUNNEL_OFFLINE).toBe(503);
+  });
+
+  it("validates SSH provisioning requests and guarantees zero SSH secret keys in public DTOs", () => {
+    const validFingerprint = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+
+    expect(
+      NodeSshConnectionInputSchema.safeParse({
+        host: "203.0.113.50",
+        port: 2222,
+        username: "ubuntu",
+        authMode: "password",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      NodeSshConnectionInputSchema.safeParse({
+        host: "203.0.113.50",
+        port: 22,
+        username: "root",
+        authMode: "private-key",
+        sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA...\n-----END OPENSSH PRIVATE KEY-----",
+      }).success,
+    ).toBe(true);
+
+    const preflightReq = NodeSshPreflightRequestSchema.parse({
+      ssh: {
+        host: "worker-01.example.it",
+        authMode: "password",
+        sshPassword: "ephemeral-password-123",
+      },
+    });
+    expect(preflightReq.ssh.port).toBe(22);
+    expect(preflightReq.ssh.username).toBe("root");
+
+    const preflightDto = NodeSshPreflightResultDtoSchema.parse({
+      host: "worker-01.example.it",
+      port: 22,
+      username: "root",
+      hostKeyAlgorithm: "ssh-ed25519",
+      hostKeyFingerprintSha256: validFingerprint,
+      osId: "ubuntu",
+      osVersion: "24.04",
+      osCodename: "noble",
+      osSupported: true,
+      architecture: "x86_64",
+      kernelRelease: "6.8.0-49-generic",
+      hostname: "worker-01.example.it",
+      detectedIpv4: "203.0.113.50",
+      totalCpuMilli: 4000,
+      totalMemoryBytes: "8589934592",
+      totalStorageBytes: "85899345920",
+      dockerInstalled: false,
+      dockerApiVersion: null,
+      wireguardInstalled: false,
+      detectedSshPorts: [22],
+      sudoAvailable: true,
+      warnings: [],
+    });
+    expect(findForbiddenPublicDtoKeys(preflightDto)).toEqual([]);
+
+    const startReq = StartNodeSshProvisioningRequestSchema.parse({
+      clusterId: "cluster_default",
+      faultDomainId: "fd_servereasy",
+      label: "Worker ServerEasy 01",
+      intendedRoles: ["worker"],
+      ssh: {
+        host: "203.0.113.50",
+        authMode: "password",
+        sshPassword: "ephemeral-password-123",
+      },
+      confirmedHostKeyFingerprintSha256: validFingerprint,
+    });
+    expect(startReq.skipFirewall).toBe(false);
+    expect(startReq.ttlMinutes).toBe(60);
+
+    const jobDto = NodeProvisioningJobDtoSchema.parse({
+      jobId: "nprov_01",
+      enrollmentId: "nenr_01",
+      clusterId: "cluster_default",
+      faultDomainId: "fd_servereasy",
+      label: "Worker ServerEasy 01",
+      intendedRoles: ["worker"],
+      nodePoolId: null,
+      targetHost: "203.0.113.50",
+      targetPort: 22,
+      hostKeyFingerprintSha256: validFingerprint,
+      status: "running",
+      currentStep: "packages_docker",
+      steps: [
+        {
+          key: "preflight",
+          status: "succeeded",
+          message: "Ubuntu 24.04 x86_64 verified",
+          startedAt: SAMPLE_TS,
+          finishedAt: SAMPLE_TS,
+        },
+      ],
+      logs: ["[STEP 1/7] Verified Ubuntu 24.04"],
+      enrolledHostId: null,
+      wireguardIp: null,
+      wireguardStatus: "unknown",
+      tunnelStatus: {
+        executorConnected: false,
+        hostAgentConnected: false,
+        heartbeatReceived: false,
+      },
+      errorCode: null,
+      errorMessage: null,
+      startedAt: SAMPLE_TS,
+      finishedAt: null,
+    });
+    expect(findForbiddenPublicDtoKeys(jobDto)).toEqual([]);
+    expect(
+      findForbiddenPublicDtoKeys({
+        sshPassword: "x",
+        sshPrivateKey: "y",
+        sshPassphrase: "z",
+        sudoPassword: "w",
+      }),
+    ).toEqual(["sshPassword", "sshPrivateKey", "sshPassphrase", "sudoPassword"]);
+
+    const bootstrapInfo = ControlPlaneBootstrapInfoDtoSchema.parse({
+      controlPlaneUrl: "https://panel.example.it",
+      releaseVersion: "0.23.0",
+      tlsPinRequired: true,
+      tlsCaFingerprintSha256: "a".repeat(64),
+      tlsCaCertPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+      bootstrapScriptPath: "/v1/nodes/bootstrap-script",
+      wireguardUdpPort: 51820,
+    });
+    expect(findForbiddenPublicDtoKeys(bootstrapInfo)).toEqual([]);
   });
 });
