@@ -23,12 +23,12 @@ export function runWithLeaderIfEnabled(
   leaseKey: string,
   ttlMs: number,
   fn: () => Promise<unknown> | unknown,
-): Promise<unknown> {
+): Promise<void> {
   if (leader?.isEnabled()) {
-    return leader.runIfLeader(leaseKey, ttlMs, () => fn());
+    return leader.runIfLeader(leaseKey, ttlMs, () => fn()).then(() => undefined);
   }
   const result = fn();
-  return result instanceof Promise ? result : Promise.resolve(result);
+  return result instanceof Promise ? (result as Promise<void>) : Promise.resolve();
 }
 
 export interface ControlPlaneLeaderOptions {
