@@ -79,6 +79,24 @@ export type HostAgentBoundEndpoint =
       readonly port: number;
     };
 
+export interface HostAgentInternalRpcRequest {
+  readonly method: string;
+  readonly pathWithQuery: string;
+  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  readonly body: Buffer;
+}
+
+export interface HostAgentInternalRpcResponse {
+  readonly statusCode: number;
+  readonly headers: Record<string, string>;
+  readonly body: Buffer;
+}
+
+export interface HostAgentLifecycleHook {
+  start?(): void;
+  stop?(): Promise<void>;
+}
+
 export interface HealthCapableHostAdapter extends HostAgentPort {
   checkHealth?(): Promise<HostAgentHealthResponse>;
 }
@@ -183,26 +201,28 @@ function validateTransportConfig(config: HostAgentTransportConfig): {
   };
 }
 
-function sendJsonResponse(res: ServerResponse, statusCode: number, payload: unknown): void {
+function createJsonRpcResponse(statusCode: number, payload: unknown): HostAgentInternalRpcResponse {
   const serialized = JSON.stringify(payload);
-  res.writeHead(statusCode, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": String(Buffer.byteLength(serialized, "utf8")),
-    "cache-control": "no-store",
-  });
-  res.end(serialized);
+  const body = Buffer.from(serialized, "utf8");
+  return {
+    statusCode,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": String(body.byteLength),
+      "cache-control": "no-store",
+    },
+    body,
+  };
 }
 
-function sendErrorResponse(
-  res: ServerResponse,
+function createErrorRpcResponse(
   statusCode: number,
   code: ErrorCode,
   message: string,
   requestId: string,
   details?: readonly ErrorDetail[],
-): void {
-  sendJsonResponse(
-    res,
+): HostAgentInternalRpcResponse {
+  return createJsonRpcResponse(
     statusCode,
     createErrorEnvelope({
       code,
@@ -211,6 +231,11 @@ function sendErrorResponse(
       ...(details !== undefined ? { details } : {}),
     }),
   );
+}
+
+function writeRpcResponse(res: ServerResponse, response: HostAgentInternalRpcResponse): void {
+  res.writeHead(response.statusCode, response.headers);
+  res.end(response.body);
 }
 
 async function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
@@ -267,6 +292,7 @@ export class HostAgentIpcServer {
   private readonly nowProvider: () => number;
   private readonly runtimeBackend: RuntimeBackend;
   private readonly validatedTransport: ReturnType<typeof validateTransportConfig>;
+  private readonly lifecycleHooks: HostAgentLifecycleHook[] = [];
   private server: http.Server | null = null;
   private boundEndpoint: HostAgentBoundEndpoint | null = null;
 
@@ -290,6 +316,10 @@ export class HostAgentIpcServer {
       throw new Error("HostAgentIpcServer has not been started");
     }
     return this.boundEndpoint;
+  }
+
+  public attachLifecycleHook(hook: HostAgentLifecycleHook): void {
+    this.lifecycleHooks.push(hook);
   }
 
   public async start(): Promise<HostAgentBoundEndpoint> {
@@ -340,6 +370,9 @@ export class HostAgentIpcServer {
         transport: "uds" as const,
         socketPath,
       });
+      for (const hook of this.lifecycleHooks) {
+        hook.start?.();
+      }
       return this.boundEndpoint;
     }
 
@@ -358,6 +391,9 @@ export class HostAgentIpcServer {
         transport: "pipe" as const,
         pipePath,
       });
+      for (const hook of this.lifecycleHooks) {
+        hook.start?.();
+      }
       return this.boundEndpoint;
     }
 
@@ -382,6 +418,9 @@ export class HostAgentIpcServer {
       host: "127.0.0.1" as const,
       port: address.port,
     });
+    for (const hook of this.lifecycleHooks) {
+      hook.start?.();
+    }
     return this.boundEndpoint;
   }
 
@@ -390,6 +429,8 @@ export class HostAgentIpcServer {
     const activeEndpoint = this.boundEndpoint;
     this.server = null;
     this.boundEndpoint = null;
+
+    await Promise.allSettled(this.lifecycleHooks.map((hook) => hook.stop?.()));
 
     if (activeServer) {
       activeServer.closeAllConnections?.();
@@ -403,33 +444,27 @@ export class HostAgentIpcServer {
     }
   }
 
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  public async handleInternalRpc(
+    input: HostAgentInternalRpcRequest,
+  ): Promise<HostAgentInternalRpcResponse> {
     const requestId = `req_${randomUUID()}`;
-    const method = (req.method ?? "GET").toUpperCase();
-    const pathWithQuery = req.url ?? "/";
+    const method = input.method.trim().toUpperCase();
+    const pathWithQuery = input.pathWithQuery;
+    const rawBody = input.body;
 
-    let rawBody: Buffer;
-    try {
-      rawBody = await readBoundedBody(req);
-    } catch (err) {
-      if (err instanceof PayloadTooLargeError) {
-        sendErrorResponse(
-          res,
-          400,
-          "VALIDATION_ERROR",
-          "IPC request payload exceeds maximum size",
-          requestId,
-        );
-        return;
-      }
-      sendErrorResponse(res, 400, "VALIDATION_ERROR", "Malformed IPC request stream", requestId);
-      return;
+    if (rawBody.byteLength > MAX_IPC_BODY_BYTES) {
+      return createErrorRpcResponse(
+        400,
+        "VALIDATION_ERROR",
+        "IPC request payload exceeds maximum size",
+        requestId,
+      );
     }
 
     const verification = verifyIpcRequest({
       method,
       pathWithQuery,
-      headers: req.headers,
+      headers: input.headers,
       body: rawBody,
       keyring: this.keyring,
       nonceCache: this.nonceCache,
@@ -438,23 +473,20 @@ export class HostAgentIpcServer {
     });
 
     if (!verification.ok) {
-      sendErrorResponse(
-        res,
+      return createErrorRpcResponse(
         verification.statusCode,
         verification.code,
         verification.reason,
         requestId,
         ipcRefusalDetails(verification),
       );
-      return;
     }
 
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(pathWithQuery, "http://ipc.local");
     } catch {
-      sendErrorResponse(res, 400, "VALIDATION_ERROR", "Invalid IPC request URL", requestId);
-      return;
+      return createErrorRpcResponse(400, "VALIDATION_ERROR", "Invalid IPC request URL", requestId);
     }
 
     const pathname = parsedUrl.pathname;
@@ -471,89 +503,75 @@ export class HostAgentIpcServer {
               checkedAt: new Date().toISOString(),
             });
 
-        sendJsonResponse(res, 200, HostAgentHealthResponseSchema.parse(health));
-        return;
+        return createJsonRpcResponse(200, HostAgentHealthResponseSchema.parse(health));
       }
 
       if (method === "GET" && pathname === "/v1/telemetry") {
         const hostId = parsedUrl.searchParams.get("hostId")?.trim() ?? "";
         if (hostId.length === 0 || hostId.length > 128) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             400,
             "VALIDATION_ERROR",
             "Query parameter 'hostId' is required (1..128 characters)",
             requestId,
           );
-          return;
         }
 
         if (!this.adapter.isRuntimeAvailable) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             422,
             "NOT_SUPPORTED",
             "Host telemetry runtime is disabled",
             requestId,
           );
-          return;
         }
 
         const telemetry = await this.adapter.getHostTelemetry(hostId);
         if (!telemetry) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             404,
             "NOT_FOUND",
             `Telemetry not available for host '${hostId}'`,
             requestId,
           );
-          return;
         }
 
-        sendJsonResponse(res, 200, {
+        return createJsonRpcResponse(200, {
           data: HostTelemetryWireSchema.parse(telemetry),
         });
-        return;
       }
 
       if (method === "POST" && pathname === "/v1/maintenance") {
         const bodyObj = parseJsonObject(rawBody);
         if (!bodyObj) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             400,
             "VALIDATION_ERROR",
             "Request body must be a valid JSON object",
             requestId,
           );
-          return;
         }
 
         if (
           typeof bodyObj.action === "string" &&
           !isAllowlistedHostMaintenanceAction(bodyObj.action)
         ) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             403,
             "HOST_POLICY_DENIED",
             "Requested maintenance action is denied by static allowlist policy",
             requestId,
           );
-          return;
         }
 
         const parsed = HostMaintenanceIpcRequestSchema.safeParse(bodyObj);
         if (!parsed.success) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             400,
             "VALIDATION_ERROR",
             "Invalid host maintenance IPC payload",
             requestId,
           );
-          return;
         }
 
         const approved = createApprovedHostMaintenanceCommand({
@@ -563,52 +581,45 @@ export class HostAgentIpcServer {
         });
 
         const result = await this.adapter.executeMaintenance(approved);
-        sendJsonResponse(res, 200, {
+        return createJsonRpcResponse(200, {
           data: {
             ...result,
             operationId: parsed.data.operationId ?? result.operationId,
           },
         });
-        return;
       }
 
       if (method === "POST" && pathname === "/v1/security") {
         const bodyObj = parseJsonObject(rawBody);
         if (!bodyObj) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             400,
             "VALIDATION_ERROR",
             "Request body must be a valid JSON object",
             requestId,
           );
-          return;
         }
 
         if (
           typeof bodyObj.policyRef === "string" &&
           !isAllowlistedHostSecurityPolicy(bodyObj.policyRef)
         ) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             403,
             "HOST_POLICY_DENIED",
             "Requested security policy is denied by static allowlist policy",
             requestId,
           );
-          return;
         }
 
         const parsed = HostSecurityIpcRequestSchema.safeParse(bodyObj);
         if (!parsed.success) {
-          sendErrorResponse(
-            res,
+          return createErrorRpcResponse(
             400,
             "VALIDATION_ERROR",
             "Invalid host security IPC payload",
             requestId,
           );
-          return;
         }
 
         const approved = createApprovedHostSecurityCommand({
@@ -618,94 +629,127 @@ export class HostAgentIpcServer {
         });
 
         const result = await this.adapter.executeSecurityPolicy(approved);
-        sendJsonResponse(res, 200, {
+        return createJsonRpcResponse(200, {
           data: {
             ...result,
             operationId: parsed.data.operationId ?? result.operationId,
           },
         });
-        return;
       }
 
       if (method === "GET" && pathname === "/v1/firewall") {
-        sendJsonResponse(res, 200, { data: HostFirewallStateWireSchema.parse(await this.adapter.readFirewall()) });
-        return;
+        return createJsonRpcResponse(200, {
+          data: HostFirewallStateWireSchema.parse(await this.adapter.readFirewall()),
+        });
       }
 
       if (method === "POST" && pathname === "/v1/firewall/sets") {
         const sets = validateFirewallSets(parseJsonObject(rawBody));
-        sendJsonResponse(res, 200, { data: HostFirewallStateWireSchema.parse(await this.adapter.replaceFirewallSets(sets)) });
-        return;
+        return createJsonRpcResponse(200, {
+          data: HostFirewallStateWireSchema.parse(await this.adapter.replaceFirewallSets(sets)),
+        });
       }
 
       if (method === "GET" && pathname === "/v1/host-services") {
-        sendJsonResponse(res, 200, { data: z.array(HostServiceStateWireSchema).parse(await this.adapter.readHostServices()) });
-        return;
+        return createJsonRpcResponse(200, {
+          data: z.array(HostServiceStateWireSchema).parse(await this.adapter.readHostServices()),
+        });
       }
 
       if (method === "GET" && pathname === "/v1/host-journal") {
         const q = closedInput(HostJournalQuerySchema, queryObject(parsedUrl));
         const lines = Number(q.lines);
         if (lines > 500) throw new HostPolicyDeniedError("Request refused by host policy");
-        sendJsonResponse(res, 200, { data: z.array(HostJournalLineWireSchema).parse(await this.adapter.readHostJournal(q.unit, lines)) });
-        return;
+        return createJsonRpcResponse(200, {
+          data: z.array(HostJournalLineWireSchema).parse(await this.adapter.readHostJournal(q.unit, lines)),
+        });
       }
 
       if (method === "GET" && pathname === "/v1/os-packages") {
-        sendJsonResponse(res, 200, { data: HostOsPackagesWireSchema.parse(await this.adapter.readOsPackages()) });
-        return;
+        return createJsonRpcResponse(200, {
+          data: HostOsPackagesWireSchema.parse(await this.adapter.readOsPackages()),
+        });
       }
 
       if (pathname === "/v1/host-jobs" && (method === "POST" || method === "GET")) {
         const { job } = closedInput(HostJobIpcRequestSchema, method === "POST" ? parseJsonObject(rawBody) : queryObject(parsedUrl));
         const state = method === "POST" ? await this.adapter.requestHostJob(job) : await this.adapter.readHostJob(job);
-        sendJsonResponse(res, 200, { data: HostJobStateWireSchema.parse(state) });
-        return;
+        return createJsonRpcResponse(200, { data: HostJobStateWireSchema.parse(state) });
       }
 
-      sendErrorResponse(res, 404, "NOT_FOUND", "Unknown host-agent IPC endpoint", requestId);
+      return createErrorRpcResponse(404, "NOT_FOUND", "Unknown host-agent IPC endpoint", requestId);
     } catch (err) {
       const code = (err as { code?: unknown }).code;
       if (code === "HOST_POLICY_DENIED" || err instanceof HostPolicyDeniedError) {
-        sendErrorResponse(
-          res,
+        return createErrorRpcResponse(
           403,
           "HOST_POLICY_DENIED",
           err instanceof Error ? err.message : "Host policy denied operation",
           requestId,
         );
-        return;
       }
       if (code === "NOT_SUPPORTED") {
-        sendErrorResponse(
-          res,
+        return createErrorRpcResponse(
           422,
           "NOT_SUPPORTED",
           err instanceof Error ? err.message : "Operation not supported",
           requestId,
         );
-        return;
       }
 
       if (code === "RESOURCE_LOCKED" || code === "HOST_AGENT_UNAVAILABLE") {
-        sendErrorResponse(
-          res,
+        return createErrorRpcResponse(
           code === "RESOURCE_LOCKED" ? 409 : 503,
           code,
           err instanceof Error ? err.message : "Host agent is busy",
           requestId,
         );
-        return;
       }
 
-      sendErrorResponse(
-        res,
+      return createErrorRpcResponse(
         500,
         "INTERNAL_ERROR",
         "Internal host-agent execution error",
         requestId,
       );
     }
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const requestId = `req_${randomUUID()}`;
+    const method = (req.method ?? "GET").toUpperCase();
+    const pathWithQuery = req.url ?? "/";
+
+    let rawBody: Buffer;
+    try {
+      rawBody = await readBoundedBody(req);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        writeRpcResponse(
+          res,
+          createErrorRpcResponse(
+            400,
+            "VALIDATION_ERROR",
+            "IPC request payload exceeds maximum size",
+            requestId,
+          ),
+        );
+        return;
+      }
+      writeRpcResponse(
+        res,
+        createErrorRpcResponse(400, "VALIDATION_ERROR", "Malformed IPC request stream", requestId),
+      );
+      return;
+    }
+
+    const response = await this.handleInternalRpc({
+      method,
+      pathWithQuery,
+      headers: req.headers,
+      body: rawBody,
+    });
+    writeRpcResponse(res, response);
   }
 }
 

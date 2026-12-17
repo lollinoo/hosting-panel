@@ -72,6 +72,7 @@ export const ALLOWED_LINUX_BINARIES = [
   "/usr/bin/systemctl",
   "/usr/bin/journalctl",
   "/usr/bin/apt-get",
+  "/usr/bin/wg",
 ] as const;
 
 export type AllowedLinuxBinary = (typeof ALLOWED_LINUX_BINARIES)[number];
@@ -99,6 +100,7 @@ export type ExecFileRunner = (
 ) => Promise<ExecFileResult>;
 
 const SAFE_ARG_PATTERN = /^[^\r\n\0]{1,512}$/;
+const SAFE_WG_IFACE_PATTERN = /^[a-zA-Z0-9_-]{1,15}$/;
 
 const NFT_LIST_FORM = ["-j", "list", "table", "inet", "hp_dedicated_filter"] as const;
 const SYSTEMCTL_SERVICES_FORM: readonly string[] = [
@@ -126,6 +128,13 @@ export function isClosedArgumentForm(binaryPath: AllowedLinuxBinary, args: reado
     }
     case "/usr/bin/apt-get":
       return sameArgs(args, ["-s", "upgrade"]);
+    case "/usr/bin/wg":
+      return (
+        args.length === 3 &&
+        args[0] === "show" &&
+        SAFE_WG_IFACE_PATTERN.test(args[1] ?? "") &&
+        args[2] === "dump"
+      );
     default:
       return true;
   }
