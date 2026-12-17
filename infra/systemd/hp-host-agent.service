@@ -10,6 +10,7 @@ User=hp-agent
 Group=hp-agent
 SupplementaryGroups=hp-ipc systemd-journal
 WorkingDirectory=/opt/hosting-panel/current/apps/host-agent
+EnvironmentFile=-/etc/hosting-panel/node.env
 Environment=NODE_ENV=production
 Environment=HP_RUNTIME_BACKEND=linux-systemd
 Environment=HP_IPC_TRANSPORT=uds

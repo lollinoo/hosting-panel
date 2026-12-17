@@ -76,6 +76,10 @@ import {
   resolveRequestId,
 } from "./common/control-plane.error.js";
 import { loadOrCreateControlPlaneIdentity } from "./nodes/control-plane-identity.js";
+import {
+  startNodeBridgeListener,
+  type NodeBridgeListenerHandle,
+} from "./nodes/node-bridge-listener.js";
 import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
 import {
@@ -297,12 +301,14 @@ export interface CreateControlPlaneAppOptions {
   readonly controlPlaneIdentityKeyFile?: string | null;
   readonly controlPlaneEd25519PrivateKeyPem?: string;
   readonly controlPlaneWireguardPublicKey?: string | null;
+  readonly internalNodeBindHost?: string | null;
 }
 
 export interface ControlPlaneAppHandle {
   readonly nestApp: NestFastifyApplication;
   readonly fastify: FastifyInstance;
   readonly baseUrl: string | null;
+  readonly internalNodeBaseUrl: string | null;
   readonly port: number | null;
   readonly runtimeBackend: RuntimeBackend;
   readonly dbClient: DatabaseClient;
@@ -661,6 +667,7 @@ export async function createControlPlaneApp(
 
   let baseUrl: string | null = null;
   let boundPort: number | null = null;
+  let nodeBridgeListener: NodeBridgeListenerHandle | null = null;
 
   if (shouldListen) {
     await nestApp.listen(requestedPort, host);
@@ -668,6 +675,24 @@ export async function createControlPlaneApp(
     if (addr && typeof addr === "object") {
       boundPort = addr.port;
       baseUrl = `http://${host}:${String(boundPort)}`;
+    }
+    const rawInternalBindHost =
+      options?.internalNodeBindHost !== undefined
+        ? options.internalNodeBindHost
+        : process.env["HP_API_INTERNAL_BIND_ADDRESS"];
+    const internalBindHost = rawInternalBindHost?.trim() || "";
+    if (
+      internalBindHost.length > 0 &&
+      internalBindHost !== host &&
+      host !== "0.0.0.0" &&
+      host !== "::"
+    ) {
+      const bridgePort = requestedPort === 0 ? 0 : (boundPort ?? requestedPort);
+      nodeBridgeListener = await startNodeBridgeListener(
+        fastifyInstance,
+        internalBindHost,
+        bridgePort,
+      );
     }
   } else {
     await nestApp.init();
@@ -734,6 +759,7 @@ export async function createControlPlaneApp(
     nestApp,
     fastify: fastifyInstance,
     baseUrl,
+    internalNodeBaseUrl: nodeBridgeListener?.baseUrl ?? null,
     port: boundPort,
     runtimeBackend,
     dbClient,
@@ -776,6 +802,9 @@ export async function createControlPlaneApp(
       await mailRelay.stop();
       await dnsProvider.stop();
       await siteSftp.stop();
+      if (nodeBridgeListener) {
+        await nodeBridgeListener.close();
+      }
       await nestApp.close();
       if (ownsDatabaseClient) {
         await dbClient.close();

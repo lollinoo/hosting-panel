@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DEDICATED_NFTABLES_RULESET_SHA256 =
-  "74f13418a35cc621b971def7e4610a9c41b17c6c87abcd3f465a5e7acc241abc" as const;
+  "605844f2550aaadf16e1e3e5035ce25f251d44bc04427937981714b97e063134" as const;
 
 export const PRODUCTION_DEDICATED_NFTABLES_RULESET_PATH =
   "/etc/hosting-panel/nftables-dedicated.conf" as const;

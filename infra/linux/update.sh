@@ -40,6 +40,9 @@ SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 . "${SCRIPT_DIR}/lib/node.sh"
 
 UNITS=(hp-host-agent hp-docker-executor hp-api hp-web)
+WORKER_UNITS=(hp-host-agent hp-docker-executor)
+WORKER_MODE=0
+STATE_DIR="/etc/hosting-panel"
 DOWNLOAD_DIR="" # private mktemp -d dir (0700), removed on every exit
 STEP=0
 STEP_NAME=""
@@ -69,6 +72,14 @@ on_exit() {
 run_bootstrap() { # <release dir>
   if [[ -n "${HP_BOOTSTRAP_CMD:-}" ]]; then
     "${HP_BOOTSTRAP_CMD}" "$1"
+  elif ((WORKER_MODE)); then
+    local u
+    for u in hp-docker-executor.service hp-host-agent.service hp-unit-restart@.path hp-unit-restart@.service hp-panel-update.path hp-panel-update.service hp-os-refresh.path hp-os-refresh.service hp-os-upgrade.path hp-os-upgrade.service; do
+      install -m 0644 -o root -g root "$1/infra/systemd/${u}" "/etc/systemd/system/${u}"
+    done
+    install -m 0644 -o root -g root "$1/infra/systemd/hosting-panel-tmpfiles.conf" /etc/tmpfiles.d/hosting-panel.conf
+    install -m 0750 -o root -g root "$1/infra/linux/hp-update" /usr/local/sbin/hp-update
+    install -m 0640 -o root -g hp-ipc "$1/infra/linux/nftables-dedicated.conf" "${STATE_DIR}/nftables-dedicated.conf"
   else
     HP_BOOTSTRAP_QUIET=1 bash "$1/infra/linux/bootstrap-dedicated.sh" "${BOOTSTRAP_ARGS[@]}"
   fi
@@ -76,10 +87,53 @@ run_bootstrap() { # <release dir>
 health() {
   if [[ -n "${HP_HEALTH_CMD:-}" ]]; then
     "${HP_HEALTH_CMD}"
+  elif ((WORKER_MODE)); then
+    local i
+    for i in $(seq 30); do
+      if "${SYSTEMCTL}" is-active --quiet hp-host-agent && "${SYSTEMCTL}" is-active --quiet hp-docker-executor; then
+        return 0
+      fi
+      sleep 1
+    done
+    return 1
   else
     local bind
-    bind="$(env_value /etc/hosting-panel/web.env HP_WEB_BIND_ADDRESS)"
+    bind="$(env_value "${STATE_DIR}/web.env" HP_WEB_BIND_ADDRESS)"
     panel_health_check "${bind:-127.0.0.1}" 90
+  fi
+}
+append_env_key_if_missing() { # <file> <key> <value>
+  local file="$1" key="$2" value="$3" tmp
+  [[ -r "${file}" && -n "${value}" ]] || return 0
+  [[ -z "$(env_value "${file}" "${key}")" ]] || return 0
+  tmp="$(mktemp "$(dirname -- "${file}")/.env.XXXXXX")" || return 1
+  cat "${file}" >"${tmp}"
+  printf '%s=%s\n' "${key}" "${value}" >>"${tmp}"
+  install -m 0400 -o root -g root "${tmp}" "${file}.new" && mv -f -- "${file}.new" "${file}"
+  rm -f -- "${tmp}"
+}
+migrate_control_plane_node_ingress() {
+  # Only on live root Control Plane upgrades (ADR-0054): enable docker0:4000 bridge listener
+  # and refresh the isolated hp_dedicated_filter nftables table without touching Docker's tables.
+  ((WORKER_MODE == 0 && EUID == 0)) || return 0
+  [[ -r "${STATE_DIR}/api.env" ]] || return 0
+  local bind hostname
+  bind="$(env_value "${STATE_DIR}/web.env" HP_WEB_BIND_ADDRESS)"
+  if [[ -z "${bind}" ]]; then
+    bind="$({ ip -4 -o addr show docker0 2>/dev/null || true; } | awk '{split($4, a, "/"); print a[1]; exit}')"
+  fi
+  if [[ -n "${bind}" ]]; then
+    append_env_key_if_missing "${STATE_DIR}/api.env" "HP_API_INTERNAL_BIND_ADDRESS" "${bind}" || true
+  fi
+  hostname="$(env_value "${STATE_DIR}/executor.env" HP_PANEL_HOSTNAME)"
+  if [[ -n "${hostname}" ]]; then
+    append_env_key_if_missing "${STATE_DIR}/api.env" "HP_CONTROL_PLANE_PUBLIC_URL" "https://${hostname}" || true
+  fi
+  if [[ -r /etc/nftables.d/hosting-panel.nft ]] && command -v nft >/dev/null 2>&1; then
+    nft -f /etc/nftables.d/hosting-panel.nft >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${bind}" ]] && command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow from 172.16.0.0/12 to "${bind}" port 4000 proto tcp comment 'hosting-panel: proxy -> node api' >/dev/null 2>&1 || true
   fi
 }
 features_in_use() { # prints the in-use gated features; non-zero = cannot tell
@@ -145,13 +199,18 @@ main() {
 
   if [[ "${EUID}" -eq 0 ]]; then
     local o
-    for o in HP_ROOT HP_SYSTEMCTL HP_HEALTH_CMD HP_BOOTSTRAP_CMD HP_FEATURES_CMD HP_NODE_LINK HP_NODE_DIR HP_NODE_DIST; do
+    for o in HP_ROOT HP_STATE_DIR HP_SYSTEMCTL HP_HEALTH_CMD HP_BOOTSTRAP_CMD HP_FEATURES_CMD HP_NODE_LINK HP_NODE_DIR HP_NODE_DIST; do
       [[ -z "${!o:-}" ]] || die 2 "${o} is a test override and is refused when running as root"
     done
   elif ((dry_run == 0)) && [[ -z "${HP_ROOT:-}" ]]; then
     die 1 "Run as root (sudo), or pass --dry-run."
   fi
   local root="${HP_ROOT:-${HP_DEFAULT_ROOT}}"
+  STATE_DIR="${HP_STATE_DIR:-/etc/hosting-panel}"
+  if [[ -f "${STATE_DIR}/worker-mode" ]]; then
+    WORKER_MODE=1
+    UNITS=("${WORKER_UNITS[@]}")
+  fi
   SYSTEMCTL="${HP_SYSTEMCTL:-systemctl}"
   local prev
 
@@ -251,7 +310,7 @@ main() {
     die 2 "${version} is older than the current ${prev}; pass --allow-downgrade to install it anyway."
   fi
   local prev_dir="${root}/releases/${prev}"
-  if version_gt "${prev}" "${version}"; then
+  if version_gt "${prev}" "${version}" && ((WORKER_MODE == 0)); then
     # Operator downgrade only: the automatic rollback (step 8) stays ungated. Fails closed.
     local blockers rc=0
     blockers="$(rollback_blockers "${prev_dir}" "${archive}" "${version}")" || rc=$?
@@ -297,6 +356,7 @@ main() {
     restore_prev_units "${prev_dir}"
     die 1 "Bootstrap of ${version} failed; services still run ${prev} (not restarted)."
   fi
+  migrate_control_plane_node_ingress
 
   step 6 "Switch current"
   if [[ -n "${node_ver}" ]] && ! node_activate "${node_ver}"; then

@@ -818,6 +818,9 @@ describe("P7 the dedicated ruleset", () => {
     expect(input.filter((l) => l.includes("3000"))).toEqual([
       'iifname "docker0" tcp dport 3000 ct state new accept', 'iifname "br-*" tcp dport 3000 ct state new accept',
     ]);
+    expect(input.filter((l) => l.includes("4000"))).toEqual([
+      'iifname "docker0" tcp dport 4000 ct state new accept', 'iifname "br-*" tcp dport 4000 ct state new accept',
+    ]);
     const drops = text.split("\n").map((l) => l.trim()).filter((l) => /\bdrop\b/.test(l) && !l.startsWith("type "));
     expect(drops).toEqual(["ip saddr @blocked_v4 drop", "ip6 saddr @blocked_v6 drop", "ct state invalid drop", ...METADATA_DROPS]);
     expect(text).not.toMatch(/flush ruleset|include|define|\$|reject|jump|goto/);
@@ -837,8 +840,8 @@ describe("P7 the dedicated ruleset", () => {
       "ip daddr 169.254.0.0/16 udp dport 53 accept", "ip daddr 169.254.0.0/16 tcp dport 53 accept", ...METADATA_DROPS,
     ]);
     const block = /\n(?: {2}# [^\n]*\n)+ {2}chain forward \{\n[\s\S]*?\n {2}\}\n/.exec(text)![0];
-    // The file without the forward chain (pinned in cycle 14, repinned for the DHCPv6 reply line of #285): the rest is byte for byte the same.
-    expect(createHash("sha256").update(text.replace(block, "")).digest("hex")).toBe("713b226a3d4a4faf1472b71606ee30f4c675470979bcecfb284ce2e5ecc31182");
+    // The file without the forward chain (pinned in cycle 14, repinned for DHCPv6 #285 and Docker-bridge API 4000 ADR-0054): the rest is byte for byte the same.
+    expect(createHash("sha256").update(text.replace(block, "")).digest("hex")).toBe("d65c83c90e4b1c61fd6fce13924345c916f3a208537805dff1510f0558846129");
   });
 
   // A blocked address still reaches tcp 22 (accepted before the drops so the operator cannot lock out SSH),

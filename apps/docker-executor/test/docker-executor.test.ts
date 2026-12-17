@@ -924,14 +924,24 @@ describe("panel ingress", () => {
     }
   });
 
-  it("panel route matches hostname and server IP", () => {
+  it("panel route matches hostname, server IP, and path-scoped node API endpoints", () => {
     const yaml = buildPanelDynamicYaml(panel);
     expect(yaml).toContain("Host(`srv12.example.it`)");
     expect(yaml).toContain("Host(`203.0.113.10`)");
     expect(yaml).toContain("certResolver: le");
     expect(yaml).toContain("http://host.docker.internal:3000");
+    expect(yaml).toContain("hp-panel-nodes:");
+    expect(yaml).toContain("Path(`/v1/nodes/enroll`)");
+    expect(yaml).toContain("Path(`/v1/nodes/bootstrap-script`)");
+    expect(yaml).toContain("PathPrefix(`/v1/internal/node-tunnel/`)");
+    expect(yaml).toContain("priority: 500");
+    expect(yaml).toContain("http://host.docker.internal:4000");
+    expect(yaml).toContain('flushInterval: "100ms"');
     expect(yaml).toContain("scheme: https");
     expect(buildPanelDynamicYaml({ ...panel, acmeEmail: null })).not.toContain("certResolver");
+    expect(buildPanelDynamicYaml({ ...panel, apiUpstreamPort: 4100 })).toContain(
+      "http://host.docker.internal:4100",
+    );
   });
 
   it("panel route rejects unsafe hostname or invalid ipv4", () => {

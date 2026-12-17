@@ -40,6 +40,8 @@ export const REQUIRED_RELEASE_PATHS = [
   "infra/systemd/hp-os-upgrade.service",
   "infra/systemd/hosting-panel-tmpfiles.conf",
   "infra/linux/bootstrap-dedicated.sh",
+  "infra/linux/bootstrap-worker.sh",
+  "infra/linux/enroll-worker.sh",
   "infra/linux/install.sh",
   "infra/linux/update.sh",
   "infra/linux/lib/common.sh",

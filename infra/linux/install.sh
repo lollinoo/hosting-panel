@@ -556,13 +556,15 @@ SQL
   if ((dry_run)); then
     if [[ -n "${HP_DOCKER0_IPV4+x}" ]]; then bind="${HP_DOCKER0_IPV4}"; else bind="$(docker0_ipv4)"; fi
     plan "would set web.env HP_WEB_BIND_ADDRESS=${bind:-<docker0 IPv4>}"
+    plan "would set api.env HP_API_INTERNAL_BIND_ADDRESS=${bind:-<docker0 IPv4>} HP_CONTROL_PLANE_PUBLIC_URL=https://${hostname}"
     plan "would set executor.env HP_PANEL_HOSTNAME=${hostname} HP_PANEL_IPV4=${ipv4} HP_ACME_EMAIL=${acme_email} HP_ACME_STAGING=${acme_staging}"
   else
     bind="$(panel_bind_address)"
     set_env_keys "${STATE_DIR}/web.env" "HP_WEB_BIND_ADDRESS=${bind}"
+    set_env_keys "${STATE_DIR}/api.env" "HP_API_INTERNAL_BIND_ADDRESS=${bind}" "HP_CONTROL_PLANE_PUBLIC_URL=https://${hostname}"
     set_env_keys "${STATE_DIR}/executor.env" "HP_PANEL_HOSTNAME=${hostname}" "HP_PANEL_IPV4=${ipv4}" \
       "HP_ACME_EMAIL=${acme_email}" "HP_ACME_STAGING=${acme_staging}"
-    info "web console binds to ${bind}:3000"
+    info "web console binds to ${bind}:3000; node bridge listener binds to ${bind}:4000"
   fi
 
   # ---------------------------------------------------------------- 10
@@ -592,7 +594,8 @@ SQL
     # ufw's own INPUT chain (policy drop) also sees proxy -> panel traffic; our table alone is not enough.
     if ufw_active; then
       ufw allow from 172.16.0.0/12 to "${bind}" port 3000 proto tcp comment 'hosting-panel: proxy -> panel' >/dev/null
-      info "ufw is active: allowed TCP 3000 from the Docker bridges (172.16.0.0/12) to ${bind}"
+      ufw allow from 172.16.0.0/12 to "${bind}" port 4000 proto tcp comment 'hosting-panel: proxy -> node api' >/dev/null
+      info "ufw is active: allowed TCP 3000 and 4000 from the Docker bridges (172.16.0.0/12) to ${bind}"
     fi
   fi
 

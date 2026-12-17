@@ -8,16 +8,19 @@ async function bootstrap(): Promise<void> {
       ? Number.parseInt(process.env["API_PORT"], 10)
       : 4000;
   const host = process.env["API_HOST"] ?? "127.0.0.1";
+  const internalNodeBindHost = process.env["HP_API_INTERNAL_BIND_ADDRESS"]?.trim() || null;
 
   const handle = await createControlPlaneApp({
     host,
     port,
     listen: true,
+    internalNodeBindHost,
     corsOrigin: process.env["WEB_ORIGIN"] ?? "http://127.0.0.1:3000",
   });
 
   console.log(
-    `[hosting-panel-api] Control Plane API listening on ${handle.baseUrl ?? `${host}:${String(port)}`}`,
+    `[hosting-panel-api] Control Plane API listening on ${handle.baseUrl ?? `${host}:${String(port)}`}` +
+      (handle.internalNodeBaseUrl ? ` (node bridge: ${handle.internalNodeBaseUrl})` : ""),
   );
 
   let shuttingDown = false;
