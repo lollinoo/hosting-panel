@@ -100,6 +100,13 @@ import {
   createEphemeralControlPlaneIdentity,
   type ControlPlaneIdentity,
 } from "./nodes/control-plane-identity.js";
+import { ControlPlaneBootstrapService } from "./nodes/control-plane-bootstrap.service.js";
+import {
+  NodeProvisioningService,
+  SSH_TRANSPORT_ADAPTER_TOKEN,
+  type NodeProvisioningServiceOptions,
+  type SshTransportAdapter,
+} from "./nodes/node-provisioning.service.js";
 import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
 import { NodePoolsService } from "./nodes/node-pools.service.js";
@@ -190,6 +197,9 @@ export interface AppModuleOptions {
   readonly notificationOutbound?: OutboundHttpPort;
   readonly controlPlaneIdentity?: ControlPlaneIdentity;
   readonly controlPlaneLeaderOptions?: ControlPlaneLeaderOptions;
+  /** Tests only: fake SSH transport adapter for NodeProvisioningService. */
+  readonly sshTransportAdapter?: SshTransportAdapter;
+  readonly nodeProvisioningOptions?: NodeProvisioningServiceOptions;
 }
 
 @Module({})
@@ -319,6 +329,42 @@ export class AppModule {
             ]
           : []),
         ControlPlaneLeaderService,
+        ControlPlaneBootstrapService,
+        ...(options.sshTransportAdapter !== undefined
+          ? [
+              {
+                provide: SSH_TRANSPORT_ADAPTER_TOKEN,
+                useValue: options.sshTransportAdapter,
+              },
+            ]
+          : []),
+        ...(options.nodeProvisioningOptions !== undefined
+          ? [
+              {
+                provide: NodeProvisioningService,
+                useFactory: (
+                  dbClient: DatabaseClient,
+                  nodesService: NodesService,
+                  tunnelHub: NodeTunnelHubService,
+                  bootstrapService: ControlPlaneBootstrapService,
+                ): NodeProvisioningService =>
+                  new NodeProvisioningService(
+                    dbClient,
+                    nodesService,
+                    tunnelHub,
+                    bootstrapService,
+                    options.sshTransportAdapter,
+                    options.nodeProvisioningOptions,
+                  ),
+                inject: [
+                  DATABASE_CLIENT_TOKEN,
+                  NodesService,
+                  NodeTunnelHubService,
+                  ControlPlaneBootstrapService,
+                ],
+              },
+            ]
+          : [NodeProvisioningService]),
         NodeTunnelHubService,
         NodeRouterService,
         NodesService,
@@ -402,6 +448,42 @@ export class AppModule {
         HOST_AGENT_TOKEN,
         CONTROL_PLANE_IDENTITY_TOKEN,
         ControlPlaneLeaderService,
+        ControlPlaneBootstrapService,
+        ...(options.sshTransportAdapter !== undefined
+          ? [
+              {
+                provide: SSH_TRANSPORT_ADAPTER_TOKEN,
+                useValue: options.sshTransportAdapter,
+              },
+            ]
+          : []),
+        ...(options.nodeProvisioningOptions !== undefined
+          ? [
+              {
+                provide: NodeProvisioningService,
+                useFactory: (
+                  dbClient: DatabaseClient,
+                  nodesService: NodesService,
+                  tunnelHub: NodeTunnelHubService,
+                  bootstrapService: ControlPlaneBootstrapService,
+                ): NodeProvisioningService =>
+                  new NodeProvisioningService(
+                    dbClient,
+                    nodesService,
+                    tunnelHub,
+                    bootstrapService,
+                    options.sshTransportAdapter,
+                    options.nodeProvisioningOptions,
+                  ),
+                inject: [
+                  DATABASE_CLIENT_TOKEN,
+                  NodesService,
+                  NodeTunnelHubService,
+                  ControlPlaneBootstrapService,
+                ],
+              },
+            ]
+          : [NodeProvisioningService]),
         NodeTunnelHubService,
         NodeRouterService,
         NodesService,

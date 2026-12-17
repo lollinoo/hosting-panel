@@ -12,6 +12,7 @@ Group=hp-executor
 SupplementaryGroups=docker hp-ipc
 WorkingDirectory=/opt/hosting-panel/current/apps/docker-executor
 EnvironmentFile=/etc/hosting-panel/executor.env
+EnvironmentFile=-/etc/hosting-panel/node.env
 Environment=NODE_ENV=production
 Environment=HP_RUNTIME_BACKEND=linux-systemd
 Environment=HP_IPC_TRANSPORT=uds

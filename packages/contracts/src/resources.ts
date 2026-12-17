@@ -39,10 +39,14 @@ export const FORBIDDEN_PUBLIC_DTO_KEYS = [
   "secretAccessKey",
   "token",
   "registryAuth",
+  "sshPassword",
+  "sshPrivateKey",
+  "sshPassphrase",
+  "sudoPassword",
 ] as const;
 
 const FORBIDDEN_KEY_PATTERN =
-  /^(dockerContainerId|dockerNetworkId|dockerVolumeName|internalDockerRef|socketPath|dockerSocket|hostPath|bindMount|secretRef|password|passwordHash|accessToken|refreshToken|privateKey|privateKeyPem|keyPem|apiKey|ciphertext|ciphertextBase64|ivBase64|authTagBase64|secretValue|resolvedSecrets|secretAccessKey|token|registryAuth|docker_container_id|docker_network_id|docker_volume_name|internal_docker_ref|socket_path|docker_socket|host_path|bind_mount|secret_ref|password_hash|access_token|refresh_token|private_key|private_key_pem|key_pem|api_key|ciphertext_base64|iv_base64|auth_tag_base64|secret_value|resolved_secrets|secret_access_key|registry_auth)$/i;
+  /^(dockerContainerId|dockerNetworkId|dockerVolumeName|internalDockerRef|socketPath|dockerSocket|hostPath|bindMount|secretRef|password|passwordHash|accessToken|refreshToken|privateKey|privateKeyPem|keyPem|apiKey|ciphertext|ciphertextBase64|ivBase64|authTagBase64|secretValue|resolvedSecrets|secretAccessKey|token|registryAuth|sshPassword|sshPrivateKey|sshPassphrase|sudoPassword|docker_container_id|docker_network_id|docker_volume_name|internal_docker_ref|socket_path|docker_socket|host_path|bind_mount|secret_ref|password_hash|access_token|refresh_token|private_key|private_key_pem|key_pem|api_key|ciphertext_base64|iv_base64|auth_tag_base64|secret_value|resolved_secrets|secret_access_key|registry_auth|ssh_password|ssh_private_key|ssh_passphrase|sudo_password)$/i;
 
 export function findForbiddenPublicDtoKeys(value: unknown): string[] {
   const found: string[] = [];

@@ -218,6 +218,7 @@ export default async function AdminHostsPage() {
         initialClusters={clusters}
         initialFaultDomains={faultDomains}
         initialEnrollments={enrollments}
+        initialNodePools={nodePools}
         enrollmentsReadFailed={enrollmentsReadFailed}
         topologyReadFailed={topologyReadFailed}
       />

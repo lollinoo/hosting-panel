@@ -18,14 +18,19 @@ import {
   CreateClusterRequestSchema,
   CreateFaultDomainRequestSchema,
   CreateNodeEnrollmentRequestSchema,
+  NodeSshPreflightRequestSchema,
   NodeTunnelComponentSchema,
   NodeTunnelRpcResponseFrameSchema,
+  StartNodeSshProvisioningRequestSchema,
   type ClusterDto,
   type CompleteNodeEnrollmentRequest,
   type CompleteNodeEnrollmentResponse,
+  type ControlPlaneBootstrapInfoDto,
   type FaultDomainDto,
   type NodeEnrollmentCreatedDto,
   type NodeEnrollmentDto,
+  type NodeProvisioningJobDto,
+  type NodeSshPreflightResultDto,
   type ReadMeta,
 } from "@hosting-panel/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -37,6 +42,8 @@ import {
 } from "../common/control-plane.error.js";
 import { raiseDeferredBodyError } from "../common/deferred-body-error.js";
 import { getRawJsonBody } from "../common/raw-body.js";
+import { ControlPlaneBootstrapService } from "../nodes/control-plane-bootstrap.service.js";
+import { NodeProvisioningService } from "../nodes/node-provisioning.service.js";
 import { NodeTunnelHubService } from "../nodes/node-tunnel-hub.service.js";
 import { NodesService } from "../nodes/nodes.service.js";
 
@@ -46,6 +53,10 @@ export class NodesController {
     @Inject(AuthzContextService) private readonly authzService: AuthzContextService,
     @Inject(NodesService) private readonly nodesService: NodesService,
     @Inject(NodeTunnelHubService) private readonly tunnelHub: NodeTunnelHubService,
+    @Inject(ControlPlaneBootstrapService)
+    private readonly bootstrapService: ControlPlaneBootstrapService,
+    @Inject(NodeProvisioningService)
+    private readonly provisioningService: NodeProvisioningService,
   ) {}
 
   @Get("clusters")
@@ -359,5 +370,260 @@ export class NodesController {
 
     const frame = NodeTunnelRpcResponseFrameSchema.parse(rawBody ?? {});
     this.tunnelHub.handleReply(nodeId, requestId, frame);
+  }
+
+  /**
+   * Public read-only worker bootstrap script (always aligned with this Control Plane's release).
+   * Contains zero secrets and is exposed on the path-scoped Traefik node router (ADR-0054).
+   */
+  @Get("nodes/bootstrap-script")
+  public async getBootstrapWorkerScript(@Res() reply: FastifyReply): Promise<void> {
+    const script = await this.bootstrapService.readBootstrapWorkerScript();
+    reply
+      .header("Content-Type", "text/x-shellscript; charset=utf-8")
+      .header("Cache-Control", "no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .send(script);
+  }
+
+  @Get("nodes/bootstrap-info")
+  public async getBootstrapInfo(
+    @Req() req: FastifyRequest,
+  ): Promise<{ data: ControlPlaneBootstrapInfoDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+    );
+
+    const forwardedProto =
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"].split(",")[0]?.trim()
+        : undefined;
+    const forwardedHost =
+      typeof req.headers["x-forwarded-host"] === "string"
+        ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
+        : typeof req.headers.host === "string"
+          ? req.headers.host.trim()
+          : undefined;
+    const fallbackOrigin =
+      forwardedHost && forwardedHost.length > 0
+        ? `${forwardedProto === "http" ? "http" : "https"}://${forwardedHost}`
+        : undefined;
+
+    const info = await this.bootstrapService.getBootstrapInfo(fallbackOrigin);
+    return { data: info };
+  }
+
+  @Post("nodes/provisioning/preflight")
+  @HttpCode(HttpStatus.OK)
+  public async preflightNodeSsh(
+    @Req() req: FastifyRequest,
+    @Body() rawBody: unknown,
+  ): Promise<{ data: NodeSshPreflightResultDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+    );
+
+    const body = NodeSshPreflightRequestSchema.parse(rawBody ?? {});
+    const result = await this.provisioningService.runSshPreflight(body);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "node.provisioning.preflight",
+      targetType: "node_enrollment",
+      targetId: result.host,
+      details: {
+        host: result.host,
+        port: result.port,
+        hostKeyAlgorithm: result.hostKeyAlgorithm,
+        hostKeyFingerprintSha256: result.hostKeyFingerprintSha256,
+        osSupported: result.osSupported,
+      },
+    });
+
+    return { data: result };
+  }
+
+  @Post("nodes/provisioning/jobs")
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async startNodeSshProvisioning(
+    @Req() req: FastifyRequest,
+    @Body() rawBody: unknown,
+  ): Promise<{ data: NodeProvisioningJobDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+    );
+
+    const body = StartNodeSshProvisioningRequestSchema.parse(rawBody ?? {});
+    const forwardedProto =
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"].split(",")[0]?.trim()
+        : undefined;
+    const forwardedHost =
+      typeof req.headers["x-forwarded-host"] === "string"
+        ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
+        : undefined;
+    const fallbackOrigin =
+      forwardedHost && forwardedHost.length > 0
+        ? `${forwardedProto === "http" ? "http" : "https"}://${forwardedHost}`
+        : undefined;
+
+    const job = await this.provisioningService.startSshProvisioningJob(
+      body,
+      auth.user.id,
+      fallbackOrigin,
+    );
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "node.provisioning.start",
+      targetType: "node_enrollment",
+      targetId: job.enrollmentId,
+      details: {
+        jobId: job.jobId,
+        clusterId: job.clusterId,
+        faultDomainId: job.faultDomainId,
+        label: job.label,
+        intendedRoles: job.intendedRoles,
+        targetHost: job.targetHost,
+        targetPort: job.targetPort,
+        hostKeyFingerprintSha256: job.hostKeyFingerprintSha256,
+      },
+    });
+
+    return { data: job };
+  }
+
+  @Get("nodes/provisioning/jobs")
+  public async listNodeProvisioningJobs(
+    @Req() req: FastifyRequest,
+  ): Promise<{ data: NodeProvisioningJobDto[] }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+    );
+
+    return { data: this.provisioningService.listJobs() };
+  }
+
+  @Get("nodes/provisioning/jobs/:jobId")
+  public async getNodeProvisioningJob(
+    @Req() req: FastifyRequest,
+    @Param("jobId") jobId: string,
+  ): Promise<{ data: NodeProvisioningJobDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+      jobId,
+    );
+
+    return { data: this.provisioningService.getJob(jobId) };
+  }
+
+  @Get("nodes/provisioning/jobs/:jobId/events")
+  public async streamNodeProvisioningJobEvents(
+    @Req() req: FastifyRequest,
+    @Res() reply: FastifyReply,
+    @Param("jobId") jobId: string,
+  ): Promise<void> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+      jobId,
+    );
+
+    const initial = this.provisioningService.getJob(jobId);
+    const requestId = resolveRequestId(req);
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      "X-Request-ID": requestId,
+    });
+    reply.raw.flushHeaders?.();
+
+    const sendSnapshot = (snap: NodeProvisioningJobDto): void => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
+      reply.raw.write(`event: job\ndata: ${JSON.stringify(snap)}\n\n`);
+      if (snap.status !== "running") {
+        cleanup();
+        if (!reply.raw.destroyed && !reply.raw.writableEnded) {
+          reply.raw.end();
+        }
+      }
+    };
+
+    let unsubscribe: (() => void) | null = null;
+    const heartbeat = setInterval(() => {
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) {
+        reply.raw.write(": ping\n\n");
+      }
+    }, 15_000);
+    heartbeat.unref?.();
+
+    const cleanup = (): void => {
+      clearInterval(heartbeat);
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
+
+    unsubscribe = this.provisioningService.subscribeJob(jobId, sendSnapshot);
+    req.raw.on("close", cleanup);
+    req.raw.on("error", cleanup);
+
+    sendSnapshot(initial);
+  }
+
+  @Post("nodes/provisioning/jobs/:jobId/cancel")
+  @HttpCode(HttpStatus.OK)
+  public async cancelNodeProvisioningJob(
+    @Req() req: FastifyRequest,
+    @Param("jobId") jobId: string,
+  ): Promise<{ data: NodeProvisioningJobDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "node_enrollment",
+      jobId,
+    );
+
+    const cancelled = this.provisioningService.cancelJob(jobId);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "node.provisioning.cancel",
+      targetType: "node_enrollment",
+      targetId: cancelled.enrollmentId,
+      details: {
+        jobId: cancelled.jobId,
+        status: cancelled.status,
+      },
+    });
+
+    return { data: cancelled };
   }
 }

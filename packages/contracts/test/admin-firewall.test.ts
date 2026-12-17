@@ -123,7 +123,7 @@ describe("firewall lists (D9)", () => {
     // The forward chain (R207 host.1) passes DNS for sites; it opens nothing towards the server.
     expect(tcpDports(file.replace(/chain forward \{[^}]*\}/, ""))).toEqual(ports);
     // The M5d ruleset adds a bare port and a set reference: the same numbers come out.
-    const m5d = "tcp dport 22 accept\n tcp dport { 22, 80, 443 } ct state new accept\n tcp dport @opened_tcp_ports ct state new accept\n iifname \"br-*\" tcp dport 3000 ct state new accept\n";
+    const m5d = "tcp dport 22 accept\n tcp dport { 22, 80, 443 } ct state new accept\n tcp dport @opened_tcp_ports ct state new accept\n iifname \"br-*\" tcp dport 3000 ct state new accept\n iifname \"br-*\" tcp dport 4000 ct state new accept\n";
     expect(tcpDports(m5d)).toEqual(ports);
   });
 });

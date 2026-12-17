@@ -228,6 +228,8 @@ export interface PanelIngressConfig {
   readonly acmeCaServer: string | null;
   readonly acmeCaCertFile: string | null;
   readonly upstreamPort: number;
+  /** Optional internal Control Plane API port for path-scoped node endpoints (default 4000). */
+  readonly apiUpstreamPort?: number;
 }
 
 function assertValidPort(port: number, what: string): void {
@@ -336,6 +338,8 @@ export function buildPanelDynamicYaml(panel: PanelIngressConfig, requestCertific
     throw new ExecutorCodedError("Panel IPv4 address is invalid", "VALIDATION_ERROR");
   }
   assertValidPort(panel.upstreamPort, "Panel upstream port");
+  const apiUpstreamPort = panel.apiUpstreamPort ?? 4000;
+  assertValidPort(apiUpstreamPort, "Panel API upstream port");
   const tls = panel.acmeEmail && requestCertificate
     ? ["      tls:", "        certResolver: le"]
     : ["      tls: {}"];
@@ -348,6 +352,13 @@ export function buildPanelDynamicYaml(panel: PanelIngressConfig, requestCertific
     '        - "websecure"',
     `      rule: "Host(\`${hostname}\`)"`,
     '      service: "hp-panel"',
+    ...tls,
+    "    hp-panel-nodes:",
+    "      entryPoints:",
+    '        - "websecure"',
+    `      rule: "Host(\`${hostname}\`) && (Path(\`/v1/nodes/enroll\`) || Path(\`/v1/nodes/bootstrap-script\`) || PathPrefix(\`/v1/internal/node-tunnel/\`))"`,
+    "      priority: 500",
+    '      service: "hp-panel-api"',
     ...tls,
     "    hp-panel-ip:",
     "      entryPoints:",
@@ -373,6 +384,13 @@ export function buildPanelDynamicYaml(panel: PanelIngressConfig, requestCertific
     "        passHostHeader: true",
     "        servers:",
     `          - url: "http://host.docker.internal:${String(panel.upstreamPort)}"`,
+    "    hp-panel-api:",
+    "      loadBalancer:",
+    "        passHostHeader: true",
+    "        responseForwarding:",
+    '          flushInterval: "100ms"',
+    "        servers:",
+    `          - url: "http://host.docker.internal:${String(apiUpstreamPort)}"`,
     "",
   ].join("\n");
 }

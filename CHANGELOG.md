@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Add dual-mode worker provisioning wizard and path-scoped tunnel ingress (2026-12-17)
+*hosting-panel v0.24.0*
+
+**New Features**
+- **nodes**: Add dual-mode worker provisioning wizard and path-scoped tunnel ingress
+
+---
+
 ### Let templates declare whether they accept external databases (2026-12-17)
 *hosting-panel v0.23.0*
 

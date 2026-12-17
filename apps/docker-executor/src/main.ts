@@ -110,6 +110,7 @@ export function parsePanelIngressConfigFromEnv(
   if (hostname.length === 0) {
     return null;
   }
+  const rawApiUpstreamPort = env.HP_PANEL_API_UPSTREAM_PORT?.trim();
   const panel: PanelIngressConfig = {
     hostname,
     ipv4: env.HP_PANEL_IPV4?.trim() ?? "",
@@ -118,6 +119,7 @@ export function parsePanelIngressConfigFromEnv(
     acmeCaServer: env.HP_ACME_CA_SERVER?.trim() || null,
     acmeCaCertFile: env.HP_ACME_CA_CERT_FILE?.trim() || null,
     upstreamPort: Number(env.HP_PANEL_UPSTREAM_PORT?.trim() || 3000),
+    ...(rawApiUpstreamPort ? { apiUpstreamPort: Number(rawApiUpstreamPort) } : {}),
   };
   try {
     // Fail here rather than inside ensureIngressProxy, which would also block site ingress.

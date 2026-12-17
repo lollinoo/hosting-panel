@@ -11,20 +11,27 @@ umask 077
 
 DRY_RUN=0
 CONTROL_PLANE_URL=""
-ENROLLMENT_TOKEN=""
+ENROLLMENT_TOKEN="${HP_ENROLLMENT_TOKEN:-}"
+unset HP_ENROLLMENT_TOKEN 2>/dev/null || true
 NODE_HOSTNAME=""
 NODE_IPV4=""
+CA_CERT_SRC=""
+CA_CERT_SHA256=""
 
 usage() {
   cat <<'EOF'
 Usage: enroll-worker.sh --control-plane-url <url> --token <token>
-                        [--hostname <fqdn>] [--ipv4 <addr>] [--dry-run] [--help]
+                        [--hostname <fqdn>] [--ipv4 <addr>]
+                        [--ca-cert <path>] [--ca-sha256 <hex>]
+                        [--dry-run] [--help]
 
 Options:
   --control-plane-url <url>  Base URL of the Control Plane API (http:// or https://).
-  --token <token>            Single-use node enrollment token issued by Control Plane.
+  --token <token>            Single-use node enrollment token (or pass via HP_ENROLLMENT_TOKEN env).
   --hostname <fqdn>          Worker hostname reported on enrollment (default: hostname -f).
   --ipv4 <addr>              Worker IPv4 address (auto-detected if omitted).
+  --ca-cert <path>           Pinned PEM certificate/CA for staging or private Control Plane TLS.
+  --ca-sha256 <hex>          Expected 64-hex SHA-256 fingerprint of --ca-cert (X.509 DER).
   --dry-run                  Validate inputs, generate ephemeral keys in a temp dir,
                              and print planned actions without modifying /etc/hosting-panel
                              or calling the Control Plane.
@@ -67,6 +74,16 @@ while [[ $# -gt 0 ]]; do
     --ipv4)
       [[ $# -ge 2 ]] || die 2 "--ipv4 requires a value"
       NODE_IPV4="$2"
+      shift 2
+      ;;
+    --ca-cert)
+      [[ $# -ge 2 ]] || die 2 "--ca-cert requires a value"
+      CA_CERT_SRC="$2"
+      shift 2
+      ;;
+    --ca-sha256)
+      [[ $# -ge 2 ]] || die 2 "--ca-sha256 requires a value"
+      CA_CERT_SHA256="${2,,}"
       shift 2
       ;;
     --dry-run)
@@ -152,6 +169,14 @@ if [[ -z "${NODE_IPV4}" ]] || ! is_valid_ipv4 "${NODE_IPV4}"; then
   die 2 "Invalid or undetectable IPv4 address ('${NODE_IPV4}'); pass --ipv4 explicitly"
 fi
 
+if [[ -n "${CA_CERT_SHA256}" ]]; then
+  [[ "${CA_CERT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die 2 "--ca-sha256 must be a 64-character hex SHA-256 digest"
+  [[ -n "${CA_CERT_SRC}" ]] || die 2 "--ca-sha256 requires --ca-cert"
+fi
+if [[ -n "${CA_CERT_SRC}" ]]; then
+  [[ -r "${CA_CERT_SRC}" ]] || die 2 "--ca-cert file not readable: ${CA_CERT_SRC}"
+fi
+
 if [[ "${DRY_RUN}" -eq 0 && "${EUID}" -ne 0 && -z "${HP_ENROLL_STATE_DIR:-}" ]]; then
   die 1 "enroll-worker.sh must run as root unless --dry-run is specified"
 fi
@@ -179,7 +204,26 @@ NODE_ED25519_PUB_FILE="${TARGET_DIR}/node-ed25519.pub"
 WG_KEY_FILE="${TARGET_DIR}/wg.key"
 WG_PUB_FILE="${TARGET_DIR}/wg.pub"
 CP_ED25519_PUBKEY_FILE="${TARGET_DIR}/cp-ed25519.pub"
+CP_TLS_CA_FILE="${TARGET_DIR}/cp-tls-ca.pem"
 NODE_ENV_FILE="${TARGET_DIR}/node.env"
+
+verify_and_stage_ca_cert() {
+  local src_file="$1"
+  local expected_sha="$2"
+  local dst_file="$3"
+  node --input-type=module -e '
+import { X509Certificate } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+const pem = readFileSync(process.argv[1], "utf8").trim();
+const expected = (process.argv[2] || "").trim().toLowerCase();
+const cert = new X509Certificate(pem);
+const actual = cert.fingerprint256.replace(/:/g, "").toLowerCase();
+if (expected && actual !== expected) {
+  throw new Error(`Pinned Control Plane TLS CA fingerprint mismatch (expected ${expected}, got ${actual})`);
+}
+writeFileSync(process.argv[3], pem + "\n", { mode: 0o644 });
+' "${src_file}" "${expected_sha}" "${dst_file}" || die 1 "Control Plane TLS CA certificate validation failed"
+}
 
 generate_ed25519_keypair() {
   local priv_file="$1"
@@ -301,6 +345,12 @@ if ! command -v node >/dev/null 2>&1; then
   die 1 "node is required to construct and parse enrollment JSON payloads"
 fi
 
+STAGED_CA_FILE=""
+if [[ -n "${CA_CERT_SRC}" ]]; then
+  STAGED_CA_FILE="${WORK_TMP_DIR}/cp-tls-ca.pem"
+  verify_and_stage_ca_cert "${CA_CERT_SRC}" "${CA_CERT_SHA256}" "${STAGED_CA_FILE}"
+fi
+
 ENROLL_REQUEST_FILE="${WORK_TMP_DIR}/enroll-request.json"
 chmod 0600 "${ENROLL_REQUEST_FILE}" 2>/dev/null || true
 ENROLLMENT_TOKEN="${ENROLLMENT_TOKEN}" \
@@ -341,6 +391,9 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   log_dry "  HP_NODE_ED25519_KEY_FILE=${STATE_DIR}/node-ed25519.key"
   log_dry "  HP_CP_ED25519_PUBKEY_FILE=${STATE_DIR}/cp-ed25519.pub"
   log_dry "  HP_CP_ED25519_KEY_ID=<returned controlPlaneKeyId>"
+  if [[ -n "${STAGED_CA_FILE}" ]]; then
+    log_dry "Would pin validated Control Plane TLS CA to ${STATE_DIR}/cp-tls-ca.pem (0644) and set NODE_EXTRA_CA_CERTS"
+  fi
   exit 0
 fi
 
@@ -349,8 +402,12 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 ENROLL_RESPONSE_FILE="${WORK_TMP_DIR}/enroll-response.json"
+CURL_TLS_ARGS=()
+if [[ -n "${STAGED_CA_FILE}" ]]; then
+  CURL_TLS_ARGS+=(--cacert "${STAGED_CA_FILE}")
+fi
 HTTP_STATUS="$(
-  curl -sS -o "${ENROLL_RESPONSE_FILE}" -w "%{http_code}" \
+  curl -sS "${CURL_TLS_ARGS[@]}" -o "${ENROLL_RESPONSE_FILE}" -w "%{http_code}" \
     -X POST "${ENROLL_URL}" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json" \
@@ -387,6 +444,13 @@ const cpWgPub =
 if (cpWgPub.length > 0 && !/^[A-Za-z0-9+/]{43}=$/.test(cpWgPub)) {
   throw new Error("Invalid controlPlaneWireguardPublicKey in enrollment response");
 }
+const cpWgEndpoint =
+  typeof data.controlPlaneWireguardEndpoint === "string"
+    ? data.controlPlaneWireguardEndpoint.trim()
+    : "";
+if (cpWgEndpoint.length > 0 && !/^[A-Za-z0-9._:-]{1,253}:[1-9]\d{0,4}$/.test(cpWgEndpoint)) {
+  throw new Error("Invalid controlPlaneWireguardEndpoint in enrollment response");
+}
 writeFileSync(process.argv[2], data.controlPlaneEd25519PublicKey.trim() + "\n", { mode: 0o644 });
 const envLines = [
   `nodeId=${data.nodeId}`,
@@ -394,6 +458,7 @@ const envLines = [
   `wireguardCidr=${data.wireguardCidr}`,
   `controlPlaneKeyId=${data.controlPlaneKeyId}`,
   `controlPlaneWireguardPublicKey=${cpWgPub}`,
+  `controlPlaneWireguardEndpoint=${cpWgEndpoint}`,
 ].join("\n") + "\n";
 writeFileSync(process.argv[3], envLines, { mode: 0o600 });
 ' "${ENROLL_RESPONSE_FILE}" "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${PARSED_OUTPUT_FILE}" \
@@ -409,10 +474,19 @@ WIREGUARD_IP="$(get_parsed_field wireguardIp)"
 WIREGUARD_CIDR="$(get_parsed_field wireguardCidr)"
 CP_KEY_ID="$(get_parsed_field controlPlaneKeyId)"
 CP_WG_PUBKEY="$(get_parsed_field controlPlaneWireguardPublicKey)"
+CP_WG_ENDPOINT="$(get_parsed_field controlPlaneWireguardEndpoint)"
 
 chmod 0644 "${WORK_TMP_DIR}/cp-ed25519.pub.tmp"
 mv -f -- "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${CP_ED25519_PUBKEY_FILE}"
 chmod 0644 "${CP_ED25519_PUBKEY_FILE}"
+
+PINNED_CA_LINE=""
+if [[ -n "${STAGED_CA_FILE}" ]]; then
+  chmod 0644 "${STAGED_CA_FILE}"
+  mv -f -- "${STAGED_CA_FILE}" "${CP_TLS_CA_FILE}"
+  chmod 0644 "${CP_TLS_CA_FILE}"
+  PINNED_CA_LINE="1"
+fi
 
 TMP_NODE_ENV="${WORK_TMP_DIR}/node.env.tmp"
 cat > "${TMP_NODE_ENV}" <<EOF
@@ -424,6 +498,12 @@ HP_CP_ED25519_KEY_ID=${CP_KEY_ID}
 HP_WIREGUARD_IP=${WIREGUARD_IP}
 HP_WIREGUARD_CIDR=${WIREGUARD_CIDR}
 EOF
+if [[ -n "${PINNED_CA_LINE}" ]]; then
+  cat >> "${TMP_NODE_ENV}" <<EOF
+HP_NODE_TLS_CA_FILE=${CP_TLS_CA_FILE}
+NODE_EXTRA_CA_CERTS=${CP_TLS_CA_FILE}
+EOF
+fi
 chmod 0640 "${TMP_NODE_ENV}"
 mv -f -- "${TMP_NODE_ENV}" "${NODE_ENV_FILE}"
 chmod 0640 "${NODE_ENV_FILE}"
@@ -446,12 +526,16 @@ if [[ "${DRY_RUN}" -eq 0 && -n "${CP_WG_PUBKEY}" ]]; then
 [Interface]
 Address = ${WIREGUARD_IP}/${WG_PREFIX}
 PrivateKey = ${WG_PRIVATE_KEY}
+ListenPort = 51820
 
 [Peer]
 PublicKey = ${CP_WG_PUBKEY}
 AllowedIPs = ${WIREGUARD_CIDR}
 PersistentKeepalive = 25
 EOF
+  if [[ -n "${CP_WG_ENDPOINT}" ]]; then
+    printf 'Endpoint = %s\n' "${CP_WG_ENDPOINT}" >> "${TMP_WG_CONF}"
+  fi
   chmod 0600 "${TMP_WG_CONF}"
   mv -f -- "${TMP_WG_CONF}" "${WG_CONF_FILE}"
   chmod 0600 "${WG_CONF_FILE}"

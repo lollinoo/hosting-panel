@@ -12358,6 +12358,207 @@ paths:
         "410":
           description: Expired enrollment token (`NODE_ENROLLMENT_EXPIRED`)
           $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/bootstrap-script:
+    get:
+      tags: [Nodes]
+      summary: Download the self-contained worker bootstrap script matching this Control Plane release
+      operationId: getNodeBootstrapScript
+      security: []
+      responses:
+        "200":
+          description: Shell script (`bootstrap-worker.sh`) with zero secrets
+          content:
+            text/x-shellscript:
+              schema:
+                type: string
+
+  /v1/nodes/bootstrap-info:
+    get:
+      tags: [Nodes]
+      summary: Read Control Plane public URL, release version, and TLS CA pinning metadata for worker onboarding
+      operationId: getNodeBootstrapInfo
+      responses:
+        "200":
+          description: Control Plane bootstrap metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/provisioning/preflight:
+    post:
+      tags: [Nodes]
+      summary: Inspect a target Linux host over ephemeral SSH and return TOFU Host Key SHA-256 fingerprint plus OS/hardware details
+      operationId: preflightNodeSsh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: SSH pre-flight inspection result (zero credentials)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/provisioning/jobs:
+    get:
+      tags: [Nodes]
+      summary: List recent in-memory worker SSH provisioning jobs
+      operationId: listNodeProvisioningJobs
+      responses:
+        "200":
+          description: Recent worker provisioning jobs (zero credentials)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Nodes]
+      summary: Start an ephemeral SSH worker provisioning job after TOFU host key confirmation
+      operationId: startNodeSshProvisioning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "202":
+          description: Worker provisioning job started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/provisioning/jobs/{jobId}:
+    get:
+      tags: [Nodes]
+      summary: Read current state and sanitized progress logs of a worker provisioning job
+      operationId: getNodeProvisioningJob
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Worker provisioning job state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/provisioning/jobs/{jobId}/events:
+    get:
+      tags: [Nodes]
+      summary: Stream live SSE progress updates for a worker provisioning job
+      operationId: streamNodeProvisioningJobEvents
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Server-Sent Events stream of worker provisioning job snapshots
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/nodes/provisioning/jobs/{jobId}/cancel:
+    post:
+      tags: [Nodes]
+      summary: Cancel a running worker provisioning job and close its ephemeral SSH session
+      operationId: cancelNodeProvisioningJob
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Worker provisioning job cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
         "429":
           $ref: "#/components/responses/ErrorResponse"
 

@@ -874,12 +874,17 @@ describe("@hosting-panel/host-agent & Linux/systemd infrastructure (HCP-SPEC-003
       expect(raw[raw.indexOf(reply) - 1]).toMatch(/^# \S/);
     });
 
-    it("baseline allows 3000 only from docker bridges", async () => {
+    it("baseline allows 3000 and 4000 only from docker bridges", async () => {
       const text = await readFile(REPO_DEDICATED_NFTABLES_RULESET_PATH, "utf8");
-      const lines = text.split("\n").filter((l) => l.includes("3000")).map((l) => l.trim());
-      expect(lines).toEqual([
+      const lines3000 = text.split("\n").filter((l) => l.includes("3000")).map((l) => l.trim());
+      expect(lines3000).toEqual([
         'iifname "docker0" tcp dport 3000 ct state new accept',
         'iifname "br-*" tcp dport 3000 ct state new accept',
+      ]);
+      const lines4000 = text.split("\n").filter((l) => l.includes("4000")).map((l) => l.trim());
+      expect(lines4000).toEqual([
+        'iifname "docker0" tcp dport 4000 ct state new accept',
+        'iifname "br-*" tcp dport 4000 ct state new accept',
       ]);
     });
 

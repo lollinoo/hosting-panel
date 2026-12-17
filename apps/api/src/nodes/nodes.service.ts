@@ -19,6 +19,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   appendAuditEvent,
+  asc,
   consumeNodeEnrollmentTransactional,
   createCluster,
   createFaultDomain,
@@ -233,6 +234,18 @@ export class NodesService {
     });
 
     const identity = this.tunnelHub.getControlPlaneIdentity();
+    let controlPlaneWireguardEndpoint: string | null = null;
+    if (identity.wireguardPublicKey) {
+      const [cpHost] = await this.dbClient.db
+        .select({ ipv4Address: hosts.ipv4Address })
+        .from(hosts)
+        .where(eq(hosts.transportMode, "local-uds"))
+        .orderBy(asc(hosts.createdAt))
+        .limit(1);
+      if (cpHost?.ipv4Address) {
+        controlPlaneWireguardEndpoint = `${cpHost.ipv4Address}:51820`;
+      }
+    }
 
     return CompleteNodeEnrollmentResponseSchema.parse({
       nodeId: result.host.id,
@@ -242,6 +255,7 @@ export class NodesService {
       wireguardIp: result.host.wireguardIp!,
       wireguardCidr: result.cluster.wireguardCidr,
       controlPlaneWireguardPublicKey: identity.wireguardPublicKey,
+      controlPlaneWireguardEndpoint,
       controlPlaneEd25519PublicKey: identity.publicKeyPem,
       controlPlaneKeyId: identity.keyId,
     });

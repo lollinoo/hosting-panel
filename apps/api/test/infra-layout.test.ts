@@ -64,13 +64,20 @@ describe("platform baselines", () => {
 describe("per-service env files and wrappers", () => {
   const read = (p: string) => readFileSync(join(root, p), "utf8");
   const units = ["api", "web", "docker-executor", "host-agent"].map((n) => [n, read(`infra/systemd/hp-${n}.service`)] as const);
-  const envFor: Record<string, string | undefined> = { api: "api.env", web: "web.env", "docker-executor": "executor.env" };
+  const envFor: Record<string, readonly string[]> = {
+    api: ["EnvironmentFile=/etc/hosting-panel/api.env"],
+    web: ["EnvironmentFile=/etc/hosting-panel/web.env"],
+    "docker-executor": [
+      "EnvironmentFile=/etc/hosting-panel/executor.env",
+      "EnvironmentFile=-/etc/hosting-panel/node.env",
+    ],
+    "host-agent": ["EnvironmentFile=-/etc/hosting-panel/node.env"],
+  };
 
-  it("each unit loads only its own env file", () => {
+  it("each unit loads only its own env file (plus optional worker node.env on data-plane daemons)", () => {
     for (const [n, text] of units) {
       const lines = text.split("\n").filter((l) => l.startsWith("EnvironmentFile="));
-      const want = envFor[n];
-      expect(lines).toEqual(want ? [`EnvironmentFile=/etc/hosting-panel/${want}`] : []);
+      expect(lines).toEqual(envFor[n] ?? []);
       expect(text).not.toContain("hosting-panel.env");
     }
   });
