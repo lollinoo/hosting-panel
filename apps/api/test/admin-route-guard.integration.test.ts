@@ -27,7 +27,7 @@ const ROUTES_PER_USER = 100;
 const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
-const NODE_ADMIN_GUARDED = /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$))/;
+const NODE_ADMIN_GUARDED = /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$))/;
 const isGuardedPath = (path: string): boolean => GUARDED.test(path) || NODE_ADMIN_GUARDED.test(path);
 // Open on purpose, each one checked in the report: health probes, the panel's name and accent (the sign-in pages show them
 // before anyone signs in), login, the two reset routes, worker enrollment completion, dev OIDC (404 when disabled).
@@ -230,6 +230,7 @@ describe("every administrator route refuses a customer before it does anything",
       linkId: `slnk_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
       channel: "webhook",
       enrollmentId: `enr_${randomUUID().replace(/-/g, "")}`,
+      poolId: "pool_default",
       nodeId: host!.id,
       requestId: `rpc_${randomUUID().replace(/-/g, "")}`,
     };
@@ -355,6 +356,17 @@ describe("every administrator route refuses a customer before it does anything",
       ["POST", "/v1/admin/notifications/channels/:channel/test"],
       ["GET", "/v1/admin/sites/:siteId/logs"],
       ["GET", "/v1/admin/logs/:component"],
+    ]) {
+      expect(guarded()).toContainEqual({ method, path });
+    }
+    for (const [method, path] of [
+      ["GET", "/v1/node-pools"],
+      ["POST", "/v1/node-pools"],
+      ["POST", "/v1/node-pools/:poolId/nodes"],
+      ["GET", "/v1/node-pools/:poolId/allocations"],
+      ["POST", "/v1/node-pools/:poolId/allocations"],
+      ["POST", "/v1/node-pools/:poolId/schedule-preview"],
+      ["GET", "/v1/hosts/:hostId/shared-readiness"],
     ]) {
       expect(guarded()).toContainEqual({ method, path });
     }

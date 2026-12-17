@@ -17,6 +17,7 @@ import {
   HostMaintenanceInputSchema,
   HostSecurityInputSchema,
   PLATFORM_OPS_ORG_ID,
+  SharedReadinessReportSchema,
   UpdateHostModeInputSchema,
   type AsyncAcceptedEnvelope,
   type HostAllocationDto,
@@ -26,6 +27,7 @@ import {
   type OperationDto,
   type ReadMeta,
   type RuntimeBackend,
+  type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
   allocateHostTransactional,
@@ -86,7 +88,15 @@ function toIsoString(date: Date | string | null | undefined): string {
   return date instanceof Date ? date.toISOString() : String(date);
 }
 
-function mapHostToDto(
+export function parseSharedReadinessSnapshot(raw: unknown): SharedReadinessReport | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const parsed = SharedReadinessReportSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function mapHostToDto(
   host: typeof hosts.$inferSelect,
   faultDomainName: string | null = null,
   tunnelConnected: boolean = false,
@@ -116,6 +126,11 @@ function mapHostToDto(
     enrollmentStatus: host.enrollmentStatus,
     fencingEpoch: Number(host.fencingEpoch),
     tunnelConnected,
+    nodePoolId: host.nodePoolId ?? null,
+    sharedReadiness: parseSharedReadinessSnapshot(host.sharedReadinessSnapshot),
+    sharedReadinessCheckedAt: host.sharedReadinessCheckedAt
+      ? toIsoString(host.sharedReadinessCheckedAt)
+      : null,
   };
 }
 
