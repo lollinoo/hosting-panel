@@ -589,13 +589,41 @@ describe("detail page", () => {
   it("reads the application, its history, its addresses, its backups and its databases and renders every section in order", async () => {
     const h = await page();
     // The application once for every page; the links for the overview and the data page, which both show them.
-    expect(reads()).toEqual([UP, `${UP}/links`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/deployments?limit=20`, `${UP}/tasks`]);
+    expect(reads()).toEqual([
+      UP,
+      `${UP}/links`,
+      `${UP}/domains`,
+      `${UP}/backups`,
+      `${UP}/backup-schedule`,
+      `${UP}/links`,
+      `v1/organizations/${ORG}/managed-services`,
+      `${UP}/managed-services`,
+      `${UP}/deployments?limit=20`,
+      `${UP}/tasks`,
+      `${UP}/replicas`,
+    ]);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
     expect(h).toContain(en.apps.status.degraded);
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
     expect(h).toContain(format(en.apps.detail.releaseLine, { n: 3 }));
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.status, s.components, s.links, s.resources, s.domains, s.data, en.apps.secrets.title, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
+    expect(h2s(h)).toEqual([
+      s.status,
+      s.components,
+      s.links,
+      s.resources,
+      s.domains,
+      s.data,
+      en.apps.secrets.title,
+      s.backups,
+      s.managedServices,
+      s.tasks,
+      s.history,
+      s.settings,
+      s.ha,
+      s.danger,
+      s.logs,
+    ]);
     expect(h).toContain("orders-db");
     for (const id of [...h.matchAll(/aria-labelledby="([^"]+)"/g)].map((x) => x[1])) expect(h).toContain(`id="${id}"`);
     // the backups section: its explanation once, the button, one row with a restore button, no address of a route
@@ -3406,7 +3434,23 @@ describe("scheduled tasks", () => {
     const tree = await pageTree();
     const h = html(tree);
     const s = en.apps.detail.section;
-    expect(h2s(h)).toEqual([s.status, s.components, s.links, s.resources, s.domains, s.data, en.apps.secrets.title, s.backups, s.tasks, s.history, s.settings, s.danger, s.logs]);
+    expect(h2s(h)).toEqual([
+      s.status,
+      s.components,
+      s.links,
+      s.resources,
+      s.domains,
+      s.data,
+      en.apps.secrets.title,
+      s.backups,
+      s.managedServices,
+      s.tasks,
+      s.history,
+      s.settings,
+      s.ha,
+      s.danger,
+      s.logs,
+    ]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
     expect(menuOf(tree).map((i) => i.label)).toContain(en.apps.tasks.runNow);
@@ -4147,13 +4191,16 @@ describe("an application's pages", () => {
       [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: null, canChange: true }),
       [`${UP}/links`]: ok(LINKS),
       [`${UP}/tasks`]: ok({ tasks: [TASK], run: { allowed: true, reason: null } }),
+      [`${UP}/replicas`]: ok([]),
+      [`v1/organizations/${ORG}/managed-services`]: ok([]),
+      [`${UP}/managed-services`]: ok([]),
     });
     expect(h2s(await on(AppStackOverviewPage))).toEqual([s.status, s.components, s.links, s.resources]);
     expect(h2s(await on(AppStackLogsPage))).toEqual([s.logs]);
     expect(h2s(await on(AppStackDomainsPage))).toEqual([s.domains]);
-    expect(h2s(await on(AppStackDataPage))).toEqual([s.data, en.apps.secrets.title, s.backups]);
+    expect(h2s(await on(AppStackDataPage))).toEqual([s.data, en.apps.secrets.title, s.backups, s.managedServices]);
     expect(h2s(await on(AppStackTasksPage))).toEqual([s.tasks, s.history]);
-    expect(h2s(await on(AppStackSettingsPage))).toEqual([s.settings, s.danger]);
+    expect(h2s(await on(AppStackSettingsPage))).toEqual([s.settings, s.ha, s.danger]);
   });
 
   it("a page reads only what it shows", async () => {
@@ -4161,7 +4208,7 @@ describe("an application's pages", () => {
     expect(reads()).toEqual([UP]);
     fetchUpstream.mockClear();
     await on(AppStackSettingsPage);
-    expect(reads()).toEqual([UP]);
+    expect(reads()).toEqual([UP, `${UP}/replicas`]);
     fetchUpstream.mockClear();
     await on(AppStackDomainsPage);
     expect(reads()).toEqual([UP, `${UP}/domains`]);

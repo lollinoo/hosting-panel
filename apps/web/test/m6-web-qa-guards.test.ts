@@ -48,9 +48,12 @@ const EXPECTED_ROUTES = [
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/[domainId]/check/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/[domainId]/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/route.ts",
+  "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/ha/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/links/[linkId]/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/links/route.ts",
+  "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/managed-services/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/plan/route.ts",
+  "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/replicas/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/secrets/route.ts",
   // ADR-0042: the runs of a task (read, and run now) and when it runs by itself.
@@ -151,9 +154,13 @@ describe("M6 web guards: the BFF route inventory", () => {
       // no hand-rolled upstream call that would skip session, CSRF or Origin checks
       expect(c, rel(f)).not.toMatch(/\bfetch(Upstream)?\s*\(/);
       expect(c, rel(f)).not.toMatch(/\bGET\b[^\n]*\bPOST\b[^\n]*=>|export (const|async function) (HEAD|OPTIONS)\b/);
-      // Two routes replace a value and are a PUT: the schedule of a task (ADR-0042) and the nightly backup switch (ADR-0038). No other route exports PUT.
+      // Three routes replace a value and are a PUT: the schedule of a task (ADR-0042), the nightly backup switch (ADR-0038), and HA configuration (ADR-0052). No other route exports PUT.
       const exportsPut = /export (const|async function) PUT\b/.test(c);
-      expect(exportsPut, rel(f)).toBe(rel(f).endsWith("/tasks/[taskKey]/schedule/route.ts") || rel(f).endsWith("/[stackId]/backup-schedule/route.ts"));
+      expect(exportsPut, rel(f)).toBe(
+        rel(f).endsWith("/tasks/[taskKey]/schedule/route.ts") ||
+          rel(f).endsWith("/[stackId]/backup-schedule/route.ts") ||
+          rel(f).endsWith("/[stackId]/ha/route.ts"),
+      );
     }
   });
 
@@ -185,8 +192,8 @@ describe("M6 web guards: the BFF route inventory", () => {
     for (const a of ["delete", "plan", "secrets", "domains", "logs", "ports", "backups", "git"]) expect(c).not.toMatch(new RegExp(`\\b${a}:\\s*\\{`));
   });
 
-  it("only the synchronous routes carry no Idempotency-Key (secrets, domains, links, plan, logs, the schedule of a task, the nightly backup switch)", () => {
-    const sync = ["secrets", "domains", "links", "plan", "components", "schedule", "backup-schedule"];
+  it("only the synchronous routes carry no Idempotency-Key (secrets, domains, links, plan, logs, the schedule of a task, the nightly backup switch, replicas, ha, managed-services)", () => {
+    const sync = ["secrets", "domains", "links", "plan", "components", "schedule", "backup-schedule", "replicas", "ha", "managed-services"];
     for (const f of customerRoutes) {
       const r = rel(f);
       const isSync = sync.some((s) => r.includes(`/${s}/`) || r.includes(`/${s}`));

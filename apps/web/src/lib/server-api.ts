@@ -71,6 +71,10 @@ import type {
   NodePoolDto,
   EdgeTlsFleetStatusDto,
   DnsFailoverRecordDto,
+  HaTier,
+  ManagedServiceDto,
+  WorkloadManagedServiceBindingDto,
+  WorkloadReplicaDto,
 } from "@hosting-panel/contracts";
 
 export interface HostTelemetryOverviewDto {
@@ -541,4 +545,62 @@ export async function fetchServerOrgAppStackLinks(orgId: string, stackId: string
 export async function fetchServerOrgAppStackTasks(orgId: string, stackId: string): Promise<AppStackTasksDto | null> {
   if (!segments(stackId)) return null;
   return orNull(await serverGet<AppStackTasksDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/tasks`));
+}
+
+export interface AppStackReplicasData {
+  replicas: WorkloadReplicaDto[];
+  haTier?: HaTier;
+  desiredReplicas?: number;
+  fencingEpoch?: number;
+  nodePoolId?: string | null;
+}
+
+/** Tenant Managed Services for an organization; preserves error outcomes for <LoadError>. */
+export async function fetchServerOrgManagedServicesResult(orgId: string): Promise<ServerResult<ManagedServiceDto[]>> {
+  if (!segments(orgId)) return NOT_ONE_SEGMENT;
+  return serverGet<ManagedServiceDto[]>(`v1/organizations/${enc(orgId)}/managed-services`);
+}
+
+/** Workload replicas and optional HA state for an application stack; accepts array or structured payload. */
+export async function fetchServerOrgAppStackReplicasResult(
+  orgId: string,
+  stackId: string,
+): Promise<ServerResult<AppStackReplicasData>> {
+  if (!segments(orgId, stackId)) return NOT_ONE_SEGMENT;
+  const r = await serverGet<
+    | WorkloadReplicaDto[]
+    | {
+        replicas?: WorkloadReplicaDto[];
+        haTier?: HaTier;
+        desiredReplicas?: number;
+        fencingEpoch?: number;
+        nodePoolId?: string | null;
+      }
+  >(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/replicas`);
+  if (!r.ok) return r;
+  if (Array.isArray(r.data)) {
+    return { ok: true, data: { replicas: r.data } };
+  }
+  const replicas = Array.isArray(r.data?.replicas) ? r.data.replicas : [];
+  return {
+    ok: true,
+    data: {
+      replicas,
+      ...(r.data?.haTier !== undefined ? { haTier: r.data.haTier } : {}),
+      ...(r.data?.desiredReplicas !== undefined ? { desiredReplicas: r.data.desiredReplicas } : {}),
+      ...(r.data?.fencingEpoch !== undefined ? { fencingEpoch: r.data.fencingEpoch } : {}),
+      ...(r.data?.nodePoolId !== undefined ? { nodePoolId: r.data.nodePoolId } : {}),
+    },
+  };
+}
+
+/** Managed Service bindings attached to an application stack; preserves error outcomes for <LoadError>. */
+export async function fetchServerOrgAppStackManagedServicesResult(
+  orgId: string,
+  stackId: string,
+): Promise<ServerResult<WorkloadManagedServiceBindingDto[]>> {
+  if (!segments(orgId, stackId)) return NOT_ONE_SEGMENT;
+  return serverGet<WorkloadManagedServiceBindingDto[]>(
+    `v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/managed-services`,
+  );
 }

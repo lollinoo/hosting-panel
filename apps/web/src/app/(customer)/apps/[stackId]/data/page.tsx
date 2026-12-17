@@ -2,7 +2,14 @@ import { AppStackBackups } from "@/components/app-stacks/app-stack-backups";
 import { AppStackSecrets } from "@/components/app-stacks/app-stack-secrets";
 import { AppStackData } from "@/components/app-stacks/app-stack-sections";
 import { hasLinkedDatabases } from "@/components/app-stacks/app-stack-view";
-import { fetchServerOrgAppStackBackups, fetchServerOrgAppStackBackupSchedule, fetchServerOrgAppStackLinks } from "@/lib/server-api";
+import { ManagedServicesPanel } from "@/components/app-stacks/managed-services-panel";
+import {
+  fetchServerOrgAppStackBackups,
+  fetchServerOrgAppStackBackupSchedule,
+  fetchServerOrgAppStackLinks,
+  fetchServerOrgAppStackManagedServicesResult,
+  fetchServerOrgManagedServicesResult,
+} from "@/lib/server-api";
 import { pageTitle } from "@/lib/page-title";
 import { loadStack } from "../stack-read";
 
@@ -13,10 +20,12 @@ export default async function AppStackDataPage({ params }: { params: Promise<{ s
   const r = await loadStack(stackId);
   if (!r.ok) return null; // the layout shows why
   const { s, m, orgId, ids, stale, canChange } = r;
-  const [backups, backupSchedule, links] = await Promise.all([
+  const [backups, backupSchedule, links, managedServicesRes, bindingsRes] = await Promise.all([
     fetchServerOrgAppStackBackups(orgId, stackId),
     fetchServerOrgAppStackBackupSchedule(orgId, stackId),
     fetchServerOrgAppStackLinks(orgId, stackId),
+    fetchServerOrgManagedServicesResult(orgId),
+    fetchServerOrgAppStackManagedServicesResult(orgId, stackId),
   ]);
   return (
     <div className="space-y-6">
@@ -42,6 +51,14 @@ export default async function AppStackDataPage({ params }: { params: Promise<{ s
         schedule={backupSchedule}
         database={s.isDatabase}
         linkedDatabases={hasLinkedDatabases(links)}
+      />
+      <ManagedServicesPanel
+        {...ids}
+        initialServices={managedServicesRes.ok ? managedServicesRes.data : []}
+        initialBindings={bindingsRes.ok ? bindingsRes.data : []}
+        canUpdate={canChange}
+        readFailed={!managedServicesRes.ok}
+        bindingsReadFailed={!bindingsRes.ok}
       />
     </div>
   );

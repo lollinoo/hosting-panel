@@ -42,11 +42,13 @@ const jargon = /\b(container|docker|image|volume|network|service|template|mariad
 // What a visitor's browser shows, quoted so the customer can recognise it (issue #199): the web server's own words,
 // not the panel's. Only this exact quoted message is let through; the same word elsewhere is still jargon.
 const QUOTED_BROWSER_MESSAGE = /(?:\\"|«)Service Unavailable(?:\\"|»)/g;
+// Exact Milestone 4 product names for tenant-managed HA datastores & object storage (never bare `service`/`servizio`).
+const MANAGED_SERVICE_COPY = /\b(?:MariaDB HA|mariadb-ha|managed services?|serviz(?:io|i) gestit(?:o|i))\b/gi;
 const copy = () =>
   [
     ...sources(),
     ...sections.flatMap((s) => [JSON.stringify(en[s]), JSON.stringify(itMsgs[s])]),
-  ].map((text) => text.replace(QUOTED_BROWSER_MESSAGE, ""));
+  ].map((text) => text.replace(QUOTED_BROWSER_MESSAGE, "").replace(MANAGED_SERVICE_COPY, ""));
 
 describe("ui copy", () => {
   it("no persona or dev-login remnants", () => {
