@@ -64,6 +64,7 @@ import { APP_STACK_TASK_SCHEDULE_INTERVAL_MS, AppStackTaskSchedulerService } fro
 import { AuthzContextService } from "./auth/authz-context.service.js";
 import { OidcService } from "./auth/oidc.service.js";
 import { deferMalformedBody } from "./common/deferred-body-error.js";
+import { setRawJsonBody } from "./common/raw-body.js";
 import {
   DEFAULT_BREAKGLASS_KEY_FILE,
   parseBreakglassSigningKey,
@@ -72,6 +73,10 @@ import {
   ControlPlaneError,
   resolveRequestId,
 } from "./common/control-plane.error.js";
+import { loadOrCreateControlPlaneIdentity } from "./nodes/control-plane-identity.js";
+import { NodeRouterService } from "./nodes/node-router.service.js";
+import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
+import { ControlPlaneLeaderService } from "./runtime/control-plane-leader.service.js";
 import { DriftReconcilerService } from "./runtime/drift-reconciler.service.js";
 import { AdminTerminalService, TERMINAL_SWEEP_INTERVAL_MS } from "./terminal/admin-terminal.service.js";
 import { FirewallService } from "./firewall/firewall.service.js";
@@ -277,6 +282,10 @@ export interface CreateControlPlaneAppOptions {
   readonly oidcAudience?: string;
   readonly enableDevOidc?: boolean;
   readonly corsOrigin?: string | boolean;
+  readonly controlPlaneHa?: boolean;
+  readonly controlPlaneIdentityKeyFile?: string | null;
+  readonly controlPlaneEd25519PrivateKeyPem?: string;
+  readonly controlPlaneWireguardPublicKey?: string | null;
 }
 
 export interface ControlPlaneAppHandle {
@@ -299,6 +308,9 @@ export interface ControlPlaneAppHandle {
   readonly backupScheduler: BackupSchedulerService;
   readonly tlsPublish: TlsPublishService;
   readonly notifications: NotificationDispatchService;
+  readonly controlPlaneLeader: ControlPlaneLeaderService;
+  readonly nodeTunnelHub: NodeTunnelHubService;
+  readonly nodeRouter: NodeRouterService;
   close(): Promise<void>;
 }
 
@@ -334,6 +346,17 @@ export async function createControlPlaneApp(
     runtimeBackend,
     options?.jwtSigningKeyPem,
   );
+  const controlPlaneIdentity = await loadOrCreateControlPlaneIdentity({
+    ...(options?.controlPlaneIdentityKeyFile !== undefined
+      ? { keyFilePath: options.controlPlaneIdentityKeyFile }
+      : {}),
+    ...(options?.controlPlaneEd25519PrivateKeyPem !== undefined
+      ? { privateKeyPem: options.controlPlaneEd25519PrivateKeyPem }
+      : {}),
+    ...(options?.controlPlaneWireguardPublicKey !== undefined
+      ? { wireguardPublicKey: options.controlPlaneWireguardPublicKey }
+      : {}),
+  });
 
   let dockerExecutor = options?.dockerExecutor;
   let hostAgent = options?.hostAgent;
@@ -545,7 +568,9 @@ export async function createControlPlaneApp(
     "application/json",
     { parseAs: "string" },
     (req, body, done) => {
-      const text = typeof body === "string" ? body.trim() : "";
+      const rawText = typeof body === "string" ? body : "";
+      setRawJsonBody(req, rawText);
+      const text = rawText.trim();
       if (text.length === 0) {
         done(null, {});
         return;
@@ -596,6 +621,10 @@ export async function createControlPlaneApp(
       ...(options?.appFeatures ? { appFeatures: options.appFeatures } : {}),
       ...(options?.appTemplateValidation ? { appTemplateValidation: options.appTemplateValidation } : {}),
       ...(options?.notificationOutbound ? { notificationOutbound: options.notificationOutbound } : {}),
+      controlPlaneIdentity,
+      ...(options?.controlPlaneHa !== undefined
+        ? { controlPlaneLeaderOptions: { enabled: options.controlPlaneHa } }
+        : {}),
     }),
     fastifyAdapter,
     { logger: false, bodyParser: false },
@@ -638,6 +667,9 @@ export async function createControlPlaneApp(
   const tlsPublish = nestApp.get(TlsPublishService);
   const notifications = nestApp.get(NotificationDispatchService);
   const firewall = nestApp.get(FirewallService);
+  const controlPlaneLeader = nestApp.get(ControlPlaneLeaderService);
+  const nodeTunnelHub = nestApp.get(NodeTunnelHubService);
+  const nodeRouter = nestApp.get(NodeRouterService);
 
   if (options?.recoverUnknownOnStart ?? runtimeBackend !== "disabled") {
     // A recovery that throws as a whole never stops the start: it is logged by code, and the timer's passes go on.
@@ -684,12 +716,17 @@ export async function createControlPlaneApp(
     backupScheduler,
     tlsPublish,
     notifications,
+    controlPlaneLeader,
+    nodeTunnelHub,
+    nodeRouter,
     async close(): Promise<void> {
       if (isClosed) {
         return;
       }
       isClosed = true;
 
+      nodeTunnelHub.closeAll();
+      await controlPlaneLeader.releaseAll();
       await terminal.stop();
       await notifications.stop();
       await firewall.stop();
