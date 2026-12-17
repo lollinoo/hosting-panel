@@ -4,6 +4,31 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Let templates declare whether they accept external databases (2026-12-17)
+*hosting-panel v0.23.0*
+
+**New Features**
+- **app-templates**: Let templates declare whether they accept external databases
+- **web**: Align WordPress creation with the application wizard
+- **admin**: Let administrators create applications from any template
+- **web**: Adopt Catalog and Drawer layout across panel configuration pages
+- **control-plane**: Add multi-node foundation, outbound enrollment and ha locks
+- **scheduling**: Add node pools, shared-readiness xfs probe and scheduler
+- **edge**: Add centralized acme broker, per-edge tls push and dns failover
+- **ha**: Add managed services, ha workloads, tenant backup keys and self-fencing
+
+**Bug Fixes & Stability**
+- **web**: Keep Firewall summary cards compact and map stale CSRF in AdminNewSite
+- **web**: Fall back when crypto.randomUUID is unavailable over HTTP
+
+**Performance & Refactoring**
+- **ci**: Speed up ci, release, tests and pre-push
+
+**Maintenance, CI & Documentation**
+- **architecture**: Add domain glossary and multi-node ha adrs
+
+---
+
 ### Redesign the terminal with a coloured prompt and output (2026-12-09)
 *hosting-panel v0.22.0*
 

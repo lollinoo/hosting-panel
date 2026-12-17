@@ -72,6 +72,11 @@ const stackRow = (change: Partial<AppStackRow> = {}): AppStackRow => ({
   resourceQuotaId: null,
   appliedRoutesHash: null,
   appliedAddressesHash: null,
+  haTier: "single",
+  desiredReplicas: 1,
+  fencingEpoch: 1,
+  nodePoolId: null,
+  poolAllocationId: null,
   idempotencyKey: "k-1",
   requestHash: "h",
   createdBy: "usr_1",
@@ -529,9 +534,18 @@ describe("appStackDetailDto", () => {
     });
   });
 
-  it("passes volumes, the active operation, the platform's work, upgrade and rollback through", () => {
+  it("passes volumes, the active operation, the platform's work, upgrade, rollback, and HA configuration through", () => {
     const dto = appStackDetailDto(
       deployed([], {
+        stack: stackRow({
+          status: "running",
+          desiredRevisionId: REVISION,
+          appliedRevisionId: REVISION,
+          haTier: "active-active",
+          desiredReplicas: 2,
+          fencingEpoch: 4,
+          nodePoolId: "pool_eu_1",
+        }),
         volumes: [{ stackId: STACK, organizationId: ORG, volumeKey: "data", retentionPolicy: "retain", status: "present", createdAt: NOW, updatedAt: NOW }],
         activeOperationId: "op_1",
         allowedActions: ["stack.stop", "stack.restart"],
@@ -542,6 +556,10 @@ describe("appStackDetailDto", () => {
       }),
     );
     expect(dto).toMatchObject({
+      haTier: "active-active",
+      desiredReplicas: 2,
+      fencingEpoch: 4,
+      nodePoolId: "pool_eu_1",
       volumes: [{ key: "data", status: "present", retentionPolicy: "retain" }],
       activeOperationId: "op_1",
       allowedActions: ["stack.stop", "stack.restart"],

@@ -11,8 +11,10 @@ import {
   auditEvents,
   backupSettings,
   backupTargets,
+  clusters,
   createDatabaseClient,
   eq,
+  faultDomains,
   getPolicy,
   insertSiteBackup,
   insertSiteBackupCopies,
@@ -298,7 +300,40 @@ describe("admin backup targets API", () => {
 
     it("honours enabled:false and customerSelectable at creation", async () => {
       const dto = await createS3({ enabled: false, customerSelectable: true });
-      expect(dto).toMatchObject({ enabled: false, customerSelectable: true });
+      expect(dto).toMatchObject({ enabled: false, customerSelectable: true, faultDomainId: null });
+    });
+
+    it("persists and updates optional faultDomainId and returns 404 when faultDomainId does not exist", async () => {
+      await dbClient.db
+        .insert(clusters)
+        .values({ id: "cls_targets_test", name: "Targets Cluster", slug: "targets-cluster", wireguardCidr: "10.220.0.0/16" })
+        .onConflictDoNothing();
+      await dbClient.db
+        .insert(faultDomains)
+        .values([
+          { id: "fd_targets_1", clusterId: "cls_targets_test", name: "FD 1", slug: "fd-1", providerLabel: "hetzner" },
+          { id: "fd_targets_2", clusterId: "cls_targets_test", name: "FD 2", slug: "fd-2", providerLabel: "ovh" },
+        ])
+        .onConflictDoNothing();
+
+      const createdWithFd = await createS3({ faultDomainId: "fd_targets_1" });
+      expect(AdminBackupTargetDtoSchema.parse(createdWithFd).faultDomainId).toBe("fd_targets_1");
+
+      const updatedFd = await admin("PATCH", `${BASE}/${createdWithFd.id}`, { body: { faultDomainId: "fd_targets_2" } });
+      expect(updatedFd.status).toBe(200);
+      expect(AdminBackupTargetDtoSchema.parse(updatedFd.body.data).faultDomainId).toBe("fd_targets_2");
+
+      const clearedFd = await admin("PATCH", `${BASE}/${createdWithFd.id}`, { body: { faultDomainId: null } });
+      expect(clearedFd.status).toBe(200);
+      expect(AdminBackupTargetDtoSchema.parse(clearedFd.body.data).faultDomainId).toBeNull();
+
+      const missingFdCreate = await create({ ...S3, bucket: `b-${Math.random().toString(36).slice(2, 10)}`, faultDomainId: "fd_missing_999" });
+      expect(missingFdCreate.status).toBe(404);
+      expect(missingFdCreate.body.error.code).toBe("NOT_FOUND");
+
+      const missingFdPatch = await admin("PATCH", `${BASE}/${createdWithFd.id}`, { body: { faultDomainId: "fd_missing_999" } });
+      expect(missingFdPatch.status).toBe(404);
+      expect(missingFdPatch.body.error.code).toBe("NOT_FOUND");
     });
 
     it("refuses a second target on the same repository with 409", async () => {

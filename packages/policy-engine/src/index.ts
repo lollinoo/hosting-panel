@@ -14,3 +14,4 @@ export * from "./app-template-compile.js";
 export * from "./compose-import.js";
 export * from "./node-pools.js";
 export * from "./scheduler.js";
+export * from "./ha-workloads.js";

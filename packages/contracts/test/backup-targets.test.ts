@@ -238,6 +238,12 @@ describe("CreateBackupTargetInputSchema", () => {
     expect(
       CreateBackupTargetInputSchema.parse({ kind: "s3", name: "x", ...S3_TARGET, prefix: undefined }),
     ).toMatchObject({ prefix: "" });
+    expect(
+      CreateBackupTargetInputSchema.parse({ kind: "s3", name: "x", ...S3_TARGET, faultDomainId: "  fd_offsite " }),
+    ).toMatchObject({ faultDomainId: "fd_offsite" });
+    expect(
+      CreateBackupTargetInputSchema.parse({ kind: "local", name: "Local", faultDomainId: null }),
+    ).toMatchObject({ faultDomainId: null });
     for (const patch of [
       { endpoint: "http://127.0.0.1:9000" },
       { endpoint: "ftp://s3.example.com" },
@@ -284,6 +290,8 @@ describe("UpdateBackupTargetInputSchema", () => {
       { archived: true },
       { endpoint: "https://s3.example.org", bucket: "other-bucket", prefix: "p" },
       { region: "us-east-1", accessKeyId: "AKIA", secretAccessKey: "secret" },
+      { faultDomainId: "fd_offsite" },
+      { faultDomainId: null },
     ]) {
       expect(UpdateBackupTargetInputSchema.safeParse(ok).success, JSON.stringify(ok)).toBe(true);
     }
@@ -312,6 +320,10 @@ describe("UpdateBackupTargetInputSchema", () => {
 describe("admin and customer target DTOs", () => {
   it("parses the admin DTO for an S3 and a local target", () => {
     expect(AdminBackupTargetDtoSchema.parse(ADMIN_S3_DTO)).toEqual(ADMIN_S3_DTO);
+    expect(AdminBackupTargetDtoSchema.parse({ ...ADMIN_S3_DTO, faultDomainId: "fd_offsite" })).toEqual({
+      ...ADMIN_S3_DTO,
+      faultDomainId: "fd_offsite",
+    });
     expect(AdminBackupTargetDtoSchema.parse(ADMIN_LOCAL_DTO)).toEqual(ADMIN_LOCAL_DTO);
     expect(
       BackupTargetsDtoSchema.parse({

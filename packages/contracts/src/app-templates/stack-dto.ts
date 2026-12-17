@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HaTierSchema } from "../ha-workloads.js";
 import { DOMAIN_STATUSES } from "../resources.js";
 import { CERT_STATUSES } from "../site-domains.js";
 import { SiteDomainSchema } from "../site-runtime.js";
@@ -257,6 +258,10 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   routesPending: z.boolean(), // ADR-0037: the saved addresses/options are not what the last published route file holds
   cpuMilli: z.number().int().nonnegative(),
   memoryBytes: MemoryBytesText,
+  haTier: HaTierSchema.optional(),
+  desiredReplicas: z.number().int().min(1).max(32).optional(),
+  fencingEpoch: z.number().int().min(1).optional(),
+  nodePoolId: z.string().min(1).max(128).nullable().optional(),
   upgrade: z.object({ templateVersionId: AppEntityIdSchema, versionNumber: z.number().int().positive() }).nullable(),
   rollback: z
     .object({ revisionId: AppEntityIdSchema, revisionNumber: z.number().int().positive(), templateVersionNumber: z.number().int().positive() })

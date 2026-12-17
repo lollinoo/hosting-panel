@@ -28,7 +28,7 @@ const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
 const NODE_ADMIN_GUARDED =
-  /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$)|edge(\/|$)|certificates\/acme(\/|$))/;
+  /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$)|edge(\/|$)|certificates\/acme(\/|$)|ha(\/|$))/;
 const isGuardedPath = (path: string): boolean => GUARDED.test(path) || NODE_ADMIN_GUARDED.test(path);
 // Open on purpose, each one checked in the report: health probes, the panel's name and accent (the sign-in pages show them
 // before anyone signs in), login, the two reset routes, worker enrollment completion, ACME HTTP-01 challenge, dev OIDC (404 when disabled).
@@ -380,6 +380,8 @@ describe("every administrator route refuses a customer before it does anything",
       ["POST", "/v1/edge/dns-failover/:recordId/sync"],
       ["DELETE", "/v1/edge/dns-failover/:recordId"],
       ["GET", "/v1/edge/dns-failover/zone/:clusterId"],
+      ["POST", "/v1/ha/observer-reports"],
+      ["POST", "/v1/ha/nodes/:hostId/evaluate-failover"],
     ]) {
       expect(guarded()).toContainEqual({ method, path });
     }

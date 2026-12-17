@@ -95,6 +95,17 @@ function violatedConstraint(err: unknown): string | null {
   return null;
 }
 
+function isForeignKeyViolation(err: unknown): boolean {
+  for (let current: unknown = err, depth = 0; current && typeof current === "object" && depth < 4; depth += 1) {
+    const e = current as { code?: unknown; cause?: unknown };
+    if (e.code === "23503") {
+      return true;
+    }
+    current = e.cause;
+  }
+  return false;
+}
+
 const md5 = (value: string) => createHash("md5").update(value).digest("hex");
 const newId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, "")}`;
 
@@ -119,6 +130,7 @@ export interface BackupTargetRow {
   /** Reported by the executor on initialise/test; display only, never an input. */
   localRoot: string | null;
   localInitializedAt: Date | null;
+  faultDomainId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -142,6 +154,7 @@ function toTargetRow(row: TargetDbRow, legacyConfig: Record<string, unknown> | n
     lastTestTotalBytes: row.lastTestTotalBytes,
     localRoot: row.localRoot,
     localInitializedAt: row.initializedAt,
+    faultDomainId: row.faultDomainId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -204,6 +217,7 @@ export async function insertS3Target(
     accessKeyId: string;
     secretAccessKey: string;
     customerSelectable: boolean;
+    faultDomainId?: string | null;
     actorId: string | null;
   },
 ): Promise<{ id: string }> {
@@ -231,12 +245,16 @@ export async function insertS3Target(
       s3SecretIvBase64: envelope.ivBase64,
       s3SecretAuthTagBase64: envelope.authTagBase64,
       s3SecretKeyVersion: envelope.keyVersion,
+      ...(input.faultDomainId !== undefined ? { faultDomainId: input.faultDomainId } : {}),
       createdByUserId: input.actorId,
       updatedByUserId: input.actorId,
     });
   } catch (err) {
     if (violatedConstraint(err) === "uq_backup_targets_s3_location") {
       throw new BackupTargetsRepositoryError("ALREADY_EXISTS", "s3_location_taken");
+    }
+    if (isForeignKeyViolation(err)) {
+      throw new BackupTargetsRepositoryError("NOT_FOUND", "fault_domain_not_found");
     }
     throw err;
   }
@@ -246,7 +264,7 @@ export async function insertS3Target(
 /** Inserts the one local target; the root is never an input (the executor answers it). Second live one → VALIDATION_ERROR. */
 export async function insertLocalTarget(
   tx: DatabaseExecutor,
-  input: { name: string; customerSelectable: boolean; actorId: string | null },
+  input: { name: string; customerSelectable: boolean; faultDomainId?: string | null; actorId: string | null },
 ): Promise<{ id: string }> {
   const exists = new BackupTargetsRepositoryError("VALIDATION_ERROR", "local_target_exists");
   const [live] = await tx
@@ -262,11 +280,15 @@ export async function insertLocalTarget(
       kind: "local",
       name: input.name,
       customerSelectable: input.customerSelectable,
+      ...(input.faultDomainId !== undefined ? { faultDomainId: input.faultDomainId } : {}),
       createdByUserId: input.actorId,
       updatedByUserId: input.actorId,
     });
   } catch (err) {
     if (violatedConstraint(err) === "uq_backup_targets_one_local") throw exists;
+    if (isForeignKeyViolation(err)) {
+      throw new BackupTargetsRepositoryError("NOT_FOUND", "fault_domain_not_found");
+    }
     throw err;
   }
   return { id };
@@ -276,6 +298,7 @@ export interface BackupTargetPatch {
   name?: string;
   enabled?: boolean;
   customerSelectable?: boolean;
+  faultDomainId?: string | null;
   /** Non-legacy S3 only; a location (endpoint, bucket, prefix) is never editable: a target id is a repository. */
   region?: string;
   accessKeyId?: string;
@@ -304,6 +327,7 @@ export async function updateBackupTarget(
   if (patch.name !== undefined) set.name = patch.name;
   if (patch.enabled !== undefined) set.enabled = patch.enabled;
   if (patch.customerSelectable !== undefined) set.customerSelectable = patch.customerSelectable;
+  if (patch.faultDomainId !== undefined) set.faultDomainId = patch.faultDomainId;
   if (patch.actorId !== undefined) set.updatedByUserId = patch.actorId;
   if (credentialEdit) {
     set.configJson = {
@@ -327,7 +351,14 @@ export async function updateBackupTarget(
     set.lastTestOutcome = null;
     set.lastTestProblem = null;
   }
-  await tx.update(backupTargets).set(set).where(eq(backupTargets.id, id));
+  try {
+    await tx.update(backupTargets).set(set).where(eq(backupTargets.id, id));
+  } catch (err) {
+    if (isForeignKeyViolation(err)) {
+      throw new BackupTargetsRepositoryError("NOT_FOUND", "fault_domain_not_found");
+    }
+    throw err;
+  }
   return getBackupTargetRow(tx, id);
 }
 

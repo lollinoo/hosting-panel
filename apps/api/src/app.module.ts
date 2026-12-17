@@ -158,6 +158,11 @@ import {
 } from "./dns/edge-dns-failover.service.js";
 import { AcmeChallengeController } from "./controllers/acme-challenge.controller.js";
 import { EdgeTlsDnsController } from "./controllers/edge-tls-dns.controller.js";
+import { HaWorkloadsController } from "./controllers/ha-workloads.controller.js";
+import { ManagedServicesService } from "./ha/managed-services.service.js";
+import { QuorumFailoverService } from "./ha/quorum-failover.service.js";
+import { TenantBackupKeysService } from "./ha/tenant-backup-keys.service.js";
+import { WorkloadHaService } from "./ha/workload-ha.service.js";
 import {
   TLS_VALIDATOR_OPTIONS,
   TlsCertificateValidator,
@@ -248,6 +253,7 @@ export class AppModule {
         NodePoolsController,
         EdgeTlsDnsController,
         AcmeChallengeController,
+        HaWorkloadsController,
       ],
       providers: [
         {
@@ -378,6 +384,10 @@ export class AppModule {
         AppStackTasksService,
         AppStackTaskRuntime,
         AppStackTaskSchedulerService,
+        ManagedServicesService,
+        TenantBackupKeysService,
+        WorkloadHaService,
+        QuorumFailoverService,
         // One per app: site and stack log reads share the panel-wide caps (ADR 0026 limit 27).
         { provide: LogReadGate, useValue: new LogReadGate() },
         {
@@ -415,6 +425,10 @@ export class AppModule {
         AppStackObserverService,
         AppStackTaskRuntime,
         AppStackTaskSchedulerService,
+        ManagedServicesService,
+        TenantBackupKeysService,
+        WorkloadHaService,
+        QuorumFailoverService,
         LogReadGate,
       ],
     };
