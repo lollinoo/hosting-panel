@@ -54,7 +54,7 @@ describe("routing options of an application address over HTTP (ADR-0037)", () =>
 
   afterAll(async () => {
     await h?.close();
-  });
+  }, 30_000);
 
   const base = (c: HarnessCustomer, stackId: string) => `/v1/organizations/${c.orgId}/app-stacks/${stackId}/domains`;
   const host = (label: string) => `${label}-${randomUUID().slice(0, 8)}.example.test`;
