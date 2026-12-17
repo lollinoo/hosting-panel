@@ -50,6 +50,17 @@ const ACME_CA_SERVER_PATTERN = /^https:\/\/[^\s"'`\\]+$/;
 const ACME_STAGING_URL = "https://acme-staging-v02.api.letsencrypt.org/directory";
 const CUSTOM_CA_FILE_NAME = "custom-ca.pem";
 const MAX_SITE_ROUTE_HOSTS = 20;
+const EDGE_ROUTE_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const STRICT_CANONICAL_IPV4_PATTERN =
+  /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/;
+const EDGE_HEALTH_CHECK_PATH_PATTERN = /^\/[A-Za-z0-9._~:@!&()*+,;=%/?-]*$/;
+const EDGE_ACME_UPSTREAM_URL_PATTERN = /^(https?):\/\/([^/:?#\s@]+):([1-9]\d{0,4})$/;
+const DEFAULT_EDGE_HEALTH_CHECK_PATH = "/";
+const DEFAULT_EDGE_HEALTH_CHECK_INTERVAL_SEC = 2;
+const DEFAULT_EDGE_HEALTH_CHECK_TIMEOUT_SEC = 1;
+const MAX_EDGE_HEALTH_CHECK_INTERVAL_SEC = 30;
+const MAX_EDGE_HEALTH_CHECK_TIMEOUT_SEC = 10;
+const EDGE_ACME_CHALLENGE_ROUTER_PRIORITY = 1000;
 
 const SAFE_IDENTIFIER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SAFE_DOMAIN_PATTERN =
@@ -805,6 +816,263 @@ export function scanPersistedAppStackRoutes(yamlContent: string): { routes: AppS
   return { routes, malformed };
 }
 
+export interface EdgeUpstreamTarget {
+  readonly hostId: string;
+  readonly wireguardIp: string;
+  readonly port: number;
+  readonly weight?: number;
+}
+
+export interface EdgeMultiUpstreamRouteInput {
+  readonly routeKey: string;
+  readonly hostnames: readonly string[];
+  readonly upstreams: readonly EdgeUpstreamTarget[];
+  readonly healthCheckPath?: string;
+  readonly healthCheckIntervalSec?: number;
+  readonly healthCheckTimeoutSec?: number;
+  readonly acmeControlPlaneUpstreamUrl?: string | null;
+  readonly forceHttps?: boolean;
+}
+
+function assertEdgeRouteKey(routeKey: string): string {
+  if (typeof routeKey !== "string" || routeKey.includes("..") || !EDGE_ROUTE_KEY_PATTERN.test(routeKey)) {
+    throw new ExecutorCodedError("Unsafe or invalid edge routeKey", "HOST_POLICY_DENIED");
+  }
+  return routeKey;
+}
+
+function isPrivateWireguardIpv4(ip: string): boolean {
+  if (typeof ip !== "string" || !STRICT_CANONICAL_IPV4_PATTERN.test(ip) || !isIPv4(ip)) {
+    return false;
+  }
+  const parts = ip.split(".").map(Number);
+  const o1 = parts[0]!;
+  const o2 = parts[1]!;
+  // RFC 1918 (10/8, 172.16/12, 192.168/16) and RFC 6598 CGNAT (100.64/10) only.
+  if (o1 === 10) return true;
+  if (o1 === 172 && o2 >= 16 && o2 <= 31) return true;
+  if (o1 === 192 && o2 === 168) return true;
+  if (o1 === 100 && o2 >= 64 && o2 <= 127) return true;
+  return false;
+}
+
+function assertPrivateWireguardIpv4(ip: string, what: string): string {
+  if (!isPrivateWireguardIpv4(ip)) {
+    throw new ExecutorCodedError(
+      `${what} must be a private RFC1918 or CGNAT WireGuard IPv4 address`,
+      "HOST_POLICY_DENIED",
+    );
+  }
+  return ip;
+}
+
+function assertEdgeHostname(raw: string): string {
+  if (typeof raw !== "string" || raw !== raw.trim()) {
+    throw new ExecutorCodedError("Unsafe or invalid edge ingress hostname", "HOST_POLICY_DENIED");
+  }
+  const normalized = normalizeSiteDomain(raw);
+  if (normalized === null || normalized !== raw.toLowerCase()) {
+    throw new ExecutorCodedError("Unsafe or invalid edge ingress hostname", "HOST_POLICY_DENIED");
+  }
+  return normalized;
+}
+
+function assertEdgeHealthCheckPath(rawPath: string | undefined): string {
+  if (rawPath === undefined) {
+    return DEFAULT_EDGE_HEALTH_CHECK_PATH;
+  }
+  if (
+    typeof rawPath !== "string" ||
+    rawPath.length === 0 ||
+    rawPath.length > 512 ||
+    rawPath.includes("..") ||
+    !EDGE_HEALTH_CHECK_PATH_PATTERN.test(rawPath)
+  ) {
+    throw new ExecutorCodedError("Unsafe or invalid edge health check path", "HOST_POLICY_DENIED");
+  }
+  return rawPath;
+}
+
+function assertEdgeAcmeUpstreamUrl(rawUrl: string | null | undefined): string | null {
+  if (rawUrl === undefined || rawUrl === null) {
+    return null;
+  }
+  if (typeof rawUrl !== "string") {
+    throw new ExecutorCodedError("Unsafe or invalid ACME control plane upstream URL", "HOST_POLICY_DENIED");
+  }
+  const match = EDGE_ACME_UPSTREAM_URL_PATTERN.exec(rawUrl);
+  if (!match) {
+    throw new ExecutorCodedError(
+      "ACME control plane upstream URL must be http(s)://<private-ip>:<port>",
+      "HOST_POLICY_DENIED",
+    );
+  }
+  const scheme = match[1]!;
+  const ip = assertPrivateWireguardIpv4(match[2]!, "ACME control plane upstream host");
+  const port = Number(match[3]!);
+  assertValidPort(port, "ACME control plane upstream port");
+  return `${scheme}://${ip}:${String(port)}`;
+}
+
+/**
+ * Generates Traefik v3 dynamic configuration for an Edge Node (ADR-0050 / ADR-0051):
+ * multi-upstream WireGuard load balancing with <5s health checks, static TLS (`tls: {}`, no local ACME resolver),
+ * optional HTTPS redirect, and optional high-priority ACME HTTP-01 challenge proxy to the Control Plane.
+ */
+export function buildEdgeMultiUpstreamTraefikYaml(input: EdgeMultiUpstreamRouteInput): string {
+  const routeKey = assertEdgeRouteKey(input.routeKey);
+  if (!Array.isArray(input.hostnames) || input.hostnames.length === 0) {
+    throw new ExecutorCodedError("Edge route requires at least one hostname", "VALIDATION_ERROR");
+  }
+  const hostnames = input.hostnames.map(assertEdgeHostname);
+  if (new Set(hostnames).size !== hostnames.length) {
+    throw new ExecutorCodedError("Duplicate hostname in edge route", "VALIDATION_ERROR");
+  }
+  hostnames.sort();
+
+  if (!Array.isArray(input.upstreams) || input.upstreams.length === 0) {
+    throw new ExecutorCodedError("Edge route requires at least one upstream target", "VALIDATION_ERROR");
+  }
+  const seenEndpoints = new Set<string>();
+  const upstreams = input.upstreams.map((upstream) => {
+    const hostId = assertSafeIdentifier(upstream.hostId, "upstream.hostId");
+    const wireguardIp = assertPrivateWireguardIpv4(upstream.wireguardIp, "Upstream wireguardIp");
+    assertValidPort(upstream.port, "Upstream port");
+    if (upstream.weight !== undefined) {
+      if (!Number.isInteger(upstream.weight) || upstream.weight < 1 || upstream.weight > 65535) {
+        throw new ExecutorCodedError("Upstream weight must be an integer between 1 and 65535", "VALIDATION_ERROR");
+      }
+    }
+    const endpointKey = `${wireguardIp}:${String(upstream.port)}`;
+    if (seenEndpoints.has(endpointKey)) {
+      throw new ExecutorCodedError("Duplicate upstream endpoint in edge route", "VALIDATION_ERROR");
+    }
+    seenEndpoints.add(endpointKey);
+    return {
+      hostId,
+      wireguardIp,
+      port: upstream.port,
+      ...(upstream.weight !== undefined ? { weight: upstream.weight } : {}),
+    };
+  });
+  upstreams.sort(
+    (a, b) =>
+      a.hostId.localeCompare(b.hostId) ||
+      a.wireguardIp.localeCompare(b.wireguardIp) ||
+      a.port - b.port,
+  );
+
+  const healthCheckPath = assertEdgeHealthCheckPath(input.healthCheckPath);
+  const intervalSec = input.healthCheckIntervalSec ?? DEFAULT_EDGE_HEALTH_CHECK_INTERVAL_SEC;
+  if (!Number.isInteger(intervalSec) || intervalSec < 1 || intervalSec > MAX_EDGE_HEALTH_CHECK_INTERVAL_SEC) {
+    throw new ExecutorCodedError(
+      `healthCheckIntervalSec must be an integer between 1 and ${String(MAX_EDGE_HEALTH_CHECK_INTERVAL_SEC)}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  const timeoutSec = input.healthCheckTimeoutSec ?? DEFAULT_EDGE_HEALTH_CHECK_TIMEOUT_SEC;
+  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > MAX_EDGE_HEALTH_CHECK_TIMEOUT_SEC) {
+    throw new ExecutorCodedError(
+      `healthCheckTimeoutSec must be an integer between 1 and ${String(MAX_EDGE_HEALTH_CHECK_TIMEOUT_SEC)}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  if (timeoutSec > intervalSec) {
+    throw new ExecutorCodedError(
+      "healthCheckTimeoutSec must be less than or equal to healthCheckIntervalSec",
+      "VALIDATION_ERROR",
+    );
+  }
+  if (input.forceHttps !== undefined && typeof input.forceHttps !== "boolean") {
+    throw new ExecutorCodedError("forceHttps must be a boolean", "VALIDATION_ERROR");
+  }
+
+  const acmeUpstreamUrl = assertEdgeAcmeUpstreamUrl(input.acmeControlPlaneUpstreamUrl);
+  const forceHttps = input.forceHttps !== false;
+
+  const serviceName = `edge_${routeKey}`;
+  const httpRouterName = `edge_${routeKey}_http`;
+  const httpsRouterName = `edge_${routeKey}_https`;
+  const redirectMiddlewareName = `edge_${routeKey}_https_redirect`;
+  const acmeName = `edge_${routeKey}_acme`;
+
+  const hostRule = hostnames.map((h) => `Host(\`${h}\`)`).join(" || ");
+  const acmeHostExpr = hostnames.length > 1 ? `(${hostRule})` : hostRule;
+  const acmeRule = `${acmeHostExpr} && PathPrefix(\`/.well-known/acme-challenge/\`)`;
+
+  const routers: string[] = [];
+  if (acmeUpstreamUrl !== null) {
+    routers.push(
+      `    ${acmeName}:`,
+      "      entryPoints:",
+      '        - "web"',
+      `      priority: ${String(EDGE_ACME_CHALLENGE_ROUTER_PRIORITY)}`,
+      `      rule: "${acmeRule}"`,
+      `      service: "${acmeName}"`,
+    );
+  }
+  routers.push(
+    `    ${httpRouterName}:`,
+    "      entryPoints:",
+    '        - "web"',
+    `      rule: "${hostRule}"`,
+    `      service: "${serviceName}"`,
+    ...(forceHttps ? ["      middlewares:", `        - "${redirectMiddlewareName}"`] : []),
+    `    ${httpsRouterName}:`,
+    "      entryPoints:",
+    '        - "websecure"',
+    `      rule: "${hostRule}"`,
+    `      service: "${serviceName}"`,
+    "      tls: {}",
+  );
+
+  const middlewares: string[] = forceHttps
+    ? [
+        `    ${redirectMiddlewareName}:`,
+        "      redirectScheme:",
+        "        scheme: https",
+        "        permanent: true",
+      ]
+    : [];
+
+  const serverLines = upstreams.flatMap((upstream) => [
+    `          - url: "http://${upstream.wireguardIp}:${String(upstream.port)}"`,
+    ...(upstream.weight !== undefined ? [`            weight: ${String(upstream.weight)}`] : []),
+  ]);
+
+  const services: string[] = [
+    `    ${serviceName}:`,
+    "      loadBalancer:",
+    "        passHostHeader: true",
+    "        servers:",
+    ...serverLines,
+    "        healthCheck:",
+    `          path: "${healthCheckPath}"`,
+    `          interval: "${String(intervalSec)}s"`,
+    `          timeout: "${String(timeoutSec)}s"`,
+  ];
+  if (acmeUpstreamUrl !== null) {
+    services.push(
+      `    ${acmeName}:`,
+      "      loadBalancer:",
+      "        passHostHeader: true",
+      "        servers:",
+      `          - url: "${acmeUpstreamUrl}"`,
+    );
+  }
+
+  return [
+    `# Managed by hp-docker-executor for edge route ${routeKey} — DO NOT EDIT`,
+    "http:",
+    "  routers:",
+    ...routers,
+    ...(middlewares.length > 0 ? ["  middlewares:", ...middlewares] : []),
+    "  services:",
+    ...services,
+    "",
+  ].join("\n");
+}
+
 /** The routes of the file; a line that does not parse is skipped. */
 export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppStackRouteEntry[] {
   return scanPersistedAppStackRoutes(yamlContent).routes;
@@ -1439,7 +1707,7 @@ export class TraefikIngressFileManager {
     await this.loadDnsProviderState();
     const yaml = buildAppStackDynamicTraefikYaml(stackId, routes, this.routeOptions);
     if (yaml === "") {
-      return { changed: await this.removeAppStackFile(filePath), hostnames: [] };
+      return { changed: await this.removeDynamicFile(filePath), hostnames: [] };
     }
     const hostnames = routes.flatMap((route) => route.hosts.map((h) => h.hostname)).sort();
     // An unchanged file is not renamed: every rename reloads Traefik.
@@ -1452,10 +1720,42 @@ export class TraefikIngressFileManager {
 
   /** True when a file existed. */
   public removeAppStackRoutes(stackId: string): Promise<boolean> {
-    return this.inSiteFileLine(() => this.removeAppStackFile(this.getAppStackDynamicFilePath(stackId)));
+    return this.inSiteFileLine(() => this.removeDynamicFile(this.getAppStackDynamicFilePath(stackId)));
   }
 
-  private async removeAppStackFile(filePath: string): Promise<boolean> {
+  public getEdgeDynamicFilePath(routeKey: string): string {
+    assertEdgeRouteKey(routeKey);
+    return assertContainedPath(this.dynamicDirPath, path.join(this.dynamicDirPath, `edge_${routeKey}.yml`));
+  }
+
+  /** Atomically writes edge_<routeKey>.yml under the dynamic-config serialization lock; skips identical bytes. */
+  public writeEdgeMultiUpstreamRoutes(
+    routeKey: string,
+    yaml: string,
+  ): Promise<{ readonly changed: boolean }> {
+    return this.inSiteFileLine(async () => {
+      const filePath = this.getEdgeDynamicFilePath(routeKey);
+      if (typeof yaml !== "string" || yaml.trim().length === 0 || yaml.includes("\0")) {
+        throw new ExecutorCodedError("Edge route YAML must be a non-empty string", "VALIDATION_ERROR");
+      }
+      const existingStat = await lstat(filePath).catch(() => null);
+      if (existingStat !== null && !existingStat.isFile()) {
+        throw new ExecutorCodedError("Edge route path is not a regular file", "HOST_POLICY_DENIED");
+      }
+      if (existingStat !== null && (await readFile(filePath).catch(() => null))?.equals(Buffer.from(yaml))) {
+        return { changed: false };
+      }
+      await writeFileAtomically(filePath, yaml, 0o644);
+      return { changed: true };
+    });
+  }
+
+  /** True when an edge_<routeKey>.yml file existed. */
+  public removeEdgeMultiUpstreamRoutes(routeKey: string): Promise<boolean> {
+    return this.inSiteFileLine(() => this.removeDynamicFile(this.getEdgeDynamicFilePath(routeKey)));
+  }
+
+  private async removeDynamicFile(filePath: string): Promise<boolean> {
     const existed = (await lstat(filePath).catch(() => null)) !== null;
     await rm(filePath, { force: true });
     return existed;
