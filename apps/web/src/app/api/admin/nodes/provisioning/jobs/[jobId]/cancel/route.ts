@@ -1,6 +1,6 @@
 import { validatePathSegments } from "@/lib/bff-guard";
 import { forwardToUpstream } from "@/lib/bff-proxy";
-import { emptyBody } from "@/lib/bff-response";
+import { emptyBody } from "@/lib/bff-body";
 
 export async function POST(
   req: Request,
