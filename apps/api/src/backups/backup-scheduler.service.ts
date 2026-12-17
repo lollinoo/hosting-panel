@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { PLATFORM_OPS_ORG_ID, isBackupAvailable } from "@hosting-panel/contracts";
 import {
   ACTIVE_OPERATION_LOCK_STATUSES,
@@ -27,6 +27,11 @@ import {
 } from "@hosting-panel/database";
 import { enqueueAppStackPrune, listAppStackPruneCandidates } from "../app-stacks/app-stack-backup-retention.js";
 import { AppStackNightlyBackupsService } from "../app-stacks/app-stack-nightly-backups.service.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { BACKUP_OPERATION_KINDS, OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -73,6 +78,7 @@ export class BackupSchedulerService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Inject(AppStackNightlyBackupsService) private readonly applicationNights: AppStackNightlyBackupsService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   /** Starts the polling timer when configured with a positive interval. */
@@ -83,11 +89,17 @@ export class BackupSchedulerService {
       return;
     }
 
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     const run = (): void => {
       if (this.#stopped || this.#running || this.#inFlightTicks > 0) {
         return;
       }
-      this.#running = this.tick()
+      this.#running = runWithLeaderIfEnabled(
+        this.leader,
+        "loop:backup-scheduler",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.tick()),
+      )
         .catch((err: unknown) => {
           if (this.#stopped) {
             return;

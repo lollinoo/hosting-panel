@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   NOTIFICATION_GIVE_UP_AFTER_MS,
   NOTIFICATION_GROUP_OF,
@@ -37,6 +37,11 @@ import {
   type NotificationChannelRecord,
 } from "@hosting-panel/database";
 import { AdminHealthService, type AlertObservation } from "../health/admin-health.service.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { NotificationSenderService, notificationAudienceOf } from "./notification-sender.service.js";
 
@@ -69,11 +74,21 @@ export class NotificationDispatchService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(NotificationSenderService) private readonly sender: NotificationSenderService,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public startBackgroundLoop(intervalMs: number | null): void {
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
-    this.#timer = setInterval(() => void this.tick(), intervalMs);
+    const ttlMs = loopLeaseTtlMs(intervalMs);
+    this.#timer = setInterval(() => {
+      if (this.#stopped) return;
+      void runWithLeaderIfEnabled(
+        this.leader,
+        "loop:notifications",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.tick()),
+      ).catch(() => undefined);
+    }, intervalMs);
     this.#timer.unref();
   }
 

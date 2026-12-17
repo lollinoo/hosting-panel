@@ -49,6 +49,11 @@ import { isStackExecutor, type CertificateStatusReport, type DockerExecutorPort 
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import {
+  ControlPlaneLeaderService,
+  loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
+} from "../runtime/control-plane-leader.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import type { DnsLookup } from "../sites/dns-check.js";
 import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap } from "../sites/domain-policy.js";
@@ -143,13 +148,21 @@ export class AppStackObserverService {
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(AppStackLinksApplier) private readonly links: AppStackLinksApplier | null = null,
     @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions | null = null,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {}
 
   public startBackgroundLoop(): void {
     const intervalMs = this.config.domainReconcileIntervalMs;
     if (this.#stopped || this.#timer || !intervalMs || intervalMs <= 0) return;
+    const ttlMs = loopLeaseTtlMs(intervalMs);
     this.#timer = setInterval(() => {
-      if (!this.#stopped) void this.reconcileOnce().catch(() => undefined);
+      if (this.#stopped) return;
+      void runWithLeaderIfEnabled(
+        this.leader,
+        "loop:app-stack-observer",
+        ttlMs,
+        () => (this.#stopped ? undefined : this.reconcileOnce()),
+      ).catch(() => undefined);
     }, intervalMs);
     this.#timer.unref();
   }

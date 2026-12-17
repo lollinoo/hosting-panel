@@ -907,6 +907,7 @@ export interface EnqueueOperationInput {
   readonly resourceType: OperationResourceType;
   readonly resourceId: string;
   readonly requestedByUserId?: string;
+  readonly targetHostId?: string | null;
   readonly idempotencyKey?: string;
   /** sha256 hex of the canonical request: a replay of the key with another hash is an IDEMPOTENCY_CONFLICT. */
   readonly requestHash?: string;
@@ -1019,6 +1020,7 @@ export async function enqueueOperationTransactional(
           resourceType: input.resourceType,
           resourceId: input.resourceId,
           requestedByUserId: input.requestedByUserId ?? null,
+          targetHostId: input.targetHostId ?? null,
           idempotencyKey: input.idempotencyKey ?? null,
           requestHash: input.requestHash ?? null,
           lockKey: input.lockKey ?? null,
@@ -1073,6 +1075,7 @@ export async function enqueueOperationTransactional(
         aggregateType: input.resourceType,
         aggregateId: input.resourceId,
         payload: outboxPayload,
+        targetHostId: input.targetHostId ?? null,
       })
       .returning();
 
