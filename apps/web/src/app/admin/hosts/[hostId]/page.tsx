@@ -25,6 +25,7 @@ import {
   fetchServerHostTelemetry,
 } from "@/lib/server-api";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
+import { SharedReadinessPanel } from "@/components/admin/shared-readiness-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
 import { Facts, type Fact } from "@/components/ui/facts";
@@ -408,6 +409,13 @@ export default async function AdminHostDetailPage({
               ))}
             </div>
           )}
+
+          <SharedReadinessPanel
+            hostId={host.id}
+            initialNodePoolId={host.nodePoolId}
+            initialReport={host.sharedReadiness}
+            initialCheckedAt={host.sharedReadinessCheckedAt}
+          />
 
           <HostDetailActions hostId={host.id} csrfToken={session?.csrfToken} />
         </TabsContent>

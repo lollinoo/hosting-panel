@@ -15,12 +15,14 @@ import {
   faultDomains,
   hosts,
   nodeEnrollments,
+  nodePools,
   platformInstallations,
 } from "./schema.js";
 
 export const DEFAULT_CLUSTER_ID = "cluster_default";
 export const DEFAULT_FAULT_DOMAIN_ID = "fd_default";
 export const DEFAULT_CLUSTER_WIREGUARD_CIDR = "10.200.0.0/16";
+const DEFAULT_NODE_POOL_ID = "pool_default";
 const DEFAULT_INSTALLATION_ID = "inst_local_01";
 
 const VALID_NODE_ROLE_SET: ReadonlySet<string> = new Set(NODE_ROLES);
@@ -630,6 +632,28 @@ export async function consumeNodeEnrollmentTransactional(
       }
     }
 
+    const [existingDefaultPool] = await tx
+      .select({ id: nodePools.id })
+      .from(nodePools)
+      .where(eq(nodePools.id, DEFAULT_NODE_POOL_ID))
+      .limit(1);
+    if (!existingDefaultPool) {
+      await ensureDefaultClusterAndFaultDomain(tx);
+      await tx
+        .insert(nodePools)
+        .values({
+          id: DEFAULT_NODE_POOL_ID,
+          clusterId: DEFAULT_CLUSTER_ID,
+          name: "Default Dedicated Pool",
+          slug: "default",
+          isolationPolicy: "dedicated",
+          dedicatedOrganizationId: null,
+          allowCustomCompose: false,
+          status: "active",
+        })
+        .onConflictDoNothing();
+    }
+
     const hostId = generatePrefixedId("hst");
     let createdHost: typeof hosts.$inferSelect | undefined;
     try {
@@ -652,6 +676,7 @@ export async function consumeNodeEnrollmentTransactional(
           metadata: {},
           clusterId: clusterRow.id,
           faultDomainId: faultDomainRow.id,
+          nodePoolId: DEFAULT_NODE_POOL_ID,
           nodeRoles: [...enrollment.intendedRoles],
           transportMode: "remote-outbound",
           wireguardPublicKey: input.wireguardPublicKey,

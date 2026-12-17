@@ -68,6 +68,7 @@ import type {
   ClusterDto,
   FaultDomainDto,
   NodeEnrollmentDto,
+  NodePoolDto,
 } from "@hosting-panel/contracts";
 
 export interface HostTelemetryOverviewDto {
@@ -191,6 +192,14 @@ export async function fetchServerNodeEnrollmentsResult(): Promise<ServerResult<N
 
 export async function fetchServerNodeEnrollments(): Promise<NodeEnrollmentDto[] | null> {
   return orNull(await fetchServerNodeEnrollmentsResult());
+}
+
+export async function fetchServerNodePoolsResult(): Promise<ServerResult<NodePoolDto[]>> {
+  return serverGet<NodePoolDto[]>("v1/node-pools");
+}
+
+export async function fetchServerNodePools(): Promise<NodePoolDto[]> {
+  return orEmpty(await fetchServerNodePoolsResult());
 }
 
 /** null = the read failed: an empty list is a list that was read and has no allocation. */

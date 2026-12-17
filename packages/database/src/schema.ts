@@ -58,6 +58,7 @@ import type {
   HostStatus,
   HostingMode,
   NodeEnrollmentStatus,
+  NodePoolStatus,
   NodeRole,
   NodeTransportMode,
   NotificationChannelKind,
@@ -73,9 +74,12 @@ import type {
   OrganizationStatus,
   PermissionKey,
   PhpVersion,
+  PoolAllocationStatus,
+  PoolIsolationPolicy,
   PresetRoleName,
   QuotaReservationStatus,
   ServiceDesiredStatus,
+  SharedReadinessReport,
   SiteHostRoute,
   SiteStatus,
   SiteTemplateParameterEntry,
@@ -121,6 +125,74 @@ export const faultDomains = pgTable(
   (t) => [unique("uq_fault_domains_cluster_slug").on(t.clusterId, t.slug)],
 );
 
+export const organizations = pgTable(
+  "organizations",
+  {
+    id: text("id").primaryKey(),
+    platformInstallationId: text("platform_installation_id")
+      .notNull()
+      .references(() => platformInstallations.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull().unique(),
+    status: text("status").$type<OrganizationStatus>().notNull().default("active"),
+    maxSites: integer("max_sites"),
+    maxAppStacks: integer("max_app_stacks"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // 0035: set when an administrator removes the customer; the row stays so the audit rows that name it keep it. NULL = live.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [index("idx_organizations_slug").on(t.slug)],
+);
+
+export const nodePools = pgTable(
+  "node_pools",
+  {
+    id: text("id").primaryKey(),
+    clusterId: text("cluster_id")
+      .notNull()
+      .references(() => clusters.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    isolationPolicy: text("isolation_policy").$type<PoolIsolationPolicy>().notNull().default("dedicated"),
+    dedicatedOrganizationId: text("dedicated_organization_id").references(() => organizations.id, {
+      onDelete: "set null",
+    }),
+    allowCustomCompose: boolean("allow_custom_compose").notNull().default(false),
+    status: text("status").$type<NodePoolStatus>().notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_node_pools_cluster_slug").on(t.clusterId, t.slug)],
+);
+
+export const poolAllocations = pgTable(
+  "pool_allocations",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    nodePoolId: text("node_pool_id")
+      .notNull()
+      .references(() => nodePools.id, { onDelete: "cascade" }),
+    status: text("status").$type<PoolAllocationStatus>().notNull().default("active"),
+    maxWorkloads: integer("max_workloads").notNull().default(10),
+    maxReplicas: integer("max_replicas").notNull().default(20),
+    maxCpuMilli: integer("max_cpu_milli").notNull().default(4000),
+    maxMemoryBytes: bigint("max_memory_bytes", { mode: "number" }).notNull().default(4294967296),
+    maxStorageBytes: bigint("max_storage_bytes", { mode: "number" }).notNull().default(53687091200),
+    usedWorkloads: integer("used_workloads").notNull().default(0),
+    usedReplicas: integer("used_replicas").notNull().default(0),
+    usedCpuMilli: integer("used_cpu_milli").notNull().default(0),
+    usedMemoryBytes: bigint("used_memory_bytes", { mode: "number" }).notNull().default(0),
+    usedStorageBytes: bigint("used_storage_bytes", { mode: "number" }).notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_pool_allocations_org_pool").on(t.organizationId, t.nodePoolId)],
+);
+
 export const hosts = pgTable(
   "hosts",
   {
@@ -156,35 +228,21 @@ export const hosts = pgTable(
       .default("enrolled"),
     fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
     lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
+    nodePoolId: text("node_pool_id").references(() => nodePools.id, { onDelete: "set null" }),
+    sharedReadinessSnapshot: jsonb("shared_readiness_snapshot").$type<SharedReadinessReport | null>(),
+    sharedReadinessCheckedAt: timestamp("shared_readiness_checked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index("idx_hosts_status_mode").on(t.status, t.hostingMode),
+    index("idx_hosts_node_pool_id")
+      .on(t.nodePoolId)
+      .where(sql`${t.nodePoolId} IS NOT NULL`),
     uniqueIndex("uq_hosts_cluster_wireguard_ip")
       .on(t.clusterId, t.wireguardIp)
       .where(sql`${t.wireguardIp} IS NOT NULL`),
   ],
-);
-
-export const organizations = pgTable(
-  "organizations",
-  {
-    id: text("id").primaryKey(),
-    platformInstallationId: text("platform_installation_id")
-      .notNull()
-      .references(() => platformInstallations.id, { onDelete: "restrict" }),
-    name: text("name").notNull(),
-    slug: text("slug").notNull().unique(),
-    status: text("status").$type<OrganizationStatus>().notNull().default("active"),
-    maxSites: integer("max_sites"),
-    maxAppStacks: integer("max_app_stacks"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-    // 0035: set when an administrator removes the customer; the row stays so the audit rows that name it keep it. NULL = live.
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
-  },
-  (t) => [index("idx_organizations_slug").on(t.slug)],
 );
 
 export const users = pgTable("users", {

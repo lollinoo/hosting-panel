@@ -8,8 +8,10 @@ export {
   HostMaintenanceIpcRequestSchema,
   HostSecurityIpcRequestSchema,
   HostTelemetryWireSchema,
+  SharedReadinessReportWireSchema,
   type HostAgentHealthResponse,
   type HostMaintenanceIpcRequest,
   type HostSecurityIpcRequest,
   type HostTelemetryWire,
+  type SharedReadinessReportWire,
 } from "@hosting-panel/contracts";

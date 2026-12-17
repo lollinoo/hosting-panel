@@ -1052,6 +1052,38 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/hosts/{hostId}/shared-readiness:
+    get:
+      tags: [Hosts]
+      operationId: getHostSharedReadiness
+      summary: Probe host shared-readiness gates and persist snapshot (host.read)
+      parameters:
+        - $ref: "#/components/parameters/HostIdParam"
+      responses:
+        "200":
+          description: Latest 5-gate shared-readiness report persisted on host
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SharedReadinessReport"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/hosts/{hostId}/mode:
     patch:
       tags: [Hosts]
@@ -11928,6 +11960,210 @@ paths:
         "409":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/node-pools:
+    get:
+      tags: [Nodes]
+      summary: List node pools with node and shared-readiness counts
+      operationId: listNodePools
+      parameters:
+        - in: query
+          name: clusterId
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Paginated node pool list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, page]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodePoolDto"
+                  meta:
+                    $ref: "#/components/schemas/ReadMeta"
+                  page:
+                    $ref: "#/components/schemas/CursorPage"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Nodes]
+      summary: Create a dedicated or shared node pool
+      operationId: createNodePool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNodePoolRequest"
+      responses:
+        "201":
+          description: Node pool created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NodePoolDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/node-pools/{poolId}/nodes:
+    post:
+      tags: [Nodes]
+      summary: Assign a host node to a node pool after probing readiness and admission policy
+      operationId: assignNodeToPool
+      parameters:
+        - $ref: "#/components/parameters/PoolIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hostId]
+              properties:
+                hostId:
+                  type: string
+      responses:
+        "200":
+          description: Host admitted and assigned to node pool
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/HostDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Shared-readiness gate failed (`SHARED_MODE_GATED`) or dedicated pool occupied (`DEDICATED_HOST_OCCUPIED`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/node-pools/{poolId}/allocations:
+    get:
+      tags: [Nodes]
+      summary: List tenant pool allocations for a node pool
+      operationId: listPoolAllocations
+      parameters:
+        - $ref: "#/components/parameters/PoolIdParam"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Paginated pool allocations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, page]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PoolAllocationDto"
+                  meta:
+                    $ref: "#/components/schemas/ReadMeta"
+                  page:
+                    $ref: "#/components/schemas/CursorPage"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Nodes]
+      summary: Create a tenant pool allocation in a node pool
+      operationId: createPoolAllocation
+      parameters:
+        - $ref: "#/components/parameters/PoolIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePoolAllocationRequest"
+      responses:
+        "201":
+          description: Pool allocation created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PoolAllocationDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/node-pools/{poolId}/schedule-preview:
+    post:
+      tags: [Nodes]
+      summary: Preview replica placement across eligible nodes in a node pool
+      operationId: previewNodePoolSchedule
+      parameters:
+        - $ref: "#/components/parameters/PoolIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SchedulePreviewRequest"
+      responses:
+        "200":
+          description: Dry-run scheduling result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SchedulePreviewResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/fault-domains:
     get:
       tags: [Nodes]
@@ -12211,6 +12447,12 @@ components:
     HostIdParam:
       in: path
       name: hostId
+      required: true
+      schema:
+        type: string
+    PoolIdParam:
+      in: path
+      name: poolId
       required: true
       schema:
         type: string
@@ -12928,6 +13170,17 @@ components:
           type: integer
         tunnelConnected:
           type: boolean
+        nodePoolId:
+          type: string
+          nullable: true
+        sharedReadiness:
+          allOf:
+            - $ref: "#/components/schemas/SharedReadinessReport"
+          nullable: true
+        sharedReadinessCheckedAt:
+          type: string
+          format: date-time
+          nullable: true
 
     UpdateHostModeInput:
       type: object
@@ -20870,3 +21123,252 @@ components:
             type: string
         bodyBase64:
           type: string
+
+    SharedReadinessReport:
+      type: object
+      required: [ready, checkedAt, diskQuotaBackend, gates]
+      properties:
+        ready:
+          type: boolean
+        checkedAt:
+          type: string
+          format: date-time
+        diskQuotaBackend:
+          type: string
+          enum: [xfs-pquota, zfs-refquota, none]
+        gates:
+          type: object
+          required: [diskQuota, cgroupV2, usernsAndHardening, isolatedNetworks, catalogOnlyPolicy]
+          properties:
+            diskQuota:
+              type: object
+              required: [passed, detail]
+              properties:
+                passed:
+                  type: boolean
+                detail:
+                  type: string
+                remediation:
+                  type: string
+            cgroupV2:
+              type: object
+              required: [passed, detail]
+              properties:
+                passed:
+                  type: boolean
+                detail:
+                  type: string
+                remediation:
+                  type: string
+            usernsAndHardening:
+              type: object
+              required: [passed, detail]
+              properties:
+                passed:
+                  type: boolean
+                detail:
+                  type: string
+                remediation:
+                  type: string
+            isolatedNetworks:
+              type: object
+              required: [passed, detail]
+              properties:
+                passed:
+                  type: boolean
+                detail:
+                  type: string
+                remediation:
+                  type: string
+            catalogOnlyPolicy:
+              type: object
+              required: [passed, detail]
+              properties:
+                passed:
+                  type: boolean
+                detail:
+                  type: string
+                remediation:
+                  type: string
+
+    NodePoolDto:
+      type: object
+      required: [id, clusterId, name, slug, isolationPolicy, dedicatedOrganizationId, allowCustomCompose, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        clusterId:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        isolationPolicy:
+          type: string
+          enum: [dedicated, shared]
+        dedicatedOrganizationId:
+          type: string
+          nullable: true
+        allowCustomCompose:
+          type: boolean
+        status:
+          type: string
+          enum: [active, draining, disabled]
+        nodeCount:
+          type: integer
+          minimum: 0
+        sharedReadyNodeCount:
+          type: integer
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateNodePoolRequest:
+      type: object
+      required: [clusterId, name, slug, isolationPolicy]
+      properties:
+        clusterId:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        isolationPolicy:
+          type: string
+          enum: [dedicated, shared]
+        dedicatedOrganizationId:
+          type: string
+          nullable: true
+        allowCustomCompose:
+          type: boolean
+
+    PoolAllocationDto:
+      type: object
+      required: [id, organizationId, nodePoolId, status, maxWorkloads, maxReplicas, maxCpuMilli, maxMemoryBytes, maxStorageBytes, usedWorkloads, usedReplicas, usedCpuMilli, usedMemoryBytes, usedStorageBytes, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        organizationId:
+          type: string
+        nodePoolId:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, released]
+        maxWorkloads:
+          type: integer
+          minimum: 0
+        maxReplicas:
+          type: integer
+          minimum: 0
+        maxCpuMilli:
+          type: integer
+          minimum: 0
+        maxMemoryBytes:
+          type: integer
+          minimum: 0
+        maxStorageBytes:
+          type: integer
+          minimum: 0
+        usedWorkloads:
+          type: integer
+          minimum: 0
+        usedReplicas:
+          type: integer
+          minimum: 0
+        usedCpuMilli:
+          type: integer
+          minimum: 0
+        usedMemoryBytes:
+          type: integer
+          minimum: 0
+        usedStorageBytes:
+          type: integer
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreatePoolAllocationRequest:
+      type: object
+      required: [organizationId, maxWorkloads, maxReplicas, maxCpuMilli, maxMemoryBytes, maxStorageBytes]
+      properties:
+        organizationId:
+          type: string
+        maxWorkloads:
+          type: integer
+          minimum: 0
+        maxReplicas:
+          type: integer
+          minimum: 0
+        maxCpuMilli:
+          type: integer
+          minimum: 0
+        maxMemoryBytes:
+          type: integer
+          minimum: 0
+        maxStorageBytes:
+          type: integer
+          minimum: 0
+
+    SchedulePreviewRequest:
+      type: object
+      required: [replicas, perReplicaCpuMilli, perReplicaMemoryBytes, perReplicaStorageBytes]
+      properties:
+        replicas:
+          type: integer
+          minimum: 1
+          maximum: 32
+        perReplicaCpuMilli:
+          type: integer
+          minimum: 1
+        perReplicaMemoryBytes:
+          type: integer
+          minimum: 1
+        perReplicaStorageBytes:
+          type: integer
+          minimum: 0
+        requireDistinctFaultDomains:
+          type: boolean
+        requireDistinctNodes:
+          type: boolean
+
+    SchedulePreviewResponse:
+      type: object
+      required: [scheduled, placements, distinctFaultDomains, distinctNodes]
+      properties:
+        scheduled:
+          type: boolean
+        placements:
+          type: array
+          items:
+            type: object
+            required: [replicaIndex, hostId, faultDomainId]
+            properties:
+              replicaIndex:
+                type: integer
+                minimum: 0
+              hostId:
+                type: string
+              faultDomainId:
+                type: string
+                nullable: true
+        distinctFaultDomains:
+          type: integer
+          minimum: 0
+        distinctNodes:
+          type: integer
+          minimum: 0
+        errorCode:
+          type: string
+          nullable: true
+        reason:
+          type: string
+          nullable: true

@@ -542,14 +542,16 @@ describe("the services tab", () => {
       const t = m.admin.host;
       const out = await tab("boundaries", m);
       const found = sections(out);
-      // The two services, then the three panels of the actions.
-      expect(found.length).toBe(5);
+      // The two services, shared readiness diagnostics, then the three panels of the actions.
+      expect(found.length).toBe(6);
       // The two services side by side at the recipe's grid gap, 20 px.
       expect(out).toContain('<div class="grid gap-5 md:grid-cols-2">');
       expect(found[0]).toContain(`>${t.executorTitle}</h2>`);
       expect(found[0]).toContain(t.executorBody);
       expect(found[1]).toContain(`>${t.agentTitle}</h2>`);
       expect(found[1]).toContain(t.agentBody);
+      expect(found[2]).toContain(`>${t.sharedReadiness.title}</h2>`);
+      expect(found[2]).toContain(t.sharedReadiness.checkButton);
       // The engine is named as the header names it, not as the code.
       const active = t.runtimeActive.replace("{backend}", t.backends["linux-systemd"]);
       expect(active).not.toContain("linux-systemd");
@@ -583,7 +585,7 @@ describe("the actions on the services tab", () => {
     serve();
     for (const [, m] of LOCALES) {
       const t = m.admin.actions;
-      const [, , gating = "", maintenance = "", security = ""] = sections(await tab("boundaries", m));
+      const [, , , gating = "", maintenance = "", security = ""] = sections(await tab("boundaries", m));
       expect(gating).toContain(`>${t.gatingTitle}</h2>`);
       expect(gating).toContain(t.gatingHint);
       expect(gating).toContain(t.gatingButton);

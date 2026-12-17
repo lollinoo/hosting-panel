@@ -126,12 +126,14 @@ describe("the server list's header and facts", () => {
     }
   });
 
-  it("puts the facts and the table in one panel, followed by the node enrollments panel", async () => {
+  it("puts the facts and the table in one panel, followed by the node pools and node enrollments panels", async () => {
     serve([host("host_1")]);
     const out = await page();
-    expect(out.match(/<section/g)).toHaveLength(2);
+    expect(out.match(/<section/g)).toHaveLength(3);
     expect(out).toContain(`>${en.admin.hosts.listTitle}</h2>`);
     expect(out).toContain(en.admin.hosts.listHint);
+    expect(out).toContain(`>${en.admin.hosts.pools.title}</h2>`);
+    expect(out).toContain(en.admin.hosts.pools.createPool);
     expect(out).toContain(`>${en.admin.hosts.enrollments.title}</h2>`);
     expect(out).toContain(en.admin.hosts.enrollments.addNode);
     const section = hostsSection(out);

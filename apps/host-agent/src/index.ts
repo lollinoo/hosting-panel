@@ -7,6 +7,7 @@ export * from "./firewall-sets.js";
 export * from "./host-parsers.js";
 export * from "./outbound-connector.js";
 export * from "./wireguard-mesh.js";
+export * from "./shared-readiness.js";
 export {
   createHostAgentDaemonFromEnv,
   createOutboundHostAgentTunnelFromEnv,

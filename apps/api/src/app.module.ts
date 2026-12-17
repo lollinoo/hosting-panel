@@ -73,6 +73,7 @@ import { AdminHealthService } from "./health/admin-health.service.js";
 import { AuthController } from "./controllers/auth.controller.js";
 import { HealthController } from "./controllers/health.controller.js";
 import { HostsController } from "./controllers/hosts.controller.js";
+import { NodePoolsController } from "./controllers/node-pools.controller.js";
 import { NodesController } from "./controllers/nodes.controller.js";
 import { ManagedSitesController } from "./controllers/managed-sites.controller.js";
 import { MeController } from "./controllers/me.controller.js";
@@ -101,6 +102,7 @@ import {
 } from "./nodes/control-plane-identity.js";
 import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
+import { NodePoolsService } from "./nodes/node-pools.service.js";
 import { NodesService } from "./nodes/nodes.service.js";
 import { AdminTerminalService } from "./terminal/admin-terminal.service.js";
 import { OutboxWorkerService } from "./runtime/outbox-worker.service.js";
@@ -227,6 +229,7 @@ export class AppModule {
         NotificationsController,
         AppStackTasksController,
         NodesController,
+        NodePoolsController,
       ],
       providers: [
         {
@@ -283,6 +286,7 @@ export class AppModule {
         NodeTunnelHubService,
         NodeRouterService,
         NodesService,
+        NodePoolsService,
         OidcService,
         AuthzContextService,
         LoginService,
@@ -359,6 +363,7 @@ export class AppModule {
         NodeTunnelHubService,
         NodeRouterService,
         NodesService,
+        NodePoolsService,
         OidcService,
         AuthzContextService,
         OutboxWorkerService,

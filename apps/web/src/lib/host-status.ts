@@ -1,4 +1,10 @@
-import type { HostAllocationStatus, HostDaemonStatus, HostStatus, NodeEnrollmentStatus } from "@hosting-panel/contracts";
+import type {
+  HostAllocationStatus,
+  HostDaemonStatus,
+  HostStatus,
+  NodeEnrollmentStatus,
+  NodePoolStatus,
+} from "@hosting-panel/contracts";
 import type { Tone } from "@/components/ui/status-pill";
 
 /** The tone of a server's status. A server being set up is work in progress; one taken out of rotation is at rest. */
@@ -140,4 +146,47 @@ export function enrollmentStatusView(
     return { tone: "idle", label: words.unknown };
   }
   return { tone: ENROLLMENT_STATUS_TONE[status as NodeEnrollmentStatus], label: words.statuses[status]! };
+}
+
+/** The tone of a scheduling node pool status. */
+export const NODE_POOL_STATUS_TONE: Readonly<Record<NodePoolStatus, Tone>> = {
+  active: "ok",
+  draining: "warn",
+  disabled: "idle",
+};
+
+/** A node pool's status as a pill; an unknown status from a newer API says the generic word at rest. */
+export function poolStatusView(
+  words: { statuses: Readonly<Record<string, string>>; unknown: string },
+  status: string,
+): { tone: Tone; label: string } {
+  if (!Object.hasOwn(NODE_POOL_STATUS_TONE, status) || !Object.hasOwn(words.statuses, status)) {
+    return { tone: "idle", label: words.unknown };
+  }
+  return { tone: NODE_POOL_STATUS_TONE[status as NodePoolStatus], label: words.statuses[status]! };
+}
+
+/** A node pool's isolation policy in words; an unknown policy says the generic word. */
+export function poolIsolationLabel(
+  words: { policies: Readonly<Record<string, string>>; unknown: string },
+  policy: string,
+): string {
+  return Object.hasOwn(words.policies, policy) ? words.policies[policy]! : words.unknown;
+}
+
+/** A host's disk quota backend in words; an unknown backend says the generic word. */
+export function diskQuotaBackendLabel(
+  words: { backends: Readonly<Record<string, string>>; unknown: string },
+  backend: string,
+): string {
+  return Object.hasOwn(words.backends, backend) ? words.backends[backend]! : words.unknown;
+}
+
+/** Overall shared-readiness status pill: ok when ready, warn when gated, idle when unchecked. */
+export function sharedReadinessStatusView(
+  words: { ready: string; gated: string; unchecked: string },
+  ready: boolean | null | undefined,
+): { tone: Tone; label: string } {
+  if (ready === null || ready === undefined) return { tone: "idle", label: words.unchecked };
+  return ready ? { tone: "ok", label: words.ready } : { tone: "warn", label: words.gated };
 }

@@ -6,6 +6,7 @@ import {
   fetchServerFaultDomainsResult,
   fetchServerHosts,
   fetchServerNodeEnrollmentsResult,
+  fetchServerNodePoolsResult,
 } from "@/lib/server-api";
 import {
   hostModeLabel,
@@ -18,6 +19,7 @@ import { pageTitle } from "@/lib/page-title";
 import { getServerSession } from "@/lib/server-session";
 import { cn } from "@/lib/utils";
 import { NodeEnrollmentPanel } from "@/components/admin/node-enrollment-panel";
+import { NodePoolsPanel } from "@/components/admin/node-pools-panel";
 import { PageLoadError } from "@/components/shared/page-notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
@@ -54,18 +56,22 @@ export default async function AdminHostsPage() {
   // A failed read is not "no server": no count, no empty row, until the list is read.
   if (hosts === null) return <PageLoadError title={t.title} m={m} />;
 
-  const [clustersRes, faultDomainsRes, enrollmentsRes] = await Promise.all([
+  const [clustersRes, faultDomainsRes, enrollmentsRes, nodePoolsRes] = await Promise.all([
     fetchServerClustersResult(),
     fetchServerFaultDomainsResult(),
     fetchServerNodeEnrollmentsResult(),
+    fetchServerNodePoolsResult(),
   ]);
 
   const clusters = clustersRes.ok ? clustersRes.data : [];
   const faultDomains = faultDomainsRes.ok ? faultDomainsRes.data : [];
   const enrollments = enrollmentsRes.ok ? enrollmentsRes.data : [];
+  const nodePools = nodePoolsRes.ok ? nodePoolsRes.data : [];
   const enrollmentsReadFailed = !enrollmentsRes.ok && enrollmentsRes.outcome === "error";
+  const nodePoolsReadFailed = !nodePoolsRes.ok && nodePoolsRes.outcome === "error";
+  const clustersReadFailed = !clustersRes.ok && clustersRes.outcome === "error";
   const topologyReadFailed =
-    (!clustersRes.ok && clustersRes.outcome === "error") ||
+    clustersReadFailed ||
     (!faultDomainsRes.ok && faultDomainsRes.outcome === "error");
 
   const faultDomainCount =
@@ -197,6 +203,15 @@ export default async function AdminHostsPage() {
           )}
         </div>
       </Panel>
+
+      <NodePoolsPanel
+        csrfToken={session?.csrfToken ?? ""}
+        initialPools={nodePools}
+        initialClusters={clusters}
+        hosts={hosts}
+        poolsReadFailed={nodePoolsReadFailed}
+        clustersReadFailed={clustersReadFailed}
+      />
 
       <NodeEnrollmentPanel
         csrfToken={session?.csrfToken ?? ""}

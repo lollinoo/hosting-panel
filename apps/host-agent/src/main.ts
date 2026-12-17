@@ -34,6 +34,7 @@ export interface BootstrapHostAgentEnv {
   readonly HP_CP_ED25519_KEY_ID?: string;
   readonly HP_NFTABLES_RULESET_PATH?: string;
   readonly HP_STORAGE_PATH?: string;
+  readonly HP_DOCKER_DATA_ROOT?: string;
 }
 
 async function loadIpcKeyringFromEnv(
@@ -236,6 +237,7 @@ export async function createHostAgentDaemonFromEnv(
       : new LinuxSystemHostAdapter({
           storagePath: env.HP_STORAGE_PATH?.trim() || undefined,
           nftablesRulesetPath: env.HP_NFTABLES_RULESET_PATH?.trim() || undefined,
+          dockerDataRoot: env.HP_DOCKER_DATA_ROOT?.trim() || undefined,
         });
 
   const server = new HostAgentIpcServer({

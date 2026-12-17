@@ -8,8 +8,10 @@ import {
   HostOsPackagesWireSchema,
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
+  SharedReadinessReportWireSchema,
   redactSensitiveValue,
   type HostAgentHealthResponse,
+  type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
   createApprovedHostMaintenanceCommand,
@@ -41,6 +43,7 @@ import {
   HostPolicyDeniedError,
   verifyStaticNftablesRuleset,
 } from "./nftables-baseline.js";
+import { DEFAULT_DOCKER_DATA_ROOT, buildSharedReadinessReport } from "./shared-readiness.js";
 
 const DEFAULT_DISKS: readonly HostDisk[] = [
   { paths: ["panel_data", "docker_data", "database_data", "root"], usedBytes: "10737418240", totalBytes: "107374182400" },
@@ -75,6 +78,7 @@ export interface InMemoryHostSimulatorOptions {
   /** How long a requested host job runs before it ends (default 50 ms). */
   readonly jobEndDelayMs?: number;
   readonly defaultTelemetry?: Partial<Omit<HostTelemetry, "hostId" | "collectedAt">>;
+  readonly sharedReadiness?: SharedReadinessReport;
   readonly nftablesRulesetPath?: string;
   readonly expectedRulesetSha256?: string;
   readonly nowProvider?: () => Date;
@@ -101,14 +105,22 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
   private readonly journals = new Map<HostJournalUnit, readonly HostJournalLine[]>();
   private osPackages: HostOsPackages = DEFAULT_OS_PACKAGES;
   private readonly jobs = new Map<HostJob, SimulatedJob>();
+  private sharedReadinessOverride: SharedReadinessReport | null = null;
 
   public constructor(options?: InMemoryHostSimulatorOptions) {
     this.jobEndDelayMs = options?.jobEndDelayMs ?? 50;
     this.defaultTelemetry = options?.defaultTelemetry ?? {};
+    this.sharedReadinessOverride = options?.sharedReadiness
+      ? SharedReadinessReportWireSchema.parse(options.sharedReadiness)
+      : null;
     this.nftablesRulesetPath = options?.nftablesRulesetPath;
     this.expectedRulesetSha256 =
       options?.expectedRulesetSha256 ?? DEDICATED_NFTABLES_RULESET_SHA256;
     this.nowProvider = options?.nowProvider ?? (() => new Date());
+  }
+
+  public setSharedReadiness(report: SharedReadinessReport | null): void {
+    this.sharedReadinessOverride = report ? SharedReadinessReportWireSchema.parse(report) : null;
   }
 
   public setTelemetryOverride(
@@ -403,6 +415,23 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
   public async readHostJob(job: HostJob): Promise<HostJobState> {
     this.assertAvailable();
     return HostJobStateWireSchema.parse(this.job(job).state);
+  }
+
+  public async getSharedReadiness(): Promise<SharedReadinessReport> {
+    this.assertAvailable();
+    if (this.sharedReadinessOverride) {
+      return SharedReadinessReportWireSchema.parse(structuredClone(this.sharedReadinessOverride));
+    }
+    return buildSharedReadinessReport({
+      procMountsContent: "/dev/sda1 / ext4 rw,relatime 0 0\n",
+      dockerDataRoot: DEFAULT_DOCKER_DATA_ROOT,
+      xfsQuotaBinaryPresent: false,
+      cgroupControllersContent: "cpuset cpu io memory hugetlb pids\n",
+      dockerDaemonJsonContent: null,
+      nftablesTablePresent: false,
+      dockerSocketPresent: this.defaultTelemetry.dockerEngineReachable ?? true,
+      checkedAt: this.nowProvider().toISOString(),
+    });
   }
 
   private job(job: HostJob): SimulatedJob {

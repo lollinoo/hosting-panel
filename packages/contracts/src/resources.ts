@@ -5,6 +5,7 @@ import { CertificateAlertDtoSchema } from "./site-domains.js";
 import { AdminSiteTemplateRefDtoSchema } from "./site-templates/dto.js";
 import { SiteTypeKeySchema } from "./site-types/keys.js";
 import { NodeRoleSchema, NodeTransportModeSchema } from "./nodes.js";
+import { SharedReadinessReportSchema } from "./pools.js";
 
 export const PLATFORM_OPS_ORG_ID = "org_platform_ops";
 
@@ -604,6 +605,9 @@ export const HostDtoSchema = z.object({
   enrollmentStatus: z.enum(["pending", "enrolled", "revoked"]).optional(),
   fencingEpoch: z.number().int().positive().optional(),
   tunnelConnected: z.boolean().optional(),
+  nodePoolId: z.string().nullable().optional(),
+  sharedReadiness: SharedReadinessReportSchema.nullable().optional(),
+  sharedReadinessCheckedAt: IsoDateTimeSchema.nullable().optional(),
 });
 export type HostDto = z.infer<typeof HostDtoSchema>;
 export const HostSummaryDtoSchema = HostDtoSchema;

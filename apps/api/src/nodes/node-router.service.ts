@@ -41,6 +41,7 @@ import {
   SITE_FILES_RESULT_SCHEMAS,
   SftpApplyIpcResponseSchema,
   SftpStatusReportWireSchema,
+  SharedReadinessReportWireSchema,
   TerminalEndedEnvelopeSchema,
   TerminalOpenWireSchema,
   TerminalReadWireSchema,
@@ -86,6 +87,7 @@ import {
   type PanelContainer,
   type ServiceInstanceActionIpcRequest,
   type ServiceLogsIpcRequest,
+  type SharedReadinessReport,
   type SiteJobIpcRequest,
   type SitePurgeIpcRequest,
   type SiteRoutesIpcRequest,
@@ -1244,6 +1246,10 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
   public async readHostJob(job: HostJob): Promise<HostJobState> {
     const query = new URLSearchParams({ job }).toString();
     return this.#call(HostJobStateWireSchema, "GET", `/v1/host-jobs?${query}`);
+  }
+
+  public async getSharedReadiness(): Promise<SharedReadinessReport> {
+    return this.#call(SharedReadinessReportWireSchema, "GET", "/v1/shared-readiness");
   }
 
   async #call<T>(
