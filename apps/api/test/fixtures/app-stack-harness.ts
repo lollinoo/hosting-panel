@@ -129,12 +129,12 @@ export async function startAppStackHarness(options?: {
           jwtSigningKeyPem: generateKeyPairSync("rsa", { modulusLength: 2048 })
             .privateKey.export({ type: "pkcs8", format: "pem" })
             .toString(),
-          domainReconcileIntervalMs: null,
-          mailRelayRetryIntervalMs: null,
-          sftpRetryIntervalMs: null,
-          backupScheduleIntervalMs: null,
         }
       : { runtimeBackend: "local-simulator" as const }),
+    domainReconcileIntervalMs: null,
+    mailRelayRetryIntervalMs: null,
+    sftpRetryIntervalMs: null,
+    backupScheduleIntervalMs: null,
     dockerExecutor: sim,
     autoProcessOutbox: false,
     outboxPollIntervalMs: null,
