@@ -666,4 +666,178 @@ describe("NodeEnrollmentPanel interactions", () => {
     expect(drawerHtml).toContain(en.shell.loadErrorTitle);
     expect(drawerHtml).not.toContain(en.admin.hosts.enrollments.noClusters);
   });
+
+  it("builds a staging TLS-pinned 1-liner command without -k when tlsPinRequired is true", () => {
+    const fakePem = "-----BEGIN CERTIFICATE-----\nMIIBTEST\n-----END CERTIFICATE-----\n";
+    const fakeSha = "a".repeat(64);
+    const cmd = buildEnrollCommand("https://45-138-202-116.sslip.io", TOKEN, {
+      roles: ["worker", "edge"],
+      bootstrapInfo: {
+        controlPlaneUrl: "https://45-138-202-116.sslip.io",
+        releaseVersion: "0.24.0",
+        tlsPinRequired: true,
+        tlsCaFingerprintSha256: fakeSha,
+        tlsCaCertPem: fakePem,
+        bootstrapScriptPath: "/v1/nodes/bootstrap-script",
+        wireguardUdpPort: 51820,
+      },
+    });
+    expect(cmd).toContain("--cacert /tmp/hp-cp-ca.pem");
+    expect(cmd).toContain("--ca-cert /tmp/hp-cp-ca.pem");
+    expect(cmd).toContain(`--ca-sha256 ${fakeSha}`);
+    expect(cmd).toContain("--roles worker,edge");
+    expect(cmd).toContain("--version 0.24.0");
+    expect(cmd).not.toContain(" -k ");
+    expect(cmd).not.toContain("--insecure");
+  });
+
+  it("completes the 4-step SSH provisioning wizard with TOFU host key confirmation and wipes credentials", async () => {
+    const fingerprint = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+    const sshPass = "EphemeralSshPass_42!";
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/nodes/provisioning/preflight" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              host: "203.0.113.50",
+              port: 22,
+              username: "root",
+              hostKeyAlgorithm: "ssh-ed25519",
+              hostKeyFingerprintSha256: fingerprint,
+              osId: "ubuntu",
+              osVersion: "24.04",
+              osCodename: "noble",
+              osSupported: true,
+              architecture: "x86_64",
+              kernelRelease: "6.8.0",
+              hostname: "worker-se-01",
+              detectedIpv4: "203.0.113.50",
+              totalCpuMilli: 4000,
+              totalMemoryBytes: "8589934592",
+              totalStorageBytes: "85899345920",
+              dockerInstalled: false,
+              dockerApiVersion: null,
+              wireguardInstalled: false,
+              detectedSshPorts: [22],
+              sudoAvailable: true,
+              warnings: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/admin/nodes/provisioning/jobs" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              jobId: "nprov_test_1",
+              enrollmentId: "nenr_test_1",
+              clusterId: "cluster_default",
+              faultDomainId: FD_1.id,
+              label: "worker-ssh-01",
+              intendedRoles: ["worker"],
+              nodePoolId: null,
+              targetHost: "203.0.113.50",
+              targetPort: 22,
+              hostKeyFingerprintSha256: fingerprint,
+              status: "succeeded",
+              currentStep: "start_verify",
+              steps: [],
+              logs: ["[HP-STEP preflight succeeded] Verified ubuntu 24.04"],
+              enrolledHostId: "host_ssh_01",
+              wireguardIp: "10.200.0.9",
+              wireguardStatus: "configured_pending_udp",
+              tunnelStatus: {
+                executorConnected: true,
+                hostAgentConnected: true,
+                heartbeatReceived: true,
+              },
+              errorCode: null,
+              errorMessage: null,
+              startedAt: NOW,
+              finishedAt: NOW,
+            },
+          }),
+          { status: 202, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(NodeEnrollmentPanel, baseProps, en);
+
+    // Step 1: Open SSH Wizard directly, fill label, click "Continue to SSH"
+    const openSshBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.wizard.openSshWizard),
+    )!;
+    (openSshBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const labelInput = els(mounted.tree).find((e) => e.props.id === "node-enroll-label")!;
+    (labelInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "worker-ssh-01" },
+    });
+    mounted.render();
+
+    const step1Form = els(mounted.tree).find((e) => e.type === "form")!;
+    await (step1Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    // Step 2: Fill SSH host & ephemeral password, run pre-flight TOFU inspection
+    const hostInput = els(mounted.tree).find((e) => e.props.id === "ssh-host")!;
+    (hostInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "203.0.113.50" },
+    });
+    const passInput = els(mounted.tree).find((e) => e.props.id === "ssh-password")!;
+    (passInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: sshPass },
+    });
+    mounted.render();
+
+    const step2Form = els(mounted.tree).find((e) => e.type === "form")!;
+    await (step2Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    // Confirm TOFU host key fingerprint checkbox is displayed and required
+    const preflightBox = els(mounted.tree).find(
+      (e) => e.props["data-testid"] === "ssh-preflight-result",
+    )!;
+    expect(textOf(preflightBox)).toContain(fingerprint);
+
+    const startBtnBefore = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e) === en.admin.hosts.enrollments.wizard.startProvisioning,
+    )!;
+    expect(startBtnBefore.props.disabled).toBe(true);
+
+    const confirmCheckbox = els(mounted.tree).find((e) => e.props.id === "ssh-confirm-host-key")!;
+    (confirmCheckbox.props.onChange as (ev: { target: { checked: boolean } }) => void)({
+      target: { checked: true },
+    });
+    mounted.render();
+
+    const startBtnAfter = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e) === en.admin.hosts.enrollments.wizard.startProvisioning,
+    )!;
+    expect(startBtnAfter.props.disabled).toBe(false);
+    await (startBtnAfter.props.onClick as () => Promise<void>)();
+    mounted.render();
+
+    // Step 4: Node ready summary with WireGuard UDP diagnostic notice and zero SSH password in markup
+    const readyHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(readyHtml).toContain(en.admin.hosts.enrollments.wizard.readyTitle);
+    expect(readyHtml).toContain(en.admin.hosts.enrollments.wizard.wireguardPendingNotice);
+    expect(readyHtml).toContain("/admin/hosts/host_ssh_01");
+    expect(readyHtml).toContain("10.200.0.9");
+    expect(readyHtml).not.toContain(sshPass);
+  });
 });
