@@ -27,10 +27,11 @@ const ROUTES_PER_USER = 100;
 const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
-const NODE_ADMIN_GUARDED = /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$))/;
+const NODE_ADMIN_GUARDED =
+  /^\/v1\/(clusters(\/|$)|fault-domains(\/|$)|nodes\/enrollments(\/|$)|node-pools(\/|$)|edge(\/|$)|certificates\/acme(\/|$))/;
 const isGuardedPath = (path: string): boolean => GUARDED.test(path) || NODE_ADMIN_GUARDED.test(path);
 // Open on purpose, each one checked in the report: health probes, the panel's name and accent (the sign-in pages show them
-// before anyone signs in), login, the two reset routes, worker enrollment completion, dev OIDC (404 when disabled).
+// before anyone signs in), login, the two reset routes, worker enrollment completion, ACME HTTP-01 challenge, dev OIDC (404 when disabled).
 const OPEN_ROUTES = [
   "GET /health/live",
   "GET /health/ready",
@@ -39,6 +40,7 @@ const OPEN_ROUTES = [
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
   "POST /v1/nodes/enroll",
+  "GET /.well-known/acme-challenge/:token",
   "GET /v1/dev/auth/personas",
   "POST /v1/dev/auth/token",
 ];
@@ -233,6 +235,9 @@ describe("every administrator route refuses a customer before it does anything",
       poolId: "pool_default",
       nodeId: host!.id,
       requestId: `rpc_${randomUUID().replace(/-/g, "")}`,
+      recordId: `dfr_${randomUUID().replace(/-/g, "")}`,
+      clusterId: "cluster_default",
+      token: `acme_tok_${randomUUID().replace(/-/g, "")}`,
     };
   });
 
@@ -367,6 +372,14 @@ describe("every administrator route refuses a customer before it does anything",
       ["POST", "/v1/node-pools/:poolId/allocations"],
       ["POST", "/v1/node-pools/:poolId/schedule-preview"],
       ["GET", "/v1/hosts/:hostId/shared-readiness"],
+      ["GET", "/v1/edge/tls-status"],
+      ["POST", "/v1/edge/tls-sync"],
+      ["POST", "/v1/certificates/acme/issue"],
+      ["GET", "/v1/edge/dns-failover"],
+      ["PUT", "/v1/edge/dns-failover"],
+      ["POST", "/v1/edge/dns-failover/:recordId/sync"],
+      ["DELETE", "/v1/edge/dns-failover/:recordId"],
+      ["GET", "/v1/edge/dns-failover/zone/:clusterId"],
     ]) {
       expect(guarded()).toContainEqual({ method, path });
     }

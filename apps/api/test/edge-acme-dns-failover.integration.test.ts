@@ -1,0 +1,1294 @@
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  sign,
+  verify,
+  type KeyObject,
+} from "node:crypto";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  AcmeIssueResultDtoSchema,
+  DnsFailoverRecordDtoSchema,
+  EdgeTlsFleetStatusDtoSchema,
+  IpcNonceReplayCache,
+  ManualTlsIpcRequestSchema,
+  NodeTunnelRpcRequestFrameSchema,
+  findForbiddenPublicDtoKeys,
+  generateEd25519IpcKeyPair,
+  signIpcRequest,
+  verifyIpcRequest,
+  type AcmeIssueResultDto,
+  type DnsFailoverRecordDto,
+  type EdgeTlsFleetStatusDto,
+  type IpcSigningKey,
+  type NodeEnrollmentCreatedDto,
+  type NodeTunnelRpcRequestFrame,
+  type NodeTunnelRpcResponseFrame,
+} from "@hosting-panel/contracts";
+import {
+  DEMO_IDS,
+  acmeAccounts,
+  acmeChallenges,
+  auditEvents,
+  createDatabaseClient,
+  decryptAcmeAccountKey,
+  dnsFailoverRecords,
+  edgeTlsPublishState,
+  eq,
+  hosts,
+  not,
+  putAcmeChallenge,
+  readTlsVersionKey,
+  tlsCertificateVersions,
+  tlsCertificates,
+  type DatabaseClient,
+} from "@hosting-panel/database";
+import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  buildEcP256CsrDer,
+  computeJwkThumbprint,
+  derEcdsaToP1363,
+} from "../src/certificates/acme-broker.service.js";
+import {
+  evaluateEdgeFailoverPlan,
+  renderAuthoritativeZoneFile,
+  type DnsRecordSyncPort,
+} from "../src/dns/edge-dns-failover.service.js";
+import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { issueCert, issuePki } from "./fixtures/tls-certgen.js";
+
+const MASTER_KEY = Buffer.alloc(32, 11);
+const SAMPLE_WG_PUB_EDGE_2 = Buffer.alloc(32, 22).toString("base64");
+const PEM_LEAK = /BEGIN (?:RSA |EC |ENCRYPTED )?PRIVATE KEY|BEGIN CERTIFICATE/;
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// -- Minimal ASN.1 DER reader for verifying CSRs in the mock RFC 8555 ACME server -----------------------------------
+
+interface DerNode {
+  readonly tag: number;
+  readonly raw: Buffer;
+  readonly content: Buffer;
+  readonly children: DerNode[];
+}
+
+function readDerNode(buf: Buffer, offset = 0): { node: DerNode; nextOffset: number } {
+  const tag = buf[offset]!;
+  let pos = offset + 1;
+  const firstLen = buf[pos++]!;
+  let len: number;
+  if ((firstLen & 0x80) === 0) {
+    len = firstLen;
+  } else {
+    const count = firstLen & 0x7f;
+    len = 0;
+    for (let i = 0; i < count; i += 1) {
+      len = (len << 8) | buf[pos++]!;
+    }
+  }
+  const content = buf.subarray(pos, pos + len);
+  const raw = buf.subarray(offset, pos + len);
+  const constructed = (tag & 0x20) !== 0;
+  const children: DerNode[] = [];
+  if (constructed) {
+    let childPos = 0;
+    while (childPos < content.length) {
+      const child = readDerNode(content, childPos);
+      children.push(child.node);
+      childPos = child.nextOffset;
+    }
+  }
+  return { node: { tag, raw, content, children }, nextOffset: pos + len };
+}
+
+function decodeDerOid(content: Buffer): string {
+  const first = content[0]!;
+  const parts = [Math.floor(first / 40), first % 40];
+  let acc = 0;
+  for (let i = 1; i < content.length; i += 1) {
+    const b = content[i]!;
+    acc = (acc << 7) | (b & 0x7f);
+    if ((b & 0x80) === 0) {
+      parts.push(acc);
+      acc = 0;
+    }
+  }
+  return parts.join(".");
+}
+
+function parseAndVerifyPkcs10Csr(csrDer: Buffer): {
+  readonly publicKey: KeyObject;
+  readonly sanDns: string[];
+} {
+  const root = readDerNode(csrDer).node;
+  expect(root.tag).toBe(0x30);
+  expect(root.children).toHaveLength(3);
+
+  const certReqInfo = root.children[0]!;
+  const sigAlg = root.children[1]!;
+  const sigBitString = root.children[2]!;
+  expect(certReqInfo.tag).toBe(0x30);
+  expect(sigAlg.tag).toBe(0x30);
+  expect(sigBitString.tag).toBe(0x03);
+
+  // subjectPKInfo is the 3rd child of CertificationRequestInfo
+  const spkiNode = certReqInfo.children[2]!;
+  const publicKey = createPublicKey({ key: spkiNode.raw, format: "der", type: "spki" });
+
+  // Strip unused-bits prefix byte from BIT STRING
+  const sigDer = sigBitString.content.subarray(1);
+  expect(verify("sha256", certReqInfo.raw, publicKey, sigDer)).toBe(true);
+
+  const attrsNode = certReqInfo.children[3]!;
+  expect(attrsNode.tag).toBe(0xa0);
+  const sanDns: string[] = [];
+  for (const attr of attrsNode.children) {
+    const attrOid = decodeDerOid(attr.children[0]!.content);
+    if (attrOid !== "1.2.840.113549.1.9.14") continue;
+    const extSet = attr.children[1]!;
+    const extSeq = extSet.children[0]!;
+    for (const ext of extSeq.children) {
+      const extOid = decodeDerOid(ext.children[0]!.content);
+      if (extOid !== "2.5.29.17") continue;
+      const octet = ext.children[ext.children.length - 1]!;
+      const generalNames = readDerNode(octet.content).node;
+      for (const gn of generalNames.children) {
+        if (gn.tag === 0x82) {
+          sanDns.push(gn.content.toString("ascii"));
+        }
+      }
+    }
+  }
+  return { publicKey, sanDns };
+}
+
+// -- In-process Mock RFC 8555 ACME v2 Server --------------------------------------------------------------------------
+
+interface MockAcmeServer {
+  readonly baseUrl: string;
+  readonly directoryUrl: string;
+  readonly challengedUrls: string[];
+  readonly issuedSans: string[][];
+  close(): Promise<void>;
+}
+
+async function startMockAcmeServer(options: {
+  readonly pki: ReturnType<typeof issuePki>;
+  readonly resolveChallengeBaseUrl: () => string;
+  readonly forceBadNonceOnce?: boolean;
+}): Promise<MockAcmeServer> {
+  const issuedNonces = new Set<string>();
+  const accounts = new Map<string, { jwk: Json; key: KeyObject; thumbprint: string }>();
+  const authzs = new Map<
+    string,
+    { id: string; domain: string; token: string; status: string; accountId: string }
+  >();
+  const orders = new Map<
+    string,
+    {
+      id: string;
+      accountId: string;
+      domains: string[];
+      authzIds: string[];
+      status: string;
+      certPem?: string;
+    }
+  >();
+
+  let badNonceTriggered = !(options.forceBadNonceOnce ?? false);
+  const challengedUrls: string[] = [];
+  const issuedSans: string[][] = [];
+
+  function mintNonce(): string {
+    const nonce = randomBytes(16).toString("base64url");
+    issuedNonces.add(nonce);
+    return nonce;
+  }
+
+  function jwkThumbprintFromJson(jwk: Json): string {
+    const canonical = JSON.stringify({
+      crv: jwk.crv,
+      kty: jwk.kty,
+      x: jwk.x,
+      y: jwk.y,
+    });
+    return createHash("sha256").update(canonical, "utf8").digest("base64url");
+  }
+
+  function sendJson(
+    res: ServerResponse,
+    status: number,
+    body: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): void {
+    res.writeHead(status, {
+      "Content-Type": "application/json",
+      "Replay-Nonce": mintNonce(),
+      ...extraHeaders,
+    });
+    res.end(JSON.stringify(body));
+  }
+
+  async function readBody(req: IncomingMessage): Promise<string> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+
+  const server = http.createServer((req, res) => {
+    void (async () => {
+    const urlPath = (req.url ?? "/").split("?")[0]!;
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${String(addr.port)}`;
+
+    if (req.method === "GET" && urlPath === "/directory") {
+      sendJson(res, 200, {
+        newNonce: `${baseUrl}/new-nonce`,
+        newAccount: `${baseUrl}/new-account`,
+        newOrder: `${baseUrl}/new-order`,
+      });
+      return;
+    }
+
+    if ((req.method === "HEAD" || req.method === "GET") && urlPath === "/new-nonce") {
+      res.writeHead(req.method === "HEAD" ? 204 : 200, {
+        "Replay-Nonce": mintNonce(),
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method !== "POST") {
+      sendJson(res, 405, { type: "urn:ietf:params:acme:error:malformed", detail: "Method not allowed" });
+      return;
+    }
+
+    expect(req.headers["content-type"]).toContain("application/jose+json");
+    const rawBody = await readBody(req);
+    const jws = JSON.parse(rawBody) as { protected: string; payload: string; signature: string };
+    const protectedJson = JSON.parse(
+      Buffer.from(jws.protected, "base64url").toString("utf8"),
+    ) as { alg: string; nonce: string; url: string; jwk?: Json; kid?: string };
+
+    expect(protectedJson.alg).toBe("ES256");
+    expect(protectedJson.url).toBe(`${baseUrl}${urlPath}`);
+
+    if (!badNonceTriggered && urlPath === "/new-order") {
+      badNonceTriggered = true;
+      sendJson(res, 400, {
+        type: "urn:ietf:params:acme:error:badNonce",
+        detail: "Forced badNonce test retry",
+      });
+      return;
+    }
+
+    if (!issuedNonces.delete(protectedJson.nonce)) {
+      sendJson(res, 400, {
+        type: "urn:ietf:params:acme:error:badNonce",
+        detail: "Invalid or replayed Replay-Nonce",
+      });
+      return;
+    }
+
+    let accountKey: KeyObject;
+    let accountId = "";
+
+    if (urlPath === "/new-account") {
+      expect(protectedJson.jwk).toBeDefined();
+      expect(protectedJson.kid).toBeUndefined();
+      accountKey = createPublicKey({ key: protectedJson.jwk!, format: "jwk" });
+    } else {
+      expect(protectedJson.kid).toBeDefined();
+      accountId = protectedJson.kid!.split("/").pop()!;
+      const acct = accounts.get(accountId);
+      if (!acct) {
+        sendJson(res, 400, {
+          type: "urn:ietf:params:acme:error:accountDoesNotExist",
+          detail: "Unknown account",
+        });
+        return;
+      }
+      accountKey = acct.key;
+    }
+
+    const signingInput = Buffer.from(`${jws.protected}.${jws.payload}`, "ascii");
+    const sigRaw = Buffer.from(jws.signature, "base64url");
+    expect(sigRaw).toHaveLength(64);
+    const sigOk = verify(
+      "sha256",
+      signingInput,
+      { key: accountKey, dsaEncoding: "ieee-p1363" },
+      sigRaw,
+    );
+    expect(sigOk).toBe(true);
+
+    const payloadObj =
+      jws.payload === ""
+        ? null
+        : (JSON.parse(Buffer.from(jws.payload, "base64url").toString("utf8")) as Json);
+
+    if (urlPath === "/new-account") {
+      const id = `acct_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      const thumbprint = jwkThumbprintFromJson(protectedJson.jwk!);
+      accounts.set(id, { jwk: protectedJson.jwk!, key: accountKey, thumbprint });
+      sendJson(
+        res,
+        201,
+        { status: "valid", contact: payloadObj?.contact ?? [] },
+        { Location: `${baseUrl}/acct/${id}` },
+      );
+      return;
+    }
+
+    if (urlPath === "/new-order") {
+      const identifiers = (payloadObj?.identifiers ?? []) as Array<{ type: string; value: string }>;
+      const orderId = `ord_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      const authzIds: string[] = [];
+      for (const ident of identifiers) {
+        const authzId = `az_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const token = randomBytes(24).toString("base64url");
+        authzs.set(authzId, {
+          id: authzId,
+          domain: ident.value,
+          token,
+          status: "pending",
+          accountId,
+        });
+        authzIds.push(authzId);
+      }
+      orders.set(orderId, {
+        id: orderId,
+        accountId,
+        domains: identifiers.map((i) => i.value),
+        authzIds,
+        status: "pending",
+      });
+      sendJson(
+        res,
+        201,
+        {
+          status: "pending",
+          identifiers,
+          authorizations: authzIds.map((id) => `${baseUrl}/authz/${id}`),
+          finalize: `${baseUrl}/finalize/${orderId}`,
+        },
+        { Location: `${baseUrl}/order/${orderId}` },
+      );
+      return;
+    }
+
+    if (urlPath.startsWith("/authz/")) {
+      const authzId = urlPath.slice("/authz/".length);
+      const az = authzs.get(authzId);
+      if (!az) {
+        sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Authz not found" });
+        return;
+      }
+      sendJson(res, 200, {
+        identifier: { type: "dns", value: az.domain },
+        status: az.status,
+        challenges: [
+          {
+            type: "http-01",
+            url: `${baseUrl}/chall/${authzId}`,
+            token: az.token,
+            status: az.status,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (urlPath.startsWith("/chall/")) {
+      const authzId = urlPath.slice("/chall/".length);
+      const az = authzs.get(authzId);
+      if (!az) {
+        sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Challenge not found" });
+        return;
+      }
+      const acct = accounts.get(az.accountId)!;
+      const challengeUrl = `${options.resolveChallengeBaseUrl()}/.well-known/acme-challenge/${az.token}`;
+      challengedUrls.push(challengeUrl);
+
+      const challengeRes = await fetch(challengeUrl);
+      const challengeBody = await challengeRes.text();
+      if (
+        challengeRes.status !== 200 ||
+        !challengeRes.headers.get("content-type")?.startsWith("text/plain") ||
+        challengeBody !== `${az.token}.${acct.thumbprint}`
+      ) {
+        az.status = "invalid";
+        for (const ord of orders.values()) {
+          if (ord.authzIds.includes(authzId)) ord.status = "invalid";
+        }
+        sendJson(res, 400, {
+          type: "urn:ietf:params:acme:error:unauthorized",
+          detail: "HTTP-01 challenge response mismatch",
+        });
+        return;
+      }
+
+      az.status = "valid";
+      for (const ord of orders.values()) {
+        if (
+          ord.authzIds.includes(authzId) &&
+          ord.authzIds.every((id) => authzs.get(id)?.status === "valid")
+        ) {
+          ord.status = "ready";
+        }
+      }
+      sendJson(res, 200, {
+        type: "http-01",
+        url: `${baseUrl}/chall/${authzId}`,
+        token: az.token,
+        status: "valid",
+      });
+      return;
+    }
+
+    if (urlPath.startsWith("/order/")) {
+      const orderId = urlPath.slice("/order/".length);
+      const ord = orders.get(orderId);
+      if (!ord) {
+        sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Order not found" });
+        return;
+      }
+      sendJson(res, 200, {
+        status: ord.status,
+        identifiers: ord.domains.map((d) => ({ type: "dns", value: d })),
+        authorizations: ord.authzIds.map((id) => `${baseUrl}/authz/${id}`),
+        finalize: `${baseUrl}/finalize/${orderId}`,
+        ...(ord.certPem ? { certificate: `${baseUrl}/cert/${orderId}` } : {}),
+      });
+      return;
+    }
+
+    if (urlPath.startsWith("/finalize/")) {
+      const orderId = urlPath.slice("/finalize/".length);
+      const ord = orders.get(orderId);
+      if (!ord) {
+        sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Order not found" });
+        return;
+      }
+      const csrDer = Buffer.from(String(payloadObj?.csr ?? ""), "base64url");
+      const parsedCsr = parseAndVerifyPkcs10Csr(csrDer);
+      issuedSans.push([...parsedCsr.sanDns]);
+
+      const leafCert = issueCert({
+        dns: parsedCsr.sanDns,
+        issuer: options.pki.intermediate,
+        key: {
+          publicKey: parsedCsr.publicKey,
+          privateKey: options.pki.intermediate.key.privateKey,
+        },
+      });
+
+      ord.certPem = `${leafCert.pem}${options.pki.intermediate.pem}`;
+      ord.status = "valid";
+      sendJson(res, 200, {
+        status: "valid",
+        identifiers: ord.domains.map((d) => ({ type: "dns", value: d })),
+        authorizations: ord.authzIds.map((id) => `${baseUrl}/authz/${id}`),
+        finalize: `${baseUrl}/finalize/${orderId}`,
+        certificate: `${baseUrl}/cert/${orderId}`,
+      });
+      return;
+    }
+
+    if (urlPath.startsWith("/cert/")) {
+      expect(jws.payload).toBe("");
+      const orderId = urlPath.slice("/cert/".length);
+      const ord = orders.get(orderId);
+      if (!ord?.certPem) {
+        sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Cert not found" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/pem-certificate-chain",
+        "Replay-Nonce": mintNonce(),
+      });
+      res.end(ord.certPem);
+      return;
+    }
+
+    sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Unknown endpoint" });
+    })().catch((err: unknown) => {
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+      }
+      res.end(err instanceof Error ? err.message : String(err));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${String(addr.port)}`;
+
+  return {
+    baseUrl,
+    directoryUrl: `${baseUrl}/directory`,
+    challengedUrls,
+    issuedSans,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+// -- Helper: SSE Tunnel client for remote Edge Node 2 ------------------------------------------------------------------
+
+interface SseParsedEvent {
+  readonly event: string;
+  readonly data: string;
+}
+
+function parseSseChunks(buffer: string): { events: SseParsedEvent[]; rest: string } {
+  const events: SseParsedEvent[] = [];
+  let working = buffer;
+  while (true) {
+    const boundary = working.indexOf("\n\n");
+    if (boundary === -1) break;
+    const block = working.slice(0, boundary);
+    working = working.slice(boundary + 2);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice("event:".length).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice("data:".length).trim());
+    }
+    events.push({ event: eventName, data: dataLines.join("\n") });
+  }
+  return { events, rest: working };
+}
+
+async function connectEdgeDockerTunnel(params: {
+  readonly baseUrl: string;
+  readonly nodeId: string;
+  readonly nodeSigningKey: IpcSigningKey;
+  readonly cpKeyId: string;
+  readonly cpPubPem: string;
+  readonly executorSim: InMemoryDockerSimulatorAdapter;
+}): Promise<{ close: () => void; receivedManualTlsActions: string[] }> {
+  const cpNonceCache = new IpcNonceReplayCache();
+  const cpKeyring = {
+    [params.cpKeyId]: {
+      keyId: params.cpKeyId,
+      algorithm: "ed25519" as const,
+      publicKey: params.cpPubPem,
+    },
+  };
+  const receivedManualTlsActions: string[] = [];
+  const streamPath = `/v1/internal/node-tunnel/${params.nodeId}/stream?component=docker-executor`;
+  const headers = signIpcRequest({
+    method: "GET",
+    pathWithQuery: streamPath,
+    key: params.nodeSigningKey,
+  });
+
+  const parsedBase = new URL(params.baseUrl);
+  let sseBuffer = "";
+
+  return new Promise((resolveReady, rejectReady) => {
+    const sseReq = http.request(
+      {
+        hostname: parsedBase.hostname,
+        port: Number(parsedBase.port),
+        path: streamPath,
+        method: "GET",
+        headers,
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          rejectReady(new Error(`Unexpected SSE status: ${String(res.statusCode)}`));
+          return;
+        }
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          sseBuffer += chunk;
+          const parsed = parseSseChunks(sseBuffer);
+          sseBuffer = parsed.rest;
+          for (const ev of parsed.events) {
+            if (ev.event === "ready") {
+              resolveReady({
+                receivedManualTlsActions,
+                close: () => {
+                  res.destroy();
+                  sseReq.destroy();
+                },
+              });
+            } else if (ev.event === "rpc") {
+              const rpcFrame: NodeTunnelRpcRequestFrame = NodeTunnelRpcRequestFrameSchema.parse(
+                JSON.parse(ev.data),
+              );
+              const rawBody = Buffer.from(rpcFrame.bodyBase64, "base64");
+              const verified = verifyIpcRequest({
+                method: rpcFrame.method,
+                pathWithQuery: rpcFrame.pathWithQuery,
+                headers: rpcFrame.headers,
+                body: rawBody,
+                keyring: cpKeyring,
+                nonceCache: cpNonceCache,
+              });
+              expect(verified.ok).toBe(true);
+
+              void (async () => {
+                let responseStatus = 200;
+                let responseBody: unknown;
+                try {
+                  if (rpcFrame.method === "POST" && rpcFrame.pathWithQuery === "/v1/ingress/manual-tls") {
+                    const reqPayload = ManualTlsIpcRequestSchema.parse(
+                      JSON.parse(rawBody.toString("utf8")),
+                    );
+                    receivedManualTlsActions.push(reqPayload.action);
+                    responseBody = { data: await params.executorSim.manualTls(reqPayload) };
+                  } else {
+                    responseStatus = 404;
+                    responseBody = {
+                      error: {
+                        code: "NOT_FOUND",
+                        message: "Not found",
+                        requestId: "r",
+                        retryable: false,
+                        details: [],
+                      },
+                    };
+                  }
+                } catch (err) {
+                  responseStatus = 422;
+                  responseBody = {
+                    error: {
+                      code: (err as { code?: string }).code ?? "INTERNAL_ERROR",
+                      message: err instanceof Error ? err.message : "Executor error",
+                      requestId: "r",
+                      retryable: false,
+                      details: [],
+                    },
+                  };
+                }
+
+                const replyFrame: NodeTunnelRpcResponseFrame = {
+                  type: "rpc_response",
+                  requestId: rpcFrame.requestId,
+                  statusCode: responseStatus,
+                  headers: { "content-type": "application/json" },
+                  bodyBase64: Buffer.from(JSON.stringify(responseBody), "utf8").toString("base64"),
+                };
+                const replyBodyStr = JSON.stringify(replyFrame);
+                const replyPath = `/v1/internal/node-tunnel/${params.nodeId}/reply/${rpcFrame.requestId}`;
+                const replyHeaders = signIpcRequest({
+                  method: "POST",
+                  pathWithQuery: replyPath,
+                  body: replyBodyStr,
+                  key: params.nodeSigningKey,
+                });
+                await fetch(`${params.baseUrl}${replyPath}`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", ...replyHeaders },
+                  body: replyBodyStr,
+                });
+              })();
+            }
+          }
+        });
+      },
+    );
+    sseReq.on("error", rejectReady);
+    sseReq.end();
+  });
+}
+
+// -- Pure unit checks for crypto/ASN.1 & two-tier failover ------------------------------------------------------------
+
+describe("Wave 3.3 Unit — ES256 P1363, DER CSR & Two-Tier DNS Failover Planners", () => {
+  it("converts ASN.1 DER ECDSA signatures to fixed 64-byte IEEE P1363 format and builds verifiable DER CSRs", () => {
+    const keyPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const message = Buffer.from("acme-jws-signing-input", "utf8");
+    const derSig = sign("sha256", message, keyPair.privateKey);
+    const p1363Sig = derEcdsaToP1363(derSig, 32);
+
+    expect(p1363Sig).toHaveLength(64);
+    expect(
+      verify("sha256", message, { key: keyPair.publicKey, dsaEncoding: "ieee-p1363" }, p1363Sig),
+    ).toBe(true);
+
+    const { jwk, thumbprint } = computeJwkThumbprint(keyPair.publicKey);
+    expect(jwk.kty).toBe("EC");
+    expect(jwk.crv).toBe("P-256");
+    expect(thumbprint.length).toBeGreaterThan(20);
+
+    const csrDer = buildEcP256CsrDer(["app.example.test", "www.example.test"], keyPair);
+    const parsed = parseAndVerifyPkcs10Csr(csrDer);
+    expect(parsed.sanDns).toEqual(["app.example.test", "www.example.test"]);
+  });
+
+  it("evaluates managed-multi-a vs static-single-a plans and renders valid BIND/CoreDNS zone files", () => {
+    const edgeA = {
+      id: "hst_edge_a",
+      hostname: "edge-a.internal",
+      ipv4Address: "198.51.100.10",
+      status: "ready" as const,
+      enrollmentStatus: "enrolled" as const,
+      transportMode: "local-uds" as const,
+      faultDomainId: "fd_hetzner",
+    };
+    const edgeB = {
+      id: "hst_edge_b",
+      hostname: "edge-b.internal",
+      ipv4Address: "203.0.113.20",
+      status: "ready" as const,
+      enrollmentStatus: "enrolled" as const,
+      transportMode: "remote-outbound" as const,
+      faultDomainId: "fd_ovh",
+      tunnelConnected: true,
+    };
+
+    const multi = evaluateEdgeFailoverPlan({
+      mode: "managed-multi-a",
+      ttlSeconds: 30,
+      edgeNodes: [edgeA, edgeB],
+    });
+    expect(multi.activeIps).toEqual(["198.51.100.10", "203.0.113.20"]);
+    expect(multi.healthyEdgeCount).toBe(2);
+    expect(multi.distinctFaultDomains).toBe(2);
+    expect(multi.healthStatus).toBe("healthy");
+    expect(multi.slaLevel).toBe("full-cross-provider-ha");
+
+    const single = evaluateEdgeFailoverPlan({
+      mode: "static-single-a",
+      ttlSeconds: 60,
+      edgeNodes: [edgeA, edgeB],
+    });
+    expect(single.activeIps).toEqual(["198.51.100.10"]);
+    expect(single.slaLevel).toBe("worker-failover-only");
+    expect(single.slaNotice).toContain("Worker failover (<5s)");
+    expect(single.slaNotice).toContain("ALIAS/CNAME");
+
+    const degraded = evaluateEdgeFailoverPlan({
+      mode: "managed-multi-a",
+      ttlSeconds: 30,
+      edgeNodes: [edgeA, { ...edgeB, tunnelConnected: false }],
+    });
+    expect(degraded.activeIps).toEqual(["198.51.100.10"]);
+    expect(degraded.healthStatus).toBe("degraded");
+
+    const down = evaluateEdgeFailoverPlan({
+      mode: "managed-multi-a",
+      ttlSeconds: 30,
+      edgeNodes: [{ ...edgeA, status: "offline" }, { ...edgeB, tunnelConnected: false }],
+    });
+    expect(down.activeIps).toEqual([]);
+    expect(down.healthStatus).toBe("down");
+
+    const zone = renderAuthoritativeZoneFile({
+      zoneOrigin: "example.test",
+      nsHostnames: [
+        { hostname: "ns1.example.test", ipv4Address: "198.51.100.10" },
+        { hostname: "ns2.example.test", ipv4Address: "203.0.113.20" },
+      ],
+      records: [
+        {
+          hostname: "app.example.test",
+          ttlSeconds: 30,
+          activeIps: ["198.51.100.10", "203.0.113.20"],
+        },
+      ],
+      serial: 2026121701,
+    });
+    expect(zone).toContain("$ORIGIN example.test.");
+    expect(zone).toContain("$TTL 30");
+    expect(zone).toContain("IN SOA ns1.example.test. hostmaster.example.test. 2026121701");
+    expect(zone).toContain("IN NS ns1.example.test.");
+    expect(zone).toContain("IN NS ns2.example.test.");
+    expect(zone).toContain("app.example.test. 30 IN A 198.51.100.10");
+    expect(zone).toContain("app.example.test. 30 IN A 203.0.113.20");
+  });
+});
+
+// -- Full End-to-End Integration Suite --------------------------------------------------------------------------------
+
+describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-Out & Two-Tier DNS Failover", () => {
+  const pki = issuePki();
+  let dbClient: DatabaseClient;
+  let localExecutorSim: InMemoryDockerSimulatorAdapter;
+  let remoteEdgeExecutorSim: InMemoryDockerSimulatorAdapter;
+  let acmeServer: MockAcmeServer;
+  let app: ControlPlaneAppHandle;
+  let adminToken: string;
+  let customerToken: string;
+  let dnsSyncCalls: Array<{ hostname: string; ips: string[]; ttlSeconds: number }>;
+
+  async function devToken(userId: string): Promise<string> {
+    const res = await fetch(`${app.baseUrl!}/v1/dev/auth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { data: { accessToken: string } }).data.accessToken;
+  }
+
+  async function apiCall<T = Json>(
+    method: string,
+    urlPath: string,
+    options?: { readonly token?: string; readonly body?: unknown },
+  ): Promise<{ status: number; raw: string; body: T }> {
+    const headers: Record<string, string> = {};
+    if (options?.token) headers["Authorization"] = `Bearer ${options.token}`;
+    if (options?.body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(`${app.baseUrl!}${urlPath}`, {
+      method,
+      headers,
+      body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    const raw = await res.text();
+    return {
+      status: res.status,
+      raw,
+      body: (raw ? JSON.parse(raw) : {}) as T,
+    };
+  }
+
+  beforeEach(async () => {
+    dbClient = createDatabaseClient({ mode: "pglite" });
+    await dbClient.migrate();
+
+    localExecutorSim = new InMemoryDockerSimulatorAdapter();
+    remoteEdgeExecutorSim = new InMemoryDockerSimulatorAdapter();
+    dnsSyncCalls = [];
+
+    const dnsSyncPort: DnsRecordSyncPort = {
+      async syncARecords(hostname, ips, ttlSeconds) {
+        dnsSyncCalls.push({ hostname, ips: [...ips], ttlSeconds });
+        return {
+          providerRecordIds: Object.fromEntries(ips.map((ip, i) => [ip, `rec_${String(i + 1)}`])),
+        };
+      },
+    };
+
+    acmeServer = await startMockAcmeServer({
+      pki,
+      resolveChallengeBaseUrl: () => app.baseUrl!,
+      forceBadNonceOnce: true,
+    });
+
+    app = await createControlPlaneApp({
+      listen: true,
+      host: "127.0.0.1",
+      port: 0,
+      databaseClient: dbClient,
+      secretsMasterKey: MASTER_KEY,
+      seedPhase1: true,
+      enableDevOidc: true,
+      runtimeBackend: "local-simulator",
+      dockerExecutor: localExecutorSim,
+      hostAgent: new InMemoryHostSimulatorAdapter(),
+      tlsValidatorOptions: { trustAnchors: [pki.root.pem] },
+      acmeBrokerOptions: {
+        directoryUrl: acmeServer.directoryUrl,
+        contactEmail: "tls@example.test",
+        pollIntervalMs: 25,
+        maxPollAttempts: 20,
+      },
+      dnsRecordSyncPort: dnsSyncPort,
+      autoProcessOutbox: false,
+      outboxPollIntervalMs: null,
+      driftReconcileIntervalMs: null,
+      domainReconcileIntervalMs: null,
+      mailRelayRetryIntervalMs: null,
+      tlsConvergeIntervalMs: null,
+      notificationsIntervalMs: null,
+      appTaskScheduleIntervalMs: null,
+      terminalSweepIntervalMs: null,
+      recoverUnknownOnStart: false,
+    });
+
+    // Update seeded local host to have explicit public IPv4 & ready edge role,
+    // and ensure non-primary Phase 1 demo hosts act as workers rather than extra edges.
+    const primaryEdgeId = DEMO_IDS.hosts.acme;
+    await dbClient.db
+      .update(hosts)
+      .set({
+        nodeRoles: ["worker"],
+      })
+      .where(not(eq(hosts.id, primaryEdgeId)));
+    await dbClient.db
+      .update(hosts)
+      .set({
+        ipv4Address: "198.51.100.10",
+        status: "ready",
+        nodeRoles: ["control-plane", "edge", "worker", "data"],
+        clusterId: "cluster_default",
+        faultDomainId: "fd_default",
+      })
+      .where(eq(hosts.id, primaryEdgeId));
+
+    adminToken = await devToken("usr_infra");
+    customerToken = await devToken("usr_elena");
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await acmeServer.close();
+    await dbClient.close();
+  });
+
+  it("issues an ACME cert end-to-end via RFC 8555 HTTP-01, serves /.well-known/acme-challenge/:token, encrypts keys at rest, fans out to 2 Edge Nodes (and isolates partial failure), and runs Two-Tier DNS Failover", async () => {
+    // 1. Public HTTP-01 endpoint rejects unknown, invalid, and expired tokens with 404
+    const missingChall = await fetch(`${app.baseUrl!}/.well-known/acme-challenge/nonexistent_token_123456`);
+    expect(missingChall.status).toBe(404);
+
+    const invalidChall = await fetch(`${app.baseUrl!}/.well-known/acme-challenge/short`);
+    expect(invalidChall.status).toBe(404);
+
+    await putAcmeChallenge(dbClient.db, {
+      token: "expired_token_1234567890",
+      domain: "expired.example.test",
+      keyAuthorization: "expired_token_1234567890.thumb",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const expiredChall = await fetch(`${app.baseUrl!}/.well-known/acme-challenge/expired_token_1234567890`);
+    expect(expiredChall.status).toBe(404);
+
+    // 2. Non-admin customer and anonymous callers are denied on Edge TLS & DNS routes
+    expect((await apiCall("GET", "/v1/edge/tls-status")).status).toBe(401);
+    expect((await apiCall("GET", "/v1/edge/tls-status", { token: customerToken })).status).toBe(403);
+    expect((await apiCall("POST", "/v1/edge/tls-sync", { token: customerToken, body: {} })).status).toBe(403);
+    expect(
+      (
+        await apiCall("POST", "/v1/certificates/acme/issue", {
+          token: customerToken,
+          body: { organizationId: "org_acme", domains: ["denied.example.test"] },
+        })
+      ).status,
+    ).toBe(403);
+
+    // 3. Create second Fault Domain (fd_ovh) and enroll remote Edge Node 2
+    const fdRes = await apiCall<{ data: { id: string } }>("POST", "/v1/fault-domains", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        name: "OVH GRA",
+        slug: "ovh-gra",
+        providerLabel: "ovh",
+      },
+    });
+    expect(fdRes.status).toBe(201);
+    const fdOvhId = fdRes.body.data.id;
+
+    const enrRes = await apiCall<{ data: NodeEnrollmentCreatedDto }>("POST", "/v1/nodes/enrollments", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        faultDomainId: fdOvhId,
+        label: "edge-ovh-2",
+        intendedRoles: ["edge"],
+      },
+    });
+    expect(enrRes.status).toBe(201);
+
+    const edge2Keys = generateEd25519IpcKeyPair("edge-ovh-2");
+    const enrolled2 = await apiCall("POST", "/v1/nodes/enroll", {
+      body: {
+        token: enrRes.body.data.enrollmentToken,
+        hostname: "edge2.example.test",
+        ipv4Address: "203.0.113.20",
+        wireguardPublicKey: SAMPLE_WG_PUB_EDGE_2,
+        ipcEd25519PublicKey: edge2Keys.publicKeyPem,
+        totalCpuMilli: 4000,
+        totalMemoryBytes: "8589934592",
+        totalStorageBytes: "53687091200",
+      },
+    });
+    expect(enrolled2.status, enrolled2.raw).toBe(201);
+    const edge2Id = enrolled2.body.data.nodeId as string;
+    const cpPubPem = enrolled2.body.data.controlPlaneEd25519PublicKey as string;
+    const cpKeyId = enrolled2.body.data.controlPlaneKeyId as string;
+
+    // Connect remote Edge 2 docker-executor SSE tunnel
+    const edge2Tunnel = await connectEdgeDockerTunnel({
+      baseUrl: app.baseUrl!,
+      nodeId: edge2Id,
+      nodeSigningKey: edge2Keys.signingKey,
+      cpKeyId,
+      cpPubPem,
+      executorSim: remoteEdgeExecutorSim,
+    });
+
+    try {
+      // 4. Issue real ACME certificate centrally -> real HTTP-01 challenge fetched by ACME server,
+      //    real DER CSR verified, encrypted keys persisted, and TLS pushed to BOTH Edge Nodes!
+      const issueRes = await apiCall<{ data: AcmeIssueResultDto }>(
+        "POST",
+        "/v1/certificates/acme/issue",
+        {
+          token: adminToken,
+          body: {
+            organizationId: "org_acme",
+            domains: ["edge-acme.example.test", "www.edge-acme.example.test"],
+            challengeKind: "http-01",
+            name: "Edge ACME Cert",
+          },
+        },
+      );
+      expect(issueRes.status, issueRes.raw).toBe(201);
+      expect(issueRes.raw).not.toMatch(PEM_LEAK);
+      expect(findForbiddenPublicDtoKeys(issueRes.body.data)).toEqual([]);
+
+      const issued = AcmeIssueResultDtoSchema.parse(issueRes.body.data);
+      expect(issued.source).toBe("acme");
+      expect(issued.domains).toEqual(["edge-acme.example.test", "www.edge-acme.example.test"]);
+      expect(issued.edgeSyncTriggered).toBe(true);
+
+      // Verify mock ACME server actually hit Fastify's /.well-known/acme-challenge/:token and verified the CSR SANs
+      expect(acmeServer.challengedUrls).toHaveLength(2);
+      expect(acmeServer.issuedSans).toEqual([
+        ["edge-acme.example.test", "www.edge-acme.example.test"],
+      ]);
+
+      // Verify challenge rows were cleaned up in finally
+      const remainingChallenges = await dbClient.db.select().from(acmeChallenges);
+      expect(remainingChallenges.filter((c) => c.domain.includes("edge-acme"))).toHaveLength(0);
+
+      // Verify encrypted ACME account persisted in acme_accounts and decryptable with MASTER_KEY
+      const acctRows = await dbClient.db.select().from(acmeAccounts);
+      expect(acctRows).toHaveLength(1);
+      expect(acctRows[0]!.keyCiphertextBase64).not.toContain("PRIVATE KEY");
+      expect(decryptAcmeAccountKey(acctRows[0]!, MASTER_KEY)).toContain("PRIVATE KEY");
+
+      // Verify encrypted leaf key + PEM chain in tls_certificates / tls_certificate_versions
+      const [certRow] = await dbClient.db
+        .select()
+        .from(tlsCertificates)
+        .where(eq(tlsCertificates.id, issued.certificateId));
+      expect(certRow?.source).toBe("acme");
+      expect(certRow?.autoRenew).toBe(true);
+      expect(certRow?.activeVersionId).toBe(issued.versionId);
+
+      const [verRow] = await dbClient.db
+        .select()
+        .from(tlsCertificateVersions)
+        .where(eq(tlsCertificateVersions.id, issued.versionId));
+      expect(verRow?.status).toBe("active");
+      expect(verRow?.keyCiphertextBase64).not.toContain("PRIVATE KEY");
+
+      const decryptedMaterial = await readTlsVersionKey(dbClient.db, {
+        versionId: issued.versionId,
+        masterKey: MASTER_KEY,
+      });
+      expect(decryptedMaterial.privateKeyPem).toContain("PRIVATE KEY");
+      expect(decryptedMaterial.fullchainPem).toContain("BEGIN CERTIFICATE");
+
+      // Verify audit rows never contain PEMs or private keys
+      const audits = await dbClient.db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.action, "certificate.acme.issue"));
+      expect(audits).toHaveLength(1);
+      expect(JSON.stringify(audits[0])).not.toMatch(PEM_LEAK);
+
+      // 5. Verify BOTH Edge 1 (local) and Edge 2 (remote tunnel) converged with the new ACME cert
+      const fleetStatusRes = await apiCall<{ data: EdgeTlsFleetStatusDto }>(
+        "GET",
+        "/v1/edge/tls-status",
+        { token: adminToken },
+      );
+      expect(fleetStatusRes.status).toBe(200);
+      const fleetStatus = EdgeTlsFleetStatusDtoSchema.parse(fleetStatusRes.body.data);
+      expect(fleetStatus.totalEdges).toBe(2);
+      expect(fleetStatus.convergedEdges).toBe(2);
+      expect(fleetStatus.allConverged).toBe(true);
+      expect(fleetStatus.edges.every((e) => e.converged && e.lastError === null)).toBe(true);
+
+      const invLocal = await localExecutorSim.manualTls({ action: "inventory" });
+      const invRemote = await remoteEdgeExecutorSim.manualTls({ action: "inventory" });
+      expect(invLocal.entries).toEqual([
+        {
+          versionId: issued.versionId,
+          assignedHosts: ["edge-acme.example.test", "www.edge-acme.example.test"],
+        },
+      ]);
+      expect(invRemote.entries).toEqual(invLocal.entries);
+      expect(edge2Tunnel.receivedManualTlsActions).toContain("putVersion");
+      expect(edge2Tunnel.receivedManualTlsActions).toContain("publish");
+      expect(edge2Tunnel.receivedManualTlsActions).toContain("gc");
+
+      // 6. Two-Tier DNS Failover while BOTH Edges are online
+      const upsertMulti = await apiCall<{ data: DnsFailoverRecordDto }>(
+        "PUT",
+        "/v1/edge/dns-failover",
+        {
+          token: adminToken,
+          body: {
+            clusterId: "cluster_default",
+            organizationId: "org_acme",
+            hostname: "edge-acme.example.test",
+            mode: "managed-multi-a",
+            ttlSeconds: 30,
+          },
+        },
+      );
+      expect(upsertMulti.status, upsertMulti.raw).toBe(200);
+      const multiRecord = DnsFailoverRecordDtoSchema.parse(upsertMulti.body.data);
+      expect(multiRecord.activeIps).toEqual(["198.51.100.10", "203.0.113.20"]);
+      expect(multiRecord.healthyEdgeCount).toBe(2);
+      expect(multiRecord.distinctFaultDomains).toBe(2);
+      expect(multiRecord.healthStatus).toBe("healthy");
+      expect(multiRecord.slaLevel).toBe("full-cross-provider-ha");
+      expect(dnsSyncCalls.at(-1)).toEqual({
+        hostname: "edge-acme.example.test",
+        ips: ["198.51.100.10", "203.0.113.20"],
+        ttlSeconds: 30,
+      });
+
+      // 7. Disconnect Edge 2 tunnel -> verify Edge 1 TLS sync succeeds while Edge 2 records lastError
+      edge2Tunnel.close();
+      const waitDisconnectStart = Date.now();
+      while (
+        app.nodeRouter.isTunnelConnected(edge2Id, "docker-executor") &&
+        Date.now() - waitDisconnectStart < 2_000
+      ) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(app.nodeRouter.isTunnelConnected(edge2Id, "docker-executor")).toBe(false);
+
+      // Issue a 2nd cert (or trigger tls-sync) while Edge 2 is disconnected
+      const issueRes2 = await apiCall<{ data: AcmeIssueResultDto }>(
+        "POST",
+        "/v1/certificates/acme/issue",
+        {
+          token: adminToken,
+          body: {
+            organizationId: "org_acme",
+            domains: ["second.example.test"],
+            challengeKind: "http-01",
+          },
+        },
+      );
+      expect(issueRes2.status, issueRes2.raw).toBe(201);
+
+      const partialStatusRes = await apiCall<{ data: EdgeTlsFleetStatusDto }>(
+        "GET",
+        "/v1/edge/tls-status",
+        { token: adminToken },
+      );
+      expect(partialStatusRes.status).toBe(200);
+      const partialStatus = partialStatusRes.body.data;
+      expect(partialStatus.totalEdges).toBe(2);
+      expect(partialStatus.convergedEdges).toBe(1);
+      expect(partialStatus.allConverged).toBe(false);
+
+      const edge1State = partialStatus.edges.find((e) => e.hostId === DEMO_IDS.hosts.acme)!;
+      const edge2State = partialStatus.edges.find((e) => e.hostId === edge2Id)!;
+      expect(edge1State.converged).toBe(true);
+      expect(edge1State.lastError).toBeNull();
+      expect(edge2State.converged).toBe(false);
+      expect(edge2State.lastError).toBeTruthy();
+
+      const [edge2StateDb] = await dbClient.db
+        .select()
+        .from(edgeTlsPublishState)
+        .where(eq(edgeTlsPublishState.hostId, edge2Id));
+      expect(edge2StateDb?.lastError).toBeTruthy();
+      expect(edge2StateDb?.confirmedGeneration).toBeLessThan(partialStatus.desiredGeneration);
+
+      // 8. Re-sync DNS failover record with Edge 2 offline -> removes Edge 2 IP & marks degraded
+      const degradedSyncRes = await apiCall<{ data: DnsFailoverRecordDto }>(
+        "POST",
+        `/v1/edge/dns-failover/${multiRecord.id}/sync`,
+        { token: adminToken },
+      );
+      expect(degradedSyncRes.status).toBe(200);
+      expect(degradedSyncRes.body.data.activeIps).toEqual(["198.51.100.10"]);
+      expect(degradedSyncRes.body.data.healthStatus).toBe("degraded");
+      expect(degradedSyncRes.body.data.healthyEdgeCount).toBe(1);
+
+      // 9. Switch to static-single-a and render authoritative zone file
+      const staticRes = await apiCall<{ data: DnsFailoverRecordDto }>(
+        "PUT",
+        "/v1/edge/dns-failover",
+        {
+          token: adminToken,
+          body: {
+            clusterId: "cluster_default",
+            organizationId: "org_acme",
+            hostname: "edge-acme.example.test",
+            mode: "static-single-a",
+            ttlSeconds: 30,
+          },
+        },
+      );
+      expect(staticRes.status).toBe(200);
+      expect(staticRes.body.data.activeIps).toEqual(["198.51.100.10"]);
+      expect(staticRes.body.data.slaLevel).toBe("worker-failover-only");
+      expect(staticRes.body.data.slaNotice).toContain("Worker failover (<5s)");
+
+      const zoneRes = await apiCall<{ data: { clusterId: string; zoneText: string } }>(
+        "GET",
+        "/v1/edge/dns-failover/zone/cluster_default",
+        { token: adminToken },
+      );
+      expect(zoneRes.status).toBe(200);
+      expect(zoneRes.body.data.clusterId).toBe("cluster_default");
+      expect(zoneRes.body.data.zoneText).toContain("IN SOA");
+      expect(zoneRes.body.data.zoneText).toContain("IN NS");
+      expect(zoneRes.body.data.zoneText).toContain("edge-acme.example.test. 30 IN A 198.51.100.10");
+
+      const listDnsRes = await apiCall<{ data: DnsFailoverRecordDto[] }>(
+        "GET",
+        "/v1/edge/dns-failover?clusterId=cluster_default",
+        { token: adminToken },
+      );
+      expect(listDnsRes.status).toBe(200);
+      expect(listDnsRes.body.data).toHaveLength(1);
+
+      // 10. Delete DNS failover record -> 204
+      const deleteRes = await apiCall(
+        "DELETE",
+        `/v1/edge/dns-failover/${multiRecord.id}`,
+        { token: adminToken },
+      );
+      expect(deleteRes.status).toBe(204);
+      expect(
+        await dbClient.db
+          .select()
+          .from(dnsFailoverRecords)
+          .where(eq(dnsFailoverRecords.id, multiRecord.id)),
+      ).toHaveLength(0);
+
+      // 11. Reconnect Edge 2 and run POST /v1/edge/tls-sync -> all edges converge again
+      const edge2TunnelReconnected = await connectEdgeDockerTunnel({
+        baseUrl: app.baseUrl!,
+        nodeId: edge2Id,
+        nodeSigningKey: edge2Keys.signingKey,
+        cpKeyId,
+        cpPubPem,
+        executorSim: remoteEdgeExecutorSim,
+      });
+      try {
+        const resyncRes = await apiCall<{ data: EdgeTlsFleetStatusDto }>(
+          "POST",
+          "/v1/edge/tls-sync",
+          { token: adminToken, body: { clusterId: "cluster_default" } },
+        );
+        expect(resyncRes.status).toBe(200);
+        expect(resyncRes.body.data.convergedEdges).toBe(2);
+        expect(resyncRes.body.data.allConverged).toBe(true);
+      } finally {
+        edge2TunnelReconnected.close();
+      }
+    } finally {
+      edge2Tunnel.close();
+    }
+  });
+});
