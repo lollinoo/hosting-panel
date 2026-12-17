@@ -17,6 +17,7 @@ import {
   HostMaintenanceIpcRequestSchema,
   HostSecurityIpcRequestSchema,
   HostTelemetryWireSchema,
+  SharedReadinessReportWireSchema,
   IpcNonceReplayCache,
   createErrorEnvelope,
   ipcRefusalDetails,
@@ -675,6 +676,22 @@ export class HostAgentIpcServer {
         const { job } = closedInput(HostJobIpcRequestSchema, method === "POST" ? parseJsonObject(rawBody) : queryObject(parsedUrl));
         const state = method === "POST" ? await this.adapter.requestHostJob(job) : await this.adapter.readHostJob(job);
         return createJsonRpcResponse(200, { data: HostJobStateWireSchema.parse(state) });
+      }
+
+      if (method === "GET" && pathname === "/v1/shared-readiness") {
+        if (!this.adapter.isRuntimeAvailable || !this.adapter.getSharedReadiness) {
+          return createErrorRpcResponse(
+            422,
+            "NOT_SUPPORTED",
+            "Host shared-readiness probe is not available on this runtime",
+            requestId,
+          );
+        }
+
+        const report = await this.adapter.getSharedReadiness();
+        return createJsonRpcResponse(200, {
+          data: SharedReadinessReportWireSchema.parse(report),
+        });
       }
 
       return createErrorRpcResponse(404, "NOT_FOUND", "Unknown host-agent IPC endpoint", requestId);

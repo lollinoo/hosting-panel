@@ -9,11 +9,13 @@ import {
   HostOsPackagesWireSchema,
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
+  SharedReadinessReportWireSchema,
   signIpcRequest,
   type ErrorCode,
   type ErrorDetail,
   type HostAgentHealthResponse,
   type IpcSigningKey,
+  type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
   createApprovedHostMaintenanceCommand,
@@ -471,5 +473,9 @@ export class SignedHostAgentIpcClient implements HostAgentPort {
 
   public async readHostJob(job: HostJob): Promise<HostJobState> {
     return this.call(HostJobStateWireSchema, "GET", `/v1/host-jobs?${new URLSearchParams({ job }).toString()}`);
+  }
+
+  public async getSharedReadiness(): Promise<SharedReadinessReport> {
+    return this.call(SharedReadinessReportWireSchema, "GET", "/v1/shared-readiness");
   }
 }
