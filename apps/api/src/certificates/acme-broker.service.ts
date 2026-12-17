@@ -6,7 +6,7 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   AcmeIssueResultDtoSchema,
@@ -28,6 +28,7 @@ import {
   insertTlsCertificateWithVersion,
   isNull,
   lockTlsPublishState,
+  not,
   organizations,
   pruneExpiredAcmeChallenges,
   putAcmeChallenge,
@@ -51,6 +52,8 @@ export const ACME_BROKER_OPTIONS = Symbol.for("hosting-panel.api.acmeBrokerOptio
 
 const DEFAULT_ACME_DIRECTORY_URL = "https://acme-v02.api.letsencrypt.org/directory";
 const ACME_CHALLENGE_TTL_MS = 10 * 60_000;
+const ACME_HTTP_TIMEOUT_MS = 15_000;
+const ACME_MAX_RESPONSE_BYTES = 256 * 1024;
 const DEFAULT_POLL_INTERVAL_MS = 250;
 const DEFAULT_MAX_POLL_ATTEMPTS = 40;
 const MAX_NONCE_RETRIES = 3;
@@ -64,6 +67,8 @@ export interface AcmeBrokerOptions {
   readonly pollIntervalMs?: number;
   readonly maxPollAttempts?: number;
   readonly now?: () => Date;
+  /** Test-only escape hatch permitting `http://127.0.0.1`, `http://[::1]`, or `http://localhost`. Defaults `false`. */
+  readonly allowLoopbackForTest?: boolean;
 }
 
 export interface IssueAcmeCertificateParams extends RequestAcmeCertificateInput {
@@ -323,17 +328,177 @@ export function computeJwkThumbprint(publicKey: KeyObject): {
   return { jwk, thumbprint };
 }
 
-function assertSafeAcmeUrl(rawUrl: string, allowedProtocols: ReadonlySet<string>): URL {
+const BLOCKED_ACME_V4_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["224.0.0.0", 4],
+  ["240.0.0.0", 4],
+];
+
+const BLOCKED_ACME_V6_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ["::", 128],
+  ["::1", 128],
+  ["::", 96],
+  ["::ffff:0:0", 96],
+  ["64:ff9b::", 96],
+  ["64:ff9b:1::", 48],
+  ["100::", 64],
+  ["fc00::", 7],
+  ["fe80::", 10],
+  ["ff00::", 8],
+];
+
+const blockedAcmeIps = new BlockList();
+for (const [net, prefix] of BLOCKED_ACME_V4_RANGES) {
+  blockedAcmeIps.addSubnet(net, prefix, "ipv4");
+}
+for (const [net, prefix] of BLOCKED_ACME_V6_RANGES) {
+  blockedAcmeIps.addSubnet(net, prefix, "ipv6");
+}
+
+function normalizeUrlHostname(hostname: string): string {
+  const lower = hostname.toLowerCase();
+  const unwrapped = lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+  return unwrapped.replace(/\.+$/, "");
+}
+
+function isDisallowedPrivateHostname(host: string): boolean {
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "local" ||
+    host.endsWith(".local") ||
+    host === "internal" ||
+    host.endsWith(".internal") ||
+    host.endsWith(".localdomain") ||
+    host.endsWith(".arpa")
+  ) {
+    return true;
+  }
+  const family = isIP(host);
+  if (family === 4) {
+    return blockedAcmeIps.check(host, "ipv4");
+  }
+  if (family === 6) {
+    return blockedAcmeIps.check(host, "ipv6");
+  }
+  return !host.includes(".");
+}
+
+export function assertSafeAcmeUrl(rawUrl: string, allowLoopbackForTest = false): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
     throw new ControlPlaneError("VALIDATION_ERROR", "ACME URL is not a valid URL.");
   }
-  if (!allowedProtocols.has(parsed.protocol) || parsed.username !== "" || parsed.password !== "") {
-    throw new ControlPlaneError("VALIDATION_ERROR", "ACME URL uses an unsupported protocol or credentials.");
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new ControlPlaneError("VALIDATION_ERROR", "ACME URL must not include credentials.");
   }
+
+  const host = normalizeUrlHostname(parsed.hostname);
+  if (!host) {
+    throw new ControlPlaneError("VALIDATION_ERROR", "ACME URL is missing a valid host.");
+  }
+
+  const isExplicitTestLoopback = host === "127.0.0.1" || host === "::1" || host === "localhost";
+
+  if (parsed.protocol === "http:") {
+    if (!allowLoopbackForTest || !isExplicitTestLoopback) {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "ACME URL must use https:// (http:// is forbidden outside test loopback).",
+      );
+    }
+    return parsed;
+  }
+
+  if (parsed.protocol !== "https:") {
+    throw new ControlPlaneError("VALIDATION_ERROR", "ACME URL uses an unsupported protocol.");
+  }
+
+  if (allowLoopbackForTest && isExplicitTestLoopback) {
+    return parsed;
+  }
+
+  if (isDisallowedPrivateHostname(host)) {
+    throw new ControlPlaneError(
+      "VALIDATION_ERROR",
+      "ACME URL targets a disallowed loopback, private, link-local, or internal host.",
+    );
+  }
+
   return parsed;
+}
+
+async function readBoundedText(res: Response, maxBytes = ACME_MAX_RESPONSE_BYTES): Promise<string> {
+  const contentLength = res.headers.get("content-length");
+  if (contentLength !== null) {
+    const parsedLength = Number(contentLength.trim());
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new ControlPlaneError(
+        "CERTIFICATE_APPLY_FAILED",
+        "ACME server response exceeded maximum allowed size.",
+      );
+    }
+  }
+
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new ControlPlaneError(
+        "CERTIFICATE_APPLY_FAILED",
+        "ACME server response exceeded maximum allowed size.",
+      );
+    }
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ControlPlaneError(
+          "CERTIFICATE_APPLY_FAILED",
+          "ACME server response exceeded maximum allowed size.",
+        );
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
+function parseAcmeJson<T>(bodyText: string, context: string): T {
+  try {
+    return JSON.parse(bodyText) as T;
+  } catch {
+    throw new ControlPlaneError(
+      "CERTIFICATE_APPLY_FAILED",
+      `ACME server returned invalid JSON for ${context}.`,
+    );
+  }
+}
+
+function canonicalDomainSetKey(domains: readonly string[]): string {
+  return JSON.stringify([...new Set(domains.map((d) => d.trim().toLowerCase()))].sort());
 }
 
 function validateAndNormalizeAcmeDomains(
@@ -465,26 +630,26 @@ export class AcmeBrokerService {
       }
     }
 
+    const allowLoopbackForTest = this.options.allowLoopbackForTest === true;
     const rawDirectoryUrl = (
       input.directoryUrl ??
       this.options.directoryUrl ??
       process.env["HP_ACME_DIRECTORY_URL"]?.trim() ??
       DEFAULT_ACME_DIRECTORY_URL
     ).trim();
-    const dirUrlObj = assertSafeAcmeUrl(rawDirectoryUrl, new Set(["http:", "https:"]));
+    const dirUrlObj = assertSafeAcmeUrl(rawDirectoryUrl, allowLoopbackForTest);
     const directoryUrl = dirUrlObj.toString();
-    const allowedSubProtocols =
-      dirUrlObj.protocol === "https:" ? new Set(["https:"]) : new Set(["http:", "https:"]);
+    const directoryProtocol = dirUrlObj.protocol;
 
-    const directory = await this.#fetchDirectory(directoryUrl, allowedSubProtocols);
-    let account = await this.#getOrCreateAccount(directoryUrl, directory, allowedSubProtocols);
+    const directory = await this.#fetchDirectory(directoryUrl, directoryProtocol);
+    let account = await this.#getOrCreateAccount(directoryUrl, directory, directoryProtocol);
 
     const orderCreation = await this.#createOrderWithAccountRecovery(
       directoryUrl,
       directory,
       account,
       normalizedDomains,
-      allowedSubProtocols,
+      directoryProtocol,
     );
     account = orderCreation.account;
     let order = orderCreation.order;
@@ -493,7 +658,7 @@ export class AcmeBrokerService {
     const insertedTokens: string[] = [];
     try {
       for (const authzUrl of order.authorizations) {
-        assertSafeAcmeUrl(authzUrl, allowedSubProtocols);
+        this.#assertSafeSubUrl(authzUrl, directoryProtocol);
         const authzRes = await this.#signedPostJson<AcmeAuthorizationResponse>(
           directoryUrl,
           directory,
@@ -518,7 +683,7 @@ export class AcmeBrokerService {
             "ACME server returned an invalid HTTP-01 challenge token.",
           );
         }
-        assertSafeAcmeUrl(httpChallenge.url, allowedSubProtocols);
+        this.#assertSafeSubUrl(httpChallenge.url, directoryProtocol);
 
         const domainName = authz.identifier.value.trim().toLowerCase();
         const keyAuthorization = `${httpChallenge.token}.${account.jwkThumbprint}`;
@@ -565,7 +730,7 @@ export class AcmeBrokerService {
     const csrDer = buildEcP256CsrDer(normalizedDomains, leafKeyPair);
 
     if (order.status !== "valid") {
-      assertSafeAcmeUrl(order.finalize, allowedSubProtocols);
+      this.#assertSafeSubUrl(order.finalize, directoryProtocol);
       const finalizeRes = await this.#signedPostJson<AcmeOrderResponse>(
         directoryUrl,
         directory,
@@ -591,7 +756,7 @@ export class AcmeBrokerService {
         "ACME order became valid without a certificate download URL.",
       );
     }
-    assertSafeAcmeUrl(order.certificate, allowedSubProtocols);
+    this.#assertSafeSubUrl(order.certificate, directoryProtocol);
 
     let certPemRes: { bodyText: string; location: string | null; retryAfter: string | null };
     try {
@@ -651,6 +816,38 @@ export class AcmeBrokerService {
           updatedAt: now,
         })
         .where(eq(tlsCertificates.id, inserted.certificateId));
+
+      // Retire older active ACME broker versions in the same organization covering the exact same sorted domain set.
+      const targetDomainSetKey = canonicalDomainSetKey(validatedMaterial.sanDns);
+      const activeAcmeVersions = await tx
+        .select({
+          versionId: tlsCertificateVersions.id,
+          sanDns: tlsCertificateVersions.sanDns,
+        })
+        .from(tlsCertificateVersions)
+        .innerJoin(tlsCertificates, eq(tlsCertificates.id, tlsCertificateVersions.certificateId))
+        .where(
+          and(
+            eq(tlsCertificates.organizationId, parsed.organizationId),
+            eq(tlsCertificates.source, "acme"),
+            eq(tlsCertificateVersions.status, "active"),
+            not(eq(tlsCertificateVersions.id, inserted.versionId)),
+          ),
+        );
+      const supersededVersionIds = activeAcmeVersions
+        .filter((row) => canonicalDomainSetKey(row.sanDns) === targetDomainSetKey)
+        .map((row) => row.versionId);
+      if (supersededVersionIds.length > 0) {
+        await tx
+          .update(tlsCertificateVersions)
+          .set({ status: "inactive" })
+          .where(inArray(tlsCertificateVersions.id, supersededVersionIds));
+        await tx
+          .update(tlsCertificates)
+          .set({ activeVersionId: null, updatedAt: now })
+          .where(inArray(tlsCertificates.activeVersionId, supersededVersionIds));
+      }
+
       if (validatedMaterial.sanDns.length > 0) {
         await tx
           .update(domainsTable)
@@ -682,22 +879,53 @@ export class AcmeBrokerService {
     });
   }
 
+  #assertSafeSubUrl(rawUrl: string, directoryProtocol: string): URL {
+    const parsed = assertSafeAcmeUrl(rawUrl, this.options.allowLoopbackForTest === true);
+    if (directoryProtocol === "https:" && parsed.protocol !== "https:") {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "ACME sub-resource URL must match the https:// directory protocol.",
+      );
+    }
+    return parsed;
+  }
+
+  async #safeFetch(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.#fetchImpl(url, {
+        ...init,
+        redirect: "error",
+        signal: AbortSignal.timeout(ACME_HTTP_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (err instanceof ControlPlaneError) {
+        throw err;
+      }
+      throw new ControlPlaneError(
+        "CERTIFICATE_APPLY_FAILED",
+        "ACME server request failed, redirected, or timed out.",
+      );
+    }
+  }
+
   async #fetchDirectory(
     directoryUrl: string,
-    allowedSubProtocols: ReadonlySet<string>,
+    directoryProtocol: string,
   ): Promise<AcmeDirectory> {
-    const res = await this.#fetchImpl(directoryUrl, {
+    const res = await this.#safeFetch(directoryUrl, {
       method: "GET",
       headers: { Accept: "application/json" },
     });
     this.#recordNonce(directoryUrl, res.headers);
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new ControlPlaneError(
         "CERTIFICATE_APPLY_FAILED",
         `ACME directory lookup failed with HTTP ${String(res.status)}.`,
       );
     }
-    const raw = (await res.json()) as Partial<AcmeDirectory>;
+    const bodyText = await readBoundedText(res);
+    const raw = parseAcmeJson<Partial<AcmeDirectory>>(bodyText, "directory");
     if (
       typeof raw.newNonce !== "string" ||
       typeof raw.newAccount !== "string" ||
@@ -708,9 +936,9 @@ export class AcmeBrokerService {
         "ACME directory response is missing required RFC 8555 endpoints.",
       );
     }
-    assertSafeAcmeUrl(raw.newNonce, allowedSubProtocols);
-    assertSafeAcmeUrl(raw.newAccount, allowedSubProtocols);
-    assertSafeAcmeUrl(raw.newOrder, allowedSubProtocols);
+    this.#assertSafeSubUrl(raw.newNonce, directoryProtocol);
+    this.#assertSafeSubUrl(raw.newAccount, directoryProtocol);
+    this.#assertSafeSubUrl(raw.newOrder, directoryProtocol);
     return {
       newNonce: raw.newNonce,
       newAccount: raw.newAccount,
@@ -737,7 +965,7 @@ export class AcmeBrokerService {
   async #getOrCreateAccount(
     directoryUrl: string,
     directory: AcmeDirectory,
-    allowedSubProtocols: ReadonlySet<string>,
+    directoryProtocol: string,
     forceCreate = false,
   ): Promise<AcmeAccountContext> {
     return this.#withAccountLock(directoryUrl, async () => {
@@ -786,7 +1014,9 @@ export class AcmeBrokerService {
         }
         throw err;
       }
-      const parsedBody = res.bodyText ? (JSON.parse(res.bodyText) as { id?: string }) : {};
+      const parsedBody = res.bodyText
+        ? parseAcmeJson<{ id?: string }>(res.bodyText, "account registration")
+        : {};
       const accountUrl = res.location ?? parsedBody.id ?? "";
       if (!accountUrl) {
         throw new ControlPlaneError(
@@ -794,7 +1024,7 @@ export class AcmeBrokerService {
           "ACME server did not return an account Location URL.",
         );
       }
-      assertSafeAcmeUrl(accountUrl, allowedSubProtocols);
+      this.#assertSafeSubUrl(accountUrl, directoryProtocol);
 
       await upsertAcmeAccount(this.dbClient.db, {
         directoryUrl,
@@ -819,7 +1049,7 @@ export class AcmeBrokerService {
     directory: AcmeDirectory,
     account: AcmeAccountContext,
     normalizedDomains: readonly string[],
-    allowedSubProtocols: ReadonlySet<string>,
+    directoryProtocol: string,
   ): Promise<{ account: AcmeAccountContext; order: AcmeOrderResponse; orderUrl: string }> {
     const orderPayload = {
       identifiers: normalizedDomains.map((domain) => ({ type: "dns", value: domain })),
@@ -840,7 +1070,7 @@ export class AcmeBrokerService {
           "ACME server did not return an order Location URL.",
         );
       }
-      assertSafeAcmeUrl(orderUrl, allowedSubProtocols);
+      this.#assertSafeSubUrl(orderUrl, directoryProtocol);
       return { account, order: res.data, orderUrl };
     } catch (err) {
       if (
@@ -850,7 +1080,7 @@ export class AcmeBrokerService {
         const refreshed = await this.#getOrCreateAccount(
           directoryUrl,
           directory,
-          allowedSubProtocols,
+          directoryProtocol,
           true,
         );
         const res = await this.#signedPostJson<AcmeOrderResponse>(
@@ -867,7 +1097,7 @@ export class AcmeBrokerService {
             "ACME server did not return an order Location URL.",
           );
         }
-        assertSafeAcmeUrl(orderUrl, allowedSubProtocols);
+        this.#assertSafeSubUrl(orderUrl, directoryProtocol);
         return { account: refreshed, order: res.data, orderUrl };
       }
       if (err instanceof AcmeProtocolError) {
@@ -928,9 +1158,11 @@ export class AcmeBrokerService {
     if (cached) {
       return cached;
     }
-    let res = await this.#fetchImpl(newNonceUrl, { method: "HEAD" });
+    let res = await this.#safeFetch(newNonceUrl, { method: "HEAD" });
+    await res.body?.cancel().catch(() => undefined);
     if (res.status === 405) {
-      res = await this.#fetchImpl(newNonceUrl, { method: "GET" });
+      res = await this.#safeFetch(newNonceUrl, { method: "GET" });
+      await res.body?.cancel().catch(() => undefined);
     }
     this.#recordNonce(directoryUrl, res.headers);
     const fresh = this.#noncesByDirectory.get(directoryUrl)?.shift();
@@ -959,7 +1191,7 @@ export class AcmeBrokerService {
         payload,
       );
       return {
-        data: (res.bodyText ? JSON.parse(res.bodyText) : {}) as T,
+        data: res.bodyText ? parseAcmeJson<T>(res.bodyText, "ACME order response") : ({} as T),
         location: res.location,
         retryAfter: res.retryAfter,
       };
@@ -1018,7 +1250,7 @@ export class AcmeBrokerService {
         signature: signatureB64,
       });
 
-      const res = await this.#fetchImpl(url, {
+      const res = await this.#safeFetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/jose+json",
@@ -1027,7 +1259,7 @@ export class AcmeBrokerService {
         body: jwsBody,
       });
       this.#recordNonce(directoryUrl, res.headers);
-      const bodyText = await res.text();
+      const bodyText = await readBoundedText(res);
 
       if (res.ok) {
         return {

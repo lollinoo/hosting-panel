@@ -120,7 +120,7 @@ export function EdgeTlsFleetPanel({
       description={t.hint}
       actions={
         <Button type="button" variant="outline" disabled={syncing || readFailed} onClick={handleSyncFleet}>
-          {syncing ? <Loader2 aria-hidden className="size-4 animate-spin" /> : <RefreshIcon aria-hidden className="size-4" />}
+          {syncing ? <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" /> : <RefreshIcon aria-hidden className="size-4" />}
           {syncing ? t.syncing : t.syncButton}
         </Button>
       }

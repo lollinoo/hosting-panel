@@ -43,6 +43,7 @@ import {
   not,
   putAcmeChallenge,
   readTlsVersionKey,
+  sites,
   tlsCertificateVersions,
   tlsCertificates,
   type DatabaseClient,
@@ -51,11 +52,17 @@ import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AcmeBrokerService,
+  assertSafeAcmeUrl,
   buildEcP256CsrDer,
   computeJwkThumbprint,
   derEcdsaToP1363,
 } from "../src/certificates/acme-broker.service.js";
+import { TlsCertificateValidator } from "../src/certificates/tls-certificate-validator.js";
+import { TlsPublishService } from "../src/certificates/tls-publish.service.js";
+import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import {
+  EdgeDnsFailoverService,
   evaluateEdgeFailoverPlan,
   renderAuthoritativeZoneFile,
   type DnsRecordSyncPort,
@@ -790,6 +797,16 @@ describe("Wave 3.3 Unit — ES256 P1363, DER CSR & Two-Tier DNS Failover Planner
     expect(down.activeIps).toEqual([]);
     expect(down.healthStatus).toBe("down");
 
+    const singleNodeMultiA = evaluateEdgeFailoverPlan({
+      mode: "managed-multi-a",
+      ttlSeconds: 30,
+      edgeNodes: [edgeA],
+    });
+    expect(singleNodeMultiA.healthyEdgeCount).toBe(1);
+    expect(singleNodeMultiA.totalEdgeCount).toBe(1);
+    expect(singleNodeMultiA.healthStatus).toBe("degraded");
+    expect(singleNodeMultiA.slaNotice).toContain("Degraded Multi-A Edge DNS");
+
     const zone = renderAuthoritativeZoneFile({
       zoneOrigin: "example.test",
       nsHostnames: [
@@ -812,6 +829,43 @@ describe("Wave 3.3 Unit — ES256 P1363, DER CSR & Two-Tier DNS Failover Planner
     expect(zone).toContain("IN NS ns2.example.test.");
     expect(zone).toContain("app.example.test. 30 IN A 198.51.100.10");
     expect(zone).toContain("app.example.test. 30 IN A 203.0.113.20");
+  });
+
+  it("enforces HTTPS-only SSRF rules on ACME URLs unless allowLoopbackForTest is true", () => {
+    expect(assertSafeAcmeUrl("https://acme-v02.api.letsencrypt.org/directory").hostname).toBe(
+      "acme-v02.api.letsencrypt.org",
+    );
+
+    const rejectedByDefault = [
+      "http://acme-v02.api.letsencrypt.org/directory",
+      "http://127.0.0.1:8080/directory",
+      "https://127.0.0.1:8080/directory",
+      "https://[::1]:8080/directory",
+      "https://localhost/directory",
+      "http://169.254.169.254/latest/meta-data",
+      "https://169.254.169.254/directory",
+      "https://[fd00:ec2::254]/directory",
+      "https://[fe80::1]/directory",
+      "https://[fc00::1]/directory",
+      "https://10.0.0.1/directory",
+      "https://172.16.0.1/directory",
+      "https://192.168.1.1/directory",
+      "https://100.64.0.1/directory",
+      "https://[::ffff:169.254.169.254]/directory",
+      "https://acme.local/directory",
+      "https://acme.internal/directory",
+      "https://user:pass@acme-v02.api.letsencrypt.org/directory",
+    ];
+    for (const url of rejectedByDefault) {
+      expect(() => assertSafeAcmeUrl(url, false), url).toThrow(ControlPlaneError);
+    }
+
+    expect(assertSafeAcmeUrl("http://127.0.0.1:4000/directory", true).hostname).toBe("127.0.0.1");
+    expect(assertSafeAcmeUrl("http://[::1]:4000/directory", true).hostname).toBe("[::1]");
+    expect(assertSafeAcmeUrl("http://localhost:4000/directory", true).hostname).toBe("localhost");
+    expect(() => assertSafeAcmeUrl("http://169.254.169.254/latest/meta-data", true)).toThrow(ControlPlaneError);
+    expect(() => assertSafeAcmeUrl("http://acme.example.test/directory", true)).toThrow(ControlPlaneError);
+    expect(() => assertSafeAcmeUrl("https://10.0.0.1/directory", true)).toThrow(ControlPlaneError);
   });
 });
 
@@ -899,6 +953,7 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
         contactEmail: "tls@example.test",
         pollIntervalMs: 25,
         maxPollAttempts: 20,
+        allowLoopbackForTest: true,
       },
       dnsRecordSyncPort: dnsSyncPort,
       autoProcessOutbox: false,
@@ -1287,8 +1342,328 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
       } finally {
         edge2TunnelReconnected.close();
       }
+
+      // 12. Verify ACME broker certificates are labeled source="acme" in admin inventory,
+      //     excluded from filter=manual and customer manual endpoints, and superseded on renewal.
+      const manualInv = await apiCall<{ data: Array<{ source: string; certificateId: string | null }> }>(
+        "GET",
+        "/v1/admin/tls-certificates?filter=manual",
+        { token: adminToken },
+      );
+      expect(manualInv.status).toBe(200);
+      expect(manualInv.body.data.every((item) => item.source === "manual")).toBe(true);
+      expect(manualInv.body.data.some((item) => item.certificateId === issued.certificateId)).toBe(false);
+
+      const autoInv = await apiCall<{ data: Array<{ source: string; certificateId: string | null }> }>(
+        "GET",
+        "/v1/admin/tls-certificates?filter=automatic",
+        { token: adminToken },
+      );
+      expect(autoInv.status).toBe(200);
+      expect(autoInv.body.data.some((item) => item.certificateId === issued.certificateId && item.source === "acme")).toBe(
+        true,
+      );
+
+      const [acmeSite] = await dbClient.db
+        .select({ id: sites.id })
+        .from(sites)
+        .where(eq(sites.organizationId, "org_acme"))
+        .limit(1);
+      if (acmeSite) {
+        const custManualList = await apiCall<{ data: Array<{ id: string; source: string }> }>(
+          "GET",
+          `/v1/organizations/org_acme/managed-sites/${acmeSite.id}/tls-certificates`,
+          { token: customerToken },
+        );
+        expect(custManualList.status).toBe(200);
+        expect(custManualList.body.data.some((c) => c.id === issued.certificateId)).toBe(false);
+
+        const custManualGet = await apiCall(
+          "GET",
+          `/v1/organizations/org_acme/managed-sites/${acmeSite.id}/tls-certificates/${issued.certificateId}`,
+          { token: customerToken },
+        );
+        expect(custManualGet.status).toBe(404);
+      }
+
+      // Renewing for the exact same sorted domain set retires the previous ACME version to "inactive"
+      const renewRes = await apiCall<{ data: AcmeIssueResultDto }>(
+        "POST",
+        "/v1/certificates/acme/issue",
+        {
+          token: adminToken,
+          body: {
+            organizationId: "org_acme",
+            domains: ["www.edge-acme.example.test", "edge-acme.example.test"],
+            challengeKind: "http-01",
+          },
+        },
+      );
+      expect(renewRes.status, renewRes.raw).toBe(201);
+      const renewed = AcmeIssueResultDtoSchema.parse(renewRes.body.data);
+      const [oldVer] = await dbClient.db
+        .select()
+        .from(tlsCertificateVersions)
+        .where(eq(tlsCertificateVersions.id, issued.versionId));
+      const [oldCert] = await dbClient.db
+        .select()
+        .from(tlsCertificates)
+        .where(eq(tlsCertificates.id, issued.certificateId));
+      const [newVer] = await dbClient.db
+        .select()
+        .from(tlsCertificateVersions)
+        .where(eq(tlsCertificateVersions.id, renewed.versionId));
+      const secondCertId = (issueRes2.body as { data: AcmeIssueResultDto }).data.certificateId;
+      const [secondCert] = await dbClient.db
+        .select()
+        .from(tlsCertificates)
+        .where(eq(tlsCertificates.id, secondCertId));
+
+      expect(oldVer?.status).toBe("inactive");
+      expect(oldCert?.activeVersionId).toBeNull();
+      expect(newVer?.status).toBe("active");
+      // Unrelated ACME certificate for another domain stays active
+      expect(secondCert?.activeVersionId).toBeTruthy();
     } finally {
       edge2Tunnel.close();
     }
+  });
+
+  it("rejects private/metadata ACME URLs when allowLoopbackForTest is false and turns non-JSON responses into CERTIFICATE_APPLY_FAILED", async () => {
+    const validator = new TlsCertificateValidator({ trustAnchors: [pki.root.pem] });
+    const tlsPublish = new TlsPublishService(dbClient, localExecutorSim, {
+      secretsMasterKey: MASTER_KEY,
+    } as never);
+
+    const lockedBroker = new AcmeBrokerService(
+      dbClient,
+      { secretsMasterKey: MASTER_KEY } as never,
+      validator,
+      tlsPublish,
+      {
+        allowLoopbackForTest: false,
+        fetchImpl: (async () => {
+          throw new Error("Should not fetch disallowed SSRF target");
+        }) as typeof fetch,
+      },
+    );
+
+    await expect(
+      lockedBroker.issueCertificate({
+        organizationId: "org_acme",
+        domains: ["ssrf.example.test"],
+        challengeKind: "http-01",
+        directoryUrl: "http://169.254.169.254/latest/meta-data",
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    await expect(
+      lockedBroker.issueCertificate({
+        organizationId: "org_acme",
+        domains: ["ssrf.example.test"],
+        challengeKind: "http-01",
+        directoryUrl: "https://10.0.0.1/directory",
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    const htmlBroker = new AcmeBrokerService(
+      dbClient,
+      { secretsMasterKey: MASTER_KEY } as never,
+      validator,
+      tlsPublish,
+      {
+        allowLoopbackForTest: false,
+        directoryUrl: "https://acme-v02.api.letsencrypt.org/directory",
+        fetchImpl: (async () =>
+          new Response("<html>502 Bad Gateway</html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          })) as typeof fetch,
+      },
+    );
+
+    await expect(
+      htmlBroker.issueCertificate({
+        organizationId: "org_acme",
+        domains: ["badjson.example.test"],
+        challengeKind: "http-01",
+      }),
+    ).rejects.toMatchObject({
+      name: "ControlPlaneError",
+      code: "CERTIFICATE_APPLY_FAILED",
+    });
+
+    const oversizedBroker = new AcmeBrokerService(
+      dbClient,
+      { secretsMasterKey: MASTER_KEY } as never,
+      validator,
+      tlsPublish,
+      {
+        allowLoopbackForTest: false,
+        directoryUrl: "https://acme-v02.api.letsencrypt.org/directory",
+        fetchImpl: (async () =>
+          new Response("x".repeat(300 * 1024), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })) as typeof fetch,
+      },
+    );
+
+    await expect(
+      oversizedBroker.issueCertificate({
+        organizationId: "org_acme",
+        domains: ["oversized.example.test"],
+        challengeKind: "http-01",
+      }),
+    ).rejects.toMatchObject({
+      name: "ControlPlaneError",
+      code: "CERTIFICATE_APPLY_FAILED",
+    });
+  });
+
+  it("preserves previous activeIps and healthStatus when dnsSyncPort throws, and excludes out-of-zone records in renderClusterZone", async () => {
+    let failSync = false;
+    const flakyPort: DnsRecordSyncPort = {
+      async syncARecords(_hostname, ips) {
+        if (failSync) {
+          throw new Error("DNS provider upstream timeout");
+        }
+        return {
+          providerRecordIds: Object.fromEntries(ips.map((ip, idx) => [ip, `prov_${String(idx + 1)}`])),
+        };
+      },
+    };
+    const failoverService = new EdgeDnsFailoverService(dbClient, undefined, flakyPort);
+
+    const first = await failoverService.upsertRecord({
+      clusterId: "cluster_default",
+      organizationId: "org_acme",
+      hostname: "app.zone-a.example.test",
+      mode: "static-single-a",
+      ttlSeconds: 30,
+    });
+    expect(first.activeIps).toEqual(["198.51.100.10"]);
+    expect(first.healthStatus).toBe("healthy");
+    expect(first.lastError).toBeNull();
+    expect(first.lastSyncedAt).toBeTruthy();
+
+    // Update Edge IP and make provider throw on next sync -> previous activeIps, providerRecordIds & healthStatus remain intact
+    await dbClient.db
+      .update(hosts)
+      .set({ ipv4Address: "203.0.113.99" })
+      .where(eq(hosts.id, DEMO_IDS.hosts.acme));
+    failSync = true;
+
+    const failedSync = await failoverService.syncRecord(first.id);
+    expect(failedSync.activeIps).toEqual(["198.51.100.10"]);
+    expect(failedSync.healthStatus).toBe("healthy");
+    expect(failedSync.lastSyncedAt).toBe(first.lastSyncedAt);
+    expect(failedSync.lastError).toContain("DNS provider upstream timeout");
+
+    const [persisted] = await dbClient.db
+      .select()
+      .from(dnsFailoverRecords)
+      .where(eq(dnsFailoverRecords.id, first.id));
+    expect(persisted?.activeIps).toEqual(["198.51.100.10"]);
+    expect(persisted?.providerRecordIds).toEqual({ "198.51.100.10": "prov_1" });
+    expect(persisted?.healthStatus).toBe("healthy");
+
+    // Add an out-of-zone record on the same cluster and verify renderClusterZone excludes it
+    failSync = false;
+    await failoverService.upsertRecord({
+      clusterId: "cluster_default",
+      organizationId: "org_acme",
+      hostname: "unrelated.other-domain.net",
+      mode: "static-single-a",
+      ttlSeconds: 30,
+    });
+    const rendered = await failoverService.renderClusterZone("cluster_default");
+    expect(rendered.zoneText).toContain("$ORIGIN zone-a.example.test.");
+    expect(rendered.zoneText).toContain("app.zone-a.example.test.");
+    expect(rendered.zoneText).not.toContain("unrelated.other-domain.net");
+  });
+
+  it("fans out publishToEdgeFleet concurrently so a slow/offline Edge Node does not block healthy Edge Nodes", async () => {
+    // Enroll a second Edge Node without connecting its tunnel so it will reject/fail,
+    // while using a controlled NodeRouter mock that stalls Edge 2 until Edge 1 finishes.
+    const fdRes = await apiCall<{ data: { id: string } }>("POST", "/v1/fault-domains", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        name: "Slow Edge FD",
+        slug: "slow-edge-fd",
+        providerLabel: "hetzner",
+      },
+    });
+    expect(fdRes.status).toBe(201);
+
+    const enrRes = await apiCall<{ data: NodeEnrollmentCreatedDto }>("POST", "/v1/nodes/enrollments", {
+      token: adminToken,
+      body: {
+        clusterId: "cluster_default",
+        faultDomainId: fdRes.body.data.id,
+        label: "edge-slow",
+        intendedRoles: ["edge"],
+      },
+    });
+    expect(enrRes.status).toBe(201);
+
+    const slowKeys = generateEd25519IpcKeyPair("edge-slow");
+    const enrolled = await apiCall("POST", "/v1/nodes/enroll", {
+      body: {
+        token: enrRes.body.data.enrollmentToken,
+        hostname: "aaa-slow-edge.example.test",
+        ipv4Address: "203.0.113.55",
+        wireguardPublicKey: Buffer.alloc(32, 33).toString("base64"),
+        ipcEd25519PublicKey: slowKeys.publicKeyPem,
+        totalCpuMilli: 4000,
+        totalMemoryBytes: "8589934592",
+        totalStorageBytes: "53687091200",
+      },
+    });
+    expect(enrolled.status).toBe(201);
+    const slowEdgeId = enrolled.body.data.nodeId as string;
+
+    // Notice "aaa-slow-edge.example.test" sorts BEFORE "acme-primary" alphabetically.
+    // A sequential loop would deadlock waiting on Edge 2 before ever contacting Edge 1!
+    let releaseSlowEdge!: () => void;
+    const slowEdgeGate = new Promise<void>((resolve) => {
+      releaseSlowEdge = resolve;
+    });
+    let healthyFinished = false;
+
+    const fakeRouter = {
+      async getExecutorForHost(hostId: string) {
+        if (hostId === slowEdgeId) {
+          await slowEdgeGate;
+          throw new Error("Simulated slow edge timeout");
+        }
+        return {
+          async manualTls(req: Parameters<typeof localExecutorSim.manualTls>[0]) {
+            const res = await localExecutorSim.manualTls(req);
+            if (req.action === "publish") {
+              healthyFinished = true;
+              releaseSlowEdge();
+            }
+            return res;
+          },
+        };
+      },
+    };
+
+    const concurrentPublish = new TlsPublishService(
+      dbClient,
+      localExecutorSim,
+      { secretsMasterKey: MASTER_KEY } as never,
+      undefined,
+      fakeRouter as never,
+    );
+
+    const status = await concurrentPublish.publishToEdgeFleet("cluster_default");
+    expect(healthyFinished).toBe(true);
+    expect(status.totalEdges).toBe(2);
+    expect(status.convergedEdges).toBe(1);
+    expect(status.edges.find((e) => e.hostId === DEMO_IDS.hosts.acme)?.converged).toBe(true);
+    expect(status.edges.find((e) => e.hostId === slowEdgeId)?.lastError).toContain("Simulated slow edge timeout");
   });
 });

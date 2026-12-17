@@ -24,6 +24,7 @@ import {
   tlsPublishState,
   upsertEdgeTlsPublishState,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, ManualTlsResult } from "@hosting-panel/executor-contracts";
@@ -119,10 +120,12 @@ export class TlsPublishService {
    * The active TLS set after `overlay` (domainId -> version, or null when the domain returns to ACME) is applied to
    * the domain rows, combined with active centralized ACME broker certificates not claimed by a manual domain.
    */
-  public async buildSet(overlay: ReadonlyMap<string, string | null> = new Map()): Promise<TlsSet> {
-    const db = this.dbClient.db;
+  public async buildSet(
+    overlay: ReadonlyMap<string, string | null> = new Map(),
+    ex: DatabaseExecutor = this.dbClient.db,
+  ): Promise<TlsSet> {
     const overlayIds = [...overlay.keys()];
-    const rows = await db
+    const rows = await ex
       .select({
         id: domains.id,
         hostname: domains.hostname,
@@ -151,7 +154,7 @@ export class TlsPublishService {
     }
 
     const fingerprints = new Map<string, string>();
-    const acmeRows = await db
+    const acmeRows = await ex
       .select({
         versionId: tlsCertificateVersions.id,
         fingerprint: tlsCertificateVersions.fingerprintSha256,
@@ -191,7 +194,7 @@ export class TlsPublishService {
     const versionIds = [...hostsByVersion.keys()].sort();
     const missingFingerprints = versionIds.filter((id) => !fingerprints.has(id));
     if (missingFingerprints.length > 0) {
-      const found = await db
+      const found = await ex
         .select({ id: tlsCertificateVersions.id, fingerprint: tlsCertificateVersions.fingerprintSha256 })
         .from(tlsCertificateVersions)
         .where(inArray(tlsCertificateVersions.id, missingFingerprints));
@@ -339,45 +342,56 @@ export class TlsPublishService {
 
   async #publishToEdgeFleet(clusterId?: string): Promise<EdgeTlsFleetStatusDto> {
     const db = this.dbClient.db;
-    const desiredGeneration = await this.readDesiredGeneration();
-    const set = await this.buildSet();
+    const { desiredGeneration, set, edgeNodes, existingStates } = await db.transaction(async (tx) => {
+      const state = await lockTlsPublishState(tx);
+      const snapshotSet = await this.buildSet(new Map(), tx);
+      const nodes = await listEdgeNodes(tx, clusterId);
+      const states = await listEdgeTlsPublishStates(tx, clusterId);
+      return {
+        desiredGeneration: state.desiredGeneration,
+        set: snapshotSet,
+        edgeNodes: nodes,
+        existingStates: states,
+      };
+    });
+
     const expect = this.expectAll(set);
-    const edgeNodes = await listEdgeNodes(db, clusterId);
-    const existingStates = await listEdgeTlsPublishStates(db, clusterId);
     const stateByHostId = new Map(existingStates.map((s) => [s.hostId, s]));
 
-    for (const edge of edgeNodes) {
-      const prevConfirmed = stateByHostId.get(edge.id)?.confirmedGeneration ?? 0;
-      try {
-        const targetExecutor = this.nodeRouter
-          ? await this.nodeRouter.getExecutorForHost(edge.id)
-          : this.executor;
-        const result = await this.#publishSetOnExecutor(targetExecutor, set, { expect });
-        if (result.outcome !== "served") {
-          throw new Error(`TLS publish rejected with outcome '${result.outcome}'`);
+    await Promise.allSettled(
+      edgeNodes.map(async (edge) => {
+        const prevConfirmed = stateByHostId.get(edge.id)?.confirmedGeneration ?? 0;
+        try {
+          const targetExecutor = this.nodeRouter
+            ? await this.nodeRouter.getExecutorForHost(edge.id)
+            : this.executor;
+          const result = await this.#publishSetOnExecutor(targetExecutor, set, { expect });
+          if (result.outcome !== "served") {
+            throw new Error(`TLS publish rejected with outcome '${result.outcome}'`);
+          }
+          await targetExecutor
+            .manualTls({ action: "gc", baseGeneration: result.generation })
+            .catch(() => undefined);
+          await upsertEdgeTlsPublishState(db, {
+            hostId: edge.id,
+            desiredGeneration,
+            confirmedGeneration: desiredGeneration,
+            lastError: null,
+          });
+        } catch (err) {
+          const rawMessage =
+            err instanceof Error ? err.message : "Failed to publish TLS certificates to edge node.";
+          const safeMessage =
+            sanitizePublicErrorMessage(rawMessage).slice(0, 500) || "TLS publish failed";
+          await upsertEdgeTlsPublishState(db, {
+            hostId: edge.id,
+            desiredGeneration,
+            confirmedGeneration: Math.min(prevConfirmed, desiredGeneration),
+            lastError: safeMessage,
+          }).catch(() => undefined);
         }
-        await targetExecutor
-          .manualTls({ action: "gc", baseGeneration: result.generation })
-          .catch(() => undefined);
-        await upsertEdgeTlsPublishState(db, {
-          hostId: edge.id,
-          desiredGeneration,
-          confirmedGeneration: desiredGeneration,
-          lastError: null,
-        });
-      } catch (err) {
-        const rawMessage =
-          err instanceof Error ? err.message : "Failed to publish TLS certificates to edge node.";
-        const safeMessage =
-          sanitizePublicErrorMessage(rawMessage).slice(0, 500) || "TLS publish failed";
-        await upsertEdgeTlsPublishState(db, {
-          hostId: edge.id,
-          desiredGeneration,
-          confirmedGeneration: Math.min(prevConfirmed, desiredGeneration),
-          lastError: safeMessage,
-        });
-      }
-    }
+      }),
+    );
 
     const fleetStatus = await this.getEdgeFleetStatus(clusterId);
     if (

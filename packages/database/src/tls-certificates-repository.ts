@@ -413,11 +413,19 @@ export async function getTlsCertificate(
   ex: DatabaseExecutor,
   organizationId: string,
   certificateId: string,
+  options: { readonly source?: TlsCertificateSource | "all" } = {},
 ): Promise<TlsCertificateRecord | null> {
+  const source = options.source ?? "manual";
   const [certificate] = await ex
     .select()
     .from(tlsCertificates)
-    .where(and(eq(tlsCertificates.id, certificateId), eq(tlsCertificates.organizationId, organizationId)))
+    .where(
+      and(
+        eq(tlsCertificates.id, certificateId),
+        eq(tlsCertificates.organizationId, organizationId),
+        ...(source === "all" ? [] : [eq(tlsCertificates.source, source)]),
+      ),
+    )
     .limit(1);
   if (!certificate) return null;
   const versions = await ex
@@ -432,11 +440,18 @@ export async function getTlsCertificate(
 export async function listTlsCertificatesForOrganization(
   ex: DatabaseExecutor,
   organizationId: string,
+  options: { readonly source?: TlsCertificateSource | "all" } = {},
 ): Promise<TlsCertificateRecord[]> {
+  const source = options.source ?? "manual";
   const certificates = await ex
     .select()
     .from(tlsCertificates)
-    .where(eq(tlsCertificates.organizationId, organizationId))
+    .where(
+      and(
+        eq(tlsCertificates.organizationId, organizationId),
+        ...(source === "all" ? [] : [eq(tlsCertificates.source, source)]),
+      ),
+    )
     .orderBy(asc(tlsCertificates.createdAt), asc(tlsCertificates.id));
   if (certificates.length === 0) return [];
   const versions = await ex

@@ -129,9 +129,13 @@ export function evaluateEdgeFailoverPlan(input: EvaluateEdgeFailoverPlanInput): 
   const healthStatus: DnsFailoverHealthStatus =
     healthyEdgeCount === 0
       ? "down"
-      : healthyEdgeCount >= 2 || healthyEdgeCount === totalEdgeCount
-        ? "healthy"
-        : "degraded";
+      : input.mode === "managed-multi-a"
+        ? healthyEdgeCount >= 2
+          ? "healthy"
+          : "degraded"
+        : healthyEdgeCount >= 2 || healthyEdgeCount === totalEdgeCount
+          ? "healthy"
+          : "degraded";
 
   if (input.mode === "static-single-a") {
     const primary = healthyNodes[0];
@@ -445,7 +449,9 @@ export class EdgeDnsFailoverService {
       edgeNodes: candidates,
     });
 
+    let activeIps: readonly string[] = plan.activeIps;
     let providerRecordIds: Record<string, string> = { ...record.providerRecordIds };
+    let healthStatus: DnsFailoverHealthStatus = plan.healthStatus;
     let lastError: string | null = null;
     let lastSyncedAt: Date | null = new Date();
 
@@ -463,15 +469,18 @@ export class EdgeDnsFailoverService {
         const rawMessage =
           err instanceof Error ? err.message : "DNS provider record synchronization failed.";
         lastError = sanitizePublicErrorMessage(rawMessage).slice(0, 500) || "DNS sync failed";
+        activeIps = [...record.activeIps];
+        providerRecordIds = { ...record.providerRecordIds };
+        healthStatus = record.healthStatus;
         lastSyncedAt = record.lastSyncedAt;
       }
     }
 
     const updated = await updateDnsFailoverSyncResult(this.dbClient.db, {
       id: record.id,
-      activeIps: plan.activeIps,
+      activeIps,
       providerRecordIds,
-      healthStatus: plan.healthStatus,
+      healthStatus,
       lastSyncedAt,
       lastError,
     });
@@ -512,6 +521,11 @@ export class EdgeDnsFailoverService {
       await listEdgeNodes(this.dbClient.db, clusterId),
     );
     const zoneOrigin = deriveClusterZoneOrigin(cluster.slug, records);
+    const normalizedOrigin = normalizeDnsLabelName(zoneOrigin, "zoneOrigin");
+    const inZoneRecords = records.filter((r) => {
+      const host = r.hostname.trim().replace(/\.+$/, "").toLowerCase();
+      return host === normalizedOrigin || host.endsWith(`.${normalizedOrigin}`);
+    });
     const nsEdges = selectDistinctNameserverEdges(edgeNodes);
 
     const nsHostnames: ZoneNameserverInput[] =
@@ -540,7 +554,7 @@ export class EdgeDnsFailoverService {
     const zoneText = renderAuthoritativeZoneFile({
       zoneOrigin,
       nsHostnames,
-      records: records.map((r) => ({
+      records: inZoneRecords.map((r) => ({
         hostname: r.hostname,
         ttlSeconds: r.ttlSeconds,
         activeIps: r.activeIps,

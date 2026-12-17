@@ -852,6 +852,27 @@ describe("AdminCertificatesPage integration with Edge panels", () => {
     expect(errHtml).toContain(en.shell.loadErrorTitle);
     expect(errHtml).not.toContain(en.admin.certificates.edgeTls.empty);
     expect(errHtml).not.toContain(en.admin.certificates.dnsFailover.empty);
+
+    // 404 or invalid payload must also render LoadError instead of EmptyState
+    fetchUpstream.mockImplementation(async (path: string) => {
+      if (path === "v1/admin/dns-provider") return ok({ provider: null, fieldsSet: [], updatedAt: null, applied: true, ready: false });
+      if (path.startsWith("v1/admin/tls-certificates/alerts")) return ok([]);
+      if (path.startsWith("v1/admin/tls-certificates")) return ok([]);
+      if (path === "v1/admin/sites") return ok({ sites: [], customers: [], certificateAlerts: [] });
+      if (path === "v1/me") return ok({ platformCapabilities: { manualTlsCertificatesAvailable: true } });
+      if (path === "v1/edge/tls-status") return { ok: false, status: 404, error: null };
+      if (path === "v1/edge/dns-failover") return ok({ malformed: true });
+      if (path === "v1/clusters") return ok([CLUSTER]);
+      return { ok: false, status: 404 };
+    });
+
+    const invalidOrNotFoundHtml = renderHtml(
+      en,
+      await expand(await AdminCertificatesPage({ searchParams: Promise.resolve({}) })),
+    );
+    expect(invalidOrNotFoundHtml).toContain(en.shell.loadErrorTitle);
+    expect(invalidOrNotFoundHtml).not.toContain(en.admin.certificates.edgeTls.empty);
+    expect(invalidOrNotFoundHtml).not.toContain(en.admin.certificates.dnsFailover.empty);
   });
 
   it("both panel source files comply with DESIGN.md rules", () => {
@@ -867,5 +888,7 @@ describe("AdminCertificatesPage integration with Edge panels", () => {
       expect(src).not.toContain("hover:bg-accent");
       expect(src).toContain("size-4");
     }
+    const tlsPanelSrc = readFileSync(resolve(__dirname, "../src/components/admin/edge-tls-fleet-panel.tsx"), "utf-8");
+    expect(tlsPanelSrc).toContain("motion-reduce:animate-none");
   });
 });

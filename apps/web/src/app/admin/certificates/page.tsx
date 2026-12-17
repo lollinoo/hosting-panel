@@ -86,10 +86,10 @@ async function EdgeSection({ csrfToken }: { csrfToken: string }) {
 
   const parsedTls = tlsRes.ok ? EdgeTlsFleetStatusDtoSchema.safeParse(tlsRes.data) : null;
   const tlsStatus = parsedTls?.success ? parsedTls.data : null;
-  const tlsReadFailed = !tlsRes.ok && tlsRes.outcome === "error";
+  const tlsReadFailed = !tlsRes.ok || !parsedTls?.success;
 
   const dnsRecords = dnsRes.ok && Array.isArray(dnsRes.data) ? dnsRes.data : [];
-  const dnsReadFailed = !dnsRes.ok && dnsRes.outcome === "error";
+  const dnsReadFailed = !dnsRes.ok || !Array.isArray(dnsRes.data);
 
   const clusters = clustersRes.ok && Array.isArray(clustersRes.data) ? clustersRes.data : [];
 
