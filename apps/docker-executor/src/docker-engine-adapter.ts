@@ -141,6 +141,7 @@ import {
   DEFAULT_BACKUP_NETWORK_NAME,
   DEFAULT_BACKUP_WORK_DIR,
   DEFAULT_PANEL_DUMP_DIR,
+  type BackupRunOptions,
   type LocalPanelRepoSource,
   type PanelFetchResult,
 } from "./backup-runner.js";
@@ -2818,8 +2819,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   public backups<R extends BackupsIpcRequest>(
     req: R,
+    options?: BackupRunOptions,
   ): Promise<BackupsResultByAction[R["action"]]> {
-    return this.backupRunner.run(req);
+    return this.backupRunner.run(req, options);
   }
 
   // -- manual TLS (HCP-SPEC-004, arch-tls-ingress D7-D9) -------------------------------------------------------------

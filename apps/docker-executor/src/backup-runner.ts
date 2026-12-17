@@ -372,6 +372,75 @@ function toEngineError(err: unknown, fallbackMessage: string): ExecutorCodedErro
   return new ExecutorCodedError(fallbackMessage, "DOCKER_ENGINE_UNAVAILABLE");
 }
 
+export const MIN_BACKUP_KEY_OVERRIDE_LENGTH = 16 as const;
+export const MAX_BACKUP_KEY_OVERRIDE_LENGTH = 4096 as const;
+
+export interface BackupRunOptions {
+  readonly backupKeyOverride?: string;
+}
+
+class LocalBackupKeyMissingError extends Error {
+  public constructor() {
+    super("Local backup key file is missing or malformed");
+    this.name = "LocalBackupKeyMissingError";
+  }
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and trims a transient per-tenant backup encryption key override.
+ * Never logs or echoes the key material in error messages.
+ */
+export function validateBackupKeyOverride(override: string): string {
+  if (typeof override !== "string") {
+    throw new ExecutorCodedError("Backup key override must be a string", "VALIDATION_ERROR");
+  }
+  const trimmed = override.trim();
+  if (trimmed.length < MIN_BACKUP_KEY_OVERRIDE_LENGTH) {
+    throw new ExecutorCodedError(
+      `Backup key override must be at least ${String(MIN_BACKUP_KEY_OVERRIDE_LENGTH)} characters`,
+      "VALIDATION_ERROR",
+    );
+  }
+  if (trimmed.length > MAX_BACKUP_KEY_OVERRIDE_LENGTH) {
+    throw new ExecutorCodedError(
+      `Backup key override must be at most ${String(MAX_BACKUP_KEY_OVERRIDE_LENGTH)} characters`,
+      "VALIDATION_ERROR",
+    );
+  }
+  if (hasControlCharacter(trimmed)) {
+    throw new ExecutorCodedError(
+      "Backup key override must not contain control characters",
+      "VALIDATION_ERROR",
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Resolves the effective restic encryption key for a backup or restore operation.
+ * When `override` is provided, trims and validates it without reading `/etc/hosting-panel/backup.key`.
+ * When `override` is omitted (`undefined`), falls back to `readLocalKey()`.
+ */
+export async function resolveEffectiveBackupKey(
+  override: string | undefined,
+  readLocalKey: () => Promise<string>,
+): Promise<string> {
+  if (override !== undefined) {
+    return validateBackupKeyOverride(override);
+  }
+  return await readLocalKey();
+}
+
 /** Coordinates backup target tests, site backup jobs, snapshot forgets, and orphan cleanup. */
 export class BackupRunner {
   private readonly deps: BackupRunnerDeps;
@@ -484,6 +553,9 @@ export class BackupRunner {
     backupKey: string,
     trackedSecretIds: string[],
   ): Promise<SecretMounts> {
+    if (typeof backupKey !== "string" || backupKey.trim().length === 0) {
+      throw new ExecutorCodedError("Backup key must not be empty", "VALIDATION_ERROR");
+    }
     trackedSecretIds.push(secretInstanceId);
     return writeServiceSecrets(this.deps.secretsRootDir, secretInstanceId, {
       // The frozen S3 object is the only target without a `kind`.
@@ -605,6 +677,23 @@ export class BackupRunner {
       return parseBackupKeyFileContent(raw);
     } catch {
       return null;
+    }
+  }
+
+  private async resolveJobBackupKey(backupKeyOverride?: string): Promise<string | null> {
+    try {
+      return await resolveEffectiveBackupKey(backupKeyOverride, async () => {
+        const local = await this.readBackupKey();
+        if (local === null) {
+          throw new LocalBackupKeyMissingError();
+        }
+        return local;
+      });
+    } catch (err) {
+      if (err instanceof LocalBackupKeyMissingError) {
+        return null;
+      }
+      throw err;
     }
   }
 
@@ -838,7 +927,10 @@ export class BackupRunner {
   }
 
   /** `test` (any target) and `localInit` (creates the local target first, then tests it like `test`). */
-  private async executeTest(req: TestBackupRequest | LocalInitRequest): Promise<BackupTestResult> {
+  private async executeTest(
+    req: TestBackupRequest | LocalInitRequest,
+    backupKeyOverride?: string,
+  ): Promise<BackupTestResult> {
     if (this.testInFlight) {
       throw new ExecutorCodedError("A storage test is already running", "RESOURCE_LOCKED");
     }
@@ -848,7 +940,7 @@ export class BackupRunner {
     const secretIds: string[] = [];
 
     try {
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         return { outcome: "failed", problem: "key_file_missing" };
       }
@@ -967,7 +1059,11 @@ export class BackupRunner {
    * the note under this read. A note at `prepare` or `switched` is safe for a new restore, and a `switched` one can
    * stay so for ever, so only `switch` refuses. Nothing is sent to Docker for the check.
    */
-  private async startRestoreJob(req: RestoreBackupRequest, t: ExecutorSiteType): Promise<BackupJobStatus> {
+  private async startRestoreJob(
+    req: RestoreBackupRequest,
+    t: ExecutorSiteType,
+    backupKeyOverride?: string,
+  ): Promise<BackupJobStatus> {
     this.evictJobs();
     const existing = this.jobs.get(req.jobId);
     if (existing) return cloneJobStatus(existing.status);
@@ -982,7 +1078,7 @@ export class BackupRunner {
       this.activeJobCount = Math.max(0, this.activeJobCount - 1);
       throw err;
     }
-    return this.launchJob(req.jobId, (entry) => this.runRestoreJob(req, t, entry));
+    return this.launchJob(req.jobId, (entry) => this.runRestoreJob(req, t, entry, backupKeyOverride));
   }
 
   /** Takes the lane of a job and one running slot, or refuses. */
@@ -1033,7 +1129,12 @@ export class BackupRunner {
     entry.settledAtMs = this.nowMs();
   }
 
-  private async runBackupJob(req: StartBackupRequest, t: ExecutorSiteType, entry: JobRecord): Promise<void> {
+  private async runBackupJob(
+    req: StartBackupRequest,
+    t: ExecutorSiteType,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     const createdRefs: string[] = [];
     const secretIds: string[] = [];
     let stagingVolumeName: string | null = null;
@@ -1052,7 +1153,7 @@ export class BackupRunner {
     };
 
     try {
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         setOutcome("failed", "key_file_missing", null);
         return;
@@ -1250,7 +1351,11 @@ export class BackupRunner {
     }
   }
 
-  private async runForgetJob(req: ForgetBackupRequest, entry: JobRecord): Promise<void> {
+  private async runForgetJob(
+    req: ForgetBackupRequest,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     const createdRefs: string[] = [];
     const secretIds: string[] = [];
     let finalState: "succeeded" | "failed" = "failed";
@@ -1264,7 +1369,7 @@ export class BackupRunner {
     };
 
     try {
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         setOutcome("failed", "key_file_missing");
         return;
@@ -1797,7 +1902,12 @@ export class BackupRunner {
     }
   }
 
-  private async runRestoreJob(req: RestoreBackupRequest, t: ExecutorSiteType, entry: JobRecord): Promise<void> {
+  private async runRestoreJob(
+    req: RestoreBackupRequest,
+    t: ExecutorSiteType,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     const createdRefs: string[] = [];
     const secretInstanceIds: string[] = [];
     let stagingVolumeName: string | null = null;
@@ -1834,7 +1944,7 @@ export class BackupRunner {
         return;
       }
 
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         setOutcome("failed", "key_file_missing");
         return;
@@ -2490,7 +2600,10 @@ export class BackupRunner {
     await delPromise;
   }
 
-  private startArchiveJob(req: ArchiveBackupRequest): BackupJobStatus {
+  private startArchiveJob(
+    req: ArchiveBackupRequest,
+    backupKeyOverride?: string,
+  ): BackupJobStatus {
     this.evictJobs();
     const existing = this.jobs.get(req.jobId);
     if (existing) {
@@ -2508,7 +2621,7 @@ export class BackupRunner {
     this.activeArchiveJobIds.add(req.jobId);
     this.activeJobCount += 1;
     const entry = this.createRunningEntry(req.jobId);
-    void this.runArchiveJob(req, entry, evictedJobId);
+    void this.runArchiveJob(req, entry, evictedJobId, backupKeyOverride);
     return cloneJobStatus(entry.status);
   }
 
@@ -2516,6 +2629,7 @@ export class BackupRunner {
     req: ArchiveBackupRequest,
     entry: JobRecord,
     evictedArchiveJobId: string | null,
+    backupKeyOverride?: string,
   ): Promise<void> {
     const createdRefs: string[] = [];
     const secretInstanceIds: string[] = [];
@@ -2530,7 +2644,7 @@ export class BackupRunner {
       }
       await this.removeArchiveFiles(req.jobId);
 
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         finalFailure = "key_file_missing";
         return;
@@ -2799,11 +2913,12 @@ export class BackupRunner {
     req: { readonly jobId: string; readonly stackId: string; readonly target: BackupRepositoryTarget },
     intent: "backup" | "forget" | "restore" | "archive",
     ctx: AppStackJobContext,
+    backupKeyOverride?: string,
   ): Promise<
     | { readonly ok: true; readonly repo: ResolvedBackupRepository; readonly secrets: SecretMounts }
     | { readonly ok: false; readonly failure: BackupFailureClass }
   > {
-    const backupKey = await this.readBackupKey();
+    const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
     if (backupKey === null) return { ok: false, failure: "key_file_missing" };
     const scope: BackupResticRepoKind = { kind: "stack", stackId: req.stackId };
     let prepared: PreparedRepository;
@@ -2866,9 +2981,13 @@ export class BackupRunner {
   }
 
   /** One snapshot holding every asked volume of an application, each under `/data/<volumeKey>`. */
-  private runAppStackBackupJob(req: AppStackBackupRequest, entry: JobRecord): Promise<void> {
+  private runAppStackBackupJob(
+    req: AppStackBackupRequest,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     return this.runAppStackJob(req.stackId, entry, async (ctx) => {
-      const opened = await this.openAppStackRepository(req, "backup", ctx);
+      const opened = await this.openAppStackRepository(req, "backup", ctx, backupKeyOverride);
       if (!opened.ok) return appStackJobFailed(opened.failure);
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
@@ -2923,13 +3042,22 @@ export class BackupRunner {
    * only after the first source failed with the mark, and its end is the end of the job: the mark then stays only
    * when the second source carries it too (ADR-0038 K5).
    */
-  private runAppStackRestoreJob(req: AppStackRestoreRequest, entry: JobRecord): Promise<void> {
+  private runAppStackRestoreJob(
+    req: AppStackRestoreRequest,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     const restoreFrom = async (
       ctx: AppStackJobContext,
       source: { readonly snapshotId: string; readonly target: BackupRepositoryTarget },
     ): Promise<AppStackJobOutcome> => {
       // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
-      const opened = await this.openAppStackRepository({ jobId: req.jobId, stackId: req.stackId, target: source.target }, "restore", ctx).catch(
+      const opened = await this.openAppStackRepository(
+        { jobId: req.jobId, stackId: req.stackId, target: source.target },
+        "restore",
+        ctx,
+        backupKeyOverride,
+      ).catch(
         () => null,
       );
       if (opened === null) return appStackRestoreUntouched("other");
@@ -2990,9 +3118,13 @@ export class BackupRunner {
   }
 
   /** Removes the listed snapshots from the repository of an application. */
-  private runAppStackForgetJob(req: AppStackForgetRequest, entry: JobRecord): Promise<void> {
+  private runAppStackForgetJob(
+    req: AppStackForgetRequest,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     return this.runAppStackJob(req.stackId, entry, async (ctx) => {
-      const opened = await this.openAppStackRepository(req, "forget", ctx);
+      const opened = await this.openAppStackRepository(req, "forget", ctx, backupKeyOverride);
       if (!opened.ok) return appStackJobFailed(opened.failure);
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
@@ -3048,7 +3180,12 @@ export class BackupRunner {
    * lane of the application, and so no copy, restore or removal of it runs, until the tar is whole or the job failed.
    * One archive an application: the one before it goes when this one is accepted.
    */
-  private runAppStackArchiveJob(req: AppStackArchiveRequest, entry: JobRecord, evictedArchiveJobId: string | null): Promise<void> {
+  private runAppStackArchiveJob(
+    req: AppStackArchiveRequest,
+    entry: JobRecord,
+    evictedArchiveJobId: string | null,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     const lane = appStackBackupLane(req.stackId);
     return this.runAppStackJob(
       req.stackId,
@@ -3057,7 +3194,7 @@ export class BackupRunner {
         await this.ensureBackupWorkDirs();
         if (evictedArchiveJobId !== null) await this.removeArchiveFiles(evictedArchiveJobId);
         await this.removeArchiveFiles(req.jobId);
-        const opened = await this.openAppStackRepository(req, "archive", ctx);
+        const opened = await this.openAppStackRepository(req, "archive", ctx, backupKeyOverride);
         if (!opened.ok) return appStackJobFailed(opened.failure);
         const { repo } = opened;
         const outcome = await this.runContainer(
@@ -3139,6 +3276,7 @@ export class BackupRunner {
   /** Executes a validated backup, restore, settle, or archive IPC request. */
   public async run<R extends BackupsIpcRequest>(
     req: R,
+    options?: BackupRunOptions,
   ): Promise<BackupsResultByAction[R["action"]]> {
     const parsed = BackupsIpcRequestSchema.safeParse(req);
     if (!parsed.success) {
@@ -3148,20 +3286,25 @@ export class BackupRunner {
       throw new ExecutorCodedError(`Invalid backup request (${detail})`, "VALIDATION_ERROR");
     }
 
+    const backupKeyOverride =
+      options?.backupKeyOverride !== undefined
+        ? validateBackupKeyOverride(options.backupKeyOverride)
+        : undefined;
+
     const request = parsed.data;
     switch (request.action) {
       case "test":
       case "localInit":
-        return (await this.executeTest(request)) as BackupsResultByAction[R["action"]];
+        return (await this.executeTest(request, backupKeyOverride)) as BackupsResultByAction[R["action"]];
       case "start": {
         const t = this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE);
         return this.startBackgroundJob(request.siteId, request.jobId, (entry) =>
-          this.runBackupJob(request, t, entry),
+          this.runBackupJob(request, t, entry, backupKeyOverride),
         ) as BackupsResultByAction[R["action"]];
       }
       case "forget":
         return this.startBackgroundJob(request.siteId, request.jobId, (entry) =>
-          this.runForgetJob(request, entry),
+          this.runForgetJob(request, entry, backupKeyOverride),
         ) as BackupsResultByAction[R["action"]];
       case "stackStart":
       case "stackRestore": {
@@ -3197,14 +3340,14 @@ export class BackupRunner {
           request.jobId,
           (entry) =>
             request.action === "stackStart"
-              ? this.runAppStackBackupJob(request, entry)
-              : this.runAppStackRestoreJob(request, entry),
+              ? this.runAppStackBackupJob(request, entry, backupKeyOverride)
+              : this.runAppStackRestoreJob(request, entry, backupKeyOverride),
           request.action === "stackStart" ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
         ) as BackupsResultByAction[R["action"]];
       }
       case "stackForget":
         return this.startBackgroundJob(appStackBackupLane(request.stackId), request.jobId, (entry) =>
-          this.runAppStackForgetJob(request, entry),
+          this.runAppStackForgetJob(request, entry, backupKeyOverride),
         ) as BackupsResultByAction[R["action"]];
       case "stackArchive": {
         this.evictJobs();
@@ -3216,12 +3359,12 @@ export class BackupRunner {
         const evictedJobId = this.detachArchiveRecord(lane);
         this.activeArchiveJobIds.add(request.jobId);
         return this.launchJob(request.jobId, (entry) =>
-          this.runAppStackArchiveJob(request, entry, evictedJobId),
+          this.runAppStackArchiveJob(request, entry, evictedJobId, backupKeyOverride),
         ) as BackupsResultByAction[R["action"]];
       }
       case "panelStart":
         return this.startBackgroundJob(PANEL_LANE, request.jobId, (entry) =>
-          this.runPanelJob(request, entry),
+          this.runPanelJob(request, entry, backupKeyOverride),
         ) as BackupsResultByAction[R["action"]];
       case "siteState":
         return (await this.readSiteState(
@@ -3241,10 +3384,10 @@ export class BackupRunner {
             return recovered as BackupsResultByAction[R["action"]];
           }
         }
-        return (await this.startRestoreJob(request, t)) as BackupsResultByAction[R["action"]];
+        return (await this.startRestoreJob(request, t, backupKeyOverride)) as BackupsResultByAction[R["action"]];
       }
       case "archive":
-        return this.startArchiveJob(request) as BackupsResultByAction[R["action"]];
+        return this.startArchiveJob(request, backupKeyOverride) as BackupsResultByAction[R["action"]];
       case "readArchive":
         return (await this.readArchiveChunk(
           request.jobId,
@@ -3366,7 +3509,11 @@ export class BackupRunner {
   }
 
   /** Uploads the panel dump and the master key to `<prefix>/panel`, then applies retention. */
-  private async runPanelJob(req: PanelStartRequest, entry: JobRecord): Promise<void> {
+  private async runPanelJob(
+    req: PanelStartRequest,
+    entry: JobRecord,
+    backupKeyOverride?: string,
+  ): Promise<void> {
     const createdRefs: string[] = [];
     const secretIds: string[] = [];
     let finalState: "succeeded" | "failed" = "failed";
@@ -3378,7 +3525,7 @@ export class BackupRunner {
     };
 
     try {
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) return fail("key_file_missing");
       const dump = await this.inspectPanelDump(req.dumpId ?? req.jobId);
       if (dump === null) return fail("panel_dump_missing");
@@ -3536,7 +3683,12 @@ export class BackupRunner {
     source: BackupRepositoryTarget | LocalPanelRepoSource,
     panelDumpDir: string,
     signal?: AbortSignal,
+    options?: BackupRunOptions,
   ): Promise<PanelFetchResult> {
+    const backupKeyOverride =
+      options?.backupKeyOverride !== undefined
+        ? validateBackupKeyOverride(options.backupKeyOverride)
+        : undefined;
     const outDir = path.resolve(panelDumpDir);
     const createdRefs: string[] = [];
     const secretIds: string[] = [];
@@ -3547,7 +3699,7 @@ export class BackupRunner {
       if (dir === null || !dir.isDirectory() || dir.gid === 0) {
         return (result = { ok: false, problem: "refused" });
       }
-      const backupKey = await this.readBackupKey();
+      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) return (result = { ok: false, problem: "key_file_missing" });
       // R124: these steps write nothing, so a stop ends them at once (the catch below) with nothing to clean.
       const stopped = new Promise<never>((_resolve, reject) => {

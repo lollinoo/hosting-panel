@@ -441,12 +441,35 @@ export {
   DEFAULT_BACKUP_NETWORK_NAME,
   DEFAULT_BACKUP_WORK_DIR,
   DEFAULT_PANEL_DUMP_DIR,
+  MAX_BACKUP_KEY_OVERRIDE_LENGTH,
+  MIN_BACKUP_KEY_OVERRIDE_LENGTH,
+  resolveEffectiveBackupKey,
+  validateBackupKeyOverride,
+  type BackupRunOptions,
   type BackupRunnerDeps,
   type DockerRequest,
   type LocalPanelRepoSource,
   type PanelFetchProblem,
   type PanelFetchResult,
 } from "./backup-runner.js";
+
+export {
+  DEFAULT_SELF_FENCING_SWEEP_INTERVAL_MS,
+  MAX_SELF_FENCING_LEASE_TTL_MS,
+  MIN_SELF_FENCING_LEASE_TTL_MS,
+  STALE_FENCING_EPOCH_ERROR,
+  SelfFencingWatchdog,
+  StaleFencingEpochError,
+  type FencedLeaseRecord,
+  type FencedLeaseStatus,
+  type RegisterLeaseInput,
+  type RenewLeaseInput,
+  type RenewLeaseResult,
+  type SelfFencingEvent,
+  type SelfFencingReason,
+  type SelfFencingStopFn,
+  type SelfFencingWatchdogOptions,
+} from "./self-fencing.js";
 
 export {
   PANEL_DUMP_MAGIC,
