@@ -69,6 +69,13 @@ const page = async (m: typeof en = en) => {
   return unescape(renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: el })));
 };
 
+/** The first section (registered servers panel). */
+const hostsSection = (markup: string) => {
+  const start = markup.indexOf("<section");
+  const end = markup.indexOf("</section>", start);
+  return markup.slice(start, end + "</section>".length);
+};
+
 /** The head cells and the body rows of the table, each cell as its opening tag's classes and its inner markup. */
 const table = (markup: string) => {
   const cell = (tag: "th" | "td", from: string) =>
@@ -100,7 +107,7 @@ describe("the server list's header and facts", () => {
     }
   });
 
-  it("shows the three figures as one row of facts: the same words and numbers as the three cards", async () => {
+  it("shows the four figures as one row of facts: servers, CPU, topology and hosting mode", async () => {
     serve([host("host_1"), host("host_2", { totalCpuMilli: 2500 })]);
     for (const [, m] of LOCALES) {
       const t = m.admin.hosts;
@@ -109,6 +116,7 @@ describe("the server list's header and facts", () => {
       for (const [label, value, note] of [
         [t.total, "2", t.totalNote],
         [t.cpu, t.vcpu.replace("{n}", "6.5"), t.cpuNote],
+        [t.topology, t.topologyMany.replace("{n}", "0"), t.clustersMany.replace("{n}", "0")],
         [t.mode, t.modeValue, t.modeNote],
       ] as const) {
         expect(out, label).toContain(`<dt class="text-label font-medium text-muted-2">${label}</dt>`);
@@ -118,22 +126,23 @@ describe("the server list's header and facts", () => {
     }
   });
 
-  it("puts the facts and the table in one panel, named by its title", async () => {
+  it("puts the facts and the table in one panel, followed by the node enrollments panel", async () => {
     serve([host("host_1")]);
     const out = await page();
-    expect(out.match(/<section/g)).toHaveLength(1);
+    expect(out.match(/<section/g)).toHaveLength(2);
     expect(out).toContain(`>${en.admin.hosts.listTitle}</h2>`);
     expect(out).toContain(en.admin.hosts.listHint);
-    const section = out.slice(out.indexOf("<section"));
+    expect(out).toContain(`>${en.admin.hosts.enrollments.title}</h2>`);
+    expect(out).toContain(en.admin.hosts.enrollments.addNode);
+    const section = hostsSection(out);
     expect(section.indexOf("<dl")).toBeGreaterThan(-1);
     expect(section.indexOf("<dl")).toBeLessThan(section.indexOf("<table"));
   });
 
-  it("draws no icon: none in a hue of its own, and no card", async () => {
+  it("draws no raw palette hues and no card", async () => {
     serve([host("host_1"), host("host_2", { securityReviewed: false })]);
     for (const [, m] of LOCALES) {
       const out = await page(m);
-      expect(out).not.toContain("<svg");
       expect(out).not.toMatch(/(?:text|bg|border)-(?:blue|emerald|purple|amber|green|red|sky|violet)-\d/);
       expect(out).not.toContain("text-card-foreground");
     }
@@ -145,9 +154,20 @@ describe("the server list's table", () => {
     serve([host("host_1"), host("host_2")]);
     for (const [, m] of LOCALES) {
       const t = m.admin.hosts;
-      const out = await page(m);
+      const out = hostsSection(await page(m));
       const { head, rows } = table(out);
-      expect(head.map((h) => h.text)).toEqual([t.colHost, t.colIp, t.colStatus, t.colMode, t.colHardware, t.colSecurity]);
+      expect(head.map((h) => h.text)).toEqual([
+        t.colHost,
+        t.colIp,
+        t.colStatus,
+        t.colFaultDomain,
+        t.colRoles,
+        t.colTransport,
+        t.colWireguardIp,
+        t.colMode,
+        t.colHardware,
+        t.colSecurity,
+      ]);
       expect(out).not.toContain(`>${t.colActions}<`);
       expect(out).not.toMatch(/Details|Dettaglio/);
       expect(out).not.toContain("<button");
@@ -207,9 +227,9 @@ describe("the server list's table", () => {
   it("says the mode as a tag in words: a kind, not a status", async () => {
     serve(HOSTING_MODES.map((hostingMode) => host(`h_${hostingMode}`, { hostingMode })));
     for (const [, m] of LOCALES) {
-      const { rows } = table(await page(m));
+      const { rows } = table(hostsSection(await page(m)));
       for (const [i, mode] of HOSTING_MODES.entries()) {
-        const cell = rows[i]![3]!;
+        const cell = rows[i]![7]!;
         expect(cell.text, mode).toBe(m.admin.hosts.modes[mode]);
         expect(cell.text, mode).not.toBe(mode);
         expect(cell.html, mode).not.toContain("data-tone");
@@ -218,32 +238,43 @@ describe("the server list's table", () => {
       }
     }
     serve([host("host_x", { hostingMode: "hybrid" })]);
-    const out = await page();
-    expect(table(out).rows[0]![3]!.text).toBe(en.admin.hosts.unknown);
+    const out = hostsSection(await page());
+    expect(table(out).rows[0]![7]!.text).toBe(en.admin.hosts.unknown);
     expect(out).not.toContain("hybrid");
   });
 
   it("says the security review as a pill: verified is ok, pending is warn, with the words of before", async () => {
     serve([host("host_1"), host("host_2", { securityReviewed: false })]);
     for (const [, m] of LOCALES) {
-      const { rows } = table(await page(m));
-      expect(rows[0]![5]!.html).toContain('data-tone="ok"');
-      expect(rows[0]![5]!.text).toBe(m.admin.hosts.reviewed);
-      expect(rows[1]![5]!.html).toContain('data-tone="warn"');
-      expect(rows[1]![5]!.text).toBe(m.admin.hosts.pending);
+      const { rows } = table(hostsSection(await page(m)));
+      expect(rows[0]![9]!.html).toContain('data-tone="ok"');
+      expect(rows[0]![9]!.text).toBe(m.admin.hosts.reviewed);
+      expect(rows[1]![9]!.html).toContain('data-tone="warn"');
+      expect(rows[1]![9]!.text).toBe(m.admin.hosts.pending);
     }
   });
 
-  it("keeps the hardware as it was: the vCPUs and the GB of RAM", async () => {
-    serve([host("host_1", { totalCpuMilli: 6000, totalMemoryBytes: "17179869184" })]);
-    const cell = table(await page()).rows[0]![4]!;
-    expect(cell.text).toBe("6 vCPU16.0 GB RAM");
+  it("shows hardware as vCPUs, GB of RAM and GB of storage", async () => {
+    serve([host("host_1", { totalCpuMilli: 6000, totalMemoryBytes: "17179869184", totalStorageBytes: "107374182400" })]);
+    const cell = table(hostsSection(await page())).rows[0]![8]!;
+    expect(cell.text).toBe("6 vCPU16.0 GB RAM100 GB storage");
   });
 
   it("keeps the name and the status on a phone: the other columns hide on both the head and the cells", async () => {
     serve([host("host_1"), host("host_2")]);
-    const { head, rows } = table(await page());
-    const hides = ["", "hidden sm:table-cell", "", "hidden sm:table-cell", "hidden md:table-cell", "hidden md:table-cell"];
+    const { head, rows } = table(hostsSection(await page()));
+    const hides = [
+      "",
+      "hidden sm:table-cell",
+      "",
+      "hidden md:table-cell",
+      "hidden md:table-cell",
+      "hidden sm:table-cell",
+      "hidden lg:table-cell",
+      "hidden lg:table-cell",
+      "hidden md:table-cell",
+      "hidden xl:table-cell",
+    ];
     for (const [i, hide] of hides.entries()) {
       const want = hide === "" ? [] : hide.split(" ");
       for (const cell of [head[i]!, ...rows.map((r) => r[i]!)]) {
@@ -259,7 +290,7 @@ describe("the server list's table", () => {
       const out = await page(m);
       expect(out).toContain(`>${m.admin.hosts.empty}</p>`);
       expect(out).toContain(m.admin.hosts.total);
-      expect(out).not.toContain("<table");
+      expect(hostsSection(out)).not.toContain("<table");
     }
   });
 });
