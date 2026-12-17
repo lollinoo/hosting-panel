@@ -18,17 +18,17 @@ export function loopLeaseTtlMs(intervalMs: number): number {
   return Math.max(DEFAULT_CONTROL_PLANE_LEASE_TTL_MS, intervalMs * 2);
 }
 
-export async function runWithLeaderIfEnabled(
+export function runWithLeaderIfEnabled(
   leader: ControlPlaneLeaderService | undefined,
   leaseKey: string,
   ttlMs: number,
   fn: () => Promise<unknown> | unknown,
-): Promise<void> {
+): Promise<unknown> {
   if (leader?.isEnabled()) {
-    await leader.runIfLeader(leaseKey, ttlMs, () => fn());
-    return;
+    return leader.runIfLeader(leaseKey, ttlMs, () => fn());
   }
-  await fn();
+  const result = fn();
+  return result instanceof Promise ? result : Promise.resolve(result);
 }
 
 export interface ControlPlaneLeaderOptions {
