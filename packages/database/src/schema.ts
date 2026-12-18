@@ -1540,6 +1540,8 @@ export const siteBackups = pgTable(
     archiveReadyUntil: timestamp("archive_ready_until", { withTimezone: true }),
     // 0022: the target a restore / a download archive was taken from (NULL = the default target).
     restoreTargetId: text("restore_target_id").references(() => backupTargets.id, { onDelete: "set null" }),
+    // 0052 (FEAT-75): source host ID for an in-flight cross-host restore (no FK so crash recovery still knows it if the host row is deleted).
+    restoreSourceHostId: text("restore_source_host_id"),
     archiveTargetId: text("archive_target_id").references(() => backupTargets.id, { onDelete: "set null" }),
   },
   (t) => [index("idx_site_backups_site_started").on(t.siteId, t.startedAt)],
@@ -1605,6 +1607,9 @@ export const siteBackupCopies = pgTable(
     snapshotId: text("snapshot_id"),
     sizeBytes: bigint("size_bytes", { mode: "number" }),
     problem: text("problem").$type<BackupProblem>(),
+    // 0052 (FEAT-75): tenant backup key version and owning organization ID used to encrypt this copy (NULL = legacy global key).
+    backupKeyVersion: integer("backup_key_version"),
+    backupKeyOrganizationId: text("backup_key_organization_id"),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
   },
@@ -1716,6 +1721,9 @@ export const appStackBackupCopies = pgTable(
     snapshotId: text("snapshot_id"),
     sizeBytes: bigint("size_bytes", { mode: "number" }),
     problem: text("problem").$type<BackupProblem>(),
+    // 0052 (FEAT-75): tenant backup key version and owning organization ID used to encrypt this copy (NULL = legacy global key).
+    backupKeyVersion: integer("backup_key_version"),
+    backupKeyOrganizationId: text("backup_key_organization_id"),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
   },

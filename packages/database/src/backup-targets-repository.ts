@@ -770,6 +770,8 @@ export interface CopyRow {
   snapshotId: string | null;
   sizeBytes: number | null;
   problem: BackupProblem | null;
+  backupKeyVersion: number | null;
+  backupKeyOrganizationId: string | null;
   startedAt: Date;
   finishedAt: Date | null;
 }
@@ -810,9 +812,35 @@ const COPY_COLUMNS = {
   snapshotId: siteBackupCopies.snapshotId,
   sizeBytes: siteBackupCopies.sizeBytes,
   problem: siteBackupCopies.problem,
+  backupKeyVersion: siteBackupCopies.backupKeyVersion,
+  backupKeyOrganizationId: siteBackupCopies.backupKeyOrganizationId,
   startedAt: siteBackupCopies.startedAt,
   finishedAt: siteBackupCopies.finishedAt,
 };
+
+/**
+ * Persists the tenant backup key version and organization ID on a site backup copy before starting the executor job,
+ * so crash recovery, restores, downloads, and retention always know which key encrypted the copy.
+ */
+export async function setSiteBackupCopyKeyMetadata(
+  db: DatabaseExecutor,
+  copyId: string,
+  input: { readonly keyVersion: number; readonly organizationId: string },
+): Promise<void> {
+  if (!Number.isInteger(input.keyVersion) || input.keyVersion < 1) {
+    throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "invalid_backup_key_version");
+  }
+  if (!input.organizationId.trim()) {
+    throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "invalid_backup_key_organization_id");
+  }
+  await db
+    .update(siteBackupCopies)
+    .set({
+      backupKeyVersion: input.keyVersion,
+      backupKeyOrganizationId: input.organizationId,
+    })
+    .where(eq(siteBackupCopies.id, copyId));
+}
 
 /** The copies of the given backups, by priority. */
 export async function listSiteBackupCopies(db: DatabaseExecutor, backupIds: string[]): Promise<Map<string, CopyRow[]>> {
@@ -889,6 +917,8 @@ export interface RetentionCopyRow {
   /** The copy's own status; the retention step maps it (running/unknown → skipped, missing → dropped). */
   status: BackupCopyStatus;
   snapshotId: string | null;
+  backupKeyVersion: number | null;
+  backupKeyOrganizationId: string | null;
   /** started_at of the logical backup. */
   startedAt: Date;
 }
@@ -902,6 +932,8 @@ export async function listRetentionCopies(db: DatabaseExecutor, siteId: string, 
       kind: siteBackups.kind,
       status: siteBackupCopies.status,
       snapshotId: siteBackupCopies.snapshotId,
+      backupKeyVersion: siteBackupCopies.backupKeyVersion,
+      backupKeyOrganizationId: siteBackupCopies.backupKeyOrganizationId,
       startedAt: siteBackups.startedAt,
     })
     .from(siteBackupCopies)
@@ -938,7 +970,7 @@ export async function deleteEmptySiteBackups(db: DatabaseExecutor, backupIds: st
 
 // --- panel copies -----------------------------------------------------------------------------------------------
 
-export interface PanelCopyRow extends Omit<CopyRow, "backupId"> {
+export interface PanelCopyRow extends Omit<CopyRow, "backupId" | "backupKeyVersion" | "backupKeyOrganizationId"> {
   operationId: string;
 }
 

@@ -32,7 +32,11 @@ import { deleteRemovedAppStackDomains, getAppStackPrimaryDomain } from "./app-st
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
 import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { ACTIVE_OPERATION_LOCK_STATUSES, enqueueOperationTransactional } from "./operations-repository.js";
+import {
+  ACTIVE_OPERATION_LOCK_STATUSES,
+  enqueueOperationTransactional,
+  findAppStackHostInfo,
+} from "./operations-repository.js";
 import {
   appStackBackupTargets,
   appStackComponents,
@@ -114,6 +118,8 @@ interface CreateAppStackCommon {
   readonly stackId: string;
   readonly organizationId: string;
   readonly hostAllocationId: string;
+  readonly nodePoolId?: string | null;
+  readonly poolAllocationId?: string | null;
   readonly templateVersionId: string;
   readonly name: string;
   readonly createdBy: string | null;
@@ -395,15 +401,19 @@ async function enqueueDeployment(
     idempotencyKey: string;
     requestHash: string;
     componentKey?: string;
+    targetHostId?: string | null;
   },
 ): Promise<{ deployment: AppStackDeploymentRow; operation: OperationRow }> {
   const deploymentId = newAppEntityId("sdep");
+  const resolvedTargetHostId =
+    input.targetHostId ?? (await findAppStackHostInfo(tx, input.stackId))?.hostId ?? null;
   const { operation } = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
     organizationId: input.organizationId,
     kind: input.kind,
     resourceType: APP_STACK_RESOURCE_TYPE,
     resourceId: input.stackId,
     requestedByUserId: input.requestedByUserId ?? undefined,
+    ...(resolvedTargetHostId ? { targetHostId: resolvedTargetHostId } : {}),
     idempotencyKey: input.idempotencyKey,
     requestHash: input.requestHash,
     lockKey: appStackLockKey(input.stackId),
@@ -494,6 +504,8 @@ export async function createAppStackTransactional(db: HostingPanelDatabase, inpu
           id: input.stackId,
           organizationId: input.organizationId,
           hostAllocationId: input.hostAllocationId,
+          ...(input.nodePoolId !== undefined ? { nodePoolId: input.nodePoolId } : {}),
+          ...(input.poolAllocationId !== undefined ? { poolAllocationId: input.poolAllocationId } : {}),
           templateId: published.template.id,
           templateVersionId: input.templateVersionId,
           name: input.name,

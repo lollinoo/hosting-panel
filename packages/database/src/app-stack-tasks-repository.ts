@@ -24,7 +24,11 @@ import {
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { AppStackRepositoryError } from "./app-stacks-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { ACTIVE_OPERATION_LOCK_STATUSES, enqueueOperationTransactional } from "./operations-repository.js";
+import {
+  ACTIVE_OPERATION_LOCK_STATUSES,
+  enqueueOperationTransactional,
+  findAppStackHostInfo,
+} from "./operations-repository.js";
 import { appStackTaskRuns, appStackTaskSchedules, appStacks, operations } from "./schema.js";
 
 export type AppStackTaskScheduleRow = typeof appStackTaskSchedules.$inferSelect;
@@ -221,12 +225,14 @@ async function enqueueInOneTransaction(db: HostingPanelDatabase, input: EnqueueA
     // The revision the request was made against is not the one installed now: a change went through since.
     if (stack.appliedRevisionId !== input.appliedRevisionId) return { outcome: "refused", reason: "busy", status: stack.status };
 
+    const hostId = (await findAppStackHostInfo(tx, stack.id))?.hostId ?? null;
     const now = input.now ?? new Date();
     const { operation } = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
       organizationId: stack.organizationId,
       kind: APP_STACK_TASK_KIND,
       resourceType: APP_STACK_RESOURCE_TYPE,
       resourceId: stack.id,
+      ...(hostId ? { targetHostId: hostId } : {}),
       ...(request.trigger === "manual"
         ? { requestedByUserId: request.requestedByUserId ?? undefined, idempotencyKey: request.idempotencyKey, requestHash: request.requestHash }
         : {}),
