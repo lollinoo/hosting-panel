@@ -96,7 +96,7 @@ export class AppStacksController {
   ): Promise<FastifyReply> {
     const auth = await this.#guard(req, orgId, "app.create", null);
     const ctx = this.#context(auth, req, orgId, requireIdempotencyKey(headersOf(req)));
-    const r = await this.stacks.create(ctx, CreateAppStackInputSchema.parse(raw ?? {}));
+    const r = await this.stacks.create(ctx, CreateAppStackInputSchema.parse(raw ?? {}), { placementAccess: "customer" });
     return reply.status(r.operation ? HttpStatus.ACCEPTED : HttpStatus.CREATED).send(this.#accepted(orgId, r));
   }
 

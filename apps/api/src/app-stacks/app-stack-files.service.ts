@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_STACK_ID_PATTERN,
   APP_STACK_KEY_PATTERN,
@@ -28,6 +28,7 @@ import { isAppStackFilesExecutor, type AppStackFilesRequest, type AppStackFilesR
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { siteFileReasonError } from "../sites/site-files.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { appNotFound } from "../app-templates/app-template-errors.js";
@@ -65,6 +66,7 @@ const CODE_MESSAGES: Partial<Readonly<Record<ErrorCode, string>>> = {
   HOST_POLICY_DENIED: "This file action was blocked by safety policy.",
   OPERATION_AMBIGUOUS: "The file operation outcome could not be confirmed.",
   OPERATION_INTERRUPTED: "This file operation was interrupted before it finished.",
+  NODE_TUNNEL_OFFLINE: "The server hosting this resource is temporarily unavailable. Try again in a moment.",
 };
 
 export const APP_FILES_NOT_STOPPED = "Stop the application to open its files.";
@@ -96,17 +98,22 @@ export function mapAppStackFilesError(err: unknown): ControlPlaneError {
   // A missing port or an engine that cannot be reached: one answer. An UNAUTHENTICATED is the executor refusing the API's signature.
   if (rawCode === "NOT_SUPPORTED" || rawCode === "UNAUTHENTICATED") return new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", APP_FILES_UNAVAILABLE);
   const code: ErrorCode = typeof rawCode === "string" && ERROR_CODE_SET.has(rawCode) ? (rawCode as ErrorCode) : "DOCKER_ENGINE_UNAVAILABLE";
-  return new ControlPlaneError(code, CODE_MESSAGES[code] ?? "The file operation failed.");
+  return new ControlPlaneError(
+    code,
+    CODE_MESSAGES[code] ?? "The file operation failed.",
+    code === "NODE_TUNNEL_OFFLINE" ? { retryable: true } : undefined,
+  );
 }
 
 const cutPath = (path: string): string => (path.length <= AUDIT_PATH_MAX_CHARS ? path : path.slice(0, AUDIT_PATH_MAX_CHARS));
 const cutPaths = (paths: readonly string[]): readonly string[] => paths.slice(0, AUDIT_BATCH_PATHS_MAX).map(cutPath);
 
-/** What the checks of the API found: the application and its customer. */
+/** What the checks of the API found: the application, its customer, and its host executor. */
 interface FilesTarget {
   readonly stackId: string;
   readonly organizationId: string;
   readonly volumeKey: string;
+  readonly executor: DockerExecutorPort;
 }
 
 /**
@@ -121,6 +128,7 @@ export class AppStackFilesService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public async list(stackId: string, volumeKey: string, input: { readonly path: string }): Promise<SiteFileListDto> {
@@ -208,7 +216,19 @@ export class AppStackFilesService {
     const volumes = await listAppStackVolumes(db, { organizationId, stackId });
     if (!volumes.some((v) => v.volumeKey === volumeKey && v.status === "present")) throw appNotFound();
 
-    if (!this.executor.isRuntimeAvailable || this.config.runtimeBackend === "disabled" || !isAppStackFilesExecutor(this.executor)) {
+    if (this.config.runtimeBackend === "disabled") {
+      throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", APP_FILES_UNAVAILABLE);
+    }
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForAppStack(stackId, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.executor };
+    if (!resolved.executor.isRuntimeAvailable) {
+      if (resolved.isRemote) {
+        throw new ControlPlaneError("NODE_TUNNEL_OFFLINE", CODE_MESSAGES.NODE_TUNNEL_OFFLINE!, { retryable: true });
+      }
+      throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", APP_FILES_UNAVAILABLE);
+    }
+    if (!isAppStackFilesExecutor(resolved.executor)) {
       throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", APP_FILES_UNAVAILABLE);
     }
     // Whatever holds the lock, or waits in the lane of the tasks: neither is a state the files may be opened in.
@@ -220,11 +240,11 @@ export class AppStackFilesService {
     if (lock) throw notStopped(APP_FILES_CHANGING, "app_changing");
     // The stored status, not the one a page shows: «unknown» is a stale observation and not a stopped application either.
     if (stack.status !== "stopped") throw notStopped(APP_FILES_NOT_STOPPED, "app_not_stopped");
-    return { stackId, organizationId, volumeKey };
+    return { stackId, organizationId, volumeKey, executor: resolved.executor };
   }
 
   async #call<R extends AppStackFilesRequest>(target: FilesTarget, request: R): Promise<AppStackFilesResult<R["op"]>> {
-    const executor = this.executor;
+    const executor = target.executor;
     if (!isAppStackFilesExecutor(executor)) throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", APP_FILES_UNAVAILABLE);
     try {
       return await executor.appStackFiles(request);

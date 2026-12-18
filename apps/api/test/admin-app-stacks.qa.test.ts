@@ -8,7 +8,7 @@ import { startAppStackHarness, type AppStackHarness, type HarnessCustomer } from
 const ROUTE = "/v1/admin/app-stacks";
 const KEY = Buffer.alloc(32, 7);
 const PW = "correct horse battery";
-const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname", "olderSettings"];
+const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname", "olderSettings", "hostId", "hostHostname", "nodePoolId", "faultDomainName"];
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Status = "running" | "deleting" | "delete_failed" | "deleted";

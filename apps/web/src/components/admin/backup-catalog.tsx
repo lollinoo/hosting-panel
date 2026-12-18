@@ -7,6 +7,7 @@ import type {
   BackupPolicyDto,
   BackupSettingsDto,
   BackupTargetsDto,
+  HostDto,
 } from "@hosting-panel/contracts";
 import { BackupNotAvailable } from "@/components/admin/backup-not-available";
 import { BackupPolicyForm } from "@/components/admin/backup-policy";
@@ -40,6 +41,7 @@ export function BackupCatalog({
   localAvailable,
   recoveryContent,
   initialDrawer = null,
+  hosts = [],
 }: {
   csrfToken: string;
   initialSettings: BackupSettingsDto | null;
@@ -50,6 +52,7 @@ export function BackupCatalog({
   localAvailable: boolean;
   recoveryContent: ReactNode;
   initialDrawer?: BackupDrawer;
+  hosts?: readonly HostDto[];
 }) {
   const m = useMessages();
   const t = m.admin.backups;
@@ -229,6 +232,7 @@ export function BackupCatalog({
           initial={initialSettings}
           sites={initialSites}
           targets={initialTargets?.targets ?? null}
+          hosts={hosts}
           catalog={{
             s3DrawerOpen: drawer === "s3",
             onS3DrawerOpenChange: (open) => setDrawer(open ? "s3" : null),
@@ -252,7 +256,7 @@ export function BackupCatalog({
         className="max-w-2xl"
       >
         {initialTargets ? (
-          <BackupTargets csrfToken={csrfToken} initial={initialTargets} localAvailable={localAvailable} />
+          <BackupTargets csrfToken={csrfToken} initial={initialTargets} localAvailable={localAvailable} hosts={hosts} />
         ) : (
           <Alert variant="destructive" role="alert">
             <AlertDescription>{t.targets.loadFailed}</AlertDescription>

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+  PLATFORM_OPS_ORG_ID,
   backupArchiveFileName,
   isBackupAvailable,
   isEncryptedBackupExportAvailable,
@@ -8,6 +9,7 @@ import {
   type BackupArchiveChunk,
   type BackupArchiveChunkDto,
   type BackupTargetKind,
+  type ErrorCode,
   type PrepareDownloadInput,
   type RestoreBackupInput,
   type SiteBackupAcceptedDto,
@@ -22,11 +24,15 @@ import {
   findSiteHostInfo,
   getSiteBackup,
   heavyActionRetryAt,
+  hostAllocations,
+  hosts,
+  isSnapshotSharedReady,
   LEGACY_BACKUP_TARGET_ID,
   listSiteBackupCopies,
   listSiteBackups,
   markSiteArchivePreparing,
   markSiteRestoreRunning,
+  nodePools,
   operations,
   organizations,
   outboxEvents,
@@ -41,6 +47,7 @@ import {
   type SiteBackupRow,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import { evaluateHostAllocationAdmission } from "@hosting-panel/policy-engine";
 import {
   ControlPlaneError,
   extractClientIp,
@@ -80,6 +87,25 @@ function backupNotFoundError(): ControlPlaneError {
 function noSucceededBackupError(): ControlPlaneError {
   return new ControlPlaneError("VALIDATION_ERROR", "There is no succeeded backup of this site to restore.", {
     details: [{ field: "backupId", message: "no_succeeded_backup" }],
+  });
+}
+
+function crossHostRequiresS3Error(): ControlPlaneError {
+  const message = "Cross-host restore requires an S3 backup copy.";
+  return new ControlPlaneError("VALIDATION_ERROR", message, {
+    details: [{ field: "targetHostId", message, reason: "cross_host_requires_s3" }],
+  });
+}
+
+function targetHostError(
+  code: ErrorCode,
+  reason: string,
+  message: string,
+  options?: { readonly retryable?: boolean },
+): ControlPlaneError {
+  return new ControlPlaneError(code, message, {
+    ...(options?.retryable !== undefined ? { retryable: options.retryable } : {}),
+    details: [{ field: "targetHostId", message, reason }],
   });
 }
 
@@ -180,9 +206,15 @@ function selectCopy(
   return copy ? { targetId: copy.targetId, targetKind: copy.targetKind } : null;
 }
 
-/** Canonical request identity of a restore or download: replaying a key with another backup or target conflicts. */
-function requestHashOf(backupId: string, targetId: string | null): string {
-  return createHash("sha256").update(JSON.stringify({ backupId, targetId })).digest("hex");
+/** Canonical request identity of a restore or download: replaying a key with another backup, target, or host conflicts. */
+function requestHashOf(backupId: string, targetId: string | null, targetHostId?: string): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        targetHostId !== undefined ? { backupId, targetId, targetHostId } : { backupId, targetId },
+      ),
+    )
+    .digest("hex");
 }
 
 /** Appends a standardized user-initiated backup audit event inside or after the calling unit of work. */
@@ -290,31 +322,105 @@ export class SiteRestoreService {
     });
   }
 
-  /** Queues an administrator's restore of the named or newest succeeded copy, without the customers' limit. */
+  /** Queues an administrator's restore of the named or newest succeeded copy, optionally targeting another host. */
   public async restoreAsAdmin(
     site: BackupSiteRef & { name: string },
     actor: SiteBackupActor,
     input: AdminRestoreBackupInput,
     idempotencyKey: string,
   ): Promise<SiteBackupAcceptedDto> {
+    const db = this.dbClient.db;
+    const sourceHost = await findSiteHostInfo(db, site.id);
+    const requestedTargetHostId = input.targetHostId;
+    const isCrossHost =
+      requestedTargetHostId !== undefined &&
+      sourceHost !== null &&
+      requestedTargetHostId !== sourceHost.hostId;
+    const needsTargetHostValidation =
+      isCrossHost || (requestedTargetHostId !== undefined && sourceHost === null);
+
     // A replay keeps the copy the first request chose, even when a newer one exists now.
-    const backupId =
-      input.backupId ?? (await this.#replayedBackupId(site, idempotencyKey)) ?? null;
+    const replayed = await this.#replayedRestore(site, idempotencyKey);
+    const backupId = input.backupId ?? replayed?.backupId ?? null;
+    const preferredTargetId =
+      input.targetId ??
+      (replayed &&
+      replayed.restoreTargetId !== null &&
+      (!isCrossHost || replayed.restoreTargetKind === "s3")
+        ? replayed.restoreTargetId
+        : undefined);
+
     let found: { row: SiteBackupRow; copy: SelectedCopy } | undefined;
+    let sawLocalOnly = false;
+
+    const pickCopy = (
+      candidate: SiteBackupRow,
+      candidateCopies: readonly CopyRow[],
+      requestedTargetId: string | undefined,
+    ): { readonly copy: SelectedCopy | null; readonly localOnly: boolean } => {
+      if (!READABLE_STATUSES.has(candidate.status)) {
+        return { copy: null, localOnly: false };
+      }
+      if (!isCrossHost) {
+        return { copy: selectCopy(candidate, candidateCopies, requestedTargetId), localOnly: false };
+      }
+      if (candidateCopies.length === 0) {
+        return { copy: selectCopy(candidate, candidateCopies, requestedTargetId), localOnly: false };
+      }
+      const succeeded = candidateCopies.filter((c) => c.status === "succeeded");
+      if (requestedTargetId !== undefined) {
+        const matched = succeeded.find((c) => c.targetId === requestedTargetId);
+        if (!matched) {
+          return { copy: null, localOnly: false };
+        }
+        if (matched.targetKind !== "s3") {
+          return { copy: null, localOnly: true };
+        }
+        return {
+          copy: { targetId: matched.targetId, targetKind: matched.targetKind },
+          localOnly: false,
+        };
+      }
+      const s3Copy = succeeded.find((c) => c.targetKind === "s3");
+      if (s3Copy) {
+        return {
+          copy: { targetId: s3Copy.targetId, targetKind: s3Copy.targetKind },
+          localOnly: false,
+        };
+      }
+      return { copy: null, localOnly: succeeded.length > 0 };
+    };
+
     if (backupId !== null) {
-      found = await this.#requireManagedBackup(site.id, backupId, input.targetId).catch(() => undefined);
+      const row = await this.#requireBackupRow(site.id, backupId).catch(() => undefined);
+      if (row) {
+        const copies = (await listSiteBackupCopies(db, [row.id])).get(row.id) ?? [];
+        const picked = pickCopy(row, copies, preferredTargetId);
+        if (picked.copy) {
+          found = { row, copy: picked.copy };
+        } else if (picked.localOnly) {
+          sawLocalOnly = true;
+        }
+      }
     } else {
-      const rows = await listSiteBackups(this.dbClient.db, site.id);
-      const copies = await listSiteBackupCopies(this.dbClient.db, rows.map((r) => r.id));
+      const rows = await listSiteBackups(db, site.id);
+      const copies = await listSiteBackupCopies(db, rows.map((r) => r.id));
       for (const candidate of rows) {
-        const copy = this.#restorableCopy(candidate, copies.get(candidate.id) ?? [], input.targetId);
-        if (copy) {
-          found = { row: candidate, copy };
+        const picked = pickCopy(candidate, copies.get(candidate.id) ?? [], preferredTargetId);
+        if (picked.copy) {
+          found = { row: candidate, copy: picked.copy };
           break;
+        }
+        if (picked.localOnly) {
+          sawLocalOnly = true;
         }
       }
     }
+
     if (!found) {
+      if (sawLocalOnly) {
+        throw crossHostRequiresS3Error();
+      }
       throw noSucceededBackupError();
     }
     assertBackupRuntimeReady(this.config.runtimeBackend, site.status);
@@ -324,6 +430,66 @@ export class SiteRestoreService {
 
     const backupRowId = found.row.id;
     const copy = found.copy;
+    const expectedRequestHash = requestHashOf(backupRowId, copy.targetId, requestedTargetHostId);
+
+    // Check existing operation for this (organizationId, idempotencyKey) BEFORE live target-host
+    // checks so retries of already-accepted operations replay cleanly even if targetHostId went offline.
+    if (replayed) {
+      if (replayed.requestHash !== expectedRequestHash || replayed.backupId !== backupRowId) {
+        throw new ControlPlaneError(
+          "IDEMPOTENCY_CONFLICT",
+          replayed.backupId !== backupRowId
+            ? "Idempotency key was already used for a different backup"
+            : "Idempotency key was already used for a different request",
+        );
+      }
+      return {
+        siteId: site.id,
+        backupId: backupRowId,
+        operationId: replayed.operationId,
+      };
+    }
+
+    const [existingOp] = await db
+      .select({
+        id: operations.id,
+        kind: operations.kind,
+        resourceType: operations.resourceType,
+        resourceId: operations.resourceId,
+        requestHash: operations.requestHash,
+      })
+      .from(operations)
+      .where(
+        and(
+          eq(operations.organizationId, site.organizationId),
+          eq(operations.idempotencyKey, idempotencyKey),
+        ),
+      )
+      .limit(1);
+    if (existingOp) {
+      if (
+        existingOp.kind !== "site.backups.restore" ||
+        existingOp.resourceType !== "site" ||
+        existingOp.resourceId !== site.id
+      ) {
+        throw new ControlPlaneError(
+          "IDEMPOTENCY_CONFLICT",
+          "Idempotency key was already used for a different operation target",
+        );
+      }
+      throw new ControlPlaneError(
+        "IDEMPOTENCY_CONFLICT",
+        existingOp.requestHash !== expectedRequestHash
+          ? "Idempotency key was already used for a different request"
+          : "Idempotency key was already used for a different backup",
+      );
+    }
+
+    if (needsTargetHostValidation && requestedTargetHostId !== undefined) {
+      await this.#assertTargetHostOnlineAndEligible(db, requestedTargetHostId);
+    }
+
+    const sourceHostId = isCrossHost ? sourceHost.hostId : null;
     return await this.#enqueueBackupAction({
       site,
       actor,
@@ -332,9 +498,21 @@ export class SiteRestoreService {
       idempotencyKey,
       kind: "site.backups.restore",
       steps: ADMIN_SITE_RESTORE_STEPS,
+      requestedTargetHostId,
+      operationTargetHostId: requestedTargetHostId ?? sourceHost?.hostId ?? null,
+      isCrossHost,
+      sourceHostId,
+      validateInTx:
+        needsTargetHostValidation && requestedTargetHostId !== undefined
+          ? async (tx) => {
+              await this.#assertTargetHostAdmittedInTx(tx, requestedTargetHostId, site.organizationId);
+            }
+          : undefined,
       markRunning: async (tx, operationId) => {
-        await markSiteRestoreRunning(tx, backupRowId, operationId);
-        await tx.update(siteBackups).set({ restoreTargetId: copy.targetId }).where(eq(siteBackups.id, backupRowId));
+        await markSiteRestoreRunning(tx, backupRowId, operationId, {
+          restoreTargetId: copy.targetId,
+          restoreSourceHostId: sourceHostId,
+        });
       },
       auditSuffix: "restore.requested",
     });
@@ -517,18 +695,234 @@ export class SiteRestoreService {
     return { row, copy };
   }
 
-  #restorableCopy(
-    row: SiteBackupRow,
-    copies: readonly CopyRow[],
-    targetId: string | undefined,
-  ): SelectedCopy | null {
-    return READABLE_STATUSES.has(row.status) ? selectCopy(row, copies, targetId) : null;
+  /** Checks target host existence, enrollment, readiness, worker role, and tunnel reachability (never checks source host). */
+  async #assertTargetHostOnlineAndEligible(
+    db: HostingPanelDatabase,
+    targetHostId: string,
+  ): Promise<void> {
+    const [targetHost] = await db
+      .select({
+        id: hosts.id,
+        transportMode: hosts.transportMode,
+        enrollmentStatus: hosts.enrollmentStatus,
+        status: hosts.status,
+        nodeRoles: hosts.nodeRoles,
+      })
+      .from(hosts)
+      .where(eq(hosts.id, targetHostId))
+      .limit(1);
+
+    if (!targetHost) {
+      throw targetHostError("NOT_FOUND", "host_not_found", "The selected server was not found.");
+    }
+    if (targetHost.enrollmentStatus === "revoked") {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_revoked",
+        "The selected server's enrollment has been revoked and cannot accept allocations.",
+      );
+    }
+    if (targetHost.enrollmentStatus !== "enrolled") {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_not_enrolled",
+        "The selected server is not enrolled and cannot host sites.",
+      );
+    }
+    if (targetHost.status !== "ready") {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_not_ready",
+        "The selected server is not ready for site placement.",
+      );
+    }
+    if (!targetHost.nodeRoles.includes("worker")) {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_not_worker",
+        "The selected server does not have the worker role and cannot host sites.",
+      );
+    }
+    if (
+      targetHost.transportMode === "remote-outbound" &&
+      this.nodeRouter &&
+      !this.nodeRouter.isTunnelConnected(targetHost.id, "docker-executor")
+    ) {
+      throw new ControlPlaneError(
+        "NODE_TUNNEL_OFFLINE",
+        "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+        {
+          retryable: true,
+          details: [
+            {
+              field: "targetHostId",
+              message: "The selected remote server is currently unreachable.",
+              reason: "node_tunnel_offline",
+            },
+          ],
+        },
+      );
+    }
   }
 
-  /** Backup id of an earlier restore of this site queued with the same idempotency key, if any. */
-  async #replayedBackupId(site: BackupSiteRef, idempotencyKey: string): Promise<string | undefined> {
+  /**
+   * Verifies target host & organization admission inside the enqueue transaction (matching
+   * `ensureSiteHostAllocationTransactional` rules without mutating `sites.hostAllocationId` prematurely).
+   */
+  async #assertTargetHostAdmittedInTx(
+    tx: DatabaseExecutor,
+    targetHostId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const [host] = await tx
+      .select()
+      .from(hosts)
+      .where(eq(hosts.id, targetHostId))
+      .limit(1);
+
+    if (!host) {
+      throw targetHostError("NOT_FOUND", "host_not_found", "The selected server was not found.");
+    }
+    if (host.enrollmentStatus === "revoked") {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_revoked",
+        "The selected server's enrollment has been revoked and cannot accept allocations.",
+      );
+    }
+    if (host.enrollmentStatus !== "enrolled") {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_not_enrolled",
+        "The selected server is not enrolled and cannot host sites.",
+      );
+    }
+    if (host.status !== "ready") {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_not_ready",
+        "The selected server is not ready for site placement.",
+      );
+    }
+    if (!host.nodeRoles.includes("worker")) {
+      throw targetHostError(
+        "HOST_POLICY_DENIED",
+        "host_not_worker",
+        "The selected server does not have the worker role and cannot host sites.",
+      );
+    }
+
+    const pool = host.nodePoolId
+      ? (await tx.select().from(nodePools).where(eq(nodePools.id, host.nodePoolId)).limit(1))[0] ??
+        null
+      : null;
+
+    if (pool) {
+      if (pool.status !== "active") {
+        throw targetHostError(
+          "HOST_POLICY_DENIED",
+          "pool_not_active",
+          "The selected node pool is not active for site placement.",
+        );
+      }
+      if (pool.isolationPolicy === "shared" && !isSnapshotSharedReady(host.sharedReadinessSnapshot)) {
+        throw targetHostError(
+          "SHARED_MODE_GATED",
+          "shared_mode_gated",
+          "The selected server in the shared pool is not shared-ready.",
+        );
+      }
+      if (
+        pool.isolationPolicy === "dedicated" &&
+        organizationId !== PLATFORM_OPS_ORG_ID &&
+        pool.dedicatedOrganizationId !== null &&
+        pool.dedicatedOrganizationId !== organizationId
+      ) {
+        throw targetHostError(
+          "DEDICATED_HOST_OCCUPIED",
+          "dedicated_host_occupied",
+          "The selected dedicated node pool is already assigned to another organization.",
+        );
+      }
+    }
+
+    const [existingActive] = await tx
+      .select({ id: hostAllocations.id })
+      .from(hostAllocations)
+      .where(
+        and(
+          eq(hostAllocations.organizationId, organizationId),
+          eq(hostAllocations.hostId, host.id),
+          eq(hostAllocations.status, "active"),
+        ),
+      )
+      .limit(1);
+    if (existingActive) {
+      return;
+    }
+
+    const existing = await tx
+      .select()
+      .from(hostAllocations)
+      .where(eq(hostAllocations.hostId, host.id));
+
+    const denyAdmission = (code: ErrorCode | null, message: string): never => {
+      const resolvedCode = code ?? "HOST_POLICY_DENIED";
+      const reason =
+        resolvedCode === "DEDICATED_HOST_OCCUPIED"
+          ? "dedicated_host_occupied"
+          : resolvedCode === "SHARED_MODE_GATED"
+            ? "shared_mode_gated"
+            : "host_policy_denied";
+      const safeMessage =
+        resolvedCode === "DEDICATED_HOST_OCCUPIED"
+          ? "The selected dedicated server is already occupied by another organization."
+          : message;
+      throw targetHostError(resolvedCode, reason, safeMessage);
+    };
+
+    if (pool) {
+      if (pool.isolationPolicy === "shared") {
+        return;
+      }
+      const admission = evaluateHostAllocationAdmission(host, organizationId, existing, "dedicated");
+      if (!admission.admitted) {
+        denyAdmission(admission.errorCode, admission.reason);
+      }
+      return;
+    }
+
+    const admission = evaluateHostAllocationAdmission(
+      host,
+      organizationId,
+      existing,
+      host.hostingMode,
+    );
+    if (!admission.admitted) {
+      denyAdmission(admission.errorCode, admission.reason);
+    }
+  }
+
+  /** Operation, request hash, backup id, and selected target of an earlier restore of this site queued with the same idempotency key, if any. */
+  async #replayedRestore(
+    site: BackupSiteRef,
+    idempotencyKey: string,
+  ): Promise<
+    | {
+        readonly operationId: string;
+        readonly requestHash: string | null;
+        readonly backupId: string;
+        readonly restoreTargetId: string | null;
+        readonly restoreTargetKind: BackupTargetKind | null;
+      }
+    | undefined
+  > {
     const [evt] = await this.dbClient.db
-      .select({ backupId: sql<string | null>`${outboxEvents.payload}->>'backupId'` })
+      .select({
+        backupId: sql<string | null>`${outboxEvents.payload}->>'backupId'`,
+        operationId: operations.id,
+        requestHash: operations.requestHash,
+      })
       .from(outboxEvents)
       .innerJoin(operations, sql`${operations.id} = ${outboxEvents.payload}->>'operationId'`)
       .where(
@@ -536,11 +930,32 @@ export class SiteRestoreService {
           eq(operations.organizationId, site.organizationId),
           eq(operations.idempotencyKey, idempotencyKey),
           eq(operations.kind, "site.backups.restore"),
+          eq(operations.resourceType, "site"),
           eq(operations.resourceId, site.id),
         ),
       )
       .limit(1);
-    return evt?.backupId ?? undefined;
+    if (!evt?.backupId) {
+      return undefined;
+    }
+    const [bkp] = await this.dbClient.db
+      .select({ restoreTargetId: siteBackups.restoreTargetId })
+      .from(siteBackups)
+      .where(and(eq(siteBackups.id, evt.backupId), eq(siteBackups.restoreOperationId, evt.operationId)))
+      .limit(1);
+    const restoreTargetId = bkp?.restoreTargetId ?? null;
+    let restoreTargetKind: BackupTargetKind | null = null;
+    if (restoreTargetId !== null) {
+      const copies = (await listSiteBackupCopies(this.dbClient.db, [evt.backupId])).get(evt.backupId) ?? [];
+      restoreTargetKind = copies.find((c) => c.targetId === restoreTargetId)?.targetKind ?? null;
+    }
+    return {
+      operationId: evt.operationId,
+      requestHash: evt.requestHash,
+      backupId: evt.backupId,
+      restoreTargetId,
+      restoreTargetKind,
+    };
   }
 
   async #enqueueBackupAction(opts: {
@@ -553,22 +968,30 @@ export class SiteRestoreService {
     readonly steps: readonly { readonly key: string; readonly label: string }[];
     readonly markRunning: (tx: DatabaseExecutor, operationId: string) => Promise<void>;
     readonly auditSuffix: "restore" | "restore.requested" | "download";
+    readonly requestedTargetHostId?: string;
+    readonly operationTargetHostId?: string | null;
+    readonly isCrossHost?: boolean;
+    readonly sourceHostId?: string | null;
+    readonly validateInTx?: (tx: DatabaseExecutor) => Promise<void>;
   }): Promise<SiteBackupAcceptedDto> {
     const operationId = await this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
-      const siteHost = await findSiteHostInfo(t, opts.site.id);
+      const effectiveTargetHostId =
+        opts.operationTargetHostId !== undefined
+          ? opts.operationTargetHostId
+          : (await findSiteHostInfo(t, opts.site.id))?.hostId ?? null;
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId: opts.site.organizationId,
         kind: opts.kind,
         resourceType: "site",
         resourceId: opts.site.id,
         requestedByUserId: opts.actor.auth.user.id,
-        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
+        ...(effectiveTargetHostId ? { targetHostId: effectiveTargetHostId } : {}),
         idempotencyKey: opts.idempotencyKey,
         lockKey: `site:${opts.site.id}`,
         leaseDurationMs: BACKUP_LEASE_MS,
         steps: opts.steps,
-        requestHash: requestHashOf(opts.backupId, opts.copy.targetId),
+        requestHash: requestHashOf(opts.backupId, opts.copy.targetId, opts.requestedTargetHostId),
         outboxPayload: { siteId: opts.site.id, backupId: opts.backupId },
       });
 
@@ -600,6 +1023,10 @@ export class SiteRestoreService {
         return enqueued.operation.id;
       }
 
+      if (opts.validateInTx) {
+        await opts.validateInTx(tx);
+      }
+
       // A restore would start the site's container again, so a site whose delete was asked, even one that
       // failed halfway, is refused here and leaves no operation behind (R195 1.2, #322). A download only reads.
       if (opts.kind === "site.backups.restore") await assertNoDeleteAsked(tx, opts.site.id);
@@ -617,6 +1044,12 @@ export class SiteRestoreService {
         targetId: opts.copy.targetId,
         targetKind: opts.copy.targetKind,
         operationId: enqueued.operation.id,
+        ...(opts.isCrossHost
+          ? {
+              targetHostId: effectiveTargetHostId,
+              sourceHostId: opts.sourceHostId ?? null,
+            }
+          : {}),
       });
 
       return enqueued.operation.id;

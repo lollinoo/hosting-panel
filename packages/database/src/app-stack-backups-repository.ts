@@ -22,7 +22,7 @@ import { appStackHasOpenAddress, deleteRemovedAppStackDomains } from "./app-stac
 import { AppStackRepositoryError, getAppStackLockHolder, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
 import { resolveAppStackBackupTargets } from "./backup-targets-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { enqueueOperationTransactional } from "./operations-repository.js";
+import { enqueueOperationTransactional, findAppStackHostInfo } from "./operations-repository.js";
 import {
   appStackBackupCopies,
   appStackBackups,
@@ -243,12 +243,14 @@ export async function enqueueAppStackBackupTransactional(
     const hadOpenAddress = await appStackHasOpenAddress(tx, stack.id);
 
     const backupId = newAppEntityId("sbak");
+    const hostInfo = await findAppStackHostInfo(tx, stack.id);
     const { operation } = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
       organizationId: stack.organizationId,
       kind: input.kind,
       resourceType: APP_STACK_RESOURCE_TYPE,
       resourceId: stack.id,
       requestedByUserId: input.requestedByUserId ?? undefined,
+      ...(hostInfo ? { targetHostId: hostInfo.hostId } : {}),
       idempotencyKey: input.idempotencyKey,
       requestHash: input.requestHash,
       lockKey,
@@ -400,6 +402,30 @@ export async function listAppStackBackupCopies(
     byBackup.set(row.copy.backupId, list);
   }
   return byBackup;
+}
+
+/**
+ * Persists the tenant backup key version and organization ID on an application backup copy BEFORE starting the
+ * executor job (`stackStart`), so recovery, restores, downloads, and retention always know which key encrypted it.
+ */
+export async function setAppStackBackupCopyKeyMetadata(
+  db: DatabaseExecutor,
+  copyId: string,
+  input: { readonly keyVersion: number; readonly organizationId: string },
+): Promise<void> {
+  if (!Number.isInteger(input.keyVersion) || input.keyVersion < 1) {
+    throw codedError("backupKeyVersion must be a positive integer", "VALIDATION_ERROR");
+  }
+  if (!input.organizationId.trim()) {
+    throw codedError("backupKeyOrganizationId must be non-empty", "VALIDATION_ERROR");
+  }
+  await db
+    .update(appStackBackupCopies)
+    .set({
+      backupKeyVersion: input.keyVersion,
+      backupKeyOrganizationId: input.organizationId,
+    })
+    .where(eq(appStackBackupCopies.id, copyId));
 }
 
 export interface AppStackBackupCopySettlement {
@@ -620,12 +646,14 @@ export async function enqueueAppStackDownloadTransactional(
       throw new AppStackBackupRepositoryError("BACKUP_NOT_FOUND", "Backup not found.");
     }
 
+    const hostInfo = await findAppStackHostInfo(tx, stack.id);
     const { operation } = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
       organizationId: stack.organizationId,
       kind: "stack.download",
       resourceType: APP_STACK_RESOURCE_TYPE,
       resourceId: stack.id,
       requestedByUserId: input.requestedByUserId ?? undefined,
+      ...(hostInfo ? { targetHostId: hostInfo.hostId } : {}),
       idempotencyKey: input.idempotencyKey,
       requestHash: input.requestHash,
       lockKey,

@@ -146,6 +146,7 @@ export type BackupSettingsDto = z.infer<typeof BackupSettingsDtoSchema>;
 
 // Not imported from backup-targets.ts (it imports this file); a contracts test pins the parity.
 const BackupCopyTargetIdSchema = z.string().regex(BACKUP_TARGET_ID_PATTERN);
+const EntityIdSchema = z.string().min(1).max(128);
 
 export const RestoreBackupInputSchema = z
   .object({
@@ -163,6 +164,7 @@ export const AdminRestoreBackupInputSchema = z
       .optional(),
     confirmName: z.string().max(255),
     targetId: BackupCopyTargetIdSchema.optional(),
+    targetHostId: EntityIdSchema.optional(),
   })
   .strict();
 export type AdminRestoreBackupInput = z.infer<typeof AdminRestoreBackupInputSchema>;

@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
   APP_IMAGE_ALLOWLIST,
@@ -58,8 +58,11 @@ import {
   countListedAppStacks,
   createAppStackTransactional,
   enqueueAppStackOperationTransactional,
+  ensureSiteHostAllocationTransactional,
   eq,
   findAppStackAllocation,
+  findNodePoolById,
+  findPoolAllocation,
   getAppStack,
   getAppStackDeployment,
   getAppStackLockHolder,
@@ -67,6 +70,8 @@ import {
   getAppStackRevision,
   getAppTemplateVersion,
   getPublishedAppTemplateVersion,
+  hostAllocations,
+  hosts,
   inArray,
   insertGeneratedAppStackSecrets,
   isNull,
@@ -78,11 +83,14 @@ import {
   listAppStacks,
   listAppStackSecretMetadata,
   listAppStackVolumes,
+  listOccupiedDedicatedHostIds,
+  listPoolCandidateNodes,
   newAppEntityId,
   operations,
   operationSteps,
   or,
   setAppStackSecretTransactional,
+  SiteHostAllocationError,
   sql,
   type AppStackRevisionRow,
   type AppStackSecretMetadata,
@@ -97,11 +105,18 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { appTemplateEnvironmentSecretKeys, appTemplateUsesPlatformValues, validateAppTemplateSource, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import {
+  appTemplateEnvironmentSecretKeys,
+  appTemplateUsesPlatformValues,
+  scheduleWorkloadReplicas,
+  validateAppTemplateSource,
+  type AppTemplateValidationOptions,
+} from "@hosting-panel/policy-engine";
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError, type PaginationParams } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { LogReadGate } from "../sites/log-read-gate.js";
 import { appSecretsToGenerate, generateAppSecretValues, type AppSecretToGenerate } from "./app-secret-generate.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
@@ -224,6 +239,45 @@ function statusLocked(status: string): ControlPlaneError {
   return appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: status }, false);
 }
 
+function mapSiteHostAllocationError(err: unknown, field: "hostId" | "nodePoolId" = "hostId"): unknown {
+  if (err instanceof SiteHostAllocationError) {
+    return new ControlPlaneError(err.code, err.message, {
+      details: [{ field, message: err.message, reason: err.reason }],
+    });
+  }
+  return err;
+}
+
+function nodeTunnelOfflineError(): ControlPlaneError {
+  return new ControlPlaneError(
+    "NODE_TUNNEL_OFFLINE",
+    "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+    {
+      retryable: true,
+      details: [
+        {
+          field: "hostId",
+          message: "The selected remote server is currently unreachable.",
+          reason: "node_tunnel_offline",
+        },
+      ],
+    },
+  );
+}
+
+type ResolvedAppStackPlacement =
+  | {
+      readonly kind: "existing_allocation";
+      readonly allocation: { readonly id: string; readonly hostId: string };
+    }
+  | {
+      readonly kind: "target_host";
+      readonly hostId: string;
+      readonly field: "hostId" | "nodePoolId";
+      readonly nodePoolId?: string | null;
+      readonly poolAllocationId?: string | null;
+    };
+
 /** How many answers of today's template check are kept, one per template version looked at: the oldest goes when it is full. */
 const TEMPLATE_CHECKS_KEPT = 500;
 
@@ -242,6 +296,7 @@ export class AppStacksService {
     @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(LogReadGate) private readonly logReads: LogReadGate,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public async require(organizationId: string, stackId: string): Promise<AppStackRow> {
@@ -250,8 +305,13 @@ export class AppStacksService {
     return stack;
   }
 
-  public async create(ctx: AppStackRequestContext, input: CreateAppStackInput): Promise<AppStackWriteResult> {
+  public async create(
+    ctx: AppStackRequestContext,
+    input: CreateAppStackInput,
+    options?: { readonly placementAccess?: "admin" | "customer" },
+  ): Promise<AppStackWriteResult> {
     const { organizationId } = ctx;
+    const placementAccess = options?.placementAccess ?? "customer";
     const db = this.dbClient.db;
     const requestHash = canonicalRequestHash({ route: APP_AUDIT_ACTIONS.stackCreate, organizationId, stackId: null, body: input });
     // A retry goes straight to the repository's replay or conflict (it reads only the key and the hash): the preflight
@@ -277,10 +337,29 @@ export class AppStacksService {
         }),
       );
     }
-    const allocation = await findAppStackAllocation(db, organizationId);
-    if (!allocation) {
-      const message = "Applications need a dedicated server. Ask your administrator.";
-      throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
+    if (input.hostId !== undefined && input.nodePoolId !== undefined) {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "Choose either a specific server or a node pool, not both.",
+        {
+          details: [
+            {
+              field: "hostId",
+              message: "Choose either a specific server or a node pool, not both.",
+              reason: "placement_conflict",
+            },
+          ],
+        },
+      );
+    }
+    const explicitPlacement = input.hostId !== undefined || input.nodePoolId !== undefined;
+    let defaultAllocation: { readonly id: string; readonly hostId: string } | null = null;
+    if (!explicitPlacement) {
+      defaultAllocation = await findAppStackAllocation(db, organizationId);
+      if (!defaultAllocation) {
+        const message = "Applications need a dedicated server. Ask your administrator.";
+        throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
+      }
     }
     const published = await getPublishedAppTemplateVersion(db, { templateVersionId: input.templateVersionId, lock: false });
     if (!published) {
@@ -302,31 +381,128 @@ export class AppStacksService {
         throw refusal(`domains.${String(i)}.componentKey`, "unknown_ingress", "This web address cannot point at that part of the application.");
       }
     });
+
+    const placement: ResolvedAppStackPlacement = explicitPlacement
+      ? await this.#resolvePlacement({
+          organizationId,
+          hostId: input.hostId,
+          nodePoolId: input.nodePoolId,
+          placementAccess,
+          spec,
+        })
+      : { kind: "existing_allocation", allocation: defaultAllocation! };
+
     const stackId = newAppEntityId("stk");
-    const ids = { stackId, organizationId, hostAllocationId: allocation.id, templateVersionId: input.templateVersionId };
     // The secrets the template asks the platform to generate get their version 1 with the stack, draft or not.
     const generate = appSecretsToGenerate(spec, new Map());
-    let revision: NewAppStackRevision | null = null;
-    if (input.deploy) {
-      revision = compileRevision(
+    const buildRevision = (hostAllocationId: string): NewAppStackRevision =>
+      compileRevision(
         {
           source,
           parameters: input.parameters,
           secretVersions: new Map(generate.map(({ parameterKey }) => [parameterKey, 1])),
-          ids: { ...ids, revisionId: newAppEntityId("srev") },
+          ids: {
+            stackId,
+            organizationId,
+            hostAllocationId,
+            templateVersionId: input.templateVersionId,
+            revisionId: newAppEntityId("srev"),
+          },
           // The address the application is installed with, when it comes with one: the first of the request is the primary
           // address (ADR-0037 R14). Without one, a template that reads its address gets the empty string until it has one.
           platform: { applicationHost: input.domains[0]?.hostname ?? null },
         },
         this.validation,
       ).revision;
-    } else {
+
+    let precompiledRevision: NewAppStackRevision | null = null;
+    if (!input.deploy) {
       const resolved = resolveAppTemplateParameters(spec, input.parameters);
       if (!resolved.ok) throw customerIssuesError(resolved.issues);
+    } else if (placement.kind === "existing_allocation") {
+      precompiledRevision = buildRevision(placement.allocation.id);
     }
-    const common = { ...ids, name: input.name, createdBy: ctx.userId, idempotencyKey: ctx.idempotencyKey, requestHash };
 
     return this.#write(async (tx) => {
+      let allocationId: string;
+      let resolvedPoolAllocationId =
+        placement.kind === "target_host" ? placement.poolAllocationId : undefined;
+      if (placement.kind === "existing_allocation") {
+        allocationId = placement.allocation.id;
+      } else {
+        const ensured = await ensureSiteHostAllocationTransactional(tx, {
+          hostId: placement.hostId,
+          organizationId,
+          actorId: ctx.userId,
+          requireWorkerRole: true,
+          requireExistingAllocation: placementAccess !== "admin" && input.hostId !== undefined,
+        }).catch((err: unknown) => {
+          throw mapSiteHostAllocationError(err, placement.field);
+        });
+        allocationId = ensured.allocation.id;
+
+        if (placement.nodePoolId !== undefined && placement.nodePoolId !== null) {
+          if (ensured.host.nodePoolId !== placement.nodePoolId) {
+            const reasonMsg = "No eligible worker server available in this node pool.";
+            throw new ControlPlaneError("HOST_POLICY_DENIED", reasonMsg, {
+              details: [
+                {
+                  field: "nodePoolId",
+                  message: reasonMsg,
+                  reason: "pool_no_eligible_hosts",
+                },
+              ],
+            });
+          }
+          const pool = await findNodePoolById(tx, placement.nodePoolId);
+          if (!pool || pool.status !== "active") {
+            const msg = "The selected node pool is not active for application placement.";
+            throw new ControlPlaneError("HOST_POLICY_DENIED", msg, {
+              details: [
+                {
+                  field: "nodePoolId",
+                  message: msg,
+                  reason: "pool_not_active",
+                },
+              ],
+            });
+          }
+          const poolAlloc = await findPoolAllocation(tx, organizationId, pool.id);
+          const activePoolAlloc = poolAlloc !== null && poolAlloc.status === "active" ? poolAlloc : null;
+          if (
+            placementAccess !== "admin" &&
+            pool.dedicatedOrganizationId !== organizationId &&
+            activePoolAlloc === null
+          ) {
+            const msg = "This organization is not allowed to place applications on the selected pool.";
+            throw new ControlPlaneError("HOST_POLICY_DENIED", msg, {
+              details: [
+                {
+                  field: "nodePoolId",
+                  message: msg,
+                  reason: "placement_not_allowed",
+                },
+              ],
+            });
+          }
+          resolvedPoolAllocationId = activePoolAlloc?.id ?? null;
+        }
+      }
+
+      const revision = input.deploy ? (precompiledRevision ?? buildRevision(allocationId)) : null;
+      const common = {
+        stackId,
+        organizationId,
+        hostAllocationId: allocationId,
+        ...(placement.kind === "target_host" && placement.nodePoolId !== undefined ? { nodePoolId: placement.nodePoolId } : {}),
+        ...(resolvedPoolAllocationId !== undefined ? { poolAllocationId: resolvedPoolAllocationId } : {}),
+        templateVersionId: input.templateVersionId,
+        name: input.name,
+        createdBy: ctx.userId,
+        idempotencyKey: ctx.idempotencyKey,
+        requestHash,
+      };
+
       const r = await createAppStackTransactional(
         tx,
         revision
@@ -728,7 +904,13 @@ export class AppStacksService {
 
   public async logs(stack: AppStackRow, componentKey: string, tail: number): Promise<AppStackComponentLogsDto> {
     const lines = await readAppStackComponentLogs(
-      { db: this.dbClient.db, executor: this.executor, config: this.config, gate: this.logReads },
+      {
+        db: this.dbClient.db,
+        executor: this.executor,
+        config: this.config,
+        gate: this.logReads,
+        ...(this.nodeRouter ? { nodeRouter: this.nodeRouter } : {}),
+      },
       { organizationId: stack.organizationId, stackId: stack.id, componentKey, tail },
     );
     // Clean first, then mask: a direction or control character inside a token must not split what the masking matches.
@@ -1153,6 +1335,263 @@ export class AppStacksService {
     const plan = revision ? StoredStackPlanSchema.safeParse(revision.plan) : null;
     if (!revision || !plan?.success) throw damaged("The stored revision is damaged.");
     return { revision, plan: plan.data };
+  }
+
+  async #resolvePlacement(input: {
+    readonly organizationId: string;
+    readonly hostId: string | undefined;
+    readonly nodePoolId: string | undefined;
+    readonly placementAccess: "admin" | "customer";
+    readonly spec: AppTemplateSpec;
+  }): Promise<Extract<ResolvedAppStackPlacement, { readonly kind: "target_host" }>> {
+    const { organizationId, hostId, nodePoolId, placementAccess, spec } = input;
+    const db = this.dbClient.db;
+
+    if (hostId !== undefined) {
+      if (placementAccess !== "admin") {
+        const [existingAlloc] = await db
+          .select({ id: hostAllocations.id })
+          .from(hostAllocations)
+          .where(
+            and(
+              eq(hostAllocations.organizationId, organizationId),
+              eq(hostAllocations.hostId, hostId),
+              eq(hostAllocations.status, "active"),
+            ),
+          )
+          .limit(1);
+        if (!existingAlloc) {
+          throw new ControlPlaneError(
+            "HOST_POLICY_DENIED",
+            "This organization is not allowed to place applications on the selected server.",
+            {
+              details: [
+                {
+                  field: "hostId",
+                  message: "This organization is not allowed to place applications on the selected server.",
+                  reason: "placement_not_allowed",
+                },
+              ],
+            },
+          );
+        }
+      }
+
+      const [host] = await db.select().from(hosts).where(eq(hosts.id, hostId)).limit(1);
+      if (!host) {
+        throw new ControlPlaneError("NOT_FOUND", "The selected server was not found.", {
+          details: [
+            { field: "hostId", message: "The selected server was not found.", reason: "host_not_found" },
+          ],
+        });
+      }
+      if (host.enrollmentStatus === "revoked") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server's enrollment has been revoked and cannot host applications.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server's enrollment has been revoked and cannot host applications.",
+                reason: "host_revoked",
+              },
+            ],
+          },
+        );
+      }
+      if (host.enrollmentStatus !== "enrolled") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server is not enrolled and cannot host applications.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server is not enrolled and cannot host applications.",
+                reason: "host_not_enrolled",
+              },
+            ],
+          },
+        );
+      }
+      if (host.status !== "ready") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server is not ready for application placement.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server is not ready for application placement.",
+                reason: "host_not_ready",
+              },
+            ],
+          },
+        );
+      }
+      if (!host.nodeRoles.includes("worker")) {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server does not have the worker role and cannot host applications.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server does not have the worker role and cannot host applications.",
+                reason: "host_not_worker",
+              },
+            ],
+          },
+        );
+      }
+      if (
+        host.transportMode === "remote-outbound" &&
+        this.nodeRouter &&
+        !this.nodeRouter.isTunnelConnected(host.id, "docker-executor")
+      ) {
+        throw nodeTunnelOfflineError();
+      }
+
+      return { kind: "target_host", hostId: host.id, field: "hostId" };
+    }
+
+    if (nodePoolId !== undefined) {
+      const pool = await findNodePoolById(db, nodePoolId);
+      const poolAlloc = pool ? await findPoolAllocation(db, organizationId, nodePoolId) : null;
+      if (placementAccess !== "admin") {
+        const allowed =
+          pool !== null &&
+          pool.status === "active" &&
+          (pool.dedicatedOrganizationId === organizationId ||
+            (poolAlloc !== null && poolAlloc.status === "active"));
+        if (!allowed) {
+          throw new ControlPlaneError(
+            "HOST_POLICY_DENIED",
+            "This organization is not allowed to place applications on the selected pool.",
+            {
+              details: [
+                {
+                  field: "nodePoolId",
+                  message: "This organization is not allowed to place applications on the selected pool.",
+                  reason: "placement_not_allowed",
+                },
+              ],
+            },
+          );
+        }
+      }
+
+      if (!pool) {
+        throw new ControlPlaneError("NOT_FOUND", "The selected node pool was not found.", {
+          details: [
+            {
+              field: "nodePoolId",
+              message: "The selected node pool was not found.",
+              reason: "node_pool_not_found",
+            },
+          ],
+        });
+      }
+      if (pool.status !== "active") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected node pool is not active for application placement.",
+          {
+            details: [
+              {
+                field: "nodePoolId",
+                message: "The selected node pool is not active for application placement.",
+                reason: "pool_not_active",
+              },
+            ],
+          },
+        );
+      }
+      if (
+        pool.isolationPolicy === "dedicated" &&
+        organizationId !== PLATFORM_OPS_ORG_ID &&
+        pool.dedicatedOrganizationId !== null &&
+        pool.dedicatedOrganizationId !== organizationId
+      ) {
+        throw new ControlPlaneError(
+          "DEDICATED_HOST_OCCUPIED",
+          "The selected dedicated node pool is already assigned to another organization.",
+          {
+            details: [
+              {
+                field: "nodePoolId",
+                message: "The selected dedicated node pool is already assigned to another organization.",
+                reason: "dedicated_host_occupied",
+              },
+            ],
+          },
+        );
+      }
+
+      const candidates = await listPoolCandidateNodes(db, pool.id);
+      let eligibleCandidates = candidates;
+      if (pool.isolationPolicy === "dedicated" && organizationId !== PLATFORM_OPS_ORG_ID) {
+        const occupiedHostIds = await listOccupiedDedicatedHostIds(db, organizationId);
+        eligibleCandidates = eligibleCandidates.filter((c) => !occupiedHostIds.has(c.hostId));
+      }
+      if (eligibleCandidates.length > 0 && this.nodeRouter) {
+        const hostRows = await db
+          .select({ id: hosts.id, transportMode: hosts.transportMode })
+          .from(hosts)
+          .where(inArray(hosts.id, eligibleCandidates.map((c) => c.hostId)));
+        const transportByHost = new Map(hostRows.map((h) => [h.id, h.transportMode]));
+        eligibleCandidates = eligibleCandidates.filter(
+          (c) =>
+            transportByHost.get(c.hostId) !== "remote-outbound" ||
+            this.nodeRouter!.isTunnelConnected(c.hostId, "docker-executor"),
+        );
+      }
+
+      const summedCpu = spec.services.reduce((sum, service) => sum + service.limits.cpuMilli, 0);
+      const requestedCpuMilli = Math.max(1, summedCpu);
+      const summedMemoryBig = spec.services.reduce((sum, service) => sum + BigInt(service.limits.memoryBytes), 0n);
+      const requestedMemoryBytes = Math.max(
+        1,
+        summedMemoryBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(summedMemoryBig) : Number.MAX_SAFE_INTEGER,
+      );
+
+      const scheduleResult = scheduleWorkloadReplicas({
+        poolIsolationPolicy: pool.isolationPolicy,
+        nodes: eligibleCandidates,
+        request: {
+          replicas: 1,
+          perReplicaCpuMilli: requestedCpuMilli,
+          perReplicaMemoryBytes: requestedMemoryBytes,
+          perReplicaStorageBytes: 0,
+          requireDistinctFaultDomains: false,
+          requireDistinctNodes: false,
+        },
+      });
+      if (!scheduleResult.scheduled || scheduleResult.placements.length === 0) {
+        const reasonMsg =
+          scheduleResult.reason ?? "No eligible worker server available in this node pool.";
+        throw new ControlPlaneError("HOST_POLICY_DENIED", reasonMsg, {
+          details: [
+            {
+              field: "nodePoolId",
+              message: reasonMsg,
+              reason: "pool_no_eligible_hosts",
+            },
+          ],
+        });
+      }
+
+      return {
+        kind: "target_host",
+        hostId: scheduleResult.placements[0]!.hostId,
+        field: "nodePoolId",
+        nodePoolId: pool.id,
+        poolAllocationId: poolAlloc !== null && poolAlloc.status === "active" ? poolAlloc.id : null,
+      };
+    }
+
+    throw new ControlPlaneError("VALIDATION_ERROR", "Missing explicit placement target.");
   }
 
   /** The plan of the revision that runs, whose routes are published (ADR-0037); null when none was applied. */

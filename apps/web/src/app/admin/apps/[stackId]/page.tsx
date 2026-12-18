@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -11,11 +12,13 @@ import {
 import { Tag } from "@/components/ui/badge";
 import { APP_STACK_STATUS_TONE } from "@/components/app-stacks/app-stack-view";
 import { Facts } from "@/components/ui/facts";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { PageHeader } from "@/components/ui/page-header";
 import { ErrorState } from "@/components/ui/states";
 import { Panel } from "@/components/ui/panel";
 import { StatusPill } from "@/components/ui/status-pill";
 import { pageTitle } from "@/lib/page-title";
+import { cn } from "@/lib/utils";
 import { AppStackBackupDestinations } from "@/components/admin/app-stack-backup-destinations";
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 import { AdminAppStackBackups } from "@/components/app-stacks/admin-app-stack-backups";
@@ -73,6 +76,24 @@ export default async function AdminAppStackPage({
             { label: t.customer, value: stack.organizationName },
             { label: t.template, value: format(m.admin.sites.templateVersion, { name: stack.templateName, version: stack.versionNumber }) },
             { label: t.address, value: stack.primaryHostname ?? t.noAddress },
+            ...(stack.hostHostname
+              ? [
+                  {
+                    label: m.admin.sites.colHost,
+                    value: stack.hostId ? (
+                      <Link
+                        href={`/admin/hosts/${encodeURIComponent(stack.hostId)}`}
+                        className={cn("font-mono text-foreground hover:underline", FOCUS_RING)}
+                      >
+                        {stack.hostHostname}
+                      </Link>
+                    ) : (
+                      <span className="font-mono">{stack.hostHostname}</span>
+                    ),
+                    ...(stack.faultDomainName ? { context: stack.faultDomainName } : {}),
+                  },
+                ]
+              : []),
           ]}
         />
       </Panel>

@@ -7,6 +7,7 @@ import {
   type BackupFailureClass,
   type BackupJobStatus,
   type BackupDispatchTarget,
+  type BackupRepoKeyScope,
   type BackupTarget,
 } from "@hosting-panel/contracts";
 import { S3_PROBE_BUDGET_MS, S3_PROBE_REQUEST_TIMEOUT_MS } from "./s3-probe.js";
@@ -37,6 +38,8 @@ const BACKUP_KEY_PATTERN = /^[0-9a-f]{64}$/;
 const REGION_PATTERN = /^[a-z0-9-]{1,64}$/;
 const HEX_16_PATTERN = /^[0-9a-f]{16}$/;
 const SNAPSHOT_ID_PATTERN = /^[0-9a-f]{64}$/;
+const TENANT_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const MAX_BACKUP_KEY_VERSION = 1_000_000 as const;
 
 const repoStepScript = (probeCmd: string): string =>
   `restic -o s3.bucket-lookup=path -o "s3.region=$HP_REGION" ${probeCmd}; rc=$?; if [ "$rc" -eq 10 ] && [ "$HP_INIT" = 1 ]; then restic -o s3.bucket-lookup=path -o "s3.region=$HP_REGION" init; rc=$?; fi; exit $rc`;
@@ -120,9 +123,9 @@ export interface BackupContainerSpec {
 }
 
 export type BackupResticRepoKind =
-  | { readonly kind: "site"; readonly siteId: string }
+  | { readonly kind: "site"; readonly siteId: string; readonly keyScope?: BackupRepoKeyScope }
   | { readonly kind: "panel" }
-  | { readonly kind: "stack"; readonly stackId: string };
+  | { readonly kind: "stack"; readonly stackId: string; readonly keyScope?: BackupRepoKeyScope };
 
 /** The id of an application, checked where it becomes part of a repository location (ADR-0038). */
 export function assertAppStackRepoId(stackId: string): string {
@@ -132,15 +135,43 @@ export function assertAppStackRepoId(stackId: string): string {
   return stackId;
 }
 
+function assertSafeTenantSegment(organizationId: string): string {
+  if (typeof organizationId !== "string" || !TENANT_SEGMENT_PATTERN.test(organizationId)) {
+    throw new ExecutorCodedError("Invalid backup key organizationId", "VALIDATION_ERROR");
+  }
+  return organizationId;
+}
+
+function assertSafeKeyVersion(keyVersion: number): number {
+  if (!Number.isInteger(keyVersion) || keyVersion < 1 || keyVersion > MAX_BACKUP_KEY_VERSION) {
+    throw new ExecutorCodedError("Invalid backup key version", "VALIDATION_ERROR");
+  }
+  return keyVersion;
+}
+
 /** The path of a repository below its destination: one explicit branch per scope, never a fallback. */
 export function backupRepoSegments(scope: BackupResticRepoKind): readonly string[] {
   switch (scope.kind) {
     case "panel":
       return ["panel"];
-    case "stack":
-      return ["stacks", assertAppStackRepoId(scope.stackId)];
-    case "site":
-      return ["sites", assertSafeIdentifier(scope.siteId, "siteId")];
+    case "stack": {
+      const stackId = assertAppStackRepoId(scope.stackId);
+      if (scope.keyScope !== undefined) {
+        const org = assertSafeTenantSegment(scope.keyScope.organizationId);
+        const version = assertSafeKeyVersion(scope.keyScope.keyVersion);
+        return ["tenants", org, `v${String(version)}`, "stacks", stackId];
+      }
+      return ["stacks", stackId];
+    }
+    case "site": {
+      const siteId = assertSafeIdentifier(scope.siteId, "siteId");
+      if (scope.keyScope !== undefined) {
+        const org = assertSafeTenantSegment(scope.keyScope.organizationId);
+        const version = assertSafeKeyVersion(scope.keyScope.keyVersion);
+        return ["tenants", org, `v${String(version)}`, "sites", siteId];
+      }
+      return ["sites", siteId];
+    }
   }
 }
 

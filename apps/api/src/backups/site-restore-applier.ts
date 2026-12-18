@@ -9,6 +9,9 @@ import {
   and,
   appendAuditEvent,
   asc,
+  bumpTlsDesiredGeneration,
+  domains,
+  ensureSiteHostAllocationTransactional,
   eq,
   findSiteHostInfo,
   getBackupTarget,
@@ -127,6 +130,7 @@ interface RestoreContext {
   readonly siteUrl: string | null;
   readonly site: RestoreSiteRef;
   readonly serviceInstanceId: string;
+  readonly restoreSourceHostId?: string | null;
 }
 
 /**
@@ -167,15 +171,24 @@ export class SiteRestoreApplier {
     private readonly resolveSiteType: (value: string | null | undefined) => ApiSiteType | null = findApiSiteType,
   ) {}
 
-  async #executorForSite(
+  /**
+   * Resolves the executor for a restore or download operation.
+   * When `targetHostId` is present (e.g. cross-host restore while `sites.hostAllocationId` still points
+   * at the old/dead host), resolves `targetHostId` FIRST without ever consulting the site's current host.
+   */
+  async #executorForOp(
     siteId: string | null | undefined,
-    fallbackHostId?: string | null,
+    targetHostId?: string | null,
     options?: { readonly requireAvailable?: boolean },
   ): Promise<DockerExecutorPort> {
+    if (this.parent.nodeRouter && targetHostId) {
+      const resolved = await this.parent.nodeRouter.resolveHostExecutor(targetHostId, options);
+      return resolved.isRemote ? resolved.executor : this.dockerExecutor;
+    }
     if (!siteId || typeof this.parent.executorForSite !== "function") {
       return this.dockerExecutor;
     }
-    return this.parent.executorForSite(siteId, options, fallbackHostId, this.dockerExecutor);
+    return this.parent.executorForSite(siteId, options, targetHostId, this.dockerExecutor);
   }
 
   /** Dispatches queued restore or archive download operations. */
@@ -229,7 +242,7 @@ export class SiteRestoreApplier {
         throw new BackupSettledFailure(err);
       }
 
-      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
+      const siteExecutor = await this.#executorForOp(site.id, op.targetHostId);
       const serviceInstanceId = await resolveSiteFilesServiceId(
         db,
         siteExecutor,
@@ -239,13 +252,22 @@ export class SiteRestoreApplier {
 
       // Re-check row ownership as the last DB read before mutating the site via executor.
       const row = await this.#ensureRestoreRowStillRunning(op.id);
-      const snapshotId = await this.#snapshotOf(row, row.restoreTargetId);
-      if (!snapshotId) {
+      const selectedCopy = await this.#selectedCopyOf(row, row.restoreTargetId);
+      if (!selectedCopy) {
         await this.#settleRestoreRowAndAudit(op, "failed", "other");
         const err = new ControlPlaneError("VALIDATION_ERROR", "Backup snapshot is missing.");
         await this.#failRestoreStepsAndOp(op.id, err.message, err.code, err.message);
         throw new BackupSettledFailure(err);
       }
+
+      const keyInfo =
+        typeof this.parent.resolveTenantKeyForCopy === "function"
+          ? await this.parent.resolveTenantKeyForCopy(selectedCopy, {
+              allowDeletedOrganization:
+                selectedCopy.backupKeyOrganizationId !== null &&
+                selectedCopy.backupKeyOrganizationId !== site.organizationId,
+            })
+          : null;
 
       let createVolume = false;
       if (admin) {
@@ -261,8 +283,9 @@ export class SiteRestoreApplier {
         serviceInstanceId,
         siteType: siteTypeOf(site),
         target,
-        snapshotId,
+        snapshotId: selectedCopy.snapshotId,
         ...(createVolume ? { createVolume: true as const } : {}),
+        ...(keyInfo ?? {}),
       });
 
       const statusRes = await this.parent.pollJobStatus(
@@ -277,7 +300,12 @@ export class SiteRestoreApplier {
       await this.#finishRestore(
         op,
         statusRes,
-        { siteUrl: row.siteUrl, site, serviceInstanceId },
+        {
+          siteUrl: row.siteUrl,
+          site,
+          serviceInstanceId,
+          restoreSourceHostId: row.restoreSourceHostId,
+        },
         { throwOnFailure: true },
       );
     } catch (err) {
@@ -343,8 +371,8 @@ export class SiteRestoreApplier {
 
       // Re-check row ownership as the last DB read before requesting archive creation.
       const row = await this.#ensureArchiveRowPreparing(op.id);
-      const snapshotId = await this.#snapshotOf(row, row.archiveTargetId);
-      if (!snapshotId) {
+      const selectedCopy = await this.#selectedCopyOf(row, row.archiveTargetId);
+      if (!selectedCopy) {
         await settleSiteArchive(db, op.id, {
           status: "failed",
           readyUntil: null,
@@ -356,13 +384,23 @@ export class SiteRestoreApplier {
         throw new BackupSettledFailure(err);
       }
 
-      const siteExecutor = await this.#executorForSite(op.resourceId, op.targetHostId);
+      const keyInfo =
+        typeof this.parent.resolveTenantKeyForCopy === "function"
+          ? await this.parent.resolveTenantKeyForCopy(selectedCopy, {
+              allowDeletedOrganization:
+                selectedCopy.backupKeyOrganizationId !== null &&
+                selectedCopy.backupKeyOrganizationId !== op.organizationId,
+            })
+          : null;
+
+      const siteExecutor = await this.#executorForOp(op.resourceId, op.targetHostId);
       const startRes = await siteExecutor.backups({
         action: "archive",
         jobId: op.id,
         siteId: op.resourceId,
         target,
-        snapshotId,
+        snapshotId: selectedCopy.snapshotId,
+        ...(keyInfo ?? {}),
       });
 
       const statusRes = await this.parent.pollJobStatus(op.id, op.id, startRes, undefined, siteExecutor);
@@ -457,7 +495,7 @@ export class SiteRestoreApplier {
 
     let settleRes: BackupJobStatus;
     try {
-      const siteExecutor = await this.#executorForSite(op.resourceId, op.targetHostId);
+      const siteExecutor = await this.#executorForOp(op.resourceId, op.targetHostId);
       settleRes = await siteExecutor.backups({ action: "settle", jobId: op.id });
     } catch (err) {
       const giveUp = reads?.failed(op.id, err) ?? null;
@@ -582,7 +620,7 @@ export class SiteRestoreApplier {
   async #recoverDownload(op: BackupOperationRef, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     let statusRes: BackupJobStatus;
     try {
-      const siteExecutor = await this.#executorForSite(op.resourceId, op.targetHostId);
+      const siteExecutor = await this.#executorForOp(op.resourceId, op.targetHostId);
       statusRes = await siteExecutor.backups({ action: "status", jobId: op.id });
     } catch (err) {
       const giveUp = reads?.failed(op.id, err) ?? null;
@@ -623,6 +661,23 @@ export class SiteRestoreApplier {
     opts: { readonly throwOnFailure: boolean },
   ): Promise<void> {
     if (statusRes.state === "succeeded") {
+      const db = this.dbClient.db;
+      const targetHostId = op.targetHostId ?? null;
+      const storedSourceHostId =
+        ctx?.restoreSourceHostId !== undefined
+          ? ctx.restoreSourceHostId
+          : (
+              await db
+                .select({ restoreSourceHostId: siteBackups.restoreSourceHostId })
+                .from(siteBackups)
+                .where(eq(siteBackups.restoreOperationId, op.id))
+                .limit(1)
+            )[0]?.restoreSourceHostId ?? null;
+      const currentSiteHost = await findSiteHostInfo(db, op.resourceId);
+      const previousHostId = storedSourceHostId ?? currentSiteHost?.hostId ?? null;
+      const isCrossHost =
+        targetHostId !== null && previousHostId !== null && targetHostId !== previousHostId;
+
       // Part of the restore step, so recovery runs it again until the step is done.
       const passwordFailure = await this.#writeDatabasePassword(op, ctx);
       if (passwordFailure) {
@@ -650,11 +705,60 @@ export class SiteRestoreApplier {
           return;
         }
       }
+
+      // Step A (cross-host cutover): strictly AFTER restore + password rewrite + start_site succeeded
+      // (and STILL runs when desiredStatus === "stopped" skipped container start).
+      if (isCrossHost) {
+        const siteForCutover = ctx?.site ?? (await this.#findRestoreSite(op.resourceId));
+        if (siteForCutover) {
+          await db.transaction(async (tx) => {
+            const t = tx as unknown as HostingPanelDatabase;
+            const ensured = await ensureSiteHostAllocationTransactional(t, {
+              hostId: targetHostId,
+              organizationId: siteForCutover.organizationId,
+              requireWorkerRole: true,
+            });
+            const [siteRow] = await tx
+              .select({ hostAllocationId: sites.hostAllocationId })
+              .from(sites)
+              .where(eq(sites.id, siteForCutover.id))
+              .limit(1);
+            if (siteRow && siteRow.hostAllocationId !== ensured.allocation.id) {
+              await tx
+                .update(sites)
+                .set({ hostAllocationId: ensured.allocation.id, updatedAt: new Date() })
+                .where(eq(sites.id, siteForCutover.id));
+              const [manualDomain] = await tx
+                .select({ id: domains.id })
+                .from(domains)
+                .where(and(eq(domains.siteId, siteForCutover.id), eq(domains.certMode, "manual")))
+                .limit(1);
+              if (manualDomain) {
+                await bumpTlsDesiredGeneration(t);
+              }
+            }
+          });
+        }
+      }
+
+      // Step B: address reconciliation and SFTP apply on targetHostId.
       const problem = await this.#runAddressStep(op, ctx);
       if (admin) {
         await this.#runSftpStep(op);
       }
-      await this.#settleRestoreRowAndAudit(op, "succeeded", problem);
+
+      // Step C: best-effort purge of old host strictly AFTER cutover succeeded (never fails the restore).
+      let crossHostAudit: Record<string, unknown> | undefined;
+      if (isCrossHost) {
+        const oldHostPurged = await this.#purgeOldHostBestEffort(op, previousHostId, targetHostId);
+        crossHostAudit = {
+          targetHostId,
+          sourceHostId: previousHostId,
+          oldHostPurged,
+        };
+      }
+
+      await this.#settleRestoreRowAndAudit(op, "succeeded", problem, crossHostAudit);
       await this.parent.succeedOperation(op.id);
       return;
     }
@@ -761,7 +865,7 @@ export class SiteRestoreApplier {
     // The job may pull its image first and outlive the lease the last poll left (issue #238).
     await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);
     try {
-      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
+      const siteExecutor = await this.#executorForOp(site.id, op.targetHostId);
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
         (await resolveSiteFilesServiceId(db, siteExecutor, this.config, site));
@@ -854,7 +958,7 @@ export class SiteRestoreApplier {
 
     let addressFailed = false;
     try {
-      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
+      const siteExecutor = await this.#executorForOp(site.id, op.targetHostId);
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
         (await resolveSiteFilesServiceId(db, siteExecutor, this.config, site));
@@ -903,11 +1007,89 @@ export class SiteRestoreApplier {
     return null;
   }
 
+  /**
+   * Best-effort cleanup of old host artifacts after a cross-host cutover has committed.
+   * Refuses to purge when the old host is offline or shares the same executor instance as the target host.
+   */
+  async #purgeOldHostBestEffort(
+    op: BackupOperationRef,
+    previousHostId: string,
+    targetHostId: string,
+  ): Promise<boolean> {
+    if (!this.parent.nodeRouter) {
+      return false;
+    }
+    try {
+      const [oldResolved, targetResolved] = await Promise.all([
+        this.parent.nodeRouter
+          .resolveHostExecutor(previousHostId, { requireAvailable: false })
+          .catch(() => null),
+        this.parent.nodeRouter
+          .resolveHostExecutor(targetHostId, { requireAvailable: false })
+          .catch(() => null),
+      ]);
+      if (
+        !oldResolved ||
+        !targetResolved ||
+        !oldResolved.executor.isRuntimeAvailable ||
+        oldResolved.executor === targetResolved.executor
+      ) {
+        return false;
+      }
+
+      const oldExecutor = oldResolved.executor;
+      const db = this.dbClient.db;
+
+      // 1. Reconcile SFTP on old host first so hp_sftp releases bind mounts to the old site volumes.
+      if (this.parent.sftp) {
+        await this.parent.sftp.ensureApplied(true, previousHostId);
+      }
+
+      // 2. Delete old service containers on the previous host.
+      const services = await db
+        .select({ id: serviceInstances.id })
+        .from(serviceInstances)
+        .where(eq(serviceInstances.siteId, op.resourceId));
+      for (const svc of services) {
+        await oldExecutor.deleteService(svc.id);
+      }
+
+      // 3. Drop primary and extra site databases on the previous host (matching SiteProvisioner.remove).
+      const siteDbs = await listSiteDatabases(db, {
+        organizationId: op.organizationId,
+        siteId: op.resourceId,
+      });
+      for (const [i, siteDb] of siteDbs.entries()) {
+        await oldExecutor.runSiteJob({
+          jobId: `job_${op.id.replace(/^op_/, "")}_xdrop${String(i)}`,
+          kind: "db.drop",
+          siteId: op.resourceId,
+          organizationId: op.organizationId,
+          params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
+        });
+      }
+      try {
+        await oldExecutor.siteDatabases({ siteId: op.resourceId, op: "dropAll" });
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code !== "NOT_SUPPORTED") {
+          throw err;
+        }
+      }
+
+      // 4. Purge old site volumes, networks, and ingress routes on the previous host.
+      await oldExecutor.purgeSite(op.resourceId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Atomically settles a running restore row and writes the single system finished audit event. */
   async #settleRestoreRowAndAudit(
     op: BackupOperationRef,
     outcome: "succeeded" | "failed",
     problem: BackupProblem | null,
+    extraDetails?: Record<string, unknown>,
   ): Promise<void> {
     await this.dbClient.db.transaction(async (tx) => {
       const [row] = await tx
@@ -938,6 +1120,7 @@ export class SiteRestoreApplier {
           backupId: row.id,
           outcome,
           problem,
+          ...(extraDetails ?? {}),
         },
       });
     });
@@ -999,7 +1182,7 @@ export class SiteRestoreApplier {
     await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);
     let createVolume: boolean;
     try {
-      const siteExecutor = executor ?? (await this.#executorForSite(site.id, op.targetHostId));
+      const siteExecutor = executor ?? (await this.#executorForOp(site.id, op.targetHostId));
       const state = await siteExecutor.backups({
         action: "siteState",
         siteId: site.id,
@@ -1076,7 +1259,7 @@ export class SiteRestoreApplier {
       if (!site) {
         throw new ControlPlaneError("NOT_FOUND", "Site not found for restore");
       }
-      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
+      const siteExecutor = await this.#executorForOp(site.id, op.targetHostId);
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
         (await resolveSiteFilesServiceId(db, siteExecutor, this.config, site));
@@ -1135,7 +1318,7 @@ export class SiteRestoreApplier {
     await this.parent.safeUpdateStep(op.id, "sftp", "running", SFTP_RUNNING_MSG);
     try {
       const siteHost = await findSiteHostInfo(this.dbClient.db, op.resourceId);
-      await sftp.ensureApplied(true, siteHost?.hostId ?? op.targetHostId ?? undefined);
+      await sftp.ensureApplied(true, op.targetHostId ?? siteHost?.hostId ?? undefined);
     } catch {
       await this.parent.safeUpdateStep(op.id, "sftp", "failed", SFTP_FAILED_MSG);
       return;
@@ -1151,12 +1334,14 @@ export class SiteRestoreApplier {
     snapshotId: string | null;
     siteUrl: string | null;
     restoreTargetId: string | null;
+    restoreSourceHostId: string | null;
   }> {
     const [row] = await this.dbClient.db
       .select({
         id: siteBackups.id,
         restoreStatus: siteBackups.restoreStatus,
         restoreTargetId: siteBackups.restoreTargetId,
+        restoreSourceHostId: siteBackups.restoreSourceHostId,
         snapshotId: siteBackups.snapshotId,
         siteUrl: siteBackups.siteUrl,
       })
@@ -1209,15 +1394,34 @@ export class SiteRestoreApplier {
       : resolveDispatchTarget(db, this.config.secretsMasterKey, targetId);
   }
 
-  /** The snapshot of the selected copy; the row's own snapshot when the request carries no target (older release). */
-  async #snapshotOf(
+  /** The selected copy's snapshot and key metadata; the row's own snapshot (legacy host key) when targetId is null. */
+  async #selectedCopyOf(
     row: { id: string; snapshotId: string | null },
     targetId: string | null,
-  ): Promise<string | null> {
-    if (targetId === null) return row.snapshotId;
+  ): Promise<{
+    readonly snapshotId: string;
+    readonly backupKeyVersion: number | null;
+    readonly backupKeyOrganizationId: string | null;
+  } | null> {
+    if (targetId === null) {
+      return row.snapshotId
+        ? {
+            snapshotId: row.snapshotId,
+            backupKeyVersion: null,
+            backupKeyOrganizationId: null,
+          }
+        : null;
+    }
     const copies = await listSiteBackupCopies(this.dbClient.db, [row.id]);
     const copy = copies.get(row.id)?.find((c) => c.targetId === targetId && c.status === "succeeded");
-    return copy?.snapshotId ?? null;
+    if (!copy?.snapshotId) {
+      return null;
+    }
+    return {
+      snapshotId: copy.snapshotId,
+      backupKeyVersion: copy.backupKeyVersion,
+      backupKeyOrganizationId: copy.backupKeyOrganizationId,
+    };
   }
 
   async #findRestoreSite(siteId: string): Promise<RestoreSiteRef | undefined> {

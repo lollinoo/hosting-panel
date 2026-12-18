@@ -28,7 +28,21 @@ import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 const ROUTE = "/v1/admin/app-stacks";
-const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname", "olderSettings"];
+const ROW_KEYS = [
+  "id",
+  "name",
+  "organizationName",
+  "templateId",
+  "templateName",
+  "versionNumber",
+  "status",
+  "primaryHostname",
+  "olderSettings",
+  "hostId",
+  "hostHostname",
+  "nodePoolId",
+  "faultDomainName",
+];
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -100,7 +114,7 @@ describe("GET /v1/admin/app-stacks", () => {
       { id: "stk_b1", name: "Shop" },
       { id: "stk_b2", name: "Gone", deletedAt: new Date() },
     ]);
-    const row = (id: string, name: string, organizationName: string) => ({
+    const row = (id: string, name: string, organizationName: string, hostHostname: string) => ({
       id,
       name,
       organizationName,
@@ -110,6 +124,10 @@ describe("GET /v1/admin/app-stacks", () => {
       status: "running",
       primaryHostname: null,
       olderSettings: false,
+      hostId: expect.any(String),
+      hostHostname,
+      nodePoolId: null,
+      faultDomainName: null,
     });
 
     const before = await h.counts();
@@ -117,7 +135,11 @@ describe("GET /v1/admin/app-stacks", () => {
     expect(res.status, res.raw).toBe(200);
     expect(res.body.data).toEqual({
       truncated: false,
-      stacks: [row("stk_b1", "Shop", "Bar Luigi"), row("stk_a1", "Notes", "Hotel Mario"), row("stk_a2", "Wiki", "Hotel Mario")],
+      stacks: [
+        row("stk_b1", "Shop", "Bar Luigi", "host-b.test"),
+        row("stk_a1", "Notes", "Hotel Mario", "panel.test"),
+        row("stk_a2", "Wiki", "Hotel Mario", "panel.test"),
+      ],
     });
     for (const stack of res.body.data.stacks as Json[]) expect(Object.keys(stack).sort()).toEqual([...ROW_KEYS].sort());
     expect(await h.counts()).toEqual(before);

@@ -11,6 +11,7 @@ import {
   fetchServerAdminBackups,
   fetchServerAdminBackupSites,
   fetchServerAdminBackupTargets,
+  fetchServerHosts,
   fetchServerMe,
 } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
@@ -45,7 +46,7 @@ export default async function AdminBackupsPage({
   const session = await getServerSession();
   if (!session) redirect("/login");
   const initialDrawer = drawerFromTab((await searchParams)?.tab);
-  const [m, settings, sites, targets, siteDefault, panel, me] = await Promise.all([
+  const [m, settings, sites, targets, siteDefault, panel, me, hosts] = await Promise.all([
     getRequestLocale().then(getMessages),
     optional(fetchServerAdminBackups()),
     optional(fetchServerAdminBackupSites()),
@@ -53,6 +54,7 @@ export default async function AdminBackupsPage({
     optional(fetchServerAdminBackupPolicy("default")),
     optional(fetchServerAdminBackupPolicy("panel")),
     optional(fetchServerMe()),
+    optional(fetchServerHosts()),
   ]);
   const t = m.admin.backups;
 
@@ -77,6 +79,7 @@ export default async function AdminBackupsPage({
         localAvailable={me?.platformCapabilities.localBackupTargetsAvailable === true}
         recoveryContent={recoveryContent}
         initialDrawer={initialDrawer}
+        hosts={hosts ?? []}
       />
     </div>
   );

@@ -18,6 +18,7 @@ import {
   and,
   appStacks,
   eq,
+  findAppStackHostInfo,
   getAppStackTargetIds,
   hostAllocations,
   isNull,
@@ -59,19 +60,32 @@ export class AdminAppStacksService {
     return row;
   }
 
-  /** Resolves an active customer organisation for an admin-created application stack; refuses unassigned or removed customers. */
-  public async resolveCustomerOrganization(ownerOrganizationId: string): Promise<string> {
+  /**
+   * Resolves an active customer organisation for an admin-created application stack; when no explicit host/pool is
+   * given, requires an existing active allocation (preserving legacy unassigned-customer refusal).
+   */
+  public async resolveCustomerOrganization(
+    ownerOrganizationId: string,
+    options?: { readonly requireExistingAllocation?: boolean },
+  ): Promise<string> {
     if (ownerOrganizationId === PLATFORM_OPS_ORG_ID) {
       throw new ControlPlaneError("VALIDATION_ERROR", "Choose a customer.", {
         details: [{ field: "ownerOrganizationId", message: "Choose a customer." }],
       });
     }
-    const [row] = await this.dbClient.db
-      .select({ id: organizations.id })
-      .from(organizations)
-      .innerJoin(hostAllocations, and(eq(hostAllocations.organizationId, organizations.id), eq(hostAllocations.status, "active")))
-      .where(and(eq(organizations.id, ownerOrganizationId), isNull(organizations.deletedAt)))
-      .limit(1);
+    const requireExistingAllocation = options?.requireExistingAllocation ?? true;
+    const [row] = requireExistingAllocation
+      ? await this.dbClient.db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .innerJoin(hostAllocations, and(eq(hostAllocations.organizationId, organizations.id), eq(hostAllocations.status, "active")))
+          .where(and(eq(organizations.id, ownerOrganizationId), isNull(organizations.deletedAt)))
+          .limit(1)
+      : await this.dbClient.db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(and(eq(organizations.id, ownerOrganizationId), isNull(organizations.deletedAt)))
+          .limit(1);
     if (!row) throw new ControlPlaneError("NOT_FOUND", "This customer was not found. Pick one from the list.");
     return row.id;
   }
@@ -86,14 +100,17 @@ export class AdminAppStacksService {
     },
   ): Promise<{ readonly organizationId: string; readonly result: AppStackWriteResult }> {
     const { ownerOrganizationId, ...input } = rawInput;
-    const organizationId = await this.resolveCustomerOrganization(ownerOrganizationId);
+    const explicitPlacement = input.hostId !== undefined || input.nodePoolId !== undefined;
+    const organizationId = await this.resolveCustomerOrganization(ownerOrganizationId, {
+      requireExistingAllocation: !explicitPlacement,
+    });
     const ctx: AppStackRequestContext = {
       organizationId,
       userId: who.userId,
       idempotencyKey: who.idempotencyKey,
       audit: who.audit(organizationId),
     };
-    const result = await this.stacks.create(ctx, input);
+    const result = await this.stacks.create(ctx, input, { placementAccess: "admin" });
     return { organizationId, result };
   }
 
@@ -146,7 +163,10 @@ export class AdminAppStacksService {
     const { stack, organizationName } = await this.require(stackId);
     // The administrator's page offers none of the customer's actions: no permission, so no action on offer.
     const detail = await this.stacks.detail(stack, () => false);
-    const profiles = await this.stacks.runProfiles(stack);
+    const [profiles, hostInfo] = await Promise.all([
+      this.stacks.runProfiles(stack),
+      findAppStackHostInfo(this.dbClient.db, stack.id),
+    ]);
     return {
       id: detail.id,
       name: detail.name,
@@ -162,6 +182,14 @@ export class AdminAppStacksService {
       components: detail.components.map((c) => ({ key: c.key, health: c.health, profile: profiles.get(c.key) ?? "strict" })),
       // The volumes the administrator may open (ADR-0045): the ones that exist, by key.
       volumes: detail.volumes.filter((v) => v.status === "present").map((v) => ({ key: v.key })),
+      ...(hostInfo
+        ? {
+            hostId: hostInfo.hostId,
+            hostHostname: hostInfo.hostHostname,
+            nodePoolId: hostInfo.nodePoolId,
+            faultDomainName: hostInfo.faultDomainName,
+          }
+        : {}),
     };
   }
 

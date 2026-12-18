@@ -55,7 +55,9 @@ function render(value: unknown): unknown {
   const walk = (node: unknown, key: string | null): unknown => {
     if (Array.isArray(node)) return node.map((v) => walk(v, null));
     if (node !== null && typeof node === "object") {
-      const entries = Object.entries(node as Json).filter(([k]) => k !== "siteType").sort(([a], [b]) => a.localeCompare(b));
+      const entries = Object.entries(node as Json)
+        .filter(([k]) => k !== "siteType" && k !== "backupKeyOverride" && k !== "repoKeyScope")
+        .sort(([a], [b]) => a.localeCompare(b));
       return Object.fromEntries(
         entries.map(([k, v]) =>
           k === "resolvedSecrets" && v !== null && typeof v === "object"

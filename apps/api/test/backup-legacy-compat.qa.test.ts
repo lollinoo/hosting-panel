@@ -95,6 +95,9 @@ function pinForm(request: unknown): Json {
   const out = JSON.parse(JSON.stringify(request)) as Json;
   // The pins test strips siteType (added after the pins were frozen); it is the site's own type, not target data.
   delete out.siteType;
+  // Per-tenant backup keys (FEAT-75) add transient key fields to new backups after the pins were frozen.
+  delete out.backupKeyOverride;
+  delete out.repoKeyScope;
   if (typeof out.jobId === "string") out.jobId = "op_<id:1>";
   if (typeof out.serviceInstanceId === "string") out.serviceInstanceId = "svc_<id:2>";
   if (typeof out.siteId === "string") out.siteId = "site_<id:3>";
@@ -130,6 +133,7 @@ describe("QA: an install with S3 history keeps working through the legacy contra
   let sim: InMemoryDockerSimulatorAdapter;
   let app: ControlPlaneAppHandle;
   let calls: BackupsIpcRequest[];
+  let legacySeedMode = false;
   let adminToken: string;
   let ownerToken: string;
   let orgId: string;
@@ -180,8 +184,17 @@ describe("QA: an install with S3 history keeps working through the legacy contra
    */
   async function seedLegacyHistory(): Promise<{ first: string; second: string; failed: string; snapshots: Map<string, string | null> }> {
     expect((await saveLegacy()).status).toBe(200);
-    const first = await backupNow();
-    const second = await backupNow();
+    // Simulate backups written by an older release (pre-0022 / pre-0052) under the legacy host-key repository
+    // so backfillLikeMigration0022()'s null-key copy rows match the simulator's repository layout.
+    legacySeedMode = true;
+    let first: string;
+    let second: string;
+    try {
+      first = await backupNow();
+      second = await backupNow();
+    } finally {
+      legacySeedMode = false;
+    }
     await dbClient.db.update(siteBackups).set({ status: "partial" as never }).where(eq(siteBackups.id, second));
     const failed = `bkp_${randomBytes(16).toString("hex")}`;
     await dbClient.db.insert(siteBackups).values({
@@ -213,6 +226,12 @@ describe("QA: an install with S3 history keeps working through the legacy contra
     const realBackups = sim.backups.bind(sim);
     sim.backups = (async (req: BackupsIpcRequest) => {
       calls.push(JSON.parse(JSON.stringify(req)) as BackupsIpcRequest);
+      if (legacySeedMode && req.action === "start") {
+        const { backupKeyOverride: _k, repoKeyScope: _s, ...legacyReq } = req;
+        void _k;
+        void _s;
+        return realBackups(legacyReq);
+      }
       return realBackups(req);
     }) as typeof sim.backups;
 

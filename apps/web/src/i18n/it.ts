@@ -1665,12 +1665,16 @@ export const it = {
         host_not_worker: "Il server selezionato non ha il ruolo worker attivo.",
         host_not_ready: "Il server selezionato non è pronto a ricevere nuovi siti.",
         host_not_enrolled: "Il server selezionato non ha completato l'arruolamento.",
+        host_revoked: "L'arruolamento del server selezionato è stato revocato.",
         pool_no_eligible_hosts: "Nessun server worker online in questo pool può ospitare il sito (verifica capacità, stato del tunnel e isolamento dedicato).",
         placement_conflict: "Scegli un server specifico oppure un node pool, non entrambi.",
         placement_not_allowed: "Questa organizzazione non è autorizzata a posizionare siti sul server o pool selezionato.",
         node_tunnel_offline: "Il server remoto selezionato è attualmente disconnesso dal control plane.",
         dedicated_host_occupied: "Il server dedicato selezionato è già assegnato a un altro cliente.",
         shared_mode_gated: "Il server selezionato non ha ancora superato i controlli di idoneità per l'hosting condiviso.",
+        cross_host_requires_s3: "Il ripristino su un altro server richiede una copia backup su S3; i backup locali non possono essere ripristinati su un altro nodo.",
+        local_target_host_mismatch: "Le destinazioni di backup locali possono essere testate solo sul server locale del control plane.",
+        cross_host_link_not_supported: "I collegamenti database richiedono che entrambe le applicazioni girino sullo stesso server.",
       },
       clusters: {
         title: "Cluster",
@@ -3835,6 +3839,18 @@ export const it = {
         done: "Ripristinato al backup del {date}.",
         failed: "Il ripristino del backup del {date} non è riuscito.",
       },
+      multiNode: {
+        restoreTargetHostLabel: "Server di destinazione del ripristino",
+        restoreTargetHostCurrent: "Stesso server (sul posto)",
+        restoreTargetHostHint:
+          "Scegli un altro server worker arruolato per ripristino disaster recovery da S3 su un altro nodo, oppure ripristina sul posto.",
+        restoreTargetHostS3Hint:
+          "Il ripristino su un altro server usa la copia backup su S3 e sposta il sito sul server scelto dopo la verifica.",
+        testHostLabel: "Testa dal server",
+        testHostLocal: "Control plane (locale)",
+        testRemoteOk: "Test di connessione da {hostname} riuscito.",
+        testRemoteFailed: "Test di connessione da {hostname} fallito: {reason}",
+      },
       errors: {
         notConfigured: "Prima configura e salva una destinazione.",
         notReady: "Il sito non è ancora pronto: riprova quando la configurazione è finita.",
@@ -5648,6 +5664,7 @@ x-hp-ingress:
       database_busy: "Questo database ora non può essere collegato: è in installazione, in modifica o in rimozione.",
       link_exists: "L'applicazione è già collegata a questo database.",
       database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o eliminando, riprova tra un minuto.",
+      cross_host_link_not_supported: "Entrambe le app devono trovarsi sullo stesso server per collegarle.",
       PARAM_VALUE_NOT_CUSTOMER: "Questa impostazione la decide l'applicazione: non si può cambiare.",
       PARAM_VALUE_SECRET_LIKE: "Questo valore sembra una chiave o un codice di accesso: non scriverlo tra le impostazioni, dove resta visibile. Usa i valori riservati dell'applicazione.",
       draftUnpublished: "Questa versione non si può più installare. Elimina questa bozza e installa di nuovo l'applicazione: una bozza non ha dati, quindi non perdi nulla.",

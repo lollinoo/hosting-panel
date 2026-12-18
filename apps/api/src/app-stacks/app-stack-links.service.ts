@@ -29,10 +29,12 @@ import {
   getAppTemplateVersion,
   inArray,
   isNull,
+  listAppStackHostsByStackIds,
   listAppStackLinks,
   markAppStackLinkRemoving,
   not,
   sql,
+  type AppStackHostInfo,
   type AppStackRow,
   type DatabaseClient,
   type DatabaseExecutor,
@@ -51,6 +53,19 @@ import type { AppStackRequestContext } from "./app-stacks.service.js";
 
 const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", message);
 const refusal = (field: string, reason: string, message: string) => appRefusal("VALIDATION_ERROR", message, { field, message, reason });
+
+/**
+ * True when two stacks live on distinct physical Docker daemons (different host IDs where at least one is a remote
+ * outbound worker). Local-only stacks share the single local Docker daemon.
+ */
+function areOnDifferentPhysicalHosts(
+  a: AppStackHostInfo | undefined,
+  b: AppStackHostInfo | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if (a.hostId === b.hostId) return false;
+  return a.transportMode === "remote-outbound" || b.transportMode === "remote-outbound";
+}
 
 /** Databases offered to an application at most. */
 const CANDIDATES_MAX = 50;
@@ -158,6 +173,13 @@ export class AppStackLinksService {
     }
     if (!isDatabaseCategory(described.get(database.id)?.category)) {
       throw refusal("databaseStackId", "not_a_database", "This application is not a database.");
+    }
+    const hostsByStackId = await listAppStackHostsByStackIds(db, [stack.id, database.id]);
+    if (areOnDifferentPhysicalHosts(hostsByStackId.get(stack.id), hostsByStackId.get(database.id))) {
+      const message = "Database links require both applications to run on the same server.";
+      throw new ControlPlaneError("VALIDATION_ERROR", message, {
+        details: [{ field: "databaseStackId", message, reason: "cross_host_link_not_supported" }],
+      });
     }
     if ((await this.#connection(db, database)) === null) {
       throw refusal("databaseStackId", "database_not_linkable", "This database cannot be connected to an application.");
@@ -292,6 +314,7 @@ export class AppStackLinksService {
     // Without `app.update` on the application (every caller of a suspended customer) a connect is refused whatever the
     // database, with its own reason: the update filter would only hide the databases.
     const mayConnect = may("app.update", stack.id);
+    const stackHost = (await listAppStackHostsByStackIds(db, [stack.id])).get(stack.id);
     const candidates: AppStackLinksDto["candidates"] = [];
     let scanned = 0;
     let checked = 0;
@@ -314,8 +337,13 @@ export class AppStackLinksService {
         )
         .orderBy(asc(appStacks.name), asc(appStacks.id))
         .limit(size);
+      const candidateHosts =
+        rows.length > 0 && stackHost !== undefined
+          ? await listAppStackHostsByStackIds(db, rows.map((row) => row.stack.id))
+          : new Map<string, AppStackHostInfo>();
       for (const row of rows) {
         if (candidates.length >= CANDIDATES_MAX) break;
+        if (areOnDifferentPhysicalHosts(stackHost, candidateHosts.get(row.stack.id))) continue;
         if (!may("app.read", row.stack.id) || (mayConnect && !may("app.update", row.stack.id))) continue;
         if (checked >= LINK_CANDIDATES_LIMIT) break;
         checked += 1;

@@ -10,9 +10,12 @@ import type {
   BackupSettingsDto,
   BackupSettingsInput,
   BackupTestResultDto,
+  HostDto,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Facts, type Fact } from "@/components/ui/facts";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Panel } from "@/components/ui/panel";
 import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -21,7 +24,13 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Drawer } from "@/components/ui/drawer";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { formatAdminErrorText, resolveAdminApiError } from "@/lib/admin-api-error";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import {
+  isSitePlacementError,
+  schedulableWorkerHosts,
+  shouldShowSitePlacement,
+} from "@/components/admin/site-placement-select";
 import {
   adminRestoreErrorText,
   backupApiErrorText,
@@ -86,6 +95,7 @@ export function BackupSettings({
   initial,
   sites: initialSites,
   targets = null,
+  hosts = [],
   catalog,
 }: {
   csrfToken: string;
@@ -93,6 +103,8 @@ export function BackupSettings({
   sites: AdminSiteBackupStatusDto[] | null;
   /** The destinations the page already read for the cards below; null when that read failed. */
   targets?: AdminBackupTargetDto[] | null;
+  /** Optional multi-node host inventory for cross-host S3 disaster recovery restores. */
+  hosts?: readonly HostDto[];
   /** Optional Catalog + Drawer integration used by /admin/backups to place S3 settings & test in a Drawer. */
   catalog?: {
     s3DrawerOpen: boolean;
@@ -119,6 +131,7 @@ export function BackupSettings({
   const [sitesError, setSitesError] = useState<string | null>(null);
   const [startingSiteId, setStartingSiteId] = useState<string | null>(null);
   const [restoreRow, setRestoreRow] = useState<AdminSiteBackupStatusDto | null>(null);
+  const [restoreTargetHostId, setRestoreTargetHostId] = useState("");
   const sitesSeq = useRef(0);
   const keys = useRef<KeptKeys>({});
 
@@ -362,17 +375,43 @@ export function BackupSettings({
     }
   }
 
+  const hasS3BackupTarget = targets
+    ? targets.some((tgt) => tgt.kind === "s3" && (!tgt.archivedAt || tgt.usage.copies > 0))
+    : data.configured;
+  const canCrossHostRestore = shouldShowSitePlacement(hosts) && hasS3BackupTarget;
+  const restoreWorkerHosts = canCrossHostRestore ? schedulableWorkerHosts(hosts) : [];
+
   async function handleConfirmRestore(confirmName: string) {
     const row = restoreRow;
     if (!row?.lastSuccessAt) return null;
+    const targetHostId = canCrossHostRestore && restoreTargetHostId ? restoreTargetHostId : undefined;
+    const baseBody = { backupId: row.lastSuccessBackupId ?? undefined, confirmName };
+    const body = targetHostId ? { ...baseBody, targetHostId } : baseBody;
     try {
       const { res, json } = await callApi(
         "POST",
         `${BASE}/sites/${encodeURIComponent(row.siteId)}/restore`,
-        { backupId: row.lastSuccessBackupId ?? undefined, confirmName },
+        body,
         `restore:${row.siteId}`,
       );
-      if (!res.ok) return adminRestoreErrorText(m, res.status, json);
+      if (!res.ok) {
+        const errCode = typeof json?.error?.code === "string" ? json.error.code : "";
+        const errDetails = Array.isArray(json?.error?.details)
+          ? (json.error.details as { field?: string; reason?: string; message?: string }[])
+          : [];
+        const isCrossHostOrPlacement =
+          errCode === "NODE_TUNNEL_OFFLINE" ||
+          errDetails.some((d) => d.field === "targetHostId" || d.reason === "cross_host_requires_s3") ||
+          isSitePlacementError(errCode, errDetails);
+        if (isCrossHostOrPlacement) {
+          if (errCode === "NODE_TUNNEL_OFFLINE") delete keys.current[`restore:${row.siteId}`];
+          if (errDetails.some((d) => d.reason === "host_not_found" || d.reason === "node_pool_not_found")) {
+            router.refresh();
+          }
+          return formatAdminErrorText(resolveAdminApiError(m, json));
+        }
+        return adminRestoreErrorText(m, res.status, json);
+      }
       const lastRestore: BackupLastRestoreDto = {
         backupId: row.lastSuccessBackupId ?? "",
         backupStartedAt: row.lastSuccessAt,
@@ -381,6 +420,7 @@ export function BackupSettings({
         problem: null,
       };
       setRestoreRow(null);
+      setRestoreTargetHostId("");
       setSites((prev) => prev?.map((r) => (r.siteId === row.siteId ? { ...r, lastRestore } : r)) ?? prev);
       void refreshSites();
       return null;
@@ -554,7 +594,10 @@ export function BackupSettings({
             busy={busy !== null}
             startingSiteId={startingSiteId}
             onRun={handleRunSiteBackup}
-            onRestore={(row) => setRestoreRow(row)}
+            onRestore={(row) => {
+              setRestoreTargetHostId("");
+              setRestoreRow(row);
+            }}
           />
 
           <RestoreBackupDialog
@@ -562,10 +605,42 @@ export function BackupSettings({
             siteName={restoreRow?.siteName ?? ""}
             open={restoreRow !== null}
             onOpenChange={(open) => {
-              if (!open) setRestoreRow(null);
+              if (!open) {
+                setRestoreRow(null);
+                setRestoreTargetHostId("");
+              }
             }}
             onConfirm={handleConfirmRestore}
             texts={t.restore}
+            extraFields={
+              canCrossHostRestore
+                ? (restoreBusy) => (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="restore-target-host">{t.multiNode.restoreTargetHostLabel}</Label>
+                      <NativeSelect
+                        id="restore-target-host"
+                        value={restoreTargetHostId}
+                        disabled={restoreBusy}
+                        onChange={(e) => setRestoreTargetHostId(e.target.value)}
+                      >
+                        <option value="">{t.multiNode.restoreTargetHostCurrent}</option>
+                        {restoreWorkerHosts.map((host) => {
+                          const offline = host.transportMode === "remote-outbound" && host.tunnelConnected === false;
+                          const label = offline ? format(m.admin.sites.placementOfflineLabel, { hostname: host.hostname }) : host.hostname;
+                          return (
+                            <option key={host.id} value={host.id}>
+                              {label}
+                            </option>
+                          );
+                        })}
+                      </NativeSelect>
+                      <p className="text-caption text-muted">
+                        {restoreTargetHostId ? t.multiNode.restoreTargetHostS3Hint : t.multiNode.restoreTargetHostHint}
+                      </p>
+                    </div>
+                  )
+                : undefined
+            }
             onCloseAutoFocus={returnFocusToRowActions}
           />
 

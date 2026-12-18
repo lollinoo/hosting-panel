@@ -98,7 +98,7 @@ describe("application terminal contract", () => {
     };
     expect(AdminAppStackDtoSchema.parse(dto)).toEqual(dto);
     expect(Object.keys(AdminAppStackDtoSchema.shape).sort()).toEqual(
-      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber", "volumes"],
+      ["components", "faultDomainName", "hostHostname", "hostId", "id", "name", "nodePoolId", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber", "volumes"],
     );
     expect(Object.keys(AdminAppStackDtoSchema.shape.components.element.shape)).toEqual(["key", "health", "profile"]);
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "running", profile: "standard" }] }).success).toBe(false);

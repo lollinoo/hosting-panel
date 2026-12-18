@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   BACKUP_FAILURE_CLASSES,
   BackupTargetIdSchema,
@@ -20,6 +20,7 @@ import {
   deleteBackupTargetIfUnreferenced,
   eq,
   getBackupTargetRow,
+  hosts,
   insertLocalTarget,
   insertS3Target,
   listBackupTargets,
@@ -35,6 +36,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -67,6 +69,22 @@ function mapExecutorError(err: unknown): ControlPlaneError {
     return err;
   }
   const obj = typeof err === "object" && err !== null ? (err as { code?: unknown; ambiguousOutcome?: unknown }) : null;
+  if (obj?.code === "NODE_TUNNEL_OFFLINE") {
+    return new ControlPlaneError(
+      "NODE_TUNNEL_OFFLINE",
+      "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+      {
+        retryable: true,
+        details: [
+          {
+            field: "hostId",
+            message: "The selected remote server is currently unreachable.",
+            reason: "node_tunnel_offline",
+          },
+        ],
+      },
+    );
+  }
   if (obj?.ambiguousOutcome === true || obj?.code === "OPERATION_AMBIGUOUS") {
     return new ControlPlaneError(
       "OPERATION_AMBIGUOUS",
@@ -183,6 +201,7 @@ export class BackupTargetsService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public async list(): Promise<BackupTargetsDto> {
@@ -266,8 +285,16 @@ export class BackupTargetsService {
     }
   }
 
-  /** Asks the executor to reach the target's repository and stores the outcome (and, for a local target, its space). */
-  public async test(targetId: string, actorId: string): Promise<BackupTargetTestResultDto> {
+  /**
+   * Asks the executor (optionally a specific remote worker host) to reach the target's repository.
+   * Persists `lastTest` for local control-plane tests only; remote worker probes (`probeOnly: true`)
+   * are read-only and never overwrite persisted `lastTest`.
+   */
+  public async test(
+    targetId: string,
+    actorId: string,
+    options?: { readonly hostId?: string },
+  ): Promise<BackupTargetTestResultDto> {
     this.#assertAvailable();
     const id = this.#parseId(targetId);
     const row = await getBackupTargetRow(this.dbClient.db, id);
@@ -275,23 +302,124 @@ export class BackupTargetsService {
     const target = await resolveDispatchTarget(this.dbClient.db, this.config.secretsMasterKey, id);
     if (!target) throw invalid("not_configured");
 
-    const answer = await this.#executor(() => this.dockerExecutor.backups({ action: "test", target }));
+    let executor = this.dockerExecutor;
+    let isRemote = false;
+    let testedHostId: string | undefined;
+
+    if (options?.hostId !== undefined) {
+      const [host] = await this.dbClient.db
+        .select({
+          id: hosts.id,
+          transportMode: hosts.transportMode,
+          enrollmentStatus: hosts.enrollmentStatus,
+          status: hosts.status,
+        })
+        .from(hosts)
+        .where(eq(hosts.id, options.hostId))
+        .limit(1);
+
+      if (!host) {
+        throw new ControlPlaneError("NOT_FOUND", "The selected server was not found.", {
+          details: [
+            {
+              field: "hostId",
+              message: "The selected server was not found.",
+              reason: "host_not_found",
+            },
+          ],
+        });
+      }
+      if (host.enrollmentStatus === "revoked") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server's enrollment has been revoked.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server's enrollment has been revoked.",
+                reason: "host_revoked",
+              },
+            ],
+          },
+        );
+      }
+      if (host.enrollmentStatus !== "enrolled") {
+        throw new ControlPlaneError("HOST_POLICY_DENIED", "The selected server is not enrolled.", {
+          details: [
+            {
+              field: "hostId",
+              message: "The selected server is not enrolled.",
+              reason: "host_not_enrolled",
+            },
+          ],
+        });
+      }
+      if (host.status !== "ready") {
+        throw new ControlPlaneError("HOST_POLICY_DENIED", "The selected server is not ready.", {
+          details: [
+            {
+              field: "hostId",
+              message: "The selected server is not ready.",
+              reason: "host_not_ready",
+            },
+          ],
+        });
+      }
+      if (row.kind === "local" && host.transportMode === "remote-outbound") {
+        throw new ControlPlaneError(
+          "VALIDATION_ERROR",
+          "Local backup targets can only be tested on the local control plane server.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message:
+                  "Local backup targets can only be tested on the local control plane server.",
+                reason: "local_target_host_mismatch",
+              },
+            ],
+          },
+        );
+      }
+
+      const resolved = this.nodeRouter
+        ? await this.nodeRouter.resolveHostExecutor(host.id)
+        : { hostId: host.id, isRemote: false, executor: this.dockerExecutor };
+      executor = resolved.isRemote ? resolved.executor : this.dockerExecutor;
+      isRemote = resolved.isRemote;
+      testedHostId = host.id;
+    }
+
+    const answer = await this.#executor(() =>
+      executor.backups(
+        isRemote
+          ? { action: "test", target, probeOnly: true }
+          : { action: "test", target },
+      ),
+    );
     const result = this.#settled(answer);
     await this.dbClient.db.transaction(async (tx) => {
       await this.#lock(tx, id);
-      const at = new Date();
-      await recordTargetTest(tx, id, {
-        at,
+      if (!isRemote) {
+        const at = new Date();
+        await recordTargetTest(tx, id, {
+          at,
+          outcome: result.outcome,
+          problem: result.problem,
+          availableBytes: answer.availableBytes ?? null,
+          totalBytes: answer.totalBytes ?? null,
+          root: row.kind === "local" ? (answer.localRoot ?? null) : null,
+        });
+        if (row.legacySettings) {
+          await recordBackupTest(tx, at, result.outcome, result.problem);
+        }
+      }
+      await this.#audit(tx, actorId, "test", id, row.kind, {
         outcome: result.outcome,
         problem: result.problem,
-        availableBytes: answer.availableBytes ?? null,
-        totalBytes: answer.totalBytes ?? null,
-        root: row.kind === "local" ? (answer.localRoot ?? null) : null,
+        ...(testedHostId !== undefined ? { hostId: testedHostId } : {}),
       });
-      if (row.legacySettings) {
-        await recordBackupTest(tx, at, result.outcome, result.problem);
-      }
-      await this.#audit(tx, actorId, "test", id, row.kind, { outcome: result.outcome, problem: result.problem });
     });
     return {
       ...result,

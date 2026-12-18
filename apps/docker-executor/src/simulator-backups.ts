@@ -1,12 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   BackupsIpcRequestSchema,
+  isLocalBackupTarget,
   type BackupFailureClass,
   type BackupJobStatus,
+  type BackupRepoKeyScope,
   type BackupSiteState,
   type BackupsIpcRequest,
   type BackupsResultByAction,
 } from "@hosting-panel/contracts";
+import { backupRepoSegments, type BackupResticRepoKind } from "./backup-jobs.js";
+import { validateBackupKeyOverride, type BackupRunOptions } from "./backup-runner.js";
 import { ExecutorCodedError } from "./traefik-config.js";
 
 const MAX_RUNNING_JOBS = 2;
@@ -29,12 +33,39 @@ const EMPTY_ZIP_EOCD = Buffer.from([
 type SimJobSnapshot = NonNullable<BackupJobStatus["snapshot"]>;
 type SimJobArchive = NonNullable<BackupJobStatus["archive"]>;
 
+/** Metadata for one snapshot stored inside a simulated repository. */
+export interface SimulatedSnapshotMeta {
+  readonly snapshotId: string;
+  readonly jobId: string;
+}
+
+/** One simulated restic repository bound to an encryption key hash and holding its snapshots. */
+export interface SimulatedRepoState {
+  readonly keyHash: string;
+  readonly snapshots: Map<string, SimulatedSnapshotMeta>;
+}
+
+/**
+ * Shared in-memory S3 backup repository backing store across multiple simulated hosts.
+ * Local (`local:*`) repositories stay strictly private to each `SimulatedBackups` instance.
+ */
+export class SimulatedSharedS3Store {
+  public readonly repositories = new Map<string, SimulatedRepoState>();
+}
+
+function hashBackupKey(key: string): string {
+  return createHash("sha256").update(key).digest("hex");
+}
+
 interface SimBackupJob {
   readonly action: "start" | "forget" | "restore" | "archive" | "panelStart" | "stackRestore" | "stackArchive";
   readonly jobId: string;
   readonly siteId: string;
-  /** Repository the job is pinned to (see repoKey): snapshots live per (target, site) like the real repositories. */
-  readonly targetKey: string;
+  /** Repository store (`localRepositories` or shared S3 store) and repo key `(targetKey, repoPath)`. */
+  readonly repoStore: Map<string, SimulatedRepoState>;
+  readonly repoKey: string;
+  /** SHA-256 hex digest of the effective backup key for this job (never plaintext). */
+  readonly effectiveKeyHash: string;
   // Service instance whose files volume this restore creates, if any.
   readonly createsVolumeFor: string | null;
   readonly snapshotIdsToForget: readonly string[];
@@ -134,11 +165,14 @@ type SimTarget = BackupsIpcRequest extends infer R ? (R extends { target: infer 
 
 /** One key per repository: a local target by id, an S3 target by endpoint/bucket/prefix. */
 function targetKeyOf(target: SimTarget): string {
-  if ("kind" in target) return `local:${target.targetId}`;
+  if (isLocalBackupTarget(target)) return `local:${target.targetId}`;
   return `s3:${target.endpoint}/${target.bucket}/${target.prefix ?? ""}`;
 }
 
-const snapKey = (targetKey: string, siteId: string): string => `${targetKey}|${siteId}`;
+/** Exact mirror of real restic repository URLs: `(targetKey, backupRepoSegments(scope).join("/"))`. */
+function repoKeyOf(target: SimTarget, scope: BackupResticRepoKind): string {
+  return `${targetKeyOf(target)}|${backupRepoSegments(scope).join("/")}`;
+}
 
 /** What the simulated Docker says about an application before a copy or a restore of its volumes. */
 export type SimulatedAppStackReadiness = "ready" | "running" | "volume_missing" | "foreign";
@@ -150,6 +184,10 @@ export interface SimulatedBackupsOptions {
     organizationId: string,
     volumeKeys: readonly string[],
   ) => SimulatedAppStackReadiness;
+  /** Shared S3 repository store across simulated hosts; `local:*` repos always remain instance-private. */
+  readonly sharedS3Store?: SimulatedSharedS3Store;
+  /** Simulated host-local backup encryption key (hashed immediately; defaults to a unique per-instance key). */
+  readonly hostBackupKey?: string;
 }
 
 /** A copy or a restore of an application the simulator accepted. */
@@ -177,13 +215,18 @@ export interface SimulatedAppStackArchiveJob {
 export class SimulatedBackups {
   private readonly appStackJobLog: SimulatedAppStackBackupJob[] = [];
   private readonly appStackArchiveLog: SimulatedAppStackArchiveJob[] = [];
+  private readonly appStackReadiness: SimulatedBackupsOptions["appStackReadiness"];
+  private readonly s3Store: SimulatedSharedS3Store;
+  private readonly localRepositories = new Map<string, SimulatedRepoState>();
+  private readonly hostKeyHash: string;
 
-  public constructor(private readonly options: SimulatedBackupsOptions = {}) {}
+  public constructor(options: SimulatedBackupsOptions = {}) {
+    this.appStackReadiness = options.appStackReadiness;
+    this.s3Store = options.sharedS3Store ?? new SimulatedSharedS3Store();
+    this.hostKeyHash = hashBackupKey(options.hostBackupKey ?? `sim-host-key-${randomUUID()}`);
+  }
 
   private readonly jobs = new Map<string, SimBackupJob>();
-  private readonly snapshotsByRepo = new Map<string, string[]>();
-  /** The job each snapshot was written by (its tag), kept like the snapshot itself across a restart. */
-  private readonly jobBySnapshot = new Map<string, string>();
   private readonly readyArchives = new Map<string, string>();
   private readonly archiveBySite = new Map<string, string>();
   private readonly pendingFailures: Array<{ readonly problem: BackupFailureClass; readonly wroteNothing: boolean }> = [];
@@ -194,19 +237,57 @@ export class SimulatedBackups {
   private held = false;
   private testInFlight = false;
 
+  private repoStoreFor(target: SimTarget): Map<string, SimulatedRepoState> {
+    return isLocalBackupTarget(target) ? this.localRepositories : this.s3Store.repositories;
+  }
+
+  private effectiveKeyHash(backupKeyOverride?: string): string {
+    return backupKeyOverride !== undefined ? hashBackupKey(backupKeyOverride) : this.hostKeyHash;
+  }
+
+  /** Verifies or initializes a repository's bound key hash; returns "wrong_key" on mismatch. */
+  private checkOrInitRepoKey(
+    store: Map<string, SimulatedRepoState>,
+    repoKey: string,
+    keyHash: string,
+  ): BackupFailureClass | null {
+    const existing = store.get(repoKey);
+    if (existing !== undefined) {
+      return existing.keyHash === keyHash ? null : "wrong_key";
+    }
+    store.set(repoKey, { keyHash, snapshots: new Map() });
+    return null;
+  }
+
   /** Handles a validated backup IPC request against in-memory state. */
   public async handle<R extends BackupsIpcRequest>(
     rawReq: R,
+    options?: BackupRunOptions,
   ): Promise<BackupsResultByAction[R["action"]]> {
     const parsed = BackupsIpcRequestSchema.safeParse(rawReq);
     if (!parsed.success) {
       throw new ExecutorCodedError("Invalid backups request", "VALIDATION_ERROR");
     }
     const req = parsed.data;
+    const rawOverride =
+      options?.backupKeyOverride ??
+      ("backupKeyOverride" in req ? req.backupKeyOverride : undefined);
+    const backupKeyOverride =
+      rawOverride !== undefined ? validateBackupKeyOverride(rawOverride) : undefined;
+    if (req.action === "stackRestore" && req.fallback?.backupKeyOverride !== undefined) {
+      validateBackupKeyOverride(req.fallback.backupKeyOverride);
+    }
+    const keyHash = this.effectiveKeyHash(backupKeyOverride);
 
     switch (req.action) {
       case "test":
       case "localInit": {
+        if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
+          throw new ExecutorCodedError(
+            "Probe-only backup tests are only supported for S3 targets",
+            "VALIDATION_ERROR",
+          );
+        }
         if (this.testInFlight) {
           throw new ExecutorCodedError("A storage test is already running", "RESOURCE_LOCKED");
         }
@@ -214,15 +295,43 @@ export class SimulatedBackups {
         try {
           // Yield a turn so concurrent test calls hit the single-test lock like the real runner.
           await new Promise<void>((resolve) => setImmediate(resolve));
-          if ("kind" in req.target) {
-            return localTestResult(
-              req.target.targetId,
-              () => this.pendingFailures.shift()?.problem ?? null,
+          if (req.action === "test" && req.probeOnly === true && !isLocalBackupTarget(req.target)) {
+            const problem = this.pendingFailures.shift()?.problem ?? null;
+            return (
+              problem !== null ? { outcome: "failed", problem } : { outcome: "ok", problem: null }
             ) as BackupsResultByAction[R["action"]];
           }
-          const problem = this.pendingFailures.shift()?.problem ?? null;
+          if (isLocalBackupTarget(req.target)) {
+            const result = localTestResult(
+              req.target.targetId,
+              () => this.pendingFailures.shift()?.problem ?? null,
+            );
+            if (result.outcome === "failed") {
+              return result as BackupsResultByAction[R["action"]];
+            }
+            const keyProblem = this.checkOrInitRepoKey(
+              this.localRepositories,
+              repoKeyOf(req.target, { kind: "panel" }),
+              keyHash,
+            );
+            if (keyProblem !== null) {
+              return { outcome: "failed", problem: keyProblem } as BackupsResultByAction[R["action"]];
+            }
+            return result as BackupsResultByAction[R["action"]];
+          }
+          const queuedProblem = this.pendingFailures.shift()?.problem ?? null;
+          if (queuedProblem !== null) {
+            return { outcome: "failed", problem: queuedProblem } as BackupsResultByAction[R["action"]];
+          }
+          const keyProblem = this.checkOrInitRepoKey(
+            this.s3Store.repositories,
+            repoKeyOf(req.target, { kind: "panel" }),
+            keyHash,
+          );
           return (
-            problem !== null ? { outcome: "failed", problem } : { outcome: "ok", problem: null }
+            keyProblem !== null
+              ? { outcome: "failed", problem: keyProblem }
+              : { outcome: "ok", problem: null }
           ) as BackupsResultByAction[R["action"]];
         } finally {
           this.testInFlight = false;
@@ -234,13 +343,19 @@ export class SimulatedBackups {
           "start",
           req.jobId,
           req.siteId,
-          { target: req.target },
+          {
+            target: req.target,
+            scope: { kind: "site", siteId: req.siteId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
+            effectiveKeyHash: keyHash,
+          },
         ) as BackupsResultByAction[R["action"]];
 
       case "forget":
         return this.enqueueJob("forget", req.jobId, req.siteId, {
           snapshotIdsToForget: req.snapshotIds,
           target: req.target,
+          scope: { kind: "site", siteId: req.siteId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
+          effectiveKeyHash: keyHash,
         }) as BackupsResultByAction[R["action"]];
 
       case "stackStart":
@@ -252,13 +367,41 @@ export class SimulatedBackups {
           this.assertAppStackAtRest(req.stackId, req.organizationId, req.volumeKeys);
           if (req.action === "stackRestore") this.assertAppStackSafetyCopy(req.jobId, req.stackId, req.volumeKeys);
         }
+        const scope: BackupResticRepoKind = {
+          kind: "stack",
+          stackId: req.stackId,
+          ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
+        };
         const status =
           req.action === "stackStart"
-            ? this.enqueueJob("start", req.jobId, stackLane(req.stackId), { target: req.target })
+            ? this.enqueueJob("start", req.jobId, stackLane(req.stackId), {
+                target: req.target,
+                scope,
+                effectiveKeyHash: keyHash,
+              })
             : this.enqueueJob("stackRestore", req.jobId, stackLane(req.stackId), {
                 requiredSnapshotId: req.snapshotId,
                 target: req.target,
-                ...(req.fallback === undefined ? {} : { fallback: req.fallback }),
+                scope,
+                effectiveKeyHash: keyHash,
+                ...(req.fallback === undefined
+                  ? {}
+                  : {
+                      fallback: {
+                        snapshotId: req.fallback.snapshotId,
+                        target: req.fallback.target,
+                        scope: {
+                          kind: "stack",
+                          stackId: req.stackId,
+                          ...(req.fallback.repoKeyScope ? { keyScope: req.fallback.repoKeyScope } : {}),
+                        },
+                        keyHash: this.effectiveKeyHash(
+                          req.fallback.backupKeyOverride !== undefined
+                            ? validateBackupKeyOverride(req.fallback.backupKeyOverride)
+                            : undefined,
+                        ),
+                      },
+                    }),
               });
         if (!known) {
           this.appStackJobLog.push({
@@ -280,6 +423,8 @@ export class SimulatedBackups {
           snapshotIdsToForget: req.snapshotIds ?? [],
           jobIdsToForget: req.jobIds ?? [],
           target: req.target,
+          scope: { kind: "stack", stackId: req.stackId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
+          effectiveKeyHash: keyHash,
         }) as BackupsResultByAction[R["action"]];
 
       // The tar of one snapshot (#61): like the real job it never looks at the application's volumes, so it asks for no
@@ -289,6 +434,8 @@ export class SimulatedBackups {
         const status = this.enqueueJob("stackArchive", req.jobId, stackLane(req.stackId), {
           requiredSnapshotId: req.snapshotId,
           target: req.target,
+          scope: { kind: "stack", stackId: req.stackId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
+          effectiveKeyHash: keyHash,
         });
         if (!known) {
           this.appStackArchiveLog.push({ jobId: req.jobId, stackId: req.stackId, snapshotId: req.snapshotId });
@@ -299,7 +446,11 @@ export class SimulatedBackups {
       case "panelStart": {
         // The master key is dropped here: only the job id reaches the simulator's state.
         const known = this.jobs.has(req.jobId);
-        const status = this.enqueueJob("panelStart", req.jobId, PANEL_LANE, { target: req.target });
+        const status = this.enqueueJob("panelStart", req.jobId, PANEL_LANE, {
+          target: req.target,
+          scope: { kind: "panel" },
+          effectiveKeyHash: keyHash,
+        });
         if (!known) {
           this.panelJobs.push(req.jobId);
         }
@@ -321,6 +472,8 @@ export class SimulatedBackups {
         return this.enqueueJob("restore", req.jobId, req.siteId, {
           requiredSnapshotId: req.snapshotId,
           target: req.target,
+          scope: { kind: "site", siteId: req.siteId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
+          effectiveKeyHash: keyHash,
           failure: volumeMissing && !req.createVolume ? "restore_prepare_failed" : undefined,
           createsVolumeFor: volumeMissing && req.createVolume ? req.serviceInstanceId : null,
         }) as BackupsResultByAction[R["action"]];
@@ -330,6 +483,8 @@ export class SimulatedBackups {
         return this.enqueueJob("archive", req.jobId, req.siteId, {
           requiredSnapshotId: req.snapshotId,
           target: req.target,
+          scope: { kind: "site", siteId: req.siteId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
+          effectiveKeyHash: keyHash,
         }) as BackupsResultByAction[R["action"]];
 
       case "status":
@@ -433,9 +588,50 @@ export class SimulatedBackups {
     return this.appStackJobLog.map((job) => ({ ...job, volumeKeys: [...job.volumeKeys] }));
   }
 
+  private collectSnapshots(
+    kind: "site" | "stack",
+    entityId: string,
+    target?: SimTarget,
+    keyScope?: BackupRepoKeyScope,
+  ): readonly string[] {
+    const stores =
+      target !== undefined ? [this.repoStoreFor(target)] : [this.localRepositories, this.s3Store.repositories];
+    const targetPrefix = target !== undefined ? `${targetKeyOf(target)}|` : null;
+    const exactSuffix =
+      keyScope !== undefined
+        ? backupRepoSegments(
+            kind === "site"
+              ? { kind: "site", siteId: entityId, keyScope }
+              : { kind: "stack", stackId: entityId, keyScope },
+          ).join("/")
+        : null;
+    const legacySuffix = kind === "site" ? `sites/${entityId}` : `stacks/${entityId}`;
+    const results: string[] = [];
+    for (const store of stores) {
+      for (const [repoKey, repo] of store.entries()) {
+        if (targetPrefix !== null && !repoKey.startsWith(targetPrefix)) continue;
+        const pipeIdx = repoKey.indexOf("|");
+        const repoPath = pipeIdx >= 0 ? repoKey.slice(pipeIdx + 1) : repoKey;
+        const matched =
+          exactSuffix !== null
+            ? repoPath === exactSuffix
+            : repoPath === legacySuffix || repoPath.endsWith(`/${legacySuffix}`);
+        if (!matched) continue;
+        for (const snapshotId of repo.snapshots.keys()) {
+          results.push(snapshotId);
+        }
+      }
+    }
+    return results;
+  }
+
   /** Lists the snapshots of an application: in one target's repository when given, else across all targets. */
-  public appStackSnapshots(stackId: string, target?: SimTarget): readonly string[] {
-    return this.snapshots(stackLane(stackId), target);
+  public appStackSnapshots(
+    stackId: string,
+    target?: SimTarget,
+    keyScope?: BackupRepoKeyScope,
+  ): readonly string[] {
+    return this.collectSnapshots("stack", stackId, target, keyScope);
   }
 
   /** Lists the job ids of every accepted panelStart, in order. */
@@ -444,16 +640,17 @@ export class SimulatedBackups {
   }
 
   /** Lists snapshot ids recorded for a site: in one target's repository when given, else across all targets. */
-  public snapshots(siteId: string, target?: SimTarget): readonly string[] {
-    if (target !== undefined) {
-      return [...(this.snapshotsByRepo.get(snapKey(targetKeyOf(target), siteId)) ?? [])];
-    }
-    return [...this.snapshotsByRepo.entries()].filter(([k]) => k.endsWith(`|${siteId}`)).flatMap(([, ids]) => ids);
+  public snapshots(
+    siteId: string,
+    target?: SimTarget,
+    keyScope?: BackupRepoKeyScope,
+  ): readonly string[] {
+    return this.collectSnapshots("site", siteId, target, keyScope);
   }
 
   /** The refusals of the real runner's check: same codes, nothing read or written. */
   private assertAppStackAtRest(stackId: string, organizationId: string, volumeKeys: readonly string[]): void {
-    const readiness = this.options.appStackReadiness?.(stackId, organizationId, volumeKeys) ?? "ready";
+    const readiness = this.appStackReadiness?.(stackId, organizationId, volumeKeys) ?? "ready";
     if (readiness === "running") {
       throw new ExecutorCodedError("The application is running", "RESOURCE_LOCKED");
     }
@@ -492,9 +689,37 @@ export class SimulatedBackups {
     return this.siteStates.get(serviceInstanceId) ?? { filesVolume: true, container: true };
   }
 
-  /** Checks whether a snapshot id exists in the site's repository on this target. */
-  private hasSnapshot(targetKey: string, siteId: string, snapshotId: string): boolean {
-    return this.snapshotsByRepo.get(snapKey(targetKey, siteId))?.includes(snapshotId) ?? false;
+  /** Evaluates one target/scope/key source against dead-target, forced/queued failures, key match and snapshot presence. */
+  private evaluateRepoSource(source: {
+    readonly target: SimTarget;
+    readonly scope: BackupResticRepoKind;
+    readonly keyHash: string;
+    readonly requiredSnapshotId?: string;
+    readonly forcedFailure?: BackupFailureClass;
+    readonly isStackRestore: boolean;
+  }): { readonly failure: BackupFailureClass | null; readonly wroteNothing: boolean } {
+    // A dead (unmounted) local target fails every job on it before restic would run; failNext stays queued.
+    const dead = isLocalBackupTarget(source.target) && source.target.targetId.endsWith(SIM_UNMOUNTED_TARGET_SUFFIX);
+    if (dead) {
+      return { failure: "local_target_unmounted", wroteNothing: source.isStackRestore };
+    }
+    // A forced failure leaves failNext queued for the next job.
+    if (source.forcedFailure !== undefined) {
+      return { failure: source.forcedFailure, wroteNothing: false };
+    }
+    const pending = this.pendingFailures.shift();
+    if (pending !== undefined) {
+      return { failure: pending.problem, wroteNothing: source.isStackRestore && pending.wroteNothing };
+    }
+    const repo = this.repoStoreFor(source.target).get(repoKeyOf(source.target, source.scope));
+    if (repo !== undefined && repo.keyHash !== source.keyHash) {
+      return { failure: "wrong_key", wroteNothing: source.isStackRestore };
+    }
+    // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
+    if (source.requiredSnapshotId !== undefined && !(repo?.snapshots.has(source.requiredSnapshotId) ?? false)) {
+      return { failure: "other", wroteNothing: false };
+    }
+    return { failure: null, wroteNothing: false };
   }
 
   /** Removes any ready archive currently associated with a site. */
@@ -525,8 +750,15 @@ export class SimulatedBackups {
       failure?: BackupFailureClass | undefined;
       createsVolumeFor?: string | null;
       target: SimTarget;
+      scope: BackupResticRepoKind;
+      effectiveKeyHash: string;
       /** A restore's second source: tried, once, only after the first one failed with the mark. */
-      fallback?: { readonly snapshotId: string; readonly target: SimTarget };
+      fallback?: {
+        readonly snapshotId: string;
+        readonly target: SimTarget;
+        readonly scope: BackupResticRepoKind;
+        readonly keyHash: string;
+      };
     },
   ): BackupJobStatus {
     const existing = this.jobs.get(jobId);
@@ -537,34 +769,39 @@ export class SimulatedBackups {
     if (action === "archive" || action === "stackArchive") {
       this.removeSiteArchive(siteId);
     }
-    // A forced failure leaves failNext queued for the next job.
-    const targetKey = targetKeyOf(options.target);
-    // A dead (unmounted) local target fails every job on it before restic would run; failNext stays queued.
-    const dead = "kind" in options.target && options.target.targetId.endsWith(SIM_UNMOUNTED_TARGET_SUFFIX);
-    const pending = dead || options.failure !== undefined ? undefined : this.pendingFailures.shift();
-    const queuedFailure = dead ? "local_target_unmounted" : (options.failure ?? pending?.problem ?? null);
-    const missingSnapshot =
-      options.requiredSnapshotId !== undefined &&
-      !this.hasSnapshot(targetKey, siteId, options.requiredSnapshotId);
-    let plannedFailure = queuedFailure ?? (missingSnapshot ? "other" : null);
-    // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
-    let plannedWroteNothing = action === "stackRestore" && queuedFailure !== null && (dead || pending?.wroteNothing === true);
+    const repoStore = this.repoStoreFor(options.target);
+    const repoKey = repoKeyOf(options.target, options.scope);
+    const first = this.evaluateRepoSource({
+      target: options.target,
+      scope: options.scope,
+      keyHash: options.effectiveKeyHash,
+      ...(options.requiredSnapshotId !== undefined ? { requiredSnapshotId: options.requiredSnapshotId } : {}),
+      ...(options.failure !== undefined ? { forcedFailure: options.failure } : {}),
+      isStackRestore: action === "stackRestore",
+    });
+    let plannedFailure = first.failure;
+    let plannedWroteNothing = first.wroteNothing;
     let usedFallback = false;
     if (options.fallback !== undefined && plannedFailure !== null && plannedWroteNothing) {
       // The same job goes on with the second source; its end is the end of the job. The next queued failure is its own.
-      const { snapshotId, target } = options.fallback;
-      const deadSecond = "kind" in target && target.targetId.endsWith(SIM_UNMOUNTED_TARGET_SUFFIX);
-      const pendingSecond = deadSecond ? undefined : this.pendingFailures.shift();
-      const queuedSecond = deadSecond ? "local_target_unmounted" : (pendingSecond?.problem ?? null);
-      plannedFailure = queuedSecond ?? (this.hasSnapshot(targetKeyOf(target), siteId, snapshotId) ? null : "other");
-      plannedWroteNothing = queuedSecond !== null && (deadSecond || pendingSecond?.wroteNothing === true);
+      const second = this.evaluateRepoSource({
+        target: options.fallback.target,
+        scope: options.fallback.scope,
+        keyHash: options.fallback.keyHash,
+        requiredSnapshotId: options.fallback.snapshotId,
+        isStackRestore: true,
+      });
+      plannedFailure = second.failure;
+      plannedWroteNothing = second.wroteNothing;
       usedFallback = true;
     }
     const job: SimBackupJob = {
       action,
       jobId,
       siteId,
-      targetKey,
+      repoStore,
+      repoKey,
+      effectiveKeyHash: options.effectiveKeyHash,
       createsVolumeFor: options.createsVolumeFor ?? null,
       snapshotIdsToForget: options.snapshotIdsToForget ? [...options.snapshotIdsToForget] : [],
       jobIdsToForget: options.jobIdsToForget ? [...options.jobIdsToForget] : [],
@@ -666,20 +903,21 @@ export class SimulatedBackups {
       job.archive = null;
       return;
     }
-    if (job.action === "panelStart") {
-      job.state = "succeeded";
-      job.failure = null;
-      job.snapshot = createSimulatedSnapshot();
-      job.archive = null;
-      return;
-    }
-    if (job.action === "start") {
+    if (job.action === "panelStart" || job.action === "start") {
+      let repo = job.repoStore.get(job.repoKey);
+      if (repo !== undefined && repo.keyHash !== job.effectiveKeyHash) {
+        job.state = "failed";
+        job.failure = "wrong_key";
+        job.snapshot = null;
+        job.archive = null;
+        return;
+      }
+      if (repo === undefined) {
+        repo = { keyHash: job.effectiveKeyHash, snapshots: new Map() };
+        job.repoStore.set(job.repoKey, repo);
+      }
       const snapshot = createSimulatedSnapshot();
-      const key = snapKey(job.targetKey, job.siteId);
-      const siteSnapshots = this.snapshotsByRepo.get(key) ?? [];
-      siteSnapshots.push(snapshot.snapshotId);
-      this.snapshotsByRepo.set(key, siteSnapshots);
-      this.jobBySnapshot.set(snapshot.snapshotId, job.jobId);
+      repo.snapshots.set(snapshot.snapshotId, { snapshotId: snapshot.snapshotId, jobId: job.jobId });
       job.state = "succeeded";
       job.failure = null;
       job.snapshot = snapshot;
@@ -687,18 +925,21 @@ export class SimulatedBackups {
       return;
     }
     if (job.action === "forget") {
-      const key = snapKey(job.targetKey, job.siteId);
-      const existing = this.snapshotsByRepo.get(key);
-      if (existing) {
+      const repo = job.repoStore.get(job.repoKey);
+      if (repo !== undefined) {
+        if (repo.keyHash !== job.effectiveKeyHash) {
+          job.state = "failed";
+          job.failure = "wrong_key";
+          job.snapshot = null;
+          job.archive = null;
+          return;
+        }
         const toRemove = new Set(job.snapshotIdsToForget);
         const tagged = new Set(job.jobIdsToForget);
-        const isRemoved = (id: string): boolean => toRemove.has(id) || tagged.has(this.jobBySnapshot.get(id) ?? "");
-        const remaining = existing.filter((id) => !isRemoved(id));
-        for (const id of existing) if (isRemoved(id)) this.jobBySnapshot.delete(id);
-        if (remaining.length > 0) {
-          this.snapshotsByRepo.set(key, remaining);
-        } else {
-          this.snapshotsByRepo.delete(key);
+        for (const [snapshotId, meta] of repo.snapshots.entries()) {
+          if (toRemove.has(snapshotId) || tagged.has(meta.jobId)) {
+            repo.snapshots.delete(snapshotId);
+          }
         }
       }
       job.state = "succeeded";

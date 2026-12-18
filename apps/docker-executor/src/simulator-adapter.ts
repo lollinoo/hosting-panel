@@ -85,9 +85,10 @@ import type {
   TerminalReadResult,
   TerminalSessionRecord,
 } from "@hosting-panel/executor-contracts";
+import type { BackupRunOptions } from "./backup-runner.js";
 import { ManualTlsStoreError, normaliseEntries, type ManualTlsEntry } from "./manual-tls-store.js";
 import { SimulatedSiteDatabases } from "./simulator-databases.js";
-import { SimulatedBackups } from "./simulator-backups.js";
+import { SimulatedBackups, type SimulatedSharedS3Store } from "./simulator-backups.js";
 import { SimulatedSiteFiles } from "./simulator-files.js";
 import { SimulatedAppStacks } from "./simulator-app-stacks.js";
 import { SimulatedAppStackTasks } from "./simulator-app-stack-tasks.js";
@@ -165,6 +166,10 @@ export interface InMemoryDockerSimulatorAdapterOptions {
   readonly resolveSiteType?: (key: SiteTypeKey) => SimulatorSiteType;
   /** TEST SEAM: images the stack plan check accepts instead of APP_IMAGE_ALLOWLIST. Never set in production. */
   readonly appImageAllowlist?: readonly AppImageAllowlistEntry[];
+  /** Shared S3 backup repositories across multiple simulated hosts; `local:*` repos stay instance-private. */
+  readonly sharedS3Store?: SimulatedSharedS3Store;
+  /** Simulated host-local backup key (hashed immediately; defaults to a unique per-instance key). */
+  readonly hostBackupKey?: string;
 }
 
 interface MutableSimulatedContainer {
@@ -260,10 +265,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   private readonly siteServices = new Map<string, Set<string>>();
   public readonly files: SimulatedSiteFiles;
   public readonly databases = new SimulatedSiteDatabases();
-  public readonly backupState = new SimulatedBackups({
-    appStackReadiness: (stackId, organizationId, volumeKeys) =>
-      this.appStacks.backupReadiness(stackId, organizationId, volumeKeys),
-  });
+  public readonly backupState: SimulatedBackups;
   private ingressProxyContainer: MutableSimulatedContainer | null = null;
   public readonly jobs: SiteJobRequest[] = [];
   public readonly deployedSpecs: ApprovedServiceSpec[] = [];
@@ -339,6 +341,12 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.terminals = new TerminalSessions(options?.terminalLimits);
     this.resolveSiteType = options?.resolveSiteType ?? resolveSimulatorSiteType;
     this.files = new SimulatedSiteFiles(this.resolveSiteType);
+    this.backupState = new SimulatedBackups({
+      appStackReadiness: (stackId, organizationId, volumeKeys) =>
+        this.appStacks.backupReadiness(stackId, organizationId, volumeKeys),
+      ...(options?.sharedS3Store !== undefined ? { sharedS3Store: options.sharedS3Store } : {}),
+      ...(options?.hostBackupKey !== undefined ? { hostBackupKey: options.hostBackupKey } : {}),
+    });
     this.appStackTasks = new SimulatedAppStackTasks({
       findComponent: (req) => this.appStacks.findAppStackComponent(req),
       assertEngineAvailable: () => this.assertEngineAvailable(),
@@ -624,9 +632,10 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
 
   public async backups<R extends BackupsIpcRequest>(
     req: R,
+    options?: BackupRunOptions,
   ): Promise<BackupsResultByAction[R["action"]]> {
     this.assertEngineAvailable();
-    return this.backupState.handle(req);
+    return this.backupState.handle(req, options);
   }
 
   /**

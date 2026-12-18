@@ -35,6 +35,38 @@ const FROM_SM = "hidden sm:table-cell";
 const FROM_MD = "hidden md:table-cell";
 const FROM_LG = "hidden lg:table-cell";
 
+function HostPlacementCell({
+  hostId,
+  hostHostname,
+  faultDomainName,
+}: {
+  hostId?: string;
+  hostHostname?: string;
+  faultDomainName?: string | null;
+}) {
+  return (
+    <TableCell className={FROM_LG}>
+      {hostHostname ? (
+        <div>
+          {hostId ? (
+            <Link
+              href={`/admin/hosts/${encodeURIComponent(hostId)}`}
+              className={cn("font-mono text-table text-foreground hover:underline", FOCUS_RING)}
+            >
+              {hostHostname}
+            </Link>
+          ) : (
+            <span className="font-mono text-table">{hostHostname}</span>
+          )}
+          {faultDomainName ? <p className="text-caption text-muted">{faultDomainName}</p> : null}
+        </div>
+      ) : (
+        <span className="text-muted">{"-"}</span>
+      )}
+    </TableCell>
+  );
+}
+
 export function SitesTable({
   sites,
   stacks = [],
@@ -60,8 +92,8 @@ export function SitesTable({
   const [upgrading, setUpgrading] = React.useState<AdminSiteDto | null>(null);
   // Only a WordPress site has a PHP version: a column of dashes for the applications alone says nothing.
   const showPhp = sites.length > 0;
-  // Only show the hosting server column when at least one site carries host placement metadata.
-  const showHost = sites.some((s) => Boolean(s.hostHostname));
+  // Only show the hosting server column when at least one site or application stack carries host placement metadata.
+  const showHost = sites.some((s) => Boolean(s.hostHostname)) || stacks.some((s) => Boolean(s.hostHostname));
   // Only a WordPress row has a menu: an applications-only list has no column for it.
   const showMenu = sites.length > 0;
 
@@ -149,25 +181,11 @@ export function SitesTable({
               <TableCell className={FROM_SM}>{s.primaryDomain ?? "-"}</TableCell>
               <TableCell className={FROM_SM}>{s.owner?.name ?? t.unassigned}</TableCell>
               {showHost && (
-                <TableCell className={FROM_LG}>
-                  {s.hostHostname ? (
-                    <div>
-                      {s.hostId ? (
-                        <Link
-                          href={`/admin/hosts/${encodeURIComponent(s.hostId)}`}
-                          className={cn("font-mono text-table text-foreground hover:underline", FOCUS_RING)}
-                        >
-                          {s.hostHostname}
-                        </Link>
-                      ) : (
-                        <span className="font-mono text-table">{s.hostHostname}</span>
-                      )}
-                      {s.faultDomainName ? <p className="text-caption text-muted">{s.faultDomainName}</p> : null}
-                    </div>
-                  ) : (
-                    <span className="text-muted">{"-"}</span>
-                  )}
-                </TableCell>
+                <HostPlacementCell
+                  hostId={s.hostId}
+                  hostHostname={s.hostHostname}
+                  faultDomainName={s.faultDomainName}
+                />
               )}
               {showPhp && <TableCell className={FROM_LG}>{s.phpVersion ?? "-"}</TableCell>}
               <TableCell className={FROM_LG}>{s.template ? format(t.templateVersion, { name: s.template.templateName, version: s.template.versionNumber }) : "-"}</TableCell>
@@ -225,7 +243,13 @@ export function SitesTable({
               <TableCell className={FROM_MD}>{s.templateName}</TableCell>
               <TableCell className={FROM_SM}>{s.primaryHostname ?? "-"}</TableCell>
               <TableCell className={FROM_SM}>{s.organizationName}</TableCell>
-              {showHost && <TableCell className={FROM_LG}><span className="text-muted">{"-"}</span></TableCell>}
+              {showHost && (
+                <HostPlacementCell
+                  hostId={s.hostId}
+                  hostHostname={s.hostHostname}
+                  faultDomainName={s.faultDomainName}
+                />
+              )}
               {showPhp && <TableCell className={FROM_LG}>{"-"}</TableCell>}
               <TableCell className={FROM_LG}>{format(t.templateVersion, { name: s.templateName, version: s.versionNumber })}</TableCell>
               <TableCell>

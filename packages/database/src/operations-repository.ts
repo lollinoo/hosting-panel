@@ -37,6 +37,7 @@ import {
 } from "@hosting-panel/policy-engine";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import {
+  appStacks,
   auditEvents,
   dockerResources,
   domains,
@@ -583,6 +584,78 @@ export async function findSiteHostInfo(
 ): Promise<SiteHostInfo | null> {
   const bySite = await listSiteHostsBySiteIds(db, [siteId]);
   return bySite.get(siteId) ?? null;
+}
+
+export interface AppStackHostInfo {
+  readonly stackId: string;
+  readonly hostId: string;
+  readonly hostHostname: string;
+  readonly transportMode: NodeTransportMode;
+  readonly enrollmentStatus: "pending" | "enrolled" | "revoked";
+  readonly status: HostStatus;
+  readonly nodePoolId: string | null;
+  readonly faultDomainName: string | null;
+}
+
+/**
+ * Batch-resolves host placement metadata for the given app stack IDs, including soft-deleted stacks
+ * (needed for `stack.delete` recovery, `stack.prune`, and archive cleanup).
+ * Returns a Map keyed by `stackId`; unknown stack IDs are omitted.
+ */
+export async function listAppStackHostsByStackIds(
+  db: DatabaseExecutor,
+  stackIds: readonly string[],
+): Promise<Map<string, AppStackHostInfo>> {
+  const result = new Map<string, AppStackHostInfo>();
+  const uniqueIds = [...new Set(stackIds)];
+  if (uniqueIds.length === 0) {
+    return result;
+  }
+
+  const rows = await db
+    .select({
+      stackId: appStacks.id,
+      stackNodePoolId: appStacks.nodePoolId,
+      hostId: hosts.id,
+      hostHostname: hosts.hostname,
+      transportMode: hosts.transportMode,
+      enrollmentStatus: hosts.enrollmentStatus,
+      status: hosts.status,
+      hostNodePoolId: hosts.nodePoolId,
+      faultDomainName: faultDomains.name,
+    })
+    .from(appStacks)
+    .innerJoin(hostAllocations, eq(appStacks.hostAllocationId, hostAllocations.id))
+    .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+    .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
+    .where(inArray(appStacks.id, uniqueIds));
+
+  for (const row of rows) {
+    result.set(row.stackId, {
+      stackId: row.stackId,
+      hostId: row.hostId,
+      hostHostname: row.hostHostname,
+      transportMode: row.transportMode,
+      enrollmentStatus: row.enrollmentStatus,
+      status: row.status,
+      nodePoolId: row.stackNodePoolId ?? row.hostNodePoolId ?? null,
+      faultDomainName: row.faultDomainName ?? null,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Resolves host placement metadata for a single app stack (including soft-deleted stacks),
+ * or `null` when not found.
+ */
+export async function findAppStackHostInfo(
+  db: DatabaseExecutor,
+  stackId: string,
+): Promise<AppStackHostInfo | null> {
+  const byStack = await listAppStackHostsByStackIds(db, [stackId]);
+  return byStack.get(stackId) ?? null;
 }
 
 /**

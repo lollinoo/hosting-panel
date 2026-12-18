@@ -42,6 +42,8 @@ import { computeAppStackComponentHash, verifyAppStackPlanHash } from "@hosting-p
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
@@ -110,12 +112,44 @@ export interface AppStackRuntimeDeps {
   readonly clock: AppStackRuntimeClock;
   /** The checks a template source passes today, for the command of a health check (issue #45); none: the code allowlist. */
   readonly validation?: AppTemplateValidationOptions;
+  readonly nodeRouter?: NodeRouterService;
+  readonly tenantBackupKeys?: TenantBackupKeysService;
+}
+
+const REMOTE_HOST_UNAVAILABLE_MESSAGE =
+  "The server hosting this resource is temporarily unavailable. Try again in a moment.";
+
+/** The stack port on a specific executor when usable. */
+export function stackPortForExecutor(
+  executor: DockerExecutorPort,
+  config: Pick<ControlPlaneRuntimeConfig, "runtimeBackend">,
+): StackExecutorPort | null {
+  return isStackExecutor(executor) && executor.isRuntimeAvailable && config.runtimeBackend !== "disabled" ? executor : null;
 }
 
 /** The stack port when usable: isStackExecutor(executor) && executor.isRuntimeAvailable && config.runtimeBackend !== "disabled". */
 export function appStackPort(deps: AppStackRuntimeDeps): StackExecutorPort | null {
-  const { executor } = deps;
-  return isStackExecutor(executor) && executor.isRuntimeAvailable && deps.config.runtimeBackend !== "disabled" ? executor : null;
+  return stackPortForExecutor(deps.executor, deps.config);
+}
+
+/**
+ * Resolves the target host's executor for an app stack operation, falling back to `fallbackHostId` (e.g.
+ * `operations.targetHostId`) when the stack row cannot resolve a host, or the local executor when `nodeRouter` is absent.
+ */
+export async function resolveAppStackExecutor(
+  deps: Pick<AppStackRuntimeDeps, "executor" | "nodeRouter">,
+  stackId: string,
+  fallbackHostId?: string | null,
+  options?: { readonly requireAvailable?: boolean },
+): Promise<ResolvedSiteExecutor> {
+  if (!deps.nodeRouter) {
+    return { hostId: fallbackHostId ?? null, isRemote: false, executor: deps.executor };
+  }
+  const resolved = await deps.nodeRouter.getExecutorForAppStack(stackId, options);
+  if (resolved.hostId === null && fallbackHostId) {
+    return deps.nodeRouter.resolveHostExecutor(fallbackHostId, options);
+  }
+  return resolved;
 }
 
 /**
@@ -160,7 +194,10 @@ export function appStackStopOrder(
 
 /** A refusal of the handler itself (plan invalid, secret missing, runtime unavailable, health timeout). */
 class AppStackStepRefusal extends Error {
-  public constructor(public readonly problem: AppStackRuntimeProblem) {
+  public constructor(
+    public readonly problem: AppStackRuntimeProblem,
+    public readonly options?: { readonly remoteOffline?: boolean },
+  ) {
     super(problem);
   }
 }
@@ -170,6 +207,8 @@ interface StackContext {
   readonly ref: { readonly stackId: string; readonly organizationId: string };
   readonly deploymentId: string;
   readonly revisionId: string | null;
+  readonly executor: DockerExecutorPort;
+  readonly isRemote: boolean;
   readonly port: StackExecutorPort | null;
   /** `stack.recreate_component` only: the one component to replace (#352). */
   readonly recreate: string | undefined;
@@ -206,9 +245,19 @@ export class AppStackRuntime {
     @Optional() @Inject(APP_STACK_RUNTIME_CLOCK) clock?: AppStackRuntimeClock,
     @Optional() @Inject(AppStackLinksApplier) links?: AppStackLinksApplier,
     @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) validation?: AppTemplateValidationOptions,
+    @Optional() @Inject(NodeRouterService) nodeRouter?: NodeRouterService,
+    @Optional() @Inject(TenantBackupKeysService) tenantBackupKeys?: TenantBackupKeysService,
   ) {
-    this.#deps = { db: dbClient.db, executor, config, clock: clock ?? SYSTEM_APP_STACK_CLOCK, ...(validation ? { validation } : {}) };
-    this.#links = links ?? new AppStackLinksApplier(dbClient, executor, config);
+    this.#deps = {
+      db: dbClient.db,
+      executor,
+      config,
+      clock: clock ?? SYSTEM_APP_STACK_CLOCK,
+      ...(validation ? { validation } : {}),
+      ...(nodeRouter ? { nodeRouter } : {}),
+      ...(tenantBackupKeys ? { tenantBackupKeys } : {}),
+    };
+    this.#links = links ?? new AppStackLinksApplier(dbClient, executor, config, nodeRouter);
     this.#backups = new AppStackBackupRuntime(this.#deps);
   }
 
@@ -237,12 +286,67 @@ export class AppStackRuntime {
         .catch(() => undefined);
       throw new ControlPlaneError(failure.code, failure.text);
     }
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = await resolveAppStackExecutor(this.#deps, op.resourceId, op.targetHostId, {
+        requireAvailable: false,
+      });
+    } catch (err) {
+      const ref = { stackId: op.resourceId, organizationId: op.organizationId };
+      const isDeploy = op.kind === "stack.deploy" || op.kind === "stack.upgrade" || op.kind === "stack.rollback";
+      const [stack, replaced] = await Promise.all([
+        getAppStack(this.#deps.db, ref).catch(() => null),
+        getAppStackDeployment(this.#deps.db, {
+          organizationId: op.organizationId,
+          deploymentId: parsed.data.deploymentId,
+        }).catch(() => null),
+      ]);
+      const preserveStopped =
+        stack?.status === "stopped" ||
+        (replaced?.replacedStatus === "stopped" &&
+          (op.kind === "stack.start" || (isDeploy && stack?.appliedRevisionId != null)));
+      const stackStatus: AppStackStatus =
+        op.kind === "stack.delete"
+          ? "delete_failed"
+          : preserveStopped
+            ? "stopped"
+            : "failed";
+      const restoreReplaced = op.kind === "stack.upgrade" || op.kind === "stack.rollback";
+      await settleAppStackOperation(this.#deps.db, op, parsed.data.deploymentId, {
+        outcome: "failed",
+        problem: "DOCKER_ENGINE_UNAVAILABLE",
+        stackStatus,
+        failedStep: "validate",
+        ...(restoreReplaced ? { restoreReplaced: true } : {}),
+      }).catch(() => undefined);
+      if (err instanceof ControlPlaneError) {
+        throw err;
+      }
+      const errCode =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (errCode === "NODE_TUNNEL_OFFLINE") {
+        throw new ControlPlaneError("NODE_TUNNEL_OFFLINE", REMOTE_HOST_UNAVAILABLE_MESSAGE, {
+          retryable: true,
+        });
+      }
+      if (errCode === "NODE_ENROLLMENT_INVALID") {
+        throw new ControlPlaneError(
+          "NODE_ENROLLMENT_INVALID",
+          "The server hosting this resource is no longer enrolled.",
+        );
+      }
+      throw err;
+    }
     const ctx: StackContext = {
       op,
       ref: { stackId: op.resourceId, organizationId: op.organizationId },
       deploymentId: parsed.data.deploymentId,
       revisionId: parsed.data.revisionId,
-      port: appStackPort(this.#deps),
+      executor: resolved.executor,
+      isRemote: resolved.isRemote,
+      port: stackPortForExecutor(resolved.executor, this.#deps.config),
       recreate: op.kind === "stack.recreate_component" ? parsed.data.componentKey : undefined,
       current: "validate",
     };
@@ -327,12 +431,25 @@ export class AppStackRuntime {
     return new Set(rows.filter((c) => c.health === "unhealthy").map((c) => c.componentKey));
   }
 
+  #portUnavailable(ctx: StackContext): AppStackStepRefusal {
+    if (ctx.isRemote && !ctx.executor.isRuntimeAvailable) {
+      return new AppStackStepRefusal("DOCKER_ENGINE_UNAVAILABLE", { remoteOffline: true });
+    }
+    return new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
+  }
+
   /** The certificate report is a POST that only reads: its failure is never in doubt. */
-  async #acmeEnabled(): Promise<boolean> {
+  async #acmeEnabled(ctx: StackContext): Promise<boolean> {
     try {
       const since = new Date(this.#deps.clock.now() - 10 * 60_000).toISOString();
-      return (await this.#deps.executor.getCertificateStatus({ failuresSince: since })).acmeEnabled;
-    } catch {
+      return (await ctx.executor.getCertificateStatus({ failuresSince: since })).acmeEnabled;
+    } catch (err) {
+      const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
+      if (code === "NODE_TUNNEL_OFFLINE") {
+        throw new ControlPlaneError("NODE_TUNNEL_OFFLINE", REMOTE_HOST_UNAVAILABLE_MESSAGE, {
+          retryable: true,
+        });
+      }
       throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", APP_STACK_FAILURE.DOCKER_ENGINE_UNAVAILABLE.text);
     }
   }
@@ -352,6 +469,14 @@ export class AppStackRuntime {
         // operation is parked unknown, and its recovery reads the executor, then settles (an upgrade or a rollback whose
         // create step never started is taken back there).
         if (cleanupError === null) {
+          const isRemoteOffline =
+            (err instanceof AppStackStepRefusal && err.options?.remoteOffline === true) ||
+            (typeof err === "object" && err !== null && (err as { code?: unknown }).code === "NODE_TUNNEL_OFFLINE");
+          if (isRemoteOffline) {
+            throw new ControlPlaneError("NODE_TUNNEL_OFFLINE", REMOTE_HOST_UNAVAILABLE_MESSAGE, {
+              retryable: true,
+            });
+          }
           const failure = appStackFailureOf(problem, ctx.op.kind, ctx.current);
           throw new ControlPlaneError(failure.code, failure.text);
         }
@@ -416,7 +541,7 @@ export class AppStackRuntime {
       throw new AppStackStepRefusal("STACK_TEMPLATE_INVALID");
     }
     if (appStackPlanImageProblems(st.plan, APP_IMAGE_ALLOWLIST).length > 0) throw new AppStackStepRefusal("STACK_IMAGE_NOT_ALLOWED");
-    if (!ctx.port) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
+    if (!ctx.port) throw this.#portUnavailable(ctx);
     await this.#secretFiles(ctx, st.plan);
   }
 
@@ -686,7 +811,7 @@ export class AppStackRuntime {
     const ready = new Set(targets.filter((key) => appStackComponentReady(appStackObservedComponent(observed, key))));
     const undecided = new Set(targets.filter((key) => !judged.has(key) && appStackCheckNotRun(appStackObservedComponent(observed, key))));
     // With no address nothing is published: no certificate read can block the withdrawal.
-    const acmeEnabled = domains.length > 0 && (await this.#acmeEnabled());
+    const acmeEnabled = domains.length > 0 && (await this.#acmeEnabled(ctx));
     const { entries } = appStackRoutePlanKeeping({
       plan,
       domains,
@@ -722,7 +847,7 @@ export class AppStackRuntime {
         const stack = await this.#begin(ctx, false);
         const plan = await this.#planOf(ctx, stack.appliedRevisionId);
         if (!plan) throw new AppStackStepRefusal("STACK_TEMPLATE_INVALID");
-        if (!ctx.port) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
+        if (!ctx.port) throw this.#portUnavailable(ctx);
         return { stack, plan };
       });
       for (const key of ROUTES_NOT_NEEDED) await updateOperationStepTransactional(db, ctx.op.id, key, "skipped", APP_STACK_STEP_NOT_NEEDED_TEXT);
@@ -757,7 +882,7 @@ export class AppStackRuntime {
       const { plan, planned, order } = await this.#step(ctx, "validate", async () => {
         const stack = await this.#begin(ctx, false);
         const revisionId = stack.appliedRevisionId ?? stack.desiredRevisionId;
-        if (revisionId !== null && !ctx.port) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
+        if (revisionId !== null && !ctx.port) throw this.#portUnavailable(ctx);
         const plan = await this.#planOf(ctx, revisionId);
         st.stack = stack;
         st.plan = plan;
@@ -831,7 +956,7 @@ export class AppStackRuntime {
       const { destroy, order } = await this.#step(ctx, "validate", async () => {
         const stack = await this.#begin(ctx, false);
         // Nothing was ever created on this runtime when no revision was applied.
-        if (!ctx.port && stack.appliedRevisionId !== null) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
+        if (!ctx.port && stack.appliedRevisionId !== null) throw this.#portUnavailable(ctx);
         return {
           destroy: (await listAppStackVolumes(db, ctx.ref)).some((v) => v.retentionPolicy === "destroy"),
           order: ctx.port ? appStackStopOrder(stack, await this.#planOf(ctx, stack.appliedRevisionId)) : {},
@@ -849,7 +974,7 @@ export class AppStackRuntime {
       ctx.current = "settle";
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "succeeded", problem: null, stackStatus: "deleted" });
       // The archive of a backup (#61) is no use to anyone now: release it. It never fails the delete.
-      await discardAppStackArchives(db, this.#deps.executor, ctx.ref.stackId);
+      await discardAppStackArchives(db, ctx.executor, ctx.ref.stackId);
     };
     await this.#guard(ctx, body, (problem) =>
       settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "failed", problem, stackStatus: "delete_failed", failedStep: ctx.current }),

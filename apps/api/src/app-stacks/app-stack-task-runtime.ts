@@ -26,6 +26,8 @@ import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { ZodError } from "zod";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
+import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   RECOVERY_UNCONFIRMED_TEXT,
   closeUnconfirmedOperation,
@@ -102,9 +104,21 @@ export class AppStackTaskRuntime {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) validation?: AppTemplateValidationOptions,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {
     this.#db = dbClient.db;
     this.#validation = validation ?? {};
+  }
+
+  async #resolveExecutor(stackId: string, fallbackHostId?: string | null): Promise<ResolvedSiteExecutor> {
+    if (!this.nodeRouter) {
+      return { hostId: fallbackHostId ?? null, isRemote: false, executor: this.executor };
+    }
+    const resolved = await this.nodeRouter.getExecutorForAppStack(stackId, { requireAvailable: false });
+    if (resolved.hostId === null && fallbackHostId) {
+      return this.nodeRouter.resolveHostExecutor(fallbackHostId, { requireAvailable: false });
+    }
+    return resolved;
   }
 
   /**
@@ -126,7 +140,14 @@ export class AppStackTaskRuntime {
       await this.#close(op, run);
       return;
     }
-    const port = appStackTaskPort({ executor: this.executor, config: this.config });
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = await this.#resolveExecutor(run.stackId, op.targetHostId);
+    } catch {
+      await this.#settle(op, run, this.#notStarted("unavailable"));
+      return;
+    }
+    const port = appStackTaskPort({ executor: resolved.executor, config: this.config });
     if (port === null) {
       await this.#settle(op, run, this.#notStarted("unavailable"));
       return;
@@ -192,8 +213,22 @@ export class AppStackTaskRuntime {
       await this.#settle(op, run, this.#notStarted("unavailable"));
       return "settled";
     }
-    const port = appStackTaskPort({ executor: this.executor, config: this.config });
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = await this.#resolveExecutor(run.stackId, op.targetHostId);
+    } catch (err) {
+      return this.#unconfirmed(op, run, reads?.failed(op.id, err) ?? null);
+    }
+    const port = appStackTaskPort({ executor: resolved.executor, config: this.config });
     if (port === null) {
+      if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+        const offlineErr = new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+          { retryable: true },
+        );
+        return this.#unconfirmed(op, run, reads?.failed(op.id, offlineErr) ?? null);
+      }
       await this.#settle(op, run, this.#lost(run));
       return "settled";
     }

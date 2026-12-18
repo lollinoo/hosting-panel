@@ -1507,6 +1507,54 @@ export async function getLatestTenantBackupKey(
   };
 }
 
+/**
+ * Fetches and decrypts a specific version of a tenant's backup encryption key using tenant-bound AES-256-GCM AAD.
+ * Returns `null` when the requested version does not exist or `keyVersion` is not a positive integer.
+ */
+export async function getTenantBackupKeyByVersion(
+  db: DatabaseExecutor,
+  input: {
+    readonly organizationId: string;
+    readonly keyVersion: number;
+    readonly masterKey: MasterKey;
+  },
+): Promise<TenantBackupKeyWithSecretRecord | null> {
+  if (!Number.isInteger(input.keyVersion) || input.keyVersion < 1) {
+    return null;
+  }
+
+  const [row] = await db
+    .select()
+    .from(tenantBackupKeys)
+    .where(
+      and(
+        eq(tenantBackupKeys.organizationId, input.organizationId),
+        eq(tenantBackupKeys.keyVersion, input.keyVersion),
+      ),
+    )
+    .limit(1);
+
+  if (!row) {
+    return null;
+  }
+
+  const backupKey = decryptSecretAesGcm({
+    ...tenantBackupKeyAad(row.organizationId),
+    ciphertextBase64: row.ciphertextBase64,
+    ivBase64: row.ivBase64,
+    authTagBase64: row.authTagBase64,
+    masterKey: input.masterKey,
+  });
+
+  return {
+    organizationId: row.organizationId,
+    keyVersion: Number(row.keyVersion),
+    masterKeyVersion: Number(row.masterKeyVersion),
+    createdAt: row.createdAt,
+    backupKey,
+  };
+}
+
 export async function setBackupTargetFaultDomain(
   db: DatabaseExecutor,
   targetId: string,

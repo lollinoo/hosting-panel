@@ -8,12 +8,18 @@ import {
   type BackupKind,
 } from "@hosting-panel/contracts";
 import {
+  and,
+  desc,
   enqueueOperationTransactional,
+  eq,
+  findAppStackHostInfo,
   getAppStackIncompleteDataMark,
   getPolicy,
+  isNotNull,
   listAppStackBackupCopies,
   listAppStackBackupRetentionScopes,
   listAppStackBackupsForRetention,
+  operations,
   type AppStackBackupCopyRow,
   type AppStackBackupRow,
   type DatabaseExecutor,
@@ -112,11 +118,28 @@ export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string
   try {
     let queued = false;
     await tx.transaction(async (sp) => {
+      let targetHostId = (await findAppStackHostInfo(sp, stackId))?.hostId ?? null;
+      if (!targetHostId) {
+        const [lastOp] = await sp
+          .select({ targetHostId: operations.targetHostId })
+          .from(operations)
+          .where(
+            and(
+              eq(operations.resourceType, APP_STACK_RESOURCE_TYPE),
+              eq(operations.resourceId, stackId),
+              isNotNull(operations.targetHostId),
+            ),
+          )
+          .orderBy(desc(operations.submittedAt), desc(operations.id))
+          .limit(1);
+        targetHostId = lastOp?.targetHostId ?? null;
+      }
       const result = await enqueueOperationTransactional(sp as unknown as HostingPanelDatabase, {
         organizationId: PLATFORM_OPS_ORG_ID,
         kind: "stack.prune",
         resourceType: APP_STACK_RESOURCE_TYPE,
         resourceId: stackId,
+        ...(targetHostId ? { targetHostId } : {}),
         idempotencyKey,
         lockKey: appStackLockKey(stackId),
         leaseDurationMs: APP_STACK_STEP_LEASE_MS,

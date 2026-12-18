@@ -23,6 +23,7 @@ export type BackupCopyStatus = (typeof BACKUP_COPY_STATUSES)[number];
 export const MAX_BACKUP_POLICY_TARGETS = 2;
 
 const IsoDateTimeSchema = z.string().datetime({ offset: true });
+const EntityIdSchema = z.string().min(1).max(128);
 const BytesSchema = z.number().int().nonnegative();
 const RetentionDaysSchema = z.number().int().min(1).max(365);
 const KindSchema = z.enum(BACKUP_TARGET_KINDS);
@@ -99,6 +100,14 @@ export const UpdateBackupTargetInputSchema = z
   .strict()
   .refine((input) => Object.keys(input).length > 0, { error: "update_empty" });
 export type UpdateBackupTargetInput = z.infer<typeof UpdateBackupTargetInputSchema>;
+
+/** Optional body of POST /v1/admin/backup-targets/:targetId/test; `{}` stays valid. */
+export const TestBackupTargetInputSchema = z
+  .object({
+    hostId: EntityIdSchema.optional(),
+  })
+  .strict();
+export type TestBackupTargetInput = z.infer<typeof TestBackupTargetInputSchema>;
 
 /** Administrator view: location and access key id are visible, the secret only as a flag. */
 export const AdminBackupTargetDtoSchema = z

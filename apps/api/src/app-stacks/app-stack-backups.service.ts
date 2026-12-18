@@ -1,7 +1,8 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
   appFirstRunInBrowser,
+  isBackupAvailable,
   type AppStackBackupUnavailableReason,
   type AppStackBackupsDto,
   type RestoreAppStackBackupInput,
@@ -21,7 +22,9 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
+import { ControlPlaneError } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { appStackBackupToGoBackTo } from "./app-stack-backup-retention.js";
 import { appStackBackupsAvailable } from "./app-stack-backup-runtime.js";
@@ -45,7 +48,15 @@ export class AppStackBackupsService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
+
+  async #resolveExecutor(stackId: string): Promise<ResolvedSiteExecutor> {
+    if (!this.nodeRouter) {
+      return { hostId: null, isRemote: false, executor: this.executor };
+    }
+    return this.nodeRouter.getExecutorForAppStack(stackId, { requireAvailable: false });
+  }
 
   /** Newest first, with the reason «Create backup» is not offered when it is not. */
   public async list(stack: AppStackRow): Promise<AppStackBackupsDto> {
@@ -89,7 +100,14 @@ export class AppStackBackupsService {
 
   /** The destinations are the application's own (ADR-0038 K14): the customer is told only that there is none, never which. */
   async #unavailableReason(stackId: string, presentVolumes: number): Promise<AppStackBackupUnavailableReason | null> {
-    if (!appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) return "not_available";
+    if (!isBackupAvailable(this.config.runtimeBackend)) return "not_available";
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = await this.#resolveExecutor(stackId);
+    } catch {
+      return "not_available";
+    }
+    if (!appStackBackupsAvailable(resolved.executor, this.config.runtimeBackend)) return "not_available";
     if (presentVolumes === 0) return "no_data";
     return (await resolveAppStackBackupTargets(this.dbClient.db, stackId)).length === 0 ? "no_destination" : null;
   }
@@ -101,7 +119,19 @@ export class AppStackBackupsService {
     sourceBackupId: string | null,
     body: Record<string, unknown>,
   ): Promise<AppStackWriteResult> {
-    if (!appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) {
+    if (!isBackupAvailable(this.config.runtimeBackend)) {
+      const message = "Application backups are not available on this server.";
+      throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
+    }
+    const resolved = await this.#resolveExecutor(stack.id);
+    if (!appStackBackupsAvailable(resolved.executor, this.config.runtimeBackend)) {
+      if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+          { retryable: true },
+        );
+      }
       const message = "Application backups are not available on this server.";
       throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
     }

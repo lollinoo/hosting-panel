@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import type { SiteBackupDto } from "@hosting-panel/contracts";
 import { guardDialogClose } from "@/components/customer/file-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -52,6 +52,7 @@ export function RestoreBackupForm({
   onBusyChange,
   texts,
   copies,
+  extraFields,
 }: {
   backup: Pick<SiteBackupDto, "id" | "startedAt">;
   siteName: string;
@@ -61,6 +62,7 @@ export function RestoreBackupForm({
   onBusyChange?: (busy: boolean) => void;
   texts?: RestoreDialogTexts;
   copies?: RestoreSourceOption[];
+  extraFields?: ReactNode | ((busy: boolean) => ReactNode);
 }) {
   const customer = useMessages().site.backups.restore;
   const t = texts ?? customer;
@@ -132,6 +134,8 @@ export function RestoreBackupForm({
         </p>
       ) : null}
 
+      {typeof extraFields === "function" ? extraFields(busy) : extraFields}
+
       <div className="space-y-1.5">
         <Label htmlFor="restore-site-name">
           {beforeName}
@@ -197,6 +201,7 @@ export function RestoreBackupDialog({
   onConfirm,
   texts,
   copies,
+  extraFields,
   onCloseAutoFocus,
 }: {
   backup: Pick<SiteBackupDto, "id" | "startedAt"> | null;
@@ -206,6 +211,7 @@ export function RestoreBackupDialog({
   onConfirm: ConfirmRestoreBackup;
   texts?: RestoreDialogTexts;
   copies?: RestoreSourceOption[];
+  extraFields?: ReactNode | ((busy: boolean) => ReactNode);
   /** Where focus goes when it closes; a table whose rows open it passes `returnFocusToRowActions`. */
   onCloseAutoFocus?: (event: Event) => void;
 }) {
@@ -232,6 +238,7 @@ export function RestoreBackupDialog({
             onConfirm={onConfirm}
             texts={texts}
             copies={copies}
+            extraFields={extraFields}
             onCancel={() => onOpenChange(false)}
             cancelButtonRef={cancelButtonRef}
             onBusyChange={(busy) => {

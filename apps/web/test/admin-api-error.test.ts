@@ -371,6 +371,7 @@ describe("resolveAdminApiError, formatAdminErrorText & hasFieldError", () => {
       ["VALIDATION_ERROR", "hostId", "host_not_worker"],
       ["RESOURCE_LOCKED", "hostId", "host_not_ready"],
       ["RESOURCE_LOCKED", "hostId", "host_not_enrolled"],
+      ["HOST_POLICY_DENIED", "hostId", "host_revoked"],
       ["RESOURCE_LOCKED", "nodePoolId", "pool_not_active"],
       ["RESOURCE_LOCKED", "nodePoolId", "pool_no_eligible_hosts"],
       ["VALIDATION_ERROR", "hostId", "placement_conflict"],
@@ -399,6 +400,43 @@ describe("resolveAdminApiError, formatAdminErrorText & hasFieldError", () => {
       expect(enResolved.message, `en:${reason}`).toBe(en.admin.hosts.errors[reason]);
       expect(itResolved.message, `it:${reason}`).toBe(itMessages.admin.hosts.errors[reason]);
       expect(enResolved.message, `en!=it:${reason}`).not.toBe(itResolved.message);
+      expect(enResolved.fieldErrors[field], `en field:${reason}`).toBe(en.admin.hosts.errors[reason]);
+      expect(itResolved.fieldErrors[field], `it field:${reason}`).toBe(itMessages.admin.hosts.errors[reason]);
+      expect(hasFieldError(enResolved, field), `hasFieldError en:${reason}`).toBe(true);
+      expect(hasFieldError(itResolved, field), `hasFieldError it:${reason}`).toBe(true);
+    }
+  });
+
+  it("resolves cross-host restore, local backup target, and cross-host link domain reasons in EN and IT", () => {
+    const crossHostCases = [
+      ["VALIDATION_ERROR", "targetHostId", "cross_host_requires_s3"],
+      ["VALIDATION_ERROR", "hostId", "local_target_host_mismatch"],
+      ["NOT_SUPPORTED", "targetStackId", "cross_host_link_not_supported"],
+    ] as const;
+
+    for (const [code, field, reason] of crossHostCases) {
+      const enResolved = resolveAdminApiError(en, {
+        error: {
+          code,
+          message: "Request validation failed.",
+          details: [{ field, reason }],
+        },
+      });
+      const itResolved = resolveAdminApiError(itMessages, {
+        error: {
+          code,
+          message: "Dati della richiesta non validi",
+          details: [{ field, reason }],
+        },
+      });
+
+      expect(enResolved.message, `en:${reason}`).toBe(en.admin.hosts.errors[reason]);
+      expect(itResolved.message, `it:${reason}`).toBe(itMessages.admin.hosts.errors[reason]);
+      expect(enResolved.message, `en!=it:${reason}`).not.toBe(itResolved.message);
+      expect(enResolved.detail, `en detail:${reason}`).toBeNull();
+      expect(itResolved.detail, `it detail:${reason}`).toBeNull();
+      expect(enResolved.reason, `en reason:${reason}`).toBe(reason);
+      expect(itResolved.reason, `it reason:${reason}`).toBe(reason);
       expect(enResolved.fieldErrors[field], `en field:${reason}`).toBe(en.admin.hosts.errors[reason]);
       expect(itResolved.fieldErrors[field], `it field:${reason}`).toBe(itMessages.admin.hosts.errors[reason]);
       expect(hasFieldError(enResolved, field), `hasFieldError en:${reason}`).toBe(true);

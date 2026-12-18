@@ -7,6 +7,7 @@ import {
   type AppStackBackupStepKey,
   type BackupJobStatus,
   type BackupProblem,
+  type BackupRepoKeyScope,
   type ErrorCode,
   type RuntimeBackend,
 } from "@hosting-panel/contracts";
@@ -30,6 +31,7 @@ import {
   releaseAppStackArchive,
   renewOperationLease,
   resolveDispatchTarget,
+  setAppStackBackupCopyKeyMetadata,
   settleAppStackArchive,
   settleAppStackBackupAggregate,
   settleAppStackBackupCopy,
@@ -59,7 +61,7 @@ import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { discardAppStackArchive } from "./app-stack-archive-discard.js";
 import { appStackBackupRetentionDays, expiredAppStackBackups } from "./app-stack-backup-retention.js";
 import { readAppStackStatus } from "./app-stack-health-commands.js";
-import { appStackStopOrder, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
+import { appStackStopOrder, readAppStackPlan, resolveAppStackExecutor, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
   APP_STACK_STEP_FAILED_TEXT,
@@ -197,10 +199,26 @@ class BackupStepFailure extends Error {
   }
 }
 
+const REMOTE_HOST_UNAVAILABLE_MESSAGE =
+  "The server hosting this resource is temporarily unavailable. Try again in a moment.";
+
+function remoteTunnelOfflineError(): ControlPlaneError {
+  return new ControlPlaneError("NODE_TUNNEL_OFFLINE", REMOTE_HOST_UNAVAILABLE_MESSAGE, {
+    retryable: true,
+  });
+}
+
 interface Ctx {
   readonly op: OperationRow;
   readonly kind: AppStackBackupOperationKind;
+  executor: DockerExecutorPort;
+  isRemote: boolean;
   current: AppStackBackupStepKey;
+}
+
+interface TransientTenantBackupKey {
+  readonly backupKeyOverride?: string;
+  readonly repoKeyScope?: BackupRepoKeyScope;
 }
 
 /** What a failing backup or restore needs to settle, filled as the steps go. */
@@ -233,6 +251,7 @@ function asProblem(value: string | null): BackupProblem {
 function refusalProblem(err: unknown): BackupProblem {
   const code = extractKnownErrorCode(err);
   if (code === "RESOURCE_LOCKED") return "site_busy";
+  if (code === "NODE_TUNNEL_OFFLINE") return "unreachable";
   if (code === "NOT_FOUND" || code === "HOST_POLICY_DENIED") return "files_unreadable";
   return "other";
 }
@@ -268,9 +287,20 @@ export class AppStackBackupRuntime {
 
   /** Worker dispatch for every APP_STACK_BACKUP_OPERATION_KINDS kind. Throws to fail. */
   public async apply(op: OperationRow): Promise<void> {
-    const ctx: Ctx = { op, kind: op.kind as AppStackBackupOperationKind, current: "validate" };
+    const ctx: Ctx = {
+      op,
+      kind: op.kind as AppStackBackupOperationKind,
+      executor: this.#deps.executor,
+      isRemote: false,
+      current: "validate",
+    };
     const st: Progress = { backup: null, unpublished: false, applying: false };
     try {
+      const resolved = await resolveAppStackExecutor(this.#deps, op.resourceId, op.targetHostId, {
+        requireAvailable: false,
+      });
+      ctx.executor = resolved.executor;
+      ctx.isRemote = resolved.isRemote;
       if (ctx.kind === "stack.prune") await this.#prune(ctx);
       else if (ctx.kind === "stack.download") await this.#download(ctx);
       else await this.#run(ctx, st);
@@ -279,13 +309,22 @@ export class AppStackBackupRuntime {
         await this.#park(ctx);
         throw ambiguous();
       }
-      const failure = err instanceof BackupStepFailure ? err : new BackupStepFailure(refusalProblem(err));
+      const errCode = extractKnownErrorCode(err);
+      const failure =
+        err instanceof BackupStepFailure
+          ? err
+          : errCode === "NODE_TUNNEL_OFFLINE"
+            ? new BackupStepFailure("unreachable", "NODE_TUNNEL_OFFLINE")
+            : new BackupStepFailure(refusalProblem(err));
       try {
         await this.#fail(ctx, st, failure);
       } catch {
         // Whether the close was written is not known: recovery reads the jobs and the containers and settles it.
         await this.#park(ctx);
         throw ambiguous();
+      }
+      if (failure.code === "NODE_TUNNEL_OFFLINE") {
+        throw remoteTunnelOfflineError();
       }
       throw new ControlPlaneError(failure.code, APP_STACK_BACKUP_FAILED_TEXT[ctx.kind]);
     }
@@ -299,14 +338,30 @@ export class AppStackBackupRuntime {
   public async recover(op: OperationRow, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     const { db } = this.#deps;
     const kind = op.kind as AppStackBackupOperationKind;
-    const ctx: Ctx = { op, kind, current: "settle" };
+    const ctx: Ctx = {
+      op,
+      kind,
+      executor: this.#deps.executor,
+      isRemote: false,
+      current: "settle",
+    };
     const interrupted = { outcome: "failed", code: "OPERATION_INTERRUPTED", failedStep: null } as const;
     if (kind === "stack.prune") {
       // The next night removes what this one left.
       await this.#settle(ctx, { ...interrupted, resume: false });
       return "settled";
     }
-    if (kind === "stack.download") return this.#recoverDownload(ctx, reads);
+    let resolveErr: unknown = null;
+    try {
+      const resolved = await resolveAppStackExecutor(this.#deps, op.resourceId, op.targetHostId, {
+        requireAvailable: false,
+      });
+      ctx.executor = resolved.executor;
+      ctx.isRemote = resolved.isRemote;
+    } catch (err) {
+      resolveErr = err;
+    }
+    if (kind === "stack.download") return this.#recoverDownload(ctx, reads, resolveErr);
     const scope = { organizationId: op.organizationId, stackId: op.resourceId };
     const backup = await getAppStackBackupByOperation(db, op.id);
 
@@ -336,6 +391,11 @@ export class AppStackBackupRuntime {
       return closed ? "unconfirmed" : "pending";
     };
 
+    if (resolveErr !== null) return unread(resolveErr);
+    if (ctx.isRemote && !ctx.executor.isRuntimeAvailable) {
+      return unread(remoteTunnelOfflineError());
+    }
+
     if (backup) {
       for (const copy of (await listAppStackBackupCopies(db, [backup.id])).get(backup.id) ?? []) {
         if (copy.status !== "running") continue;
@@ -343,7 +403,7 @@ export class AppStackBackupRuntime {
           await settleAppStackBackupCopy(db, copy.id, { status: "failed", problem: "interrupted" });
           continue;
         }
-        const read = await this.#read(copy.jobId);
+        const read = await this.#read(ctx, copy.jobId);
         if ("err" in read) return unread(read.err);
         // Every read that answers starts the count again, also one that a job ended before a later read fails.
         reads?.answered(op.id);
@@ -352,7 +412,7 @@ export class AppStackBackupRuntime {
       }
     }
     if (sent) {
-      const read = await this.#read(`${op.id}-apply`);
+      const read = await this.#read(ctx, `${op.id}-apply`);
       if ("err" in read) return unread(read.err);
       reads?.answered(op.id);
       if (read.job.state === "running") return "pending";
@@ -362,8 +422,11 @@ export class AppStackBackupRuntime {
     const stack = await getAppStack(db, scope);
     let observed: { active: boolean; published: boolean } | null = null;
     if (stack && (stack.status === "stopping" || stack.status === "unknown")) {
-      const port = this.#port();
+      const port = this.#port(ctx);
       if (!port) {
+        if (ctx.isRemote && !ctx.executor.isRuntimeAvailable) {
+          return unread(remoteTunnelOfflineError());
+        }
         // This server runs no application backups, so the containers cannot be read, now or on a later pass: closed as
         // interrupted rather than holding the lock for ever. Nothing starts the application; it stays to be checked.
         await this.#settle(ctx, {
@@ -432,9 +495,11 @@ export class AppStackBackupRuntime {
    * not known any more, it failed; still running, it waits, up to the time a poll is allowed. A job that cannot be read
    * for the whole bound closes the operation as not confirmed (issue #183). Nothing is sent again.
    */
-  async #recoverDownload(ctx: Ctx, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
+  async #recoverDownload(ctx: Ctx, reads?: RecoveryReadBound, resolveErr: unknown = null): Promise<RecoveryOutcome> {
     const { op } = ctx;
-    const read = await this.#read(op.id);
+    const unreadErr =
+      resolveErr ?? (ctx.isRemote && !ctx.executor.isRuntimeAvailable ? remoteTunnelOfflineError() : null);
+    const read = unreadErr !== null ? { err: unreadErr } : await this.#read(ctx, op.id);
     if ("err" in read) {
       const giveUp = reads?.failed(op.id, read.err) ?? null;
       if (giveUp === null) return "pending";
@@ -483,9 +548,47 @@ export class AppStackBackupRuntime {
     });
   }
 
-  #port(): StackExecutorPort | null {
-    const { executor, config } = this.#deps;
-    return appStackBackupsAvailable(executor, config.runtimeBackend) ? (executor as DockerExecutorPort & StackExecutorPort) : null;
+  #port(ctx: Ctx): (DockerExecutorPort & StackExecutorPort) | null {
+    return appStackBackupsAvailable(ctx.executor, this.#deps.config.runtimeBackend)
+      ? (ctx.executor as DockerExecutorPort & StackExecutorPort)
+      : null;
+  }
+
+  #requirePort(ctx: Ctx): DockerExecutorPort & StackExecutorPort {
+    const port = this.#port(ctx);
+    if (port) return port;
+    if (isBackupAvailable(this.#deps.config.runtimeBackend) && ctx.isRemote && !ctx.executor.isRuntimeAvailable) {
+      throw new BackupStepFailure("unreachable", "NODE_TUNNEL_OFFLINE");
+    }
+    throw new BackupStepFailure("tool_unavailable", "NOT_SUPPORTED");
+  }
+
+  async #resolveCopyKey(
+    copy: { readonly backupKeyOrganizationId: string | null; readonly backupKeyVersion: number | null },
+    options?: { readonly allowDeletedOrganization?: boolean },
+  ): Promise<TransientTenantBackupKey> {
+    if (copy.backupKeyOrganizationId === null || copy.backupKeyVersion === null) {
+      return {};
+    }
+    if (!this.#deps.tenantBackupKeys) {
+      throw new BackupStepFailure("key_file_missing");
+    }
+    try {
+      const keyRecord = await this.#deps.tenantBackupKeys.resolveDecryptedTenantBackupKeyByVersion(
+        copy.backupKeyOrganizationId,
+        copy.backupKeyVersion,
+        options,
+      );
+      return {
+        backupKeyOverride: keyRecord.backupKey,
+        repoKeyScope: {
+          organizationId: copy.backupKeyOrganizationId,
+          keyVersion: copy.backupKeyVersion,
+        },
+      };
+    } catch {
+      throw new BackupStepFailure("key_file_missing");
+    }
   }
 
   #renew(ctx: Ctx): Promise<unknown> {
@@ -607,8 +710,7 @@ export class AppStackBackupRuntime {
       const stack = await getAppStack(db, scope);
       if (!row || row.status !== "running" || !stack || (kind === "stack.restore" && !from)) throw new BackupStepFailure("other");
       if (stack.status !== "stopping" && stack.status !== "stopped") throw new BackupStepFailure("site_busy");
-      const executor = this.#port();
-      if (!executor) throw new BackupStepFailure("tool_unavailable", "NOT_SUPPORTED");
+      const executor = this.#requirePort(ctx);
       // The applied plan's order, so a database goes down after what uses it even when an upgrade shifted positions.
       const applied = stack.status === "stopped" ? null : await readAppStackPlan(db, scope, stack.appliedRevisionId);
       return { backup: row, source: from, port: executor, wasStopped: stack.status === "stopped", order: appStackStopOrder(stack, applied) };
@@ -664,18 +766,40 @@ export class AppStackBackupRuntime {
   }
 
   async #copyOne(ctx: Ctx, backup: AppStackBackupRow, copy: AppStackBackupCopyRow): Promise<AppStackBackupCopySettlement> {
-    const { db, executor, config } = this.#deps;
+    const { db, config, tenantBackupKeys } = this.#deps;
     const target = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
     if (target === null || copy.jobId === null) return { status: "failed", problem: "other" };
+    let keyFields: TransientTenantBackupKey = {};
+    if (tenantBackupKeys) {
+      try {
+        const keyRecord = await tenantBackupKeys.ensureAndResolveLatestTenantBackupKey(backup.organizationId);
+        // Persist tenant key metadata BEFORE starting stackStart so recovery, restores, downloads, and retention
+        // always know which key encrypted this copy even if the executor reply is lost.
+        await setAppStackBackupCopyKeyMetadata(db, copy.id, {
+          keyVersion: keyRecord.keyVersion,
+          organizationId: backup.organizationId,
+        });
+        keyFields = {
+          backupKeyOverride: keyRecord.backupKey,
+          repoKeyScope: {
+            organizationId: backup.organizationId,
+            keyVersion: keyRecord.keyVersion,
+          },
+        };
+      } catch {
+        return { status: "failed", problem: "key_file_missing" };
+      }
+    }
     let started: BackupJobStatus;
     try {
-      started = await executor.backups({
+      started = await ctx.executor.backups({
         action: "stackStart",
         jobId: copy.jobId,
         stackId: backup.stackId,
         organizationId: backup.organizationId,
         volumeKeys: backup.volumeKeys,
         target,
+        ...keyFields,
       });
     } catch (err) {
       if (isAmbiguousFailure(err)) throw err;
@@ -691,22 +815,37 @@ export class AppStackBackupRuntime {
    * once (ADR-0038 K5).
    */
   async #restore(ctx: Ctx, st: Progress, safety: AppStackBackupRow, source: AppStackBackupRow): Promise<void> {
-    const { db, executor, config } = this.#deps;
+    const { db, config } = this.#deps;
     const { op } = ctx;
     ctx.current = "restore";
     // At most two sources, in priority order. The database holds one copy of a backup per destination (UNIQUE
     // (backup_id, target_id)), so two copies are always on two destinations and the second one is never the first again.
-    const sources: { snapshotId: string; target: DispatchTarget }[] = [];
+    interface RestoreSource extends TransientTenantBackupKey {
+      readonly snapshotId: string;
+      readonly target: DispatchTarget;
+    }
+    const sources: RestoreSource[] = [];
     for (const copy of (await listAppStackBackupCopies(db, [source.id])).get(source.id) ?? []) {
       if (sources.length === 2) break;
       if (copy.status !== "succeeded" || copy.snapshotId === null) continue;
+      const isPrimary = sources.length === 0;
       // A second copy is only a help: one whose secret cannot be read (a damaged row, a changed key) is left out, so a
       // restore the first copy can serve still goes ahead. The first copy fails the restore, as it always did.
-      const target =
-        sources.length === 0
-          ? await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId)
-          : await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId).catch(() => null);
-      if (target !== null) sources.push({ snapshotId: copy.snapshotId, target });
+      const target = isPrimary
+        ? await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId)
+        : await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId).catch(() => null);
+      if (target === null) continue;
+      let keyFields: TransientTenantBackupKey = {};
+      if (copy.backupKeyOrganizationId !== null && copy.backupKeyVersion !== null) {
+        if (isPrimary) {
+          keyFields = await this.#resolveCopyKey(copy);
+        } else {
+          const fallbackKey = await this.#resolveCopyKey(copy).catch(() => null);
+          if (fallbackKey === null) continue;
+          keyFields = fallbackKey;
+        }
+      }
+      sources.push({ snapshotId: copy.snapshotId, target, ...keyFields });
     }
     const [from, fallback] = sources;
     const volumeKeys = source.volumeKeys.filter((key) => safety.volumeKeys.includes(key));
@@ -718,7 +857,7 @@ export class AppStackBackupRuntime {
     const jobId = `${op.id}-apply`;
     let started: BackupJobStatus;
     try {
-      started = await executor.backups({
+      started = await ctx.executor.backups({
         action: "stackRestore",
         jobId,
         stackId: op.resourceId,
@@ -726,6 +865,8 @@ export class AppStackBackupRuntime {
         volumeKeys,
         snapshotId: from.snapshotId,
         target: from.target,
+        ...(from.backupKeyOverride !== undefined ? { backupKeyOverride: from.backupKeyOverride } : {}),
+        ...(from.repoKeyScope !== undefined ? { repoKeyScope: from.repoKeyScope } : {}),
         // With one copy the request has no such key at all: it is the request of before.
         ...(fallback === undefined ? {} : { fallback }),
       });
@@ -748,10 +889,10 @@ export class AppStackBackupRuntime {
    * stopped, not asked anything and not started again; the lock only keeps another action off it meanwhile.
    */
   async #download(ctx: Ctx): Promise<void> {
-    const { db, executor, config } = this.#deps;
+    const { db, config } = this.#deps;
     const { op } = ctx;
-    const { snapshotId, target } = await this.#step(ctx, "validate", async () => {
-      if (!this.#port()) throw new BackupStepFailure("tool_unavailable", "NOT_SUPPORTED");
+    const { snapshotId, target, keyFields } = await this.#step(ctx, "validate", async () => {
+      this.#requirePort(ctx);
       // The mark the request left: another archive of the application may have taken its place since.
       const row = await getAppStackBackupByArchiveOperation(db, op.id);
       if (!row || row.stackId !== op.resourceId || row.archiveStatus !== "preparing" || row.archiveTargetId === null) {
@@ -763,12 +904,20 @@ export class AppStackBackupRuntime {
       if (!copy?.snapshotId) throw new BackupStepFailure("backup_copy_missing");
       const dispatch = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
       if (dispatch === null) throw new BackupStepFailure("other");
-      return { snapshotId: copy.snapshotId, target: dispatch };
+      const resolvedKeyFields = await this.#resolveCopyKey(copy);
+      return { snapshotId: copy.snapshotId, target: dispatch, keyFields: resolvedKeyFields };
     });
     const ended = await this.#step(ctx, "prepare", async () => {
       let started: BackupJobStatus;
       try {
-        started = await executor.backups({ action: "stackArchive", jobId: op.id, stackId: op.resourceId, target, snapshotId });
+        started = await ctx.executor.backups({
+          action: "stackArchive",
+          jobId: op.id,
+          stackId: op.resourceId,
+          target,
+          snapshotId,
+          ...keyFields,
+        });
       } catch (err) {
         throw isAmbiguousFailure(err) ? err : new BackupStepFailure(refusalProblem(err));
       }
@@ -787,7 +936,7 @@ export class AppStackBackupRuntime {
     const { db } = this.#deps;
     const stackId = ctx.op.resourceId;
     await this.#step(ctx, "validate", async () => {
-      if (!this.#port()) throw new BackupStepFailure("tool_unavailable", "NOT_SUPPORTED");
+      this.#requirePort(ctx);
       // This operation holds the application's lock, so no backup or restore of it is running now.
       for (const row of await listAppStackBackupsForRetention(db, stackId)) {
         if (row.status === "running") {
@@ -808,7 +957,7 @@ export class AppStackBackupRuntime {
 
   /** True when everything that had to go went; false leaves the rest, with its rows, to the next night. */
   async #expire(ctx: Ctx, stackId: string): Promise<boolean> {
-    const { db, executor, config, clock } = this.#deps;
+    const { db, config, clock } = this.#deps;
     const backups = await listAppStackBackupsForRetention(db, stackId);
     if (backups.length === 0) return true;
     const copies = await listAppStackBackupCopies(
@@ -826,45 +975,77 @@ export class AppStackBackupRuntime {
 
     // A copy with no snapshot id may still have left one (a lost answer, an interrupted job): its job's tag finds it.
     // A row with neither has nothing to look for and is only a row.
+    // Group by (targetId, backupKeyOrganizationId, backupKeyVersion) so each per-tenant key version (and legacy host-key
+    // copies) runs a separate stackForget job with its exact encryption key and repoKeyScope.
     const unnamed: string[] = [];
-    const byTarget = new Map<string, { id: string; snapshotId: string | null; jobId: string | null }[]>();
+    interface ExpireGroup {
+      readonly targetId: string;
+      readonly backupKeyOrganizationId: string | null;
+      readonly backupKeyVersion: number | null;
+      readonly copies: { id: string; snapshotId: string | null; jobId: string | null }[];
+    }
+    const byGroup = new Map<string, ExpireGroup>();
     for (const copy of expired.flatMap((id) => copies.get(id) ?? [])) {
       const jobId = copy.jobId !== null && BACKUP_COPY_JOB_ID_PATTERN.test(copy.jobId) ? copy.jobId : null;
-      if (copy.snapshotId === null && jobId === null) unnamed.push(copy.id);
-      else byTarget.set(copy.targetId, [...(byTarget.get(copy.targetId) ?? []), { id: copy.id, snapshotId: copy.snapshotId, jobId }]);
+      if (copy.snapshotId === null && jobId === null) {
+        unnamed.push(copy.id);
+      } else {
+        const groupKey = `${copy.targetId}\0${copy.backupKeyOrganizationId ?? ""}\0${String(copy.backupKeyVersion ?? 0)}`;
+        const existing = byGroup.get(groupKey);
+        if (existing) {
+          existing.copies.push({ id: copy.id, snapshotId: copy.snapshotId, jobId });
+        } else {
+          byGroup.set(groupKey, {
+            targetId: copy.targetId,
+            backupKeyOrganizationId: copy.backupKeyOrganizationId,
+            backupKeyVersion: copy.backupKeyVersion,
+            copies: [{ id: copy.id, snapshotId: copy.snapshotId, jobId }],
+          });
+        }
+      }
     }
     await deleteAppStackBackupCopies(db, unnamed);
 
     let clean = true;
     let jobs = 0;
-    for (const [targetId, held] of byTarget) {
-      const target = await resolveDispatchTarget(db, config.secretsMasterKey, targetId);
+    for (const group of byGroup.values()) {
+      const target = await resolveDispatchTarget(db, config.secretsMasterKey, group.targetId);
       if (target === null) {
         // A destination that is no longer configured cannot be reached: only the rows go.
         await deleteAppStackBackupCopies(
           db,
-          held.map((c) => c.id),
+          group.copies.map((c) => c.id),
         );
         continue;
+      }
+      let keyFields: TransientTenantBackupKey = {};
+      if (group.backupKeyOrganizationId !== null && group.backupKeyVersion !== null) {
+        try {
+          keyFields = await this.#resolveCopyKey(group, { allowDeletedOrganization: true });
+        } catch {
+          clean = false;
+          continue;
+        }
       }
       if (jobs >= FORGET_JOBS_PER_PASS) {
         clean = false;
         continue;
       }
       jobs += 1;
-      const batch = held.slice(0, FORGET_BATCH);
-      if (batch.length < held.length) clean = false;
+      const batch = group.copies.slice(0, FORGET_BATCH);
+      if (batch.length < group.copies.length) clean = false;
       const jobId = jobs === 1 ? `${ctx.op.id}-forget` : `${ctx.op.id}-forget-t${String(jobs)}`;
       const snapshotIds = [...new Set(batch.flatMap((c) => (c.snapshotId === null ? [] : [c.snapshotId])))];
       const jobIds = [...new Set(batch.flatMap((c) => (c.snapshotId === null && c.jobId !== null ? [c.jobId] : [])))];
       try {
-        const started = await executor.backups({
+        const started = await ctx.executor.backups({
           action: "stackForget",
           jobId,
           stackId,
           target,
           ...(snapshotIds.length > 0 ? { snapshotIds } : {}),
           ...(jobIds.length > 0 ? { jobIds } : {}),
+          ...keyFields,
         });
         const ended = await this.#poll(ctx, jobId, started);
         if (ended.state === "succeeded") {
@@ -892,7 +1073,7 @@ export class AppStackBackupRuntime {
       // A mark with no destination (it should not exist) cannot name the copy it came from: the last copy ends it.
       const sourceGone = row.archiveTargetId === null ? held.length === 0 : !held.some((c) => c.targetId === row.archiveTargetId);
       if (!sourceGone) continue;
-      await discardAppStackArchive(executor, row);
+      await discardAppStackArchive(ctx.executor, row);
       if (held.length > 0 && row.archiveOperationId !== null) await releaseAppStackArchive(db, row.id, row.archiveOperationId);
     }
     await deleteAppStackBackupsWithoutCopies(db, expired);
@@ -910,7 +1091,7 @@ export class AppStackBackupRuntime {
     initial: BackupJobStatus,
     deadlineMs = APP_STACK_BACKUP_POLL_DEADLINE_MS,
   ): Promise<BackupJobStatus> {
-    const { executor, clock } = this.#deps;
+    const { clock } = this.#deps;
     const began = clock.now();
     let status = initial;
     let failingSince: number | null = null;
@@ -925,7 +1106,7 @@ export class AppStackBackupRuntime {
       }
       first = false;
       try {
-        status = await executor.backups({ action: "status", jobId });
+        status = await ctx.executor.backups({ action: "status", jobId });
         failingSince = null;
       } catch {
         failingSince ??= clock.now();
@@ -936,9 +1117,9 @@ export class AppStackBackupRuntime {
   }
 
   /** One status read: the job's state, or why it could not be read (recovery counts some of them, issue #183). */
-  async #read(jobId: string): Promise<{ readonly job: BackupJobStatus } | { readonly err: unknown }> {
+  async #read(ctx: Ctx, jobId: string): Promise<{ readonly job: BackupJobStatus } | { readonly err: unknown }> {
     try {
-      return { job: await this.#deps.executor.backups({ action: "status", jobId }) };
+      return { job: await ctx.executor.backups({ action: "status", jobId }) };
     } catch (err) {
       return { err };
     }

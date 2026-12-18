@@ -43,6 +43,7 @@ import {
   getAppTemplateVersion,
   inArray,
   isNull,
+  listAppStackHostsByStackIds,
   listAppTemplates,
   listAppTemplateVersions,
   listPublishedAppTemplates,
@@ -436,20 +437,34 @@ export class AppTemplatesService {
     // Same rule as the customer list and the page (app-stack-dto.ts appStackSummaryDto): the primary address of ADR-0037 R14.
     const primary = (id: string) =>
       appStackPrimaryDomain(domains.filter((d) => d.stackId === id))?.hostname ?? null;
-    // The status the customer sees (ADR-0035), not the stored one.
-    const shown = await appStackDisplayStatuses(db, kept, new Date());
+    // The status the customer sees (ADR-0035), not the stored one, plus admin-only host placement metadata.
+    const [shown, hostInfoByStackId] = await Promise.all([
+      appStackDisplayStatuses(db, kept, new Date()),
+      listAppStackHostsByStackIds(db, kept.map((r) => r.id)),
+    ]);
     return {
-      stacks: kept.map((r) => ({
-        id: r.id,
-        name: r.name,
-        organizationName: r.organizationName,
-        templateId: r.templateId,
-        templateName: r.templateName,
-        versionNumber: r.versionNumber,
-        status: shown.get(r.id) ?? r.status,
-        primaryHostname: primary(r.id),
-        olderSettings: r.olderSettings,
-      })),
+      stacks: kept.map((r) => {
+        const hostInfo = hostInfoByStackId.get(r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          organizationName: r.organizationName,
+          templateId: r.templateId,
+          templateName: r.templateName,
+          versionNumber: r.versionNumber,
+          status: shown.get(r.id) ?? r.status,
+          primaryHostname: primary(r.id),
+          olderSettings: r.olderSettings,
+          ...(hostInfo
+            ? {
+                hostId: hostInfo.hostId,
+                hostHostname: hostInfo.hostHostname,
+                nodePoolId: hostInfo.nodePoolId,
+                faultDomainName: hostInfo.faultDomainName,
+              }
+            : {}),
+        };
+      }),
       truncated: rows.length > ADMIN_APP_STACKS_MAX,
     };
   }

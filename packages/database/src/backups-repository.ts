@@ -94,6 +94,7 @@ export interface SiteBackupRow {
   archiveProblem: BackupProblem | null;
   archiveReadyUntil: Date | null;
   restoreTargetId: string | null;
+  restoreSourceHostId: string | null;
   archiveTargetId: string | null;
 }
 
@@ -118,6 +119,7 @@ const SITE_BACKUP_SELECT = {
   archiveProblem: siteBackups.archiveProblem,
   archiveReadyUntil: siteBackups.archiveReadyUntil,
   restoreTargetId: siteBackups.restoreTargetId,
+  restoreSourceHostId: siteBackups.restoreSourceHostId,
   archiveTargetId: siteBackups.archiveTargetId,
 };
 
@@ -584,6 +586,10 @@ export async function markSiteRestoreRunning(
   db: DatabaseExecutor,
   backupId: string,
   operationId: string,
+  options?: {
+    readonly restoreTargetId?: string | null;
+    readonly restoreSourceHostId?: string | null;
+  },
 ): Promise<void> {
   await db
     .update(siteBackups)
@@ -592,6 +598,8 @@ export async function markSiteRestoreRunning(
       restoreStatus: "running",
       restoreProblem: null,
       restoredAt: null,
+      ...(options?.restoreTargetId !== undefined ? { restoreTargetId: options.restoreTargetId } : {}),
+      restoreSourceHostId: options?.restoreSourceHostId ?? null,
     })
     .where(eq(siteBackups.id, backupId));
 }
@@ -608,6 +616,7 @@ export async function settleSiteRestore(
       restoreStatus: r.status,
       restoreProblem: r.problem,
       restoredAt: new Date(),
+      restoreSourceHostId: null,
     })
     .where(
       and(

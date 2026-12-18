@@ -11,6 +11,7 @@ import {
   SITE_FILE_CHUNK_BYTES,
   type BackupFailureClass,
   type BackupJobStatus,
+  type BackupRepoKeyScope,
   type BackupSiteIdle,
   type BackupSiteState,
   type BackupsIpcRequest,
@@ -931,6 +932,12 @@ export class BackupRunner {
     req: TestBackupRequest | LocalInitRequest,
     backupKeyOverride?: string,
   ): Promise<BackupTestResult> {
+    if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
+      throw new ExecutorCodedError(
+        "Probe-only backup tests are only supported for S3 targets",
+        "VALIDATION_ERROR",
+      );
+    }
     if (this.testInFlight) {
       throw new ExecutorCodedError("A storage test is already running", "RESOURCE_LOCKED");
     }
@@ -940,6 +947,22 @@ export class BackupRunner {
     const secretIds: string[] = [];
 
     try {
+      // Remote worker S3 probe verifies S3 connectivity/credentials/write+delete without touching backup.key or <prefix>/panel.
+      if (req.action === "test" && req.probeOnly === true && !isLocalBackupTarget(req.target)) {
+        const remainingBeforeS3 = deadline - this.nowMs();
+        if (remainingBeforeS3 <= 0) {
+          return { outcome: "failed", problem: "timeout" };
+        }
+        const probe = await probeS3(req.target, {
+          fetch: this.deps.fetch,
+          now: () => new Date(this.nowMs()),
+          budgetMs: Math.min(S3_PROBE_BUDGET_MS, remainingBeforeS3),
+        });
+        return probe.problem !== null
+          ? { outcome: "failed", problem: probe.problem }
+          : { outcome: "ok", problem: null };
+      }
+
       const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         return { outcome: "failed", problem: "key_file_missing" };
@@ -1141,7 +1164,11 @@ export class BackupRunner {
     let finalState: "succeeded" | "failed" = "failed";
     let finalFailure: BackupJobStatus["failure"] = "other";
     let finalSnapshot: BackupJobStatus["snapshot"] = null;
-    const scope: BackupResticRepoKind = { kind: "site", siteId: req.siteId };
+    const scope: BackupResticRepoKind = {
+      kind: "site",
+      siteId: req.siteId,
+      ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
+    };
     const setOutcome = (
       state: "succeeded" | "failed",
       failure: BackupJobStatus["failure"],
@@ -1375,7 +1402,12 @@ export class BackupRunner {
         return;
       }
 
-      const prepared = await this.prepareRepository(req.target, { kind: "site", siteId: req.siteId }, "forget", 0);
+      const scope: BackupResticRepoKind = {
+        kind: "site",
+        siteId: req.siteId,
+        ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
+      };
+      const prepared = await this.prepareRepository(req.target, scope, "forget", 0);
       if (!prepared.ok) {
         setOutcome("failed", prepared.problem);
         return;
@@ -1950,7 +1982,12 @@ export class BackupRunner {
         return;
       }
 
-      const prepared = await this.prepareRepository(req.target, { kind: "site", siteId: req.siteId }, "restore", 0);
+      const scope: BackupResticRepoKind = {
+        kind: "site",
+        siteId: req.siteId,
+        ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
+      };
+      const prepared = await this.prepareRepository(req.target, scope, "restore", 0);
       if (!prepared.ok) {
         setOutcome("failed", prepared.problem);
         return;
@@ -2650,7 +2687,12 @@ export class BackupRunner {
         return;
       }
 
-      const prepared = await this.prepareRepository(req.target, { kind: "site", siteId: req.siteId }, "archive", 0);
+      const scope: BackupResticRepoKind = {
+        kind: "site",
+        siteId: req.siteId,
+        ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
+      };
+      const prepared = await this.prepareRepository(req.target, scope, "archive", 0);
       if (!prepared.ok) {
         finalFailure = prepared.problem;
         return;
@@ -2914,13 +2956,18 @@ export class BackupRunner {
     intent: "backup" | "forget" | "restore" | "archive",
     ctx: AppStackJobContext,
     backupKeyOverride?: string,
+    repoKeyScope?: BackupRepoKeyScope,
   ): Promise<
     | { readonly ok: true; readonly repo: ResolvedBackupRepository; readonly secrets: SecretMounts }
     | { readonly ok: false; readonly failure: BackupFailureClass }
   > {
     const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
     if (backupKey === null) return { ok: false, failure: "key_file_missing" };
-    const scope: BackupResticRepoKind = { kind: "stack", stackId: req.stackId };
+    const scope: BackupResticRepoKind = {
+      kind: "stack",
+      stackId: req.stackId,
+      ...(repoKeyScope ? { keyScope: repoKeyScope } : {}),
+    };
     let prepared: PreparedRepository;
     if ((intent === "restore" || intent === "archive") && isLocalBackupTarget(req.target)) {
       // A restore or an archive only reads the repository: the local directory is mounted read-only.
@@ -2987,7 +3034,7 @@ export class BackupRunner {
     backupKeyOverride?: string,
   ): Promise<void> {
     return this.runAppStackJob(req.stackId, entry, async (ctx) => {
-      const opened = await this.openAppStackRepository(req, "backup", ctx, backupKeyOverride);
+      const opened = await this.openAppStackRepository(req, "backup", ctx, backupKeyOverride, req.repoKeyScope);
       if (!opened.ok) return appStackJobFailed(opened.failure);
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
@@ -3049,14 +3096,20 @@ export class BackupRunner {
   ): Promise<void> {
     const restoreFrom = async (
       ctx: AppStackJobContext,
-      source: { readonly snapshotId: string; readonly target: BackupRepositoryTarget },
+      source: {
+        readonly snapshotId: string;
+        readonly target: BackupRepositoryTarget;
+        readonly backupKeyOverride?: string;
+        readonly repoKeyScope?: BackupRepoKeyScope;
+      },
     ): Promise<AppStackJobOutcome> => {
       // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
       const opened = await this.openAppStackRepository(
         { jobId: req.jobId, stackId: req.stackId, target: source.target },
         "restore",
         ctx,
-        backupKeyOverride,
+        source.backupKeyOverride,
+        source.repoKeyScope,
       ).catch(
         () => null,
       );
@@ -3091,7 +3144,12 @@ export class BackupRunner {
       return APP_STACK_JOB_DONE;
     };
     const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
-      const first = await restoreFrom(ctx, req);
+      const first = await restoreFrom(ctx, {
+        snapshotId: req.snapshotId,
+        target: req.target,
+        ...(backupKeyOverride !== undefined ? { backupKeyOverride } : {}),
+        ...(req.repoKeyScope !== undefined ? { repoKeyScope: req.repoKeyScope } : {}),
+      });
       if (first.state === "succeeded" || first.wroteNothing !== true || req.fallback === undefined) return first;
       // The containers and secret files of the first source go before the second source reuses their names. What
       // could not be removed stays on the lists: the clean-up at the end of the job removes it again.
@@ -3101,7 +3159,16 @@ export class BackupRunner {
       // A container still there keeps its name: the second source's container of that name would be refused, and the
       // job would end without the mark although nothing was written. The first source's end stands, mark included.
       if (left.containers.length > 0) return first;
-      return restoreFrom(ctx, req.fallback);
+      const fallbackKey =
+        req.fallback.backupKeyOverride !== undefined
+          ? validateBackupKeyOverride(req.fallback.backupKeyOverride)
+          : undefined;
+      return restoreFrom(ctx, {
+        snapshotId: req.fallback.snapshotId,
+        target: req.fallback.target,
+        ...(fallbackKey !== undefined ? { backupKeyOverride: fallbackKey } : {}),
+        ...(req.fallback.repoKeyScope !== undefined ? { repoKeyScope: req.fallback.repoKeyScope } : {}),
+      });
     };
     // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
     return this.runAppStackJob(req.stackId, entry, body, (outcome) =>
@@ -3124,7 +3191,7 @@ export class BackupRunner {
     backupKeyOverride?: string,
   ): Promise<void> {
     return this.runAppStackJob(req.stackId, entry, async (ctx) => {
-      const opened = await this.openAppStackRepository(req, "forget", ctx, backupKeyOverride);
+      const opened = await this.openAppStackRepository(req, "forget", ctx, backupKeyOverride, req.repoKeyScope);
       if (!opened.ok) return appStackJobFailed(opened.failure);
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
@@ -3194,7 +3261,7 @@ export class BackupRunner {
         await this.ensureBackupWorkDirs();
         if (evictedArchiveJobId !== null) await this.removeArchiveFiles(evictedArchiveJobId);
         await this.removeArchiveFiles(req.jobId);
-        const opened = await this.openAppStackRepository(req, "archive", ctx, backupKeyOverride);
+        const opened = await this.openAppStackRepository(req, "archive", ctx, backupKeyOverride, req.repoKeyScope);
         if (!opened.ok) return appStackJobFailed(opened.failure);
         const { repo } = opened;
         const outcome = await this.runContainer(
@@ -3286,12 +3353,15 @@ export class BackupRunner {
       throw new ExecutorCodedError(`Invalid backup request (${detail})`, "VALIDATION_ERROR");
     }
 
-    const backupKeyOverride =
-      options?.backupKeyOverride !== undefined
-        ? validateBackupKeyOverride(options.backupKeyOverride)
-        : undefined;
-
     const request = parsed.data;
+    const rawOverride =
+      options?.backupKeyOverride ??
+      ("backupKeyOverride" in request ? request.backupKeyOverride : undefined);
+    const backupKeyOverride =
+      rawOverride !== undefined ? validateBackupKeyOverride(rawOverride) : undefined;
+    if (request.action === "stackRestore" && request.fallback?.backupKeyOverride !== undefined) {
+      validateBackupKeyOverride(request.fallback.backupKeyOverride);
+    }
     switch (request.action) {
       case "test":
       case "localInit":
