@@ -1021,176 +1021,248 @@ const BackupStackVolumeKeysSchema = z
   .max(APP_TEMPLATE_LIMITS.volumes)
   .refine((keys) => new Set(keys).size === keys.length, { message: "Each volume once." });
 
+export const BackupKeyOverrideSchema = z
+  .string()
+  .trim()
+  .min(16, "Invalid backup key override")
+  .max(4096, "Invalid backup key override")
+  .refine(
+    (value) => {
+      for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) return false;
+      }
+      return true;
+    },
+    { message: "Invalid backup key override" },
+  );
+
+export const BackupRepoKeyScopeSchema = z
+  .object({
+    organizationId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, "Invalid backup key organizationId"),
+    keyVersion: z.number().int().min(1).max(1_000_000),
+  })
+  .strict();
+export type BackupRepoKeyScope = z.infer<typeof BackupRepoKeyScopeSchema>;
+
 /** A copy of an application the executor may restore from: a snapshot and the destination that holds it. */
 const AppStackRestoreSourceSchema = z
   .object({
     snapshotId: BackupSnapshotIdSchema,
     target: BackupDispatchTargetSchema,
+    backupKeyOverride: BackupKeyOverrideSchema.optional(),
+    repoKeyScope: BackupRepoKeyScopeSchema.optional(),
   })
   .strict();
 
-export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
-  z
-    .object({
-      action: z.literal("test"),
-      target: BackupDispatchTargetSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("start"),
-      jobId: BackupCopyJobIdSchema,
-      siteId: BackupPathIdSchema,
-      serviceInstanceId: BackupPathIdSchema,
-      target: BackupDispatchTargetSchema,
-      siteType: SiteTypeKeySchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("localInit"),
-      target: LocalBackupTargetSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("status"),
-      jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("forget"),
-      jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
-      siteId: BackupPathIdSchema,
-      target: BackupDispatchTargetSchema,
-      snapshotIds: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(100),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("restore"),
-      jobId: BackupOpJobIdSchema,
-      siteId: BackupPathIdSchema,
-      serviceInstanceId: BackupPathIdSchema,
-      target: BackupDispatchTargetSchema,
-      snapshotId: BackupSnapshotIdSchema,
-      createVolume: z.literal(true).optional(),
-      siteType: SiteTypeKeySchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("archive"),
-      jobId: BackupOpJobIdSchema,
-      siteId: BackupPathIdSchema,
-      target: BackupDispatchTargetSchema,
-      snapshotId: BackupSnapshotIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("readArchive"),
-      jobId: BackupOpJobIdSchema,
-      offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-      length: z.number().int().min(1).max(SITE_FILE_CHUNK_BYTES),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("discardArchive"),
-      jobId: BackupOpJobIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("settle"),
-      jobId: BackupOpJobIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("panelStart"),
-      jobId: BackupCopyJobIdSchema,
-      // The dump file the API keeps until both copies settle; the second copy (`op_x-t2`) re-reads the first one's.
-      dumpId: BackupOpJobIdSchema.optional(),
-      target: BackupDispatchTargetSchema,
-      masterKey: z.string().regex(/^[0-9a-f]{64}$/),
-      retentionDays: z.number().int().min(1).max(365),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("siteState"),
-      siteId: BackupPathIdSchema,
-      serviceInstanceId: BackupPathIdSchema,
-      siteType: SiteTypeKeySchema.optional(),
-    })
-    .strict(),
-  // Read-only: does anything hold the site, so the API can refuse a delete before it drops the databases (#221).
-  z
-    .object({
-      action: z.literal("siteIdle"),
-      siteId: BackupPathIdSchema,
-    })
-    .strict(),
-  // Applications (ADR-0038). The executor names the volumes itself from the stack id and the keys.
-  z
-    .object({
-      action: z.literal("stackStart"),
-      jobId: BackupCopyJobIdSchema,
-      stackId: BackupStackIdSchema,
-      organizationId: z.string().regex(APP_FOREIGN_ID_PATTERN),
-      volumeKeys: BackupStackVolumeKeysSchema,
-      target: BackupDispatchTargetSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("stackRestore"),
-      jobId: z.string().regex(APP_STACK_RESTORE_JOB_ID_PATTERN),
-      stackId: BackupStackIdSchema,
-      organizationId: z.string().regex(APP_FOREIGN_ID_PATTERN),
-      volumeKeys: BackupStackVolumeKeysSchema,
-      target: BackupDispatchTargetSchema,
-      snapshotId: BackupSnapshotIdSchema,
-      // The next copy of the same backup, on another destination. The same job tries it, once, only when the first
-      // could not be opened and nothing was written (ADR-0038 K5).
-      fallback: AppStackRestoreSourceSchema.optional(),
-    })
-    .strict(),
-  // The tar archive of one application's backup, for the server administrator's download (#61). The job reads the
-  // snapshot in the repository and writes one file in the executor's archives folder (read with `readArchive`, dropped
-  // with `discardArchive`, both by this job id); it never reads or mounts a volume of the application.
-  z
-    .object({
-      action: z.literal("stackArchive"),
-      jobId: BackupOpJobIdSchema,
-      stackId: BackupStackIdSchema,
-      target: BackupDispatchTargetSchema,
-      snapshotId: BackupSnapshotIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("stackForget"),
-      jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
-      stackId: BackupStackIdSchema,
-      target: BackupDispatchTargetSchema,
-      snapshotIds: z.array(BackupSnapshotIdSchema).min(1).max(100).optional(),
-      // Copies that never recorded a snapshot id: the executor finds their snapshots by the tag of the job that made them.
-      jobIds: z
-        .array(BackupCopyJobIdSchema)
-        .min(1)
-        .max(100)
-        .refine((ids) => new Set(ids).size === ids.length, { message: "Each job once." })
-        .optional(),
-    })
-    .strict()
-    .refine((r) => r.snapshotIds !== undefined || r.jobIds !== undefined, {
-      message: "A forget names a snapshot or a job.",
-    }),
-]);
+export const BackupsIpcRequestSchema = z
+  .discriminatedUnion("action", [
+    z
+      .object({
+        action: z.literal("test"),
+        target: BackupDispatchTargetSchema,
+        probeOnly: z.literal(true).optional(),
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("start"),
+        jobId: BackupCopyJobIdSchema,
+        siteId: BackupPathIdSchema,
+        serviceInstanceId: BackupPathIdSchema,
+        target: BackupDispatchTargetSchema,
+        siteType: SiteTypeKeySchema.optional(),
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("localInit"),
+        target: LocalBackupTargetSchema,
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("status"),
+        jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("forget"),
+        jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
+        siteId: BackupPathIdSchema,
+        target: BackupDispatchTargetSchema,
+        snapshotIds: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(100),
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("restore"),
+        jobId: BackupOpJobIdSchema,
+        siteId: BackupPathIdSchema,
+        serviceInstanceId: BackupPathIdSchema,
+        target: BackupDispatchTargetSchema,
+        snapshotId: BackupSnapshotIdSchema,
+        createVolume: z.literal(true).optional(),
+        siteType: SiteTypeKeySchema.optional(),
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("archive"),
+        jobId: BackupOpJobIdSchema,
+        siteId: BackupPathIdSchema,
+        target: BackupDispatchTargetSchema,
+        snapshotId: BackupSnapshotIdSchema,
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("readArchive"),
+        jobId: BackupOpJobIdSchema,
+        offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+        length: z.number().int().min(1).max(SITE_FILE_CHUNK_BYTES),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("discardArchive"),
+        jobId: BackupOpJobIdSchema,
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("settle"),
+        jobId: BackupOpJobIdSchema,
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("panelStart"),
+        jobId: BackupCopyJobIdSchema,
+        // The dump file the API keeps until both copies settle; the second copy (`op_x-t2`) re-reads the first one's.
+        dumpId: BackupOpJobIdSchema.optional(),
+        target: BackupDispatchTargetSchema,
+        masterKey: z.string().regex(/^[0-9a-f]{64}$/),
+        retentionDays: z.number().int().min(1).max(365),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("siteState"),
+        siteId: BackupPathIdSchema,
+        serviceInstanceId: BackupPathIdSchema,
+        siteType: SiteTypeKeySchema.optional(),
+      })
+      .strict(),
+    // Read-only: does anything hold the site, so the API can refuse a delete before it drops the databases (#221).
+    z
+      .object({
+        action: z.literal("siteIdle"),
+        siteId: BackupPathIdSchema,
+      })
+      .strict(),
+    // Applications (ADR-0038). The executor names the volumes itself from the stack id and the keys.
+    z
+      .object({
+        action: z.literal("stackStart"),
+        jobId: BackupCopyJobIdSchema,
+        stackId: BackupStackIdSchema,
+        organizationId: z.string().regex(APP_FOREIGN_ID_PATTERN),
+        volumeKeys: BackupStackVolumeKeysSchema,
+        target: BackupDispatchTargetSchema,
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("stackRestore"),
+        jobId: z.string().regex(APP_STACK_RESTORE_JOB_ID_PATTERN),
+        stackId: BackupStackIdSchema,
+        organizationId: z.string().regex(APP_FOREIGN_ID_PATTERN),
+        volumeKeys: BackupStackVolumeKeysSchema,
+        target: BackupDispatchTargetSchema,
+        snapshotId: BackupSnapshotIdSchema,
+        // The next copy of the same backup, on another destination. The same job tries it, once, only when the first
+        // could not be opened and nothing was written (ADR-0038 K5).
+        fallback: AppStackRestoreSourceSchema.optional(),
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    // The tar archive of one application's backup, for the server administrator's download (#61). The job reads the
+    // snapshot in the repository and writes one file in the executor's archives folder (read with `readArchive`, dropped
+    // with `discardArchive`, both by this job id); it never reads or mounts a volume of the application.
+    z
+      .object({
+        action: z.literal("stackArchive"),
+        jobId: BackupOpJobIdSchema,
+        stackId: BackupStackIdSchema,
+        target: BackupDispatchTargetSchema,
+        snapshotId: BackupSnapshotIdSchema,
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("stackForget"),
+        jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
+        stackId: BackupStackIdSchema,
+        target: BackupDispatchTargetSchema,
+        snapshotIds: z.array(BackupSnapshotIdSchema).min(1).max(100).optional(),
+        // Copies that never recorded a snapshot id: the executor finds their snapshots by the tag of the job that made them.
+        jobIds: z
+          .array(BackupCopyJobIdSchema)
+          .min(1)
+          .max(100)
+          .refine((ids) => new Set(ids).size === ids.length, { message: "Each job once." })
+          .optional(),
+        backupKeyOverride: BackupKeyOverrideSchema.optional(),
+        repoKeyScope: BackupRepoKeyScopeSchema.optional(),
+      })
+      .strict()
+      .refine((r) => r.snapshotIds !== undefined || r.jobIds !== undefined, {
+        message: "A forget names a snapshot or a job.",
+      }),
+  ])
+  .superRefine((req, ctx) => {
+    if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["probeOnly"],
+        message: "Probe-only backup tests are only supported for S3 targets",
+      });
+    }
+    if ("repoKeyScope" in req && req.repoKeyScope !== undefined && req.backupKeyOverride === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["backupKeyOverride"],
+        message: "repoKeyScope requires backupKeyOverride",
+      });
+    }
+    if (
+      req.action === "stackRestore" &&
+      req.fallback?.repoKeyScope !== undefined &&
+      req.fallback.backupKeyOverride === undefined
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["fallback", "backupKeyOverride"],
+        message: "fallback.repoKeyScope requires fallback.backupKeyOverride",
+      });
+    }
+  });
 
 const BackupCountSchema = z.number().int().nonnegative();
 

@@ -6352,13 +6352,26 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: >-
+            Requires server administrator privileges, or the selected server/pool is ineligible for placement
+            (`HOST_POLICY_DENIED`, including `host_not_ready`, `host_not_enrolled`, `host_not_worker`,
+            `pool_not_active`, or `pool_no_eligible_hosts`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            Conflict, including duplicate name (`ALREADY_EXISTS`), domain conflict (`DOMAIN_CONFLICT`,
+            `CERTIFICATE_IN_USE`), quota limit exceeded (`QUOTA_EXCEEDED`), reused `Idempotency-Key`
+            (`IDEMPOTENCY_CONFLICT`), or placement refused because a dedicated host/pool is occupied
+            (`DEDICATED_HOST_OCCUPIED`) or a shared pool host fails readiness gates (`SHARED_MODE_GATED`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The selected remote server is currently unreachable (`NODE_TUNNEL_OFFLINE`, retryable)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-stacks/{stackId}:
@@ -7390,14 +7403,30 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: >-
+            Missing permission, suspended organization, or unauthorized/ineligible placement target
+            (`HOST_POLICY_DENIED`, including `details[0].reason: placement_not_allowed`, `host_not_ready`,
+            `host_not_enrolled`, `host_not_worker`, `pool_not_active`, or `pool_no_eligible_hosts`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route file without it is published), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
+          description: >-
+            The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use
+            (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), an address removed from a site still has it in the site's
+            published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route file without
+            it is published), the application limit is reached (`QUOTA_EXCEEDED`,
+            `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or
+            memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or
+            `memory_limit_reached`), the target host or pool cannot admit the organization (`DEDICATED_HOST_OCCUPIED`
+            or `SHARED_MODE_GATED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet, or need a dedicated server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The selected remote server is currently unreachable (`NODE_TUNNEL_OFFLINE`, retryable)
           $ref: "#/components/responses/ErrorResponse"
     get:
       tags: [App Stacks]
@@ -8679,10 +8708,12 @@ paths:
         `pending` and is retried. A database of another customer does not exist (404). Refused with `VALIDATION_ERROR`
         when `stackId` is itself a database (`details[0].reason: database_as_application`), when the application's
         template version declares `externalDatabases: false` (`details[0].reason: application_no_external_databases`),
-        when the other application is not a database (`not_a_database`) or is a database with more than one component
-        or port (`database_not_linkable`), and past 4 databases for an application or 8 applications for a database
-        (`details[0].field: links`, `details[0].reason: STACK_QUOTA_EXCEEDED`). No Idempotency-Key. Returns 422
-        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        when the other application is not a database (`not_a_database`), when the application and database run on
+        different servers (`details[0].field: databaseStackId`, `details[0].reason: cross_host_link_not_supported`),
+        when the database has more than one component or port (`database_not_linkable`), and past 4 databases for an
+        application or 8 applications for a database (`details[0].field: links`, `details[0].reason:
+        STACK_QUOTA_EXCEEDED`). No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
+        the capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/AppStackIdParam"
@@ -8704,6 +8735,11 @@ paths:
                   data:
                     $ref: "#/components/schemas/AppStackLinksDto"
         "400":
+          description: >-
+            Invalid body or link refused (`VALIDATION_ERROR`, including `database_as_application`,
+            `application_no_external_databases`, `not_a_database`, `cross_host_link_not_supported` on
+            `details[0].field: databaseStackId`, `database_not_linkable`, or `STACK_QUOTA_EXCEEDED` on
+            `details[0].field: links`)
           $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
@@ -9591,7 +9627,7 @@ paths:
     post:
       tags: [Admin Backups]
       operationId: adminTestBackupTarget
-      summary: Run an immediate connectivity and write test against a destination (synchronous, at most 30 seconds; the result is stored as `lastTest`)
+      summary: Run an immediate connectivity and write test against a destination (synchronous, at most 30 seconds; the result is stored as `lastTest` for local tests)
       parameters:
         - $ref: "#/components/parameters/BackupTargetIdParam"
       requestBody:
@@ -9599,8 +9635,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
+              $ref: "#/components/schemas/TestBackupTargetInput"
       responses:
         "200":
           description: Outcome of the test, with the free and total space of a local destination
@@ -9613,14 +9648,19 @@ paths:
                   data:
                     $ref: "#/components/schemas/BackupTargetTestResult"
         "400":
-          description: Invalid body (`VALIDATION_ERROR`)
+          description: >-
+            Invalid body (`VALIDATION_ERROR`), or a local destination tested against a remote server
+            (`VALIDATION_ERROR`, `details[0].field: hostId`, `details[0].reason: local_target_host_mismatch`)
           $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: >-
+            Not a server administrator (`PERMISSION_DENIED`), or the selected `hostId` is ineligible
+            (`HOST_POLICY_DENIED`, including `host_revoked`, `host_not_enrolled`, or `host_not_ready`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
-          description: Destination not found (`NOT_FOUND`)
+          description: Destination or target server not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: Another connectivity test is already running (`RESOURCE_LOCKED`)
@@ -9632,7 +9672,9 @@ paths:
           description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`)
           $ref: "#/components/responses/ErrorResponse"
         "503":
-          description: Executor temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
+          description: >-
+            Executor temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`) or selected remote server unreachable
+            (`NODE_TUNNEL_OFFLINE`, retryable)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/backup-targets/{targetId}/initialize:
@@ -9779,22 +9821,36 @@ paths:
           description: >-
             No succeeded copy, or an unknown or not succeeded `backupId` (`VALIDATION_ERROR`,
             `details: [{field: backupId, message: no_succeeded_backup}]`); wrong name (`VALIDATION_ERROR`,
-            `details: [{field: confirmName}]`); backup target not configured (`VALIDATION_ERROR`, message
-            `not_configured`); invalid body; or missing/invalid `Idempotency-Key`
+            `details: [{field: confirmName}]`); cross-host restore requested without an S3 backup copy
+            (`VALIDATION_ERROR`, `details[0].field: targetHostId`, `details[0].reason: cross_host_requires_s3`);
+            backup target not configured (`VALIDATION_ERROR`, message `not_configured`); invalid body; or
+            missing/invalid `Idempotency-Key`
           $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
-          description: Not a server administrator (`PERMISSION_DENIED`); writes the denied audit
+          description: >-
+            Not a server administrator (`PERMISSION_DENIED`; writes the denied audit), or the selected `targetHostId`
+            is ineligible for cross-host restore (`HOST_POLICY_DENIED`, including `host_revoked`, `host_not_ready`,
+            `host_not_enrolled`, or `host_not_worker`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
-          description: Site not found (`NOT_FOUND`)
+          description: Site or selected target server not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Site deploying/maintenance (`RESOURCE_LOCKED`, message `not_ready`), locked by another operation (`RESOURCE_LOCKED`), or reused `Idempotency-Key` (`IDEMPOTENCY_CONFLICT`)
+          description: >-
+            Site deploying/maintenance (`RESOURCE_LOCKED`, message `not_ready`), locked by another operation
+            (`RESOURCE_LOCKED`), site delete requested (`RESOURCE_LOCKED`, `details[0].reason: delete_requested`),
+            reused `Idempotency-Key` (`IDEMPOTENCY_CONFLICT`), or cross-host target refused because a dedicated host
+            is occupied (`DEDICATED_HOST_OCCUPIED`) or a shared host fails readiness gates (`SHARED_MODE_GATED`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: Backups runtime unavailable on the active backend (`NOT_SUPPORTED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The site's server or selected remote `targetHostId` is currently unreachable (`NODE_TUNNEL_OFFLINE`,
+            retryable)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/health:
@@ -15845,6 +15901,12 @@ paths:
         targetId:
           $ref: "#/components/schemas/BackupTargetId"
           description: The destination to restore from; it must hold a succeeded copy of the backup (default is the best available copy)
+        targetHostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target server ID for cross-host restore. When omitted, restores on the site's current server.
 
     BackupTargetId:
       type: string
@@ -16126,6 +16188,18 @@ paths:
         localRootConfigured:
           type: boolean
           description: False when this install cannot offer a local destination
+
+    TestBackupTargetInput:
+      type: object
+      additionalProperties: false
+      properties:
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target server ID to probe connectivity from (remote worker hosts run a read-only probe without
+            persisting `lastTest`). When omitted, runs the standard connectivity test on the local control-plane host.
 
     BackupTargetTestResult:
       allOf:
@@ -18367,6 +18441,26 @@ paths:
                   At least one container of the application was last read as built by an earlier release of the
                   panel (issue #172). A reading that says nothing is not "older". It is replaced by the next deploy,
                   upgrade or return to a previous version, and carries no name, label or id of the engine
+              hostId:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: ID of the server hosting the application.
+              hostHostname:
+                type: string
+                minLength: 1
+                description: Hostname of the server hosting the application.
+              nodePoolId:
+                type: string
+                minLength: 1
+                maxLength: 128
+                nullable: true
+                description: ID of the node pool containing the hosting server, or null when the server is not in a pool.
+              faultDomainName:
+                type: string
+                minLength: 1
+                nullable: true
+                description: Fault domain name of the hosting server, or null when unset.
         truncated:
           type: boolean
           description: More than 200 applications exist
@@ -18457,6 +18551,26 @@ paths:
             properties:
               key:
                 $ref: "#/components/schemas/AppStackKey"
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: ID of the server hosting the application.
+        hostHostname:
+          type: string
+          minLength: 1
+          description: Hostname of the server hosting the application.
+        nodePoolId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+          description: ID of the node pool containing the hosting server, or null when the server is not in a pool.
+        faultDomainName:
+          type: string
+          minLength: 1
+          nullable: true
+          description: Fault domain name of the hosting server, or null when unset.
 
     CustomerAppTemplateSummaryDto:
       type: object
@@ -18619,6 +18733,22 @@ paths:
           description: Each hostname once
           items:
             $ref: "#/components/schemas/AppStackDomainEntry"
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target server ID for explicit application placement. Mutually exclusive with `nodePoolId`;
+            supplying both is rejected with `VALIDATION_ERROR` (`details[0].field: hostId`,
+            `details[0].reason: placement_conflict`).
+        nodePoolId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target node pool ID for pool-based application placement. Mutually exclusive with `hostId`;
+            supplying both is rejected with `VALIDATION_ERROR` (`details[0].field: hostId`,
+            `details[0].reason: placement_conflict`).
         deploy:
           type: boolean
           description: "`false` saves a draft: set its secrets, then deploy"
@@ -18649,6 +18779,22 @@ paths:
           description: Each hostname once
           items:
             $ref: "#/components/schemas/AppStackDomainEntry"
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target server ID for explicit application placement. Mutually exclusive with `nodePoolId`;
+            supplying both is rejected with `VALIDATION_ERROR` (`details[0].field: hostId`,
+            `details[0].reason: placement_conflict`).
+        nodePoolId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target node pool ID for pool-based application placement. Mutually exclusive with `hostId`;
+            supplying both is rejected with `VALIDATION_ERROR` (`details[0].field: hostId`,
+            `details[0].reason: placement_conflict`).
         deploy:
           type: boolean
           description: "`false` saves a draft: set its secrets, then deploy"

@@ -21,6 +21,7 @@ import {
 } from "./stack-status.js";
 
 const IsoDateTimeSchema = z.string().datetime({ offset: true });
+const EntityIdSchema = z.string().min(1).max(128);
 const noControl = (s: string): boolean => !/[\p{Cc}\p{Cs}]/u.test(s);
 const HashSchema = z.string().regex(APP_STACK_HASH_PATTERN);
 const OperationIdSchema = z.string().min(1).max(128); // op_<32 hex>[-tN]
@@ -61,7 +62,7 @@ export const AppStackDomainEntrySchema = z
   .object({ hostname: SiteDomainSchema, componentKey: AppStackKeySchema, port: AppStackPortSchema, compression: z.boolean().optional() })
   .strict();
 export type AppStackDomainEntry = z.infer<typeof AppStackDomainEntrySchema>;
-export const CreateAppStackInputSchema = z
+const CreateAppStackBaseSchema = z
   .object({
     templateVersionId: AppEntityIdSchema,
     name: AppStackNameSchema,
@@ -71,13 +72,34 @@ export const CreateAppStackInputSchema = z
       .max(MAX_APP_STACK_DOMAINS)
       .default([])
       .refine((d) => new Set(d.map((e) => e.hostname)).size === d.length, { message: "Each web address once." }),
+    // absent: placement is resolved from the caller's default allocation or eligible hosts
+    hostId: EntityIdSchema.optional(),
+    nodePoolId: EntityIdSchema.optional(),
     deploy: z.boolean(), // false = draft (set secrets first, then deploy)
   })
   .strict();
+
+function validateAppStackPlacement(
+  v: { readonly hostId?: string | undefined; readonly nodePoolId?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (v.hostId !== undefined && v.nodePoolId !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["hostId"],
+      message: "Choose either a specific server or a node pool, not both.",
+      params: { reason: "placement_conflict" },
+    });
+  }
+}
+
+export const CreateAppStackInputSchema = CreateAppStackBaseSchema.superRefine(validateAppStackPlacement);
 export type CreateAppStackInput = z.infer<typeof CreateAppStackInputSchema>;
-export const AdminCreateAppStackInputSchema = CreateAppStackInputSchema.extend({
+export const AdminCreateAppStackInputSchema = CreateAppStackBaseSchema.extend({
   ownerOrganizationId: z.string().min(1).max(128).refine(noControl),
-}).strict();
+})
+  .strict()
+  .superRefine(validateAppStackPlacement);
 export type AdminCreateAppStackInput = z.infer<typeof AdminCreateAppStackInputSchema>;
 export const DeployAppStackInputSchema = z.object({ parameters: AppTemplateParameterEntriesSchema.optional() }).strict();
 export type DeployAppStackInput = z.infer<typeof DeployAppStackInputSchema>;

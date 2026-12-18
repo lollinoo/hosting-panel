@@ -112,6 +112,18 @@ import {
   AddSiteDomainInputSchema,
   SiteDomainDtoSchema,
   SiteDomainsDtoSchema,
+  FORBIDDEN_PUBLIC_DTO_KEYS,
+  BackupKeyOverrideSchema,
+  BackupRepoKeyScopeSchema,
+  BackupsIpcRequestSchema,
+  AdminRestoreBackupInputSchema,
+  TestBackupTargetInputSchema,
+  CreateAppStackInputSchema,
+  AdminCreateAppStackInputSchema,
+  AppStackSummaryDtoSchema,
+  AppStackDetailDtoSchema,
+  AdminAppStacksDtoSchema,
+  AdminAppStackDtoSchema,
 } from "../src/index.js";
 
 const SAMPLE_TIMESTAMP = "2026-11-07T10:00:00.000Z";
@@ -1678,5 +1690,541 @@ describe("@hosting-panel/contracts — HCP-SPEC-004 root wiring", () => {
       expect(AddSiteDomainInputSchema.safeParse({ hostname: "hotel.it", tlsVersionId: bad }).success, bad).toBe(false);
     }
     expect(AddSiteDomainInputSchema.safeParse({ hostname: "hotel.it", tlsVersionId: null }).success).toBe(false);
+  });
+});
+
+describe("@hosting-panel/contracts — M1-B remote app stacks, per-tenant backup keys, and cross-host restore (#577)", () => {
+  const S3_TARGET = {
+    endpoint: "https://s3.example.test",
+    region: "eu-central-1",
+    bucket: "backups-bucket",
+    prefix: "prod",
+    accessKeyId: "AKIAEXAMPLE123456",
+    secretAccessKey: "super-secret-s3-key-123456",
+  };
+  const LOCAL_TARGET = {
+    kind: "local" as const,
+    targetId: `bkt_${"a".repeat(32)}`,
+  };
+  const OP_ID = `op_${"0".repeat(32)}`;
+  const SNAP_ID = "a".repeat(64);
+  const KEY_OVERRIDE = "tenant-restic-key-0123456789abcdef";
+  const KEY_SCOPE = { organizationId: "org_acme", keyVersion: 1 };
+
+  it("exports BackupKeyOverrideSchema, BackupRepoKeyScopeSchema, and TestBackupTargetInputSchema from package root", async () => {
+    const root = (await import("../src/index.js")) as Record<string, unknown>;
+    for (const name of ["BackupKeyOverrideSchema", "BackupRepoKeyScopeSchema", "TestBackupTargetInputSchema"]) {
+      expect(root[name], name).toBeDefined();
+    }
+  });
+
+  it("blocks backupKeyOverride and backup_key_override in forbidden DTO keys, plaintext secrets, and redaction", () => {
+    expect(FORBIDDEN_PUBLIC_DTO_KEYS).toContain("backupKeyOverride");
+    expect(FORBIDDEN_PUBLIC_DTO_KEYS).toContain("backup_key_override");
+
+    const payload = {
+      backupKeyOverride: KEY_OVERRIDE,
+      nested: {
+        backup_key_override: KEY_OVERRIDE,
+        BACKUPKEYOVERRIDE: KEY_OVERRIDE,
+        safeField: "ok",
+      },
+    };
+
+    expect(findForbiddenPublicDtoKeys(payload)).toEqual([
+      "backupKeyOverride",
+      "nested.backup_key_override",
+      "nested.BACKUPKEYOVERRIDE",
+    ]);
+    expect(findPlaintextSecretKeys(payload)).toEqual([
+      "backupKeyOverride",
+      "nested.backup_key_override",
+      "nested.BACKUPKEYOVERRIDE",
+    ]);
+    expect(findPlaintextSecretKeys({ backupKeyOverride: "", backup_key_override: null })).toEqual([]);
+
+    const redacted = redactSensitiveValue(payload);
+    expect(redacted).toEqual({
+      backupKeyOverride: "[REDACTED]",
+      nested: {
+        backup_key_override: "[REDACTED]",
+        BACKUPKEYOVERRIDE: "[REDACTED]",
+        safeField: "ok",
+      },
+    });
+    expect(JSON.stringify(redacted)).not.toContain(KEY_OVERRIDE);
+  });
+
+  it("validates BackupKeyOverrideSchema without echoing key bytes in Zod errors", () => {
+    expect(BackupKeyOverrideSchema.parse(`  ${"k".repeat(16)}  `)).toBe("k".repeat(16));
+    expect(BackupKeyOverrideSchema.parse("x".repeat(4096))).toBe("x".repeat(4096));
+
+    const secretMarker = "SENSITIVE_KEY_123";
+    const invalidInputs = [
+      "too-short-15chr",
+      "   short   ",
+      "z".repeat(4097),
+      `${secretMarker}\u0000tail`,
+      `${secretMarker}\u001ftail`,
+      `${secretMarker}\ntail`,
+      `${secretMarker}\rtail`,
+      `${secretMarker}\ttail`,
+      `${secretMarker}\u007ftail`,
+    ];
+    for (const bad of invalidInputs) {
+      const res = BackupKeyOverrideSchema.safeParse(bad);
+      expect(res.success).toBe(false);
+      if (!res.success) {
+        expect(res.error.issues[0]?.message).toBe("Invalid backup key override");
+        expect(JSON.stringify(res.error.issues)).not.toContain(secretMarker);
+      }
+    }
+  });
+
+  it("validates BackupRepoKeyScopeSchema strictly", () => {
+    expect(BackupRepoKeyScopeSchema.parse({ organizationId: "org_acme-1", keyVersion: 1 })).toEqual({
+      organizationId: "org_acme-1",
+      keyVersion: 1,
+    });
+    expect(BackupRepoKeyScopeSchema.parse({ organizationId: "a".repeat(64), keyVersion: 1_000_000 })).toEqual({
+      organizationId: "a".repeat(64),
+      keyVersion: 1_000_000,
+    });
+
+    for (const bad of [
+      { organizationId: "", keyVersion: 1 },
+      { organizationId: "-leading-dash", keyVersion: 1 },
+      { organizationId: "../escape", keyVersion: 1 },
+      { organizationId: "a".repeat(65), keyVersion: 1 },
+      { organizationId: "org_acme", keyVersion: 0 },
+      { organizationId: "org_acme", keyVersion: -1 },
+      { organizationId: "org_acme", keyVersion: 1.5 },
+      { organizationId: "org_acme", keyVersion: 1_000_001 },
+      { organizationId: "org_acme", keyVersion: 1, extra: true },
+    ]) {
+      expect(BackupRepoKeyScopeSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("supports probeOnly and backupKeyOverride on backup IPC test action while rejecting repoKeyScope and local probeOnly", () => {
+    expect(BackupsIpcRequestSchema.safeParse({ action: "test", target: S3_TARGET }).success).toBe(true);
+    expect(BackupsIpcRequestSchema.safeParse({ action: "test", target: LOCAL_TARGET }).success).toBe(true);
+    expect(BackupsIpcRequestSchema.safeParse({ action: "test", target: S3_TARGET, probeOnly: true }).success).toBe(true);
+    expect(
+      BackupsIpcRequestSchema.safeParse({
+        action: "test",
+        target: S3_TARGET,
+        probeOnly: true,
+        backupKeyOverride: KEY_OVERRIDE,
+      }).success,
+    ).toBe(true);
+    expect(
+      BackupsIpcRequestSchema.safeParse({
+        action: "test",
+        target: S3_TARGET,
+        backupKeyOverride: KEY_OVERRIDE,
+      }).success,
+    ).toBe(true);
+    expect(BackupsIpcRequestSchema.safeParse({ action: "test", target: S3_TARGET, probeOnly: false }).success).toBe(
+      false,
+    );
+    expect(
+      BackupsIpcRequestSchema.safeParse({
+        action: "test",
+        target: S3_TARGET,
+        backupKeyOverride: KEY_OVERRIDE,
+        repoKeyScope: KEY_SCOPE,
+      }).success,
+    ).toBe(false);
+
+    for (const localProbeReq of [
+      { action: "test", target: LOCAL_TARGET, probeOnly: true },
+      { action: "test", target: LOCAL_TARGET, probeOnly: true, backupKeyOverride: KEY_OVERRIDE },
+    ]) {
+      const parsed = BackupsIpcRequestSchema.safeParse(localProbeReq);
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues).toContainEqual(
+          expect.objectContaining({
+            code: "custom",
+            path: ["probeOnly"],
+            message: "Probe-only backup tests are only supported for S3 targets",
+          }),
+        );
+      }
+    }
+  });
+
+  it("supports backupKeyOverride and repoKeyScope on repo-backed backup IPC actions and enforces repoKeyScope requires backupKeyOverride", () => {
+    const repoBackedBaseRequests: Record<string, Record<string, unknown>> = {
+      start: {
+        action: "start",
+        jobId: OP_ID,
+        siteId: "site_1",
+        serviceInstanceId: "svc_1",
+        target: S3_TARGET,
+      },
+      forget: {
+        action: "forget",
+        jobId: OP_ID,
+        siteId: "site_1",
+        target: S3_TARGET,
+        snapshotIds: [SNAP_ID],
+      },
+      restore: {
+        action: "restore",
+        jobId: OP_ID,
+        siteId: "site_1",
+        serviceInstanceId: "svc_1",
+        target: S3_TARGET,
+        snapshotId: SNAP_ID,
+      },
+      archive: {
+        action: "archive",
+        jobId: OP_ID,
+        siteId: "site_1",
+        target: S3_TARGET,
+        snapshotId: SNAP_ID,
+      },
+      stackStart: {
+        action: "stackStart",
+        jobId: OP_ID,
+        stackId: "ast_demo_1",
+        organizationId: "org_acme",
+        volumeKeys: ["data"],
+        target: S3_TARGET,
+      },
+      stackRestore: {
+        action: "stackRestore",
+        jobId: `${OP_ID}-apply`,
+        stackId: "ast_demo_1",
+        organizationId: "org_acme",
+        volumeKeys: ["data"],
+        target: S3_TARGET,
+        snapshotId: SNAP_ID,
+      },
+      stackArchive: {
+        action: "stackArchive",
+        jobId: OP_ID,
+        stackId: "ast_demo_1",
+        target: S3_TARGET,
+        snapshotId: SNAP_ID,
+      },
+      stackForget: {
+        action: "stackForget",
+        jobId: OP_ID,
+        stackId: "ast_demo_1",
+        target: S3_TARGET,
+        snapshotIds: [SNAP_ID],
+      },
+    };
+
+    for (const [action, base] of Object.entries(repoBackedBaseRequests)) {
+      expect(BackupsIpcRequestSchema.safeParse(base).success, `${action} bare`).toBe(true);
+      expect(
+        BackupsIpcRequestSchema.safeParse({ ...base, backupKeyOverride: KEY_OVERRIDE }).success,
+        `${action} key only`,
+      ).toBe(true);
+      expect(
+        BackupsIpcRequestSchema.safeParse({
+          ...base,
+          backupKeyOverride: KEY_OVERRIDE,
+          repoKeyScope: KEY_SCOPE,
+        }).success,
+        `${action} key + scope`,
+      ).toBe(true);
+
+      const missingKey = BackupsIpcRequestSchema.safeParse({ ...base, repoKeyScope: KEY_SCOPE });
+      expect(missingKey.success, `${action} scope without key`).toBe(false);
+      if (!missingKey.success) {
+        expect(missingKey.error.issues.some((issue) => issue.path.join(".") === "backupKeyOverride")).toBe(true);
+      }
+    }
+
+    // stackRestore.fallback must also accept backupKeyOverride/repoKeyScope and require fallback.backupKeyOverride when fallback.repoKeyScope is set.
+    const stackRestoreBase = repoBackedBaseRequests.stackRestore!;
+    expect(
+      BackupsIpcRequestSchema.safeParse({
+        ...stackRestoreBase,
+        backupKeyOverride: KEY_OVERRIDE,
+        repoKeyScope: KEY_SCOPE,
+        fallback: {
+          snapshotId: SNAP_ID,
+          target: LOCAL_TARGET,
+          backupKeyOverride: KEY_OVERRIDE,
+          repoKeyScope: { organizationId: "org_acme", keyVersion: 2 },
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      BackupsIpcRequestSchema.safeParse({
+        ...stackRestoreBase,
+        fallback: {
+          snapshotId: SNAP_ID,
+          target: LOCAL_TARGET,
+          backupKeyOverride: KEY_OVERRIDE,
+        },
+      }).success,
+    ).toBe(true);
+
+    const fallbackMissingKey = BackupsIpcRequestSchema.safeParse({
+      ...stackRestoreBase,
+      backupKeyOverride: KEY_OVERRIDE,
+      repoKeyScope: KEY_SCOPE,
+      fallback: {
+        snapshotId: SNAP_ID,
+        target: LOCAL_TARGET,
+        repoKeyScope: { organizationId: "org_acme", keyVersion: 2 },
+      },
+    });
+    expect(fallbackMissingKey.success).toBe(false);
+    if (!fallbackMissingKey.success) {
+      expect(
+        fallbackMissingKey.error.issues.some((issue) => issue.path.join(".") === "fallback.backupKeyOverride"),
+      ).toBe(true);
+    }
+
+    // Non-keyed actions must strictly reject backupKeyOverride and repoKeyScope.
+    const nonKeyedRequests: Record<string, Record<string, unknown>> = {
+      status: { action: "status", jobId: OP_ID },
+      settle: { action: "settle", jobId: OP_ID },
+      readArchive: { action: "readArchive", jobId: OP_ID, offset: 0, length: 64 },
+      discardArchive: { action: "discardArchive", jobId: OP_ID },
+      siteState: { action: "siteState", siteId: "site_1", serviceInstanceId: "svc_1" },
+      siteIdle: { action: "siteIdle", siteId: "site_1" },
+      localInit: { action: "localInit", target: LOCAL_TARGET },
+      panelStart: {
+        action: "panelStart",
+        jobId: OP_ID,
+        target: S3_TARGET,
+        masterKey: "b".repeat(64),
+        retentionDays: 14,
+      },
+    };
+
+    for (const [action, base] of Object.entries(nonKeyedRequests)) {
+      expect(BackupsIpcRequestSchema.safeParse(base).success, `${action} bare`).toBe(true);
+      expect(
+        BackupsIpcRequestSchema.safeParse({ ...base, backupKeyOverride: KEY_OVERRIDE }).success,
+        `${action} rejects backupKeyOverride`,
+      ).toBe(false);
+      expect(
+        BackupsIpcRequestSchema.safeParse({
+          ...base,
+          backupKeyOverride: KEY_OVERRIDE,
+          repoKeyScope: KEY_SCOPE,
+        }).success,
+        `${action} rejects repoKeyScope`,
+      ).toBe(false);
+    }
+  });
+
+  it("validates AdminRestoreBackupInputSchema.targetHostId and TestBackupTargetInputSchema", () => {
+    expect(AdminRestoreBackupInputSchema.parse({ confirmName: "Shop" })).toEqual({ confirmName: "Shop" });
+    expect(
+      AdminRestoreBackupInputSchema.parse({ confirmName: "Shop", targetHostId: "hst_worker_2" }),
+    ).toEqual({ confirmName: "Shop", targetHostId: "hst_worker_2" });
+    for (const bad of ["", "h".repeat(129), null]) {
+      expect(AdminRestoreBackupInputSchema.safeParse({ confirmName: "Shop", targetHostId: bad }).success).toBe(false);
+    }
+    expect(AdminRestoreBackupInputSchema.safeParse({ confirmName: "Shop", hostId: "hst_worker_2" }).success).toBe(false);
+
+    expect(TestBackupTargetInputSchema.parse({})).toEqual({});
+    expect(TestBackupTargetInputSchema.parse({ hostId: "hst_worker_2" })).toEqual({ hostId: "hst_worker_2" });
+    for (const bad of ["", "h".repeat(129), null]) {
+      expect(TestBackupTargetInputSchema.safeParse({ hostId: bad }).success).toBe(false);
+    }
+    expect(TestBackupTargetInputSchema.safeParse({ hostId: "hst_worker_2", extra: true }).success).toBe(false);
+  });
+
+  it("validates mutually exclusive hostId/nodePoolId placement and preserves .shape on CreateAppStackInputSchema and AdminCreateAppStackInputSchema", () => {
+    const baseStackInput = {
+      templateVersionId: "atv_demo_1",
+      name: "My notes",
+      deploy: true,
+    };
+
+    const customerDefault = CreateAppStackInputSchema.parse(baseStackInput);
+    expect(customerDefault.hostId).toBeUndefined();
+    expect(customerDefault.nodePoolId).toBeUndefined();
+
+    const customerHost = CreateAppStackInputSchema.parse({ ...baseStackInput, hostId: "hst_worker_1" });
+    expect(customerHost.hostId).toBe("hst_worker_1");
+    expect(customerHost.nodePoolId).toBeUndefined();
+
+    const customerPool = CreateAppStackInputSchema.parse({ ...baseStackInput, nodePoolId: "pool_eu_1" });
+    expect(customerPool.hostId).toBeUndefined();
+    expect(customerPool.nodePoolId).toBe("pool_eu_1");
+
+    const adminHost = AdminCreateAppStackInputSchema.parse({
+      ...baseStackInput,
+      ownerOrganizationId: "org_acme",
+      hostId: "hst_worker_1",
+    });
+    expect(adminHost.hostId).toBe("hst_worker_1");
+    expect(adminHost.nodePoolId).toBeUndefined();
+
+    const adminPool = AdminCreateAppStackInputSchema.parse({
+      ...baseStackInput,
+      ownerOrganizationId: "org_acme",
+      nodePoolId: "pool_eu_1",
+    });
+    expect(adminPool.hostId).toBeUndefined();
+    expect(adminPool.nodePoolId).toBe("pool_eu_1");
+
+    for (const result of [
+      CreateAppStackInputSchema.safeParse({
+        ...baseStackInput,
+        hostId: "hst_worker_1",
+        nodePoolId: "pool_eu_1",
+      }),
+      AdminCreateAppStackInputSchema.safeParse({
+        ...baseStackInput,
+        ownerOrganizationId: "org_acme",
+        hostId: "hst_worker_1",
+        nodePoolId: "pool_eu_1",
+      }),
+    ]) {
+      expect(result.success).toBe(false);
+      if (result.success) continue;
+      expect(result.error.issues).toHaveLength(1);
+      const issue = result.error.issues[0];
+      expect(issue?.code).toBe("custom");
+      expect(issue?.path).toEqual(["hostId"]);
+      expect(issue?.message).toBe("Choose either a specific server or a node pool, not both.");
+      expect((issue as { readonly params?: { readonly reason?: unknown } }).params?.reason).toBe("placement_conflict");
+    }
+
+    for (const bad of ["", "x".repeat(129), null]) {
+      expect(CreateAppStackInputSchema.safeParse({ ...baseStackInput, hostId: bad }).success).toBe(false);
+      expect(CreateAppStackInputSchema.safeParse({ ...baseStackInput, nodePoolId: bad }).success).toBe(false);
+      expect(
+        AdminCreateAppStackInputSchema.safeParse({ ...baseStackInput, ownerOrganizationId: "org_acme", hostId: bad })
+          .success,
+      ).toBe(false);
+    }
+
+    // Strictness rejects unknown keys on both schemas.
+    expect(CreateAppStackInputSchema.safeParse({ ...baseStackInput, extra: 1 }).success).toBe(false);
+    expect(
+      AdminCreateAppStackInputSchema.safeParse({ ...baseStackInput, ownerOrganizationId: "org_acme", extra: 1 })
+        .success,
+    ).toBe(false);
+
+    // .shape field access remains intact after superRefine.
+    expect(CreateAppStackInputSchema.shape.name.safeParse("My notes").success).toBe(true);
+    expect(CreateAppStackInputSchema.shape.hostId.safeParse("hst_worker_1").success).toBe(true);
+    expect(CreateAppStackInputSchema.shape.nodePoolId.safeParse("pool_eu_1").success).toBe(true);
+    expect(AdminCreateAppStackInputSchema.shape.ownerOrganizationId.safeParse("org_acme").success).toBe(true);
+    expect(AdminCreateAppStackInputSchema.shape.hostId.safeParse("hst_worker_1").success).toBe(true);
+    expect(AdminCreateAppStackInputSchema.shape.nodePoolId.safeParse("pool_eu_1").success).toBe(true);
+  });
+
+  it("exposes optional infrastructure placement metadata on AdminAppStacksDto and AdminAppStackDto only, never on tenant AppStackSummaryDto or AppStackDetailDto host fields", () => {
+    const placement = {
+      hostId: "hst_worker_1",
+      hostHostname: "worker-01.example.test",
+      nodePoolId: "pool_eu_1",
+      faultDomainName: "eu-central-1a",
+    };
+    const nullablePlacement = {
+      hostId: "hst_worker_1",
+      hostHostname: "worker-01.example.test",
+      nodePoolId: null,
+      faultDomainName: null,
+    };
+
+    const legacyAdminRow = {
+      id: "ast_demo",
+      name: "My notes",
+      organizationName: "Acme",
+      templateId: "atpl_demo",
+      templateName: "Notes",
+      versionNumber: 1,
+      status: "running" as const,
+      primaryHostname: "notes.example.test",
+      olderSettings: false,
+    };
+    const legacyAdminDetail = {
+      ...legacyAdminRow,
+      organizationId: "org_acme",
+      components: [{ key: "app", health: "healthy" as const, profile: "standard" as const }],
+      volumes: [{ key: "data" }],
+    };
+
+    // Legacy payloads without placement fields remain valid and omit those keys.
+    const parsedLegacyList = AdminAppStacksDtoSchema.parse({ stacks: [legacyAdminRow], truncated: false });
+    const parsedLegacyDetail = AdminAppStackDtoSchema.parse(legacyAdminDetail);
+    for (const key of ["hostId", "hostHostname", "nodePoolId", "faultDomainName"] as const) {
+      expect(parsedLegacyList.stacks[0]).not.toHaveProperty(key);
+      expect(parsedLegacyDetail).not.toHaveProperty(key);
+    }
+
+    // Admin DTOs accept populated and nullable placement metadata cleanly.
+    const listWithPlacement = AdminAppStacksDtoSchema.parse({
+      stacks: [{ ...legacyAdminRow, ...placement }, { ...legacyAdminRow, ...nullablePlacement }],
+      truncated: false,
+    });
+    expect(listWithPlacement.stacks[0]).toMatchObject(placement);
+    expect(listWithPlacement.stacks[1]).toMatchObject(nullablePlacement);
+    expect(findForbiddenPublicDtoKeys(listWithPlacement)).toEqual([]);
+
+    const detailWithPlacement = AdminAppStackDtoSchema.parse({ ...legacyAdminDetail, ...placement });
+    expect(detailWithPlacement).toMatchObject(placement);
+    expect(findForbiddenPublicDtoKeys(detailWithPlacement)).toEqual([]);
+
+    const detailWithNulls = AdminAppStackDtoSchema.parse({ ...legacyAdminDetail, ...nullablePlacement });
+    expect(detailWithNulls.nodePoolId).toBeNull();
+    expect(detailWithNulls.faultDomainName).toBeNull();
+
+    // Invalid placement metadata is rejected on both admin schemas.
+    for (const badPatch of [
+      { hostId: "" },
+      { hostId: null },
+      { hostId: "h".repeat(129) },
+      { hostHostname: "" },
+      { hostHostname: null },
+      { nodePoolId: "" },
+      { nodePoolId: "p".repeat(129) },
+      { faultDomainName: "" },
+    ]) {
+      expect(
+        AdminAppStacksDtoSchema.safeParse({ stacks: [{ ...legacyAdminRow, ...badPatch }], truncated: false }).success,
+        `list ${JSON.stringify(badPatch)}`,
+      ).toBe(false);
+      expect(
+        AdminAppStackDtoSchema.safeParse({ ...legacyAdminDetail, ...badPatch }).success,
+        `detail ${JSON.stringify(badPatch)}`,
+      ).toBe(false);
+    }
+
+    // Tenant-facing AppStackSummaryDto must stay free of all infrastructure placement fields.
+    const summary = {
+      id: "ast_demo",
+      name: "My notes",
+      status: "running" as const,
+      templateId: "atpl_demo",
+      templateName: "Notes",
+      templateVersionNumber: 1,
+      installed: { revisionNumber: 1, templateVersionNumber: 1 },
+      componentCount: 1,
+      unhealthyCount: 0,
+      primaryHostname: "notes.example.test",
+      updatedAt: SAMPLE_TIMESTAMP,
+    };
+    for (const key of ["hostId", "hostHostname", "nodePoolId", "faultDomainName"] as const) {
+      expect(Object.keys(AppStackSummaryDtoSchema.shape)).not.toContain(key);
+    }
+    const parsedSummary = AppStackSummaryDtoSchema.parse({ ...summary, ...placement });
+    for (const key of ["hostId", "hostHostname", "nodePoolId", "faultDomainName"] as const) {
+      expect(parsedSummary).not.toHaveProperty(key);
+    }
+    expect(AppStackSummaryDtoSchema.strict().safeParse({ ...summary, ...placement }).success).toBe(false);
+
+    // Tenant-facing AppStackDetailDto must never expose host infrastructure fields.
+    for (const key of ["hostId", "hostHostname", "faultDomainName"] as const) {
+      expect(Object.keys(AppStackDetailDtoSchema.shape)).not.toContain(key);
+    }
   });
 });

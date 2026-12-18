@@ -14,6 +14,7 @@ import { AppEntityIdSchema } from "./stack-ids.js";
 import { APP_TEMPLATE_STATES, AppStackComponentHealthSchema, AppStackStatusSchema } from "./stack-status.js";
 
 const IsoDateTimeSchema = z.string().datetime({ offset: true });
+const EntityIdSchema = z.string().min(1).max(128);
 const noControl = (s: string): boolean => !/[\p{Cc}\p{Cs}]/u.test(s);
 
 /** = the 0025 CHECK on app_templates.slug: 2..48 chars. */
@@ -232,6 +233,11 @@ export const AdminAppStacksDtoSchema = z.object({
       status: AppStackStatusSchema,
       primaryHostname: z.string().nullable(), // the primary address the page marks (ADR-0037 R14), whatever its DNS state; null when none
       olderSettings: z.boolean(), // a container still has the settings of an earlier release of the panel (#172)
+      // Admin-only infrastructure placement metadata; never exposed on tenant-facing stack DTOs.
+      hostId: EntityIdSchema.optional(),
+      hostHostname: z.string().min(1).optional(),
+      nodePoolId: EntityIdSchema.nullable().optional(),
+      faultDomainName: z.string().min(1).nullable().optional(),
     }),
   ),
   truncated: z.boolean(), // more than ADMIN_APP_STACKS_MAX live stacks exist
@@ -254,6 +260,11 @@ export const AdminAppStackDtoSchema = z.object({
   components: z.array(z.object({ key: AppStackKeySchema, health: AppStackComponentHealthSchema, profile: z.enum(APP_STACK_RUN_PROFILES) })),
   // the volumes whose files the administrator may open (ADR-0045): the present ones, by key; never a Docker name
   volumes: z.array(z.object({ key: AppStackKeySchema }).strict()),
+  // Admin-only infrastructure placement metadata; never exposed on tenant-facing stack DTOs.
+  hostId: EntityIdSchema.optional(),
+  hostHostname: z.string().min(1).optional(),
+  nodePoolId: EntityIdSchema.nullable().optional(),
+  faultDomainName: z.string().min(1).nullable().optional(),
 });
 export type AdminAppStackDto = z.infer<typeof AdminAppStackDtoSchema>;
 
