@@ -26,6 +26,7 @@ const PLACEMENT_ERROR_REASONS = new Set<string>([
   "host_not_worker",
   "host_not_ready",
   "host_not_enrolled",
+  "host_revoked",
   "pool_not_active",
   "pool_no_eligible_hosts",
   "placement_conflict",

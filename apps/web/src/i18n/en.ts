@@ -1640,12 +1640,16 @@ export const en: Messages = {
         host_not_worker: "The selected server does not have the worker role enabled.",
         host_not_ready: "The selected server is not ready to receive new sites.",
         host_not_enrolled: "The selected server has not completed enrollment.",
+        host_revoked: "The selected server's enrollment has been revoked.",
         pool_no_eligible_hosts: "No online worker server in this pool can host the site (check capacity, tunnel status, and dedicated isolation).",
         placement_conflict: "Choose either a specific server or a node pool, not both.",
         placement_not_allowed: "This organization is not allowed to place sites on the selected server or pool.",
         node_tunnel_offline: "The selected remote server is currently disconnected from the control plane.",
         dedicated_host_occupied: "The selected dedicated server is already assigned to another customer.",
         shared_mode_gated: "The selected server has not passed shared-hosting readiness checks yet.",
+        cross_host_requires_s3: "Cross-host restore requires an S3 backup copy; local backups cannot be restored onto another server.",
+        local_target_host_mismatch: "Local backup targets can only be tested on the local control plane server.",
+        cross_host_link_not_supported: "Database links require both applications to run on the same server.",
       },
       clusters: {
         title: "Clusters",
@@ -3807,6 +3811,18 @@ export const en: Messages = {
         done: "Restored to the backup of {date}.",
         failed: "The restore of the backup of {date} failed.",
       },
+      multiNode: {
+        restoreTargetHostLabel: "Restore destination server",
+        restoreTargetHostCurrent: "Same server (in-place)",
+        restoreTargetHostHint:
+          "Choose another enrolled worker server for cross-host S3 disaster recovery, or restore in place.",
+        restoreTargetHostS3Hint:
+          "Cross-host restore uses the S3 backup copy and moves the site to the selected server after verification.",
+        testHostLabel: "Test from server",
+        testHostLocal: "Control plane (local)",
+        testRemoteOk: "Connection test from {hostname} succeeded.",
+        testRemoteFailed: "Connection test from {hostname} failed: {reason}",
+      },
       errors: {
         notConfigured: "Set up and save a destination first.",
         notReady: "The site isn't ready yet: try again when its setup has finished.",
@@ -5616,6 +5632,7 @@ x-hp-ingress:
       database_busy: "This database cannot be connected right now: it is being installed, changed or removed.",
       link_exists: "The application is already connected to this database.",
       database_in_use: "Applications still use this database: disconnect them first. If one is being disconnected or deleted, try again in a minute.",
+      cross_host_link_not_supported: "Both apps must be on the same server to connect them.",
       PARAM_VALUE_NOT_CUSTOMER: "The application decides this setting: it cannot be changed.",
       PARAM_VALUE_SECRET_LIKE: "This looks like a key or an access code: don't put it in a setting, where it stays visible. Use the application's private values instead.",
       draftUnpublished: "This version can no longer be installed. Delete this draft and install the application again: a draft has no data, so nothing is lost.",

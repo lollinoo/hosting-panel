@@ -11,7 +11,9 @@ import { pageTitle } from "@/lib/page-title";
 import {
   fetchServerAdminAppTemplateCatalogEntry,
   fetchServerAdminSites,
+  fetchServerHosts,
   fetchServerMe,
+  fetchServerNodePools,
 } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
 
@@ -23,10 +25,12 @@ export default async function AdminAppWizardPage({ params }: { params: Promise<{
   const session = await getServerSession();
   if (!session) redirect("/login");
   const { templateId } = await params;
-  const [m, me, list] = await Promise.all([
+  const [m, me, list, hosts, nodePools] = await Promise.all([
     getRequestLocale().then(getMessages),
     fetchServerMe(),
     fetchServerAdminSites(),
+    fetchServerHosts(),
+    fetchServerNodePools(),
   ]);
   if (!me || !list) return <PageLoadError title={m.apps.catalog.title} m={m} />;
   if (me.platformCapabilities?.applicationStacksAvailable !== true) {
@@ -66,6 +70,8 @@ export default async function AdminAppWizardPage({ params }: { params: Promise<{
       appsHref="/admin/sites"
       detailBase="/admin/apps"
       customers={list.customers}
+      hosts={hosts ?? []}
+      nodePools={nodePools}
     />
   );
 }

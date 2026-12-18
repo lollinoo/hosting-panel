@@ -2,8 +2,12 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { AdminBackupTargetDto, BackupTargetsDto } from "@hosting-panel/contracts";
+import type { AdminBackupTargetDto, BackupProblem, BackupTargetsDto, HostDto } from "@hosting-panel/contracts";
 import { backupProblemText, formatDateTime } from "@/components/admin/backup-settings-lib";
+import {
+  isSitePlacementError,
+  schedulableWorkerHosts,
+} from "@/components/admin/site-placement-select";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
@@ -12,6 +16,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Facts } from "@/components/ui/facts";
 import { FieldRow, FieldRowActions, FieldRowField } from "@/components/ui/field-row";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { StatusPill, type Tone } from "@/components/ui/status-pill";
@@ -19,6 +25,7 @@ import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { formatAdminErrorText, resolveAdminApiError } from "@/lib/admin-api-error";
 import { formatSize } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
 
@@ -63,11 +70,61 @@ function targetState(m: Messages, target: AdminBackupTargetDto): { tone: Tone; l
   return target.enabled ? { tone: "ok", label: s.enabled } : { tone: "idle", label: s.disabled };
 }
 
-export function targetErrorText(m: Messages, code: string, reason?: string): string {
+export function targetErrorText(
+  m: Messages,
+  code: string,
+  reason?: string,
+  details?: readonly { readonly field?: string; readonly reason?: string; readonly message?: string }[],
+  apiMessage?: string,
+): string {
   if (code === "BACKUP_TARGET_IN_USE") return m.admin.backups.targets.inUse;
   // Another tab added the local destination first: nothing is highlighted, the page only needs to be read again.
   if (code === "VALIDATION_ERROR" && reason === "local_target_exists") return m.admin.backups.targets.local.alreadyExists;
+  if (
+    code === "NODE_TUNNEL_OFFLINE" ||
+    reason === "node_tunnel_offline" ||
+    reason === "local_target_host_mismatch" ||
+    (details !== undefined && isSitePlacementError(code, details)) ||
+    (reason !== undefined && Object.hasOwn(m.admin.hosts.errors, reason))
+  ) {
+    const errDetails = details?.length ? details : reason ? [{ reason }] : [];
+    const resolved = resolveAdminApiError(m, {
+      error: {
+        code,
+        ...(apiMessage !== undefined ? { message: apiMessage } : {}),
+        details: errDetails,
+      },
+    });
+    return formatAdminErrorText(resolved);
+  }
   return code ? errorMessage(m, code) : m.admin.backups.targets.saveFailed;
+}
+
+/** Formats an inline notice for a non-persisted remote worker S3 probe result. */
+function remoteTestNotice(
+  m: Messages,
+  hostname: string,
+  payload: unknown,
+): { ok: boolean; text: string } {
+  const result = (payload as { data?: { outcome?: unknown; problem?: unknown } } | null)?.data;
+  if (result?.outcome === "ok") {
+    return {
+      ok: true,
+      text: format(m.admin.backups.multiNode.testRemoteOk, { hostname }),
+    };
+  }
+  if (result?.outcome === "failed") {
+    const problemKey =
+      typeof result.problem === "string" && Object.hasOwn(m.admin.backups.problem, result.problem)
+        ? (result.problem as BackupProblem)
+        : null;
+    const reason = backupProblemText(m.admin.backups, problemKey);
+    return {
+      ok: false,
+      text: format(m.admin.backups.multiNode.testRemoteFailed, { hostname, reason }),
+    };
+  }
+  return { ok: false, text: m.admin.backups.targets.test.ambiguous };
 }
 
 type Pending = { kind: "archive" | "delete" | "initialise"; target: AdminBackupTargetDto };
@@ -77,10 +134,12 @@ export function BackupTargets({
   csrfToken,
   initial,
   localAvailable,
+  hosts = [],
 }: {
   csrfToken: string;
   initial: BackupTargetsDto;
   localAvailable: boolean;
+  hosts?: readonly HostDto[];
 }) {
   const m = useMessages();
   const locale = useLocale();
@@ -97,6 +156,7 @@ export function BackupTargets({
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [name, setName] = useState(t.local.defaultName);
+  const [testHostId, setTestHostId] = useState("");
 
   async function reload() {
     try {
@@ -115,7 +175,17 @@ export function BackupTargets({
   }
 
   /** One mutation at a time; the list is read again afterwards so the rows always show the server's truth. */
-  async function run(action: string, method: string, url: string, body: unknown, done: string | null) {
+  async function run(
+    action: string,
+    method: string,
+    url: string,
+    body: unknown,
+    done: string | null,
+    options?: {
+      readonly onSuccess?: (payload: unknown) => { ok: boolean; text: string } | null;
+      readonly skipReload?: boolean;
+    },
+  ) {
     if (busyRef.current) return false;
     busyRef.current = true;
     setBusy(action);
@@ -124,13 +194,24 @@ export function BackupTargets({
     busyRef.current = false;
     setBusy(null);
     if (!sent.ok) {
+      if (sent.code === "NODE_TUNNEL_OFFLINE") delete keys.current[action];
+      if (sent.reason === "host_not_found") router.refresh();
       // A test whose result is not known: the answer was lost (no code) or the API could not tell (OPERATION_AMBIGUOUS).
       const unknown = action.startsWith("test:") && (sent.code === "" || sent.code === "OPERATION_AMBIGUOUS");
-      setNotice({ ok: false, text: unknown ? t.test.ambiguous : targetErrorText(m, sent.code, sent.reason) });
+      setNotice({
+        ok: false,
+        text: unknown ? t.test.ambiguous : targetErrorText(m, sent.code, sent.reason, sent.details, sent.apiMessage),
+      });
       return false;
     }
-    setNotice(done === null ? null : { ok: true, text: done });
-    await reload();
+    if (options?.onSuccess) {
+      setNotice(options.onSuccess(sent.data));
+    } else {
+      setNotice(done === null ? null : { ok: true, text: done });
+    }
+    if (!options?.skipReload) {
+      await reload();
+    }
     return true;
   }
 
@@ -149,6 +230,10 @@ export function BackupTargets({
 
   const live = data.targets.filter((x) => !x.archivedAt);
   const local = live.find((x) => x.kind === "local") ?? null;
+  const liveS3 = live.filter((x) => x.kind === "s3");
+  const remoteWorkerHosts = schedulableWorkerHosts(hosts).filter((h) => h.transportMode === "remote-outbound");
+  const showRemoteS3Test = remoteWorkerHosts.length > 0 && liveS3.length > 0;
+  const effectiveTestHostId = remoteWorkerHosts.some((h) => h.id === testHostId) ? testHostId : "";
   const dialog = pending && {
     archive: { title: format(t.archive.title, { name: pending.target.name }), body: t.archive.body, confirm: t.archive.confirm, cancel: t.archive.cancel },
     delete: { title: format(t.delete.title, { name: pending.target.name }), body: t.delete.body, confirm: t.delete.confirm, cancel: t.delete.cancel },
@@ -159,6 +244,30 @@ export function BackupTargets({
     <div className="space-y-6">
       <Panel title={t.title} description={t.intro}>
         <p className="px-5 py-4 text-body text-muted">{t.introMore}</p>
+        {showRemoteS3Test && (
+          <div className="flex flex-wrap items-end gap-3 border-t border-border-soft px-5 py-3">
+            <div className="min-w-56 max-w-xs flex-1 space-y-1.5">
+              <Label htmlFor="backup-target-test-host">{m.admin.backups.multiNode.testHostLabel}</Label>
+              <NativeSelect
+                id="backup-target-test-host"
+                value={effectiveTestHostId}
+                disabled={busy !== null}
+                onChange={(e) => setTestHostId(e.target.value)}
+              >
+                <option value="">{m.admin.backups.multiNode.testHostLocal}</option>
+                {remoteWorkerHosts.map((host) => {
+                  const offline = host.tunnelConnected === false;
+                  const label = offline ? format(m.admin.sites.placementOfflineLabel, { hostname: host.hostname }) : host.hostname;
+                  return (
+                    <option key={host.id} value={host.id}>
+                      {label}
+                    </option>
+                  );
+                })}
+              </NativeSelect>
+            </div>
+          </div>
+        )}
         {notice && (
           <div className="px-5 pb-4">
             <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
@@ -226,6 +335,34 @@ export function BackupTargets({
                     <TableCell className="w-12 text-right">
                       {(!archived || deletable) && (
                         <RowActions label={format(m.admin.backups.actionsFor, { name: x.name })}>
+                          {!archived && x.kind === "s3" && showRemoteS3Test && (
+                            <RowActionsItem
+                              icon={CheckIcon}
+                              disabled={rowBusy}
+                              onSelect={() => {
+                                if (effectiveTestHostId) {
+                                  const selectedHost = remoteWorkerHosts.find((h) => h.id === effectiveTestHostId);
+                                  const hostname = selectedHost?.hostname ?? effectiveTestHostId;
+                                  void run(
+                                    `test:${x.id}:${effectiveTestHostId}`,
+                                    "POST",
+                                    `${BASE}/${x.id}/test`,
+                                    { hostId: effectiveTestHostId },
+                                    null,
+                                    {
+                                      // Remote probes do not overwrite global lastTest; render the outcome inline.
+                                      onSuccess: (payload) => remoteTestNotice(m, hostname, payload),
+                                      skipReload: true,
+                                    },
+                                  );
+                                  return;
+                                }
+                                void run(`test:${x.id}:local`, "POST", `${BASE}/${x.id}/test`, {}, null);
+                              }}
+                            >
+                              {busy?.startsWith(`test:${x.id}:`) ? t.test.testing : t.test.button}
+                            </RowActionsItem>
+                          )}
                           {!archived && (
                             <RowActionsItem icon={ArchiveIcon} disabled={rowBusy} onSelect={() => setPending({ kind: "archive", target: x })}>
                               {t.archive.button}

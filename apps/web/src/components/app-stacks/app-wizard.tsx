@@ -17,7 +17,16 @@ import {
   type AppTemplateParameterEntry,
   type CreateAppStackInput,
   type CustomerAppTemplateDto,
+  type HostDto,
+  type NodePoolDto,
 } from "@hosting-panel/contracts";
+import {
+  SitePlacementSelect,
+  formatSitePlacementSummary,
+  isSitePlacementError,
+  parseSitePlacementValue,
+  shouldShowSitePlacement,
+} from "@/components/admin/site-placement-select";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,6 +37,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { PageHeader } from "@/components/ui/page-header";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { formatAdminErrorText, resolveAdminApiError } from "@/lib/admin-api-error";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { randomUuid } from "@/lib/random-uuid";
 import { renewKeyAfter } from "@/lib/site-setup";
@@ -98,7 +108,7 @@ export function wizardErrorView(
   return { error: appStackRefusalText(m, code, details[0]?.reason), fieldErrors, step };
 }
 
-type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; details?: { field?: string; reason?: string; limit?: string; message?: string }[] } } | null;
+type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; message?: string; details?: { field?: string; reason?: string; limit?: string; message?: string }[] } } | null;
 
 /** keyedSend, but a refusal keeps every detail so the form can point at each field. `known` is false when the key is kept: whether the request took effect is unknown. `settles` names the refusals that end the request for good. */
 async function post(
@@ -151,6 +161,8 @@ export function AppWizard({
   appsHref = "/apps",
   detailBase = "/apps",
   customers,
+  hosts,
+  nodePools,
 }: {
   orgId?: string;
   csrfToken: string;
@@ -162,6 +174,10 @@ export function AppWizard({
   detailBase?: string;
   /** When provided (administrator flow), renders a required customer picker and sends `ownerOrganizationId`. */
   customers?: readonly AppWizardCustomerOption[];
+  /** Optional multi-node worker hosts for administrator placement selection. */
+  hosts?: readonly HostDto[];
+  /** Optional active node pools for administrator placement selection. */
+  nodePools?: readonly NodePoolDto[];
 }) {
   const m = useMessages();
   const locale = useLocale();
@@ -179,6 +195,8 @@ export function AppWizard({
   // A create sent whose outcome is unknown: Retry sends this very body under the same key, so it replays instead of creating a second application.
   const [unsure, setUnsure] = useState<CreateAppStackInput | AdminCreateAppStackInput | null>(null);
   const [ownerOrgId, setOwnerOrgId] = useState(customers && customers.length === 1 ? customers[0]!.organizationId : "");
+  const [placement, setPlacement] = useState("");
+  const [placementError, setPlacementError] = useState<string | null>(null);
   const secretValues = useRef(new Map<string, string>());
   const keys = useRef<Record<string, string>>({});
   // Typed again after the application exists; an empty field keeps the value typed before.
@@ -210,6 +228,7 @@ export function AppWizard({
   const domainEntries = afterInstall ? [] : buildDomainEntries(domains, entry.ingress);
   const detailHref = (id: string) => `${detailBase}/${encodeURIComponent(id)}`;
   const selectedCustomer = customers?.find((c) => c.organizationId === ownerOrgId) ?? null;
+  const showPlacement = Boolean(customers) && shouldShowSitePlacement(hosts ?? []);
   const targetText = (to: { componentKey: string; port: number }) => format(t.target, { component: to.componentKey, port: to.port });
 
   const setInput = (key: string, v: string | boolean) => setInputs({ ...inputs, [key]: v });
@@ -264,18 +283,22 @@ export function AppWizard({
     setBusy(true);
     setError(null);
     setFieldErrors({});
+    setPlacementError(null);
     const base = apiBase ?? `/api/bff/orgs/${orgId}/app-stacks`;
     let id = createdStackId;
     if (id === null) {
       const body: CreateAppStackInput | AdminCreateAppStackInput = unsure ?? {
         ...(customers ? { ownerOrganizationId: ownerOrgId } : {}),
+        ...(showPlacement ? parseSitePlacementValue(placement) : {}),
         templateVersionId: entry.versionId,
         name: name.trim(),
         parameters: entries,
         domains: domainEntries,
         deploy: typedSecrets.length === 0,
       };
-      const r = await post(keys.current, csrfToken, "create", base, body, unsure ? refusesCreate : renewKeyAfter);
+      const settlesCreate = (status: number, data: Envelope) =>
+        (unsure ? refusesCreate(status, data) : renewKeyAfter(status)) || data?.error?.code === "NODE_TUNNEL_OFFLINE";
+      const r = await post(keys.current, csrfToken, "create", base, body, settlesCreate);
       const created = r.ok ? r.data?.data?.stackId : undefined;
       if (typeof created !== "string" && !r.known) {
         setUnsure(body);
@@ -291,7 +314,23 @@ export function AppWizard({
       }
       setUnsure(null);
       if (typeof created !== "string") {
-        const view = wizardErrorView(m, r.data?.error?.code ?? "", r.data?.error?.details ?? []);
+        const errCode = r.data?.error?.code ?? "";
+        const errDetails = r.data?.error?.details ?? [];
+        const view = wizardErrorView(m, errCode, errDetails);
+        if (customers && isSitePlacementError(errCode, errDetails)) {
+          const resolved = resolveAdminApiError(m, r.data);
+          const errorText = formatAdminErrorText(resolved);
+          const fieldText = resolved.fieldErrors.hostId ?? resolved.fieldErrors.nodePoolId ?? errorText;
+          if (errDetails.some((d) => d.reason === "host_not_found" || d.reason === "node_pool_not_found")) {
+            router.refresh();
+          }
+          setError(errorText);
+          setFieldErrors(view.fieldErrors);
+          setPlacementError(fieldText);
+          setStep("configure");
+          setBusy(false);
+          return;
+        }
         setError(view.error);
         setFieldErrors(view.fieldErrors);
         if (view.step) setStep(view.step);
@@ -451,6 +490,12 @@ export function AppWizard({
           <dd>{format(m.admin.sites.customerOption, { name: selectedCustomer.name, email: selectedCustomer.ownerEmail })}</dd>
         </>
       )}
+      {showPlacement && (
+        <>
+          <dt className="font-medium text-foreground">{m.admin.sites.placementSummaryLabel}</dt>
+          <dd>{formatSitePlacementSummary(placement, hosts ?? [], nodePools ?? [], m.admin.sites.placementAuto)}</dd>
+        </>
+      )}
       <dt className="font-medium text-foreground">{t.name}</dt>
       <dd>{name.trim()}</dd>
       <dt className="font-medium text-foreground">{m.apps.list.col.version}</dt>
@@ -517,6 +562,20 @@ export function AppWizard({
                     </p>
                   )}
                 </div>
+              )}
+              {showPlacement && (
+                <SitePlacementSelect
+                  id="app-placement"
+                  value={placement}
+                  onChange={(v) => {
+                    setPlacement(v);
+                    setPlacementError(null);
+                  }}
+                  hosts={hosts ?? []}
+                  nodePools={nodePools ?? []}
+                  disabled={busy}
+                  error={placementError}
+                />
               )}
               <div>
                 <Label htmlFor="app-name" className="mb-1.5 block">
