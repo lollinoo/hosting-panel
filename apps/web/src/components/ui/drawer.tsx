@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { X } from "lucide-react";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { returnFocusToRowActions } from "@/components/ui/row-actions";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +37,7 @@ export function Drawer({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay motion-safe:duration-200 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
+          onCloseAutoFocus={returnFocusToRowActions}
           className={cn(
             "fixed inset-y-0 right-0 z-50 flex h-dvh w-full max-w-xl flex-col border-l border-border bg-surface shadow-lg outline-none motion-safe:duration-200 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=open]:slide-in-from-right motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:slide-out-to-right",
             className,

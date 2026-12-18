@@ -32,6 +32,50 @@ export function hostStatusView(words: HostWords, status: string): { tone: Tone; 
   return { tone: HOST_STATUS_TONE[status as HostStatus], label: words.statuses[status]! };
 }
 
+/**
+ * A server's effective status as a pill shows it: a remote-outbound node whose tunnel is disconnected
+ * never displays as green Ready, surfacing a warning with the disconnected tunnel label instead.
+ */
+export function effectiveHostStatusView(
+  words: HostWords & { tunnel: { disconnected: string } },
+  host: { status: string; transportMode?: string; tunnelConnected?: boolean },
+): { tone: Tone; label: string } {
+  if (host.transportMode === "remote-outbound" && host.tunnelConnected === false && host.status === "ready") {
+    return { tone: "warn", label: words.tunnel.disconnected };
+  }
+  return hostStatusView(words, host.status);
+}
+
+/**
+ * A node's network exposure mode in words; an unknown or missing exposure says the generic
+ * unknown word, never the raw code. Network exposure is topology configuration (rendered as a
+ * neutral Tag, not a warning health pill).
+ */
+export function networkExposureLabel(
+  words: { exposures: Readonly<Record<string, string>>; unknown: string },
+  exposure: string | null | undefined,
+): string {
+  if (exposure == null || !Object.hasOwn(words.exposures, exposure)) {
+    return words.unknown;
+  }
+  return words.exposures[exposure]!;
+}
+
+/**
+ * Compatibility wrapper returning the network exposure label with a non-alarming tone
+ * (`ok` for `public-direct`, `idle` for NAT and unknown modes — never `warn` for a valid NAT setup).
+ */
+export function networkExposureView(
+  words: { exposures: Readonly<Record<string, string>>; unknown: string },
+  exposure: string | null | undefined,
+): { label: string; tone: Tone } {
+  const label = networkExposureLabel(words, exposure);
+  if (exposure === "public-direct" && Object.hasOwn(words.exposures, exposure)) {
+    return { tone: "ok", label };
+  }
+  return { tone: "idle", label };
+}
+
 /** A server's hosting mode in words; a mode this console does not know says the generic word, never the raw code. */
 export function hostModeLabel(words: HostWords, mode: string): string {
   return Object.hasOwn(words.modes, mode) ? words.modes[mode]! : words.unknown;
