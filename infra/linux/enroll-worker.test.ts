@@ -225,6 +225,7 @@ describe("enroll-worker.sh live enrollment WireGuard MTU/port and payload render
             nodeId: "node_worker_nat_1",
             wireguardIp: "10.210.0.2",
             wireguardCidr: "10.210.0.0/24",
+            nodeRoles: ["edge", "worker"],
             wireguardListenPort: 51825,
             wireguardMtu: 1380,
             controlPlaneWireguardPublicKey: cpWg.publicKey,
@@ -276,6 +277,7 @@ describe("enroll-worker.sh live enrollment WireGuard MTU/port and payload render
 
       const nodeEnvPath = path.join(stateDir, "node.env");
       const nodeEnv = readFileSync(nodeEnvPath, "utf8");
+      expect(nodeEnv).toContain("HP_NODE_ROLES=edge,worker\n");
       expect(nodeEnv).toContain("HP_NETWORK_EXPOSURE=nat-port-forwarded\n");
       expect(nodeEnv).toContain("HP_WIREGUARD_PORT=51825\n");
       expect(nodeEnv).toContain("HP_WIREGUARD_MTU=1380\n");
@@ -350,6 +352,7 @@ describe("enroll-worker.sh live enrollment WireGuard MTU/port and payload render
       expect(receivedPayload?.publicIpv4).toBeUndefined();
 
       const nodeEnv = readFileSync(path.join(stateDir, "node.env"), "utf8");
+      expect(nodeEnv).toContain("HP_NODE_ROLES=\n");
       expect(nodeEnv).toContain("HP_NETWORK_EXPOSURE=nat-outbound\n");
       expect(nodeEnv).toContain("HP_WIREGUARD_PORT=51820\n");
       expect(nodeEnv).toContain("HP_WIREGUARD_MTU=1420\n");
@@ -468,6 +471,191 @@ describe("enroll-worker.sh live enrollment WireGuard MTU/port and payload render
       expect(wgConf).toContain("Endpoint = [2001:db8::1]:51820\n");
     } finally {
       await mock.close();
+    }
+  });
+
+  it("writes HP_NODE_ROLES=worker when Control Plane returns nodeRoles: ['worker']", async () => {
+    const stateDir = mkTmp();
+    const workerWg = generateWireguardKeypairBase64();
+    const cpWg = generateWireguardKeypairBase64();
+    const cpEd25519Pub = generateEd25519PublicKeyPem();
+
+    writeFileSync(path.join(stateDir, "wg.key"), `${workerWg.privateKey}\n`, { mode: 0o600 });
+    writeFileSync(path.join(stateDir, "wg.pub"), `${workerWg.publicKey}\n`, { mode: 0o644 });
+
+    const mock = await startMockControlPlane((_body, _req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: {
+            nodeId: "node_worker_only_1",
+            wireguardIp: "10.210.0.6",
+            wireguardCidr: "10.210.0.0/24",
+            nodeRoles: ["worker"],
+            controlPlaneWireguardPublicKey: cpWg.publicKey,
+            controlPlaneEd25519PublicKey: cpEd25519Pub,
+            controlPlaneKeyId: "cp-key-1",
+          },
+        }),
+      );
+    });
+
+    try {
+      const res = await runEnrollAsync(
+        [
+          "--control-plane-url",
+          mock.baseUrl,
+          "--token",
+          TOKEN,
+          "--hostname",
+          "worker-only-01.example.it",
+          "--ipv4",
+          "203.0.113.10",
+        ],
+        {
+          ...process.env,
+          HP_ENROLL_STATE_DIR: stateDir,
+        },
+      );
+
+      expect(res.status, res.stderr).toBe(0);
+      const nodeEnv = readFileSync(path.join(stateDir, "node.env"), "utf8");
+      expect(nodeEnv).toContain("HP_NODE_ROLES=worker\n");
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it("rejects invalid nodeRoles and refuses edge role on nat-outbound nodes", async () => {
+    const workerWg = generateWireguardKeypairBase64();
+    const cpWg = generateWireguardKeypairBase64();
+    const cpEd25519Pub = generateEd25519PublicKeyPem();
+
+    for (const tc of [
+      {
+        label: "invalid role",
+        nodeRoles: ["superadmin"],
+        ipv4: "203.0.113.10",
+        expectedErr: "Failed to parse Control Plane enrollment response",
+      },
+      {
+        label: "edge on nat-outbound",
+        nodeRoles: ["edge", "worker"],
+        ipv4: "172.16.20.115",
+        expectedErr: "NAT-outbound nodes cannot serve as public Edge nodes",
+      },
+    ]) {
+      const stateDir = mkTmp();
+      writeFileSync(path.join(stateDir, "wg.key"), `${workerWg.privateKey}\n`, { mode: 0o600 });
+      writeFileSync(path.join(stateDir, "wg.pub"), `${workerWg.publicKey}\n`, { mode: 0o644 });
+
+      const mock = await startMockControlPlane((_body, _req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              nodeId: "node_worker_reject",
+              wireguardIp: "10.210.0.7",
+              wireguardCidr: "10.210.0.0/24",
+              nodeRoles: tc.nodeRoles,
+              controlPlaneWireguardPublicKey: cpWg.publicKey,
+              controlPlaneEd25519PublicKey: cpEd25519Pub,
+              controlPlaneKeyId: "cp-key-1",
+            },
+          }),
+        );
+      });
+
+      try {
+        const res = await runEnrollAsync(
+          [
+            "--control-plane-url",
+            mock.baseUrl,
+            "--token",
+            TOKEN,
+            "--hostname",
+            "worker-reject.example.it",
+            "--ipv4",
+            tc.ipv4,
+          ],
+          {
+            ...process.env,
+            HP_ENROLL_STATE_DIR: stateDir,
+          },
+        );
+
+        expect(res.status, tc.label).toBe(1);
+        expect(res.stderr, tc.label).toContain(tc.expectedErr);
+        expect(existsSync(path.join(stateDir, "node.env")), tc.label).toBe(false);
+        expect(existsSync(path.join(stateDir, "wireguard-hp-wg0.conf")), tc.label).toBe(false);
+      } finally {
+        await mock.close();
+      }
+    }
+  });
+
+  it("rejects non-private or malformed wireguardIp and wireguardCidr returned by Control Plane", async () => {
+    const workerWg = generateWireguardKeypairBase64();
+    const cpWg = generateWireguardKeypairBase64();
+    const cpEd25519Pub = generateEd25519PublicKeyPem();
+
+    const cases = [
+      { label: "public wireguardIp", wireguardIp: "8.8.8.8", wireguardCidr: "10.210.0.0/24" },
+      { label: "loopback wireguardIp", wireguardIp: "127.0.0.1", wireguardCidr: "10.210.0.0/24" },
+      { label: "unspecified wireguardIp", wireguardIp: "0.0.0.0", wireguardCidr: "10.210.0.0/24" },
+      { label: "leading-zero wireguardIp", wireguardIp: "10.210.0.01", wireguardCidr: "10.210.0.0/24" },
+      { label: "out-of-range wireguardIp", wireguardIp: "10.210.0.256", wireguardCidr: "10.210.0.0/24" },
+      { label: "public wireguardCidr", wireguardIp: "10.210.0.8", wireguardCidr: "8.8.8.0/24" },
+      { label: "loopback wireguardCidr", wireguardIp: "10.210.0.8", wireguardCidr: "127.0.0.0/8" },
+      { label: "malformed wireguardCidr", wireguardIp: "10.210.0.8", wireguardCidr: "10.210.0.01/24" },
+    ];
+
+    for (const tc of cases) {
+      const stateDir = mkTmp();
+      writeFileSync(path.join(stateDir, "wg.key"), `${workerWg.privateKey}\n`, { mode: 0o600 });
+      writeFileSync(path.join(stateDir, "wg.pub"), `${workerWg.publicKey}\n`, { mode: 0o644 });
+
+      const mock = await startMockControlPlane((_body, _req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              nodeId: "node_worker_bad_wg_ip",
+              wireguardIp: tc.wireguardIp,
+              wireguardCidr: tc.wireguardCidr,
+              controlPlaneWireguardPublicKey: cpWg.publicKey,
+              controlPlaneEd25519PublicKey: cpEd25519Pub,
+              controlPlaneKeyId: "cp-key-1",
+            },
+          }),
+        );
+      });
+
+      try {
+        const res = await runEnrollAsync(
+          [
+            "--control-plane-url",
+            mock.baseUrl,
+            "--token",
+            TOKEN,
+            "--hostname",
+            "worker-bad-wg.example.it",
+            "--ipv4",
+            "203.0.113.10",
+          ],
+          {
+            ...process.env,
+            HP_ENROLL_STATE_DIR: stateDir,
+          },
+        );
+
+        expect(res.status, tc.label).toBe(1);
+        expect(res.stderr, tc.label).toContain("Failed to parse Control Plane enrollment response");
+        expect(existsSync(path.join(stateDir, "node.env")), tc.label).toBe(false);
+        expect(existsSync(path.join(stateDir, "wireguard-hp-wg0.conf")), tc.label).toBe(false);
+      } finally {
+        await mock.close();
+      }
     }
   });
 });

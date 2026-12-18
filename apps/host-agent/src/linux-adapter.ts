@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import os from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
@@ -53,6 +53,10 @@ import {
   DEDICATED_NFTABLES_RULESET_SHA256,
   HostPolicyDeniedError,
   INSTALLED_NFTABLES_RULESET_PATH,
+  PRODUCTION_DEDICATED_NFTABLES_RULESET_PATH,
+  REPO_DEDICATED_NFTABLES_RULESET_PATH,
+  WORKER_FIREWALL_TABLE_NAME,
+  buildEdgeWgAllowlistNftProgram,
   resolveDefaultNftablesRulesetPath,
   verifyStaticNftablesRuleset,
 } from "./nftables-baseline.js";
@@ -122,6 +126,49 @@ const SAFE_WG_IFACE_PATTERN = /^[a-zA-Z0-9_-]{1,15}$/;
 export const DECOMMISSION_UNIT_NAME = "hp-worker-decommission" as const;
 
 const NFT_LIST_FORM = ["-j", "list", "table", "inet", "hp_dedicated_filter"] as const;
+const NFT_WORKER_LIST_FORM = ["-j", "list", "table", "inet", WORKER_FIREWALL_TABLE_NAME] as const;
+const SAFE_TEMP_DIR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+function isTempProgramPath(filePath: string, prefix: string, fileName: string): boolean {
+  for (const tmpRoot of new Set([os.tmpdir(), "/tmp"])) {
+    const base = `${tmpRoot}/${prefix}`;
+    if (!filePath.startsWith(base)) {
+      continue;
+    }
+    const rest = filePath.slice(base.length);
+    const slashIndex = rest.indexOf("/");
+    if (slashIndex <= 0) {
+      continue;
+    }
+    const token = rest.slice(0, slashIndex);
+    const tail = rest.slice(slashIndex + 1);
+    if (tail === fileName && SAFE_TEMP_DIR_TOKEN_PATTERN.test(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllowedNftFilePath(filePath: string): boolean {
+  if (
+    !isAbsolute(filePath) ||
+    normalize(filePath) !== filePath ||
+    /[\r\n\0]/.test(filePath) ||
+    filePath.split("/").includes("..")
+  ) {
+    return false;
+  }
+  if (
+    filePath === PRODUCTION_DEDICATED_NFTABLES_RULESET_PATH ||
+    filePath === REPO_DEDICATED_NFTABLES_RULESET_PATH
+  ) {
+    return true;
+  }
+  return (
+    isTempProgramPath(filePath, "hp-nft-", "sets.nft") ||
+    isTempProgramPath(filePath, "hp-edge-wg-", "hp-edge-wg.nft")
+  );
+}
 const SYSTEMCTL_SERVICES_FORM: readonly string[] = [
   "show", "--timestamp=unix", "--property=Id,ActiveState,ActiveEnterTimestamp,NRestarts", "--",
   ...HOST_SERVICE_UNITS.map((u) => `${u}.service`),
@@ -136,9 +183,21 @@ const journalctlForm = (unit: string, lines: string): string[] => [
 ];
 const sameArgs = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** R198 2.1: systemctl, journalctl and apt-get run only with one of their fixed argument forms. */
+/** R198 2.1: nft, systemctl, journalctl, apt-get and wg run only with one of their fixed argument forms. */
 export function isClosedArgumentForm(binaryPath: AllowedLinuxBinary, args: readonly string[]): boolean {
   switch (binaryPath) {
+    case "/usr/sbin/nft":
+    case "/usr/bin/nft":
+      if (sameArgs(args, NFT_LIST_FORM) || sameArgs(args, NFT_WORKER_LIST_FORM)) {
+        return true;
+      }
+      if (args.length === 2 && args[0] === "-f") {
+        return isAllowedNftFilePath(args[1] ?? "");
+      }
+      if (args.length === 3 && args[0] === "-c" && args[1] === "-f") {
+        return isAllowedNftFilePath(args[2] ?? "");
+      }
+      return false;
     case "/usr/bin/systemctl":
       return (
         sameArgs(args, SYSTEMCTL_SERVICES_FORM) ||
@@ -381,6 +440,7 @@ export interface LinuxSystemHostAdapterOptions {
   readonly unattendedUpgradePath?: string;
   readonly wgPrivateKeyPath?: string;
   readonly wgRuntimeDir?: string;
+  readonly edgeWgTempRoot?: string;
   readonly workerModeMarkerPath?: string;
   readonly decommissionUnitPath?: string;
   readonly decommissionTriggerPath?: string;
@@ -414,6 +474,7 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
   private readonly unattendedUpgradePath: string;
   private readonly wgPrivateKeyPath: string;
   private readonly wgRuntimeDir: string;
+  private readonly edgeWgTempRoot: string | undefined;
   private readonly workerModeMarkerPath: string;
   private readonly decommissionUnitPath: string;
   private readonly decommissionTriggerPath: string;
@@ -458,6 +519,7 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
     this.unattendedUpgradePath = options?.unattendedUpgradePath ?? "/usr/bin/unattended-upgrade";
     this.wgPrivateKeyPath = options?.wgPrivateKeyPath ?? "/etc/hosting-panel/wg.key";
     this.wgRuntimeDir = options?.wgRuntimeDir ?? "/run/hosting-panel";
+    this.edgeWgTempRoot = options?.edgeWgTempRoot;
     this.workerModeMarkerPath = options?.workerModeMarkerPath ?? "/etc/hosting-panel/worker-mode";
     this.decommissionUnitPath =
       options?.decommissionUnitPath ?? "/etc/systemd/system/hp-worker-decommission.path";
@@ -1155,9 +1217,64 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
     }
   }
 
+  private async reconcileEdgeWgFirewall(
+    edgeWgProgram: string,
+  ): Promise<
+    | { readonly status: "applied" | "skipped_no_worker_table" }
+    | { readonly status: "failed"; readonly message: string }
+  > {
+    const nftBinary = await this.resolveNftBinaryPath();
+    try {
+      await this.execFileRunner(nftBinary, NFT_WORKER_LIST_FORM);
+    } catch (err) {
+      if (err instanceof HostPolicyDeniedError) {
+        throw err;
+      }
+      if (/No such file or directory/.test(String((err as { stderr?: unknown }).stderr ?? ""))) {
+        return { status: "skipped_no_worker_table" };
+      }
+      return {
+        status: "failed",
+        message: isMissingCapNetAdminError(err)
+          ? "CAP_NET_ADMIN capability is required to inspect worker firewall table."
+          : "Failed to inspect worker firewall table for Edge WireGuard allowlist.",
+      };
+    }
+
+    // Use a private 0700 temp directory per apply (matching replaceFirewallSets) to avoid predictable paths.
+    let programDir: string | null = null;
+    try {
+      programDir = await mkdtemp(join(this.edgeWgTempRoot ?? os.tmpdir(), "hp-edge-wg-"));
+      const programPath = join(programDir, "hp-edge-wg.nft");
+      await writeFile(programPath, edgeWgProgram, { mode: 0o600, flag: "wx" });
+      await this.execFileRunner(nftBinary, ["-c", "-f", programPath]);
+      await this.execFileRunner(nftBinary, ["-f", programPath]);
+      return { status: "applied" };
+    } catch (err) {
+      if (err instanceof HostPolicyDeniedError) {
+        throw err;
+      }
+      return {
+        status: "failed",
+        message: isMissingCapNetAdminError(err)
+          ? "CAP_NET_ADMIN capability is required to reconcile Edge WireGuard firewall allowlist."
+          : "Failed to reconcile Edge WireGuard firewall allowlist.",
+      };
+    } finally {
+      if (programDir !== null) {
+        await rm(programDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+
   public async reconcileWireguardMesh(
     request: WireguardReconcileIpcRequest,
   ): Promise<WireguardReconcileIpcResult> {
+    // Fail fast on non-private/malformed Edge WireGuard IPs with coded VALIDATION_ERROR before any I/O.
+    const edgeWgProgram =
+      request.edgeUpstreamAllowedIps !== undefined
+        ? buildEdgeWgAllowlistNftProgram(request.edgeUpstreamAllowedIps)
+        : null;
     const parsed = WireguardReconcileIpcRequestSchema.parse(request);
     return this.runSerializedWireguardReconcile(parsed.interfaceName, async () => {
       const probe = await probeWireguardInterface(parsed.interfaceName, this.execFileRunner);
@@ -1245,6 +1362,21 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
 
       const afterProbe = await probeWireguardInterface(parsed.interfaceName, this.execFileRunner);
       const activePeerCount = afterProbe.peers.filter((p) => p.latestHandshakeEpoch > 0).length;
+      let edgeFirewallStatus: "applied" | "skipped_no_worker_table" | undefined;
+      if (edgeWgProgram !== null) {
+        const fwResult = await this.reconcileEdgeWgFirewall(edgeWgProgram);
+        if (fwResult.status === "failed") {
+          return WireguardReconcileIpcResultSchema.parse({
+            interfaceName: parsed.interfaceName,
+            applied: false,
+            peerCount: parsed.peers.length,
+            activePeerCount,
+            status: "failed",
+            message: fwResult.message,
+          });
+        }
+        edgeFirewallStatus = fwResult.status;
+      }
       return WireguardReconcileIpcResultSchema.parse({
         interfaceName: parsed.interfaceName,
         applied: true,
@@ -1252,6 +1384,7 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
         activePeerCount,
         status: "applied",
         message: `Applied WireGuard peer and ListenPort config live via wg syncconf (interface Address and MTU changes require wg-quick@${parsed.interfaceName} reload).`,
+        ...(edgeFirewallStatus !== undefined ? { edgeFirewallStatus } : {}),
       });
     });
   }

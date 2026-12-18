@@ -310,16 +310,135 @@ describe("bootstrap-worker.sh (ADR-0054)", () => {
       { encoding: "utf8" },
     );
     expect(nftDefault.status, nftDefault.stderr).toBe(0);
-    expect(nftDefault.stdout).toContain("udp dport 51820 ct state new accept");
+    expect(nftDefault.stdout).toContain("set edge_wg_v4 { type ipv4_addr; }");
+    expect(nftDefault.stdout).toContain('iif "lo" accept');
+    expect(nftDefault.stdout).toContain(
+      'iifname "hp-wg0" ip saddr @edge_wg_v4 tcp dport 18000-27999 ct state new accept',
+    );
+    expect(nftDefault.stdout).not.toContain('iifname "hp-wg0" accept');
+    expect(nftDefault.stdout).not.toContain('iifname "br-*" tcp dport 18000-27999 ct state new accept');
+    expect(nftDefault.stdout).toContain("udp dport 51820 accept");
+    expect(nftDefault.stdout).not.toContain("tcp dport { 80, 443 }");
+    expect(nftDefault.stdout).not.toContain('oifname { "docker0", "br-*" }');
+    expect(nftDefault.stdout).toContain(
+      'iifname "hp-wg0" oifname "docker0" ct state established,related accept',
+    );
+    expect(nftDefault.stdout).toContain(
+      'iifname "hp-wg0" oifname "br-*" ct state established,related accept',
+    );
+    expect(nftDefault.stdout).toContain(
+      'iifname "hp-wg0" oifname "docker0" ip saddr @edge_wg_v4 ct state new accept',
+    );
+    expect(nftDefault.stdout).toContain(
+      'iifname "hp-wg0" oifname "br-*" ip saddr @edge_wg_v4 ct state new accept',
+    );
+    expect(nftDefault.stdout).toContain('iifname "hp-wg0" oifname "docker0" drop');
+    expect(nftDefault.stdout).toContain('iifname "hp-wg0" oifname "br-*" drop');
 
     const nftCustom = spawnSync(
       "bash",
-      ["-euo", "pipefail", "-c", `${renderFn}\nrender_worker_nftables "22, 2222" "1" "51825"`],
+      ["-euo", "pipefail", "-c", `${renderFn}\nrender_worker_nftables "22, 2222" "1" "51825" "public-direct"`],
       { encoding: "utf8" },
     );
     expect(nftCustom.status, nftCustom.stderr).toBe(0);
-    expect(nftCustom.stdout).toContain("udp dport 51825 ct state new accept");
+    expect(nftCustom.stdout).toContain("udp dport 51825 accept");
+    expect(nftCustom.stdout).toContain('iifname "br-*" tcp dport 18000-27999 ct state new accept');
     expect(nftCustom.stdout).toContain("tcp dport { 80, 443 } ct state new accept");
+
+    const nftNatOutbound = spawnSync(
+      "bash",
+      ["-euo", "pipefail", "-c", `${renderFn}\nrender_worker_nftables "22" "0" "51825" "nat-outbound"`],
+      { encoding: "utf8" },
+    );
+    expect(nftNatOutbound.status, nftNatOutbound.stderr).toBe(0);
+    expect(nftNatOutbound.stdout).not.toContain("udp dport 51825");
+    expect(nftNatOutbound.stdout).not.toContain("udp dport 51820");
+    expect(nftNatOutbound.stdout).not.toContain('iifname "br-*" tcp dport 18000-27999 ct state new accept');
+    expect(nftNatOutbound.stdout).not.toContain("tcp dport { 80, 443 }");
+    expect(nftNatOutbound.stdout).toContain("set edge_wg_v4 { type ipv4_addr; }");
+  });
+
+  it("refuses edge role with nat-outbound and emits scoped nftables in --dry-run", () => {
+    const tmp = mkTmp();
+    const osRelease = path.join(tmp, "os-release");
+    writeFileSync(
+      osRelease,
+      'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\n',
+      "utf8",
+    );
+    const runDry = (extra: string[]) =>
+      spawnSync(
+        "bash",
+        [
+          BOOTSTRAP_WORKER,
+          "--control-plane-url",
+          "https://cp.example.it",
+          "--token",
+          token,
+          ...extra,
+          "--dry-run",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HP_OS_RELEASE_FILE: osRelease,
+            HP_SSHD_PORTS: "22",
+          },
+        },
+      );
+
+    const refused = runDry(["--roles", "edge", "--network-exposure", "nat-outbound"]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("NAT-outbound nodes cannot serve as public Edge nodes");
+
+    const refusedMulti = runDry(["--roles", "worker,edge", "--network-exposure", "nat-outbound"]);
+    expect(refusedMulti.status).toBe(2);
+    expect(refusedMulti.stderr).toContain("NAT-outbound nodes cannot serve as public Edge nodes");
+
+    const natWorker = runDry([
+      "--roles",
+      "worker",
+      "--network-exposure",
+      "nat-outbound",
+      "--wg-port",
+      "51825",
+    ]);
+    expect(natWorker.status, natWorker.stderr).toBe(0);
+    expect(natWorker.stdout).toContain("set edge_wg_v4");
+    expect(natWorker.stdout).toContain(
+      'iifname "hp-wg0" ip saddr @edge_wg_v4 tcp dport 18000-27999',
+    );
+    expect(natWorker.stdout).not.toContain('oifname { "docker0", "br-*" }');
+    expect(natWorker.stdout).toContain(
+      'iifname "hp-wg0" oifname "docker0" ip saddr @edge_wg_v4 ct state new accept',
+    );
+    expect(natWorker.stdout).toContain(
+      'iifname "hp-wg0" oifname "br-*" ip saddr @edge_wg_v4 ct state new accept',
+    );
+    expect(natWorker.stdout).not.toContain('iifname "hp-wg0" accept');
+    expect(natWorker.stdout).not.toContain('iifname "br-*" tcp dport 18000-27999 ct state new accept');
+    expect(natWorker.stdout).not.toContain("udp dport 51825");
+    expect(natWorker.stdout).not.toContain("udp dport 51820");
+    expect(natWorker.stdout).not.toContain("tcp dport { 80, 443 }");
+
+    const publicEdge = runDry(["--roles", "edge,worker", "--network-exposure", "public-direct"]);
+    expect(publicEdge.status, publicEdge.stderr).toBe(0);
+    expect(publicEdge.stdout).toContain('iifname "br-*" tcp dport 18000-27999 ct state new accept');
+    expect(publicEdge.stdout).toContain("tcp dport { 80, 443 } ct state new accept");
+    expect(publicEdge.stdout).toContain("udp dport 51820 accept");
+    expect(publicEdge.stdout).not.toContain('iifname "hp-wg0" accept');
+
+    const publicWorker = runDry(["--roles", "worker", "--network-exposure", "public-direct"]);
+    expect(publicWorker.status, publicWorker.stderr).toBe(0);
+    expect(publicWorker.stdout).not.toContain('iifname "br-*" tcp dport 18000-27999 ct state new accept');
+    expect(publicWorker.stdout).not.toContain("tcp dport { 80, 443 }");
+    expect(publicWorker.stdout).toContain("udp dport 51820 accept");
+
+    const scriptText = readFileSync(BOOTSTRAP_WORKER, "utf8");
+    expect(scriptText).toContain('HP_WIREGUARD_PORT=');
+    expect(scriptText).toContain('HP_NETWORK_EXPOSURE=');
+    expect(scriptText).toContain('HP_NODE_ROLES=');
   });
 
   it("rejects invalid --wg-port, --network-exposure, and private --public-ipv4 with exit 2", () => {
@@ -434,6 +553,105 @@ describe("hp-decommission-worker and worker decommission systemd units (FEAT-72)
     }
     expect(res.stdout).toContain(`Would remove ${path.join(wgDir, "hp-wg0.conf")}`);
     expect(existsSync(path.join(wgDir, "hp-wg0.conf"))).toBe(true);
+    expect(res.stdout).toContain("Would delete nftables table inet hp_worker_filter (if present)");
+  });
+
+  it("removes hosting-panel-worker.nft, its include line in nftables.conf, and deletes inet hp_worker_filter", () => {
+    const tmp = mkTmp();
+    const stateDir = path.join(tmp, "state");
+    const wgDir = path.join(tmp, "wg");
+    const nftDir = path.join(tmp, "nftables.d");
+    const nftWorkerFile = path.join(nftDir, "hosting-panel-worker.nft");
+    const nftConfFile = path.join(tmp, "nftables.conf");
+    const fakeBin = path.join(tmp, "bin");
+    const nftLog = path.join(tmp, "nft.log");
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(wgDir, { recursive: true });
+    mkdirSync(nftDir, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+
+    writeFileSync(path.join(stateDir, "worker-mode"), "roles=worker\n", "utf8");
+    writeFileSync(nftWorkerFile, "table inet hp_worker_filter {}\n", "utf8");
+    writeFileSync(
+      nftConfFile,
+      `#!/usr/sbin/nft -f\nflush ruleset\ninclude "${nftWorkerFile}"\ninclude "/etc/nftables.d/keep.nft"\n`,
+      { mode: 0o644 },
+    );
+    writeFileSync(
+      path.join(fakeBin, "systemctl"),
+      "#!/usr/bin/env bash\nexit 0\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      path.join(fakeBin, "nft"),
+      `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${nftLog}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+
+    const dry = spawnSync("bash", [DECOMMISSION_WORKER, "--dry-run"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        HP_STATE_DIR: stateDir,
+        HP_WG_DIR: wgDir,
+        HP_NFT_WORKER_FILE: nftWorkerFile,
+        HP_NFT_CONF_FILE: nftConfFile,
+        HP_DECOMMISSION_DELAY_SEC: "0",
+      },
+    });
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(`Would remove ${nftWorkerFile}`);
+    expect(dry.stdout).toContain(`Would remove include "${nftWorkerFile}" from ${nftConfFile}`);
+    expect(existsSync(nftWorkerFile)).toBe(true);
+    expect(readFileSync(nftConfFile, "utf8")).toContain(`include "${nftWorkerFile}"`);
+    expect(existsSync(nftLog)).toBe(false);
+
+    const live = spawnSync("bash", [DECOMMISSION_WORKER], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        HP_STATE_DIR: stateDir,
+        HP_WG_DIR: wgDir,
+        HP_NFT_WORKER_FILE: nftWorkerFile,
+        HP_NFT_CONF_FILE: nftConfFile,
+        HP_DECOMMISSION_DELAY_SEC: "0",
+      },
+    });
+    expect(live.status, live.stderr).toBe(0);
+    expect(existsSync(nftWorkerFile)).toBe(false);
+    expect(readFileSync(nftConfFile, "utf8")).toBe(
+      '#!/usr/sbin/nft -f\nflush ruleset\ninclude "/etc/nftables.d/keep.nft"\n',
+    );
+    expect(statSync(nftConfFile).mode & 0o777).toBe(0o644);
+    expect(readFileSync(nftLog, "utf8").trim().split("\n")).toEqual([
+      "list table inet hp_worker_filter",
+      "delete table inet hp_worker_filter",
+    ]);
+
+    // Missing table / failing nft must never fail decommission.
+    writeFileSync(path.join(stateDir, "worker-mode"), "roles=worker\n", "utf8");
+    writeFileSync(nftConfFile, `include "${nftWorkerFile}"\n`, { mode: 0o644 });
+    writeFileSync(
+      path.join(fakeBin, "nft"),
+      "#!/usr/bin/env bash\nexit 1\n",
+      { mode: 0o755 },
+    );
+    const noTable = spawnSync("bash", [DECOMMISSION_WORKER], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        HP_STATE_DIR: stateDir,
+        HP_WG_DIR: wgDir,
+        HP_NFT_WORKER_FILE: nftWorkerFile,
+        HP_NFT_CONF_FILE: nftConfFile,
+        HP_DECOMMISSION_DELAY_SEC: "0",
+      },
+    });
+    expect(noTable.status, noTable.stderr).toBe(0);
+    expect(readFileSync(nftConfFile, "utf8")).toBe("");
   });
 
   it("stops/disables worker services and removes only worker credential files while preserving unrelated files", () => {
@@ -527,6 +745,7 @@ describe("hp-decommission-worker and worker decommission systemd units (FEAT-72)
     expect(src).toContain("set -euo pipefail\numask 077\n");
     expect(src).toContain('if [[ "${EUID}" -eq 0 ]]; then');
     expect(src).toContain("for _override in HP_STATE_DIR HP_WG_DIR HP_DECOMMISSION_DELAY_SEC; do");
+    expect(src).toContain("for _override in HP_NFT_WORKER_FILE HP_NFT_CONF_FILE; do");
     expect(src).toContain('PATH="/usr/sbin:/usr/bin:/sbin:/bin"');
     expect(src).toContain('SYSTEMCTL_BIN="/usr/bin/systemctl"');
     expect(src).toMatch(/Security refusal:[\s\S]*exit 2/);

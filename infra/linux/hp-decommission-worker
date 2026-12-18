@@ -21,6 +21,8 @@ services and removing only worker enrollment & WireGuard identity files.
 Environment overrides (non-root test mode only; refused when EUID=0):
   HP_STATE_DIR               State directory (default: /etc/hosting-panel)
   HP_WG_DIR                  WireGuard config directory (default: /etc/wireguard)
+  HP_NFT_WORKER_FILE         Worker nftables ruleset file (default: /etc/nftables.d/hosting-panel-worker.nft)
+  HP_NFT_CONF_FILE           nftables include config file (default: /etc/nftables.conf)
   HP_DECOMMISSION_DELAY_SEC  Delay in seconds before stopping services (default: 2)
 EOF
 }
@@ -49,11 +51,21 @@ if [[ "${EUID}" -eq 0 ]]; then
       exit 2
     fi
   done
+  for _override in HP_NFT_WORKER_FILE HP_NFT_CONF_FILE; do
+    if [[ -n "${!_override:-}" ]]; then
+      printf '[ERROR] Security refusal: %s is a test override and is forbidden when running as root\n' "${_override}" >&2
+      exit 2
+    fi
+  done
   PATH="/usr/sbin:/usr/bin:/sbin:/bin"
   export PATH
   SYSTEMCTL_BIN="/usr/bin/systemctl"
   if [[ ! -x "${SYSTEMCTL_BIN}" ]]; then
     SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
+  fi
+  NFT_BIN="/usr/sbin/nft"
+  if [[ ! -x "${NFT_BIN}" ]]; then
+    NFT_BIN="$(command -v nft 2>/dev/null || true)"
   fi
 else
   if (( DRY_RUN == 0 )) && [[ -z "${HP_STATE_DIR:-}" ]]; then
@@ -61,10 +73,14 @@ else
     exit 1
   fi
   SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
+  NFT_BIN="$(command -v nft 2>/dev/null || true)"
 fi
 
 STATE_DIR="${HP_STATE_DIR:-/etc/hosting-panel}"
 WG_DIR="${HP_WG_DIR:-/etc/wireguard}"
+NFT_WORKER_FILE="${HP_NFT_WORKER_FILE:-/etc/nftables.d/hosting-panel-worker.nft}"
+NFT_CONF_FILE="${HP_NFT_CONF_FILE:-/etc/nftables.conf}"
+NFT_INCLUDE_LINE="include \"${NFT_WORKER_FILE}\""
 DELAY_SEC="${HP_DECOMMISSION_DELAY_SEC:-2}"
 
 if [[ ! "${DELAY_SEC}" =~ ^[0-9]+$ ]]; then
@@ -123,6 +139,37 @@ for file in "${CREDENTIAL_FILES[@]}"; do
     fi
   fi
 done
+
+if (( DRY_RUN )); then
+  printf '[DRY-RUN] Would remove %s\n' "${NFT_WORKER_FILE}"
+  if [[ -f "${NFT_CONF_FILE}" ]] && grep -qxF "${NFT_INCLUDE_LINE}" "${NFT_CONF_FILE}"; then
+    printf '[DRY-RUN] Would remove %s from %s\n' "${NFT_INCLUDE_LINE}" "${NFT_CONF_FILE}"
+  fi
+  printf '[DRY-RUN] Would delete nftables table inet hp_worker_filter (if present)\n'
+else
+  if [[ -e "${NFT_WORKER_FILE}" || -L "${NFT_WORKER_FILE}" ]]; then
+    rm -f -- "${NFT_WORKER_FILE}"
+    printf '[INFO] Removed %s\n' "${NFT_WORKER_FILE}"
+  fi
+  if [[ -f "${NFT_CONF_FILE}" ]] && grep -qxF "${NFT_INCLUDE_LINE}" "${NFT_CONF_FILE}"; then
+    nft_conf_tmp="$(mktemp "${NFT_CONF_FILE}.hp-tmp.XXXXXX")"
+    grep_rc=0
+    grep -vxF "${NFT_INCLUDE_LINE}" "${NFT_CONF_FILE}" > "${nft_conf_tmp}" || grep_rc=$?
+    if (( grep_rc <= 1 )); then
+      chmod --reference="${NFT_CONF_FILE}" "${nft_conf_tmp}" 2>/dev/null || chmod 0644 "${nft_conf_tmp}"
+      mv -f -- "${nft_conf_tmp}" "${NFT_CONF_FILE}"
+      printf '[INFO] Removed %s from %s\n' "${NFT_INCLUDE_LINE}" "${NFT_CONF_FILE}"
+    else
+      rm -f -- "${nft_conf_tmp}"
+      printf '[ERROR] Failed to update %s while removing worker nftables include\n' "${NFT_CONF_FILE}" >&2
+      exit 1
+    fi
+  fi
+  if [[ -n "${NFT_BIN}" ]] && "${NFT_BIN}" list table inet hp_worker_filter >/dev/null 2>&1; then
+    "${NFT_BIN}" delete table inet hp_worker_filter >/dev/null 2>&1 || true
+    printf '[INFO] Deleted nftables table inet hp_worker_filter\n'
+  fi
+fi
 
 if (( DRY_RUN )); then
   printf '[DRY-RUN] Worker decommission dry run complete: no files or services were modified.\n'
