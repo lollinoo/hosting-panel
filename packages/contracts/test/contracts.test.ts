@@ -103,6 +103,8 @@ import {
   SITE_DATABASE_CUSTOM_NAME_PATTERN,
   siteDatabasePrefix,
   resolveWordpressRuntime,
+  CreateManagedSiteInputSchema,
+  AdminCreateSiteInputSchema,
   SiteSummaryDtoSchema,
   ManagedSiteDtoSchema,
   AdminSiteDtoSchema,
@@ -1425,6 +1427,164 @@ describe("@hosting-panel/contracts — the site DTOs carry the site type", () =>
     expect(SiteDetailDtoSchema.parse({ ...detail, phpVersions: ["8.5"] }).phpVersions).toEqual(["8.5"]);
     // The list row and the summary have no such field: a list does not read one template version per row.
     expect(Object.keys(SiteSummaryDtoSchema.shape)).not.toContain("phpVersions");
+  });
+
+  it("carries optional infrastructure placement metadata on AdminSiteDto only, never on tenant-facing site DTOs", () => {
+    const legacyManaged = { ...site, primaryDomain: "shop.example.test" };
+    const legacyAdmin = { ...legacyManaged, owner: null, template: null };
+    const legacyDetail = {
+      ...site,
+      services: [],
+      domains: [],
+      driftSummary: { totalServices: 0, inSyncCount: 0, driftedCount: 0, unknownCount: 0, overallDriftStatus: "in_sync" },
+    };
+
+    const placementKeys = ["hostId", "hostHostname", "nodePoolId", "faultDomainName"] as const;
+    const placement = {
+      hostId: "host_worker_1",
+      hostHostname: "worker-01.example.test",
+      nodePoolId: "pool_eu_1",
+      faultDomainName: "eu-central-1a",
+    };
+    const nullablePlacement = {
+      hostId: "host_worker_1",
+      hostHostname: "worker-01.example.test",
+      nodePoolId: null,
+      faultDomainName: null,
+    };
+
+    // Legacy AdminSiteDto payloads without placement fields remain valid and omit those keys.
+    const parsedLegacyAdmin = AdminSiteDtoSchema.parse(legacyAdmin);
+    for (const key of placementKeys) {
+      expect(parsedLegacyAdmin).not.toHaveProperty(key);
+    }
+
+    // AdminSiteDto accepts populated and nullable placement metadata.
+    const withPlacement = AdminSiteDtoSchema.parse({ ...legacyAdmin, ...placement });
+    expect(withPlacement.hostId).toBe(placement.hostId);
+    expect(withPlacement.hostHostname).toBe(placement.hostHostname);
+    expect(withPlacement.nodePoolId).toBe(placement.nodePoolId);
+    expect(withPlacement.faultDomainName).toBe(placement.faultDomainName);
+    expect(findForbiddenPublicDtoKeys(withPlacement)).toEqual([]);
+
+    const withNulls = AdminSiteDtoSchema.parse({ ...legacyAdmin, ...nullablePlacement });
+    expect(withNulls.nodePoolId).toBeNull();
+    expect(withNulls.faultDomainName).toBeNull();
+
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, hostId: "" }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, hostId: null }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, hostId: "h".repeat(129) }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, hostHostname: "" }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, hostHostname: null }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, nodePoolId: "" }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, nodePoolId: "p".repeat(129) }).success).toBe(false);
+    expect(AdminSiteDtoSchema.safeParse({ ...legacyAdmin, faultDomainName: "" }).success).toBe(false);
+
+    // Tenant-facing site DTOs must not expose infrastructure host placement fields.
+    for (const [schema, payload] of [
+      [SiteSummaryDtoSchema, site],
+      [ManagedSiteDtoSchema, legacyManaged],
+      [SiteDetailDtoSchema, legacyDetail],
+    ] as const) {
+      for (const key of placementKeys) {
+        expect(Object.keys(schema.shape)).not.toContain(key);
+      }
+      const parsed = schema.parse({ ...payload, ...placement });
+      for (const key of placementKeys) {
+        expect(parsed).not.toHaveProperty(key);
+      }
+      expect(schema.strict().safeParse({ ...payload, ...placement }).success).toBe(false);
+    }
+  });
+});
+
+describe("@hosting-panel/contracts — multi-node site creation placement inputs", () => {
+  const baseCreateInput = {
+    name: "Shop",
+    domain: "shop.example.test",
+    title: "Shop",
+    adminUser: "owner",
+    adminEmail: "owner@shop.example.test",
+    adminPassword: "correct-horse-battery",
+  };
+
+  it("accepts neither, hostId only, or nodePoolId only on CreateManagedSiteInputSchema and AdminCreateSiteInputSchema", () => {
+    const customerDefault = CreateManagedSiteInputSchema.parse(baseCreateInput);
+    expect(customerDefault.hostId).toBeUndefined();
+    expect(customerDefault.nodePoolId).toBeUndefined();
+
+    const customerHost = CreateManagedSiteInputSchema.parse({ ...baseCreateInput, hostId: "host_worker_1" });
+    expect(customerHost.hostId).toBe("host_worker_1");
+    expect(customerHost.nodePoolId).toBeUndefined();
+
+    const customerPool = CreateManagedSiteInputSchema.parse({ ...baseCreateInput, nodePoolId: "pool_eu_1" });
+    expect(customerPool.hostId).toBeUndefined();
+    expect(customerPool.nodePoolId).toBe("pool_eu_1");
+
+    const adminDefault = AdminCreateSiteInputSchema.parse({ ...baseCreateInput, ownerOrganizationId: null });
+    expect(adminDefault.hostId).toBeUndefined();
+    expect(adminDefault.nodePoolId).toBeUndefined();
+
+    const adminHost = AdminCreateSiteInputSchema.parse({
+      ...baseCreateInput,
+      ownerOrganizationId: "org_1",
+      hostId: "host_worker_1",
+    });
+    expect(adminHost.hostId).toBe("host_worker_1");
+    expect(adminHost.nodePoolId).toBeUndefined();
+
+    const adminPool = AdminCreateSiteInputSchema.parse({
+      ...baseCreateInput,
+      ownerOrganizationId: null,
+      nodePoolId: "pool_eu_1",
+    });
+    expect(adminPool.hostId).toBeUndefined();
+    expect(adminPool.nodePoolId).toBe("pool_eu_1");
+  });
+
+  it("rejects specifying both hostId and nodePoolId with placement_conflict reason on both schemas", () => {
+    for (const result of [
+      CreateManagedSiteInputSchema.safeParse({
+        ...baseCreateInput,
+        hostId: "host_worker_1",
+        nodePoolId: "pool_eu_1",
+      }),
+      AdminCreateSiteInputSchema.safeParse({
+        ...baseCreateInput,
+        ownerOrganizationId: "org_1",
+        hostId: "host_worker_1",
+        nodePoolId: "pool_eu_1",
+      }),
+    ]) {
+      expect(result.success).toBe(false);
+      if (result.success) continue;
+      expect(result.error.issues).toHaveLength(1);
+      const issue = result.error.issues[0];
+      expect(issue?.code).toBe("custom");
+      expect(issue?.path).toEqual(["hostId"]);
+      expect(issue?.message).toBe("Choose either a specific server or a node pool, not both.");
+      expect((issue as { readonly params?: { readonly reason?: unknown } }).params?.reason).toBe(
+        "placement_conflict",
+      );
+    }
+
+    for (const bad of ["", "x".repeat(129), null]) {
+      expect(CreateManagedSiteInputSchema.safeParse({ ...baseCreateInput, hostId: bad }).success).toBe(false);
+      expect(CreateManagedSiteInputSchema.safeParse({ ...baseCreateInput, nodePoolId: bad }).success).toBe(false);
+    }
+  });
+
+  it("preserves .shape field access on CreateManagedSiteInputSchema and AdminCreateSiteInputSchema after superRefine", () => {
+    expect(CreateManagedSiteInputSchema.shape.name.safeParse("My Site").success).toBe(true);
+    expect(CreateManagedSiteInputSchema.shape.name.safeParse("   ").success).toBe(false);
+    expect(CreateManagedSiteInputSchema.shape.title.safeParse("My Site").success).toBe(true);
+    expect(CreateManagedSiteInputSchema.shape.adminUser.safeParse("owner").success).toBe(true);
+    expect(CreateManagedSiteInputSchema.shape.adminEmail.safeParse("owner@example.test").success).toBe(true);
+    expect(CreateManagedSiteInputSchema.shape.adminPassword.safeParse("correct-horse-battery").success).toBe(true);
+    expect(CreateManagedSiteInputSchema.shape.hostId.safeParse("host_worker_1").success).toBe(true);
+    expect(CreateManagedSiteInputSchema.shape.nodePoolId.safeParse("pool_eu_1").success).toBe(true);
+    expect(AdminCreateSiteInputSchema.shape.name.safeParse("My Site").success).toBe(true);
+    expect(AdminCreateSiteInputSchema.shape.ownerOrganizationId.safeParse(null).success).toBe(true);
   });
 });
 

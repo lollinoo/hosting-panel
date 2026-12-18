@@ -2595,6 +2595,10 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: >-
+            Missing permission, suspended organization, or unauthorized/ineligible placement target
+            (`HOST_POLICY_DENIED`, including `details[0].reason: placement_not_allowed`, `host_not_ready`,
+            `host_not_enrolled`, `host_not_worker`, `pool_not_active`, or `pool_no_eligible_hosts`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2606,7 +2610,12 @@ paths:
             Conflict, or the customer's site limit is reached (`QUOTA_EXCEEDED`,
             `details[0].reason: site_limit_reached`), or `domain` is still in the published routes of a site it was
             removed from (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route file without it
-            is published, in a few minutes or after the site's next successful address change)
+            is published, in a few minutes or after the site's next successful address change), or the target host/pool
+            cannot admit the organization (`DEDICATED_HOST_OCCUPIED` / `SHARED_MODE_GATED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The selected remote server is currently unreachable (`NODE_TUNNEL_OFFLINE`, retryable)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/managed-sites/{siteId}:
@@ -4963,6 +4972,10 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: >-
+            Requires server administrator privileges, or the selected server/pool is ineligible for placement
+            (`HOST_POLICY_DENIED`, including `host_not_ready`, `host_not_enrolled`, `host_not_worker`,
+            `pool_not_active`, or `pool_no_eligible_hosts`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -4974,10 +4987,39 @@ paths:
             Conflict, or the owner's site limit is reached (`QUOTA_EXCEEDED`,
             `details[0].reason: site_limit_reached`); a site held by platform-ops is never limited; `domain` is a
             name an address removed from a site still has in the site's published routes (`DOMAIN_CONFLICT`,
-            `details[0].reason: domain_held`; it is free once a route file without it is published)
+            `details[0].reason: domain_held`; it is free once a route file without it is published); or placement is
+            refused because a dedicated host/pool is occupied (`DEDICATED_HOST_OCCUPIED`) or a shared pool host fails
+            readiness gates (`SHARED_MODE_GATED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The selected remote server is currently unreachable (`NODE_TUNNEL_OFFLINE`, retryable)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}:
+    get:
+      tags: [Admin Sites]
+      operationId: adminGetSite
+      summary: Retrieve one managed site with owner and host placement metadata (server administrator only)
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+      responses:
+        "200":
+          description: Managed site with admin metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminSiteDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [Admin Sites]
       operationId: adminDeleteSite
@@ -14838,6 +14880,26 @@ paths:
                   type: string
                 name:
                   type: string
+            hostId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: ID of the server hosting the site.
+            hostHostname:
+              type: string
+              minLength: 1
+              description: Hostname of the server hosting the site.
+            nodePoolId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              nullable: true
+              description: ID of the node pool containing the hosting server, or null when the server is not in a pool.
+            faultDomainName:
+              type: string
+              minLength: 1
+              nullable: true
+              description: Fault domain name of the hosting server, or null when unset.
 
     AdminSitesListDto:
       type: object
@@ -16889,6 +16951,22 @@ paths:
             `details[0].reason: unsafe_value`; nothing is stored.
           items:
             $ref: "#/components/schemas/SiteTemplateParameterEntry"
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target server ID for explicit site placement. Mutually exclusive with `nodePoolId`; supplying
+            both is rejected with `VALIDATION_ERROR` (`details[0].field: hostId`,
+            `details[0].reason: placement_conflict`).
+        nodePoolId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Optional target node pool ID for pool-based site placement. Mutually exclusive with `hostId`; supplying
+            both is rejected with `VALIDATION_ERROR` (`details[0].field: hostId`,
+            `details[0].reason: placement_conflict`).
         title:
           type: string
           maxLength: 120
