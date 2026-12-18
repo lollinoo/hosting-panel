@@ -8,6 +8,7 @@ import {
   RestartInputSchema,
   SetDomainChallengeInputSchema,
   SiteActionInputSchema,
+  type AdminSiteDto,
   type AdminSitesListDto,
   type SiteDomainsDto,
 } from "@hosting-panel/contracts";
@@ -45,19 +46,31 @@ export class AdminSitesController {
     return { data: await this.sitesService.listAll() };
   }
 
+  @Get(":siteId")
+  public async get(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+  ): Promise<{ data: AdminSiteDto }> {
+    await requireServerAdmin(this.authz, req, siteId, "site");
+    return { data: await this.sitesService.getAdminSite(siteId) };
+  }
+
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
   public async create(@Req() req: FastifyRequest, @Body() raw: unknown): Promise<{ data: ManagedSiteAccepted }> {
     const auth = await requireServerAdmin(this.authz, req, null, "site");
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
     const { ownerOrganizationId, ...body } = AdminCreateSiteInputSchema.parse(raw ?? {});
-    const organizationId = await this.sitesService.resolveOwner(ownerOrganizationId);
+    const organizationId = await this.sitesService.resolveOwner(ownerOrganizationId, {
+      skipDefaultAllocation: Boolean(body.hostId || body.nodePoolId),
+    });
     const accepted = await this.sitesService.create({
       organizationId,
       body,
       actorId: auth.user.id,
       idempotencyKey,
       audience: "admin",
+      placementAccess: "admin",
       onNew: (tx, created) => this.#audit(auth, req, tx, "admin.site.create", created.siteId, created.operationId, { owner: ownerOrganizationId }),
     });
     this.outboxWorker.triggerAsync();
@@ -78,7 +91,9 @@ export class AdminSitesController {
     const replay = await this.sitesService.acceptedUnderKey(siteId, idempotencyKey, ["site.reassign"]);
     if (replay) return { data: replay };
     const from = await this.sitesService.ownerOf(siteId);
-    const to = await this.sitesService.resolveOwner(ownerOrganizationId);
+    const to = await this.sitesService.resolveOwner(ownerOrganizationId, {
+      skipDefaultAllocation: ownerOrganizationId === null,
+    });
     const accepted = await this.sitesService.reassign(siteId, to, auth.user.id, idempotencyKey, (tx, operationId) =>
       this.#audit(auth, req, tx, "admin.site.reassign", siteId, operationId, { from, to }),
     );

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   backupArchiveFileName,
   isBackupAvailable,
@@ -19,6 +19,7 @@ import {
   clearSiteArchive,
   enqueueOperationTransactional,
   eq,
+  findSiteHostInfo,
   getSiteBackup,
   heavyActionRetryAt,
   LEGACY_BACKUP_TARGET_ID,
@@ -46,6 +47,7 @@ import {
   extractRawHeader,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { assertNoDeleteAsked } from "../sites/delete-requested.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -254,6 +256,7 @@ export class SiteRestoreService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Queues an asynchronous site restore from one succeeded backup after checking preconditions, confirmation, and heavy-action quota. */
@@ -412,7 +415,10 @@ export class SiteRestoreService {
 
     let chunk: BackupArchiveChunk;
     try {
-      chunk = await this.dockerExecutor.backups({
+      const executor = this.nodeRouter
+        ? (await this.nodeRouter.getExecutorForSite(site.id)).executor
+        : this.dockerExecutor;
+      chunk = await executor.backups({
         action: "readArchive",
         jobId: row.archiveOperationId,
         offset: query.offset,
@@ -423,6 +429,22 @@ export class SiteRestoreService {
         typeof err === "object" && err !== null && "code" in err
           ? (err as { code?: unknown }).code
           : undefined;
+      if (rawCode === "NODE_TUNNEL_OFFLINE") {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+          {
+            retryable: true,
+            details: [
+              {
+                field: "hostId",
+                message: "The selected remote server is currently unreachable.",
+                reason: "node_tunnel_offline",
+              },
+            ],
+          },
+        );
+      }
       if (rawCode === "NOT_FOUND") {
         // Executor lost or expired the staged file ahead of DB metadata; clear stale state lazily.
         await clearSiteArchive(this.dbClient.db, row.id, row.archiveOperationId);
@@ -533,22 +555,22 @@ export class SiteRestoreService {
     readonly auditSuffix: "restore" | "restore.requested" | "download";
   }): Promise<SiteBackupAcceptedDto> {
     const operationId = await this.dbClient.db.transaction(async (tx) => {
-      const enqueued = await enqueueOperationTransactional(
-        tx as unknown as HostingPanelDatabase,
-        {
-          organizationId: opts.site.organizationId,
-          kind: opts.kind,
-          resourceType: "site",
-          resourceId: opts.site.id,
-          requestedByUserId: opts.actor.auth.user.id,
-          idempotencyKey: opts.idempotencyKey,
-          lockKey: `site:${opts.site.id}`,
-          leaseDurationMs: BACKUP_LEASE_MS,
-          steps: opts.steps,
-          requestHash: requestHashOf(opts.backupId, opts.copy.targetId),
-          outboxPayload: { siteId: opts.site.id, backupId: opts.backupId },
-        },
-      );
+      const t = tx as unknown as HostingPanelDatabase;
+      const siteHost = await findSiteHostInfo(t, opts.site.id);
+      const enqueued = await enqueueOperationTransactional(t, {
+        organizationId: opts.site.organizationId,
+        kind: opts.kind,
+        resourceType: "site",
+        resourceId: opts.site.id,
+        requestedByUserId: opts.actor.auth.user.id,
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
+        idempotencyKey: opts.idempotencyKey,
+        lockKey: `site:${opts.site.id}`,
+        leaseDurationMs: BACKUP_LEASE_MS,
+        steps: opts.steps,
+        requestHash: requestHashOf(opts.backupId, opts.copy.targetId),
+        outboxPayload: { siteId: opts.site.id, backupId: opts.backupId },
+      });
 
       if (enqueued.idempotentReplay) {
         const [replayedEvent] = await tx

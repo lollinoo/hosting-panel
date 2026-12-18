@@ -11,9 +11,11 @@ import {
   SITE_TYPE_KEYS,
   PLATFORM_OPS_ORG_ID,
   siteDatabasePrefix,
+  type AdminSiteDto,
   type AdminSitesListDto,
   type CertificateAlertDto,
   type CreateManagedSiteInput,
+  type ErrorCode,
   type ManagedSiteDto,
   type PhpVersion,
   type SiteActionInput,
@@ -24,7 +26,6 @@ import {
   wwwPartner,
 } from "@hosting-panel/contracts";
 import {
-  allocateHostTransactional,
   and,
   appendStackRevisionTransactional,
   asc,
@@ -38,7 +39,11 @@ import {
   desc,
   domains,
   enqueueOperationTransactional,
+  ensureSiteHostAllocationTransactional,
   eq,
+  findNodePoolById,
+  findPoolAllocation,
+  findSiteHostInfo,
   getSiteTemplateVersionById,
   hostAgentHeartbeats,
   hostAllocations,
@@ -48,13 +53,18 @@ import {
   insertSiteDomains,
   isNotNull,
   isNull,
+  isSnapshotSharedReady,
   latestSiteOperation,
+  listOccupiedDedicatedHostIds,
+  listPoolCandidateNodes,
   listPublishedHostnames,
   listResourceLimitsByOrganization,
   listSiteDomains,
+  listSiteHostsBySiteIds,
   listSiteTemplateRefs,
   membershipRoles,
   memberships,
+  nodePools,
   not,
   observedStates,
   operations,
@@ -63,6 +73,7 @@ import {
   outboxEvents,
   readSiteTemplateSpec,
   serviceInstances,
+  SiteHostAllocationError,
   sites,
   SiteLimitReachedError,
   sql,
@@ -74,7 +85,12 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import {
+  evaluateHostAllocationAdmission,
+  scheduleWorkloadReplicas,
+} from "@hosting-panel/policy-engine";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { recordDeployReplaces } from "../runtime/deploy-replaces.js";
 import {
   SERVICE_STEPS,
@@ -110,6 +126,39 @@ const isUniqueViolation = (err: unknown): boolean => {
   const e = err as { code?: string; cause?: { code?: string } } | null;
   return e?.code === "23505" || e?.cause?.code === "23505";
 };
+
+function mapSiteHostAllocationError(
+  err: unknown,
+  field: "hostId" | "nodePoolId" = "hostId",
+): unknown {
+  if (err instanceof SiteHostAllocationError) {
+    return new ControlPlaneError(err.code, err.message, {
+      details: [{ field, message: err.message, reason: err.reason }],
+    });
+  }
+  return err;
+}
+
+function nodeTunnelOfflineError(): ControlPlaneError {
+  return new ControlPlaneError(
+    "NODE_TUNNEL_OFFLINE",
+    "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+    {
+      retryable: true,
+      details: [
+        {
+          field: "hostId",
+          message: "The selected remote server is currently unreachable.",
+          reason: "node_tunnel_offline",
+        },
+      ],
+    },
+  );
+}
+
+type ResolvedSitePlacement =
+  | { readonly kind: "existing_allocation"; readonly allocation: typeof hostAllocations.$inferSelect }
+  | { readonly kind: "target_host"; readonly hostId: string; readonly field: "hostId" | "nodePoolId" };
 
 export interface ManagedSiteAccepted {
   readonly siteId: string;
@@ -274,6 +323,7 @@ export class ManagedSitesService {
     @Inject(DOCKER_EXECUTOR_TOKEN)
     private readonly executor: DockerExecutorPort,
     @Optional() @Inject(LogReadGate) logReads?: LogReadGate,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {
     this.#logReads = logReads ?? new LogReadGate();
   }
@@ -285,15 +335,41 @@ export class ManagedSitesService {
     idempotencyKey: string;
     /** Who asks: an administrator may also use a disabled template and set the parameters a customer may not. */
     audience?: TemplateAudience;
+    /** Who controls placement: administrators may place on any eligible host or pool; customers only on allocated ones. */
+    placementAccess?: "admin" | "customer";
     /** Joins the transaction that queues the setup; it is told the new site. */
     onNew?: (tx: HostingPanelDatabase, accepted: ManagedSiteAccepted) => Promise<unknown>;
   }): Promise<ManagedSiteAccepted> {
-    const { organizationId, body, actorId, idempotencyKey, audience = "customer", onNew } = input;
+    const {
+      organizationId,
+      body,
+      actorId,
+      idempotencyKey,
+      audience = "customer",
+      placementAccess = "customer",
+      onNew,
+    } = input;
     const db = this.dbClient.db;
 
     // Replay before the domain check, or a network retry would turn into a 409.
     const replay = await this.#replay(organizationId, idempotencyKey);
     if (replay) return replay;
+
+    if (body.hostId !== undefined && body.nodePoolId !== undefined) {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "Choose either a specific server or a node pool, not both.",
+        {
+          details: [
+            {
+              field: "hostId",
+              message: "Choose either a specific server or a node pool, not both.",
+              reason: "placement_conflict",
+            },
+          ],
+        },
+      );
+    }
 
     // Template and parameters before the domain, the server and the site limit (which the transaction checks).
     const loaded = await loadTemplateForCreate(db, body.templateId, audience);
@@ -304,22 +380,25 @@ export class ManagedSitesService {
     const partner = body.includeWww ? wwwPartner(body.domain) : null;
     await assertNewSiteAddressesFree(db, partner ? [body.domain, partner] : [body.domain]);
 
-    const [allocation] = await db
-      .select()
-      .from(hostAllocations)
-      .where(
-        and(
-          eq(hostAllocations.organizationId, organizationId),
-          eq(hostAllocations.status, "active"),
-        ),
-      )
-      .limit(1);
-    if (!allocation) {
-      throw new ControlPlaneError(
-        "NOT_FOUND",
-        "This account has no server to host the site yet.",
-      );
-    }
+    const rawCpuMilli = loaded.spec.service.limits?.cpuMilli;
+    const requestedCpuMilli =
+      typeof rawCpuMilli === "number" && Number.isInteger(rawCpuMilli) && rawCpuMilli > 0
+        ? rawCpuMilli
+        : 1000;
+    const rawMemBytes = loaded.spec.service.limits?.memoryBytes
+      ? Number(loaded.spec.service.limits.memoryBytes)
+      : Number.NaN;
+    const requestedMemoryBytes =
+      Number.isSafeInteger(rawMemBytes) && rawMemBytes > 0 ? rawMemBytes : 536_870_912;
+
+    const placement = await this.#resolvePlacement({
+      organizationId,
+      hostId: body.hostId,
+      nodePoolId: body.nodePoolId,
+      placementAccess,
+      requestedCpuMilli,
+      requestedMemoryBytes,
+    });
 
     const type = getApiSiteType(loaded.module);
     const { database } = type.definition;
@@ -330,6 +409,22 @@ export class ManagedSitesService {
       return await db.transaction(async (tx) => {
         // The repository helpers open their own transaction; nested they become savepoints.
         const t = tx as unknown as HostingPanelDatabase;
+        const allocation =
+          placement.kind === "existing_allocation"
+            ? placement.allocation
+            : (
+                await ensureSiteHostAllocationTransactional(t, {
+                  hostId: placement.hostId,
+                  organizationId,
+                  actorId,
+                  requireWorkerRole: true,
+                  requireExistingAllocation:
+                    placementAccess !== "admin" && body.hostId !== undefined,
+                }).catch((err: unknown) => {
+                  throw mapSiteHostAllocationError(err, placement.field);
+                })
+              ).allocation;
+
         const { site } = await createSiteTransactional(t, {
           organizationId,
           hostAllocationId: allocation.id,
@@ -405,6 +500,7 @@ export class ManagedSitesService {
           siteId: site.id,
           actorId,
           idempotencyKey,
+          targetHostId: allocation.hostId,
           payload: {
             title: body.title,
             adminUser: body.adminUser,
@@ -524,6 +620,8 @@ export class ManagedSitesService {
       .limit(1);
     const previous = (event?.payload ?? {}) as Record<string, unknown>;
 
+    const siteHost = await findSiteHostInfo(db, siteId);
+
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       await lockSiteRow(t, siteId);
@@ -532,6 +630,7 @@ export class ManagedSitesService {
         siteId,
         actorId,
         ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
         payload: {
           title: previous["title"],
           adminUser: previous["adminUser"],
@@ -556,6 +655,7 @@ export class ManagedSitesService {
     write?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
     const svc = await this.#webService(site);
+    const siteHost = await findSiteHostInfo(this.dbClient.db, site.id);
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       const enqueued = await enqueueOperationTransactional(t, {
@@ -564,6 +664,7 @@ export class ManagedSitesService {
         resourceType: "service",
         resourceId: svc.id,
         requestedByUserId: actorId,
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
         lockKey: `site:${site.id}`,
         steps: SERVICE_STEPS,
@@ -608,6 +709,7 @@ export class ManagedSitesService {
       new ControlPlaneError("VALIDATION_ERROR", "Start the site first, then change the PHP version."),
     );
     const image = await this.#imageFor(site, type, phpVersion);
+    const siteHost = await findSiteHostInfo(this.dbClient.db, siteId);
 
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
@@ -620,6 +722,7 @@ export class ManagedSitesService {
         resourceType: "service",
         resourceId: svc.id,
         requestedByUserId: actorId,
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
         lockKey: `site:${siteId}`,
         steps: SERVICE_STEPS,
@@ -734,6 +837,8 @@ export class ManagedSitesService {
       toVersionNumber: to.version.versionNumber,
     };
 
+    const siteHost = await findSiteHostInfo(db, siteId);
+
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       // The site row, then the enqueue, then the revision: a held site lock aborts the whole transaction before any
@@ -745,6 +850,7 @@ export class ManagedSitesService {
         resourceType: "service",
         resourceId: svc.id,
         requestedByUserId: actorId,
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
         lockKey: `site:${siteId}`,
         steps: SERVICE_STEPS,
@@ -804,6 +910,14 @@ export class ManagedSitesService {
       );
     }
     await this.#assertSiteIdle(siteId, organizationId, idempotencyKey);
+    const siteHost = await findSiteHostInfo(this.dbClient.db, siteId);
+    if (
+      siteHost?.transportMode === "remote-outbound" &&
+      this.nodeRouter &&
+      !this.nodeRouter.isTunnelConnected(siteHost.hostId, "docker-executor")
+    ) {
+      throw nodeTunnelOfflineError();
+    }
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       await lockSiteRow(t, siteId);
@@ -813,6 +927,7 @@ export class ManagedSitesService {
         resourceType: "site",
         resourceId: siteId,
         requestedByUserId: actorId,
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
         lockKey: `site:${siteId}`,
         steps: SITE_DELETE_STEPS,
@@ -845,14 +960,21 @@ export class ManagedSitesService {
       "DOCKER_ENGINE_UNAVAILABLE",
       "The logs are not available right now. Try again in a few minutes.",
     );
-    if (!this.executor.isRuntimeAvailable) throw unavailable;
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(site.id)
+      : { hostId: null, isRemote: false, executor: this.executor };
+    const { executor } = resolved;
+    if (!executor.isRuntimeAvailable) throw unavailable;
     const read = async (): Promise<SiteLogLineDto[]> => {
       try {
-        const lines = await this.executor.getServiceLogs(svc.id, tail);
+        const lines = await executor.getServiceLogs(svc.id, tail);
         // The site's own code writes these lines: no control or direction character reaches either reader (ADR 0026).
         return lines.map((l) => ({ at: l.at, stream: l.stream, text: appStackDisplayText(l.text) }));
       } catch (err) {
         const code = (err as { code?: string } | null)?.code;
+        if (code === "NODE_TUNNEL_OFFLINE") {
+          throw err instanceof ControlPlaneError ? err : nodeTunnelOfflineError();
+        }
         // NOT_FOUND here is the site's container gone, not the site: never "does not exist".
         if (code === "NOT_FOUND" && containerGoneIsNotFound) throw err;
         // What the executor said never reaches the caller (ADR 0026 2.3).
@@ -864,17 +986,22 @@ export class ManagedSitesService {
   }
 
   /** The platform-ops allocation that holds unassigned sites; org and allocation are created on first use. */
-  public async ensureAdminHoldingAllocation(): Promise<string> {
+  public async ensureAdminHoldingAllocation(targetHostId?: string | null): Promise<string> {
     return this.dbClient.db.transaction(async (tx) => {
-      // The host row lock serializes concurrent first uses, so only one allocation is created.
-      const [host] = await tx.select().from(hosts).limit(1).for("update");
+      // Read target host without FOR UPDATE so ensureSiteHostAllocationTransactional acquires locks
+      // strictly in organizations -> hosts order (preventing AB-BA deadlocks with allocateHostTransactional).
+      const [host] = targetHostId
+        ? await tx
+            .select({ id: hosts.id, platformInstallationId: hosts.platformInstallationId })
+            .from(hosts)
+            .where(eq(hosts.id, targetHostId))
+            .limit(1)
+        : await tx
+            .select({ id: hosts.id, platformInstallationId: hosts.platformInstallationId })
+            .from(hosts)
+            .orderBy(asc(hosts.createdAt), asc(hosts.id))
+            .limit(1);
       if (!host) throw new ControlPlaneError("NOT_FOUND", "Installation has not been set up.");
-      const [existing] = await tx
-        .select({ id: hostAllocations.id })
-        .from(hostAllocations)
-        .where(and(eq(hostAllocations.organizationId, PLATFORM_OPS_ORG_ID), eq(hostAllocations.status, "active")))
-        .limit(1);
-      if (existing) return existing.id;
       await tx
         .insert(organizations)
         .values({
@@ -885,19 +1012,49 @@ export class ManagedSitesService {
           status: "active",
         })
         .onConflictDoNothing();
-      const { allocation } = await allocateHostTransactional(tx as unknown as HostingPanelDatabase, {
-        hostId: host.id,
-        organizationId: PLATFORM_OPS_ORG_ID,
-        hostingMode: "dedicated",
+      const { allocation } = await ensureSiteHostAllocationTransactional(
+        tx as unknown as HostingPanelDatabase,
+        {
+          hostId: host.id,
+          organizationId: PLATFORM_OPS_ORG_ID,
+        },
+      ).catch((err: unknown) => {
+        throw mapSiteHostAllocationError(err, "hostId");
       });
-      return allocation!.id;
+      return allocation.id;
     });
   }
 
+  async #ensurePlatformOpsOrganization(): Promise<void> {
+    const [host] = await this.dbClient.db
+      .select({ platformInstallationId: hosts.platformInstallationId })
+      .from(hosts)
+      .orderBy(asc(hosts.createdAt), asc(hosts.id))
+      .limit(1);
+    if (!host) throw new ControlPlaneError("NOT_FOUND", "Installation has not been set up.");
+    await this.dbClient.db
+      .insert(organizations)
+      .values({
+        id: PLATFORM_OPS_ORG_ID,
+        platformInstallationId: host.platformInstallationId,
+        name: "Platform Infrastructure Operations",
+        slug: "platform-ops",
+        status: "active",
+      })
+      .onConflictDoNothing();
+  }
+
   /** Admin owner choice → target org: null is platform-ops ("unassigned"), else a customer with an active allocation. */
-  public async resolveOwner(ownerOrganizationId: string | null): Promise<string> {
+  public async resolveOwner(
+    ownerOrganizationId: string | null,
+    options?: { readonly skipDefaultAllocation?: boolean },
+  ): Promise<string> {
     if (ownerOrganizationId === null) {
-      await this.ensureAdminHoldingAllocation();
+      if (options?.skipDefaultAllocation) {
+        await this.#ensurePlatformOpsOrganization();
+      } else {
+        await this.ensureAdminHoldingAllocation();
+      }
       return PLATFORM_OPS_ORG_ID;
     }
     if (ownerOrganizationId === PLATFORM_OPS_ORG_ID) {
@@ -910,7 +1067,17 @@ export class ManagedSitesService {
       .from(hostAllocations)
       .where(and(eq(hostAllocations.organizationId, ownerOrganizationId), eq(hostAllocations.status, "active")))
       .limit(1);
-    if (!allocation) throw new ControlPlaneError("NOT_FOUND", "This customer was not found. Pick one from the list.");
+    if (!allocation) {
+      if (options?.skipDefaultAllocation) {
+        const [org] = await this.dbClient.db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(and(eq(organizations.id, ownerOrganizationId), isNull(organizations.deletedAt)))
+          .limit(1);
+        if (org) return ownerOrganizationId;
+      }
+      throw new ControlPlaneError("NOT_FOUND", "This customer was not found. Pick one from the list.");
+    }
     return ownerOrganizationId;
   }
 
@@ -925,6 +1092,53 @@ export class ManagedSitesService {
     return site.organizationId;
   }
 
+  /** Single managed site with owner, template, retryability, and admin-only host placement metadata. */
+  public async getAdminSite(siteId: string): Promise<AdminSiteDto> {
+    const db = this.dbClient.db;
+    const [row] = await db
+      .select({ site: sites, orgName: organizations.name, primaryDomain: domains.hostname })
+      .from(sites)
+      .innerJoin(organizations, eq(organizations.id, sites.organizationId))
+      .leftJoin(domains, and(eq(domains.siteId, sites.id), eq(domains.isPrimary, true)))
+      .where(and(eq(sites.id, siteId), inArray(sites.siteType, [...SITE_TYPE_KEYS])))
+      .limit(1);
+    if (!row) {
+      throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
+    }
+    const { site, orgName, primaryDomain } = row;
+    const shown = await siteDisplayStatuses(db, [site], new Date());
+    const retry = await siteRetryChecks(db, [site]);
+    const templates = await listSiteTemplateRefs(db, [site]);
+    const hostInfo = await findSiteHostInfo(db, site.id);
+    return {
+      id: site.id,
+      organizationId: site.organizationId,
+      hostAllocationId: site.hostAllocationId,
+      name: site.name,
+      slug: site.slug,
+      status: shown.get(site.id) ?? site.status,
+      retryable: retry.get(site.id)?.retryable ?? false,
+      phpVersion: site.phpVersion,
+      siteType: siteTypeKeyOf(site.siteType),
+      primaryDomain: primaryDomain ?? null,
+      owner:
+        site.organizationId === PLATFORM_OPS_ORG_ID
+          ? null
+          : { organizationId: site.organizationId, name: orgName },
+      template: templates.get(site.id) ?? null,
+      ...(hostInfo
+        ? {
+            hostId: hostInfo.hostId,
+            hostHostname: hostInfo.hostHostname,
+            nodePoolId: hostInfo.nodePoolId,
+            faultDomainName: hostInfo.faultDomainName,
+          }
+        : {}),
+      createdAt: site.createdAt.toISOString(),
+      updatedAt: site.updatedAt.toISOString(),
+    };
+  }
+
   public async listAll(): Promise<AdminSitesListDto> {
     const db = this.dbClient.db;
     const rows = await db
@@ -937,6 +1151,7 @@ export class ManagedSitesService {
     const shown = await siteDisplayStatuses(db, rows.map(({ site }) => site), new Date());
     const retry = await siteRetryChecks(db, rows.map(({ site }) => site));
     const templates = await listSiteTemplateRefs(db, rows.map(({ site }) => site));
+    const siteHosts = await listSiteHostsBySiteIds(db, rows.map(({ site }) => site.id));
     const customers = await db
       .selectDistinct({
         organizationId: organizations.id,
@@ -967,22 +1182,33 @@ export class ManagedSitesService {
     const stackCounts = await countAppStacksByOrganization(db, customerIds);
     const resourceLimits = await listResourceLimitsByOrganization(db, customerIds);
     return {
-      sites: rows.map(({ site, orgName, primaryDomain }) => ({
-        id: site.id,
-        organizationId: site.organizationId,
-        hostAllocationId: site.hostAllocationId,
-        name: site.name,
-        slug: site.slug,
-        status: shown.get(site.id) ?? site.status,
-        retryable: retry.get(site.id)?.retryable ?? false,
-        phpVersion: site.phpVersion,
-        siteType: siteTypeKeyOf(site.siteType),
-        primaryDomain: primaryDomain ?? null,
-        owner: site.organizationId === PLATFORM_OPS_ORG_ID ? null : { organizationId: site.organizationId, name: orgName },
-        template: templates.get(site.id) ?? null,
-        createdAt: site.createdAt.toISOString(),
-        updatedAt: site.updatedAt.toISOString(),
-      })),
+      sites: rows.map(({ site, orgName, primaryDomain }) => {
+        const hostInfo = siteHosts.get(site.id);
+        return {
+          id: site.id,
+          organizationId: site.organizationId,
+          hostAllocationId: site.hostAllocationId,
+          name: site.name,
+          slug: site.slug,
+          status: shown.get(site.id) ?? site.status,
+          retryable: retry.get(site.id)?.retryable ?? false,
+          phpVersion: site.phpVersion,
+          siteType: siteTypeKeyOf(site.siteType),
+          primaryDomain: primaryDomain ?? null,
+          owner: site.organizationId === PLATFORM_OPS_ORG_ID ? null : { organizationId: site.organizationId, name: orgName },
+          template: templates.get(site.id) ?? null,
+          ...(hostInfo
+            ? {
+                hostId: hostInfo.hostId,
+                hostHostname: hostInfo.hostHostname,
+                nodePoolId: hostInfo.nodePoolId,
+                faultDomainName: hostInfo.faultDomainName,
+              }
+            : {}),
+          createdAt: site.createdAt.toISOString(),
+          updatedAt: site.updatedAt.toISOString(),
+        };
+      }),
       customers: customers.map((c) => ({
         ...c,
         siteCount: counts.get(c.organizationId) ?? 0,
@@ -1065,6 +1291,14 @@ export class ManagedSitesService {
       }
       redeployOnly = true;
     }
+    const siteHost = await findSiteHostInfo(this.dbClient.db, siteId);
+    if (
+      siteHost?.transportMode === "remote-outbound" &&
+      this.nodeRouter &&
+      !this.nodeRouter.isTunnelConnected(siteHost.hostId, "docker-executor")
+    ) {
+      throw nodeTunnelOfflineError();
+    }
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       if (!redeployOnly) {
@@ -1077,6 +1311,9 @@ export class ManagedSitesService {
         await assertSiteMovable(t, { siteId, toOrganizationId }).catch((err: unknown) => {
           throw coverageError(err);
         });
+        if (siteHost) {
+          await this.#assertTargetOrgAdmittedOnHost(t, siteHost, toOrganizationId);
+        }
       }
       const enqueued = await enqueueOperationTransactional(t, {
         organizationId: from,
@@ -1084,6 +1321,7 @@ export class ManagedSitesService {
         resourceType: "site",
         resourceId: siteId,
         requestedByUserId: actorId,
+        ...(siteHost ? { targetHostId: siteHost.hostId } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
         lockKey: `site:${siteId}`,
         steps: SITE_REASSIGN_STEPS,
@@ -1117,7 +1355,9 @@ export class ManagedSitesService {
       // toOrganizationId is the requested owner, not the stamped (pre-move) organizationId.
       const target = (event?.payload as Record<string, unknown> | undefined)?.["toOrganizationId"];
       if (typeof target !== "string") throw new ControlPlaneError("VALIDATION_ERROR", "There is nothing to retry.");
-      const to = await this.resolveOwner(target === PLATFORM_OPS_ORG_ID ? null : target);
+      const to = await this.resolveOwner(target === PLATFORM_OPS_ORG_ID ? null : target, {
+        skipDefaultAllocation: target === PLATFORM_OPS_ORG_ID,
+      });
       return this.reassign(siteId, to, actorId, idempotencyKey, write);
     }
     return this.act(siteId, owner, "retry", actorId, idempotencyKey, write);
@@ -1153,7 +1393,6 @@ export class ManagedSitesService {
    * both take the lock `site:<id>`.
    */
   async #assertSiteIdle(siteId: string, organizationId: string, idempotencyKey?: string): Promise<void> {
-    if (!this.executor.isRuntimeAvailable) return;
     if (idempotencyKey) {
       const [previous] = await this.dbClient.db
         .select({ id: operations.id })
@@ -1162,15 +1401,23 @@ export class ManagedSitesService {
         .limit(1);
       if (previous) return;
     }
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(siteId)
+      : { hostId: null, isRemote: false, executor: this.executor };
+    const { executor, isRemote } = resolved;
+    if (!isRemote && !executor.isRuntimeAvailable) return;
     let answer: unknown;
     let failure = "unusable_answer";
     try {
-      answer = await this.executor.backups({ action: "siteIdle", siteId });
+      answer = await executor.backups({ action: "siteIdle", siteId });
     } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === "NODE_TUNNEL_OFFLINE") {
+        throw err instanceof ControlPlaneError ? err : nodeTunnelOfflineError();
+      }
       // What the executor said never reaches the caller (ADR 0026 2.3), nor the log: only the code or the class of the
       // failure, so an operator can tell why the delete was refused.
       answer = undefined;
-      const code = (err as { code?: unknown } | null)?.code;
       failure = typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : (err?.constructor?.name ?? typeof err);
     }
     const idle = BackupSiteIdleSchema.safeParse(answer);
@@ -1291,6 +1538,7 @@ export class ManagedSitesService {
       siteId: string;
       actorId: string;
       idempotencyKey?: string;
+      targetHostId?: string | null;
       payload: Record<string, unknown>;
     },
   ): Promise<{ operationId: string; idempotentReplay: boolean }> {
@@ -1300,6 +1548,7 @@ export class ManagedSitesService {
       resourceType: "site",
       resourceId: input.siteId,
       requestedByUserId: input.actorId,
+      ...(input.targetHostId ? { targetHostId: input.targetHostId } : {}),
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
       lockKey: `site:${input.siteId}`,
       steps: siteProvisionSteps(type),
@@ -1307,6 +1556,439 @@ export class ManagedSitesService {
       outboxPayload: input.payload,
     });
     return { operationId: enqueued.operation.id, idempotentReplay: enqueued.idempotentReplay };
+  }
+
+  async #resolvePlacement(input: {
+    readonly organizationId: string;
+    readonly hostId: string | undefined;
+    readonly nodePoolId: string | undefined;
+    readonly placementAccess: "admin" | "customer";
+    readonly requestedCpuMilli: number;
+    readonly requestedMemoryBytes: number;
+  }): Promise<ResolvedSitePlacement> {
+    const {
+      organizationId,
+      hostId,
+      nodePoolId,
+      placementAccess,
+      requestedCpuMilli,
+      requestedMemoryBytes,
+    } = input;
+    const db = this.dbClient.db;
+
+    if (hostId !== undefined) {
+      if (placementAccess !== "admin") {
+        const [existingAlloc] = await db
+          .select({ id: hostAllocations.id })
+          .from(hostAllocations)
+          .where(
+            and(
+              eq(hostAllocations.organizationId, organizationId),
+              eq(hostAllocations.hostId, hostId),
+              eq(hostAllocations.status, "active"),
+            ),
+          )
+          .limit(1);
+        if (!existingAlloc) {
+          throw new ControlPlaneError(
+            "HOST_POLICY_DENIED",
+            "This organization is not allowed to place sites on the selected server.",
+            {
+              details: [
+                {
+                  field: "hostId",
+                  message: "This organization is not allowed to place sites on the selected server.",
+                  reason: "placement_not_allowed",
+                },
+              ],
+            },
+          );
+        }
+      }
+
+      const [host] = await db.select().from(hosts).where(eq(hosts.id, hostId)).limit(1);
+      if (!host) {
+        throw new ControlPlaneError("NOT_FOUND", "The selected server was not found.", {
+          details: [
+            { field: "hostId", message: "The selected server was not found.", reason: "host_not_found" },
+          ],
+        });
+      }
+      if (host.enrollmentStatus !== "enrolled") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server is not enrolled and cannot host sites.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server is not enrolled and cannot host sites.",
+                reason: "host_not_enrolled",
+              },
+            ],
+          },
+        );
+      }
+      if (host.status !== "ready") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server is not ready for site placement.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server is not ready for site placement.",
+                reason: "host_not_ready",
+              },
+            ],
+          },
+        );
+      }
+      if (!host.nodeRoles.includes("worker")) {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected server does not have the worker role and cannot host sites.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected server does not have the worker role and cannot host sites.",
+                reason: "host_not_worker",
+              },
+            ],
+          },
+        );
+      }
+      if (
+        host.transportMode === "remote-outbound" &&
+        this.nodeRouter &&
+        !this.nodeRouter.isTunnelConnected(host.id, "docker-executor")
+      ) {
+        throw nodeTunnelOfflineError();
+      }
+
+      return { kind: "target_host", hostId: host.id, field: "hostId" };
+    }
+
+    if (nodePoolId !== undefined) {
+      const pool = await findNodePoolById(db, nodePoolId);
+      if (placementAccess !== "admin") {
+        const poolAlloc = pool ? await findPoolAllocation(db, organizationId, nodePoolId) : null;
+        const allowed =
+          pool !== null &&
+          pool.status === "active" &&
+          (pool.dedicatedOrganizationId === organizationId ||
+            (poolAlloc !== null && poolAlloc.status === "active"));
+        if (!allowed) {
+          throw new ControlPlaneError(
+            "HOST_POLICY_DENIED",
+            "This organization is not allowed to place sites on the selected pool.",
+            {
+              details: [
+                {
+                  field: "nodePoolId",
+                  message: "This organization is not allowed to place sites on the selected pool.",
+                  reason: "placement_not_allowed",
+                },
+              ],
+            },
+          );
+        }
+      }
+
+      if (!pool) {
+        throw new ControlPlaneError("NOT_FOUND", "The selected node pool was not found.", {
+          details: [
+            {
+              field: "nodePoolId",
+              message: "The selected node pool was not found.",
+              reason: "node_pool_not_found",
+            },
+          ],
+        });
+      }
+      if (pool.status !== "active") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected node pool is not active for site placement.",
+          {
+            details: [
+              {
+                field: "nodePoolId",
+                message: "The selected node pool is not active for site placement.",
+                reason: "pool_not_active",
+              },
+            ],
+          },
+        );
+      }
+      if (
+        pool.isolationPolicy === "dedicated" &&
+        organizationId !== PLATFORM_OPS_ORG_ID &&
+        pool.dedicatedOrganizationId !== null &&
+        pool.dedicatedOrganizationId !== organizationId
+      ) {
+        throw new ControlPlaneError(
+          "DEDICATED_HOST_OCCUPIED",
+          "The selected dedicated node pool is already assigned to another organization.",
+          {
+            details: [
+              {
+                field: "nodePoolId",
+                message: "The selected dedicated node pool is already assigned to another organization.",
+                reason: "dedicated_host_occupied",
+              },
+            ],
+          },
+        );
+      }
+
+      const candidates = await listPoolCandidateNodes(db, pool.id);
+      let eligibleCandidates = candidates;
+      if (pool.isolationPolicy === "dedicated" && organizationId !== PLATFORM_OPS_ORG_ID) {
+        const occupiedHostIds = await listOccupiedDedicatedHostIds(db, organizationId);
+        eligibleCandidates = eligibleCandidates.filter((c) => !occupiedHostIds.has(c.hostId));
+      }
+      if (eligibleCandidates.length > 0 && this.nodeRouter) {
+        const hostRows = await db
+          .select({ id: hosts.id, transportMode: hosts.transportMode })
+          .from(hosts)
+          .where(inArray(hosts.id, eligibleCandidates.map((c) => c.hostId)));
+        const transportByHost = new Map(hostRows.map((h) => [h.id, h.transportMode]));
+        eligibleCandidates = eligibleCandidates.filter(
+          (c) =>
+            transportByHost.get(c.hostId) !== "remote-outbound" ||
+            this.nodeRouter!.isTunnelConnected(c.hostId, "docker-executor"),
+        );
+      }
+
+      const scheduleResult = scheduleWorkloadReplicas({
+        poolIsolationPolicy: pool.isolationPolicy,
+        nodes: eligibleCandidates,
+        request: {
+          replicas: 1,
+          perReplicaCpuMilli: requestedCpuMilli,
+          perReplicaMemoryBytes: requestedMemoryBytes,
+          perReplicaStorageBytes: 0,
+          requireDistinctFaultDomains: false,
+          requireDistinctNodes: false,
+        },
+      });
+      if (!scheduleResult.scheduled || scheduleResult.placements.length === 0) {
+        const reasonMsg =
+          scheduleResult.reason ?? "No eligible worker server available in this node pool.";
+        throw new ControlPlaneError("HOST_POLICY_DENIED", reasonMsg, {
+          details: [
+            {
+              field: "nodePoolId",
+              message: reasonMsg,
+              reason: "pool_no_eligible_hosts",
+            },
+          ],
+        });
+      }
+
+      return {
+        kind: "target_host",
+        hostId: scheduleResult.placements[0]!.hostId,
+        field: "nodePoolId",
+      };
+    }
+
+    const [allocation] = await db
+      .select()
+      .from(hostAllocations)
+      .where(
+        and(
+          eq(hostAllocations.organizationId, organizationId),
+          eq(hostAllocations.status, "active"),
+        ),
+      )
+      .orderBy(asc(hostAllocations.createdAt), asc(hostAllocations.id))
+      .limit(1);
+    if (!allocation) {
+      throw new ControlPlaneError(
+        "NOT_FOUND",
+        "This account has no server to host the site yet.",
+      );
+    }
+    return { kind: "existing_allocation", allocation };
+  }
+
+  async #assertTargetOrgAdmittedOnHost(
+    tx: HostingPanelDatabase,
+    siteHost: { readonly hostId: string; readonly transportMode: "local-uds" | "remote-outbound" },
+    toOrganizationId: string,
+  ): Promise<void> {
+    const { hostId } = siteHost;
+    const [existingOnHost] = await tx
+      .select({ id: hostAllocations.id })
+      .from(hostAllocations)
+      .where(
+        and(
+          eq(hostAllocations.organizationId, toOrganizationId),
+          eq(hostAllocations.hostId, hostId),
+          eq(hostAllocations.status, "active"),
+        ),
+      )
+      .limit(1);
+    if (existingOnHost) return;
+
+    // On the single local Docker daemon (local-uds), reuse an existing local-uds allocation if the target org already holds one.
+    // Never cross-rebind remote-outbound hosts or across distinct physical nodes.
+    if (siteHost.transportMode === "local-uds") {
+      const [localUdsAlloc] = await tx
+        .select({ id: hostAllocations.id })
+        .from(hostAllocations)
+        .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+        .where(
+          and(
+            eq(hostAllocations.organizationId, toOrganizationId),
+            eq(hostAllocations.status, "active"),
+            eq(hosts.transportMode, "local-uds"),
+          ),
+        )
+        .orderBy(asc(hostAllocations.createdAt), asc(hostAllocations.id))
+        .limit(1);
+      if (localUdsAlloc) return;
+    }
+
+    const [hostRow] = await tx.select().from(hosts).where(eq(hosts.id, hostId)).limit(1);
+    if (!hostRow) {
+      throw new ControlPlaneError("NOT_FOUND", "The selected server was not found.", {
+        details: [
+          { field: "hostId", message: "The selected server was not found.", reason: "host_not_found" },
+        ],
+      });
+    }
+    if (hostRow.enrollmentStatus === "revoked") {
+      throw new ControlPlaneError(
+        "HOST_POLICY_DENIED",
+        "The selected server's enrollment has been revoked and cannot accept allocations.",
+        {
+          details: [
+            {
+              field: "hostId",
+              message: "The selected server's enrollment has been revoked and cannot accept allocations.",
+              reason: "host_revoked",
+            },
+          ],
+        },
+      );
+    }
+    if (hostRow.enrollmentStatus !== "enrolled") {
+      throw new ControlPlaneError(
+        "HOST_POLICY_DENIED",
+        "The selected server is not enrolled and cannot accept allocations.",
+        {
+          details: [
+            {
+              field: "hostId",
+              message: "The selected server is not enrolled and cannot accept allocations.",
+              reason: "host_not_enrolled",
+            },
+          ],
+        },
+      );
+    }
+
+    const existing = await tx
+      .select()
+      .from(hostAllocations)
+      .where(eq(hostAllocations.hostId, hostId));
+    const pool = hostRow.nodePoolId
+      ? (await tx.select().from(nodePools).where(eq(nodePools.id, hostRow.nodePoolId)).limit(1))[0] ??
+        null
+      : null;
+
+    const denyAdmission = (code: ErrorCode, message: string): never => {
+      const reason =
+        code === "DEDICATED_HOST_OCCUPIED"
+          ? "dedicated_host_occupied"
+          : code === "SHARED_MODE_GATED"
+            ? "shared_mode_gated"
+            : hostRow.status !== "ready"
+              ? "host_not_ready"
+              : "host_policy_denied";
+      const safeMessage =
+        code === "DEDICATED_HOST_OCCUPIED"
+          ? "The selected dedicated server is already occupied by another organization."
+          : hostRow.status !== "ready"
+            ? "The selected server is not ready for site placement."
+            : message;
+      throw new ControlPlaneError(code, safeMessage, {
+        details: [{ field: "hostId", message: safeMessage, reason }],
+      });
+    };
+
+    if (pool) {
+      if (pool.status !== "active") {
+        throw new ControlPlaneError(
+          "HOST_POLICY_DENIED",
+          "The selected node pool is not active for site placement.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected node pool is not active for site placement.",
+                reason: "pool_not_active",
+              },
+            ],
+          },
+        );
+      }
+      if (pool.isolationPolicy === "shared") {
+        if (hostRow.status !== "ready") {
+          denyAdmission("HOST_POLICY_DENIED", "The selected server is not ready for site placement.");
+        }
+        if (!isSnapshotSharedReady(hostRow.sharedReadinessSnapshot)) {
+          denyAdmission(
+            "SHARED_MODE_GATED",
+            "The selected server in the shared pool is not shared-ready.",
+          );
+        }
+        return;
+      }
+      if (
+        toOrganizationId !== PLATFORM_OPS_ORG_ID &&
+        pool.dedicatedOrganizationId !== null &&
+        pool.dedicatedOrganizationId !== toOrganizationId
+      ) {
+        throw new ControlPlaneError(
+          "DEDICATED_HOST_OCCUPIED",
+          "The selected dedicated node pool is already assigned to another organization.",
+          {
+            details: [
+              {
+                field: "hostId",
+                message: "The selected dedicated node pool is already assigned to another organization.",
+                reason: "dedicated_host_occupied",
+              },
+            ],
+          },
+        );
+      }
+      const admission = evaluateHostAllocationAdmission(
+        hostRow,
+        toOrganizationId,
+        existing,
+        "dedicated",
+      );
+      if (!admission.admitted) {
+        denyAdmission(admission.errorCode ?? "HOST_POLICY_DENIED", admission.reason);
+      }
+      return;
+    }
+
+    const admission = evaluateHostAllocationAdmission(
+      hostRow,
+      toOrganizationId,
+      existing,
+      hostRow.hostingMode,
+    );
+    if (!admission.admitted) {
+      denyAdmission(admission.errorCode ?? "HOST_POLICY_DENIED", admission.reason);
+    }
   }
 
   async #loadSite(siteId: string, organizationId: string) {

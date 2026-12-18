@@ -11,13 +11,17 @@ import {
   desc,
   domains,
   eq,
+  hostAllocations,
+  hosts,
   inArray,
   isNotNull,
   listEdgeNodes,
   listEdgeTlsPublishStates,
   lockTlsPublishState,
+  not,
   operations,
   readTlsVersionKey,
+  sites,
   sql,
   tlsCertificateVersions,
   tlsCertificates,
@@ -29,7 +33,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, ManualTlsResult } from "@hosting-panel/executor-contracts";
 import { sanitizePublicErrorMessage } from "../common/control-plane.error.js";
-import { NodeRouterService } from "../nodes/node-router.service.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -138,6 +142,89 @@ export class TlsPublishService {
           ? sql`${domains.certMode} = 'manual' OR ${inArray(domains.id, overlayIds)}`
           : eq(domains.certMode, "manual"),
       );
+    return this.#assembleSet(rows, overlay, null, ex);
+  }
+
+  /**
+   * Host-scoped TLS set so remote worker hosts NEVER receive private keys belonging to other hosts or tenants.
+   *
+   * - `hostId === null`: returns the full platform set (used by Edge fleet fan-out and legacy single-node callers).
+   * - `remote-outbound` host: strictly includes ONLY manual certificates assigned to domains of sites hosted on that
+   *   exact `hostId`, plus centralized ACME broker certificates matching hostnames hosted on that `hostId`.
+   * - Local (`local-uds`) host: when no `remote-outbound` hosts exist, preserves single-node `buildSet()` behavior;
+   *   in multi-node topologies, scopes strictly to domains hosted on non-remote (`local-uds`) hosts so local Traefik
+   *   never fails SNI verification on a remote worker's domain or leaks keys across hosts.
+   */
+  public async buildSetForHost(
+    hostId: string | null,
+    overlay: ReadonlyMap<string, string | null> = new Map(),
+    ex: DatabaseExecutor = this.dbClient.db,
+  ): Promise<TlsSet> {
+    if (hostId === null) {
+      return this.buildSet(overlay, ex);
+    }
+
+    const [targetHost] = await ex
+      .select({ id: hosts.id, transportMode: hosts.transportMode })
+      .from(hosts)
+      .where(eq(hosts.id, hostId))
+      .limit(1);
+    if (!targetHost) {
+      return { entries: [], fingerprints: new Map() };
+    }
+
+    if (targetHost.transportMode === "remote-outbound") {
+      const hostDomains = await ex
+        .select({
+          id: domains.id,
+          hostname: domains.hostname,
+          certMode: domains.certMode,
+          versionId: domains.manualCertificateVersionId,
+        })
+        .from(domains)
+        .innerJoin(sites, eq(sites.id, domains.siteId))
+        .innerJoin(hostAllocations, eq(hostAllocations.id, sites.hostAllocationId))
+        .where(eq(hostAllocations.hostId, hostId));
+      const allowedHostnames = new Set(hostDomains.map((r) => r.hostname.toLowerCase()));
+      return this.#assembleSet(hostDomains, overlay, allowedHostnames, ex);
+    }
+
+    const [remoteExists] = await ex
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(eq(hosts.transportMode, "remote-outbound"))
+      .limit(1);
+    if (!remoteExists) {
+      return this.buildSet(overlay, ex);
+    }
+
+    const localDomains = await ex
+      .select({
+        id: domains.id,
+        hostname: domains.hostname,
+        certMode: domains.certMode,
+        versionId: domains.manualCertificateVersionId,
+      })
+      .from(domains)
+      .innerJoin(sites, eq(sites.id, domains.siteId))
+      .innerJoin(hostAllocations, eq(hostAllocations.id, sites.hostAllocationId))
+      .innerJoin(hosts, eq(hosts.id, hostAllocations.hostId))
+      .where(not(eq(hosts.transportMode, "remote-outbound")));
+    const allowedHostnames = new Set(localDomains.map((r) => r.hostname.toLowerCase()));
+    return this.#assembleSet(localDomains, overlay, allowedHostnames, ex);
+  }
+
+  async #assembleSet(
+    rows: readonly {
+      id: string;
+      hostname: string;
+      certMode: string;
+      versionId: string | null;
+    }[],
+    overlay: ReadonlyMap<string, string | null>,
+    allowedAcmeHostnames: ReadonlySet<string> | null,
+    ex: DatabaseExecutor,
+  ): Promise<TlsSet> {
     const hostsByVersion = new Map<string, string[]>();
     const claimedHosts = new Set<string>();
     const excludedHosts = new Set<string>();
@@ -154,41 +241,48 @@ export class TlsPublishService {
     }
 
     const fingerprints = new Map<string, string>();
-    const acmeRows = await ex
-      .select({
-        versionId: tlsCertificateVersions.id,
-        fingerprint: tlsCertificateVersions.fingerprintSha256,
-        sanDns: tlsCertificateVersions.sanDns,
-      })
-      .from(tlsCertificates)
-      .innerJoin(
-        tlsCertificateVersions,
-        eq(tlsCertificates.activeVersionId, tlsCertificateVersions.id),
-      )
-      .where(
-        and(
-          eq(tlsCertificates.source, "acme"),
-          eq(tlsCertificateVersions.status, "active"),
-        ),
-      )
-      .orderBy(
-        desc(tlsCertificateVersions.activatedAt),
-        desc(tlsCertificateVersions.createdAt),
-        desc(tlsCertificates.id),
-      );
-    for (const row of acmeRows) {
-      const availableHosts = [
-        ...new Set(row.sanDns.map((h) => h.toLowerCase())),
-      ].filter((host) => !claimedHosts.has(host) && !excludedHosts.has(host));
-      if (availableHosts.length === 0) continue;
-      for (const host of availableHosts) {
-        claimedHosts.add(host);
+    if (allowedAcmeHostnames === null || allowedAcmeHostnames.size > 0) {
+      const acmeRows = await ex
+        .select({
+          versionId: tlsCertificateVersions.id,
+          fingerprint: tlsCertificateVersions.fingerprintSha256,
+          sanDns: tlsCertificateVersions.sanDns,
+        })
+        .from(tlsCertificates)
+        .innerJoin(
+          tlsCertificateVersions,
+          eq(tlsCertificates.activeVersionId, tlsCertificateVersions.id),
+        )
+        .where(
+          and(
+            eq(tlsCertificates.source, "acme"),
+            eq(tlsCertificateVersions.status, "active"),
+          ),
+        )
+        .orderBy(
+          desc(tlsCertificateVersions.activatedAt),
+          desc(tlsCertificateVersions.createdAt),
+          desc(tlsCertificates.id),
+        );
+      for (const row of acmeRows) {
+        const availableHosts = [
+          ...new Set(row.sanDns.map((h) => h.toLowerCase())),
+        ].filter(
+          (host) =>
+            (allowedAcmeHostnames === null || allowedAcmeHostnames.has(host)) &&
+            !claimedHosts.has(host) &&
+            !excludedHosts.has(host),
+        );
+        if (availableHosts.length === 0) continue;
+        for (const host of availableHosts) {
+          claimedHosts.add(host);
+        }
+        hostsByVersion.set(row.versionId, [
+          ...(hostsByVersion.get(row.versionId) ?? []),
+          ...availableHosts,
+        ]);
+        fingerprints.set(row.versionId, row.fingerprint);
       }
-      hostsByVersion.set(row.versionId, [
-        ...(hostsByVersion.get(row.versionId) ?? []),
-        ...availableHosts,
-      ]);
-      fingerprints.set(row.versionId, row.fingerprint);
     }
 
     const versionIds = [...hostsByVersion.keys()].sort();
@@ -211,6 +305,16 @@ export class TlsPublishService {
   /** Sends the key material of the versions the executor does not hold (JIT decrypt; the plaintext never leaves this frame). */
   public putMissing(set: TlsSet, inventory?: ManualInventory): Promise<string[]> {
     return this.#putMissingOnExecutor(this.executor, set, inventory);
+  }
+
+  /** Sends missing certificate versions to the executor hosting `hostId` (local executor when `hostId` is null or local). */
+  public async putMissingOnHost(
+    hostId: string | null,
+    set: TlsSet,
+    inventory?: ManualInventory,
+  ): Promise<void> {
+    const executor = await this.#resolveExecutorForHost(hostId);
+    await this.#putMissingOnExecutor(executor, set, inventory);
   }
 
   async #putMissingOnExecutor(
@@ -261,9 +365,27 @@ export class TlsPublishService {
     return this.#publishSetOnExecutor(this.executor, set, opts);
   }
 
+  /** Compare-and-swap publish of `set` on the executor hosting `hostId` (local executor when `hostId` is null or local). */
+  public async publishSetOnHost(
+    hostId: string | null,
+    set: TlsSet,
+    opts?: { readonly expect: readonly TlsExpectation[]; readonly evictAcme?: boolean },
+  ): Promise<TlsPublishResult> {
+    const executor = await this.#resolveExecutorForHost(hostId);
+    return this.#publishSetOnExecutor(executor, set, opts ?? { expect: this.expectAll(set) });
+  }
+
   public async publishCurrentSet(): Promise<TlsPublishResult> {
     const set = await this.buildSet();
     return this.publishSet(set, { expect: this.expectAll(set) });
+  }
+
+  async #resolveExecutorForHost(hostId: string | null): Promise<DockerExecutorPort> {
+    if (!hostId || !this.nodeRouter) {
+      return this.executor;
+    }
+    const resolved = await this.nodeRouter.resolveHostExecutor(hostId);
+    return resolved.executor;
   }
 
   async #publishSetOnExecutor(
@@ -434,20 +556,112 @@ export class TlsPublishService {
     const dirty = desired > (state?.confirmedGeneration ?? 0) || orphans.length > 0;
     if (!dirty && !boot) return { status: "idle" };
 
-    const set = await this.buildSet();
-    const inventory = await this.executor.manualTls({ action: "inventory" });
+    const [anyRemoteHost] = await db
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(eq(hosts.transportMode, "remote-outbound"))
+      .limit(1);
+    const [localHost] = await db
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(not(eq(hosts.transportMode, "remote-outbound")))
+      .limit(1);
+    const enrolledRemoteHosts = this.nodeRouter
+      ? await db
+          .select({ id: hosts.id })
+          .from(hosts)
+          .where(
+            and(
+              eq(hosts.transportMode, "remote-outbound"),
+              eq(hosts.enrollmentStatus, "enrolled"),
+            ),
+          )
+      : [];
+
+    const localSet =
+      anyRemoteHost === undefined
+        ? await this.buildSet()
+        : localHost
+          ? await this.buildSetForHost(localHost.id)
+          : { entries: [], fingerprints: new Map<string, string>() };
+
+    let allConverged = true;
+    let unconvergedOutcome: TlsPublishResult["outcome"] | undefined;
+    const gcTargets: Array<{ readonly executor: DockerExecutorPort; readonly generation: number }> = [];
+
+    const localResult = await this.#convergeExecutor(this.executor, localSet, dirty);
+    if (!localResult.converged) {
+      allConverged = false;
+      unconvergedOutcome = localResult.outcome;
+    } else {
+      gcTargets.push({ executor: this.executor, generation: localResult.generation });
+    }
+
+    if (this.nodeRouter && enrolledRemoteHosts.length > 0) {
+      for (const remoteHost of enrolledRemoteHosts) {
+        let resolved: ResolvedSiteExecutor;
+        try {
+          resolved = await this.nodeRouter.resolveHostExecutor(remoteHost.id, { requireAvailable: false });
+        } catch {
+          allConverged = false;
+          continue;
+        }
+        if (!resolved.executor.isRuntimeAvailable) {
+          allConverged = false;
+          continue;
+        }
+        const remoteSet = await this.buildSetForHost(remoteHost.id);
+        try {
+          const remoteResult = await this.#convergeExecutor(resolved.executor, remoteSet, dirty);
+          if (!remoteResult.converged) {
+            allConverged = false;
+            unconvergedOutcome ??= remoteResult.outcome;
+          } else {
+            gcTargets.push({ executor: resolved.executor, generation: remoteResult.generation });
+          }
+        } catch {
+          allConverged = false;
+        }
+      }
+    }
+
+    if (!allConverged) {
+      for (const target of gcTargets) {
+        await target.executor.manualTls({ action: "gc", baseGeneration: target.generation }).catch(() => undefined);
+      }
+      return unconvergedOutcome !== undefined
+        ? { status: "unconverged", outcome: unconvergedOutcome }
+        : { status: "unconverged" };
+    }
+
+    await this.#settleConverged(desired);
+    for (const target of gcTargets) {
+      await target.executor.manualTls({ action: "gc", baseGeneration: target.generation }).catch(() => undefined);
+    }
+    return { status: "converged" };
+  }
+
+  async #convergeExecutor(
+    executor: DockerExecutorPort,
+    set: TlsSet,
+    dirty: boolean,
+  ): Promise<
+    | { readonly converged: true; readonly generation: number }
+    | { readonly converged: false; readonly outcome: TlsPublishResult["outcome"] }
+  > {
+    const inventory = await executor.manualTls({ action: "inventory" });
     const sameEntries =
       JSON.stringify(inventory.entries.map((e) => [e.versionId, [...e.assignedHosts].sort()]).sort()) ===
       JSON.stringify(set.entries.map((e) => [e.versionId, e.assignedHosts]).sort());
     let generation = inventory.generation;
     if (dirty || !sameEntries || inventory.missing.length > 0) {
-      const result = await this.publishSet(set, { expect: this.expectAll(set) });
-      if (result.outcome !== "served") return { status: "unconverged", outcome: result.outcome };
+      const result = await this.#publishSetOnExecutor(executor, set, { expect: this.expectAll(set) });
+      if (result.outcome !== "served") {
+        return { converged: false, outcome: result.outcome };
+      }
       generation = result.generation;
     }
-    await this.#settleConverged(desired);
-    await this.executor.manualTls({ action: "gc", baseGeneration: generation }).catch(() => undefined);
-    return { status: "converged" };
+    return { converged: true, generation };
   }
 
   async #activeApplyCount(db: HostingPanelDatabase): Promise<number> {

@@ -7,6 +7,7 @@ import {
   isSftpAvailable,
   SFTP_USERNAME_PATTERN,
   SITE_SFTP_MAX_USERS,
+  SITE_TYPE_KEYS,
   siteTypeKeyOf,
   type SiteSftpDto,
   type SiteSftpPasswordResetDto,
@@ -26,6 +27,7 @@ import {
   inArray,
   insertSiteSftpUser,
   listSftpDesiredState,
+  listSiteHostsBySiteIds,
   listSiteSftpUsers,
   sites,
   type SftpDesiredUser,
@@ -38,6 +40,7 @@ import {
   loopLeaseTtlMs,
 } from "../runtime/control-plane-leader.service.js";
 import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   type ControlPlaneRuntimeConfig,
@@ -86,6 +89,9 @@ const FORCED_APPLY_EVERY_TICKS = 10;
 const GENERATED_PASSWORD_BYTES = 18;
 const SFTP_MUTATION_QUEUE_WAIT_MS = 8_000;
 const SAFE_ERROR_CODES = new Set<string>(ERROR_CODES);
+const LOCAL_HOST_KEY = "__local__";
+const TUNNEL_OFFLINE_MESSAGE =
+  "The server hosting this site is temporarily unavailable. Try again in a moment.";
 // Each such change stops and starts the shared SFTP server for every customer (ADR 0020).
 const SFTP_RESTARTS_PER_HOUR = 12;
 const HOUR_MS = 3_600_000;
@@ -163,6 +169,18 @@ function sftpApplyUnavailableError(): ControlPlaneError {
   );
 }
 
+function mapSftpMutationApplyError(err: unknown): ControlPlaneError {
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { code?: unknown }).code === "NODE_TUNNEL_OFFLINE" &&
+    (err as { ambiguousOutcome?: unknown }).ambiguousOutcome !== true
+  ) {
+    return new ControlPlaneError("NODE_TUNNEL_OFFLINE", TUNNEL_OFFLINE_MESSAGE, { retryable: true });
+  }
+  return sftpApplyUnavailableError();
+}
+
 /**
  * Manages per-site SFTP accounts, desired-state synchronization to the host agent,
  * compensating DB rollback on apply failures, and background retry reconciliation.
@@ -174,8 +192,8 @@ export class SiteSftpService {
   #timer: ReturnType<typeof setInterval> | null = null;
   #ticks = 0;
   #stopped = false;
-  #dirty = false;
-  #appliedFingerprint: string | null = null;
+  readonly #dirtyHosts = new Set<string>();
+  readonly #appliedFingerprints = new Map<string, string>();
   // shortcut: in memory of one API process, emptied by a restart of the API; enough while one process runs.
   private readonly restarts = new Map<string, number[]>();
 
@@ -184,6 +202,7 @@ export class SiteSftpService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Returns true when the configured runtime backend supports SFTP management. */
@@ -203,18 +222,18 @@ export class SiteSftpService {
       };
     }
 
-    const [host, rows, status] = await Promise.all([
-      this.#hostIpv4(site),
+    const hostInfo = await this.#hostInfo(site);
+    const [rows, status] = await Promise.all([
       listSiteSftpUsers(this.dbClient.db, {
         organizationId: site.organizationId,
         siteId: site.id,
       }),
-      this.#readSftpStatusSafely(),
+      this.#readSftpStatusSafely(hostInfo.hostId),
     ]);
 
     return {
       available: true,
-      host,
+      host: hostInfo.ipv4,
       port: status.port,
       hostKeyFingerprint: status.hostKeyFingerprint,
       users: rows.map(toUserDto),
@@ -305,11 +324,13 @@ export class SiteSftpService {
         throw new ControlPlaneError("INTERNAL_ERROR", "Failed to save SFTP user.");
       }
 
+      const siteBucketKey = await this.#resolveSiteBucketKey(site.id);
       try {
         const desired = await listSftpDesiredState(this.dbClient.db);
-        await this.#applyAndRecord(desired);
-      } catch {
-        this.#dirty = true;
+        const hostDesired = await this.#filterDesiredForBucket(desired, siteBucketKey);
+        await this.#applyAndRecordForBucket(siteBucketKey, hostDesired);
+      } catch (err) {
+        this.#dirtyHosts.add(siteBucketKey);
         try {
           await this.dbClient.db.transaction(async (tx) => {
             await deleteSiteSftpUser(tx, {
@@ -322,7 +343,7 @@ export class SiteSftpService {
         } catch {
           console.warn(JSON.stringify({ event: "sftp_compensation_failed", action: "create" }));
         }
-        throw sftpApplyUnavailableError();
+        throw mapSftpMutationApplyError(err);
       }
 
       return {
@@ -380,11 +401,13 @@ export class SiteSftpService {
         throw new ControlPlaneError("NOT_FOUND", "SFTP user not found.");
       }
 
+      const siteBucketKey = await this.#resolveSiteBucketKey(site.id);
       try {
         const desired = await listSftpDesiredState(this.dbClient.db);
-        await this.#applyAndRecord(desired);
-      } catch {
-        this.#dirty = true;
+        const hostDesired = await this.#filterDesiredForBucket(desired, siteBucketKey);
+        await this.#applyAndRecordForBucket(siteBucketKey, hostDesired);
+      } catch (err) {
+        this.#dirtyHosts.add(siteBucketKey);
         try {
           await this.dbClient.db.transaction(async (tx) => {
             await updateSiteSftpUserPassword(tx, {
@@ -401,7 +424,7 @@ export class SiteSftpService {
             JSON.stringify({ event: "sftp_compensation_failed", action: "password_reset" }),
           );
         }
-        throw sftpApplyUnavailableError();
+        throw mapSftpMutationApplyError(err);
       }
 
       return {
@@ -442,11 +465,13 @@ export class SiteSftpService {
         throw new ControlPlaneError("NOT_FOUND", "SFTP user not found.");
       }
 
+      const siteBucketKey = await this.#resolveSiteBucketKey(site.id);
       try {
         const desired = await listSftpDesiredState(this.dbClient.db);
-        await this.#applyAndRecord(desired);
-      } catch {
-        this.#dirty = true;
+        const hostDesired = await this.#filterDesiredForBucket(desired, siteBucketKey);
+        await this.#applyAndRecordForBucket(siteBucketKey, hostDesired);
+      } catch (err) {
+        this.#dirtyHosts.add(siteBucketKey);
         try {
           await this.dbClient.db.transaction(async (tx) => {
             await insertSiteSftpUser(tx, {
@@ -463,7 +488,7 @@ export class SiteSftpService {
         } catch {
           console.warn(JSON.stringify({ event: "sftp_compensation_failed", action: "delete" }));
         }
-        throw sftpApplyUnavailableError();
+        throw mapSftpMutationApplyError(err);
       }
 
       return { username: existing.username };
@@ -486,37 +511,111 @@ export class SiteSftpService {
         return;
       }
 
+      const siteBucketKey = await this.#resolveSiteBucketKey(siteId);
       const desired = await listSftpDesiredState(this.dbClient.db, { excludeSiteId: siteId });
+      const hostDesired = await this.#filterDesiredForBucket(desired, siteBucketKey);
       try {
-        await this.#applyAndRecord(desired);
-      } catch {
-        this.#dirty = true;
-        throw sftpApplyUnavailableError();
+        await this.#applyAndRecordForBucket(siteBucketKey, hostDesired);
+      } catch (err) {
+        this.#dirtyHosts.add(siteBucketKey);
+        throw mapSftpMutationApplyError(err);
       }
 
       await deleteSiteSftpUsersForSite(this.dbClient.db, { organizationId, siteId });
     });
   }
 
-  /** Applies the current database SFTP desired state if dirty, changed, or forced. */
-  public async ensureApplied(force = false): Promise<void> {
+  /**
+   * Applies the current database SFTP desired state per canonical host bucket if dirty, changed, or forced.
+   * When `targetHostId` is provided (non-null), strictly reconciles ONLY that host's canonical bucket so
+   * unrelated offline workers never block single-site restores or reassignments.
+   */
+  public async ensureApplied(force = false, targetHostId?: string | null): Promise<void> {
     if (!this.isAvailable()) {
       return;
     }
 
     await this.#queue(async () => {
       const desired = await listSftpDesiredState(this.dbClient.db);
-      const fingerprint = fingerprintDesiredState(desired);
-      if (!force && !this.#dirty && fingerprint === this.#appliedFingerprint) {
+      if (!this.nodeRouter) {
+        const key = LOCAL_HOST_KEY;
+        const fingerprint = fingerprintDesiredState(desired);
+        if (!force && !this.#dirtyHosts.has(key) && fingerprint === this.#appliedFingerprints.get(key)) {
+          return;
+        }
+        try {
+          await this.#applyAndRecordForBucket(key, desired, fingerprint);
+        } catch (err) {
+          this.#dirtyHosts.add(key);
+          const code = extractSafeErrorCode(err);
+          const message = isIpcNonceRefusal(err) ? IPC_NONCE_REFUSED_MESSAGE : "SFTP configuration could not be applied on the host.";
+          throw new ControlPlaneError(code, message, { retryable: true });
+        }
         return;
       }
-      try {
-        await this.#applyAndRecord(desired, fingerprint);
-      } catch (err) {
-        this.#dirty = true;
-        const code = extractSafeErrorCode(err);
-        const message = isIpcNonceRefusal(err) ? IPC_NONCE_REFUSED_MESSAGE : "SFTP configuration could not be applied on the host.";
-        throw new ControlPlaneError(code, message, { retryable: true });
+
+      const bucketBySite = await this.#resolveSiteBuckets(desired.map((u) => u.siteId));
+      const usersByBucket = new Map<string, SftpDesiredUser[]>();
+      for (const user of desired) {
+        const key = bucketBySite.get(user.siteId);
+        if (!key) {
+          continue;
+        }
+        const list = usersByBucket.get(key);
+        if (list) list.push(user);
+        else usersByBucket.set(key, [user]);
+      }
+
+      let targetBucketKeys: Set<string>;
+      if (targetHostId !== undefined && targetHostId !== null) {
+        const targetBucketKey = await this.#bucketKeyForHost(targetHostId);
+        targetBucketKeys = new Set<string>([targetBucketKey]);
+      } else {
+        targetBucketKeys = new Set<string>([
+          ...usersByBucket.keys(),
+          ...this.#dirtyHosts,
+          ...this.#appliedFingerprints.keys(),
+        ]);
+        if (force) {
+          const managedHosts = await this.dbClient.db
+            .selectDistinct({ hostId: hosts.id, transportMode: hosts.transportMode })
+            .from(sites)
+            .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+            .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+            .where(inArray(sites.siteType, [...SITE_TYPE_KEYS]));
+          for (const row of managedHosts) {
+            targetBucketKeys.add(row.transportMode === "remote-outbound" ? row.hostId : LOCAL_HOST_KEY);
+          }
+          if (targetBucketKeys.size === 0) {
+            targetBucketKeys.add(LOCAL_HOST_KEY);
+          }
+        }
+      }
+
+      let firstError: ControlPlaneError | null = null;
+      for (const key of targetBucketKeys) {
+        const hostDesired = usersByBucket.get(key) ?? [];
+        const fingerprint = fingerprintDesiredState(hostDesired);
+        if (!force && !this.#dirtyHosts.has(key) && fingerprint === this.#appliedFingerprints.get(key)) {
+          continue;
+        }
+        try {
+          await this.#applyAndRecordForBucket(key, hostDesired, fingerprint);
+        } catch (err) {
+          this.#dirtyHosts.add(key);
+          if (!firstError) {
+            const code = extractSafeErrorCode(err);
+            const message = isIpcNonceRefusal(err)
+              ? IPC_NONCE_REFUSED_MESSAGE
+              : code === "NODE_TUNNEL_OFFLINE"
+                ? TUNNEL_OFFLINE_MESSAGE
+                : "SFTP configuration could not be applied on the host.";
+            firstError = new ControlPlaneError(code, message, { retryable: true });
+          }
+        }
+      }
+      if (firstError) {
+        throw firstError;
       }
     });
   }
@@ -668,10 +767,83 @@ export class SiteSftpService {
     }
   }
 
-  async #applyAndRecord(
+  /**
+   * Maps any host ID onto its canonical SFTP apply bucket:
+   * - Every `remote-outbound` host maps to its own `hostId`.
+   * - All `local-uds` hosts and `null` collapse into `LOCAL_HOST_KEY` so the local executor is never invoked twice.
+   */
+  async #bucketKeyForHost(
+    hostId: string | null,
+    transportByHost?: ReadonlyMap<string, string>,
+  ): Promise<string> {
+    if (hostId === null || hostId === LOCAL_HOST_KEY || !this.nodeRouter) {
+      return LOCAL_HOST_KEY;
+    }
+    const cached = transportByHost?.get(hostId);
+    if (cached !== undefined) {
+      return cached === "remote-outbound" ? hostId : LOCAL_HOST_KEY;
+    }
+    const [row] = await this.dbClient.db
+      .select({ transportMode: hosts.transportMode })
+      .from(hosts)
+      .where(eq(hosts.id, hostId))
+      .limit(1);
+    return row?.transportMode === "remote-outbound" ? hostId : LOCAL_HOST_KEY;
+  }
+
+  async #resolveSiteBucketKey(siteId: string): Promise<string> {
+    if (!this.nodeRouter) {
+      return LOCAL_HOST_KEY;
+    }
+    const info = await this.nodeRouter.resolveSiteHost(siteId);
+    return info?.transportMode === "remote-outbound" ? info.hostId : LOCAL_HOST_KEY;
+  }
+
+  async #resolveSiteBuckets(siteIds: readonly string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    const unique = [...new Set(siteIds)];
+    if (unique.length === 0) {
+      return result;
+    }
+    const batch = await listSiteHostsBySiteIds(this.dbClient.db, unique);
+    for (const id of unique) {
+      const info = batch.get(id) ?? (this.nodeRouter ? await this.nodeRouter.resolveSiteHost(id) : null);
+      if (!info) {
+        continue;
+      }
+      result.set(id, info.transportMode === "remote-outbound" ? info.hostId : LOCAL_HOST_KEY);
+    }
+    return result;
+  }
+
+  async #filterDesiredForBucket(
+    desired: readonly SftpDesiredUser[],
+    targetBucketKey: string,
+  ): Promise<SftpDesiredUser[]> {
+    if (!this.nodeRouter) {
+      return [...desired];
+    }
+    const siteIds = [...new Set(desired.map((u) => u.siteId))];
+    if (siteIds.length === 0) {
+      return [];
+    }
+    const bucketBySite = await this.#resolveSiteBuckets(siteIds);
+    return desired.filter((u) => bucketBySite.get(u.siteId) === targetBucketKey);
+  }
+
+  async #applyAndRecordForBucket(
+    bucketKey: string,
     desired: readonly SftpDesiredUser[],
     precomputedFingerprint?: string,
   ): Promise<void> {
+    const resolved =
+      this.nodeRouter && bucketKey !== LOCAL_HOST_KEY
+        ? await this.nodeRouter.resolveHostExecutor(bucketKey, { requireAvailable: false })
+        : { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+      throw new ControlPlaneError("NODE_TUNNEL_OFFLINE", TUNNEL_OFFLINE_MESSAGE, { retryable: true });
+    }
+    const executor = resolved.executor;
     const siteIds = [...new Set(desired.map((u) => u.siteId))];
     const rows = siteIds.length === 0
       ? []
@@ -693,31 +865,41 @@ export class SiteSftpService {
           }]
         : [];
     });
-    const result = await this.dockerExecutor.applySftpAccess({ users });
+    const result = await executor.applySftpAccess({ users });
     if (!result || typeof result.applied !== "number" || !Number.isInteger(result.applied)) {
       throw sftpApplyUnavailableError();
     }
-    this.#appliedFingerprint = precomputedFingerprint ?? fingerprintDesiredState(desired);
-    this.#dirty = false;
+    this.#appliedFingerprints.set(bucketKey, precomputedFingerprint ?? fingerprintDesiredState(desired));
+    this.#dirtyHosts.delete(bucketKey);
   }
 
-  async #hostIpv4(site: SiteRef): Promise<string | null> {
+  async #hostInfo(site: SiteRef): Promise<{ readonly hostId: string | null; readonly ipv4: string | null }> {
     const rows = await this.dbClient.db
-      .select({ ipv4: hosts.ipv4Address })
+      .select({ hostId: hosts.id, ipv4: hosts.ipv4Address, publicIpv4: hosts.publicIpv4 })
       .from(sites)
       .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
       .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
       .where(and(eq(sites.id, site.id), eq(sites.organizationId, site.organizationId)))
       .limit(1);
-    return rows[0]?.ipv4 ?? null;
+    const row = rows[0];
+    return {
+      hostId: row?.hostId ?? null,
+      ipv4: row ? (row.publicIpv4?.trim() || row.ipv4 || null) : null,
+    };
   }
 
-  async #readSftpStatusSafely(): Promise<{
+  async #readSftpStatusSafely(hostId: string | null): Promise<{
     readonly port: number | null;
     readonly hostKeyFingerprint: string | null;
   }> {
     try {
-      const status = await this.dockerExecutor.getSftpStatus();
+      const executor = this.nodeRouter
+        ? (await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false })).executor
+        : this.dockerExecutor;
+      if (executor.isRuntimeAvailable === false) {
+        return { port: null, hostKeyFingerprint: null };
+      }
+      const status = await executor.getSftpStatus();
       return {
         port: typeof status?.port === "number" ? status.port : null,
         hostKeyFingerprint:

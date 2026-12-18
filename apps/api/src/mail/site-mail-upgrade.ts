@@ -4,6 +4,7 @@ import {
   appendStackRevisionTransactional,
   enqueueOperationTransactional,
   eq,
+  hostAllocations,
   inArray,
   serviceInstances,
   sites,
@@ -21,8 +22,15 @@ const REVISION_MOVED = new Error("The current revision changed since it was read
  */
 export async function upgradeSitesToSiteMail(db: HostingPanelDatabase): Promise<number> {
   const rows = await db
-    .select({ siteId: sites.id, organizationId: sites.organizationId, serviceId: serviceInstances.id, rev: stackRevisions })
+    .select({
+      siteId: sites.id,
+      organizationId: sites.organizationId,
+      hostId: hostAllocations.hostId,
+      serviceId: serviceInstances.id,
+      rev: stackRevisions,
+    })
     .from(sites)
+    .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
     .innerJoin(serviceInstances, eq(serviceInstances.siteId, sites.id))
     .innerJoin(stackRevisions, eq(stackRevisions.id, serviceInstances.currentRevisionId))
     .where(
@@ -35,7 +43,7 @@ export async function upgradeSitesToSiteMail(db: HostingPanelDatabase): Promise<
       ),
     );
   let enqueued = 0;
-  for (const { siteId, organizationId, serviceId, rev } of rows) {
+  for (const { siteId, organizationId, hostId, serviceId, rev } of rows) {
     try {
       await db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
@@ -45,6 +53,7 @@ export async function upgradeSitesToSiteMail(db: HostingPanelDatabase): Promise<
           kind: "service.deploy",
           resourceType: "service",
           resourceId: serviceId,
+          targetHostId: hostId,
           lockKey: `site:${siteId}`,
           steps: SERVICE_STEPS,
         });

@@ -15,6 +15,7 @@ import {
 import {
   enqueueOperationTransactional,
   eq,
+  findSiteHostInfo,
   getBackupTargetRow,
   getPolicy,
   insertSiteBackup,
@@ -72,6 +73,7 @@ export interface EnqueueBackupTxInput {
   /** One chosen destination instead of the site's effective ones (D-create); an administrator may pick any enabled one. */
   readonly targetId?: string;
   readonly adminSelection?: boolean;
+  readonly targetHostId?: string | null;
 }
 
 export interface EnqueueBackupTxResult {
@@ -214,6 +216,10 @@ async function enqueueSiteBackupTx(
   site: BackupSiteRef,
   input: EnqueueBackupTxInput,
 ): Promise<EnqueueBackupTxResult> {
+  const resolvedTargetHostId =
+    input.targetHostId !== undefined
+      ? input.targetHostId
+      : (await findSiteHostInfo(tx, site.id))?.hostId ?? null;
   const enqueued = await enqueueOperationTransactional(
     tx as unknown as HostingPanelDatabase,
     {
@@ -224,6 +230,7 @@ async function enqueueSiteBackupTx(
       ...(input.requestedByUserId !== undefined
         ? { requestedByUserId: input.requestedByUserId }
         : {}),
+      ...(resolvedTargetHostId ? { targetHostId: resolvedTargetHostId } : {}),
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       lockKey: `site:${site.id}`,
       leaseDurationMs: BACKUP_LEASE_MS,

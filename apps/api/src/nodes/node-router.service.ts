@@ -98,7 +98,13 @@ import {
   type WireguardReconcileIpcRequest,
   type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
-import { eq, hosts, type DatabaseClient } from "@hosting-panel/database";
+import {
+  eq,
+  findSiteHostInfo,
+  hosts,
+  type DatabaseClient,
+  type SiteHostInfo,
+} from "@hosting-panel/database";
 import {
   APP_STACK_COMPONENT_TIMEOUT_MS,
   APP_STACK_CREATE_TIMEOUT_MS,
@@ -222,6 +228,12 @@ const TERMINAL_LIST_TIMEOUT_MS = 10_000;
 const PANEL_RESTART_TIMEOUT_MS = 35_000;
 const PANEL_APPLY_TIMEOUT_MS = 900_000;
 const DEFAULT_HOST_AGENT_TIMEOUT_MS = 20_000;
+const REMOTE_HOST_UNAVAILABLE_MESSAGE =
+  "The server hosting this resource is temporarily unavailable. Try again in a moment.";
+const REMOTE_HOST_UNREACHABLE_DETAIL =
+  "The selected remote server is currently unreachable.";
+const REMOTE_HOST_REVOKED_MESSAGE =
+  "The server hosting this resource is no longer enrolled.";
 
 const ExecutionResultDataEnvelopeSchema = z.object({
   data: z.object({
@@ -1074,12 +1086,26 @@ export class TunnelDockerExecutorAdapter
       });
     } catch (err) {
       if (err instanceof TunnelRpcError) {
+        const message =
+          err.code === "NODE_TUNNEL_OFFLINE"
+            ? REMOTE_HOST_UNAVAILABLE_MESSAGE
+            : err.message;
+        const details =
+          err.code === "NODE_TUNNEL_OFFLINE" && err.details.length === 0
+            ? [
+                {
+                  field: "hostId",
+                  message: REMOTE_HOST_UNREACHABLE_DETAIL,
+                  reason: "node_tunnel_offline",
+                },
+              ]
+            : err.details;
         throw new ExecutorIpcClientError(
-          err.message,
+          message,
           err.code,
           err.statusCode,
           err.ambiguousOutcome,
-          err.details,
+          details,
         );
       }
       throw err;
@@ -1313,13 +1339,27 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
       };
     } catch (err) {
       if (err instanceof TunnelRpcError) {
+        const message =
+          err.code === "NODE_TUNNEL_OFFLINE"
+            ? REMOTE_HOST_UNAVAILABLE_MESSAGE
+            : err.message;
+        const details =
+          err.code === "NODE_TUNNEL_OFFLINE" && err.details.length === 0
+            ? [
+                {
+                  field: "hostId",
+                  message: REMOTE_HOST_UNREACHABLE_DETAIL,
+                  reason: "node_tunnel_offline",
+                },
+              ]
+            : err.details;
         throw new HostAgentIpcClientError(
           err.code,
           err.statusCode,
-          err.message,
+          message,
           err.retryable,
           err.ambiguousOutcome,
-          err.details,
+          details,
         );
       }
       throw err;
@@ -1363,6 +1403,12 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
   }
 }
 
+export interface ResolvedSiteExecutor {
+  readonly hostId: string | null;
+  readonly isRemote: boolean;
+  readonly executor: DockerExecutorPort;
+}
+
 @Injectable()
 export class NodeRouterService {
   private readonly remoteExecutors = new Map<string, TunnelDockerExecutorAdapter>();
@@ -1397,6 +1443,52 @@ export class NodeRouterService {
     return adapter;
   }
 
+  public async resolveSiteHost(siteId: string): Promise<SiteHostInfo | null> {
+    return findSiteHostInfo(this.dbClient.db, siteId);
+  }
+
+  public async resolveHostExecutor(
+    hostId: string | null,
+    options?: { readonly requireAvailable?: boolean },
+  ): Promise<ResolvedSiteExecutor> {
+    if (!hostId) {
+      return { hostId: null, isRemote: false, executor: this.localDockerExecutor };
+    }
+    const isRemote = await this.#isRemoteOutboundHost(hostId);
+    if (!isRemote) {
+      return { hostId, isRemote: false, executor: this.localDockerExecutor };
+    }
+    const executor = await this.getExecutorForHost(hostId);
+    if (options?.requireAvailable !== false && !executor.isRuntimeAvailable) {
+      throw new ControlPlaneError(
+        "NODE_TUNNEL_OFFLINE",
+        REMOTE_HOST_UNAVAILABLE_MESSAGE,
+        {
+          retryable: true,
+          details: [
+            {
+              field: "hostId",
+              message: REMOTE_HOST_UNREACHABLE_DETAIL,
+              reason: "node_tunnel_offline",
+            },
+          ],
+        },
+      );
+    }
+    return { hostId, isRemote: true, executor };
+  }
+
+  public async getExecutorForSite(
+    siteId: string,
+    options?: { readonly requireAvailable?: boolean },
+  ): Promise<ResolvedSiteExecutor> {
+    const info = await this.resolveSiteHost(siteId);
+    if (!info) {
+      return { hostId: null, isRemote: false, executor: this.localDockerExecutor };
+    }
+    return this.resolveHostExecutor(info.hostId, options);
+  }
+
   public async getHostAgentForHost(hostId: string): Promise<HostAgentPort> {
     const isRemote = await this.#isRemoteOutboundHost(hostId);
     if (!isRemote) {
@@ -1425,7 +1517,7 @@ export class NodeRouterService {
     if (row.enrollmentStatus === "revoked") {
       throw new ControlPlaneError(
         "NODE_ENROLLMENT_INVALID",
-        `Remote node '${hostId}' enrollment has been revoked.`,
+        REMOTE_HOST_REVOKED_MESSAGE,
       );
     }
     return true;

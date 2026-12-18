@@ -26,6 +26,7 @@ import {
   domains,
   eq,
   findTerminalSession,
+  hosts,
   inArray,
   isNull,
   listAppStackComponents,
@@ -37,6 +38,7 @@ import {
   sites,
   taskRunHoldsStack,
   users,
+  type AdminTerminalSessionRow,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { isAppStackTerminalExecutor } from "@hosting-panel/executor-contracts";
@@ -46,6 +48,7 @@ import { reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { checkUserTotp, saveTotpStep } from "../auth/totp-secret.js";
 import { ControlPlaneError, extractClientIp, extractRawHeader, resolveRequestId } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -91,6 +94,15 @@ const invalidCode = () =>
   new ControlPlaneError("TOTP_INVALID", "The code is wrong or was already used. Wait for the next code and try again.");
 const CODE_MISSING = "Enter the six-digit code from your authenticator app.";
 const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
+const TUNNEL_OFFLINE_MESSAGE =
+  "The server hosting this site is temporarily unavailable. Try again in a moment.";
+const isTunnelOfflineError = (err: unknown): boolean =>
+  codeOf(err) === "NODE_TUNNEL_OFFLINE" &&
+  (err as { ambiguousOutcome?: unknown } | null)?.ambiguousOutcome !== true;
+const tunnelOfflineError = (): ControlPlaneError =>
+  new ControlPlaneError("NODE_TUNNEL_OFFLINE", TUNNEL_OFFLINE_MESSAGE, { retryable: true });
+const asTunnelOfflineError = (_err: unknown): ControlPlaneError => tunnelOfflineError();
+const LOCAL_SWEEP_BUCKET = "__local__";
 const newSessionId = (): string => `term_${randomUUID().replace(/-/g, "")}`;
 /** The name the executor derives itself for a component's container (its appStackContainerName); never a Docker id. */
 const componentContainerName = (stackId: string, componentKey: string): string => `hp_app_${stackId}_${componentKey}`;
@@ -118,6 +130,7 @@ export class AdminTerminalService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Opens a session on the site's container after the TOTP code. */
@@ -141,7 +154,14 @@ export class AdminTerminalService {
     const promptName = sitePromptName(primary?.hostname ?? null, site.name);
 
     // Refusals that spend no code.
-    if (!this.executor.isRuntimeAvailable) throw unavailable();
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(siteId, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.executor };
+    const executor = resolved.executor;
+    if (!executor.isRuntimeAvailable) {
+      if (resolved.isRemote) throw tunnelOfflineError();
+      throw unavailable();
+    }
     const [lock] = await db
       .select({ id: operations.id })
       .from(operations)
@@ -162,13 +182,14 @@ export class AdminTerminalService {
       siteId,
       organizationId: site.organizationId,
       containerName,
+      hostId: resolved.hostId,
       ipAddress: extractClientIp(req),
       userAgent: extractRawHeader(req.headers as Record<string, string | string[] | undefined>, "user-agent") ?? null,
       requestId,
     });
     if (result !== "opened") throw refused(result);
     const { openedAt } = await this.#start(sessionId, requestId, REFUSAL_MESSAGES, () =>
-      this.executor.openTerminal({ sessionId, siteId, serviceInstanceId: svc.id, siteType, promptName }),
+      executor.openTerminal({ sessionId, siteId, serviceInstanceId: svc.id, siteType, promptName }),
     );
     return { sessionId, siteId, containerName, openedAt, expiresAt: new Date(Date.parse(openedAt) + TERMINAL_SESSION_MAX_MS).toISOString() };
   }
@@ -244,9 +265,11 @@ export class AdminTerminalService {
     const row = await this.#mine(auth, sessionId);
     const { input } = WriteTerminalInputSchema.parse(body);
     if (row.closedAt) throw refused("session_ended");
+    const executor = await this.#resolveSessionExecutor(row);
     try {
-      await this.executor.writeTerminal({ sessionId, input });
+      await executor.writeTerminal({ sessionId, input });
     } catch (err) {
+      if (isTunnelOfflineError(err)) throw asTunnelOfflineError(err);
       const code = codeOf(err);
       if (code === "NOT_FOUND") await this.#end(sessionId, "executor_gone", null, "user");
       if (code === "NOT_FOUND" || code === "OPERATION_INTERRUPTED") throw refused("session_ended");
@@ -258,10 +281,12 @@ export class AdminTerminalService {
   public async read(auth: AuthenticatedRequestContext, sessionId: string, body: unknown): Promise<TerminalReadDto> {
     const row = await this.#mine(auth, sessionId);
     const { cursor } = ReadTerminalInputSchema.parse(body);
+    const executor = await this.#resolveSessionExecutor(row);
     let result: TerminalReadResult;
     try {
-      result = await this.executor.readTerminal({ sessionId, cursor });
+      result = await executor.readTerminal({ sessionId, cursor });
     } catch (err) {
+      if (isTunnelOfflineError(err)) throw asTunnelOfflineError(err);
       if (codeOf(err) !== "NOT_FOUND") throw unavailable();
       if (!row.closedAt) await this.#end(sessionId, "executor_gone", null, "user");
       const ended = (await findTerminalSession(this.dbClient.db, sessionId, auth.user.id))!;
@@ -275,13 +300,15 @@ export class AdminTerminalService {
   public async close(auth: AuthenticatedRequestContext, req: FastifyRequest, sessionId: string): Promise<void> {
     const row = await this.#mine(auth, sessionId);
     if (row.closedAt) return;
+    const executor = await this.#resolveSessionExecutor(row);
     let reason: TerminalEndReason = "executor_gone";
     let endedAt: Date | null = null;
     try {
-      const ended = await this.executor.closeTerminal({ sessionId });
+      const ended = await executor.closeTerminal({ sessionId });
       reason = ended.reason;
       endedAt = new Date(ended.at);
     } catch (err) {
+      if (isTunnelOfflineError(err)) throw asTunnelOfflineError(err);
       // Unreachable: the row stays open; the executor's idle limit and the pass finish it.
       if (codeOf(err) !== "NOT_FOUND") throw unavailable();
     }
@@ -326,29 +353,151 @@ export class AdminTerminalService {
     if (this.#activeSweep !== null) await this.#activeSweep.catch(() => undefined);
   }
 
+  async #resolveSessionExecutor(row: AdminTerminalSessionRow): Promise<DockerExecutorPort> {
+    if (!this.nodeRouter) {
+      return this.executor;
+    }
+    const hostId =
+      row.hostId ??
+      (row.siteId ? (await this.nodeRouter.resolveSiteHost(row.siteId))?.hostId ?? null : null);
+    if (!hostId) {
+      return this.executor;
+    }
+    const resolved = await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false });
+    if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+      throw tunnelOfflineError();
+    }
+    return resolved.executor;
+  }
+
   async #sweep(now: Date): Promise<void> {
-    if (!this.executor.isRuntimeAvailable) return;
-    // The list comes first: a session it shows has its row committed already.
-    let listed: readonly TerminalSessionRecord[];
-    try {
-      listed = await this.executor.listTerminals();
-    } catch {
+    if (!this.nodeRouter) {
+      if (!this.executor.isRuntimeAvailable) return;
+      // The list comes first: a session it shows has its row committed already.
+      let listed: readonly TerminalSessionRecord[];
+      try {
+        listed = await this.executor.listTerminals();
+      } catch {
+        return;
+      }
+      const byId = new Map(listed.map((r) => [r.sessionId, r]));
+      const open = await listOpenTerminalSessions(this.dbClient.db);
+      for (const row of open) {
+        const record = byId.get(row.id);
+        if (record?.ended) await this.#end(row.id, record.ended.reason, new Date(record.ended.at), "system");
+        else if (!record && now.getTime() - row.openedAt.getTime() >= TERMINAL_OPEN_GRACE_MS) {
+          await this.#end(row.id, "executor_gone", null, "system");
+        }
+      }
+      // Lets the executor forget ended records and kills shells that have no open row.
+      const openIds = new Set(open.map((r) => r.id));
+      for (const record of listed) {
+        if (record.ended || !openIds.has(record.sessionId)) {
+          await this.executor.closeTerminal({ sessionId: record.sessionId }).catch(() => undefined);
+        }
+      }
       return;
     }
-    const byId = new Map(listed.map((r) => [r.sessionId, r]));
-    const open = await listOpenTerminalSessions(this.dbClient.db);
-    for (const row of open) {
-      const record = byId.get(row.id);
-      if (record?.ended) await this.#end(row.id, record.ended.reason, new Date(record.ended.at), "system");
-      else if (!record && now.getTime() - row.openedAt.getTime() >= TERMINAL_OPEN_GRACE_MS) {
-        await this.#end(row.id, "executor_gone", null, "system");
+
+    const db = this.dbClient.db;
+    const nodeRouter = this.nodeRouter;
+    const initialOpen = await listOpenTerminalSessions(db);
+    const enrolledRemoteHosts = await db
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(and(eq(hosts.transportMode, "remote-outbound"), eq(hosts.enrollmentStatus, "enrolled")));
+
+    const candidateHostIds = new Set<string>();
+    const siteHostCache = new Map<string, string | null>();
+    const resolveRowHostId = async (row: AdminTerminalSessionRow): Promise<string | null> => {
+      if (row.hostId) return row.hostId;
+      if (!row.siteId) return null;
+      if (siteHostCache.has(row.siteId)) return siteHostCache.get(row.siteId) ?? null;
+      const hostId = (await nodeRouter.resolveSiteHost(row.siteId))?.hostId ?? null;
+      siteHostCache.set(row.siteId, hostId);
+      return hostId;
+    };
+
+    for (const row of initialOpen) {
+      const hostId = await resolveRowHostId(row);
+      if (hostId) candidateHostIds.add(hostId);
+    }
+    for (const remoteHost of enrolledRemoteHosts) {
+      if (nodeRouter.isTunnelConnected(remoteHost.id, "docker-executor")) {
+        candidateHostIds.add(remoteHost.id);
       }
     }
-    // Lets the executor forget ended records and kills shells that have no open row.
-    const openIds = new Set(open.map((r) => r.id));
-    for (const record of listed) {
-      if (record.ended || !openIds.has(record.sessionId)) {
-        await this.executor.closeTerminal({ sessionId: record.sessionId }).catch(() => undefined);
+
+    const executorsByBucket = new Map<string, DockerExecutorPort>([[LOCAL_SWEEP_BUCKET, this.executor]]);
+    const bucketByHostId = new Map<string, string>();
+    for (const hostId of candidateHostIds) {
+      try {
+        const resolved = await nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false });
+        const bucket = resolved.isRemote ? hostId : LOCAL_SWEEP_BUCKET;
+        bucketByHostId.set(hostId, bucket);
+        if (!executorsByBucket.has(bucket)) {
+          executorsByBucket.set(bucket, resolved.executor);
+        }
+      } catch {
+        // Revoked or unresolvable host: keep isolated so its DB rows are skipped cleanly.
+        bucketByHostId.set(hostId, hostId);
+      }
+    }
+
+    // Query listTerminals() on every reachable host BEFORE reading the authoritative open DB rows.
+    const listedByBucket = new Map<string, readonly TerminalSessionRecord[]>();
+    for (const [bucket, executor] of executorsByBucket) {
+      if (executor.isRuntimeAvailable === false) continue;
+      try {
+        listedByBucket.set(bucket, await executor.listTerminals());
+      } catch {
+        // Host unreachable: skip completely so its open sessions are never marked executor_gone.
+      }
+    }
+    if (listedByBucket.size === 0) return;
+
+    const open = await listOpenTerminalSessions(db);
+    const openByBucket = new Map<string, AdminTerminalSessionRow[]>();
+    for (const row of open) {
+      const hostId = await resolveRowHostId(row);
+      let bucket = LOCAL_SWEEP_BUCKET;
+      if (hostId) {
+        const cached = bucketByHostId.get(hostId);
+        if (cached !== undefined) {
+          bucket = cached;
+        } else {
+          try {
+            const resolved = await nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false });
+            bucket = resolved.isRemote ? hostId : LOCAL_SWEEP_BUCKET;
+          } catch {
+            bucket = hostId;
+          }
+          bucketByHostId.set(hostId, bucket);
+        }
+      }
+      const list = openByBucket.get(bucket);
+      if (list) list.push(row);
+      else openByBucket.set(bucket, [row]);
+    }
+
+    for (const [bucket, listed] of listedByBucket) {
+      const executor = executorsByBucket.get(bucket)!;
+      const bucketOpen = openByBucket.get(bucket) ?? [];
+      const byId = new Map(listed.map((r) => [r.sessionId, r]));
+      for (const row of bucketOpen) {
+        const record = byId.get(row.id);
+        if (record?.ended) {
+          await this.#end(row.id, record.ended.reason, new Date(record.ended.at), "system");
+        } else if (!record && now.getTime() - row.openedAt.getTime() >= TERMINAL_OPEN_GRACE_MS) {
+          await this.#end(row.id, "executor_gone", null, "system");
+        }
+      }
+      // Lets the executor forget ended records and kills shells that have no open row on this host.
+      const openIds = new Set(bucketOpen.map((r) => r.id));
+      for (const record of listed) {
+        if (record.ended || !openIds.has(record.sessionId)) {
+          await executor.closeTerminal({ sessionId: record.sessionId }).catch(() => undefined);
+        }
       }
     }
   }
@@ -403,6 +552,7 @@ export class AdminTerminalService {
         throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", "The terminal could not be opened. Try again in a minute.");
       }
       await closeTerminalSession(this.dbClient.db, { id: sessionId, reason: "not_started", endedAt: null, actorType: "user", requestId });
+      if (isTunnelOfflineError(err)) throw asTunnelOfflineError(err);
       if (code === "NOT_FOUND") throw refused("container_down", messages);
       if (code === "RESOURCE_LOCKED") throw refused("site_busy", messages);
       if (code === "QUOTA_EXCEEDED") throw refused("server_full", messages);

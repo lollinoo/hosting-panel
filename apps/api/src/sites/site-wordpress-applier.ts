@@ -40,6 +40,7 @@ import {
   type SiteBackupsApplier,
 } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import type { NodeRouterService } from "../nodes/node-router.service.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
@@ -73,6 +74,10 @@ const COPY_SENTENCE = " A copy of the site from just before the update is under 
 const CHECK_FAILED = "The check did not finish. Press Check now.";
 const SETTLE_FAILED = "The check after the update did not finish. Press Check now.";
 const NO_COPY = "Backups are not set up on this server; no copy was taken";
+const NODE_TUNNEL_OFFLINE_MESSAGE =
+  "The server hosting this site is temporarily unavailable. Try again in a moment.";
+const NODE_ENROLLMENT_INVALID_MESSAGE =
+  "The server hosting this site is no longer enrolled with the control plane.";
 
 /**
  * How long after its step started an update job can still be running (issue #429): the executor starts it inside the
@@ -200,6 +205,7 @@ export class SiteWordpressApplier {
     readonly dbClient: DatabaseClient,
     readonly dockerExecutor: DockerExecutorPort,
     readonly config: ControlPlaneRuntimeConfig,
+    private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Runs one queued inspect or update operation. */
@@ -285,7 +291,23 @@ export class SiteWordpressApplier {
 
   async #applyInspect(op: WordpressOperation): Promise<void> {
     await this.#step(op.id, "inspect", "running", "Checking WordPress versions and updates");
-    const reason = await this.#inspect(op, await this.#site(op), "inspect");
+    let reason: WordpressJobReason | null;
+    try {
+      reason = await this.#inspect(op, await this.#site(op), "inspect");
+    } catch (err) {
+      const errCode = (err as { code?: unknown } | null)?.code;
+      if (
+        !isAmbiguousError(err) &&
+        (errCode === "NODE_TUNNEL_OFFLINE" || errCode === "NODE_ENROLLMENT_INVALID")
+      ) {
+        const isOffline = errCode === "NODE_TUNNEL_OFFLINE";
+        const safeMessage = isOffline ? NODE_TUNNEL_OFFLINE_MESSAGE : NODE_ENROLLMENT_INVALID_MESSAGE;
+        await this.#step(op.id, "inspect", "failed", safeMessage);
+        await this.backupsApplier.failOperation(op.id, errCode, safeMessage);
+        throw new ControlPlaneError(errCode, safeMessage, isOffline ? { retryable: true } : undefined);
+      }
+      throw err;
+    }
     if (reason === null) {
       await this.#step(op.id, "inspect", "succeeded", "WordPress versions checked");
       await this.backupsApplier.succeedOperation(op.id);
@@ -339,6 +361,21 @@ export class SiteWordpressApplier {
       // read is marked on the step first: the job has ended, which a lost answer does not say (issue #429).
       if (isUnreadableChangeAnswer(err)) await this.backupsApplier.markStepAnswerUnreadable(op.id, "update");
       if (isAmbiguousError(err)) throw err;
+      const errCode = (err as { code?: unknown } | null)?.code;
+      if (errCode === "NODE_TUNNEL_OFFLINE" || errCode === "NODE_ENROLLMENT_INVALID") {
+        const isOffline = errCode === "NODE_TUNNEL_OFFLINE";
+        const safeMessage = isOffline ? NODE_TUNNEL_OFFLINE_MESSAGE : NODE_ENROLLMENT_INVALID_MESSAGE;
+        await this.#step(op.id, "update", "failed", safeMessage);
+        await this.#settle(op, site, "");
+        await this.#finish(
+          op,
+          target,
+          { status: "failed", problem: "interrupted", backup, items: [] },
+          errCode,
+          safeMessage,
+        );
+        throw new ControlPlaneError(errCode, safeMessage, isOffline ? { retryable: true } : undefined);
+      }
     }
     await this.#step(
       op.id,
@@ -403,7 +440,17 @@ export class SiteWordpressApplier {
     params: Record<string, string>,
   ) {
     await renewOperationLease(this.dbClient.db, op.id, SITE_STEP_LEASE_MS);
-    return this.dockerExecutor.runSiteJob({
+    const resolved = this.nodeRouter
+      ? op.targetHostId
+        ? await this.nodeRouter.resolveHostExecutor(op.targetHostId, { requireAvailable: false })
+        : await this.nodeRouter.getExecutorForSite(op.resourceId, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+      throw new ControlPlaneError("NODE_TUNNEL_OFFLINE", NODE_TUNNEL_OFFLINE_MESSAGE, {
+        retryable: true,
+      });
+    }
+    return resolved.executor.runSiteJob({
       jobId: `job_${op.id.replace(/^op_/, "")}_${suffix}`,
       kind,
       siteId: op.resourceId,
@@ -469,7 +516,12 @@ export class SiteWordpressApplier {
     op: WordpressOperation,
     target: SiteWordpressUpdateRequest | null,
     outcome: Outcome,
-    errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED" = "INTERNAL_ERROR",
+    errorCode:
+      | "INTERNAL_ERROR"
+      | "OPERATION_INTERRUPTED"
+      | "NODE_TUNNEL_OFFLINE"
+      | "NODE_ENROLLMENT_INVALID" = "INTERNAL_ERROR",
+    errorMessage?: string,
   ): Promise<void> {
     await settleWithEnd(
       this.dbClient.db,
@@ -477,7 +529,11 @@ export class SiteWordpressApplier {
       "site.wordpress.update.finished",
       outcome.problem === null
         ? { status: "succeeded" }
-        : { status: "failed", errorCode, errorMessage: sentenceOf(outcome.problem, outcome.backup) },
+        : {
+            status: "failed",
+            errorCode,
+            errorMessage: errorMessage ?? sentenceOf(outcome.problem, outcome.backup),
+          },
       (tx) => writeWordpressUpdateEnd(tx, op, target, outcome),
     );
   }

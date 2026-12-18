@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   ERROR_CODES,
   SITE_FILE_ERROR_REASONS,
@@ -32,6 +32,11 @@ import type {
   SiteFilesResult,
 } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
+import {
+  NodeRouterService,
+  TunnelDockerExecutorAdapter,
+  type ResolvedSiteExecutor,
+} from "../nodes/node-router.service.js";
 import { SITE_TYPE_FILE_REASON_MESSAGES } from "../site-types/index.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -117,6 +122,7 @@ const SAFE_CODE_MESSAGES: Partial<Readonly<Record<ErrorCode, string>>> = {
   OPERATION_AMBIGUOUS: "The file operation outcome could not be confirmed.",
   OPERATION_INTERRUPTED: "This file operation was interrupted before it finished.",
   DOCKER_ENGINE_UNAVAILABLE: "File operations are temporarily unavailable.",
+  NODE_TUNNEL_OFFLINE: "The server hosting this site is temporarily unavailable. Try again in a moment.",
 };
 
 function safeMessageForCode(code: ErrorCode): string {
@@ -170,7 +176,11 @@ export function mapSiteFileExecutorError(err: unknown): ControlPlaneError {
       ? (rawCode as ErrorCode)
       : "DOCKER_ENGINE_UNAVAILABLE";
 
-  return new ControlPlaneError(code, safeMessageForCode(code));
+  return new ControlPlaneError(
+    code,
+    safeMessageForCode(code),
+    code === "NODE_TUNNEL_OFFLINE" ? { retryable: true } : undefined,
+  );
 }
 
 function truncateAuditPath(path: string): string {
@@ -190,11 +200,25 @@ export async function resolveSiteFilesServiceId(
   executor: DockerExecutorPort,
   config: ControlPlaneRuntimeConfig,
   site: SiteFilesSiteRef,
+  options?: { readonly isRemote?: boolean },
 ): Promise<string> {
   if (site.status === "deploying" || site.status === "maintenance") {
     throw siteFileReasonError("not_ready");
   }
-  if (config.runtimeBackend === "disabled" || !executor.isRuntimeAvailable) {
+  if (config.runtimeBackend === "disabled") {
+    throw new ControlPlaneError(
+      "NOT_SUPPORTED",
+      "Site file management is not available when the runtime backend is disabled.",
+    );
+  }
+  if (!executor.isRuntimeAvailable) {
+    if (options?.isRemote || executor instanceof TunnelDockerExecutorAdapter) {
+      throw new ControlPlaneError(
+        "NODE_TUNNEL_OFFLINE",
+        SAFE_CODE_MESSAGES.NODE_TUNNEL_OFFLINE!,
+        { retryable: true },
+      );
+    }
     throw new ControlPlaneError(
       "NOT_SUPPORTED",
       "Site file management is not available when the runtime backend is disabled.",
@@ -229,6 +253,7 @@ export class SiteFilesService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Lists directory entries within a managed site's webroot. */
@@ -388,11 +413,13 @@ export class SiteFilesService {
     },
   ): Promise<ManagedSiteAccepted> {
     await this.#siteType(site);
+    const { hostId, isRemote, executor } = await this.#resolveExecutor(site.id);
     await resolveSiteFilesServiceId(
       this.dbClient.db,
-      this.dockerExecutor,
+      executor,
       this.config,
       site,
+      { isRemote },
     );
 
     // The operation and its row are saved together: a run is never queued without its row, and a repeat adds none.
@@ -403,6 +430,7 @@ export class SiteFilesService {
         resourceType: "site",
         resourceId: site.id,
         requestedByUserId: actor.id,
+        ...(hostId ? { targetHostId: hostId } : {}),
         idempotencyKey: spec.idempotencyKey,
         lockKey: `site:${site.id}`,
         steps: [...spec.steps],
@@ -428,17 +456,26 @@ export class SiteFilesService {
     buildReq: (serviceInstanceId: string) => R,
   ): Promise<SiteFilesResult<R["op"]>> {
     const siteType = await this.#siteType(site);
+    const { isRemote, executor } = await this.#resolveExecutor(site.id);
     const serviceInstanceId = await resolveSiteFilesServiceId(
       this.dbClient.db,
-      this.dockerExecutor,
+      executor,
       this.config,
       site,
+      { isRemote },
     );
     try {
-      return await this.dockerExecutor.siteFiles({ ...buildReq(serviceInstanceId), siteType });
+      return await executor.siteFiles({ ...buildReq(serviceInstanceId), siteType });
     } catch (err) {
       throw mapSiteFileExecutorError(err);
     }
+  }
+
+  async #resolveExecutor(siteId: string): Promise<ResolvedSiteExecutor> {
+    if (!this.nodeRouter) {
+      return { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    }
+    return this.nodeRouter.getExecutorForSite(siteId, { requireAvailable: false });
   }
 
   /** The site's known type key; a row of no known type is not a managed site. */

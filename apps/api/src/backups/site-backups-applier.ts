@@ -52,6 +52,7 @@ import {
 } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   RECOVERY_UNCONFIRMED_TEXT,
   closeUnconfirmedOperation,
@@ -98,6 +99,8 @@ export const SITE_RESTORE_POLL_DEADLINE_MS =
       HOUR_MS,
   ) * HOUR_MS;
 export const SITE_BACKUPS_INTERRUPTED = "This backup was interrupted before it finished.";
+export const REMOTE_SITE_UNAVAILABLE_MSG =
+  "The server hosting this site is temporarily unavailable.";
 /**
  * The executor runs two backup jobs at a time for the whole server: the nightly clean-ups of applications and the
  * backups and restores customers ask for can hold both. A nightly copy (of a site, or of the panel) refused as busy is
@@ -119,7 +122,9 @@ export interface BusyWait {
 export type BackupOperationRef = Pick<
   typeof operations.$inferSelect,
   "id" | "organizationId" | "kind" | "resourceId"
->;
+> & {
+  readonly targetHostId?: string | null;
+};
 
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
 const FAILURE_CLASS_SET: ReadonlySet<string> = new Set(BACKUP_FAILURE_CLASSES);
@@ -255,10 +260,29 @@ export class SiteBackupsApplier {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(SiteSftpService) sftp?: SiteSftpService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {
     this.sftp = sftp ?? null;
     this.#restore = new SiteRestoreApplier(this, dbClient, dockerExecutor, config);
     this.panel = new PanelBackupApplier(this, dbClient, dockerExecutor, config);
+  }
+
+  /** @internal Resolves the executor that owns the given site (local fallback when no nodeRouter is wired or site is local). */
+  public async executorForSite(
+    siteId: string,
+    options?: { readonly requireAvailable?: boolean },
+    fallbackHostId?: string | null,
+    localFallback: DockerExecutorPort = this.dockerExecutor,
+  ): Promise<DockerExecutorPort> {
+    if (!this.nodeRouter) {
+      return localFallback;
+    }
+    const resolved = await this.nodeRouter.getExecutorForSite(siteId, options);
+    if (resolved.hostId !== null || !fallbackHostId) {
+      return resolved.isRemote ? resolved.executor : localFallback;
+    }
+    const fallbackResolved = await this.nodeRouter.resolveHostExecutor(fallbackHostId, options);
+    return fallbackResolved.isRemote ? fallbackResolved.executor : localFallback;
   }
 
   /** Applies one queued backup, prune, restore, archive download, or panel copy operation. */
@@ -364,7 +388,12 @@ export class SiteBackupsApplier {
       .where(eq(siteBackups.operationId, opId))
       .limit(1);
     const [op] = await db
-      .select({ organizationId: operations.organizationId, kind: operations.kind, resourceId: operations.resourceId })
+      .select({
+        organizationId: operations.organizationId,
+        kind: operations.kind,
+        resourceId: operations.resourceId,
+        targetHostId: operations.targetHostId,
+      })
       .from(operations)
       .where(eq(operations.id, opId))
       .limit(1);
@@ -386,7 +415,8 @@ export class SiteBackupsApplier {
       }
       let statusRes: BackupJobStatus;
       try {
-        statusRes = await this.dockerExecutor.backups({ action: "status", jobId: copy.jobId ?? opId });
+        const siteExecutor = await this.executorForSite(op.resourceId, undefined, op.targetHostId);
+        statusRes = await siteExecutor.backups({ action: "status", jobId: copy.jobId ?? opId });
       } catch (err) {
         const giveUp = reads?.failed(opId, err) ?? null;
         return giveUp === null ? "pending" : this.#unconfirmed(opId, backup.id, giveUp, alsoClose);
@@ -573,9 +603,10 @@ export class SiteBackupsApplier {
         throw new BackupSettledFailure(err);
       }
 
+      const siteExecutor = await this.executorForSite(site.id, undefined, op.targetHostId);
       const serviceInstanceId = await resolveSiteFilesServiceId(
         db,
-        this.dockerExecutor,
+        siteExecutor,
         this.config,
         site,
       );
@@ -596,6 +627,7 @@ export class SiteBackupsApplier {
             siteType,
           },
           busyWait,
+          siteExecutor,
         );
         if (failure) {
           failures.push(failure);
@@ -637,9 +669,17 @@ export class SiteBackupsApplier {
       const problem: BackupProblem = code === "RESOURCE_LOCKED" ? "site_busy" : "other";
       await this.#failOpenCopies(op, problem);
       const safeMessage =
-        err instanceof ControlPlaneError ? err.message : "Backup did not finish.";
+        code === "NODE_TUNNEL_OFFLINE"
+          ? REMOTE_SITE_UNAVAILABLE_MSG
+          : err instanceof ControlPlaneError
+            ? err.message
+            : "Backup did not finish.";
       await this.#failStepAndOperation(op.id, safeMessage, code, safeMessage);
-      throw err instanceof ControlPlaneError ? err : new ControlPlaneError(code, safeMessage);
+      throw code === "NODE_TUNNEL_OFFLINE"
+        ? new ControlPlaneError(code, safeMessage, { retryable: true })
+        : err instanceof ControlPlaneError
+          ? err
+          : new ControlPlaneError(code, safeMessage);
     }
   }
 
@@ -650,6 +690,7 @@ export class SiteBackupsApplier {
     copy: CopyRow,
     job: { siteId: string; serviceInstanceId: string; siteType: NonNullable<ReturnType<typeof siteTypeKeyOf>> },
     busyWait: BusyWait | null,
+    siteExecutor: DockerExecutorPort,
   ): Promise<CopyFailure | null> {
     const target = await resolveDispatchTarget(this.dbClient.db, this.config.secretsMasterKey, copy.targetId);
     if (!target) {
@@ -664,14 +705,22 @@ export class SiteBackupsApplier {
     try {
       const jobId = copy.jobId ?? op.id;
       const req: Extract<BackupsIpcRequest, { action: "start" }> = { action: "start", jobId, ...job, target };
-      const startRes = busyWait === null ? await this.dockerExecutor.backups(req) : await this.startWhenFree(op.id, req, busyWait);
-      statusRes = await this.pollJobStatus(op.id, jobId, startRes);
+      const startRes =
+        busyWait === null
+          ? await siteExecutor.backups(req)
+          : await this.startWhenFree(op.id, req, busyWait, siteExecutor);
+      statusRes = await this.pollJobStatus(op.id, jobId, startRes, undefined, siteExecutor);
     } catch (err) {
       if (isAmbiguousError(err)) {
         throw err;
       }
       const code = extractKnownErrorCode(err) ?? "INTERNAL_ERROR";
-      const message = err instanceof ControlPlaneError ? err.message : "Backup did not finish.";
+      const message =
+        code === "NODE_TUNNEL_OFFLINE"
+          ? REMOTE_SITE_UNAVAILABLE_MSG
+          : err instanceof ControlPlaneError
+            ? err.message
+            : "Backup did not finish.";
       await this.#settleCopy(op, backupId, copy, {
         status: "failed",
         problem: code === "RESOURCE_LOCKED" ? "site_busy" : "other",
@@ -738,10 +787,14 @@ export class SiteBackupsApplier {
     operationId: string,
     req: Extract<BackupsIpcRequest, { action: "start" | "panelStart" }>,
     wait: BusyWait,
+    executor?: DockerExecutorPort,
   ): Promise<BackupJobStatus> {
+    const targetExecutor =
+      executor ??
+      (req.action === "start" ? await this.executorForSite(req.siteId) : this.dockerExecutor);
     for (;;) {
       try {
-        return await this.dockerExecutor.backups(req);
+        return await targetExecutor.backups(req);
       } catch (err) {
         if (extractKnownErrorCode(err) !== "RESOURCE_LOCKED") throw err;
         wait.until ??= Date.now() + this.busyWaitMs;
@@ -818,6 +871,8 @@ export class SiteBackupsApplier {
         [],
         drop.map((row) => row.id),
         rowsById,
+        op.resourceId,
+        op.targetHostId,
       );
     } catch (err) {
       if (isAmbiguousError(err)) {
@@ -865,7 +920,13 @@ export class SiteBackupsApplier {
     const backupIdsOf = (list: readonly RetentionRow[]): string[] =>
       list.map((row) => byCopyId.get(row.id)!.backupId);
 
-    await this.#removeCopies(drop.map((row) => row.id), backupIdsOf(drop), ctx.rowsById);
+    await this.#removeCopies(
+      drop.map((row) => row.id),
+      backupIdsOf(drop),
+      ctx.rowsById,
+      op.resourceId,
+      op.targetHostId,
+    );
 
     const batch = forget.slice(0, MAX_FORGET_BATCH);
     const snapshotIds = batch
@@ -878,19 +939,26 @@ export class SiteBackupsApplier {
     if (!target) {
       throw new ControlPlaneError("VALIDATION_ERROR", "not_configured");
     }
+    const siteExecutor = await this.executorForSite(op.resourceId, undefined, op.targetHostId);
     const forgetJobId = `${op.id}${forgetSuffix}`;
-    const startForget = await this.dockerExecutor.backups({
+    const startForget = await siteExecutor.backups({
       action: "forget",
       jobId: forgetJobId,
       siteId: op.resourceId,
       target,
       snapshotIds,
     });
-    const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget);
+    const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget, undefined, siteExecutor);
     if (forgetStatus.state !== "succeeded") {
       throw new ControlPlaneError("INTERNAL_ERROR", "retention_forget_failed");
     }
-    await this.#removeCopies(batch.map((row) => row.id), backupIdsOf(batch), ctx.rowsById);
+    await this.#removeCopies(
+      batch.map((row) => row.id),
+      backupIdsOf(batch),
+      ctx.rowsById,
+      op.resourceId,
+      op.targetHostId,
+    );
   }
 
   /** @internal */
@@ -899,7 +967,34 @@ export class SiteBackupsApplier {
     jobId: string,
     initial: BackupJobStatus,
     deadlineMs: number = this.pollDeadlineMs,
+    executor?: DockerExecutorPort,
   ): Promise<BackupJobStatus> {
+    let targetExecutor = executor;
+    if (!targetExecutor) {
+      if (this.nodeRouter) {
+        const [opRow] = await this.dbClient.db
+          .select({
+            kind: operations.kind,
+            resourceType: operations.resourceType,
+            resourceId: operations.resourceId,
+            targetHostId: operations.targetHostId,
+          })
+          .from(operations)
+          .where(eq(operations.id, operationId))
+          .limit(1);
+        if (opRow && opRow.kind !== "panel.backups.create" && opRow.resourceType === "site") {
+          targetExecutor = await this.executorForSite(
+            opRow.resourceId,
+            { requireAvailable: false },
+            opRow.targetHostId,
+          );
+        } else {
+          targetExecutor = this.dockerExecutor;
+        }
+      } else {
+        targetExecutor = this.dockerExecutor;
+      }
+    }
     let statusRes = initial;
     let pollErrorSinceMs: number | null = null;
     let firstPoll = true;
@@ -915,7 +1010,7 @@ export class SiteBackupsApplier {
       firstPoll = false;
 
       try {
-        statusRes = await this.dockerExecutor.backups({ action: "status", jobId });
+        statusRes = await targetExecutor.backups({ action: "status", jobId });
         pollErrorSinceMs = null;
       } catch {
         const nowMs = Date.now();
@@ -1017,6 +1112,8 @@ export class SiteBackupsApplier {
     copyIds: readonly string[],
     backupIds: readonly string[],
     rowsById: ReadonlyMap<string, typeof siteBackups.$inferSelect>,
+    siteId?: string,
+    targetHostId?: string | null,
   ): Promise<void> {
     if (copyIds.length === 0 && backupIds.length === 0) {
       return;
@@ -1028,7 +1125,10 @@ export class SiteBackupsApplier {
       const row = rowsById.get(id);
       if (row && row.archiveStatus !== null && row.archiveOperationId !== null) {
         try {
-          await this.dockerExecutor.backups({
+          const siteExecutor = siteId
+            ? await this.executorForSite(siteId, undefined, targetHostId)
+            : this.dockerExecutor;
+          await siteExecutor.backups({
             action: "discardArchive",
             jobId: row.archiveOperationId,
           });

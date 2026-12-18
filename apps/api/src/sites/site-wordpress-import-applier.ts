@@ -36,6 +36,7 @@ import {
   type SiteBackupsApplier,
 } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import type { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   RECOVERY_UNCONFIRMED_TEXT,
   closeUnconfirmedOperation,
@@ -195,6 +196,7 @@ export class SiteWordpressImportApplier {
     readonly dbClient: DatabaseClient,
     readonly dockerExecutor: DockerExecutorPort,
     readonly config: ControlPlaneRuntimeConfig,
+    private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Runs one queued import. */
@@ -296,6 +298,8 @@ export class SiteWordpressImportApplier {
         await this.backupsApplier.markStepAnswerUnreadable(op.id, at);
       }
       if (!(err instanceof Failed) && isAmbiguousError(err)) throw err;
+      const isTunnelOffline =
+        !(err instanceof Failed) && (err as { code?: unknown } | null)?.code === "NODE_TUNNEL_OFFLINE";
       const reason = errorReason(err);
       out.reason = reason;
       await this.#step(op.id, at, "failed", REASON_SENTENCES[reason]);
@@ -304,8 +308,13 @@ export class SiteWordpressImportApplier {
         out.outcome = !complete ? "undo_incomplete" : at === "switch" ? "site_restored" : "nothing_changed";
       }
       await this.#skipAfter(op.id, at);
-      await this.#finish(op, out, "INTERNAL_ERROR");
-      throw new ControlPlaneError("INTERNAL_ERROR", sentenceOf(out));
+      const errorCode = isTunnelOffline ? "NODE_TUNNEL_OFFLINE" : "INTERNAL_ERROR";
+      await this.#finish(op, out, errorCode);
+      throw new ControlPlaneError(
+        errorCode,
+        sentenceOf(out),
+        isTunnelOffline ? { retryable: true } : undefined,
+      );
     }
 
     await this.#finishStep(op, site, importId, "");
@@ -457,6 +466,16 @@ export class SiteWordpressImportApplier {
     return res;
   }
 
+  async #resolveExecutor(op: ImportOperation): Promise<DockerExecutorPort> {
+    if (!this.nodeRouter) {
+      return this.dockerExecutor;
+    }
+    const resolved = op.targetHostId
+      ? await this.nodeRouter.resolveHostExecutor(op.targetHostId)
+      : await this.nodeRouter.getExecutorForSite(op.resourceId);
+    return resolved.executor;
+  }
+
   async #job(
     op: ImportOperation,
     site: SiteRef,
@@ -466,7 +485,8 @@ export class SiteWordpressImportApplier {
     password?: string,
   ) {
     await renewOperationLease(this.dbClient.db, op.id, siteJobClientWaitMs(kind) + LEASE_MARGIN_MS);
-    return this.dockerExecutor.runSiteJob({
+    const executor = await this.#resolveExecutor(op);
+    return executor.runSiteJob({
       jobId: `job_${op.id.replace(/^op_/, "")}_${suffix}`,
       kind,
       siteId: op.resourceId,
@@ -480,7 +500,8 @@ export class SiteWordpressImportApplier {
   /** One files call; the answer is untrusted until its schema accepts it. */
   async #files<O extends ImportFileOp>(op: ImportOperation, site: SiteRef, fileOp: O, importId?: string): Promise<SiteFilesResult<O>> {
     await renewOperationLease(this.dbClient.db, op.id, FILE_WAIT_MS[fileOp] + LEASE_MARGIN_MS);
-    const res = await this.dockerExecutor.siteFiles({
+    const executor = await this.#resolveExecutor(op);
+    const res = await executor.siteFiles({
       serviceInstanceId: site.serviceInstanceId,
       op: fileOp,
       ...(importId ? { importId } : {}),
@@ -530,7 +551,11 @@ export class SiteWordpressImportApplier {
    * operation row is locked first and nothing is written once it has ended: a break-glass unlock that closed it while
    * this pass was waiting on a call keeps its own lastImport and its one end audit row (issue #201).
    */
-  async #finish(op: ImportOperation, outcome: Outcome, errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED"): Promise<void> {
+  async #finish(
+    op: ImportOperation,
+    outcome: Outcome,
+    errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED" | "NODE_TUNNEL_OFFLINE",
+  ): Promise<void> {
     await settleWithEnd(
       this.dbClient.db,
       op,
@@ -657,7 +682,7 @@ function errorReason(err: unknown): WordpressImportReason {
   if (Object.hasOwn(HELPER_REASONS, message)) return HELPER_REASONS[message]!;
   const code = (err as { code?: unknown } | null)?.code;
   if (code === "OPERATION_INTERRUPTED") return "timed_out";
-  if (code === "DOCKER_ENGINE_UNAVAILABLE") return "unavailable";
+  if (code === "DOCKER_ENGINE_UNAVAILABLE" || code === "NODE_TUNNEL_OFFLINE") return "unavailable";
   return "other";
 }
 

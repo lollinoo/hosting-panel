@@ -17,6 +17,7 @@ import {
   type DomainRow,
 } from "@hosting-panel/database";
 import type { CertificateStatusReport, DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -40,6 +41,7 @@ const FAILED_APPLY_BACKOFF_MS = 10 * 60_000;
 interface ManagedSite {
   readonly id: string;
   readonly organizationId: string;
+  readonly hostId: string;
   readonly ipv4: string;
   /** Deploying or in maintenance: only failed orders are classified, nothing else moves. */
   readonly busy: boolean;
@@ -67,6 +69,7 @@ export class DomainReconcilerService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -127,7 +130,14 @@ export class DomainReconcilerService {
     if (this.config.runtimeBackend === "disabled") return;
     const db = this.dbClient.db;
     const rows = await db
-      .select({ id: sites.id, organizationId: sites.organizationId, ipv4: hosts.ipv4Address, status: sites.status })
+      .select({
+        id: sites.id,
+        organizationId: sites.organizationId,
+        hostId: hosts.id,
+        ipv4Address: hosts.ipv4Address,
+        publicIpv4: hosts.publicIpv4,
+        status: sites.status,
+      })
       .from(sites)
       .innerJoin(hostAllocations, eq(hostAllocations.id, sites.hostAllocationId))
       .innerJoin(hosts, eq(hosts.id, hostAllocations.hostId))
@@ -137,47 +147,122 @@ export class DomainReconcilerService {
           ...(onlySiteId ? [eq(sites.id, onlySiteId)] : []),
         ),
       );
-    const managed: ManagedSite[] = rows.map(({ status, ...r }) => ({ ...r, busy: status === "deploying" || status === "maintenance" }));
+    const managed: ManagedSite[] = rows.map(({ status, ipv4Address, publicIpv4, ...r }) => ({
+      ...r,
+      ipv4: publicIpv4?.trim() || ipv4Address,
+      busy: status === "deploying" || status === "maintenance",
+    }));
 
     for (const site of managed.filter((s) => !s.busy)) {
       if (onlySiteId) await this.#checkDns(site, now, forceDns);
       else await this.#checkDns(site, now, forceDns).catch(() => undefined);
     }
 
-    const requestedAt = (
-      managed.length === 0
-        ? []
-        : await db
-            .select({ at: domains.certRequestedAt })
-            .from(domains)
-            .where(and(inArray(domains.siteId, managed.map((s) => s.id)), eq(domains.certStatus, "requested")))
-    )
-      // An order stamped later than now (a clock that was ahead) counts as placed now: its failures are asked for from now.
-      .map((r) => (r.at ? notLaterThan(r.at, now).getTime() : undefined))
-      .filter((t): t is number => t !== undefined);
-    const failuresSince = new Date(requestedAt.length > 0 ? Math.min(...requestedAt) : now.getTime() - FAILURE_WINDOW_MS);
-    let report: CertificateStatusReport;
-    try {
-      report = await this.executor.getCertificateStatus({ failuresSince: failuresSince.toISOString() });
-    } catch {
-      // Steps 3 and 4 wait for the next pass; the stored panel certificate keeps its date.
-      if (onlySiteId === null) {
-        await db.update(hostAgentHeartbeats).set({ status: "offline", updatedAt: now }).where(eq(hostAgentHeartbeats.component, "panel_certificate"));
+    const computeFailuresSince = async (targetSites: readonly ManagedSite[]): Promise<Date> => {
+      const requestedAt = (
+        targetSites.length === 0
+          ? []
+          : await db
+              .select({ at: domains.certRequestedAt })
+              .from(domains)
+              .where(and(inArray(domains.siteId, targetSites.map((s) => s.id)), eq(domains.certStatus, "requested")))
+      )
+        // An order stamped later than now (a clock that was ahead) counts as placed now: its failures are asked for from now.
+        .map((r) => (r.at ? notLaterThan(r.at, now).getTime() : undefined))
+        .filter((t): t is number => t !== undefined);
+      return new Date(requestedAt.length > 0 ? Math.min(...requestedAt) : now.getTime() - FAILURE_WINDOW_MS);
+    };
+
+    const sitesByHost = new Map<string, ManagedSite[]>();
+    for (const site of managed) {
+      const list = sitesByHost.get(site.hostId);
+      if (list) list.push(site);
+      else sitesByHost.set(site.hostId, [site]);
+    }
+
+    const resolvedByHost = new Map<string, ResolvedSiteExecutor | null>();
+    for (const hostId of sitesByHost.keys()) {
+      if (!this.nodeRouter) {
+        resolvedByHost.set(hostId, { hostId, isRemote: false, executor: this.executor });
+        continue;
       }
+      try {
+        resolvedByHost.set(
+          hostId,
+          await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false }),
+        );
+      } catch {
+        // Isolate unresolvable / revoked worker hosts from healthy hosts.
+        resolvedByHost.set(hostId, null);
+      }
+    }
+
+    // On a full pass, probe local panel_certificate once and reuse that report for local sites.
+    // On a single-site pass where the site does not exist, preserve the legacy certificate-status probe.
+    let localReport: CertificateStatusReport | null = null;
+    if (onlySiteId === null) {
+      const localSites: ManagedSite[] = [];
+      for (const [hostId, hostSites] of sitesByHost) {
+        const resolved = resolvedByHost.get(hostId);
+        if (resolved && !resolved.isRemote && resolved.executor === this.executor) {
+          localSites.push(...hostSites);
+        }
+      }
+      const localFailuresSince = await computeFailuresSince(localSites);
+      try {
+        localReport = await this.executor.getCertificateStatus({
+          failuresSince: localFailuresSince.toISOString(),
+        });
+      } catch {
+        // Steps 3 and 4 wait for the next pass; the stored panel certificate keeps its date.
+        await db
+          .update(hostAgentHeartbeats)
+          .set({ status: "offline", updatedAt: now })
+          .where(eq(hostAgentHeartbeats.component, "panel_certificate"));
+      }
+      if (localReport?.readable) {
+        await this.#storePanelCertificate(localReport);
+      }
+    } else if (managed.length === 0) {
+      await this.executor
+        .getCertificateStatus({ failuresSince: new Date(now.getTime() - FAILURE_WINDOW_MS).toISOString() })
+        .catch(() => undefined);
       return;
     }
-    if (onlySiteId === null && report.readable) await this.#storePanelCertificate(report);
+
     if (managed.length === 0) return;
 
     let enqueued = false;
-    for (const site of managed) {
-      const work = async () => {
-        await this.#updateCertificates(site, now, report);
-        if (site.busy) return;
-        enqueued = (await this.#applyIfChanged(site, now, report.acmeEnabled)) || enqueued;
-      };
-      if (onlySiteId) await work();
-      else await work().catch(() => undefined);
+    for (const [hostId, hostSites] of sitesByHost) {
+      const resolved = resolvedByHost.get(hostId);
+      if (!resolved) continue;
+
+      let report: CertificateStatusReport | null;
+      if (onlySiteId === null && !resolved.isRemote && resolved.executor === this.executor) {
+        report = localReport;
+      } else {
+        if (resolved.executor.isRuntimeAvailable === false) continue;
+        const failuresSince = await computeFailuresSince(hostSites);
+        try {
+          report = await resolved.executor.getCertificateStatus({
+            failuresSince: failuresSince.toISOString(),
+          });
+        } catch {
+          // Isolate unreachable / offline workers from healthy hosts.
+          continue;
+        }
+      }
+      if (!report) continue;
+
+      for (const site of hostSites) {
+        const work = async () => {
+          await this.#updateCertificates(site, now, report);
+          if (site.busy) return;
+          enqueued = (await this.#applyIfChanged(site, now, report.acmeEnabled)) || enqueued;
+        };
+        if (onlySiteId) await work();
+        else await work().catch(() => undefined);
+      }
     }
     if (enqueued) this.outboxWorker.triggerAsync();
   }
@@ -185,7 +270,10 @@ export class DomainReconcilerService {
   /** Stores the panel certificate's end date, read on every full pass, also with no site. */
   async #storePanelCertificate(report: CertificateStatusReport): Promise<void> {
     const db = this.dbClient.db;
-    const [host] = await db.select({ id: hosts.id, hostname: hosts.hostname }).from(hosts).limit(1);
+    const allHosts = await db
+      .select({ id: hosts.id, hostname: hosts.hostname, transportMode: hosts.transportMode })
+      .from(hosts);
+    const host = allHosts.find((h) => h.transportMode === "local-uds") ?? allHosts[0];
     if (!host) return;
     await upsertHostAgentHeartbeat(db, {
       hostId: host.id,
@@ -369,7 +457,11 @@ export class DomainReconcilerService {
       return false;
     }
     try {
-      await enqueueSiteDomainsOperation(db, { organizationId: site.organizationId, siteId: site.id });
+      await enqueueSiteDomainsOperation(db, {
+        organizationId: site.organizationId,
+        siteId: site.id,
+        targetHostId: site.hostId,
+      });
       return true;
     } catch (err) {
       if ((err as { code?: unknown } | null)?.code === "RESOURCE_LOCKED") return false; // The next pass retries.

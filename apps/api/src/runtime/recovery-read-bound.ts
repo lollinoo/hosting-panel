@@ -18,13 +18,19 @@ export const RECOVERY_UNCONFIRMED_TEXT =
 export const RECOVERY_UNCONFIRMED_AUDIT_ACTION = "operation.recovered.unconfirmed";
 
 /**
- * Failures that waiting can cure, so they never count towards the bound: the executor cannot be reached or Docker is
- * down; the request left and no answer came back (for a read, the client gives OPERATION_AMBIGUOUS only when the
- * connection died or timed out after the request was written, never for an answer that arrived); the executor says
- * the resource is busy. The one OPERATION_AMBIGUOUS that is not a wait is the answer to a change that arrived and
- * could not be read (issue #199): the executor is there and answers, so waiting does not cure it.
+ * Failures that waiting can cure, so they never count towards the bound: the executor cannot be reached, a remote
+ * worker tunnel is temporarily offline, or Docker is down; the request left and no answer came back (for a read, the
+ * client gives OPERATION_AMBIGUOUS only when the connection died or timed out after the request was written, never for
+ * an answer that arrived); the executor says the resource is busy. The one OPERATION_AMBIGUOUS that is not a wait is
+ * the answer to a change that arrived and could not be read (issue #199): the executor is there and answers, so
+ * waiting does not cure it.
  */
-const HONEST_WAITS: ReadonlySet<string> = new Set<ErrorCode>(["DOCKER_ENGINE_UNAVAILABLE", "OPERATION_AMBIGUOUS", "RESOURCE_LOCKED"]);
+const HONEST_WAITS: ReadonlySet<string> = new Set<ErrorCode>([
+  "DOCKER_ENGINE_UNAVAILABLE",
+  "NODE_TUNNEL_OFFLINE",
+  "OPERATION_AMBIGUOUS",
+  "RESOURCE_LOCKED",
+]);
 
 function codeOf(err: unknown): unknown {
   return typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;

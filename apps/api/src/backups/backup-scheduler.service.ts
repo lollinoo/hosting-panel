@@ -6,12 +6,14 @@ import {
   anyUsableTarget,
   appendAuditEvent,
   countNightlyRunResults,
+  desc,
   enqueueOperationTransactional,
   eq,
   findNextNightlySite,
   finishNightlyRun,
   inArray,
   insertSiteBackup,
+  isNotNull,
   listOrphanSiteIdsWithBackupsBefore,
   lockNightlyRunState,
   operations,
@@ -231,11 +233,24 @@ export class BackupSchedulerService {
           for (const orphanSiteId of orphanSiteIds) {
             try {
               await tx.transaction(async (sp) => {
+                const [lastHostOp] = await sp
+                  .select({ targetHostId: operations.targetHostId })
+                  .from(operations)
+                  .where(
+                    and(
+                      eq(operations.resourceId, orphanSiteId),
+                      isNotNull(operations.targetHostId),
+                    ),
+                  )
+                  .orderBy(desc(operations.submittedAt), desc(operations.id))
+                  .limit(1);
+                const lastTargetHostId = lastHostOp?.targetHostId ?? null;
                 await enqueueOperationTransactional(sp as unknown as HostingPanelDatabase, {
                   organizationId: PLATFORM_OPS_ORG_ID,
                   kind: "site.backups.prune",
                   resourceType: "site",
                   resourceId: orphanSiteId,
+                  ...(lastTargetHostId ? { targetHostId: lastTargetHostId } : {}),
                   lockKey: `site:${orphanSiteId}`,
                   leaseDurationMs: BACKUP_LEASE_MS,
                   steps: SITE_BACKUP_PRUNE_STEPS,

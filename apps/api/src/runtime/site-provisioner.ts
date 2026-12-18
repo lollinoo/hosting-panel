@@ -15,9 +15,12 @@ import {
   deleteEncryptedSecretTransactional,
   domains,
   encryptedSecrets,
+  ensureSiteHostAllocationTransactional,
   eq,
+  findSiteHostInfo,
   holdRoutesBeforePublish,
   hostAllocations,
+  hosts,
   latestSiteOperation,
   listSiteDatabases,
   moveSiteToOrganizationTransactional,
@@ -27,6 +30,7 @@ import {
   resolveDecryptedSecretRefs,
   serviceInstances,
   settleOperation,
+  SiteHostAllocationError,
   sites,
   transitionOperation,
   updateOperationStepTransactional,
@@ -37,6 +41,7 @@ import {
 import { isUnreadableChangeAnswer } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -162,7 +167,23 @@ export class SiteProvisioner {
     @Inject(SiteSftpService) private readonly sftp: SiteSftpService,
     // A stored type in, its definition or null out; the seam tests pass a type that is in no registry.
     @Optional() private readonly resolveSiteType: (value: string | null | undefined) => ApiSiteType | null = findApiSiteType,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
+
+  async #resolveExecutor(
+    siteId: string,
+    options?: { readonly requireAvailable?: boolean },
+    fallbackHostId?: string | null,
+  ): Promise<ResolvedSiteExecutor> {
+    if (!this.nodeRouter) {
+      return { hostId: null, isRemote: false, executor: this.executor };
+    }
+    const resolved = await this.nodeRouter.getExecutorForSite(siteId, options);
+    if (resolved.hostId !== null || !fallbackHostId) {
+      return resolved;
+    }
+    return this.nodeRouter.resolveHostExecutor(fallbackHostId, options);
+  }
 
   /** Runs the site.provision steps; on failure settles the operation and the site, then rethrows. */
   public async provision(
@@ -210,6 +231,8 @@ export class SiteProvisioner {
 
       const jobId = (suffix: string) => `job_${op.id.replace(/^op_/, "")}_${suffix}`;
       const dbParams = siteDb ? { dbName: siteDb.dbName, dbUser: siteDb.dbUser } : null;
+      current = dbParams ? "create_database" : "deploy_site";
+      const { executor } = await this.#resolveExecutor(siteId, undefined, op.targetHostId);
       const install = type.install;
       const deploy = async () => {
         const spec = await buildApprovedServiceSpec(db, this.config, {
@@ -218,20 +241,23 @@ export class SiteProvisioner {
         });
         // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
         await holdRoutesBeforePublish(db, siteId, spec.hostRoutes ?? []);
-        await recordDeployedState(db, this.executor, spec, await this.executor.deployService(spec));
+        await recordDeployedState(db, executor, spec, await executor.deployService(spec));
         return spec;
       };
 
       if (dbParams) {
         await step("create_database", async () => {
-          await this.#runJob({
-            jobId: jobId("db"),
-            kind: "db.provision",
-            siteId,
-            organizationId,
-            params: dbParams,
-            resolvedSecrets: await this.#secrets(op, { HP_DB_PASSWORD: "SITE_DB_PASSWORD" }),
-          });
+          await this.#runJob(
+            {
+              jobId: jobId("db"),
+              kind: "db.provision",
+              siteId,
+              organizationId,
+              params: dbParams,
+              resolvedSecrets: await this.#secrets(op, { HP_DB_PASSWORD: "SITE_DB_PASSWORD" }),
+            },
+            executor,
+          );
         });
       }
 
@@ -257,15 +283,18 @@ export class SiteProvisioner {
             field: (key) => stringField(payload, key),
           });
           // The suffix is part of the job id the executor has always seen: kept for every type.
-          await this.#runJob({
-            jobId: jobId("wp"),
-            kind: job.kind,
-            siteId,
-            organizationId,
-            serviceInstanceId: svc.id,
-            params: job.params,
-            ...(job.secrets ? { resolvedSecrets: await this.#secrets(op, job.secrets) } : {}),
-          });
+          await this.#runJob(
+            {
+              jobId: jobId("wp"),
+              kind: job.kind,
+              siteId,
+              organizationId,
+              serviceInstanceId: svc.id,
+              params: job.params,
+              ...(job.secrets ? { resolvedSecrets: await this.#secrets(op, job.secrets) } : {}),
+            },
+            executor,
+          );
         }, install.done);
       }
 
@@ -339,6 +368,8 @@ export class SiteProvisioner {
     };
 
     try {
+      // Resolve and pin the site's host executor BEFORE deleting any DB rows.
+      const { executor } = await this.#resolveExecutor(siteId, undefined, op.targetHostId);
       const siteDbs = await listSiteDatabases(db, { organizationId, siteId });
       const services = await db
         .select()
@@ -347,16 +378,19 @@ export class SiteProvisioner {
 
       await step("drop_database", async () => {
         for (const [i, siteDb] of siteDbs.entries()) {
-          await this.#runJob({
-            jobId: `job_${op.id.replace(/^op_/, "")}_drop${String(i)}`,
-            kind: "db.drop",
-            siteId,
-            organizationId,
-            params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
-          });
+          await this.#runJob(
+            {
+              jobId: `job_${op.id.replace(/^op_/, "")}_drop${String(i)}`,
+              kind: "db.drop",
+              siteId,
+              organizationId,
+              params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
+            },
+            executor,
+          );
         }
         try {
-          await this.executor.siteDatabases({ siteId, op: "dropAll" });
+          await executor.siteDatabases({ siteId, op: "dropAll" });
         } catch (err) {
           if ((err as { code?: unknown } | null)?.code !== "NOT_SUPPORTED") {
             throw err;
@@ -366,8 +400,8 @@ export class SiteProvisioner {
 
       await step("remove_site", async () => {
         await this.sftp.removeSite(op.organizationId, siteId);
-        for (const svc of services) await this.executor.deleteService(svc.id);
-        await this.executor.purgeSite(siteId);
+        for (const svc of services) await executor.deleteService(svc.id);
+        await executor.purgeSite(siteId);
       });
 
       // Every executor step is done; the bookkeeping commits with the operation's end.
@@ -430,6 +464,15 @@ export class SiteProvisioner {
       const from = site.organizationId;
       owner = from;
 
+      const siteHost = await findSiteHostInfo(db, siteId);
+      if (!siteHost) {
+        throw new ControlPlaneError("NOT_FOUND", `Host allocation for site '${siteId}' not found`);
+      }
+      const siteHostId = siteHost.hostId;
+      // Resolve and verify the remote executor BEFORE mutating ownership in the DB so an offline
+      // remote worker never leaves the former org holding live database credentials.
+      const { executor } = await this.#resolveExecutor(siteId, undefined, siteHostId);
+
       const [moveStep] = await db
         .select({ status: operationSteps.status })
         .from(operationSteps)
@@ -439,26 +482,72 @@ export class SiteProvisioner {
       if (moveStep?.status !== "skipped") {
         await step("move_ownership", async () => {
           if (from !== to) {
-            const [allocation] = await db
-              .select({ id: hostAllocations.id })
-              .from(hostAllocations)
-              .where(and(eq(hostAllocations.organizationId, to), eq(hostAllocations.status, "active")))
-              .limit(1);
-            if (!allocation) throw new ControlPlaneError("NOT_FOUND", `Organization '${to}' has no active allocation`);
-            await moveSiteToOrganizationTransactional(db, {
-              siteId,
-              fromOrganizationId: from,
-              toOrganizationId: to,
-              toHostAllocationId: allocation.id,
-              masterKey: this.config.secretsMasterKey.toString("hex"),
-            }).catch((err: unknown) => {
-              // The target may have filled up since the move was queued: record QUOTA_EXCEEDED, not INTERNAL_ERROR.
-              throw siteLimitError(err);
+            // Preserve the site on its existing host: reuse (to, siteHostId) or same-daemon local-uds allocation,
+            // otherwise enforce strict admission on siteHostId itself (never cross-rebind across physical nodes).
+            await db.transaction(async (tx) => {
+              const t = tx as unknown as HostingPanelDatabase;
+              const [sameHostAlloc] = await tx
+                .select({ id: hostAllocations.id })
+                .from(hostAllocations)
+                .where(
+                  and(
+                    eq(hostAllocations.organizationId, to),
+                    eq(hostAllocations.hostId, siteHostId),
+                    eq(hostAllocations.status, "active"),
+                  ),
+                )
+                .orderBy(asc(hostAllocations.createdAt), asc(hostAllocations.id))
+                .limit(1);
+
+              const [sameLocalDaemonAlloc] =
+                !sameHostAlloc && siteHost.transportMode === "local-uds"
+                  ? await tx
+                      .select({ id: hostAllocations.id })
+                      .from(hostAllocations)
+                      .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+                      .where(
+                        and(
+                          eq(hostAllocations.organizationId, to),
+                          eq(hostAllocations.status, "active"),
+                          eq(hosts.transportMode, "local-uds"),
+                        ),
+                      )
+                      .orderBy(asc(hostAllocations.createdAt), asc(hostAllocations.id))
+                      .limit(1)
+                  : [undefined];
+
+              const toHostAllocationId =
+                sameHostAlloc?.id ??
+                sameLocalDaemonAlloc?.id ??
+                (
+                  await ensureSiteHostAllocationTransactional(t, {
+                    hostId: siteHostId,
+                    organizationId: to,
+                  }).catch((err: unknown) => {
+                    if (err instanceof SiteHostAllocationError) {
+                      throw new ControlPlaneError(err.code, err.message, {
+                        details: [{ field: "hostId", message: err.message, reason: err.reason }],
+                      });
+                    }
+                    throw err;
+                  })
+                ).allocation.id;
+
+              await moveSiteToOrganizationTransactional(t, {
+                siteId,
+                fromOrganizationId: from,
+                toOrganizationId: to,
+                toHostAllocationId,
+                masterKey: this.config.secretsMasterKey.toString("hex"),
+              }).catch((err: unknown) => {
+                // The target may have filled up since the move was queued: record QUOTA_EXCEEDED, not INTERNAL_ERROR.
+                throw siteLimitError(err);
+              });
             });
             owner = to;
           }
           // Best-effort: failed apply marks SFTP dirty for the periodic loop without failing or repeating the move.
-          await this.sftp.ensureApplied().catch(() => undefined);
+          await this.sftp.ensureApplied(false, siteHostId).catch(() => undefined);
         });
       } else if (from !== to) {
         throw new ControlPlaneError("VALIDATION_ERROR", `Site '${siteId}' is not owned by '${to}'`);
@@ -466,18 +555,18 @@ export class SiteProvisioner {
 
       await step("redeploy", async () => {
         // The former owner knows every database password of the site: all of them change (C1).
-        await this.#rotateSiteDatabasePassword(op, site, to);
-        await rotateExtraDatabaseUsers(this.executor, siteId);
+        await this.#rotateSiteDatabasePassword(op, site, to, executor);
+        await rotateExtraDatabaseUsers(executor, siteId);
         const services = await db
           .select({ id: serviceInstances.id, desiredStatus: serviceInstances.desiredStatus })
           .from(serviceInstances)
           .where(and(eq(serviceInstances.siteId, siteId), eq(serviceInstances.organizationId, to)));
         for (const svc of services) {
           const spec = await buildApprovedServiceSpec(db, this.config, { organizationId: to, serviceInstanceId: svc.id });
-          await recordDeployedState(db, this.executor, spec, await this.executor.deployService(spec));
+          await recordDeployedState(db, executor, spec, await executor.deployService(spec));
           // The new owner needs a new container, but a service its owner stopped stays stopped.
           if (svc.desiredStatus === "stopped") {
-            await this.executor.stopService(svc.id).catch(async (err: unknown) => {
+            await executor.stopService(svc.id).catch(async (err: unknown) => {
               // The container serves: the wanted state says so (R195 1.3).
               if (!isAmbiguousFailure(err)) {
                 await db
@@ -524,6 +613,7 @@ export class SiteProvisioner {
     op: typeof operations.$inferSelect,
     site: typeof sites.$inferSelect,
     organizationId: string,
+    executor: DockerExecutorPort,
   ): Promise<void> {
     const db = this.dbClient.db;
     const [siteDb] = await listSiteDatabases(db, { organizationId, siteId: site.id });
@@ -545,15 +635,18 @@ export class SiteProvisioner {
       for (const [name, ref] of Object.entries(job.secrets ?? {})) {
         if (ref === "SITE_DB_PASSWORD" && resolved) resolved[name] = password;
       }
-      await this.#runJob({
-        jobId: jobId("dbpw"),
-        kind: job.kind,
-        siteId: site.id,
-        organizationId,
-        serviceInstanceId: svc.id,
-        params: job.params,
-        ...(resolved ? { resolvedSecrets: resolved } : {}),
-      });
+      await this.#runJob(
+        {
+          jobId: jobId("dbpw"),
+          kind: job.kind,
+          siteId: site.id,
+          organizationId,
+          serviceInstanceId: svc.id,
+          params: job.params,
+          ...(resolved ? { resolvedSecrets: resolved } : {}),
+        },
+        executor,
+      );
     }
     await upsertEncryptedSecretTransactional(db, {
       organizationId,
@@ -563,18 +656,21 @@ export class SiteProvisioner {
       masterKey: this.config.secretsMasterKey,
       actorId: null,
     });
-    await this.#runJob({
-      jobId: jobId("db"),
-      kind: "db.provision",
-      siteId: site.id,
-      organizationId,
-      params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
-      resolvedSecrets: await secrets({ HP_DB_PASSWORD: "SITE_DB_PASSWORD" }),
-    });
+    await this.#runJob(
+      {
+        jobId: jobId("db"),
+        kind: "db.provision",
+        siteId: site.id,
+        organizationId,
+        params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
+        resolvedSecrets: await secrets({ HP_DB_PASSWORD: "SITE_DB_PASSWORD" }),
+      },
+      executor,
+    );
   }
 
-  async #runJob(req: SiteJobRequest): Promise<void> {
-    const result = await this.executor.runSiteJob(req);
+  async #runJob(req: SiteJobRequest, executor: DockerExecutorPort): Promise<void> {
+    const result = await executor.runSiteJob(req);
     if (result.exitCode !== 0) {
       throw new SiteJobFailedError(result.exitCode, result.outputTail);
     }
@@ -621,8 +717,45 @@ export class SiteProvisioner {
    */
   public async recover(op: typeof operations.$inferSelect, reads: RecoveryReadBound): Promise<RecoveryOutcome> {
     const db = this.dbClient.db;
-    // Without a runtime there is nothing to read: the operation is settled from what the panel knows, as before.
-    if (this.executor.isRuntimeAvailable) {
+    const handleUnreadable = async (err: unknown): Promise<RecoveryOutcome> => {
+      const giveUp = reads.failed(op.id, err);
+      if (giveUp === null) return "pending";
+      const closed = await closeUnconfirmedOperation(db, op.id, giveUp, async (tx) => {
+        await failOpenSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+        await markSiteDegraded(tx, op.resourceId);
+      });
+      return closed ? "unconfirmed" : "pending";
+    };
+
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = await this.#resolveExecutor(op.resourceId, { requireAvailable: false }, op.targetHostId);
+    } catch (err) {
+      return handleUnreadable(err);
+    }
+
+    const { executor, isRemote } = resolved;
+    if (isRemote && !executor.isRuntimeAvailable) {
+      return handleUnreadable(
+        new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+          {
+            retryable: true,
+            details: [
+              {
+                field: "hostId",
+                message: "The selected remote server is currently unreachable.",
+                reason: "node_tunnel_offline",
+              },
+            ],
+          },
+        ),
+      );
+    }
+
+    // Without a local runtime there is nothing to read: the operation is settled from what the panel knows, as before.
+    if (executor.isRuntimeAvailable) {
       const services = await db
         .select({ id: serviceInstances.id })
         .from(serviceInstances)
@@ -631,16 +764,10 @@ export class SiteProvisioner {
       for (const svc of services) {
         let changing: boolean;
         try {
-          changing = (await this.executor.getObservedState(svc.id, op.resourceId))?.changing === true;
+          changing = (await executor.getObservedState(svc.id, op.resourceId))?.changing === true;
         } catch (err) {
           // The executor cannot be read for now: the operation stays unknown with its lock, until the bound is spent.
-          const giveUp = reads.failed(op.id, err);
-          if (giveUp === null) return "pending";
-          const closed = await closeUnconfirmedOperation(db, op.id, giveUp, async (tx) => {
-            await failOpenSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
-            await markSiteDegraded(tx, op.resourceId);
-          });
-          return closed ? "unconfirmed" : "pending";
+          return handleUnreadable(err);
         }
         if (changing) {
           reads.answered(op.id);
