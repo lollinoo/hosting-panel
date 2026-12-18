@@ -5,6 +5,7 @@ import type {
   DnsFailoverMode,
   ErrorCode,
   HostStatus,
+  NodeNetworkExposure,
   NodeRole,
   NodeTransportMode,
 } from "@hosting-panel/contracts";
@@ -57,6 +58,9 @@ export interface EdgeNodeRecord {
   readonly hostname: string;
   readonly ipv4Address: string;
   readonly ipv6Address: string | null;
+  readonly networkExposure: NodeNetworkExposure;
+  readonly privateIpv4: string | null;
+  readonly publicIpv4: string | null;
   readonly status: HostStatus;
   readonly clusterId: string | null;
   readonly faultDomainId: string | null;
@@ -281,6 +285,9 @@ export async function listEdgeNodes(
       hostname: hosts.hostname,
       ipv4Address: hosts.ipv4Address,
       ipv6Address: hosts.ipv6Address,
+      networkExposure: hosts.networkExposure,
+      privateIpv4: hosts.privateIpv4,
+      publicIpv4: hosts.publicIpv4,
       status: hosts.status,
       clusterId: hosts.clusterId,
       faultDomainId: hosts.faultDomainId,
