@@ -4,6 +4,15 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Add cluster lifecycle, NAT profiles, WireGuard sync, and safe host deletion (2026-12-18)
+*hosting-panel v0.25.0*
+
+**New Features**
+- **nodes**: Add cluster lifecycle, NAT profiles, WireGuard sync, and safe host deletion
+- **web**: Redesign infrastructure tabs, readable tables, cluster/NAT/delete UI, and clear errors
+
+---
+
 ### Fix worker bootstrap node.sh sourcing, packages, and permissions (2026-12-18)
 *hosting-panel v0.24.1*
 

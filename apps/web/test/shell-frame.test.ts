@@ -171,7 +171,7 @@ describe("the frame's measures", () => {
     const classes = classesOf(h, "<header");
     for (const c of ["h-14", "border-b", "bg-chrome", "shrink-0"]) expect(classes).toContain(c);
     // The padding is in the row inside, which has the page's box: the bar itself has none, so its ground and edge reach both sides.
-    for (const c of ["px-4", "lg:px-8", "sm:px-8", "max-w-290", "mx-auto"]) expect(classes).not.toContain(c);
+    for (const c of ["px-4", "lg:px-8", "sm:px-8", "max-w-360", "mx-auto"]) expect(classes).not.toContain(c);
     // The region comes first in the cluster at the right and the search last, so the search keeps its place at the edge of the bar
     // when a page fills the region after it has mounted.
     expect(h).toMatch(/<div data-slot="top-bar-actions"[^>]*><\/div><p>FIND<\/p><\/div><\/div><\/header>/);
@@ -188,10 +188,10 @@ describe("the frame's measures", () => {
 
   it("the top bar's row is in the box of the page, so the crumb starts where the title does and the search ends where the content does", () => {
     const row = classesOf(h, '<div class="mx-auto flex h-full');
-    for (const c of ["mx-auto", "flex", "h-full", "w-full", "max-w-290", "items-center", "gap-3", "px-4", "sm:px-8"]) expect(row).toContain(c);
+    for (const c of ["mx-auto", "flex", "h-full", "w-full", "max-w-360", "items-center", "gap-3", "px-4", "sm:px-8"]) expect(row).toContain(c);
     expect(row).not.toContain("lg:px-8");
     const main = classesOf(h, "<main");
-    for (const c of ["mx-auto", "w-full", "max-w-290", "px-4", "sm:px-8"]) expect(main).toContain(c);
+    for (const c of ["mx-auto", "w-full", "max-w-360", "px-4", "sm:px-8"]) expect(main).toContain(c);
     // The menu button, the crumbs, the actions and the search are all inside that row, in that order.
     const header = range(h, "<header", "</header>");
     const rowAt = h.indexOf('<div class="mx-auto flex h-full');
@@ -211,9 +211,9 @@ describe("the frame's measures", () => {
     expect(rule![1]).toMatch(/scroll-padding-top:\s*3\.5rem\s*;/);
   });
 
-  it("the main is at most 1160 px, padded 28 px at the top, and has no outline of its own", () => {
+  it("the main is at most 1440 px, padded 28 px at the top, and has no outline of its own", () => {
     const classes = classesOf(h, "<main");
-    for (const c of ["max-w-290", "pt-7", "sm:px-8", "outline-hidden", "mx-auto", "w-full", "flex-1"]) expect(classes).toContain(c);
+    for (const c of ["max-w-360", "pt-7", "sm:px-8", "outline-hidden", "mx-auto", "w-full", "flex-1"]) expect(classes).toContain(c);
   });
 
   it("the window scrolls: the column is not a scroller", () => {

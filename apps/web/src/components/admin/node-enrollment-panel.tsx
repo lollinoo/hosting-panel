@@ -4,6 +4,8 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  isPublicRoutableIpv4,
+  NODE_NETWORK_EXPOSURES,
   NODE_PROVISIONING_STEP_KEYS,
   NODE_ROLES,
   type ClusterDto,
@@ -11,6 +13,7 @@ import {
   type FaultDomainDto,
   type NodeEnrollmentCreatedDto,
   type NodeEnrollmentDto,
+  type NodeNetworkExposure,
   type NodePoolDto,
   type NodeProvisioningAuthMode,
   type NodeProvisioningJobDto,
@@ -18,6 +21,10 @@ import {
   type NodeRole,
   type NodeSshPreflightResultDto,
 } from "@hosting-panel/contracts";
+import {
+  AdminApiErrorAlert,
+  makeClientAdminError,
+} from "@/components/admin/admin-api-error-alert";
 import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { ACTION_ICON } from "@/components/ui/action-icons";
@@ -48,10 +55,16 @@ import { StatusPill, type Tone } from "@/components/ui/status-pill";
 import { ChipToggle } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { errorMessage, format, type Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
-import { refusalCode } from "@/lib/csrf-stale";
-import { enrollmentStatusView, nodeRoleLabel } from "@/lib/host-status";
+import {
+  formatAdminErrorText,
+  hasFieldError,
+  resolveAdminApiError,
+  type ResolvedAdminApiError,
+} from "@/lib/admin-api-error";
+import { enrollmentStatusView, nodeRoleLabel, poolIsolationLabel } from "@/lib/host-status";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 import { buildEnrollCommand, type BuildEnrollCommandOptions } from "@/lib/node-enroll-command";
 
 export { buildEnrollCommand, type BuildEnrollCommandOptions };
@@ -67,6 +80,7 @@ const RevokeIcon = ACTION_ICON.disable;
 
 type WizardMode = "one-liner" | "ssh";
 type WizardStep = 1 | 2 | 3 | 4;
+type WizardNetworkExposure = "auto" | NodeNetworkExposure;
 
 export function slugifyTopologyName(value: string): string {
   return value
@@ -78,9 +92,7 @@ export function slugifyTopologyName(value: string): string {
 }
 
 export function resolveEnrollErrorText(m: Messages, payload: unknown): string {
-  const err = (payload as { error?: { code?: string; details?: { reason?: string }[] } } | null)?.error;
-  const code = refusalCode(err?.code, err?.details?.[0]?.reason);
-  return code ? errorMessage(m, code) : m.errors.generic;
+  return formatAdminErrorText(resolveAdminApiError(m, payload));
 }
 
 function stepStatusTone(status: NodeProvisioningStepStatus): Tone {
@@ -133,7 +145,7 @@ export function NodeEnrollmentPanel({
   const e = t.enrollments;
   const w = e.wizard;
 
-  const [clusters] = React.useState<ClusterDto[]>(initialClusters);
+  const clusters = initialClusters;
   const [faultDomains, setFaultDomains] = React.useState<FaultDomainDto[]>(initialFaultDomains);
   const [enrollments, setEnrollments] = React.useState<NodeEnrollmentDto[]>(initialEnrollments);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
@@ -148,6 +160,24 @@ export function NodeEnrollmentPanel({
       initialFaultDomains[0]?.id ??
       "",
   );
+  React.useEffect(() => {
+    setFaultDomains(initialFaultDomains);
+  }, [initialFaultDomains]);
+  React.useEffect(() => {
+    setEnrollments(initialEnrollments);
+  }, [initialEnrollments]);
+  React.useEffect(() => {
+    setClusterId((prev) =>
+      initialClusters.some((c) => c.id === prev) ? prev : (initialClusters[0]?.id ?? ""),
+    );
+  }, [initialClusters]);
+  React.useEffect(() => {
+    setFaultDomainId((prev) => {
+      const forCluster = faultDomains.filter((fd) => !clusterId || fd.clusterId === clusterId);
+      if (forCluster.some((fd) => fd.id === prev)) return prev;
+      return forCluster[0]?.id ?? "";
+    });
+  }, [faultDomains, clusterId]);
   const [nodePoolId, setNodePoolId] = React.useState<string>("");
   const [showNewFd, setShowNewFd] = React.useState<boolean>(false);
   const [fdName, setFdName] = React.useState("");
@@ -157,6 +187,8 @@ export function NodeEnrollmentPanel({
 
   const [label, setLabel] = React.useState("");
   const [roles, setRoles] = React.useState<NodeRole[]>(["worker"]);
+  const [networkExposure, setNetworkExposure] = React.useState<WizardNetworkExposure>("auto");
+  const [publicIpv4, setPublicIpv4] = React.useState("");
   const [ttlMinutes, setTtlMinutes] = React.useState<string>("60");
 
   // Ephemeral SSH inputs (RAM-only, wiped on close and after job launch)
@@ -178,7 +210,7 @@ export function NodeEnrollmentPanel({
   const [busy, setBusy] = React.useState<
     "createFd" | "createEnrollment" | "preflight" | "startJob" | "cancelJob" | "revoke" | null
   >(null);
-  const [formError, setFormError] = React.useState<string | null>(null);
+  const [formError, setFormError] = React.useState<ResolvedAdminApiError | null>(null);
   const [fdNotice, setFdNotice] = React.useState<string | null>(null);
   const [listNotice, setListNotice] = React.useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
@@ -187,12 +219,19 @@ export function NodeEnrollmentPanel({
     command: string;
     enrollment: NodeEnrollmentDto;
     tlsPinRequired: boolean;
+    networkExposure: NodeNetworkExposure | null;
+    publicIpv4: string | null;
   } | null>(null);
   const [copyState, setCopyState] = React.useState<"idle" | "copied" | "failed">("idle");
 
   const [revoking, setRevoking] = React.useState<NodeEnrollmentDto | null>(null);
-  const [revokeError, setRevokeError] = React.useState<string | null>(null);
+  const [revokeError, setRevokeError] = React.useState<ResolvedAdminApiError | null>(null);
+  const keys = React.useRef<KeptKeys>({});
 
+  const selectedCluster = React.useMemo(
+    () => clusters.find((cluster) => cluster.id === clusterId) ?? null,
+    [clusters, clusterId],
+  );
   const clusterFaultDomains = React.useMemo(
     () => faultDomains.filter((fd) => !clusterId || fd.clusterId === clusterId),
     [faultDomains, clusterId],
@@ -202,6 +241,7 @@ export function NodeEnrollmentPanel({
     [initialNodePools, clusterId],
   );
   const fdById = React.useMemo(() => new Map(faultDomains.map((fd) => [fd.id, fd])), [faultDomains]);
+  const natEdgeConflict = networkExposure === "nat-outbound" && roles.includes("edge");
 
   function wipeEphemeralSshCredentials() {
     setSshPassword("");
@@ -217,6 +257,8 @@ export function NodeEnrollmentPanel({
     setFdNotice(null);
     setCopyState("idle");
     setCreatedEnrollment(null);
+    setNetworkExposure("auto");
+    setPublicIpv4("");
     setPreflight(null);
     setHostKeyConfirmed(false);
     setActiveJob(null);
@@ -230,6 +272,8 @@ export function NodeEnrollmentPanel({
     setDrawerOpen(false);
     setCreatedEnrollment(null);
     setActiveJob(null);
+    setNetworkExposure("auto");
+    setPublicIpv4("");
     setPreflight(null);
     setHostKeyConfirmed(false);
     setLogsExpanded(false);
@@ -301,6 +345,7 @@ export function NodeEnrollmentPanel({
   }, [drawerOpen, activeJob?.jobId, activeJob?.status, router]);
 
   function handleClusterChange(nextClusterId: string) {
+    setFormError(null);
     setClusterId(nextClusterId);
     const firstFd = faultDomains.find((fd) => fd.clusterId === nextClusterId);
     setFaultDomainId(firstFd?.id ?? "");
@@ -309,6 +354,7 @@ export function NodeEnrollmentPanel({
   }
 
   function handleFdNameChange(next: string) {
+    setFormError(null);
     setFdName(next);
     if (!fdSlugEdited) {
       setFdSlug(slugifyTopologyName(next));
@@ -321,39 +367,66 @@ export function NodeEnrollmentPanel({
 
   function validateTopologyStep(): boolean {
     if (!clusterId) {
-      setFormError(e.noClusters);
+      setFormError(makeClientAdminError(e.noClusters, "clusterId"));
       return false;
     }
     if (!faultDomainId) {
-      setFormError(e.faultDomainRequired);
+      setFormError(makeClientAdminError(e.faultDomainRequired, "faultDomainId"));
       return false;
     }
     if (!label.trim()) {
-      setFormError(e.labelRequired);
+      setFormError(makeClientAdminError(e.labelRequired, "label"));
       return false;
     }
     if (roles.length === 0) {
-      setFormError(e.rolesRequired);
+      setFormError(makeClientAdminError(e.rolesRequired, "intendedRoles"));
       return false;
+    }
+    if (networkExposure === "nat-outbound" && roles.includes("edge")) {
+      setFormError(
+        makeClientAdminError(t.errors.nat_node_cannot_be_public_edge, {
+          networkExposure: t.errors.nat_node_cannot_be_public_edge,
+          intendedRoles: t.errors.nat_node_cannot_be_public_edge,
+        }),
+      );
+      return false;
+    }
+    if (networkExposure === "nat-port-forwarded") {
+      const trimmedPublicIpv4 = publicIpv4.trim();
+      if (!trimmedPublicIpv4) {
+        setFormError(makeClientAdminError(w.publicIpv4RequiredForPortForward, "publicIpv4"));
+        return false;
+      }
+      if (!isPublicRoutableIpv4(trimmedPublicIpv4)) {
+        setFormError(makeClientAdminError(w.publicIpv4Invalid, "publicIpv4"));
+        return false;
+      }
     }
     return true;
   }
 
   async function handleCreateFaultDomain() {
+    if (busy !== null) return;
     setFormError(null);
     setFdNotice(null);
     const name = fdName.trim();
     const slug = fdSlug.trim();
     const providerLabel = fdProvider.trim();
     if (!clusterId) {
-      setFormError(e.noClusters);
+      setFormError(makeClientAdminError(e.noClusters, "clusterId"));
       return;
     }
     if (!name || !slug || !providerLabel) {
-      setFormError(e.fdRequired);
+      const fieldErrs: Record<string, string> = {};
+      if (!name) fieldErrs["name"] = e.fdRequired;
+      if (!slug) fieldErrs["slug"] = e.fdRequired;
+      if (!providerLabel) fieldErrs["providerLabel"] = e.fdRequired;
+      setFormError(makeClientAdminError(e.fdRequired, fieldErrs));
       return;
     }
 
+    const sentBody = JSON.stringify({ clusterId, name, slug, providerLabel });
+    const keySlot = "node:fd:create";
     setBusy("createFd");
     try {
       const res = await fetch(`${BASE}/fault-domains`, {
@@ -361,12 +434,14 @@ export function NodeEnrollmentPanel({
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
+          "Idempotency-Key": keyFor(keys.current, keySlot, sentBody),
         },
-        body: JSON.stringify({ clusterId, name, slug, providerLabel }),
+        body: sentBody,
       });
+      settleKey(keys.current, keySlot, res.status);
       const json = (await res.json().catch(() => null)) as { data?: FaultDomainDto } | null;
       if (!res.ok || !json?.data) {
-        setFormError(resolveEnrollErrorText(m, json));
+        setFormError(resolveAdminApiError(m, json));
         return;
       }
       const created = json.data;
@@ -379,7 +454,7 @@ export function NodeEnrollmentPanel({
       setShowNewFd(false);
       setFdNotice(e.fdCreated);
     } catch {
-      setFormError(m.errors.generic);
+      setFormError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
@@ -387,6 +462,7 @@ export function NodeEnrollmentPanel({
 
   async function handleCreateEnrollment(ev: React.FormEvent) {
     ev.preventDefault();
+    if (busy !== null) return;
     setFormError(null);
     setFdNotice(null);
     if (!validateTopologyStep()) return;
@@ -397,6 +473,16 @@ export function NodeEnrollmentPanel({
     }
 
     const cleanLabel = label.trim();
+    const cleanPublicIpv4 = networkExposure === "nat-port-forwarded" ? publicIpv4.trim() : "";
+    const explicitExposure = networkExposure === "auto" ? null : networkExposure;
+    const sentBody = JSON.stringify({
+      clusterId,
+      faultDomainId,
+      label: cleanLabel,
+      intendedRoles: roles,
+      ttlMinutes: Number(ttlMinutes),
+    });
+    const keySlot = "node:enrollment:create";
     setBusy("createEnrollment");
     try {
       const res = await fetch(`${BASE}/enrollments`, {
@@ -404,18 +490,14 @@ export function NodeEnrollmentPanel({
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
+          "Idempotency-Key": keyFor(keys.current, keySlot, sentBody),
         },
-        body: JSON.stringify({
-          clusterId,
-          faultDomainId,
-          label: cleanLabel,
-          intendedRoles: roles,
-          ttlMinutes: Number(ttlMinutes),
-        }),
+        body: sentBody,
       });
+      settleKey(keys.current, keySlot, res.status);
       const json = (await res.json().catch(() => null)) as { data?: NodeEnrollmentCreatedDto } | null;
       if (!res.ok || !json?.data?.enrollment || typeof json.data.enrollmentToken !== "string") {
-        setFormError(resolveEnrollErrorText(m, json));
+        setFormError(resolveAdminApiError(m, json));
         return;
       }
 
@@ -442,19 +524,28 @@ export function NodeEnrollmentPanel({
       const command = buildEnrollCommand(origin, json.data.enrollmentToken, {
         roles: json.data.enrollment.intendedRoles,
         bootstrapInfo,
+        ...(explicitExposure ? { networkExposure: explicitExposure } : {}),
+        ...(cleanPublicIpv4 ? { publicIpv4: cleanPublicIpv4 } : {}),
+        ...(selectedCluster?.wireguardListenPort !== undefined
+          ? { wireguardListenPort: selectedCluster.wireguardListenPort }
+          : {}),
       });
       setEnrollments((prev) => [json.data!.enrollment, ...prev]);
       setCreatedEnrollment({
         command,
         enrollment: json.data.enrollment,
         tlsPinRequired: Boolean(bootstrapInfo?.tlsPinRequired),
+        networkExposure: explicitExposure,
+        publicIpv4: cleanPublicIpv4 || null,
       });
       setCopyState("idle");
       setLabel("");
       setRoles(["worker"]);
+      setNetworkExposure("auto");
+      setPublicIpv4("");
       router.refresh();
     } catch {
-      setFormError(m.errors.generic);
+      setFormError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
@@ -479,13 +570,20 @@ export function NodeEnrollmentPanel({
 
   async function handleRunPreflight(ev: React.FormEvent) {
     ev.preventDefault();
+    if (busy !== null) return;
     setFormError(null);
     const hostClean = sshHost.trim();
     const userClean = sshUsername.trim();
     const hasSecret =
       sshAuthMode === "password" ? sshPassword.length > 0 : sshPrivateKey.trim().length >= 32;
     if (!hostClean || !userClean || !hasSecret) {
-      setFormError(w.sshRequired);
+      const fieldErrs: Record<string, string> = {};
+      if (!hostClean) fieldErrs["ssh.host"] = w.sshRequired;
+      if (!userClean) fieldErrs["ssh.username"] = w.sshRequired;
+      if (!hasSecret) {
+        fieldErrs[sshAuthMode === "password" ? "ssh.sshPassword" : "ssh.sshPrivateKey"] = w.sshRequired;
+      }
+      setFormError(makeClientAdminError(w.sshRequired, fieldErrs));
       return;
     }
 
@@ -505,27 +603,51 @@ export function NodeEnrollmentPanel({
         data?: NodeSshPreflightResultDto;
       } | null;
       if (!res.ok || !json?.data) {
-        setFormError(resolveEnrollErrorText(m, json));
+        setFormError(resolveAdminApiError(m, json));
         return;
       }
       setPreflight(json.data);
     } catch {
-      setFormError(m.errors.generic);
+      setFormError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
   }
 
   async function handleStartSshProvisioning() {
+    if (busy !== null) return;
     setFormError(null);
     if (!preflight) {
-      setFormError(w.sshRequired);
+      setFormError(makeClientAdminError(w.sshRequired, "ssh.host"));
       return;
     }
     if (!hostKeyConfirmed) {
-      setFormError(w.confirmHostKeyRequired);
+      setFormError(
+        makeClientAdminError(w.confirmHostKeyRequired, "confirmedHostKeyFingerprintSha256"),
+      );
       return;
     }
+
+    const cleanPublicIpv4 = networkExposure === "nat-port-forwarded" ? publicIpv4.trim() : "";
+    const sshPayload = buildSshPayload();
+    // Key the idempotency slot on non-secret request fields so ephemeral SSH credentials never linger in the ref.
+    const keyFingerprint = JSON.stringify({
+      clusterId,
+      faultDomainId,
+      label: label.trim(),
+      intendedRoles: roles,
+      nodePoolId,
+      networkExposure,
+      publicIpv4: cleanPublicIpv4,
+      skipFirewall,
+      controlPlaneUrl: controlPlaneUrl ?? null,
+      sshHost: sshPayload.host,
+      sshPort: sshPayload.port,
+      sshUsername: sshPayload.username,
+      sshAuthMode: sshPayload.authMode,
+      confirmedHostKeyFingerprintSha256: preflight.hostKeyFingerprintSha256,
+    });
+    const keySlot = "node:provisioning:start";
 
     setBusy("startJob");
     try {
@@ -534,6 +656,7 @@ export function NodeEnrollmentPanel({
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
+          "Idempotency-Key": keyFor(keys.current, keySlot, keyFingerprint),
         },
         body: JSON.stringify({
           clusterId,
@@ -541,17 +664,20 @@ export function NodeEnrollmentPanel({
           label: label.trim(),
           intendedRoles: roles,
           ...(nodePoolId ? { nodePoolId } : {}),
+          ...(networkExposure !== "auto" ? { networkExposure } : {}),
+          ...(cleanPublicIpv4 ? { publicIpv4: cleanPublicIpv4 } : {}),
           skipFirewall,
           ...(controlPlaneUrl ? { controlPlaneUrl } : {}),
-          ssh: buildSshPayload(),
+          ssh: sshPayload,
           confirmedHostKeyFingerprintSha256: preflight.hostKeyFingerprintSha256,
         }),
       });
+      settleKey(keys.current, keySlot, res.status);
       const json = (await res.json().catch(() => null)) as {
         data?: NodeProvisioningJobDto;
       } | null;
       if (!res.ok || !json?.data) {
-        setFormError(resolveEnrollErrorText(m, json));
+        setFormError(resolveAdminApiError(m, json));
         return;
       }
 
@@ -561,14 +687,14 @@ export function NodeEnrollmentPanel({
       setStep(json.data.status === "succeeded" ? 4 : 3);
       router.refresh();
     } catch {
-      setFormError(m.errors.generic);
+      setFormError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
   }
 
   async function handleCancelJob() {
-    if (!activeJob) return;
+    if (!activeJob || busy !== null) return;
     setBusy("cancelJob");
     try {
       const res = await fetch(
@@ -600,20 +726,23 @@ export function NodeEnrollmentPanel({
   }
 
   async function handleConfirmRevoke() {
-    if (!revoking) return;
+    if (!revoking || busy !== null) return;
     setRevokeError(null);
     setListNotice(null);
+    const keySlot = `node:enrollment:revoke:${revoking.id}`;
     setBusy("revoke");
     try {
       const res = await fetch(`${BASE}/enrollments/${encodeURIComponent(revoking.id)}`, {
         method: "DELETE",
         headers: {
           "X-CSRF-Token": csrfToken,
+          "Idempotency-Key": keyFor(keys.current, keySlot, ""),
         },
       });
+      settleKey(keys.current, keySlot, res.status);
       const json = (await res.json().catch(() => null)) as { data?: NodeEnrollmentDto } | null;
       if (!res.ok) {
-        setRevokeError(resolveEnrollErrorText(m, json));
+        setRevokeError(resolveAdminApiError(m, json));
         return;
       }
       const updated = json?.data ?? { ...revoking, status: "revoked" as const };
@@ -623,13 +752,14 @@ export function NodeEnrollmentPanel({
       setListNotice({ tone: "ok", text: e.revokedNotice });
       router.refresh();
     } catch {
-      setRevokeError(m.errors.generic);
+      setRevokeError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
   }
 
   const enrollmentWords = { statuses: e.statuses, unknown: t.unknown };
+  const poolPolicyWords = { policies: t.pools.policies, unknown: t.unknown };
   const hasPending = enrollments.some((item) => item.status === "pending");
 
   const hasSshCredentials =
@@ -662,7 +792,7 @@ export function NodeEnrollmentPanel({
         {listNotice ? (
           <div className="border-b px-5 py-3">
             <Alert
-              variant={listNotice.tone === "error" ? "destructive" : "default"}
+              variant={listNotice.tone === "error" ? "down" : "ok"}
               role={listNotice.tone === "error" ? "alert" : "status"}
             >
               <AlertDescription>{listNotice.text}</AlertDescription>
@@ -707,11 +837,11 @@ export function NodeEnrollmentPanel({
                     <TableCell className={FROM_SM}>
                       {fd ? (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span>{fd.name}</span>
+                          <span className="whitespace-nowrap">{fd.name}</span>
                           <Tag>{fd.providerLabel}</Tag>
                         </div>
                       ) : (
-                        <span className="font-mono text-caption text-muted">{item.faultDomainId}</span>
+                        <span className="whitespace-nowrap font-mono text-caption text-muted">{item.faultDomainId}</span>
                       )}
                     </TableCell>
                     <TableCell className={FROM_MD}>
@@ -721,10 +851,10 @@ export function NodeEnrollmentPanel({
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap">
                       <StatusPill tone={status.tone}>{status.label}</StatusPill>
                     </TableCell>
-                    <TableCell className={`${FROM_MD} text-right font-mono text-muted tabular-nums`}>
+                    <TableCell className={`${FROM_MD} whitespace-nowrap text-right font-mono text-muted tabular-nums`}>
                       <LocalTime iso={item.expiresAt} locale={locale} />
                     </TableCell>
                     {hasPending ? (
@@ -842,6 +972,20 @@ export function NodeEnrollmentPanel({
                   ))}
                 </div>
               </div>
+              {createdEnrollment.networkExposure ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-2">{w.networkExposureLabel}</span>
+                  <Tag>{t.networkExposures[createdEnrollment.networkExposure]}</Tag>
+                </div>
+              ) : null}
+              {createdEnrollment.publicIpv4 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-2">{w.publicIpv4Label}</span>
+                  <span className="font-mono text-caption text-foreground">
+                    {createdEnrollment.publicIpv4}
+                  </span>
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-muted-2">{e.colExpires}</span>
                 <span className="font-mono text-caption text-muted">
@@ -898,6 +1042,7 @@ export function NodeEnrollmentPanel({
                 <Label htmlFor="node-enroll-cluster">{e.clusterLabel}</Label>
                 <NativeSelect
                   id="node-enroll-cluster"
+                  aria-invalid={hasFieldError(formError, "clusterId")}
                   value={clusterId}
                   onChange={(ev) => handleClusterChange(ev.target.value)}
                   disabled={busy !== null}
@@ -932,8 +1077,12 @@ export function NodeEnrollmentPanel({
               {clusterFaultDomains.length > 0 ? (
                 <NativeSelect
                   id="node-enroll-fault-domain"
+                  aria-invalid={hasFieldError(formError, "faultDomainId")}
                   value={faultDomainId}
-                  onChange={(ev) => setFaultDomainId(ev.target.value)}
+                  onChange={(ev) => {
+                    setFaultDomainId(ev.target.value);
+                    setFormError(null);
+                  }}
                   disabled={busy !== null}
                 >
                   {clusterFaultDomains.map((fd) => (
@@ -958,6 +1107,7 @@ export function NodeEnrollmentPanel({
                     <Label htmlFor="node-fd-name">{e.fdNameLabel}</Label>
                     <Input
                       id="node-fd-name"
+                      aria-invalid={hasFieldError(formError, "name")}
                       value={fdName}
                       onChange={(ev) => handleFdNameChange(ev.target.value)}
                       placeholder={e.fdNamePlaceholder}
@@ -969,10 +1119,12 @@ export function NodeEnrollmentPanel({
                     <Input
                       id="node-fd-slug"
                       aria-describedby="node-fd-slug-hint"
+                      aria-invalid={hasFieldError(formError, "slug")}
                       value={fdSlug}
                       onChange={(ev) => {
                         setFdSlugEdited(true);
                         setFdSlug(ev.target.value);
+                        setFormError(null);
                       }}
                       className="font-mono"
                       disabled={busy !== null}
@@ -985,8 +1137,12 @@ export function NodeEnrollmentPanel({
                     <Label htmlFor="node-fd-provider">{e.fdProviderLabel}</Label>
                     <Input
                       id="node-fd-provider"
+                      aria-invalid={hasFieldError(formError, "providerLabel")}
                       value={fdProvider}
-                      onChange={(ev) => setFdProvider(ev.target.value)}
+                      onChange={(ev) => {
+                        setFdProvider(ev.target.value);
+                        setFormError(null);
+                      }}
                       placeholder={e.fdProviderPlaceholder}
                       disabled={busy !== null}
                     />
@@ -1010,8 +1166,12 @@ export function NodeEnrollmentPanel({
               <Input
                 id="node-enroll-label"
                 aria-describedby="node-enroll-label-hint"
+                aria-invalid={hasFieldError(formError, "label")}
                 value={label}
-                onChange={(ev) => setLabel(ev.target.value)}
+                onChange={(ev) => {
+                  setLabel(ev.target.value);
+                  setFormError(null);
+                }}
                 placeholder={e.nodeLabelPlaceholder}
                 maxLength={120}
                 disabled={busy !== null}
@@ -1029,7 +1189,10 @@ export function NodeEnrollmentPanel({
                     key={role}
                     selected={roles.includes(role)}
                     disabled={busy !== null}
-                    onToggle={() => toggleRole(role)}
+                    onToggle={() => {
+                      setFormError(null);
+                      toggleRole(role);
+                    }}
                   >
                     {nodeRoleLabel(t, role)}
                   </ChipToggle>
@@ -1038,19 +1201,98 @@ export function NodeEnrollmentPanel({
               <p className="text-caption text-muted">{e.rolesHint}</p>
             </fieldset>
 
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="node-enroll-network-exposure">{w.networkExposureLabel}</Label>
+                <NativeSelect
+                  id="node-enroll-network-exposure"
+                  aria-describedby="node-enroll-network-exposure-desc"
+                  aria-invalid={hasFieldError(formError, "networkExposure")}
+                  value={networkExposure}
+                  onChange={(ev) => {
+                    const next = ev.target.value as WizardNetworkExposure;
+                    setNetworkExposure(next);
+                    if (next !== "nat-port-forwarded") {
+                      setPublicIpv4("");
+                    }
+                    setFormError(null);
+                  }}
+                  disabled={busy !== null}
+                >
+                  <option value="auto">{w.networkExposureAuto}</option>
+                  {NODE_NETWORK_EXPOSURES.map((exposure) => (
+                    <option key={exposure} value={exposure}>
+                      {t.networkExposures[exposure]}
+                    </option>
+                  ))}
+                </NativeSelect>
+                <p id="node-enroll-network-exposure-desc" className="text-caption text-muted">
+                  {t.networkExposureDescs[networkExposure]}
+                </p>
+              </div>
+
+              {networkExposure === "nat-port-forwarded" ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="node-enroll-public-ipv4">{w.publicIpv4Label}</Label>
+                  <Input
+                    id="node-enroll-public-ipv4"
+                    aria-describedby="node-enroll-public-ipv4-hint"
+                    aria-invalid={hasFieldError(formError, "publicIpv4")}
+                    value={publicIpv4}
+                    onChange={(ev) => {
+                      setPublicIpv4(ev.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder={w.publicIpv4Placeholder}
+                    className="font-mono"
+                    maxLength={45}
+                    disabled={busy !== null}
+                  />
+                  <p id="node-enroll-public-ipv4-hint" className="text-caption text-muted">
+                    {w.publicIpv4Hint}
+                  </p>
+                </div>
+              ) : null}
+
+              {natEdgeConflict ? (
+                <Alert variant="warn" role="status">
+                  <AlertDescription>{t.hostActions.natEdgeGuardHint}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              {networkExposure === "nat-outbound" ? (
+                <Alert variant="idle" role="status">
+                  <AlertDescription className="space-y-1">
+                    {mode === "ssh" ? (
+                      <>
+                        <p>{w.natGuidanceSsh}</p>
+                        <p className="text-caption">{w.natGuidanceOneLiner}</p>
+                      </>
+                    ) : (
+                      <p>{w.natGuidanceOneLiner}</p>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+            </div>
+
             {mode === "ssh" && clusterNodePools.length > 0 ? (
               <div className="space-y-1.5">
                 <Label htmlFor="node-enroll-pool">{w.nodePoolLabel}</Label>
                 <NativeSelect
                   id="node-enroll-pool"
+                  aria-invalid={hasFieldError(formError, "nodePoolId")}
                   value={nodePoolId}
-                  onChange={(ev) => setNodePoolId(ev.target.value)}
+                  onChange={(ev) => {
+                    setNodePoolId(ev.target.value);
+                    setFormError(null);
+                  }}
                   disabled={busy !== null}
                 >
                   <option value="">{w.nodePoolNone}</option>
                   {clusterNodePools.map((pool) => (
                     <option key={pool.id} value={pool.id}>
-                      {pool.name} ({pool.isolationPolicy})
+                      {pool.name} ({poolIsolationLabel(poolPolicyWords, pool.isolationPolicy)})
                     </option>
                   ))}
                 </NativeSelect>
@@ -1062,9 +1304,13 @@ export function NodeEnrollmentPanel({
                 <Label htmlFor="node-enroll-ttl">{e.ttlLabel}</Label>
                 <NativeSelect
                   id="node-enroll-ttl"
+                  aria-invalid={hasFieldError(formError, "ttlMinutes")}
                   wrapperClassName="max-w-xs"
                   value={ttlMinutes}
-                  onChange={(ev) => setTtlMinutes(ev.target.value)}
+                  onChange={(ev) => {
+                    setTtlMinutes(ev.target.value);
+                    setFormError(null);
+                  }}
                   disabled={busy !== null}
                 >
                   {TTL_OPTIONS.map((opt) => (
@@ -1076,11 +1322,7 @@ export function NodeEnrollmentPanel({
               </div>
             ) : null}
 
-            {formError ? (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription>{formError}</AlertDescription>
-              </Alert>
-            ) : null}
+            <AdminApiErrorAlert error={formError} />
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
               <Button type="button" variant="outline" disabled={busy !== null} onClick={closeDrawer}>
@@ -1106,11 +1348,13 @@ export function NodeEnrollmentPanel({
                 <Label htmlFor="ssh-host">{w.sshHostLabel}</Label>
                 <Input
                   id="ssh-host"
+                  aria-invalid={hasFieldError(formError, "ssh.host", "host")}
                   value={sshHost}
                   onChange={(ev) => {
                     setSshHost(ev.target.value);
                     setPreflight(null);
                     setHostKeyConfirmed(false);
+                    setFormError(null);
                   }}
                   placeholder={w.sshHostPlaceholder}
                   disabled={busy !== null}
@@ -1120,6 +1364,7 @@ export function NodeEnrollmentPanel({
                 <Label htmlFor="ssh-port">{w.sshPortLabel}</Label>
                 <Input
                   id="ssh-port"
+                  aria-invalid={hasFieldError(formError, "ssh.port", "port")}
                   type="number"
                   min={1}
                   max={65535}
@@ -1128,6 +1373,7 @@ export function NodeEnrollmentPanel({
                     setSshPort(ev.target.value);
                     setPreflight(null);
                     setHostKeyConfirmed(false);
+                    setFormError(null);
                   }}
                   disabled={busy !== null}
                 />
@@ -1138,8 +1384,12 @@ export function NodeEnrollmentPanel({
               <Label htmlFor="ssh-username">{w.sshUserLabel}</Label>
               <Input
                 id="ssh-username"
+                aria-invalid={hasFieldError(formError, "ssh", "ssh.username", "username")}
                 value={sshUsername}
-                onChange={(ev) => setSshUsername(ev.target.value)}
+                onChange={(ev) => {
+                  setSshUsername(ev.target.value);
+                  setFormError(null);
+                }}
                 disabled={busy !== null}
               />
             </div>
@@ -1150,14 +1400,20 @@ export function NodeEnrollmentPanel({
                 <ChipToggle
                   selected={sshAuthMode === "password"}
                   disabled={busy !== null}
-                  onToggle={() => setSshAuthMode("password")}
+                  onToggle={() => {
+                    setSshAuthMode("password");
+                    setFormError(null);
+                  }}
                 >
                   {w.sshAuthPassword}
                 </ChipToggle>
                 <ChipToggle
                   selected={sshAuthMode === "private-key"}
                   disabled={busy !== null}
-                  onToggle={() => setSshAuthMode("private-key")}
+                  onToggle={() => {
+                    setSshAuthMode("private-key");
+                    setFormError(null);
+                  }}
                 >
                   {w.sshAuthPrivateKey}
                 </ChipToggle>
@@ -1169,10 +1425,14 @@ export function NodeEnrollmentPanel({
                 <Label htmlFor="ssh-password">{w.sshPasswordLabel}</Label>
                 <Input
                   id="ssh-password"
+                  aria-invalid={hasFieldError(formError, "ssh", "ssh.sshPassword", "sshPassword")}
                   type="password"
                   autoComplete="new-password"
                   value={sshPassword}
-                  onChange={(ev) => setSshPassword(ev.target.value)}
+                  onChange={(ev) => {
+                    setSshPassword(ev.target.value);
+                    setFormError(null);
+                  }}
                   disabled={busy !== null}
                 />
               </div>
@@ -1182,9 +1442,13 @@ export function NodeEnrollmentPanel({
                   <Label htmlFor="ssh-private-key">{w.sshPrivateKeyLabel}</Label>
                   <Textarea
                     id="ssh-private-key"
+                    aria-invalid={hasFieldError(formError, "ssh", "ssh.sshPrivateKey", "sshPrivateKey")}
                     rows={5}
                     value={sshPrivateKey}
-                    onChange={(ev) => setSshPrivateKey(ev.target.value)}
+                    onChange={(ev) => {
+                      setSshPrivateKey(ev.target.value);
+                      setFormError(null);
+                    }}
                     placeholder={w.sshPrivateKeyPlaceholder}
                     disabled={busy !== null}
                     className="font-mono"
@@ -1194,10 +1458,14 @@ export function NodeEnrollmentPanel({
                   <Label htmlFor="ssh-passphrase">{w.sshPassphraseLabel}</Label>
                   <Input
                     id="ssh-passphrase"
+                    aria-invalid={hasFieldError(formError, "ssh.sshPassphrase", "sshPassphrase")}
                     type="password"
                     autoComplete="new-password"
                     value={sshPassphrase}
-                    onChange={(ev) => setSshPassphrase(ev.target.value)}
+                    onChange={(ev) => {
+                      setSshPassphrase(ev.target.value);
+                      setFormError(null);
+                    }}
                     disabled={busy !== null}
                   />
                 </div>
@@ -1209,10 +1477,14 @@ export function NodeEnrollmentPanel({
                 <Label htmlFor="ssh-sudo-password">{w.sudoPasswordLabel}</Label>
                 <Input
                   id="ssh-sudo-password"
+                  aria-invalid={hasFieldError(formError, "ssh.sudoPassword", "sudoPassword")}
                   type="password"
                   autoComplete="new-password"
                   value={sudoPassword}
-                  onChange={(ev) => setSudoPassword(ev.target.value)}
+                  onChange={(ev) => {
+                    setSudoPassword(ev.target.value);
+                    setFormError(null);
+                  }}
                   disabled={busy !== null}
                 />
               </div>
@@ -1222,7 +1494,10 @@ export function NodeEnrollmentPanel({
               <input
                 type="checkbox"
                 checked={skipFirewall}
-                onChange={(ev) => setSkipFirewall(ev.target.checked)}
+                onChange={(ev) => {
+                  setSkipFirewall(ev.target.checked);
+                  setFormError(null);
+                }}
                 disabled={busy !== null}
               />
               <span>{w.skipFirewallLabel}</span>
@@ -1285,9 +1560,13 @@ export function NodeEnrollmentPanel({
                 <label className="flex items-start gap-2 pt-1 text-body text-foreground">
                   <input
                     id="ssh-confirm-host-key"
+                    aria-invalid={hasFieldError(formError, "confirmedHostKeyFingerprintSha256")}
                     type="checkbox"
                     checked={hostKeyConfirmed}
-                    onChange={(ev) => setHostKeyConfirmed(ev.target.checked)}
+                    onChange={(ev) => {
+                      setHostKeyConfirmed(ev.target.checked);
+                      setFormError(null);
+                    }}
                     disabled={busy !== null}
                   />
                   <span>{w.confirmHostKey}</span>
@@ -1295,11 +1574,7 @@ export function NodeEnrollmentPanel({
               </div>
             ) : null}
 
-            {formError ? (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription>{formError}</AlertDescription>
-              </Alert>
-            ) : null}
+            <AdminApiErrorAlert error={formError} />
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
               <Button
@@ -1345,11 +1620,20 @@ export function NodeEnrollmentPanel({
               })}
             </ul>
 
-            {activeJob.errorMessage ? (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription>{activeJob.errorMessage}</AlertDescription>
-              </Alert>
-            ) : null}
+            <AdminApiErrorAlert
+              error={
+                activeJob.errorMessage
+                  ? {
+                      message: activeJob.errorMessage,
+                      detail: null,
+                      code: activeJob.errorCode ?? null,
+                      reason: null,
+                      field: null,
+                      fieldErrors: {},
+                    }
+                  : null
+              }
+            />
 
             <div className="space-y-2">
               <Button
@@ -1473,11 +1757,7 @@ export function NodeEnrollmentPanel({
             <DialogTitle>{revoking ? format(e.revokeTitle, { label: revoking.label }) : ""}</DialogTitle>
             <DialogDescription>{e.revokeBody}</DialogDescription>
           </DialogHeader>
-          {revokeError ? (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{revokeError}</AlertDescription>
-            </Alert>
-          ) : null}
+          <AdminApiErrorAlert error={revokeError} />
           <DialogFooter>
             <Button
               type="button"

@@ -74,7 +74,7 @@ import * as poolAllocationsRoute from "@/app/api/admin/node-pools/[poolId]/alloc
 import * as sharedReadinessRoute from "@/app/api/admin/hosts/[hostId]/shared-readiness/route";
 import AdminHostsPage from "@/app/admin/hosts/page";
 import AdminHostDetailPage from "@/app/admin/hosts/[hostId]/page";
-import { NodePoolsPanel } from "@/components/admin/node-pools-panel";
+import { NodePoolsPanel, resolvePoolErrorText } from "@/components/admin/node-pools-panel";
 import { SharedReadinessPanel } from "@/components/admin/shared-readiness-panel";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -479,12 +479,16 @@ describe("NodePoolsPanel rendering and interactions", () => {
       return { ok: false, status: 404, data: null, error: null };
     });
 
-    const el = (await AdminHostsPage()) as ReactElement;
+    const el = (await AdminHostsPage({
+      searchParams: Promise.resolve({ tab: "pools" }),
+    })) as ReactElement;
     const html = unescape(
       renderToStaticMarkup(createElement(I18nProvider, { locale: lang, messages: m, children: el })),
     );
 
     expect(html).toContain(m.admin.hosts.pools.title);
+    expect(html).toContain(m.admin.hosts.pools.colCluster);
+    expect(html).toContain("Primary Cluster");
     expect(html).toContain("Default Dedicated");
     expect(html).toContain("Shared EU Milan");
     expect(html).toContain(m.admin.hosts.pools.policies.dedicated);
@@ -681,13 +685,13 @@ describe("NodePoolsPanel rendering and interactions", () => {
     const src = readFileSync(resolve(__dirname, "../src/components/admin/node-pools-panel.tsx"), "utf-8");
     expect(src).toContain("NativeSelect");
     expect(src).toContain("RowActions");
-    expect(src).toContain("refusalCode");
+    expect(src).toContain("resolveAdminApiError");
     expect(src).not.toContain('variant="warning"');
     expect(src).not.toContain("h-4 w-4");
     expect(src).not.toContain("forgetRowActionsOpener");
     expect(src).toContain("size-4");
 
-    // DESIGN.md: max 3 columns below `sm` (colName, colStatus, actions); colPolicy, colNodes, colCompose hidden below sm/md
+    // DESIGN.md: max 3 columns below `sm` (colName, colStatus, actions); colCluster, colPolicy, colNodes hidden below sm/md
     const tableHtml = unescape(
       renderToStaticMarkup(
         createElement(I18nProvider, {
@@ -697,8 +701,10 @@ describe("NodePoolsPanel rendering and interactions", () => {
         }),
       ),
     );
+    expect(tableHtml).toMatch(/<th class="[^"]*hidden md:table-cell[^"]*">Cluster<\/th>/);
     expect(tableHtml).toMatch(/<th class="[^"]*hidden sm:table-cell[^"]*">Isolation<\/th>/);
     expect(tableHtml).toMatch(/<td class="[^"]*hidden sm:table-cell[^"]*">.*?Dedicated.*?<\/td>/);
+    expect(tableHtml).toContain("Primary Cluster");
   });
 
   it("syncs pools with initialPools updates and updates source/target pool counts accurately on assign/re-assign", async () => {
@@ -802,6 +808,298 @@ describe("NodePoolsPanel rendering and interactions", () => {
     );
     expect(syncedHtml).toContain("Synced Pool Name");
     expect(syncedHtml).not.toContain("Shared EU Milan");
+  });
+
+  it("resolves cluster_mismatch with localized copy and concrete cluster context instead of generic validation text", async () => {
+    const mismatchPayload = {
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Host belongs to cluster 'eu-west' and cannot be assigned to pool in cluster 'us-east'.",
+        details: [
+          {
+            field: "hostId",
+            reason: "cluster_mismatch",
+            message: "Host belongs to cluster 'eu-west' and cannot be assigned to pool in cluster 'us-east'.",
+          },
+        ],
+      },
+    };
+
+    for (const m of [en, itMsgs] as const) {
+      const text = resolvePoolErrorText(m, mismatchPayload);
+      expect(text).toContain(m.admin.hosts.errors.cluster_mismatch);
+      expect(text).toContain("eu-west");
+      expect(text).toContain("us-east");
+      expect(text).not.toContain(m.errors.VALIDATION_ERROR);
+    }
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify(mismatchPayload), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(NodePoolsPanel, baseProps, en);
+    const assignItems = els(mounted.tree).filter(
+      (e) => e.type === RowActionsItem && textOf(e) === en.admin.hosts.pools.assignHost,
+    );
+    (assignItems[0]!.props.onSelect as () => void)();
+    mounted.render();
+
+    const assignForm = els(mounted.tree).find(
+      (e) => e.type === "form" && e.props.id === "node-pool-assign-form",
+    )!;
+    await (assignForm.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const hostSelect = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-host",
+    )!;
+    expect(hostSelect.props["aria-invalid"]).toBe(true);
+
+    const errorHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(errorHtml).toContain(en.admin.hosts.errors.cluster_mismatch);
+    expect(errorHtml).toContain("eu-west");
+    expect(errorHtml).toContain("us-east");
+    expect(errorHtml).toContain("VALIDATION_ERROR");
+    expect(errorHtml).not.toContain(en.errors.VALIDATION_ERROR);
+  });
+
+  it("renders the Cluster column and prevents cross-cluster assignment upfront in the Assign modal", () => {
+    const clusterEu: ClusterDto = {
+      id: "cluster_eu",
+      name: "EU Frankfurt",
+      slug: "eu-frankfurt",
+      wireguardCidr: "10.201.0.0/24",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const clusterEmpty: ClusterDto = {
+      id: "cluster_empty",
+      name: "US East Empty",
+      slug: "us-east-empty",
+      wireguardCidr: "10.202.0.0/24",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const poolEu: NodePoolDto = {
+      ...POOL_SHARED,
+      id: "pool_eu",
+      clusterId: "cluster_eu",
+      name: "EU Shared",
+      slug: "eu-shared",
+    };
+    const poolEmpty: NodePoolDto = {
+      ...POOL_DEDICATED,
+      id: "pool_empty",
+      clusterId: "cluster_empty",
+      name: "US Dedicated",
+      slug: "us-dedicated",
+      nodeCount: 0,
+      sharedReadyNodeCount: 0,
+    };
+    const hostEu: HostDto = {
+      ...HOST_1,
+      id: "host_eu",
+      name: "Worker EU",
+      hostname: "worker-eu.example.test",
+      clusterId: "cluster_eu",
+      nodePoolId: "pool_eu",
+    };
+
+    const mounted = mountWithHooks(
+      NodePoolsPanel,
+      {
+        csrfToken: "csrf-123",
+        initialClusters: [CLUSTER, clusterEu, clusterEmpty],
+        initialPools: [POOL_DEDICATED, poolEu, poolEmpty],
+        hosts: [HOST_1, hostEu],
+      },
+      en,
+    );
+
+    const tableHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(tableHtml).toContain(en.admin.hosts.pools.colCluster);
+    expect(tableHtml).toContain("Primary Cluster");
+    expect(tableHtml).toContain("EU Frankfurt");
+    expect(tableHtml).toContain("US East Empty");
+
+    // Open Assign modal for POOL_DEDICATED (Primary Cluster)
+    const assignItems = els(mounted.tree).filter(
+      (e) => e.type === RowActionsItem && textOf(e) === en.admin.hosts.pools.assignHost,
+    );
+    (assignItems[0]!.props.onSelect as () => void)();
+    mounted.render();
+
+    const poolSelect = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-pool",
+    )!;
+    const poolOptionTexts = els(poolSelect)
+      .filter((e) => e.type === "option")
+      .map((e) => textOf(e));
+    expect(poolOptionTexts).toContain("Default Dedicated (Dedicated) — Primary Cluster");
+    expect(poolOptionTexts).toContain("EU Shared (Shared) — EU Frankfurt");
+
+    const hostSelectPrimary = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-host",
+    )!;
+    expect(hostSelectPrimary.props.value).toBe("host_1");
+    const optgroupsPrimary = els(hostSelectPrimary).filter((e) => e.type === "optgroup");
+    expect(optgroupsPrimary.map((g) => g.props.label)).toEqual([
+      en.admin.hosts.pools.compatibleHostsHeading,
+      en.admin.hosts.pools.incompatibleHostsHeading,
+    ]);
+    const incompatibleOptionsPrimary = els(optgroupsPrimary[1]!).filter((e) => e.type === "option");
+    expect(incompatibleOptionsPrimary).toHaveLength(1);
+    expect(incompatibleOptionsPrimary[0]!.props.disabled).toBe(true);
+    expect(textOf(incompatibleOptionsPrimary[0]!)).toBe("Worker EU — EU Frankfurt");
+
+    // Switch target pool to pool_eu -> auto-selects compatible host_eu and disables host_1
+    (poolSelect.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "pool_eu" },
+    });
+    mounted.render();
+
+    const hostSelectEu = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-host",
+    )!;
+    expect(hostSelectEu.props.value).toBe("host_eu");
+    const optgroupsEu = els(hostSelectEu).filter((e) => e.type === "optgroup");
+    const incompatibleOptionsEu = els(optgroupsEu[1]!).filter((e) => e.type === "option");
+    expect(incompatibleOptionsEu[0]!.props.disabled).toBe(true);
+    expect(textOf(incompatibleOptionsEu[0]!)).toBe("Worker Node 1 — Primary Cluster");
+
+    // Switch target pool to pool_empty (0 compatible hosts) -> shows noCompatibleHosts alert and disables submit
+    const poolSelectAfter = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-pool",
+    )!;
+    (poolSelectAfter.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "pool_empty" },
+    });
+    mounted.render();
+
+    const hostSelectEmpty = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-host",
+    )!;
+    expect(hostSelectEmpty.props.disabled).toBe(true);
+    expect(hostSelectEmpty.props.value).toBe("");
+    const emptyPlaceholderOption = els(hostSelectEmpty).find(
+      (e) => e.type === "option" && e.props.value === "",
+    )!;
+    expect(emptyPlaceholderOption.props.disabled).toBe(true);
+    expect(textOf(emptyPlaceholderOption)).toBe(en.admin.hosts.pools.selectIncompatiblePlaceholder);
+
+    const assignSubmitBtn = els(mounted.tree).find(
+      (e) => e.type === Button && e.props.type === "submit" && textOf(e) === en.admin.hosts.pools.assignSubmit,
+    )!;
+    expect(assignSubmitBtn.props.disabled).toBe(true);
+
+    const emptyHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(emptyHtml).toContain(en.admin.hosts.pools.noCompatibleHosts);
+    expect(emptyHtml).toContain(en.admin.hosts.pools.selectIncompatiblePlaceholder);
+  });
+
+  it("always shows pool cluster name in single-cluster Assign modal, syncs deleted clusterId on refresh, and clears createError on input edit", async () => {
+    const mounted = mountWithHooks(NodePoolsPanel, baseProps, en);
+
+    // 1. Single-cluster deployment still renders pool cluster name in Assign dialog pool select
+    const assignItems = els(mounted.tree).filter(
+      (e) => e.type === RowActionsItem && textOf(e) === en.admin.hosts.pools.assignHost,
+    );
+    (assignItems[0]!.props.onSelect as () => void)();
+    mounted.render();
+
+    const poolSelect = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-pool-assign-pool",
+    )!;
+    const poolOptionTexts = els(poolSelect)
+      .filter((e) => e.type === "option")
+      .map((e) => textOf(e));
+    expect(poolOptionTexts).toEqual([
+      "Default Dedicated (Dedicated) — Primary Cluster",
+      "Shared EU Milan (Shared) — Primary Cluster",
+    ]);
+
+    // 2. Open Create drawer, trigger client validation error, verify editing name clears createError & aria-invalid
+    const createBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.pools.createPool),
+    )!;
+    (createBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const createForm = els(mounted.tree).find(
+      (e) => e.type === "form" && e.props.id === "node-pool-create-form",
+    )!;
+    await (createForm.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+    expect(els(mounted.tree).find((e) => e.props.id === "node-pool-name")!.props["aria-invalid"]).toBe(true);
+
+    const nameInput = els(mounted.tree).find((e) => e.props.id === "node-pool-name")!;
+    (nameInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "Fresh Pool" },
+    });
+    mounted.render();
+    expect(els(mounted.tree).find((e) => e.props.id === "node-pool-name")!.props["aria-invalid"]).toBe(false);
+
+    // 3. Refresh initialClusters removing cluster_default -> clusterId updates to remaining cluster
+    const replacementCluster: ClusterDto = {
+      id: "cluster_new",
+      name: "New Primary",
+      slug: "new-primary",
+      wireguardCidr: "10.205.0.0/24",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: { ...POOL_DEDICATED, id: "pool_fresh", clusterId: "cluster_new", name: "Fresh Pool", slug: "fresh-pool" },
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    mounted.setProps({
+      ...baseProps,
+      initialClusters: [replacementCluster],
+    });
+    mounted.render();
+    mounted.render();
+
+    const createFormAfterRefresh = els(mounted.tree).find(
+      (e) => e.type === "form" && e.props.id === "node-pool-create-form",
+    )!;
+    await (createFormAfterRefresh.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/admin/node-pools",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"clusterId":"cluster_new"'),
+      }),
+    );
   });
 });
 

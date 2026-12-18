@@ -33,6 +33,18 @@ const EXCEPTIONS: Record<string, string> = {
   "components/customer/files-panel.tsx": "its texts come from `mutationErrorFromResponse` in lib/file-browser.ts",
   "components/customer/file-uploads.tsx":
     "a refusal of the guard shows `upload.sessionEnded`, whose Try again reads the new token and resumes the upload (a reload would lose it); its other texts come from `fileErrorText` in lib/file-browser.ts",
+  "components/admin/clusters-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/edge-dns-failover-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/edge-tls-fleet-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/host-management-dialogs.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/node-enrollment-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/node-pools-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
 };
 
 /** Every file that writes the CSRF header (in any case: six write it in lower case), and what it does about a stale token. */
@@ -60,7 +72,7 @@ describe("every sender of the CSRF header maps a stale token (#256)", () => {
   });
 
   it("the helpers the exceptions lean on map it themselves", () => {
-    for (const file of ["lib/terminal-session.ts", "lib/file-browser.ts"]) {
+    for (const file of ["lib/terminal-session.ts", "lib/file-browser.ts", "lib/admin-api-error.ts"]) {
       expect(/\b(refusalCode|CSRF_STALE_CODE)\b/.test(code(path.join(src, file))), file).toBe(true);
     }
   });

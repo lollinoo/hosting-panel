@@ -9,9 +9,10 @@ import { telemetryNoteKey } from "@/lib/host-telemetry";
 import {
   allocationStatusView,
   daemonStatusView,
+  effectiveHostStatusView,
   hostModeLabel,
-  hostStatusView,
   hostTransportLabel,
+  networkExposureLabel,
   nodeRoleLabel,
   runtimeBackendLabel,
   tunnelStatusView,
@@ -19,12 +20,14 @@ import {
 import { pageTitle } from "@/lib/page-title";
 import {
   fetchServerClusters,
+  fetchServerFaultDomains,
   fetchServerMe,
   fetchServerHost,
   fetchServerHostAllocations,
   fetchServerHostTelemetry,
 } from "@/lib/server-api";
 import { HostDetailActions } from "@/components/admin/host-detail-actions";
+import { HostDetailManagementControls } from "@/components/admin/host-management-dialogs";
 import { SharedReadinessPanel } from "@/components/admin/shared-readiness-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { Panel } from "@/components/ui/panel";
@@ -96,11 +99,12 @@ export default async function AdminHostDetailPage({
   }
   const host = hostRead.data;
 
-  const [me, allocations, telemetryOverview, clusters] = await Promise.all([
+  const [me, allocations, telemetryOverview, clusters, faultDomains] = await Promise.all([
     fetchServerMe(),
     fetchServerHostAllocations(hostId),
     fetchServerHostTelemetry(hostId),
-    host.clusterId ? fetchServerClusters() : Promise.resolve(null),
+    fetchServerClusters(),
+    fetchServerFaultDomains(),
   ]);
 
   // Both reads failing leaves the backend unknown: that is a failed read, not a disabled runtime.
@@ -116,7 +120,7 @@ export default async function AdminHostDetailPage({
   const executorHeartbeat = daemons.find((d) => d.component === "docker_executor");
   const hostAgentHeartbeat = daemons.find((d) => d.component === "host_agent");
 
-  const status = hostStatusView(m.admin.hosts, host.status);
+  const status = effectiveHostStatusView(m.admin.hosts, host);
   const cpuTitle = format(t.cpuTitle, { n: host.totalCpuMilli / 1000 });
   const ramPercent = telemetry
     ? calcUsagePercent(telemetry.memoryUsedBytes, telemetry.memoryTotalBytes)
@@ -172,14 +176,26 @@ export default async function AdminHostDetailPage({
   const runtimeLine = isRuntimeEnabled ? format(t.runtimeActive, { backend: backendLabel }) : t.runtimePlanned;
   const runtimeTone = isRuntimeEnabled ? "ok" : "idle";
   const allocationWords = { statuses: t.allocStatuses, unknown: m.admin.hosts.unknown };
-  const clusterName = host.clusterId
-    ? (clusters?.find((c) => c.id === host.clusterId)?.name ?? host.clusterId)
-    : null;
-  const faultDomainDisplay = host.faultDomainName ?? host.faultDomainId ?? null;
+  const clusterName =
+    host.clusterName ??
+    (host.clusterId
+      ? (clusters?.find((c) => c.id === host.clusterId)?.name ?? host.clusterId)
+      : null);
+  const resolvedFaultDomainName =
+    host.faultDomainName ??
+    (host.faultDomainId
+      ? faultDomains?.find((fd) => fd.id === host.faultDomainId)?.name
+      : undefined) ??
+    null;
+  const faultDomainDisplay = resolvedFaultDomainName ?? host.faultDomainId ?? null;
   const tunnelView = tunnelStatusView(
     { ...m.admin.hosts.tunnel, unknown: m.admin.hosts.unknown },
     host.transportMode,
     host.tunnelConnected,
+  );
+  const exposureLabel = networkExposureLabel(
+    { exposures: m.admin.hosts.networkExposures, unknown: m.admin.hosts.unknown },
+    host.networkExposure,
   );
 
   return (
@@ -277,7 +293,7 @@ export default async function AdminHostDetailPage({
                   {
                     label: t.faultDomain,
                     value: faultDomainDisplay ? (
-                      host.faultDomainName ? (
+                      resolvedFaultDomainName ? (
                         faultDomainDisplay
                       ) : (
                         <span className={`${CODE} break-all`}>{faultDomainDisplay}</span>
@@ -341,7 +357,48 @@ export default async function AdminHostDetailPage({
                 ]}
               />
             </div>
+            <div className="border-t">
+              <Facts
+                items={[
+                  {
+                    label: t.networkExposure,
+                    value: <Tag>{exposureLabel}</Tag>,
+                  },
+                  {
+                    label: t.privateIpv4,
+                    value: host.privateIpv4 ? (
+                      <span className={`${CODE} break-all`}>{host.privateIpv4}</span>
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                  {
+                    label: t.publicIpv4,
+                    value: host.publicIpv4 ? (
+                      <span className={`${CODE} break-all`}>{host.publicIpv4}</span>
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                  {
+                    label: t.wireguardEndpoint,
+                    value: host.wireguardEndpoint ? (
+                      <span className={`${CODE} break-all`}>{host.wireguardEndpoint}</span>
+                    ) : (
+                      <span className="text-body font-medium text-muted">{t.notConfigured}</span>
+                    ),
+                  },
+                ]}
+              />
+            </div>
           </Panel>
+
+          <HostDetailManagementControls
+            host={host}
+            csrfToken={session?.csrfToken ?? ""}
+            clusters={clusters ?? []}
+            faultDomains={faultDomains ?? []}
+          />
         </TabsContent>
 
         <TabsContent value="allocations" className="mt-6 space-y-6">

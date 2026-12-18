@@ -67,7 +67,11 @@ import * as faultDomainsRoute from "@/app/api/admin/nodes/fault-domains/route";
 import * as enrollmentsRoute from "@/app/api/admin/nodes/enrollments/route";
 import * as enrollmentDetailRoute from "@/app/api/admin/nodes/enrollments/[enrollmentId]/route";
 import AdminHostsPage from "@/app/admin/hosts/page";
-import { NodeEnrollmentPanel, buildEnrollCommand } from "@/components/admin/node-enrollment-panel";
+import {
+  NodeEnrollmentPanel,
+  buildEnrollCommand,
+  resolveEnrollErrorText,
+} from "@/components/admin/node-enrollment-panel";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { RowActionsItem } from "@/components/ui/row-actions";
@@ -437,7 +441,7 @@ describe("/admin/hosts rendering with multi-node metadata", () => {
   it.each([
     ["en", en],
     ["it", itMsgs],
-  ] as const)("renders fault domains, node roles, transport modes, tunnel pills, WireGuard IP and enrollments in %s", async (lang, m) => {
+  ] as const)("renders node enrollments on /admin/hosts onboarding tab in %s", async (lang, m) => {
     mockLocale.current = lang;
     fetchUpstream.mockImplementation(async (path: string) => {
       if (path === "v1/hosts") return ok(hosts);
@@ -447,28 +451,24 @@ describe("/admin/hosts rendering with multi-node metadata", () => {
       return { ok: false, status: 404, data: null, error: null };
     });
 
-    const el = (await AdminHostsPage()) as ReactElement;
+    const el = (await AdminHostsPage({
+      searchParams: Promise.resolve({ tab: "onboarding" }),
+    })) as ReactElement;
     const html = unescape(
       renderToStaticMarkup(createElement(I18nProvider, { locale: lang, messages: m, children: el })),
     );
 
+    expect(html).toContain(m.admin.hosts.enrollments.title);
+    expect(html).toContain(m.admin.hosts.enrollments.addNode);
+    expect(html).toContain(m.admin.hosts.enrollments.wizard.openSshWizard);
     expect(html).toContain("ServerEasy Milan");
-    expect(html).toContain("Host.it Rome");
-    expect(html).toContain("fd_hostit_rm");
-    expect(html).toContain("10.200.0.1");
-    expect(html).toContain("10.200.0.2");
-    expect(html).toContain("10.200.0.3");
-    expect(html).toContain(m.admin.hosts.roles["control-plane"]);
     expect(html).toContain(m.admin.hosts.roles.edge);
     expect(html).toContain(m.admin.hosts.roles.worker);
     expect(html).toContain(m.admin.hosts.roles.data);
-    expect(html).toContain(m.admin.hosts.transports["local-uds"]);
-    expect(html).toContain(m.admin.hosts.transports["remote-outbound"]);
+    expect(html).toContain(`data-tone="busy"`);
+    expect(html).toContain(m.admin.hosts.enrollments.statuses.pending);
     expect(html).toContain(`data-tone="ok"`);
-    expect(html).toContain(m.admin.hosts.tunnel.connected);
-    expect(html).toContain(`data-tone="warn"`);
-    expect(html).toContain(m.admin.hosts.tunnel.disconnected);
-    expect(html).toContain(m.admin.hosts.enrollments.addNode);
+    expect(html).toContain(m.admin.hosts.enrollments.statuses.enrolled);
     expect(html).toContain("worker-mi-01");
     expect(html).toContain("data-mi-01");
   });
@@ -538,7 +538,10 @@ describe("NodeEnrollmentPanel interactions", () => {
       "/api/admin/nodes/fault-domains",
       expect.objectContaining({
         method: "POST",
-        headers: expect.objectContaining({ "X-CSRF-Token": "csrf-123" }),
+        headers: expect.objectContaining({
+          "X-CSRF-Token": "csrf-123",
+          "Idempotency-Key": expect.any(String),
+        }),
         body: JSON.stringify({
           clusterId: "cluster_default",
           name: "Host.it Rome",
@@ -567,7 +570,10 @@ describe("NodeEnrollmentPanel interactions", () => {
       "/api/admin/nodes/enrollments",
       expect.objectContaining({
         method: "POST",
-        headers: expect.objectContaining({ "X-CSRF-Token": "csrf-123" }),
+        headers: expect.objectContaining({
+          "X-CSRF-Token": "csrf-123",
+          "Idempotency-Key": expect.any(String),
+        }),
         body: JSON.stringify({
           clusterId: "cluster_default",
           faultDomainId: FD_2.id,
@@ -614,7 +620,10 @@ describe("NodeEnrollmentPanel interactions", () => {
       "/api/admin/nodes/enrollments/enr_pending_1",
       expect.objectContaining({
         method: "DELETE",
-        headers: expect.objectContaining({ "X-CSRF-Token": "csrf-123" }),
+        headers: expect.objectContaining({
+          "X-CSRF-Token": "csrf-123",
+          "Idempotency-Key": expect.any(String),
+        }),
       }),
     );
     const markupAfterRevoke = renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }));
@@ -627,7 +636,7 @@ describe("NodeEnrollmentPanel interactions", () => {
     expect(src).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|console\./);
     expect(src).toContain("NativeSelect");
     expect(src).toContain("RowActions");
-    expect(src).toContain("refusalCode");
+    expect(src).toContain("resolveAdminApiError");
   });
 
   it("omits the actions column when no pending enrollments exist and suppresses noClusters when topologyReadFailed is true", () => {
@@ -843,5 +852,524 @@ describe("NodeEnrollmentPanel interactions", () => {
     expect(readyHtml).toContain("/admin/hosts/host_ssh_01");
     expect(readyHtml).toContain("10.200.0.9");
     expect(readyHtml).not.toContain(sshPass);
+  });
+
+  it("shows NAT-outbound SSH guidance and blocks NAT-outbound + Edge role combination with domain copy", async () => {
+    const mounted = mountWithHooks(NodeEnrollmentPanel, baseProps, en);
+
+    // Open in SSH mode
+    const openSshBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.wizard.openSshWizard),
+    )!;
+    (openSshBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const exposureSelect = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-enroll-network-exposure",
+    )!;
+    (exposureSelect.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "nat-outbound" },
+    });
+    mounted.render();
+
+    const sshNatHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(sshNatHtml).toContain(en.admin.hosts.networkExposureDescs["nat-outbound"]);
+    expect(sshNatHtml).toContain(en.admin.hosts.enrollments.wizard.natGuidanceSsh);
+    expect(sshNatHtml).toContain(en.admin.hosts.enrollments.wizard.natGuidanceOneLiner);
+
+    // Selecting edge role alongside nat-outbound displays warning and blocks submit with domain error
+    const labelInput = els(mounted.tree).find((e) => e.props.id === "node-enroll-label")!;
+    (labelInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "nat-worker-01" },
+    });
+    const edgeChip = els(mounted.tree).find((e) => e.type === ChipToggle && textOf(e) === en.admin.hosts.roles.edge)!;
+    (edgeChip.props.onToggle as () => void)();
+    mounted.render();
+
+    const warnHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(warnHtml).toContain(en.admin.hosts.hostActions.natEdgeGuardHint);
+
+    const step1Form = els(mounted.tree).find((e) => e.type === "form")!;
+    await (step1Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const exposureSelectAfter = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-enroll-network-exposure",
+    )!;
+    expect(exposureSelectAfter.props["aria-invalid"]).toBe(true);
+
+    const submitErrHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(submitErrHtml).toContain(en.admin.hosts.errors.nat_node_cannot_be_public_edge);
+  });
+
+  it("requires publicIpv4 for nat-port-forwarded and forwards NAT flags and cluster WG port in One-liner and SSH modes", async () => {
+    const fingerprint = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+    const customPortCluster: ClusterDto = {
+      ...CLUSTER,
+      wireguardListenPort: 51845,
+    };
+    const postedJobBodies: Record<string, unknown>[] = [];
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/nodes/enrollments" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              enrollment: {
+                ...ENROLLMENT_PENDING,
+                id: "enr_nat_1",
+                label: "edge-nat-01",
+                intendedRoles: ["worker", "edge"],
+              },
+              enrollmentToken: TOKEN,
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/admin/nodes/provisioning/preflight" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              host: "10.0.0.25",
+              port: 22,
+              username: "root",
+              hostKeyAlgorithm: "ssh-ed25519",
+              hostKeyFingerprintSha256: fingerprint,
+              osId: "ubuntu",
+              osVersion: "24.04",
+              osCodename: "noble",
+              osSupported: true,
+              architecture: "x86_64",
+              kernelRelease: "6.8.0",
+              hostname: "edge-nat-01",
+              detectedIpv4: "10.0.0.25",
+              totalCpuMilli: 4000,
+              totalMemoryBytes: "8589934592",
+              totalStorageBytes: "85899345920",
+              dockerInstalled: true,
+              dockerApiVersion: "1.45",
+              wireguardInstalled: true,
+              detectedSshPorts: [22],
+              sudoAvailable: true,
+              warnings: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/admin/nodes/provisioning/jobs" && init?.method === "POST") {
+        postedJobBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            data: {
+              jobId: "nprov_nat_1",
+              enrollmentId: "nenr_nat_1",
+              clusterId: customPortCluster.id,
+              faultDomainId: FD_1.id,
+              label: "edge-ssh-nat-01",
+              intendedRoles: ["worker"],
+              nodePoolId: null,
+              targetHost: "10.0.0.25",
+              targetPort: 22,
+              hostKeyFingerprintSha256: fingerprint,
+              status: "succeeded",
+              currentStep: "start_verify",
+              steps: [],
+              logs: [],
+              enrolledHostId: "host_nat_01",
+              wireguardIp: "10.200.0.12",
+              wireguardStatus: "active",
+              tunnelStatus: {
+                executorConnected: true,
+                hostAgentConnected: true,
+                heartbeatReceived: true,
+              },
+              errorCode: null,
+              errorMessage: null,
+              startedAt: NOW,
+              finishedAt: NOW,
+            },
+          }),
+          { status: 202, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. One-liner mode: missing publicIpv4 blocked -> with publicIpv4 generates --network-exposure, --public-ipv4, --wg-port
+    const mountedOneLiner = mountWithHooks(
+      NodeEnrollmentPanel,
+      { ...baseProps, initialClusters: [customPortCluster] },
+      en,
+    );
+    const addBtn = els(mountedOneLiner.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.addNode),
+    )!;
+    (addBtn.props.onClick as () => void)();
+    mountedOneLiner.render();
+
+    const labelInput = els(mountedOneLiner.tree).find((e) => e.props.id === "node-enroll-label")!;
+    (labelInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "edge-nat-01" },
+    });
+    const exposureSelect = els(mountedOneLiner.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-enroll-network-exposure",
+    )!;
+    (exposureSelect.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "nat-port-forwarded" },
+    });
+    mountedOneLiner.render();
+
+    // Submit without publicIpv4 -> blocked with localized error and aria-invalid
+    const formMissingIp = els(mountedOneLiner.tree).find((e) => e.type === "form")!;
+    await (formMissingIp.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mountedOneLiner.render();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const publicIpInputMissing = els(mountedOneLiner.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!;
+    expect(publicIpInputMissing.props["aria-invalid"]).toBe(true);
+    const missingIpHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mountedOneLiner.tree as ReactElement }),
+      ),
+    );
+    expect(missingIpHtml).toContain(en.admin.hosts.enrollments.wizard.publicIpv4RequiredForPortForward);
+
+    // Provide publicIpv4 -> succeeds and includes --network-exposure, --public-ipv4, --wg-port
+    (publicIpInputMissing.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "203.0.113.77" },
+    });
+    mountedOneLiner.render();
+
+    const formWithIp = els(mountedOneLiner.tree).find((e) => e.type === "form")!;
+    await (formWithIp.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mountedOneLiner.render();
+
+    const cmdPre = els(mountedOneLiner.tree).find((e) => e.props["data-testid"] === "enrollment-command")!;
+    const cmdText = textOf(cmdPre);
+    expect(cmdText).toContain("--network-exposure nat-port-forwarded");
+    expect(cmdText).toContain("--public-ipv4 203.0.113.77");
+    expect(cmdText).toContain("--wg-port 51845");
+
+    // 2. SSH mode: forwards networkExposure + publicIpv4 in POST /api/admin/nodes/provisioning/jobs
+    const mountedSsh = mountWithHooks(
+      NodeEnrollmentPanel,
+      { ...baseProps, initialClusters: [customPortCluster] },
+      en,
+    );
+    const openSshBtn = els(mountedSsh.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.wizard.openSshWizard),
+    )!;
+    (openSshBtn.props.onClick as () => void)();
+    mountedSsh.render();
+
+    const sshLabelInput = els(mountedSsh.tree).find((e) => e.props.id === "node-enroll-label")!;
+    (sshLabelInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "edge-ssh-nat-01" },
+    });
+    const sshExposureSelect = els(mountedSsh.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-enroll-network-exposure",
+    )!;
+    (sshExposureSelect.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "nat-port-forwarded" },
+    });
+    mountedSsh.render();
+
+    const sshPublicIpInput = els(mountedSsh.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!;
+    (sshPublicIpInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "198.51.100.88" },
+    });
+    mountedSsh.render();
+
+    const sshStep1Form = els(mountedSsh.tree).find((e) => e.type === "form")!;
+    await (sshStep1Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mountedSsh.render();
+
+    const hostInput = els(mountedSsh.tree).find((e) => e.props.id === "ssh-host")!;
+    (hostInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "10.0.0.25" },
+    });
+    const passInput = els(mountedSsh.tree).find((e) => e.props.id === "ssh-password")!;
+    (passInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "NatPass_99!" },
+    });
+    mountedSsh.render();
+
+    const sshStep2Form = els(mountedSsh.tree).find((e) => e.type === "form")!;
+    await (sshStep2Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mountedSsh.render();
+
+    const confirmCheckbox = els(mountedSsh.tree).find((e) => e.props.id === "ssh-confirm-host-key")!;
+    (confirmCheckbox.props.onChange as (ev: { target: { checked: boolean } }) => void)({
+      target: { checked: true },
+    });
+    mountedSsh.render();
+
+    const startBtn = els(mountedSsh.tree).find(
+      (e) => e.type === Button && textOf(e) === en.admin.hosts.enrollments.wizard.startProvisioning,
+    )!;
+    await (startBtn.props.onClick as () => Promise<void>)();
+    mountedSsh.render();
+
+    expect(postedJobBodies).toHaveLength(1);
+    expect(postedJobBodies[0]).toEqual(
+      expect.objectContaining({
+        networkExposure: "nat-port-forwarded",
+        publicIpv4: "198.51.100.88",
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/admin/nodes/provisioning/jobs",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "X-CSRF-Token": "csrf-123",
+          "Idempotency-Key": expect.any(String),
+        }),
+      }),
+    );
+  });
+
+  it("rejects private IPv4 and CIDR suffixes upfront in nat-port-forwarded mode and syncs refreshed cluster WireGuard port", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/nodes/enrollments" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              enrollment: { ...ENROLLMENT_PENDING, id: "enr_wg_sync", label: "nat-edge-sync" },
+              enrollmentToken: TOKEN,
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. One-liner mode rejects private RFC 1918 IP and CIDR suffix before calling fetch
+    const mounted = mountWithHooks(NodeEnrollmentPanel, baseProps, en);
+    const addBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.addNode),
+    )!;
+    (addBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const labelInput = els(mounted.tree).find((e) => e.props.id === "node-enroll-label")!;
+    (labelInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "nat-edge-sync" },
+    });
+    const exposureSelect = els(mounted.tree).find(
+      (e) => e.type === NativeSelect && e.props.id === "node-enroll-network-exposure",
+    )!;
+    (exposureSelect.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "nat-port-forwarded" },
+    });
+    mounted.render();
+
+    for (const badIp of ["192.168.1.50", "203.0.113.10/32"]) {
+      const publicIpInput = els(mounted.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!;
+      (publicIpInput.props.onChange as (ev: { target: { value: string } }) => void)({
+        target: { value: badIp },
+      });
+      mounted.render();
+
+      const form = els(mounted.tree).find((e) => e.type === "form")!;
+      await (form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+        preventDefault() {},
+      });
+      mounted.render();
+
+      expect(fetchMock, badIp).not.toHaveBeenCalled();
+      const inputAfter = els(mounted.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!;
+      expect(inputAfter.props["aria-invalid"], badIp).toBe(true);
+      const html = unescape(
+        renderToStaticMarkup(
+          createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+        ),
+      );
+      expect(html, badIp).toContain(en.admin.hosts.enrollments.wizard.publicIpv4Invalid);
+    }
+
+    // 2. SSH mode also blocks advancing to Step 2 on private IPv4 and clears error when typing
+    const sshModeChip = els(mounted.tree).find(
+      (e) => e.type === ChipToggle && textOf(e) === en.admin.hosts.enrollments.wizard.modeSsh,
+    )!;
+    (sshModeChip.props.onToggle as () => void)();
+    mounted.render();
+
+    const sshStep1Form = els(mounted.tree).find((e) => e.type === "form")!;
+    await (sshStep1Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+    // Still on Step 1 (no #ssh-host rendered)
+    expect(els(mounted.tree).find((e) => e.props.id === "ssh-host")).toBeUndefined();
+    expect(els(mounted.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!.props["aria-invalid"]).toBe(true);
+
+    // Editing publicIpv4 clears stale aria-invalid immediately
+    const publicIpToFix = els(mounted.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!;
+    (publicIpToFix.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "203.0.113.99" },
+    });
+    mounted.render();
+    expect(els(mounted.tree).find((e) => e.props.id === "node-enroll-public-ipv4")!.props["aria-invalid"]).toBe(false);
+
+    // 3. Refreshing initialClusters prop updates selected cluster wireguardListenPort for --wg-port
+    const oneLinerChip = els(mounted.tree).find(
+      (e) => e.type === ChipToggle && textOf(e) === en.admin.hosts.enrollments.wizard.modeOneLiner,
+    )!;
+    (oneLinerChip.props.onToggle as () => void)();
+    mounted.setProps({
+      ...baseProps,
+      initialClusters: [{ ...CLUSTER, wireguardListenPort: 51999 }],
+    });
+    mounted.render();
+    mounted.render();
+
+    const validForm = els(mounted.tree).find((e) => e.type === "form")!;
+    await (validForm.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const cmdPre = els(mounted.tree).find((e) => e.props["data-testid"] === "enrollment-command")!;
+    expect(textOf(cmdPre)).toContain("--public-ipv4 203.0.113.99");
+    expect(textOf(cmdPre)).toContain("--wg-port 51999");
+  });
+
+  it("surfaces structured domain errors via resolveEnrollErrorText and highlights SSH inputs for backend field='ssh'", async () => {
+    for (const m of [en, itMsgs] as const) {
+      const natEdgeText = resolveEnrollErrorText(m, {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Request validation failed.",
+          details: [
+            {
+              field: "intendedRoles",
+              reason: "nat_node_cannot_be_public_edge",
+              message: "NAT outbound node cannot hold public edge role.",
+            },
+          ],
+        },
+      });
+      expect(natEdgeText).toContain(m.admin.hosts.errors.nat_node_cannot_be_public_edge);
+      expect(natEdgeText).not.toContain(m.errors.VALIDATION_ERROR);
+
+      const sshAuthText = resolveEnrollErrorText(m, {
+        error: {
+          code: "HOST_JOB_FAILED",
+          message: "SSH authentication failed on 203.0.113.10:22",
+          details: [{ field: "ssh", reason: "ssh_auth_failed" }],
+        },
+      });
+      expect(sshAuthText).toContain(m.admin.hosts.errors.ssh_auth_failed);
+      expect(sshAuthText).toContain("203.0.113.10:22");
+
+      const nonGenericText = resolveEnrollErrorText(m, {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Node pool belongs to a different cluster than the selected fault domain.",
+          details: [],
+        },
+      });
+      expect(nonGenericText).toBe("Node pool belongs to a different cluster than the selected fault domain.");
+      expect(nonGenericText).not.toContain(m.errors.VALIDATION_ERROR);
+    }
+
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "HOST_JOB_FAILED",
+            message: "SSH authentication failed on 203.0.113.10:22",
+            details: [{ field: "ssh", reason: "ssh_auth_failed" }],
+          },
+        }),
+        { status: 422, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(NodeEnrollmentPanel, baseProps, en);
+    const openSshBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.hosts.enrollments.wizard.openSshWizard),
+    )!;
+    (openSshBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const labelInput = els(mounted.tree).find((e) => e.props.id === "node-enroll-label")!;
+    (labelInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "worker-auth-fail" },
+    });
+    mounted.render();
+
+    const step1Form = els(mounted.tree).find((e) => e.type === "form")!;
+    await (step1Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const hostInput = els(mounted.tree).find((e) => e.props.id === "ssh-host")!;
+    (hostInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "203.0.113.10" },
+    });
+    const passInput = els(mounted.tree).find((e) => e.props.id === "ssh-password")!;
+    (passInput.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "wrong-password" },
+    });
+    mounted.render();
+
+    const step2Form = els(mounted.tree).find((e) => e.type === "form")!;
+    await (step2Form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault() {},
+    });
+    mounted.render();
+
+    const usernameInput = els(mounted.tree).find((e) => e.props.id === "ssh-username")!;
+    const passwordInputAfter = els(mounted.tree).find((e) => e.props.id === "ssh-password")!;
+    expect(usernameInput.props["aria-invalid"]).toBe(true);
+    expect(passwordInputAfter.props["aria-invalid"]).toBe(true);
+
+    const errHtml = unescape(
+      renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", messages: en, children: mounted.tree as ReactElement }),
+      ),
+    );
+    expect(errHtml).toContain(en.admin.hosts.errors.ssh_auth_failed);
+    expect(errHtml).toContain("203.0.113.10:22");
+    expect(errHtml).toContain("HOST_JOB_FAILED");
+
+    // Editing SSH password clears stale formError and aria-invalid
+    (passwordInputAfter.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "retry-password" },
+    });
+    mounted.render();
+    expect(els(mounted.tree).find((e) => e.props.id === "ssh-username")!.props["aria-invalid"]).toBe(false);
+    expect(els(mounted.tree).find((e) => e.props.id === "ssh-password")!.props["aria-invalid"]).toBe(false);
   });
 });
