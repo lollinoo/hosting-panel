@@ -1,0 +1,8 @@
+[Unit]
+Description=Hosting panel: worker node decommission request
+
+[Path]
+PathExists=/run/hosting-panel/host-jobs/hp-worker-decommission
+
+[Install]
+WantedBy=paths.target

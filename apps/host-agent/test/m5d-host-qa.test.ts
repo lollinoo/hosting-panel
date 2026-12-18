@@ -216,6 +216,7 @@ describe("P1 no shell in the root units", () => {
   const JOB_UNIT_FILES = [
     "hp-unit-restart@.path", "hp-unit-restart@.service", "hp-panel-update.path", "hp-panel-update.service",
     "hp-os-refresh.path", "hp-os-refresh.service", "hp-os-upgrade.path", "hp-os-upgrade.service",
+    "hp-worker-decommission.path", "hp-worker-decommission.service",
   ];
 
   it.each(JOB_UNIT_FILES)("%s: only ExecStart/ExecStartPre, absolute fixed paths, no $, no % other than %i, no environment", async (name) => {
@@ -230,6 +231,10 @@ describe("P1 no shell in the root units", () => {
       expect(line).not.toMatch(/\b(sh|bash)\b| -c |[;&|<>]/);
     }
     if (name.endsWith(".path")) expect(text).toMatch(/^PathExists=\/run\/hosting-panel\/host-jobs\/hp-[a-z-]+(@%i)?$/m);
+    if (name.endsWith(".service")) {
+      expect(text).toMatch(/^Type=oneshot$/m);
+      expect(text).toMatch(/^ExecStartPre=\/usr\/bin\/rm -f \/run\/hosting-panel\/host-jobs\/hp-[a-z-]+(@%i)?$/m);
+    }
   });
 
   it("%i of the restart template is bounded by the enabled instances: every hp-unit-restart@ instance in the shipped scripts is one of the four services", async () => {
@@ -273,6 +278,7 @@ describe("P2 closed argument forms through the real runner (execFile is a spy)",
   const accepted: Array<[AllowedLinuxBinary, string[]]> = [
     ["/usr/bin/systemctl", SERVICES_ARGV],
     ...Object.values(HOST_JOB_UNITS).map((u): [AllowedLinuxBinary, string[]] => ["/usr/bin/systemctl", jobArgv(u)]),
+    ["/usr/bin/systemctl", jobArgv("hp-worker-decommission")],
     ...[...HOST_SERVICE_UNITS, "hp-panel-update", "hp-os-refresh", "hp-os-upgrade"].map((u): [AllowedLinuxBinary, string[]] => ["/usr/bin/journalctl", journalArgv(u, "500")]),
     ["/usr/bin/apt-get", ["-s", "upgrade"]],
   ];

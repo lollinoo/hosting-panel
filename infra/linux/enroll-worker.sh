@@ -15,6 +15,9 @@ ENROLLMENT_TOKEN="${HP_ENROLLMENT_TOKEN:-}"
 unset HP_ENROLLMENT_TOKEN 2>/dev/null || true
 NODE_HOSTNAME=""
 NODE_IPV4=""
+NODE_NETWORK_EXPOSURE=""
+NODE_PRIVATE_IPV4=""
+NODE_PUBLIC_IPV4=""
 CA_CERT_SRC=""
 CA_CERT_SHA256=""
 
@@ -22,6 +25,8 @@ usage() {
   cat <<'EOF'
 Usage: enroll-worker.sh --control-plane-url <url> --token <token>
                         [--hostname <fqdn>] [--ipv4 <addr>]
+                        [--network-exposure <public-direct|nat-outbound|nat-port-forwarded>]
+                        [--public-ipv4 <addr>]
                         [--ca-cert <path>] [--ca-sha256 <hex>]
                         [--dry-run] [--help]
 
@@ -30,6 +35,9 @@ Options:
   --token <token>            Single-use node enrollment token (or pass via HP_ENROLLMENT_TOKEN env).
   --hostname <fqdn>          Worker hostname reported on enrollment (default: hostname -f).
   --ipv4 <addr>              Worker IPv4 address (auto-detected if omitted).
+  --network-exposure <mode>  Network exposure mode: public-direct, nat-outbound, or nat-port-forwarded
+                             (auto-detected from --ipv4 and --public-ipv4 when omitted).
+  --public-ipv4 <addr>       Publicly routable IPv4 address (required for nat-port-forwarded).
   --ca-cert <path>           Pinned PEM certificate/CA for staging or private Control Plane TLS.
   --ca-sha256 <hex>          Expected 64-hex SHA-256 fingerprint of --ca-cert (X.509 DER).
   --dry-run                  Validate inputs, generate ephemeral keys in a temp dir,
@@ -74,6 +82,16 @@ while [[ $# -gt 0 ]]; do
     --ipv4)
       [[ $# -ge 2 ]] || die 2 "--ipv4 requires a value"
       NODE_IPV4="$2"
+      shift 2
+      ;;
+    --network-exposure)
+      [[ $# -ge 2 ]] || die 2 "--network-exposure requires a value"
+      NODE_NETWORK_EXPOSURE="$2"
+      shift 2
+      ;;
+    --public-ipv4)
+      [[ $# -ge 2 ]] || die 2 "--public-ipv4 requires a value"
+      NODE_PUBLIC_IPV4="$2"
       shift 2
       ;;
     --ca-cert)
@@ -135,6 +153,32 @@ is_valid_ipv4() {
   return 0
 }
 
+is_private_or_cgnat_ipv4() {
+  local ip="$1"
+  is_valid_ipv4 "${ip}" || return 1
+  local IFS=.
+  local -a octets
+  read -r -a octets <<<"${ip}"
+  local o1=$((10#${octets[0]}))
+  local o2=$((10#${octets[1]}))
+  if (( o1 == 0 || o1 == 10 || o1 == 127 || o1 >= 224 )); then
+    return 0
+  fi
+  if (( o1 == 100 && o2 >= 64 && o2 <= 127 )); then
+    return 0
+  fi
+  if (( o1 == 169 && o2 == 254 )); then
+    return 0
+  fi
+  if (( o1 == 172 && o2 >= 16 && o2 <= 31 )); then
+    return 0
+  fi
+  if (( o1 == 192 && o2 == 168 )); then
+    return 0
+  fi
+  return 1
+}
+
 detect_ipv4() {
   local detected=""
   if command -v ip >/dev/null 2>&1; then
@@ -159,14 +203,69 @@ for (const entries of Object.values(os.networkInterfaces())) {
   printf '%s' "${detected}"
 }
 
+NODE_IPV4_DRY_FALLBACK=0
 if [[ -z "${NODE_IPV4}" ]]; then
   NODE_IPV4="$(detect_ipv4)"
   if [[ -z "${NODE_IPV4}" && "${DRY_RUN}" -eq 1 ]]; then
     NODE_IPV4="127.0.0.1"
+    NODE_IPV4_DRY_FALLBACK=1
   fi
 fi
 if [[ -z "${NODE_IPV4}" ]] || ! is_valid_ipv4 "${NODE_IPV4}"; then
   die 2 "Invalid or undetectable IPv4 address ('${NODE_IPV4}'); pass --ipv4 explicitly"
+fi
+
+if [[ -n "${NODE_PUBLIC_IPV4}" ]]; then
+  if ! is_valid_ipv4 "${NODE_PUBLIC_IPV4}"; then
+    die 2 "--public-ipv4 must be a valid IPv4 address ('${NODE_PUBLIC_IPV4}')"
+  fi
+  if is_private_or_cgnat_ipv4 "${NODE_PUBLIC_IPV4}"; then
+    die 2 "--public-ipv4 must be a publicly routable IPv4 address, not private/CGNAT ('${NODE_PUBLIC_IPV4}')"
+  fi
+fi
+
+if [[ -n "${NODE_NETWORK_EXPOSURE}" ]]; then
+  case "${NODE_NETWORK_EXPOSURE}" in
+    nat-port-forwarded)
+      if [[ -z "${NODE_PUBLIC_IPV4}" ]]; then
+        die 2 "--network-exposure nat-port-forwarded requires --public-ipv4"
+      fi
+      if is_private_or_cgnat_ipv4 "${NODE_IPV4}"; then
+        NODE_PRIVATE_IPV4="${NODE_IPV4}"
+      else
+        NODE_PRIVATE_IPV4=""
+      fi
+      ;;
+    nat-outbound)
+      NODE_PRIVATE_IPV4="${NODE_IPV4}"
+      NODE_PUBLIC_IPV4=""
+      ;;
+    public-direct)
+      if [[ -z "${NODE_PUBLIC_IPV4}" ]] && is_private_or_cgnat_ipv4 "${NODE_IPV4}"; then
+        if ! (( DRY_RUN == 1 && NODE_IPV4_DRY_FALLBACK == 1 )); then
+          die 2 "--network-exposure public-direct requires a publicly routable --ipv4 or explicit --public-ipv4 (got '${NODE_IPV4}')"
+        fi
+      fi
+      NODE_PRIVATE_IPV4=""
+      NODE_PUBLIC_IPV4="${NODE_PUBLIC_IPV4:-${NODE_IPV4}}"
+      ;;
+    *)
+      die 2 "--network-exposure must be one of: public-direct, nat-outbound, nat-port-forwarded"
+      ;;
+  esac
+else
+  if [[ -n "${NODE_PUBLIC_IPV4}" ]] && is_private_or_cgnat_ipv4 "${NODE_IPV4}"; then
+    NODE_NETWORK_EXPOSURE="nat-port-forwarded"
+    NODE_PRIVATE_IPV4="${NODE_IPV4}"
+  elif is_private_or_cgnat_ipv4 "${NODE_IPV4}"; then
+    NODE_NETWORK_EXPOSURE="nat-outbound"
+    NODE_PRIVATE_IPV4="${NODE_IPV4}"
+    NODE_PUBLIC_IPV4=""
+  else
+    NODE_NETWORK_EXPOSURE="public-direct"
+    NODE_PRIVATE_IPV4=""
+    NODE_PUBLIC_IPV4="${NODE_PUBLIC_IPV4:-${NODE_IPV4}}"
+  fi
 fi
 
 if [[ -n "${CA_CERT_SHA256}" ]]; then
@@ -356,6 +455,9 @@ chmod 0600 "${ENROLL_REQUEST_FILE}" 2>/dev/null || true
 ENROLLMENT_TOKEN="${ENROLLMENT_TOKEN}" \
 NODE_HOSTNAME="${NODE_HOSTNAME}" \
 NODE_IPV4="${NODE_IPV4}" \
+NODE_NETWORK_EXPOSURE="${NODE_NETWORK_EXPOSURE}" \
+NODE_PRIVATE_IPV4="${NODE_PRIVATE_IPV4}" \
+NODE_PUBLIC_IPV4="${NODE_PUBLIC_IPV4}" \
 WG_PUBLIC_KEY="${WG_PUBLIC_KEY}" \
 NODE_ED25519_PUBKEY_PEM="${NODE_ED25519_PUBKEY_PEM}" \
 TOTAL_CPU_MILLI="${TOTAL_CPU_MILLI}" \
@@ -367,6 +469,9 @@ const payload = {
   token: process.env.ENROLLMENT_TOKEN,
   hostname: process.env.NODE_HOSTNAME,
   ipv4Address: process.env.NODE_IPV4,
+  networkExposure: process.env.NODE_NETWORK_EXPOSURE,
+  ...(process.env.NODE_PRIVATE_IPV4 ? { privateIpv4: process.env.NODE_PRIVATE_IPV4 } : {}),
+  ...(process.env.NODE_PUBLIC_IPV4 ? { publicIpv4: process.env.NODE_PUBLIC_IPV4 } : {}),
   wireguardPublicKey: process.env.WG_PUBLIC_KEY,
   ipcEd25519PublicKey: process.env.NODE_ED25519_PUBKEY_PEM,
   totalCpuMilli: Number(process.env.TOTAL_CPU_MILLI),
@@ -381,6 +486,7 @@ ENROLL_URL="${CONTROL_PLANE_URL}/v1/nodes/enroll"
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   log_dry "Validated worker enrollment parameters (zero inbound Docker or IPC ports required)"
   log_dry "Hostname: ${NODE_HOSTNAME}, IPv4: ${NODE_IPV4}"
+  log_dry "Network exposure: ${NODE_NETWORK_EXPOSURE} (privateIpv4=${NODE_PRIVATE_IPV4:-none}, publicIpv4=${NODE_PUBLIC_IPV4:-none})"
   log_dry "Capacity: cpuMilli=${TOTAL_CPU_MILLI}, memoryBytes=${TOTAL_MEMORY_BYTES}, storageBytes=${TOTAL_STORAGE_BYTES}"
   log_dry "Generated ephemeral Node Ed25519 keypair (0600) and WireGuard keypair (0600)"
   log_dry "Would POST ${ENROLL_URL} with enrollment token and public keys"
@@ -391,11 +497,16 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   log_dry "  HP_NODE_ED25519_KEY_FILE=${STATE_DIR}/node-ed25519.key"
   log_dry "  HP_CP_ED25519_PUBKEY_FILE=${STATE_DIR}/cp-ed25519.pub"
   log_dry "  HP_CP_ED25519_KEY_ID=<returned controlPlaneKeyId>"
+  log_dry "  HP_NETWORK_EXPOSURE=${NODE_NETWORK_EXPOSURE}"
+  log_dry "  HP_WIREGUARD_PORT=<returned wireguardListenPort or 51820>"
+  log_dry "  HP_WIREGUARD_MTU=<returned wireguardMtu or 1420>"
   if [[ -n "${STAGED_CA_FILE}" ]]; then
     log_dry "Would pin validated Control Plane TLS CA to ${STATE_DIR}/cp-tls-ca.pem (0644) and set NODE_EXTRA_CA_CERTS"
   fi
   exit 0
 fi
+
+log_info "Network exposure: ${NODE_NETWORK_EXPOSURE} (privateIpv4=${NODE_PRIVATE_IPV4:-none}, publicIpv4=${NODE_PUBLIC_IPV4:-none})"
 
 if ! command -v curl >/dev/null 2>&1; then
   die 1 "curl is required to call ${ENROLL_URL}"
@@ -448,8 +559,38 @@ const cpWgEndpoint =
   typeof data.controlPlaneWireguardEndpoint === "string"
     ? data.controlPlaneWireguardEndpoint.trim()
     : "";
-if (cpWgEndpoint.length > 0 && !/^[A-Za-z0-9._:-]{1,253}:[1-9]\d{0,4}$/.test(cpWgEndpoint)) {
-  throw new Error("Invalid controlPlaneWireguardEndpoint in enrollment response");
+if (cpWgEndpoint.length > 0) {
+  const endpointMatch =
+    /^\[[0-9a-fA-F:.]{2,45}\]:([1-9]\d{0,4})$/.exec(cpWgEndpoint) ??
+    /^[A-Za-z0-9._-]{1,253}:([1-9]\d{0,4})$/.exec(cpWgEndpoint);
+  const endpointPort = endpointMatch ? Number(endpointMatch[1]) : 0;
+  if (!endpointMatch || !Number.isInteger(endpointPort) || endpointPort < 1 || endpointPort > 65535) {
+    throw new Error("Invalid controlPlaneWireguardEndpoint in enrollment response");
+  }
+}
+let wgListenPort = 51820;
+if (data.wireguardListenPort !== undefined && data.wireguardListenPort !== null) {
+  if (
+    typeof data.wireguardListenPort !== "number" ||
+    !Number.isInteger(data.wireguardListenPort) ||
+    data.wireguardListenPort < 1024 ||
+    data.wireguardListenPort > 65535
+  ) {
+    throw new Error("Invalid wireguardListenPort in enrollment response (expected integer 1024..65535)");
+  }
+  wgListenPort = data.wireguardListenPort;
+}
+let wgMtu = 1420;
+if (data.wireguardMtu !== undefined && data.wireguardMtu !== null) {
+  if (
+    typeof data.wireguardMtu !== "number" ||
+    !Number.isInteger(data.wireguardMtu) ||
+    data.wireguardMtu < 1280 ||
+    data.wireguardMtu > 1500
+  ) {
+    throw new Error("Invalid wireguardMtu in enrollment response (expected integer 1280..1500)");
+  }
+  wgMtu = data.wireguardMtu;
 }
 writeFileSync(process.argv[2], data.controlPlaneEd25519PublicKey.trim() + "\n", { mode: 0o644 });
 const envLines = [
@@ -459,6 +600,8 @@ const envLines = [
   `controlPlaneKeyId=${data.controlPlaneKeyId}`,
   `controlPlaneWireguardPublicKey=${cpWgPub}`,
   `controlPlaneWireguardEndpoint=${cpWgEndpoint}`,
+  `wireguardListenPort=${wgListenPort}`,
+  `wireguardMtu=${wgMtu}`,
 ].join("\n") + "\n";
 writeFileSync(process.argv[3], envLines, { mode: 0o600 });
 ' "${ENROLL_RESPONSE_FILE}" "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${PARSED_OUTPUT_FILE}" \
@@ -475,6 +618,10 @@ WIREGUARD_CIDR="$(get_parsed_field wireguardCidr)"
 CP_KEY_ID="$(get_parsed_field controlPlaneKeyId)"
 CP_WG_PUBKEY="$(get_parsed_field controlPlaneWireguardPublicKey)"
 CP_WG_ENDPOINT="$(get_parsed_field controlPlaneWireguardEndpoint)"
+WIREGUARD_LISTEN_PORT="$(get_parsed_field wireguardListenPort)"
+WIREGUARD_MTU="$(get_parsed_field wireguardMtu)"
+: "${WIREGUARD_LISTEN_PORT:=51820}"
+: "${WIREGUARD_MTU:=1420}"
 
 chmod 0644 "${WORK_TMP_DIR}/cp-ed25519.pub.tmp"
 mv -f -- "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${CP_ED25519_PUBKEY_FILE}"
@@ -497,6 +644,9 @@ HP_CP_ED25519_PUBKEY_FILE=${CP_ED25519_PUBKEY_FILE}
 HP_CP_ED25519_KEY_ID=${CP_KEY_ID}
 HP_WIREGUARD_IP=${WIREGUARD_IP}
 HP_WIREGUARD_CIDR=${WIREGUARD_CIDR}
+HP_NETWORK_EXPOSURE=${NODE_NETWORK_EXPOSURE}
+HP_WIREGUARD_PORT=${WIREGUARD_LISTEN_PORT}
+HP_WIREGUARD_MTU=${WIREGUARD_MTU}
 EOF
 if [[ -n "${PINNED_CA_LINE}" ]]; then
   cat >> "${TMP_NODE_ENV}" <<EOF
@@ -526,7 +676,8 @@ if [[ "${DRY_RUN}" -eq 0 && -n "${CP_WG_PUBKEY}" ]]; then
 [Interface]
 Address = ${WIREGUARD_IP}/${WG_PREFIX}
 PrivateKey = ${WG_PRIVATE_KEY}
-ListenPort = 51820
+ListenPort = ${WIREGUARD_LISTEN_PORT}
+MTU = ${WIREGUARD_MTU}
 
 [Peer]
 PublicKey = ${CP_WG_PUBKEY}
@@ -542,7 +693,7 @@ EOF
   log_info "Saved WireGuard configuration: ${WG_CONF_FILE}"
 fi
 
-log_info "Worker node enrolled successfully (nodeId=${NODE_ID}, wireguardIp=${WIREGUARD_IP})"
+log_info "Worker node enrolled successfully (nodeId=${NODE_ID}, wireguardIp=${WIREGUARD_IP}, networkExposure=${NODE_NETWORK_EXPOSURE}, wireguardPort=${WIREGUARD_LISTEN_PORT}, wireguardMtu=${WIREGUARD_MTU})"
 log_info "Saved Control Plane Ed25519 public key: ${CP_ED25519_PUBKEY_FILE}"
 log_info "Saved outbound node configuration: ${NODE_ENV_FILE}"
 log_info "Outbound-only tunnel mode active; no inbound Docker or IPC ports were exposed."

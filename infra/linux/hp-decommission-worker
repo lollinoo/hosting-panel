@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Hosting Panel — Worker Node Decommission Helper (Issue #571 / FEAT-72)
+# Safely stops and disables worker daemons + WireGuard hp-wg0 and removes only
+# worker enrollment and WireGuard identity credentials. Refuses to run on
+# Control Plane / dedicated hosts (requires ${STATE_DIR}/worker-mode).
+# Never deletes /var/lib/hosting-panel user data or /opt/hosting-panel binaries.
+# ==============================================================================
+set -euo pipefail
+umask 077
+
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+Usage: hp-decommission-worker [--dry-run] [--help]
+
+Safely decommissions a Hosting Panel worker node by stopping/disabling worker
+services and removing only worker enrollment & WireGuard identity files.
+
+Environment overrides (non-root test mode only; refused when EUID=0):
+  HP_STATE_DIR               State directory (default: /etc/hosting-panel)
+  HP_WG_DIR                  WireGuard config directory (default: /etc/wireguard)
+  HP_DECOMMISSION_DELAY_SEC  Delay in seconds before stopping services (default: 2)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      printf '[ERROR] Unknown argument: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${EUID}" -eq 0 ]]; then
+  for _override in HP_STATE_DIR HP_WG_DIR HP_DECOMMISSION_DELAY_SEC; do
+    if [[ -n "${!_override:-}" ]]; then
+      printf '[ERROR] Security refusal: %s is a test override and is forbidden when running as root\n' "${_override}" >&2
+      exit 2
+    fi
+  done
+  PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+  export PATH
+  SYSTEMCTL_BIN="/usr/bin/systemctl"
+  if [[ ! -x "${SYSTEMCTL_BIN}" ]]; then
+    SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
+  fi
+else
+  if (( DRY_RUN == 0 )) && [[ -z "${HP_STATE_DIR:-}" ]]; then
+    printf '[ERROR] hp-decommission-worker must run as root unless --dry-run (or test HP_STATE_DIR) is specified\n' >&2
+    exit 1
+  fi
+  SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
+fi
+
+STATE_DIR="${HP_STATE_DIR:-/etc/hosting-panel}"
+WG_DIR="${HP_WG_DIR:-/etc/wireguard}"
+DELAY_SEC="${HP_DECOMMISSION_DELAY_SEC:-2}"
+
+if [[ ! "${DELAY_SEC}" =~ ^[0-9]+$ ]]; then
+  printf '[ERROR] HP_DECOMMISSION_DELAY_SEC must be a non-negative integer (got "%s")\n' "${DELAY_SEC}" >&2
+  exit 2
+fi
+
+# Mandatory Control Plane safety check: refuse unless worker-mode marker exists.
+if [[ ! -f "${STATE_DIR}/worker-mode" ]]; then
+  printf '[ERROR] Refusing to decommission: %s/worker-mode not found (this host is not a worker node)\n' "${STATE_DIR}" >&2
+  exit 1
+fi
+
+if (( DRY_RUN == 0 && DELAY_SEC > 0 )); then
+  sleep "${DELAY_SEC}"
+fi
+
+WORKER_SERVICES=(
+  "hp-docker-executor.service"
+  "hp-host-agent.service"
+  "wg-quick@hp-wg0.service"
+)
+
+for svc in "${WORKER_SERVICES[@]}"; do
+  if (( DRY_RUN )); then
+    printf '[DRY-RUN] Would stop and disable %s\n' "${svc}"
+  else
+    if [[ -n "${SYSTEMCTL_BIN}" ]]; then
+      "${SYSTEMCTL_BIN}" stop "${svc}" >/dev/null 2>&1 || true
+      "${SYSTEMCTL_BIN}" disable "${svc}" >/dev/null 2>&1 || true
+    fi
+    printf '[INFO] Stopped and disabled %s\n' "${svc}"
+  fi
+done
+
+CREDENTIAL_FILES=(
+  "${STATE_DIR}/node.env"
+  "${STATE_DIR}/node-ed25519.key"
+  "${STATE_DIR}/node-ed25519.pub"
+  "${STATE_DIR}/cp-ed25519.pub"
+  "${STATE_DIR}/cp-tls-ca.pem"
+  "${STATE_DIR}/wg.key"
+  "${STATE_DIR}/wg.pub"
+  "${STATE_DIR}/wireguard-hp-wg0.conf"
+  "${WG_DIR}/hp-wg0.conf"
+  "${STATE_DIR}/worker-mode"
+)
+
+for file in "${CREDENTIAL_FILES[@]}"; do
+  if (( DRY_RUN )); then
+    printf '[DRY-RUN] Would remove %s\n' "${file}"
+  else
+    if [[ -e "${file}" || -L "${file}" ]]; then
+      rm -f -- "${file}"
+      printf '[INFO] Removed %s\n' "${file}"
+    fi
+  fi
+done
+
+if (( DRY_RUN )); then
+  printf '[DRY-RUN] Worker decommission dry run complete: no files or services were modified.\n'
+else
+  printf '[INFO] Worker node decommission complete.\n'
+fi

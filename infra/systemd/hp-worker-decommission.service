@@ -1,0 +1,8 @@
+[Unit]
+Description=Hosting panel: worker node decommission
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/rm -f /run/hosting-panel/host-jobs/hp-worker-decommission
+ExecStart=/usr/local/sbin/hp-decommission-worker
+TimeoutStartSec=2min

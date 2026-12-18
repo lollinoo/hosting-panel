@@ -5,7 +5,7 @@
 # Debian 12/13 (x86_64) using the verified Hosting Panel release archive:
 #   - Docker CE (API >= 1.48), wireguard-tools, nftables, exact Node.js
 #   - Only hp-docker-executor + hp-host-agent (no PostgreSQL, hp-api, hp-web)
-#   - Role-aware nftables preserving detected SSH port + WireGuard UDP 51820
+#   - Role-aware nftables preserving detected SSH port + WireGuard UDP port (default 51820)
 #   - Control Plane enrollment with optional SHA-256 TLS CA pinning (zero -k)
 #   - Non-blocking WireGuard hp-wg0 setup + outbound tunnel daemon startup
 # ==============================================================================
@@ -22,6 +22,9 @@ unset HP_ENROLLMENT_TOKEN 2>/dev/null || true
 NODE_ROLES="worker"
 NODE_HOSTNAME=""
 NODE_IPV4=""
+NODE_NETWORK_EXPOSURE=""
+NODE_PUBLIC_IPV4=""
+WG_PORT="51820"
 VERSION="latest"
 ARCHIVE=""
 CA_CERT_SRC=""
@@ -35,9 +38,11 @@ usage() {
   cat <<'EOF'
 Usage: sudo bash bootstrap-worker.sh --control-plane-url <url> [--token <token>]
                                      [--roles <csv>] [--hostname <fqdn>] [--ipv4 <addr>]
+                                     [--network-exposure <public-direct|nat-outbound|nat-port-forwarded>]
+                                     [--public-ipv4 <addr>] [--wg-port <port>]
                                      [--version <v> | --archive <path>]
                                      [--ca-cert <path>] [--ca-sha256 <hex>]
-                                     [--skip-firewall] [--allow-other-linux]
+                                     [--ssh-port <port>] [--skip-firewall] [--allow-other-linux]
                                      [--dry-run] [--help]
 
 Options:
@@ -46,6 +51,12 @@ Options:
   --roles <csv>              Comma-separated intended roles (worker, edge, data). Default: worker.
   --hostname <fqdn>          Worker hostname reported on enrollment (default: hostname -f).
   --ipv4 <addr>              Worker IPv4 address (auto-detected if omitted).
+  --network-exposure <mode>  Worker network exposure mode: public-direct, nat-outbound, or
+                             nat-port-forwarded (forwarded to enroll-worker.sh).
+  --public-ipv4 <addr>       Publicly routable IPv4 address (required for nat-port-forwarded;
+                             forwarded to enroll-worker.sh).
+  --wg-port <port>           Cluster WireGuard UDP port to permit in worker nftables
+                             (1024..65535, default: 51820).
   --version <v>              Release version to install (default: latest).
   --archive <path>           Local hosting-panel-<v>-linux-x64.tar.gz (+ .sha256 alongside).
   --ca-cert <path>           Pinned PEM certificate/CA for staging or private Control Plane TLS.
@@ -87,6 +98,9 @@ while [[ $# -gt 0 ]]; do
     --roles) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; NODE_ROLES="$2"; shift 2 ;;
     --hostname) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; NODE_HOSTNAME="$2"; shift 2 ;;
     --ipv4) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; NODE_IPV4="$2"; shift 2 ;;
+    --network-exposure) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; NODE_NETWORK_EXPOSURE="$2"; shift 2 ;;
+    --public-ipv4) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; NODE_PUBLIC_IPV4="$2"; shift 2 ;;
+    --wg-port) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; WG_PORT="$2"; shift 2 ;;
     --version) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; VERSION="$2"; shift 2 ;;
     --archive) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; ARCHIVE="$2"; shift 2 ;;
     --ca-cert) [[ $# -ge 2 ]] || die 2 "$1 requires a value"; CA_CERT_SRC="$2"; shift 2 ;;
@@ -134,6 +148,70 @@ if [[ -n "${EXTRA_SSH_PORT}" ]]; then
   if [[ ! "${EXTRA_SSH_PORT}" =~ ^[1-9][0-9]*$ ]] || (( EXTRA_SSH_PORT < 1 || EXTRA_SSH_PORT > 65535 )); then
     die 2 "--ssh-port must be an integer between 1 and 65535"
   fi
+fi
+
+if [[ ! "${WG_PORT}" =~ ^[1-9][0-9]*$ ]] || (( WG_PORT < 1024 || WG_PORT > 65535 )); then
+  die 2 "--wg-port must be an integer between 1024 and 65535"
+fi
+
+# Kept inline because bootstrap-worker.sh runs standalone before release archive extraction.
+is_valid_ipv4() {
+  local ip="$1"
+  local IFS=.
+  local -a octets
+  read -r -a octets <<<"${ip}"
+  [[ ${#octets[@]} -eq 4 ]] || return 1
+  local octet
+  for octet in "${octets[@]}"; do
+    [[ "${octet}" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$ ]] || return 1
+  done
+  return 0
+}
+
+is_private_or_cgnat_ipv4() {
+  local ip="$1"
+  is_valid_ipv4 "${ip}" || return 1
+  local IFS=.
+  local -a octets
+  read -r -a octets <<<"${ip}"
+  local o1=$((10#${octets[0]}))
+  local o2=$((10#${octets[1]}))
+  if (( o1 == 0 || o1 == 10 || o1 == 127 || o1 >= 224 )); then
+    return 0
+  fi
+  if (( o1 == 100 && o2 >= 64 && o2 <= 127 )); then
+    return 0
+  fi
+  if (( o1 == 169 && o2 == 254 )); then
+    return 0
+  fi
+  if (( o1 == 172 && o2 >= 16 && o2 <= 31 )); then
+    return 0
+  fi
+  if (( o1 == 192 && o2 == 168 )); then
+    return 0
+  fi
+  return 1
+}
+
+if [[ -n "${NODE_NETWORK_EXPOSURE}" ]]; then
+  case "${NODE_NETWORK_EXPOSURE}" in
+    public-direct|nat-outbound|nat-port-forwarded) ;;
+    *) die 2 "--network-exposure must be one of: public-direct, nat-outbound, nat-port-forwarded" ;;
+  esac
+fi
+
+if [[ -n "${NODE_PUBLIC_IPV4}" ]]; then
+  if ! is_valid_ipv4 "${NODE_PUBLIC_IPV4}"; then
+    die 2 "--public-ipv4 must be a valid IPv4 address ('${NODE_PUBLIC_IPV4}')"
+  fi
+  if is_private_or_cgnat_ipv4 "${NODE_PUBLIC_IPV4}"; then
+    die 2 "--public-ipv4 must be a publicly routable IPv4 address, not private/CGNAT ('${NODE_PUBLIC_IPV4}')"
+  fi
+fi
+
+if [[ "${NODE_NETWORK_EXPOSURE}" == "nat-port-forwarded" && -z "${NODE_PUBLIC_IPV4}" ]]; then
+  die 2 "--network-exposure nat-port-forwarded requires --public-ipv4"
 fi
 
 HAS_EDGE_ROLE=0
@@ -240,9 +318,10 @@ add_apt_repo() { # <keyring> <key-url> <list-name> <repo-line> <pkg> <msg>
   fi
 }
 
-render_worker_nftables() { # <ssh-ports-csv> <has-edge>
+render_worker_nftables() { # <ssh-ports-csv> <has-edge> [wg-port]
   local ssh_csv="$1"
   local has_edge="$2"
+  local wg_port="${3:-51820}"
   local extra_tcp=""
   if ((has_edge)); then
     extra_tcp="    tcp dport { 80, 443 } ct state new accept"
@@ -250,7 +329,7 @@ render_worker_nftables() { # <ssh-ports-csv> <has-edge>
   cat <<EOF
 #!/usr/sbin/nft -f
 # Hosting Panel — Worker Node Role-Aware Firewall Ruleset (ADR-0054)
-# Preserves detected SSH ports, allows WireGuard mesh UDP 51820, opens 80/443 only on edge nodes,
+# Preserves detected SSH ports, allows WireGuard mesh UDP ${wg_port}, opens 80/443 only on edge nodes,
 # and drops Docker bridge traffic to cloud metadata endpoints without flushing Docker's tables.
 
 table inet hp_worker_filter
@@ -270,7 +349,7 @@ table inet hp_worker_filter {
     ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp sport 547 udp dport 546 accept
 
     tcp dport { ${ssh_csv} } ct state new accept
-    udp dport 51820 ct state new accept
+    udp dport ${wg_port} ct state new accept
 ${extra_tcp}
   }
 
@@ -443,6 +522,8 @@ WORKER_UNITS=(
   "hp-os-refresh.service"
   "hp-os-upgrade.path"
   "hp-os-upgrade.service"
+  "hp-worker-decommission.path"
+  "hp-worker-decommission.service"
 )
 
 if ((DRY_RUN)); then
@@ -452,7 +533,7 @@ if ((DRY_RUN)); then
   if ((SKIP_FIREWALL)); then
     plan "skip firewall (--skip-firewall)"
   else
-    plan "would install role-aware nftables (SSH: ${SSH_PORTS_CSV}, UDP 51820 WireGuard, edge 80/443=${HAS_EDGE_ROLE})"
+    plan "would install role-aware nftables (SSH: ${SSH_PORTS_CSV}, UDP ${WG_PORT} WireGuard, edge 80/443=${HAS_EDGE_ROLE})"
   fi
   emit_step "system_firewall" "succeeded" "Dry-run: worker runtime and firewall planned"
 else
@@ -514,6 +595,7 @@ else
 
   install -d -m 0755 /usr/local/sbin
   install -m 0750 -o root -g root "${ROOT}/current/infra/linux/hp-update" /usr/local/sbin/hp-update
+  install -m 0750 -o root -g root "${ROOT}/current/infra/linux/hp-decommission-worker" /usr/local/sbin/hp-decommission-worker
 
   install -d -m 0750 -o root -g hp-ipc /var/lib/hosting-panel
   install -d -m 0750 -o hp-executor -g hp-ipc /var/lib/hosting-panel/ingress /var/lib/hosting-panel/ingress/static /var/lib/hosting-panel/ingress/dynamic /var/lib/hosting-panel/sites /var/lib/hosting-panel/mariadb
@@ -530,20 +612,20 @@ else
     install -m 0644 -o root -g root "${ROOT}/current/infra/systemd/${u}" "/etc/systemd/system/${u}"
   done
   systemctl daemon-reload
-  systemctl enable --now hp-unit-restart@hp-docker-executor.path hp-unit-restart@hp-host-agent.path hp-panel-update.path hp-os-refresh.path hp-os-upgrade.path >/dev/null 2>&1 || true
+  systemctl enable --now hp-unit-restart@hp-docker-executor.path hp-unit-restart@hp-host-agent.path hp-panel-update.path hp-os-refresh.path hp-os-upgrade.path hp-worker-decommission.path >/dev/null 2>&1 || true
 
   if ((SKIP_FIREWALL)); then
     info "Firewall skipped (--skip-firewall)"
   else
     NFT_DST="/etc/nftables.d/hosting-panel-worker.nft"
     install -d -m 0755 /etc/nftables.d
-    render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" > "${WORK_DIR}/worker.nft"
+    render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" > "${WORK_DIR}/worker.nft"
     nft -f "${WORK_DIR}/worker.nft"
     install -m 0644 -o root -g root "${WORK_DIR}/worker.nft" "${NFT_DST}"
     [[ -e /etc/nftables.conf ]] || printf '#!/usr/sbin/nft -f\n' >/etc/nftables.conf
     grep -qxF "include \"${NFT_DST}\"" /etc/nftables.conf || printf 'include "%s"\n' "${NFT_DST}" >>/etc/nftables.conf
     systemctl enable nftables >/dev/null 2>&1 || true
-    info "Installed worker nftables (SSH: ${SSH_PORTS_CSV}, WireGuard UDP 51820, edge 80/443=${HAS_EDGE_ROLE})"
+    info "Installed worker nftables (SSH: ${SSH_PORTS_CSV}, WireGuard UDP ${WG_PORT}, edge 80/443=${HAS_EDGE_ROLE})"
   fi
 
   emit_step "system_firewall" "succeeded" "Worker runtime and role-aware firewall configured"
@@ -560,11 +642,13 @@ ENROLL_ARGS=(
 )
 [[ -z "${NODE_HOSTNAME}" ]] || ENROLL_ARGS+=(--hostname "${NODE_HOSTNAME}")
 [[ -z "${NODE_IPV4}" ]] || ENROLL_ARGS+=(--ipv4 "${NODE_IPV4}")
+[[ -z "${NODE_NETWORK_EXPOSURE}" ]] || ENROLL_ARGS+=(--network-exposure "${NODE_NETWORK_EXPOSURE}")
+[[ -z "${NODE_PUBLIC_IPV4}" ]] || ENROLL_ARGS+=(--public-ipv4 "${NODE_PUBLIC_IPV4}")
 [[ -z "${CA_CERT_SRC}" ]] || ENROLL_ARGS+=(--ca-cert "${CA_CERT_SRC}")
 [[ -z "${CA_CERT_SHA256}" ]] || ENROLL_ARGS+=(--ca-sha256 "${CA_CERT_SHA256}")
 
 if ((DRY_RUN)); then
-  plan "would execute enroll-worker.sh --control-plane-url ${CONTROL_PLANE_URL} (token via HP_ENROLLMENT_TOKEN env)${CA_CERT_SRC:+ --ca-cert <pinned>}"
+  plan "would execute enroll-worker.sh --control-plane-url ${CONTROL_PLANE_URL} (token via HP_ENROLLMENT_TOKEN env)${NODE_NETWORK_EXPOSURE:+ --network-exposure ${NODE_NETWORK_EXPOSURE}}${NODE_PUBLIC_IPV4:+ --public-ipv4 ${NODE_PUBLIC_IPV4}}${CA_CERT_SRC:+ --ca-cert <pinned>}"
   emit_step "enroll_tls" "succeeded" "Dry-run: Control Plane enrollment planned"
 else
   HP_ENROLLMENT_TOKEN="${ENROLLMENT_TOKEN}" bash "${ROOT}/current/infra/linux/enroll-worker.sh" "${ENROLL_ARGS[@]}"
@@ -579,10 +663,23 @@ CURRENT_STEP="wireguard"
 emit_step "wireguard" "running" "Configuring WireGuard mesh interface hp-wg0"
 
 if ((DRY_RUN)); then
-  plan "would install /etc/wireguard/hp-wg0.conf and activate wg-quick@hp-wg0 (non-blocking if UDP 51820 is closed)"
+  plan "would install /etc/wireguard/hp-wg0.conf and activate wg-quick@hp-wg0 (non-blocking if UDP ${WG_PORT} is closed)"
   printf '[HP-WG-STATUS skipped]\n'
   emit_step "wireguard" "succeeded" "Dry-run: WireGuard mesh planned"
 else
+  if [[ -r "${STATE_DIR}/node.env" ]]; then
+    ENROLLED_WG_PORT="$(sed -n 's/^HP_WIREGUARD_PORT=//p' "${STATE_DIR}/node.env" | head -n1 || true)"
+    if [[ "${ENROLLED_WG_PORT}" =~ ^[1-9][0-9]*$ ]] && (( ENROLLED_WG_PORT >= 1024 && ENROLLED_WG_PORT <= 65535 )) && [[ "${ENROLLED_WG_PORT}" != "${WG_PORT}" ]]; then
+      WG_PORT="${ENROLLED_WG_PORT}"
+      if ((SKIP_FIREWALL == 0)); then
+        NFT_DST="/etc/nftables.d/hosting-panel-worker.nft"
+        render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" > "${WORK_DIR}/worker.nft"
+        nft -f "${WORK_DIR}/worker.nft"
+        install -m 0644 -o root -g root "${WORK_DIR}/worker.nft" "${NFT_DST}"
+        info "Updated worker nftables for enrolled WireGuard UDP ${WG_PORT}"
+      fi
+    fi
+  fi
   WG_SRC="${STATE_DIR}/wireguard-hp-wg0.conf"
   if [[ -s "${WG_SRC}" ]]; then
     install -d -m 0700 /etc/wireguard
@@ -594,11 +691,11 @@ else
         emit_step "wireguard" "succeeded" "WireGuard hp-wg0 active and peered"
       else
         printf '[HP-WG-STATUS configured_pending_udp]\n'
-        emit_step "wireguard" "warning" "WireGuard hp-wg0 configured; open UDP 51820 on provider firewalls to complete data-plane mesh"
+        emit_step "wireguard" "warning" "WireGuard hp-wg0 configured; open UDP ${WG_PORT} on provider firewalls to complete data-plane mesh"
       fi
     else
       printf '[HP-WG-STATUS configured_pending_udp]\n'
-      emit_step "wireguard" "warning" "WireGuard config written to /etc/wireguard/hp-wg0.conf (interface activation pending kernel/UDP 51820)"
+      emit_step "wireguard" "warning" "WireGuard config written to /etc/wireguard/hp-wg0.conf (interface activation pending kernel/UDP ${WG_PORT})"
     fi
   else
     printf '[HP-WG-STATUS configured_pending_udp]\n'

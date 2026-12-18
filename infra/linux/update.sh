@@ -75,11 +75,17 @@ run_bootstrap() { # <release dir>
     "${HP_BOOTSTRAP_CMD}" "$1"
   elif ((WORKER_MODE)); then
     local u
-    for u in hp-docker-executor.service hp-host-agent.service hp-unit-restart@.path hp-unit-restart@.service hp-panel-update.path hp-panel-update.service hp-os-refresh.path hp-os-refresh.service hp-os-upgrade.path hp-os-upgrade.service; do
+    for u in hp-docker-executor.service hp-host-agent.service hp-unit-restart@.path hp-unit-restart@.service hp-panel-update.path hp-panel-update.service hp-os-refresh.path hp-os-refresh.service hp-os-upgrade.path hp-os-upgrade.service hp-worker-decommission.path hp-worker-decommission.service; do
+      if [[ "${u}" == hp-worker-decommission.* && ! -r "$1/infra/systemd/${u}" ]]; then
+        continue
+      fi
       install -m 0644 -o root -g root "$1/infra/systemd/${u}" "/etc/systemd/system/${u}"
     done
     install -m 0644 -o root -g root "$1/infra/systemd/hosting-panel-tmpfiles.conf" /etc/tmpfiles.d/hosting-panel.conf
     install -m 0750 -o root -g root "$1/infra/linux/hp-update" /usr/local/sbin/hp-update
+    if [[ -r "$1/infra/linux/hp-decommission-worker" ]]; then
+      install -m 0750 -o root -g root "$1/infra/linux/hp-decommission-worker" /usr/local/sbin/hp-decommission-worker
+    fi
     install -m 0640 -o root -g hp-ipc "$1/infra/linux/nftables-dedicated.conf" "${STATE_DIR}/nftables-dedicated.conf"
   else
     HP_BOOTSTRAP_QUIET=1 bash "$1/infra/linux/bootstrap-dedicated.sh" "${BOOTSTRAP_ARGS[@]}"
@@ -256,7 +262,7 @@ main() {
     fi
     step 5 "Bootstrap (units, wrappers, tmpfiles) and daemon-reload"
     if ((WORKER_MODE)); then
-      plan "worker-mode: would refresh worker systemd units (hp-docker-executor, hp-host-agent), tmpfiles and hp-update; systemctl daemon-reload"
+      plan "worker-mode: would refresh worker systemd units (hp-docker-executor, hp-host-agent, hp-worker-decommission), tmpfiles, hp-update and hp-decommission-worker; systemctl daemon-reload"
     else
       plan "would run ${root}/releases/${version}/infra/linux/bootstrap-dedicated.sh ${BOOTSTRAP_ARGS[*]}; systemctl daemon-reload"
       if [[ -n "${staged}" ]]; then
@@ -368,6 +374,9 @@ main() {
   if ! run_bootstrap "${new_dir}" || ! "${SYSTEMCTL}" daemon-reload; then
     restore_prev_units "${prev_dir}"
     die 1 "Bootstrap of ${version} failed; services still run ${prev} (not restarted)."
+  fi
+  if ((WORKER_MODE)) && [[ -r "${new_dir}/infra/systemd/hp-worker-decommission.path" ]]; then
+    "${SYSTEMCTL}" enable --now hp-worker-decommission.path >/dev/null 2>&1 || true
   fi
   migrate_control_plane_node_ingress
 

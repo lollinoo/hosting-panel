@@ -6,6 +6,8 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import {
   DEFAULT_IPC_MAX_CLOCK_SKEW_MS,
+  DecommissionWorkerIpcRequestSchema,
+  DecommissionWorkerIpcResultSchema,
   HostAgentHealthResponseSchema,
   HostFirewallStateWireSchema,
   HostJobIpcRequestSchema,
@@ -18,6 +20,8 @@ import {
   HostSecurityIpcRequestSchema,
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
+  WireguardReconcileIpcRequestSchema,
+  WireguardReconcileIpcResultSchema,
   IpcNonceReplayCache,
   createErrorEnvelope,
   ipcRefusalDetails,
@@ -42,6 +46,22 @@ import { HostPolicyDeniedError } from "./nftables-baseline.js";
 export const DEFAULT_HOST_AGENT_SOCKET_PATH = "/run/hosting-panel/host-agent.sock" as const;
 export const DEFAULT_HOST_AGENT_SOCKET_MODE = 0o660;
 const MAX_IPC_BODY_BYTES = 64 * 1024;
+const MAX_WIREGUARD_IPC_BODY_BYTES = 256 * 1024;
+
+function resolveMaxIpcBodyBytes(method: string, pathWithQuery: string): number {
+  if (method !== "POST") {
+    return MAX_IPC_BODY_BYTES;
+  }
+  try {
+    const pathname = new URL(pathWithQuery, "http://ipc.local").pathname;
+    if (pathname === "/v1/wireguard/reconcile") {
+      return MAX_WIREGUARD_IPC_BODY_BYTES;
+    }
+  } catch {
+    // Fall back to default limit for malformed request paths
+  }
+  return MAX_IPC_BODY_BYTES;
+}
 
 export type HostAgentTransportMode = "uds" | "pipe" | "loopback-test";
 
@@ -239,14 +259,14 @@ function writeRpcResponse(res: ServerResponse, response: HostAgentInternalRpcRes
   res.end(response.body);
 }
 
-async function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
+async function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
 
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     totalBytes += buf.byteLength;
-    if (totalBytes > MAX_IPC_BODY_BYTES) {
+    if (totalBytes > maxBytes) {
       throw new PayloadTooLargeError();
     }
     chunks.push(buf);
@@ -453,7 +473,8 @@ export class HostAgentIpcServer {
     const pathWithQuery = input.pathWithQuery;
     const rawBody = input.body;
 
-    if (rawBody.byteLength > MAX_IPC_BODY_BYTES) {
+    const maxBodyBytes = resolveMaxIpcBodyBytes(method, pathWithQuery);
+    if (rawBody.byteLength > maxBodyBytes) {
       return createErrorRpcResponse(
         400,
         "VALIDATION_ERROR",
@@ -694,6 +715,40 @@ export class HostAgentIpcServer {
         });
       }
 
+      if (method === "POST" && pathname === "/v1/wireguard/reconcile") {
+        const reqBody = closedInput(WireguardReconcileIpcRequestSchema, parseJsonObject(rawBody));
+        if (!this.adapter.isRuntimeAvailable || !this.adapter.reconcileWireguardMesh) {
+          return createErrorRpcResponse(
+            501,
+            "NOT_SUPPORTED",
+            "WireGuard mesh reconciliation is not supported on this host-agent runtime",
+            requestId,
+          );
+        }
+
+        const result = await this.adapter.reconcileWireguardMesh(reqBody);
+        return createJsonRpcResponse(200, {
+          data: WireguardReconcileIpcResultSchema.parse(result),
+        });
+      }
+
+      if (method === "POST" && pathname === "/v1/worker/decommission") {
+        const reqBody = closedInput(DecommissionWorkerIpcRequestSchema, parseJsonObject(rawBody));
+        if (!this.adapter.isRuntimeAvailable || !this.adapter.decommissionWorkerNode) {
+          return createErrorRpcResponse(
+            501,
+            "NOT_SUPPORTED",
+            "Worker node decommission is not supported on this host-agent runtime",
+            requestId,
+          );
+        }
+
+        const result = await this.adapter.decommissionWorkerNode(reqBody);
+        return createJsonRpcResponse(200, {
+          data: DecommissionWorkerIpcResultSchema.parse(result),
+        });
+      }
+
       return createErrorRpcResponse(404, "NOT_FOUND", "Unknown host-agent IPC endpoint", requestId);
     } catch (err) {
       const code = (err as { code?: unknown }).code;
@@ -737,9 +792,10 @@ export class HostAgentIpcServer {
     const method = (req.method ?? "GET").toUpperCase();
     const pathWithQuery = req.url ?? "/";
 
+    const maxBodyBytes = resolveMaxIpcBodyBytes(method, pathWithQuery);
     let rawBody: Buffer;
     try {
-      rawBody = await readBoundedBody(req);
+      rawBody = await readBoundedBody(req, maxBodyBytes);
     } catch (err) {
       if (err instanceof PayloadTooLargeError) {
         writeRpcResponse(

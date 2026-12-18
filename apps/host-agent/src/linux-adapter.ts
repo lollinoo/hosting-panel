@@ -1,19 +1,27 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, mkdtemp, readdir, readFile, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import os from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
+  DecommissionWorkerIpcRequestSchema,
+  DecommissionWorkerIpcResultSchema,
   HOST_DISK_PATHS,
   HostAgentHealthResponseSchema,
   HostTelemetryWireSchema,
+  WireguardReconcileIpcRequestSchema,
+  WireguardReconcileIpcResultSchema,
   redactSensitiveValue,
+  type DecommissionWorkerIpcRequest,
+  type DecommissionWorkerIpcResult,
   type HostAgentHealthResponse,
   type HostDiskPath,
   type SharedReadinessReport,
+  type WireguardReconcileIpcRequest,
+  type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
 import {
   createApprovedHostMaintenanceCommand,
@@ -65,6 +73,10 @@ import {
   DEFAULT_XFS_QUOTA_PATHS,
   buildSharedReadinessReport,
 } from "./shared-readiness.js";
+import {
+  buildWireguardInterfaceConfig,
+  probeWireguardInterface,
+} from "./wireguard-mesh.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -107,6 +119,7 @@ export type ExecFileRunner = (
 
 const SAFE_ARG_PATTERN = /^[^\r\n\0]{1,512}$/;
 const SAFE_WG_IFACE_PATTERN = /^[a-zA-Z0-9_-]{1,15}$/;
+export const DECOMMISSION_UNIT_NAME = "hp-worker-decommission" as const;
 
 const NFT_LIST_FORM = ["-j", "list", "table", "inet", "hp_dedicated_filter"] as const;
 const SYSTEMCTL_SERVICES_FORM: readonly string[] = [
@@ -127,20 +140,29 @@ const sameArgs = (a: readonly string[], b: readonly string[]): boolean => a.leng
 export function isClosedArgumentForm(binaryPath: AllowedLinuxBinary, args: readonly string[]): boolean {
   switch (binaryPath) {
     case "/usr/bin/systemctl":
-      return sameArgs(args, SYSTEMCTL_SERVICES_FORM) || Object.values(HOST_JOB_UNITS).some((u) => sameArgs(args, systemctlJobForm(u)));
+      return (
+        sameArgs(args, SYSTEMCTL_SERVICES_FORM) ||
+        Object.values(HOST_JOB_UNITS).some((u) => sameArgs(args, systemctlJobForm(u))) ||
+        sameArgs(args, systemctlJobForm(DECOMMISSION_UNIT_NAME))
+      );
     case "/usr/bin/journalctl": {
       const n = (args[1] ?? "").match(/^--lines=([1-9]\d{0,2})$/)?.[1];
       return n !== undefined && Number(n) <= HOST_JOURNAL_MAX_LINES && HOST_JOURNAL_UNITS.some((u) => sameArgs(args, journalctlForm(u, n)));
     }
     case "/usr/bin/apt-get":
       return sameArgs(args, ["-s", "upgrade"]);
-    case "/usr/bin/wg":
-      return (
-        args.length === 3 &&
-        args[0] === "show" &&
-        SAFE_WG_IFACE_PATTERN.test(args[1] ?? "") &&
-        args[2] === "dump"
-      );
+    case "/usr/bin/wg": {
+      if (args.length !== 3 || !SAFE_WG_IFACE_PATTERN.test(args[1] ?? "")) {
+        return false;
+      }
+      if (args[0] === "show" && args[2] === "dump") {
+        return true;
+      }
+      if (args[0] === "syncconf" && args[2] === `/run/hosting-panel/${args[1]}.syncconf`) {
+        return true;
+      }
+      return false;
+    }
     default:
       return true;
   }
@@ -357,6 +379,11 @@ export interface LinuxSystemHostAdapterOptions {
   readonly rebootRequiredPath?: string;
   readonly aptListsDir?: string;
   readonly unattendedUpgradePath?: string;
+  readonly wgPrivateKeyPath?: string;
+  readonly wgRuntimeDir?: string;
+  readonly workerModeMarkerPath?: string;
+  readonly decommissionUnitPath?: string;
+  readonly decommissionTriggerPath?: string;
 }
 
 export class LinuxSystemHostAdapter implements HostAgentPort {
@@ -385,6 +412,12 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
   private readonly rebootRequiredPath: string;
   private readonly aptListsDir: string;
   private readonly unattendedUpgradePath: string;
+  private readonly wgPrivateKeyPath: string;
+  private readonly wgRuntimeDir: string;
+  private readonly workerModeMarkerPath: string;
+  private readonly decommissionUnitPath: string;
+  private readonly decommissionTriggerPath: string;
+  private readonly wgReconcileQueues = new Map<string, Promise<void>>();
   private lastCpuSample: CpuTickSample | null = null;
 
   public constructor(options?: LinuxSystemHostAdapterOptions) {
@@ -423,6 +456,13 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
     this.rebootRequiredPath = options?.rebootRequiredPath ?? "/run/reboot-required";
     this.aptListsDir = options?.aptListsDir ?? "/var/lib/apt/lists";
     this.unattendedUpgradePath = options?.unattendedUpgradePath ?? "/usr/bin/unattended-upgrade";
+    this.wgPrivateKeyPath = options?.wgPrivateKeyPath ?? "/etc/hosting-panel/wg.key";
+    this.wgRuntimeDir = options?.wgRuntimeDir ?? "/run/hosting-panel";
+    this.workerModeMarkerPath = options?.workerModeMarkerPath ?? "/etc/hosting-panel/worker-mode";
+    this.decommissionUnitPath =
+      options?.decommissionUnitPath ?? "/etc/systemd/system/hp-worker-decommission.path";
+    this.decommissionTriggerPath =
+      options?.decommissionTriggerPath ?? "/run/hosting-panel/host-jobs/hp-worker-decommission";
   }
 
   public async checkHealth(): Promise<HostAgentHealthResponse> {
@@ -1089,6 +1129,217 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
       dockerDaemonJsonContent,
       nftablesTablePresent,
       dockerSocketPresent,
+    });
+  }
+
+  private async runSerializedWireguardReconcile<T>(
+    interfaceName: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.wgReconcileQueues.get(interfaceName) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const nextTail = previous.then(() => current);
+    this.wgReconcileQueues.set(interfaceName, nextTail);
+
+    await previous;
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.wgReconcileQueues.get(interfaceName) === nextTail) {
+        this.wgReconcileQueues.delete(interfaceName);
+      }
+    }
+  }
+
+  public async reconcileWireguardMesh(
+    request: WireguardReconcileIpcRequest,
+  ): Promise<WireguardReconcileIpcResult> {
+    const parsed = WireguardReconcileIpcRequestSchema.parse(request);
+    return this.runSerializedWireguardReconcile(parsed.interfaceName, async () => {
+      const probe = await probeWireguardInterface(parsed.interfaceName, this.execFileRunner);
+
+      let rawPrivateKey: string;
+      try {
+        rawPrivateKey = await readFile(this.wgPrivateKeyPath, "utf8");
+      } catch (err) {
+        if ((err as { code?: unknown }).code === "ENOENT") {
+          return WireguardReconcileIpcResultSchema.parse({
+            interfaceName: parsed.interfaceName,
+            applied: false,
+            peerCount: parsed.peers.length,
+            activePeerCount: 0,
+            status: "skipped_no_wg",
+            message: "WireGuard private key is not present on this host.",
+          });
+        }
+        return WireguardReconcileIpcResultSchema.parse({
+          interfaceName: parsed.interfaceName,
+          applied: false,
+          peerCount: parsed.peers.length,
+          activePeerCount: 0,
+          status: "failed",
+          message: "Unable to read local WireGuard private key on this host.",
+        });
+      }
+
+      if (!probe.available) {
+        return WireguardReconcileIpcResultSchema.parse({
+          interfaceName: parsed.interfaceName,
+          applied: false,
+          peerCount: parsed.peers.length,
+          activePeerCount: 0,
+          status: "skipped_no_wg",
+          message: `WireGuard interface ${parsed.interfaceName} is not active on this host.`,
+        });
+      }
+
+      const syncconfText = buildWireguardInterfaceConfig({
+        interfaceName: parsed.interfaceName,
+        addressCidr: parsed.addressCidr,
+        privateKey: rawPrivateKey.trim(),
+        listenPort: parsed.listenPort,
+        mtu: parsed.mtu,
+        mode: "syncconf",
+        peers: parsed.peers.map((peer) => ({
+          publicKey: peer.publicKey,
+          allowedIps: peer.allowedIps,
+          endpoint: peer.endpoint ?? undefined,
+          persistentKeepalive: peer.persistentKeepalive ?? undefined,
+        })),
+      });
+
+      const syncconfPath = join(this.wgRuntimeDir, `${parsed.interfaceName}.syncconf`);
+      try {
+        await mkdir(this.wgRuntimeDir, { recursive: true, mode: 0o750 });
+        await rm(syncconfPath, { force: true });
+        await writeFile(syncconfPath, syncconfText, { mode: 0o600, flag: "wx" });
+        await this.execFileRunner("/usr/bin/wg", ["syncconf", parsed.interfaceName, syncconfPath]);
+      } catch (err) {
+        if (err instanceof HostPolicyDeniedError) {
+          throw err;
+        }
+        const errCode = (err as { code?: unknown }).code;
+        const killed = (err as { killed?: unknown }).killed === true;
+        const reason = isMissingCapNetAdminError(err)
+          ? "CAP_NET_ADMIN capability is required to synchronize WireGuard interface."
+          : errCode === "ENOENT"
+            ? "WireGuard binary is not available on this host."
+            : killed || errCode === "ETIMEDOUT"
+              ? "WireGuard syncconf command timed out."
+              : "WireGuard syncconf failed to apply peer configuration.";
+        return WireguardReconcileIpcResultSchema.parse({
+          interfaceName: parsed.interfaceName,
+          applied: false,
+          peerCount: parsed.peers.length,
+          activePeerCount: 0,
+          status: "failed",
+          message: reason,
+        });
+      } finally {
+        await rm(syncconfPath, { force: true }).catch(() => undefined);
+      }
+
+      const afterProbe = await probeWireguardInterface(parsed.interfaceName, this.execFileRunner);
+      const activePeerCount = afterProbe.peers.filter((p) => p.latestHandshakeEpoch > 0).length;
+      return WireguardReconcileIpcResultSchema.parse({
+        interfaceName: parsed.interfaceName,
+        applied: true,
+        peerCount: parsed.peers.length,
+        activePeerCount,
+        status: "applied",
+        message: `Applied WireGuard peer and ListenPort config live via wg syncconf (interface Address and MTU changes require wg-quick@${parsed.interfaceName} reload).`,
+      });
+    });
+  }
+
+  public async decommissionWorkerNode(
+    request: DecommissionWorkerIpcRequest,
+  ): Promise<DecommissionWorkerIpcResult> {
+    const parsed = DecommissionWorkerIpcRequestSchema.parse(request);
+
+    const isWorkerHost = await stat(this.workerModeMarkerPath).then(
+      (s) => s.isFile(),
+      () => false,
+    );
+    if (!isWorkerHost) {
+      throw new HostPolicyDeniedError(
+        "Refusing worker decommission on a non-worker (Control Plane) host",
+      );
+    }
+
+    const decommissionUnitInstalled = await stat(this.decommissionUnitPath).then(
+      (s) => s.isFile(),
+      () => false,
+    );
+    if (!decommissionUnitInstalled) {
+      // R198 2.4: never leave an armed trigger file when the path unit is missing.
+      await rm(this.decommissionTriggerPath, { force: true }).catch(() => undefined);
+      return DecommissionWorkerIpcResultSchema.parse({
+        hostId: parsed.hostId,
+        accepted: false,
+        scheduledUnitsStopped: [],
+        message:
+          "hp-worker-decommission.path is not active on this host; run the manual cleanup command.",
+      });
+    }
+
+    let pathUnitActive: boolean;
+    try {
+      const { stdout } = await this.execFileRunner(
+        "/usr/bin/systemctl",
+        systemctlJobForm(DECOMMISSION_UNIT_NAME),
+      );
+      const blocks = parseSystemctlShow(stdout);
+      const pathBlock = blocks.get(`${DECOMMISSION_UNIT_NAME}.path`);
+      const serviceBlock = blocks.get(`${DECOMMISSION_UNIT_NAME}.service`);
+      pathUnitActive =
+        pathBlock?.LoadState === "loaded" &&
+        pathBlock?.ActiveState === "active" &&
+        serviceBlock?.LoadState === "loaded";
+    } catch (err) {
+      if (err instanceof HostPolicyDeniedError) {
+        throw err;
+      }
+      pathUnitActive = false;
+    }
+
+    if (!pathUnitActive) {
+      // R198 2.4: a trigger file with no active path unit watching it would arm future startup; remove it.
+      await rm(this.decommissionTriggerPath, { force: true }).catch(() => undefined);
+      return DecommissionWorkerIpcResultSchema.parse({
+        hostId: parsed.hostId,
+        accepted: false,
+        scheduledUnitsStopped: [],
+        message:
+          "hp-worker-decommission.path is not active on this host; run the manual cleanup command.",
+      });
+    }
+
+    const triggerDir = dirname(this.decommissionTriggerPath);
+    await mkdir(triggerDir, { recursive: true, mode: 0o700 });
+    const tmpPath = join(triggerDir, `.hp-worker-decommission.${randomUUID()}.tmp`);
+    try {
+      // ADR-0028: host-job trigger files are empty (0 bytes, mode 0600).
+      await writeFile(tmpPath, "", { mode: 0o600, flag: "wx" });
+      await rename(tmpPath, this.decommissionTriggerPath);
+    } catch (err) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw err;
+    }
+
+    return DecommissionWorkerIpcResultSchema.parse({
+      hostId: parsed.hostId,
+      accepted: true,
+      scheduledUnitsStopped: [
+        "hp-docker-executor.service",
+        "hp-host-agent.service",
+        "wg-quick@hp-wg0.service",
+      ],
+      message: "Scheduled asynchronous worker decommission.",
     });
   }
 }

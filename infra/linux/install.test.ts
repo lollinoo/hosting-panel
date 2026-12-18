@@ -526,7 +526,14 @@ describe("install.sh --archive", () => {
     const r = install([...ARGS, "--dry-run"], { HP_NFT_SIGN_FILE: join(tmp(), "absent.nft") }, join(rel, "infra/linux/install.sh"));
     expect(r.code, r.err).toBe(0);
     const step7 = r.out.slice(r.out.indexOf("[STEP 7/12]"), r.out.indexOf("[STEP 8/12]"));
-    const units = readdirSync(resolve(__dirname, "../systemd")).filter((f) => /\.(service|path)$/.test(f));
+    // Worker-only units are intentionally excluded from Control Plane bootstrap-dedicated.sh (verified in bootstrap-worker.test.ts).
+    const workerOnlyUnits = new Set([
+      "hp-worker-decommission.path",
+      "hp-worker-decommission.service",
+    ]);
+    const units = readdirSync(resolve(__dirname, "../systemd")).filter(
+      (f) => /\.(service|path)$/.test(f) && !workerOnlyUnits.has(f),
+    );
     const packages = spawnSync("bash", ["-c", `. "${OS_LIB}"; printf '%s' "\${HP_OS_PACKAGES[*]}"`], { encoding: "utf8" }).stdout;
     const line = (i: string) => `Image (pulled by hp-docker-executor, never by this script): ${i}`;
     const printed = step7.split("\n").filter((l) => l.includes("Image (pulled by")).map((l) => l.slice(l.indexOf("Image (")));
