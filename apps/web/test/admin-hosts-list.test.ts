@@ -1,6 +1,6 @@
-// The Server list (/admin/hosts) after the restyle of the Server and Updates pages: a page header, one row of facts, one
-// panel with the table; the server's name is the link to its page, its status and mode are words and not codes, and the
-// phone keeps the name and the status. The failed read and the empty list are in admin-failed-read-is-not-none.test.ts.
+// The Server list (/admin/hosts) with 4-tab infrastructure navigation, one row of summary facts,
+// and a streamlined 5-column + RowActions servers table. Failed read and empty list basics also live
+// in admin-failed-read-is-not-none.test.ts.
 import fs from "node:fs";
 import path from "node:path";
 import { createElement, type ReactElement } from "react";
@@ -41,6 +41,57 @@ const LOCALES = [
   ["it", itMsgs],
 ] as const;
 
+const NOW = "2026-11-01T00:00:00.000Z";
+
+const CLUSTER = {
+  id: "cluster_default",
+  name: "Primary EU Milan",
+  slug: "default",
+  region: "eu-south-milan",
+  wireguardCidr: "10.200.0.0/24",
+  wireguardListenPort: 51820,
+  wireguardMtu: 1420,
+  createdAt: NOW,
+  updatedAt: NOW,
+};
+
+const FD = {
+  id: "fd_default",
+  clusterId: "cluster_default",
+  name: "ServerEasy Milan",
+  slug: "servereasy-milan",
+  providerLabel: "ServerEasy",
+  createdAt: NOW,
+};
+
+const POOL = {
+  id: "pool_default",
+  clusterId: "cluster_default",
+  name: "Default Dedicated",
+  slug: "default-dedicated",
+  isolationPolicy: "dedicated",
+  dedicatedOrganizationId: null,
+  allowCustomCompose: true,
+  status: "active",
+  nodeCount: 1,
+  sharedReadyNodeCount: 0,
+  createdAt: NOW,
+  updatedAt: NOW,
+};
+
+const ENROLLMENT = {
+  id: "enr_1",
+  clusterId: "cluster_default",
+  faultDomainId: "fd_default",
+  label: "worker-mi-02",
+  intendedRoles: ["worker"],
+  status: "pending",
+  expiresAt: "2026-12-31T00:00:00.000Z",
+  consumedHostId: null,
+  createdAt: NOW,
+  consumedAt: null,
+};
+
 const host = (id: string, over: Record<string, unknown> = {}) => ({
   id,
   name: `Host ${id}`,
@@ -55,21 +106,42 @@ const host = (id: string, over: Record<string, unknown> = {}) => ({
   securityReviewed: true,
   sharedApproved: false,
   metadata: {},
-  createdAt: "2026-11-01T00:00:00.000Z",
-  updatedAt: "2026-11-01T00:00:00.000Z",
+  createdAt: NOW,
+  updatedAt: NOW,
   ...over,
 });
-const serve = (hosts: unknown[]) =>
-  fetchUpstream.mockImplementation(async (p: string) =>
-    p === "v1/hosts" ? { ok: true, status: 200, data: { data: hosts } } : { ok: false, status: 404, data: null, error: null },
-  );
-const page = async (m: typeof en = en) => {
+
+const serve = (
+  hosts: unknown[],
+  extra: {
+    clusters?: unknown[];
+    faultDomains?: unknown[];
+    pools?: unknown[];
+    enrollments?: unknown[];
+  } = {},
+) =>
+  fetchUpstream.mockImplementation(async (p: string) => {
+    if (p === "v1/hosts") return { ok: true, status: 200, data: { data: hosts } };
+    if (p === "v1/clusters" && extra.clusters) return { ok: true, status: 200, data: { data: extra.clusters } };
+    if (p === "v1/fault-domains" && extra.faultDomains) return { ok: true, status: 200, data: { data: extra.faultDomains } };
+    if (p === "v1/node-pools" && extra.pools) return { ok: true, status: 200, data: { data: extra.pools } };
+    if (p === "v1/nodes/enrollments" && extra.enrollments) return { ok: true, status: 200, data: { data: extra.enrollments } };
+    return { ok: false, status: 404, data: null, error: null };
+  });
+
+const page = async (m: typeof en = en, tab?: string) => {
   mockLocale.current = m === en ? "en" : "it";
-  const el = (await AdminHostsPage()) as ReactElement;
-  return unescape(renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: el })));
+  const el = (await AdminHostsPage(
+    tab === undefined ? undefined : { searchParams: Promise.resolve({ tab }) },
+  )) as ReactElement;
+  return unescape(
+    renderToStaticMarkup(
+      createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: el }),
+    ),
+  );
 };
 
-/** The first section (registered servers panel). */
+/** The first section (registered servers panel on the default tab). */
 const hostsSection = (markup: string) => {
   const start = markup.indexOf("<section");
   const end = markup.indexOf("</section>", start);
@@ -92,6 +164,68 @@ const table = (markup: string) => {
 beforeEach(() => {
   fetchUpstream.mockReset();
   mockLocale.current = "en";
+});
+
+const activeTabLink = (markup: string, href: string, label: string) => {
+  const escapedHref = href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`<a([^>]*)>${escapedLabel}</a>`).exec(markup);
+  return match !== null && new RegExp(`href="${escapedHref}"`).test(match[1]!) && match[1]!.includes('aria-current="page"');
+};
+
+describe("the infrastructure 4-tab layout and routing", () => {
+  it("renders all four LinkTabs and switches active panel via ?tab=", async () => {
+    serve([host("host_1", { clusterId: "cluster_default", faultDomainId: "fd_default" })], {
+      clusters: [CLUSTER],
+      faultDomains: [FD],
+      pools: [POOL],
+      enrollments: [ENROLLMENT],
+    });
+
+    for (const [, m] of LOCALES) {
+      const t = m.admin.hosts;
+
+      // Default tab: servers
+      const serversOut = await page(m);
+      expect(serversOut).toContain(`aria-label="${t.tabs.label}"`);
+      expect(activeTabLink(serversOut, "/admin/hosts", t.tabs.servers)).toBe(true);
+      expect(serversOut).toContain(`href="/admin/hosts?tab=clusters"`);
+      expect(serversOut).toContain(`href="/admin/hosts?tab=pools"`);
+      expect(serversOut).toContain(`href="/admin/hosts?tab=onboarding"`);
+      expect(serversOut.match(/<section/g)).toHaveLength(1);
+      expect(serversOut).toContain(`>${t.listTitle}</h2>`);
+      expect(serversOut).not.toContain(`>${t.pools.title}</h2>`);
+      expect(serversOut).not.toContain(`>${t.enrollments.title}</h2>`);
+
+      // Clusters tab
+      const clustersOut = await page(m, "clusters");
+      expect(activeTabLink(clustersOut, "/admin/hosts?tab=clusters", t.tabs.clusters)).toBe(true);
+      expect(clustersOut.match(/<section/g)).toHaveLength(2);
+      expect(clustersOut).toContain(`>${t.clusters.title}</h2>`);
+      expect(clustersOut).toContain(`>${t.clusters.faultDomainsTitle}</h2>`);
+      expect(clustersOut).toContain("Primary EU Milan");
+      expect(clustersOut).toContain("ServerEasy Milan");
+
+      // Pools tab
+      fetchUpstream.mockClear();
+      const poolsOut = await page(m, "pools");
+      expect(activeTabLink(poolsOut, "/admin/hosts?tab=pools", t.tabs.pools)).toBe(true);
+      expect(poolsOut).toContain(`>${t.pools.title}</h2>`);
+      expect(poolsOut).toContain("Default Dedicated");
+      expect(fetchUpstream).not.toHaveBeenCalledWith("v1/fault-domains", expect.anything());
+
+      // Onboarding tab
+      const onboardingOut = await page(m, "onboarding");
+      expect(activeTabLink(onboardingOut, "/admin/hosts?tab=onboarding", t.tabs.onboarding)).toBe(true);
+      expect(onboardingOut).toContain(`>${t.enrollments.title}</h2>`);
+      expect(onboardingOut).toContain("worker-mi-02");
+
+      // Unknown tab falls back cleanly to servers
+      const fallbackOut = await page(m, "unknown-tab");
+      expect(activeTabLink(fallbackOut, "/admin/hosts", t.tabs.servers)).toBe(true);
+      expect(fallbackOut).toContain(`>${t.listTitle}</h2>`);
+    }
+  });
 });
 
 describe("the server list's header and facts", () => {
@@ -126,16 +260,12 @@ describe("the server list's header and facts", () => {
     }
   });
 
-  it("puts the facts and the table in one panel, followed by the node pools and node enrollments panels", async () => {
+  it("puts the facts above the table inside the servers panel", async () => {
     serve([host("host_1")]);
     const out = await page();
-    expect(out.match(/<section/g)).toHaveLength(3);
+    expect(out.match(/<section/g)).toHaveLength(1);
     expect(out).toContain(`>${en.admin.hosts.listTitle}</h2>`);
     expect(out).toContain(en.admin.hosts.listHint);
-    expect(out).toContain(`>${en.admin.hosts.pools.title}</h2>`);
-    expect(out).toContain(en.admin.hosts.pools.createPool);
-    expect(out).toContain(`>${en.admin.hosts.enrollments.title}</h2>`);
-    expect(out).toContain(en.admin.hosts.enrollments.addNode);
     const section = hostsSection(out);
     expect(section.indexOf("<dl")).toBeGreaterThan(-1);
     expect(section.indexOf("<dl")).toBeLessThan(section.indexOf("<table"));
@@ -151,36 +281,53 @@ describe("the server list's header and facts", () => {
   });
 });
 
-describe("the server list's table", () => {
-  it("links the server's name to its page, and has no detail column", async () => {
-    serve([host("host_1"), host("host_2")]);
+describe("the streamlined 5-column + RowActions servers table", () => {
+  it("renders the 5 readable columns plus the RowActions column and links the server name", async () => {
+    serve(
+      [
+        host("host_1", {
+          clusterId: "cluster_default",
+          faultDomainId: "fd_default",
+          nodeRoles: ["control-plane", "edge"],
+          transportMode: "local-uds",
+          wireguardIp: "10.200.0.1",
+        }),
+        host("host_2", {
+          clusterId: "cluster_default",
+          faultDomainId: "fd_default",
+          nodeRoles: ["worker"],
+          transportMode: "remote-outbound",
+          tunnelConnected: true,
+        }),
+      ],
+      { clusters: [CLUSTER], faultDomains: [FD] },
+    );
+
     for (const [, m] of LOCALES) {
       const t = m.admin.hosts;
       const out = hostsSection(await page(m));
       const { head, rows } = table(out);
       expect(head.map((h) => h.text)).toEqual([
         t.colHost,
-        t.colIp,
         t.colStatus,
-        t.colFaultDomain,
+        t.colTopology,
         t.colRoles,
-        t.colTransport,
-        t.colWireguardIp,
-        t.colMode,
-        t.colHardware,
-        t.colSecurity,
+        t.colNetwork,
+        t.colActions,
       ]);
-      expect(out).not.toContain(`>${t.colActions}<`);
-      expect(out).not.toMatch(/Details|Dettaglio/);
-      expect(out).not.toContain("<button");
-      expect(out).not.toContain("lucide-arrow-right");
       expect(rows).toHaveLength(2);
       for (const [i, id] of ["host_1", "host_2"].entries()) {
         const name = rows[i]![0]!.html;
         expect(name).toMatch(new RegExp(`<a [^>]*href="/admin/hosts/${id}"[^>]*>Host ${id}</a>`));
         expect(name).toContain(`${id}.example.test`);
+        expect(rows[i]![2]!.text).toContain("Primary EU Milan");
+        expect(rows[i]![2]!.text).toContain("ServerEasy Milan");
+        expect(rows[i]![5]!.html).toContain(t.hostActions.actionsFor.replace("{name}", `Host ${id}`));
         expect(rows[i]).toHaveLength(head.length);
       }
+      expect(rows[0]![3]!.text).toContain(t.roles["control-plane"]);
+      expect(rows[0]![3]!.text).toContain(t.roles.edge);
+      expect(rows[1]![3]!.text).toContain(t.roles.worker);
     }
   });
 
@@ -188,21 +335,40 @@ describe("the server list's table", () => {
     serve([host("host_1")]);
     const link = /<a [^>]*href="\/admin\/hosts\/host_1"[^>]*>/.exec(await page())![0];
     const classes = classesOf(link, "a");
-    for (const token of ["font-medium", "text-foreground", "hover:underline", "focus-visible:outline-2", "focus-visible:outline-ring"]) expect(classes, token).toContain(token);
+    for (const token of [
+      "font-medium",
+      "text-foreground",
+      "hover:underline",
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+    ]) {
+      expect(classes, token).toContain(token);
+    }
     expect(classes).not.toContain("outline-none");
   });
 
-  it("says each status in words, in the tone of its meaning, and never the code", async () => {
-    serve(HOST_STATUSES.map((status) => host(`h_${status}`, { status })));
+  it("says each status in words, in the tone of its meaning, and overrides ready to warn Disconnected when a remote tunnel is offline", async () => {
+    serve([
+      ...HOST_STATUSES.map((status) => host(`h_${status}`, { status })),
+      host("h_disconnected", {
+        status: "ready",
+        transportMode: "remote-outbound",
+        tunnelConnected: false,
+      }),
+    ]);
     for (const [, m] of LOCALES) {
       const { rows } = table(await page(m));
-      expect(rows).toHaveLength(HOST_STATUSES.length);
+      expect(rows).toHaveLength(HOST_STATUSES.length + 1);
       for (const [i, status] of HOST_STATUSES.entries()) {
-        const cell = rows[i]![2]!;
+        const cell = rows[i]![1]!;
         expect(cell.html, status).toContain(`data-tone="${HOST_STATUS_TONE[status]}"`);
         expect(cell.text, status).toBe(m.admin.hosts.statuses[status]);
         expect(cell.text, status).not.toBe(status);
       }
+      const disconnectedCell = rows[HOST_STATUSES.length]![1]!;
+      expect(disconnectedCell.html).toContain('data-tone="warn"');
+      expect(disconnectedCell.text).toBe(m.admin.hosts.tunnel.disconnected);
+      expect(disconnectedCell.text).not.toBe(m.admin.hosts.statuses.ready);
     }
   });
 
@@ -219,71 +385,93 @@ describe("the server list's table", () => {
     serve([host("host_x", { status: "quarantined" })]);
     for (const [, m] of LOCALES) {
       const out = await page(m);
-      const cell = table(out).rows[0]![2]!;
+      const cell = table(out).rows[0]![1]!;
       expect(cell.html).toContain('data-tone="idle"');
       expect(cell.text).toBe(m.admin.hosts.unknown);
       expect(out).not.toContain("quarantined");
     }
   });
 
-  it("says the mode as a tag in words: a kind, not a status", async () => {
-    serve(HOSTING_MODES.map((hostingMode) => host(`h_${hostingMode}`, { hostingMode })));
+  it("renders NAT exposure tags, WireGuard IP subtitle, and LAN IP subtitle for port-forwarded hosts", async () => {
+    serve([
+      host("h_pub", {
+        networkExposure: "public-direct",
+        publicIpv4: "203.0.113.10",
+        wireguardIp: "10.200.0.1",
+      }),
+      host("h_nat", {
+        networkExposure: "nat-outbound",
+        privateIpv4: "10.0.1.25",
+        publicIpv4: null,
+        wireguardIp: "10.200.0.2",
+      }),
+      host("h_pf", {
+        networkExposure: "nat-port-forwarded",
+        publicIpv4: "203.0.113.50",
+        privateIpv4: "192.168.1.50",
+        wireguardIp: "10.200.0.3",
+      }),
+      host("h_local", {
+        transportMode: "local-uds",
+        ipv4Address: "198.51.100.5",
+      }),
+    ]);
+
     for (const [, m] of LOCALES) {
+      const t = m.admin.hosts;
       const { rows } = table(hostsSection(await page(m)));
-      for (const [i, mode] of HOSTING_MODES.entries()) {
-        const cell = rows[i]![7]!;
-        expect(cell.text, mode).toBe(m.admin.hosts.modes[mode]);
-        expect(cell.text, mode).not.toBe(mode);
-        expect(cell.html, mode).not.toContain("data-tone");
-        expect(cell.html, mode).toContain("border-border");
-        expect(cell.html, mode).not.toMatch(/-(?:blue|emerald|purple|amber)-/);
-      }
-    }
-    serve([host("host_x", { hostingMode: "hybrid" })]);
-    const out = hostsSection(await page());
-    expect(table(out).rows[0]![7]!.text).toBe(en.admin.hosts.unknown);
-    expect(out).not.toContain("hybrid");
-  });
 
-  it("says the security review as a pill: verified is ok, pending is warn, with the words of before", async () => {
-    serve([host("host_1"), host("host_2", { securityReviewed: false })]);
-    for (const [, m] of LOCALES) {
-      const { rows } = table(hostsSection(await page(m)));
-      expect(rows[0]![9]!.html).toContain('data-tone="ok"');
-      expect(rows[0]![9]!.text).toBe(m.admin.hosts.reviewed);
-      expect(rows[1]![9]!.html).toContain('data-tone="warn"');
-      expect(rows[1]![9]!.text).toBe(m.admin.hosts.pending);
+      expect(rows[0]![4]!.text).toContain("203.0.113.10");
+      expect(rows[0]![4]!.text).toContain(t.networkExposures["public-direct"]);
+      expect(rows[0]![4]!.text).toContain("WG 10.200.0.1");
+
+      expect(rows[1]![4]!.text).toContain("10.0.1.25");
+      expect(rows[1]![4]!.text).toContain(t.networkExposures["nat-outbound"]);
+      expect(rows[1]![4]!.text).toContain("WG 10.200.0.2");
+
+      expect(rows[2]![4]!.text).toContain("203.0.113.50");
+      expect(rows[2]![4]!.text).toContain(t.networkExposures["nat-port-forwarded"]);
+      expect(rows[2]![4]!.text).toContain("WG 10.200.0.3");
+      expect(rows[2]![4]!.text).toContain("LAN 192.168.1.50");
+
+      expect(rows[3]![4]!.text).toContain("198.51.100.5");
+      expect(rows[3]![4]!.text).toContain(t.hostActions.localNode);
     }
   });
 
-  it("shows hardware as vCPUs, GB of RAM and GB of storage", async () => {
-    serve([host("host_1", { totalCpuMilli: 6000, totalMemoryBytes: "17179869184", totalStorageBytes: "107374182400" })]);
-    const cell = table(hostsSection(await page())).rows[0]![8]!;
-    expect(cell.text).toBe("6 vCPU16.0 GB RAM100 GB storage");
-  });
-
-  it("keeps the name and the status on a phone: the other columns hide on both the head and the cells", async () => {
+  it("keeps the name, status and actions on a phone: topology, roles and network hide on both head and cells", async () => {
     serve([host("host_1"), host("host_2")]);
     const { head, rows } = table(hostsSection(await page()));
     const hides = [
       "",
-      "hidden sm:table-cell",
       "",
       "hidden md:table-cell",
       "hidden md:table-cell",
       "hidden sm:table-cell",
-      "hidden lg:table-cell",
-      "hidden lg:table-cell",
-      "hidden md:table-cell",
-      "hidden xl:table-cell",
+      "",
     ];
     for (const [i, hide] of hides.entries()) {
       const want = hide === "" ? [] : hide.split(" ");
       for (const cell of [head[i]!, ...rows.map((r) => r[i]!)]) {
-        if (hide === "") expect(cell.classes.filter((c) => c === "hidden" || c.endsWith(":table-cell")), `column ${i}`).toEqual([]);
-        else for (const token of want) expect(cell.classes, `column ${i}`).toContain(token);
+        if (hide === "") {
+          expect(cell.classes.filter((c) => c === "hidden" || c.endsWith(":table-cell")), `column ${i}`).toEqual([]);
+        } else {
+          for (const token of want) expect(cell.classes, `column ${i}`).toContain(token);
+        }
       }
     }
+  });
+
+  it("falls back to monospace raw clusterId/faultDomainId when names are unresolved, and Unassigned only when empty", async () => {
+    serve([
+      host("h_raw", { clusterId: "cluster_orphan_1", faultDomainId: "fd_orphan_1" }),
+      host("h_none", {}),
+    ]);
+    const { rows } = table(hostsSection(await page(en)));
+    expect(rows[0]![2]!.html).toContain('font-mono text-foreground">cluster_orphan_1');
+    expect(rows[0]![2]!.html).toContain('font-mono text-caption text-muted">fd_orphan_1');
+    expect(rows[0]![2]!.text).not.toContain(en.admin.hosts.notAssigned);
+    expect(rows[1]![2]!.text).toContain(en.admin.hosts.notAssigned);
   });
 
   it("says there is no server in an empty state when the list is empty, keeping the facts", async () => {
