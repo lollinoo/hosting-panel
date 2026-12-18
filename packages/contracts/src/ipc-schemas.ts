@@ -151,6 +151,57 @@ export const SiteHostRouteSchema = z.object({
   source: z.literal("manual").optional(),
 });
 
+export const EDGE_UPSTREAM_PORT_MIN = 18000;
+export const EDGE_UPSTREAM_PORT_MAX = 27999;
+const CANONICAL_IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const STRICT_CANONICAL_IPV4_PATTERN = new RegExp(
+  `^(${CANONICAL_IPV4_OCTET})\\.(${CANONICAL_IPV4_OCTET})\\.(${CANONICAL_IPV4_OCTET})\\.(${CANONICAL_IPV4_OCTET})$`,
+);
+
+/**
+ * Strict allowlist for canonical IPv4 addresses inside RFC 1918 or RFC 6598 CGNAT ranges.
+ * Distinct from `isPrivateOrCgnatIpv4` in `nodes.ts`, which is an SSRF denylist returning true
+ * for malformed, unspecified, loopback, link-local, and multicast addresses.
+ */
+export function isPrivateWireguardIpv4(ip: string): boolean {
+  if (typeof ip !== "string") {
+    return false;
+  }
+  const match = STRICT_CANONICAL_IPV4_PATTERN.exec(ip);
+  if (!match) {
+    return false;
+  }
+  const o1 = Number(match[1]);
+  const o2 = Number(match[2]);
+  if (o1 === 10) return true;
+  if (o1 === 172 && o2 >= 16 && o2 <= 31) return true;
+  if (o1 === 192 && o2 === 168) return true;
+  if (o1 === 100 && o2 >= 64 && o2 <= 127) return true;
+  return false;
+}
+
+export const PrivateWireguardIpv4Schema = z.string().refine(isPrivateWireguardIpv4, {
+  message: "Must be a private RFC 1918 or RFC 6598 WireGuard IPv4 address",
+});
+
+export const UpstreamWireguardBindSchema = z
+  .object({
+    wireguardIp: PrivateWireguardIpv4Schema,
+    publishedPort: z.number().int().min(EDGE_UPSTREAM_PORT_MIN).max(EDGE_UPSTREAM_PORT_MAX),
+  })
+  .strict();
+export type UpstreamWireguardBind = z.infer<typeof UpstreamWireguardBindSchema>;
+
+export const AppStackUpstreamBindSchema = z
+  .object({
+    componentKey: z.string().min(1).max(64),
+    containerPort: z.number().int().min(1).max(65535),
+    wireguardIp: PrivateWireguardIpv4Schema,
+    publishedPort: z.number().int().min(EDGE_UPSTREAM_PORT_MIN).max(EDGE_UPSTREAM_PORT_MAX),
+  })
+  .strict();
+export type AppStackUpstreamBind = z.infer<typeof AppStackUpstreamBindSchema>;
+
 export const ApprovedServiceSpecWireSchema = z
   .object({
     serviceInstanceId: z.string().min(1).max(128),
@@ -178,6 +229,8 @@ export const ApprovedServiceSpecWireSchema = z
     volumeMounts: z.array(ServiceVolumeMountWireSchema).optional(),
     resolvedSecrets: z.record(SecretKeySchema, z.string().max(16384)).optional(),
     phpIni: PhpSettingsSchema.optional(),
+    upstreamBind: UpstreamWireguardBindSchema.optional(),
+    skipLocalIngress: z.boolean().optional(),
     approvedAt: z.string().datetime({ offset: true }).optional(),
   })
   .superRefine((spec, ctx) => {
@@ -279,6 +332,81 @@ export const SiteRoutesIpcRequestSchema = z.object({
   hosts: z.array(SiteHostRouteSchema).max(20),
 });
 export type SiteRoutesIpcRequest = z.infer<typeof SiteRoutesIpcRequestSchema>;
+
+export const EDGE_ROUTE_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const EdgeRouteKeySchema = z
+  .string()
+  .regex(EDGE_ROUTE_KEY_PATTERN)
+  .refine((v) => !v.includes(".."), { message: "routeKey must not contain '..'" });
+
+export const EdgeRouteUpstreamWireSchema = z
+  .object({
+    hostId: z.string().min(1).max(128),
+    wireguardIp: PrivateWireguardIpv4Schema,
+    port: z.number().int().min(EDGE_UPSTREAM_PORT_MIN).max(EDGE_UPSTREAM_PORT_MAX),
+    weight: z.number().int().min(1).max(65535).optional(),
+  })
+  .strict();
+export type EdgeRouteUpstreamWire = z.infer<typeof EdgeRouteUpstreamWireSchema>;
+
+export const EdgeRouteUpsertIpcRequestSchema = z
+  .object({
+    routeKey: EdgeRouteKeySchema,
+    hostnames: z.array(z.string().min(1).max(253)).min(1).max(64),
+    upstreams: z.array(EdgeRouteUpstreamWireSchema).min(1).max(64),
+    healthCheckPath: z.string().min(1).max(512).optional(),
+    healthCheckIntervalSec: z.number().int().min(1).max(30).optional(),
+    healthCheckTimeoutSec: z.number().int().min(1).max(10).optional(),
+    acmeControlPlaneUpstreamUrl: z.string().min(1).max(256).nullable().optional(),
+    forceHttps: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((req, ctx) => {
+    if (
+      req.healthCheckTimeoutSec !== undefined &&
+      req.healthCheckIntervalSec !== undefined &&
+      req.healthCheckTimeoutSec > req.healthCheckIntervalSec
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["healthCheckTimeoutSec"],
+        message: "healthCheckTimeoutSec must be less than or equal to healthCheckIntervalSec",
+      });
+    }
+  });
+export type EdgeRouteUpsertIpcRequest = z.infer<typeof EdgeRouteUpsertIpcRequestSchema>;
+
+export const EdgeRouteUpsertIpcResultSchema = z
+  .object({
+    routeKey: EdgeRouteKeySchema,
+    changed: z.boolean(),
+  })
+  .strict();
+export type EdgeRouteUpsertIpcResult = z.infer<typeof EdgeRouteUpsertIpcResultSchema>;
+
+export const EdgeRouteRemoveIpcResultSchema = z
+  .object({
+    routeKey: EdgeRouteKeySchema,
+    removed: z.boolean(),
+  })
+  .strict();
+export type EdgeRouteRemoveIpcResult = z.infer<typeof EdgeRouteRemoveIpcResultSchema>;
+
+export const EdgeRouteListIpcResultSchema = z
+  .object({
+    routeKeys: z.array(EdgeRouteKeySchema),
+  })
+  .strict();
+export type EdgeRouteListIpcResult = z.infer<typeof EdgeRouteListIpcResultSchema>;
+
+export const IngressEnsureIpcResultSchema = z
+  .object({
+    component: z.literal("ingress_proxy"),
+    status: z.literal("running"),
+    ensuredAt: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type IngressEnsureIpcResult = z.infer<typeof IngressEnsureIpcResultSchema>;
 
 export const CertificateStatusIpcRequestSchema = z.object({
   failuresSince: z.string().datetime({ offset: true }),
@@ -521,6 +649,7 @@ export const WireguardReconcileIpcRequestSchema = z
     listenPort: z.number().int().min(1024).max(65535).default(51820),
     mtu: z.number().int().min(1280).max(1500).default(1420),
     peers: z.array(WireguardPeerSpecWireSchema).max(512),
+    edgeUpstreamAllowedIps: z.array(PrivateWireguardIpv4Schema).max(256).optional(),
   })
   .strict();
 export type WireguardReconcileIpcRequest = z.infer<typeof WireguardReconcileIpcRequestSchema>;
@@ -533,6 +662,7 @@ export const WireguardReconcileIpcResultSchema = z
     activePeerCount: z.number().int().nonnegative(),
     status: z.enum(["applied", "skipped_no_wg", "failed"]),
     message: z.string().max(512).nullable().optional(),
+    edgeFirewallStatus: z.enum(["applied", "skipped_no_worker_table", "skipped_disabled"]).optional(),
   })
   .strict();
 export type WireguardReconcileIpcResult = z.infer<typeof WireguardReconcileIpcResultSchema>;

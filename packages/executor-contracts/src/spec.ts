@@ -1,15 +1,17 @@
 import {
   PhpSettingsSchema,
   SECRET_KEY_PATTERN,
+  UpstreamWireguardBindSchema,
   findPlaintextSecretKeys,
   findUnsafeDockerInputFields,
   validateServiceVolumeMount,
   type ErrorCode,
   type ServiceVolumeMountSpec,
   type SiteHostRoute,
+  type UpstreamWireguardBind,
 } from "@hosting-panel/contracts";
 
-export type { ServiceVolumeMountSpec };
+export type { ServiceVolumeMountSpec, UpstreamWireguardBind };
 
 export interface PortBinding {
   readonly containerPort: number;
@@ -43,6 +45,8 @@ export interface ApprovedServiceSpec {
   readonly resolvedSecrets?: Readonly<Record<string, string>>;
   /** Closed PHP directives (PhpSettingsSchema). Absent, never empty, when none are set. */
   readonly phpIni?: Readonly<Record<string, string>>;
+  readonly upstreamBind?: UpstreamWireguardBind;
+  readonly skipLocalIngress?: boolean;
   readonly approvedAt: string;
 }
 
@@ -67,6 +71,8 @@ export interface CreateApprovedServiceSpecInput {
   readonly resolvedSecrets?: Readonly<Record<string, string>>;
   /** `{}` is treated as absent. */
   readonly phpIni?: Readonly<Record<string, string>>;
+  readonly upstreamBind?: UpstreamWireguardBind;
+  readonly skipLocalIngress?: boolean;
   readonly rawConfig?: Record<string, unknown>;
 }
 
@@ -209,6 +215,18 @@ export function createApprovedServiceSpec(
     );
   }
 
+  let frozenUpstreamBind: UpstreamWireguardBind | undefined;
+  if (input.upstreamBind !== undefined) {
+    const parsed = UpstreamWireguardBindSchema.safeParse(input.upstreamBind);
+    if (!parsed.success) {
+      throw createCodedError(
+        `Cannot construct ApprovedServiceSpec: invalid upstreamBind: ${parsed.error.issues[0]?.message ?? "not valid"}`,
+        "HOST_POLICY_DENIED",
+      );
+    }
+    frozenUpstreamBind = Object.freeze({ ...parsed.data });
+  }
+
   return Object.freeze({
     __brand: "ApprovedServiceSpec" as const,
     serviceInstanceId: input.serviceInstanceId,
@@ -234,6 +252,8 @@ export function createApprovedServiceSpec(
     ...(frozenMounts !== undefined ? { volumeMounts: frozenMounts } : {}),
     ...(frozenResolvedSecrets !== undefined ? { resolvedSecrets: frozenResolvedSecrets } : {}),
     ...(frozenPhpIni !== undefined ? { phpIni: frozenPhpIni } : {}),
+    ...(frozenUpstreamBind !== undefined ? { upstreamBind: frozenUpstreamBind } : {}),
+    ...(input.skipLocalIngress !== undefined ? { skipLocalIngress: input.skipLocalIngress } : {}),
     approvedAt: new Date().toISOString(),
   });
 }

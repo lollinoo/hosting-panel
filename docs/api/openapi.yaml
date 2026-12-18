@@ -13870,6 +13870,7 @@ paths:
             - NODE_ENROLLMENT_INVALID
             - NODE_ENROLLMENT_EXPIRED
             - NODE_TUNNEL_OFFLINE
+            - HOST_UPSTREAM_PORTS_EXHAUSTED
         message:
           type: string
         requestId:

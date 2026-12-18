@@ -295,6 +295,7 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
       "NODE_ENROLLMENT_INVALID",
       "NODE_ENROLLMENT_EXPIRED",
       "NODE_TUNNEL_OFFLINE",
+      "HOST_UPSTREAM_PORTS_EXHAUSTED",
     ]);
 
     for (const code of ERROR_CODES) {
@@ -315,7 +316,7 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
   });
 
   it("maps the manual TLS and backup target codes to their HTTP status and never retries them", () => {
-    const manualTlsAndBackupCodes = ERROR_CODES.slice(-15, -3);
+    const manualTlsAndBackupCodes = ERROR_CODES.slice(-16, -4);
     expect(
       Object.fromEntries(manualTlsAndBackupCodes.map((code) => [code, ERROR_CODE_HTTP_STATUS[code]])),
     ).toEqual({
