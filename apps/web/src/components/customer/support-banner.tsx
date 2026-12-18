@@ -45,14 +45,14 @@ export function SupportBanner({ support, csrfToken }: { support: SupportAccessDt
 
   return (
     <div role="status" className="border-b bg-warn-bg py-2 text-body text-warn">
-      <div className="mx-auto flex w-full max-w-290 flex-wrap items-center justify-between gap-3 px-4 sm:px-8">
+      <div className="mx-auto flex w-full max-w-360 flex-wrap items-center justify-between gap-3 px-4 sm:px-8">
         <span suppressHydrationWarning>{text}</span>
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={leave}>
           <ACTION_ICON.leave aria-hidden />
           {t.leave}
         </Button>
       </div>
-      {error && <p role="alert" className="mx-auto mt-1 w-full max-w-290 px-4 text-destructive sm:px-8">{error}</p>}
+      {error && <p role="alert" className="mx-auto mt-1 w-full max-w-360 px-4 text-destructive sm:px-8">{error}</p>}
     </div>
   );
 }

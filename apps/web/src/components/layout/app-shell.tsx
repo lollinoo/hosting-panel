@@ -95,7 +95,7 @@ export function AppShell({
         <div className="flex min-w-0 flex-1 flex-col">
           {/* The bar is the column's full width, so its ground and its edge reach both sides; the row inside has the page's box. */}
           <header className="sticky top-0 z-30 h-14 shrink-0 border-b bg-chrome">
-            <div className="mx-auto flex h-full w-full max-w-290 items-center gap-3 px-4 sm:px-8">
+            <div className="mx-auto flex h-full w-full max-w-360 items-center gap-3 px-4 sm:px-8">
               <Sheet open={open} onOpenChange={setOpen}>
                 <SheetTrigger asChild>
                   <Button variant="ghost" size="icon" className="lg:hidden" aria-label={m.shell.openMenu}>
@@ -116,7 +116,7 @@ export function AppShell({
             </div>
           </header>
           {notice}
-          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-290 flex-1 px-4 pt-7 pb-10 outline-hidden sm:px-8">
+          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-360 flex-1 px-4 pt-7 pb-10 outline-hidden sm:px-8">
             {children}
           </main>
         </div>

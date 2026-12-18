@@ -221,9 +221,9 @@ describe("support banner", () => {
     expect(row).not.toBeNull();
     expect(rowClasses.split(" ")).toEqual(expect.arrayContaining(["border-b", "py-2"]));
     expect(rowClasses).not.toMatch(/(^| )(sm:)?p[xlr]-/);
-    const box = /<div class="([^"]*max-w-290[^"]*)">/.exec(html);
+    const box = /<div class="([^"]*max-w-360[^"]*)">/.exec(html);
     expect(box).not.toBeNull();
-    expect((box?.[1] ?? "").split(" ")).toEqual(expect.arrayContaining(["mx-auto", "w-full", "max-w-290", "px-4", "sm:px-8"]));
+    expect((box?.[1] ?? "").split(" ")).toEqual(expect.arrayContaining(["mx-auto", "w-full", "max-w-360", "px-4", "sm:px-8"]));
   });
 
   it("shows the unassigned text for the holding organisation", () => {
