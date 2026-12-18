@@ -2,14 +2,24 @@ import { X509Certificate, createHash, createPrivateKey, randomUUID } from "node:
 import path from "node:path";
 import {
   DEFAULT_SFTP_PORT,
+  EDGE_ROUTE_KEY_PATTERN,
+  EDGE_UPSTREAM_PORT_MAX,
+  EDGE_UPSTREAM_PORT_MIN,
   LEGACY_SITE_TYPE,
   SITE_TYPE_KEYS,
   SftpAccessApplyIpcRequestSchema,
+  isPrivateWireguardIpv4,
   planManualCertificates,
   servedCertificate,
   traefikCertificateNames,
   traefikNameMatches,
+  type AppStackUpstreamBind,
   type BackupsIpcRequest,
+  type EdgeRouteListIpcResult,
+  type EdgeRouteRemoveIpcResult,
+  type EdgeRouteUpsertIpcRequest,
+  type EdgeRouteUpsertIpcResult,
+  type UpstreamWireguardBind,
   type BackupsResultByAction,
   type CertProblem,
   ManualTlsIpcRequestSchema,
@@ -116,6 +126,7 @@ import {
 } from "./docker-engine-adapter.js";
 import {
   assertSafeIdentifier,
+  buildEdgeMultiUpstreamTraefikYaml,
   buildIngressProxyContainerPayload,
   buildPanelDynamicYaml,
   buildSiteDynamicTraefikYaml,
@@ -251,6 +262,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   private readonly traefikImage: string;
   private readonly ingressHttpPort: number;
   private readonly panel: PanelIngressConfig | null;
+  private readonly reservedHosts: ReadonlySet<string>;
   private engineReachable: boolean;
 
   private readonly containersByServiceId = new Map<string, MutableSimulatedContainer>();
@@ -275,6 +287,15 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public readonly appliedRoutes = new Map<string, SiteRoutesRequest>();
   /** Every route plan in order. */
   public readonly routeHistory: SiteRoutesRequest[] = [];
+  public readonly edgeRoutes = new Map<string, EdgeRouteUpsertIpcRequest>();
+  private readonly edgeRouteYaml = new Map<string, string>();
+  public readonly edgeRouteHistory: Array<{
+    readonly action: "apply" | "remove";
+    readonly routeKey: string;
+    readonly req?: EdgeRouteUpsertIpcRequest;
+  }> = [];
+  public readonly siteUpstreamBindings = new Map<string, UpstreamWireguardBind>();
+  public readonly appStackUpstreamBindings = new Map<string, readonly AppStackUpstreamBind[]>();
   private readonly certificates = new Map<string, StoredCertificate>();
   private readonly certFailures: AcmeFailure[] = [];
   private certStoreReadable = true;
@@ -337,6 +358,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.traefikImage = options?.traefikImage ?? DEFAULT_TRAEFIK_IMAGE;
     this.ingressHttpPort = options?.ingressHttpPort ?? DEFAULT_INGRESS_HTTP_PORT;
     this.panel = options?.panel ?? null;
+    this.reservedHosts = new Set(siteRouteOptions(this.panel).reservedHosts);
     this.engineReachable = options?.dockerEngineReachable ?? true;
     this.terminals = new TerminalSessions(options?.terminalLimits);
     this.resolveSiteType = options?.resolveSiteType ?? resolveSimulatorSiteType;
@@ -436,6 +458,57 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       status: "running",
       ensuredAt: new Date().toISOString(),
     };
+  }
+
+  public async applyEdgeRoute(req: EdgeRouteUpsertIpcRequest): Promise<EdgeRouteUpsertIpcResult> {
+    this.assertEngineAvailable();
+    for (const hostname of req.hostnames) {
+      if (this.reservedHosts.has(hostname.trim().toLowerCase())) {
+        throw new ExecutorCodedError(
+          "Edge route hostname conflicts with reserved panel host",
+          "HOST_POLICY_DENIED",
+        );
+      }
+    }
+    const yaml = buildEdgeMultiUpstreamTraefikYaml(req);
+    await this.ensureIngressProxy();
+    let changed: boolean;
+    if (this.ingressFileManager) {
+      ({ changed } = await this.ingressFileManager.writeEdgeMultiUpstreamRoutes(req.routeKey, yaml));
+    } else {
+      changed = this.edgeRouteYaml.get(req.routeKey) !== yaml;
+    }
+    this.edgeRouteYaml.set(req.routeKey, yaml);
+    const snapshot = structuredClone(req);
+    this.edgeRoutes.set(req.routeKey, snapshot);
+    this.edgeRouteHistory.push({ action: "apply", routeKey: req.routeKey, req: snapshot });
+    return { routeKey: req.routeKey, changed };
+  }
+
+  public async removeEdgeRoute(routeKey: string): Promise<EdgeRouteRemoveIpcResult> {
+    this.assertEngineAvailable();
+    if (
+      typeof routeKey !== "string" ||
+      routeKey.includes("..") ||
+      !EDGE_ROUTE_KEY_PATTERN.test(routeKey)
+    ) {
+      throw new ExecutorCodedError("Unsafe or invalid edge routeKey", "HOST_POLICY_DENIED");
+    }
+    const removed = this.ingressFileManager
+      ? await this.ingressFileManager.removeEdgeMultiUpstreamRoutes(routeKey)
+      : this.edgeRouteYaml.has(routeKey);
+    this.edgeRouteYaml.delete(routeKey);
+    this.edgeRoutes.delete(routeKey);
+    this.edgeRouteHistory.push({ action: "remove", routeKey });
+    return { routeKey, removed };
+  }
+
+  public async listEdgeRoutes(): Promise<EdgeRouteListIpcResult> {
+    this.assertEngineAvailable();
+    const routeKeys = this.ingressFileManager
+      ? await this.ingressFileManager.listEdgeMultiUpstreamRouteKeys()
+      : [...this.edgeRouteYaml.keys()].sort();
+    return { routeKeys };
   }
 
   /** stdout: the raw result text, checked by the same parser as the real adapter. */
@@ -721,6 +794,9 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     const hosts = new Set<string>();
     if (this.panel) hosts.add(this.panel.hostname.trim().toLowerCase());
     for (const route of this.appliedRoutes.values()) for (const h of route.hosts) hosts.add(h.hostname.toLowerCase());
+    for (const route of this.edgeRoutes.values()) {
+      for (const hostname of route.hostnames) hosts.add(hostname.trim().toLowerCase());
+    }
     return [...hosts];
   }
 
@@ -1101,6 +1177,22 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       throw new ExecutorCodedError("Simulated deploy failure", "DOCKER_ENGINE_UNAVAILABLE");
     }
     const spec = validateExecutorServiceSpec(rawSpec, siteRouteOptions(this.panel).reservedHosts);
+    if (spec.upstreamBind !== undefined) {
+      if (
+        !isPrivateWireguardIpv4(spec.upstreamBind.wireguardIp) ||
+        !Number.isInteger(spec.upstreamBind.publishedPort) ||
+        spec.upstreamBind.publishedPort < EDGE_UPSTREAM_PORT_MIN ||
+        spec.upstreamBind.publishedPort > EDGE_UPSTREAM_PORT_MAX
+      ) {
+        throw new ExecutorCodedError(
+          `Site upstreamBind must use a private WireGuard IPv4 and port in ${String(EDGE_UPSTREAM_PORT_MIN)}..${String(EDGE_UPSTREAM_PORT_MAX)}`,
+          "HOST_POLICY_DENIED",
+        );
+      }
+      this.siteUpstreamBindings.set(spec.serviceInstanceId, { ...spec.upstreamBind });
+    } else {
+      this.siteUpstreamBindings.delete(spec.serviceInstanceId);
+    }
     this.deployedSpecs.push(rawSpec);
     if (spec.phpIni && Object.keys(spec.phpIni).length > 0) {
       this.phpIniByService.set(spec.serviceInstanceId, renderPhpIni(spec.phpIni));
@@ -1219,7 +1311,13 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       hosts,
     };
     let ingressConfigured: boolean;
-    if (spec.hostRoutes !== undefined) {
+    if (spec.skipLocalIngress === true) {
+      ingressConfigured = false;
+      this.removeVirtualRoute(spec.serviceInstanceId);
+      if (this.ingressFileManager) {
+        await this.ingressFileManager.removeServiceRoute(spec.serviceInstanceId, spec.siteId);
+      }
+    } else if (spec.hostRoutes !== undefined) {
       ingressConfigured = await this.applyRoutes(planned);
     } else if (hosts.length > 0) {
       // Plain domains: configured as before, but not recorded as a route plan.
@@ -1332,6 +1430,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.containersByServiceId.delete(serviceInstanceId);
     this.expectedByServiceId.delete(serviceInstanceId);
     this.phpIniByService.delete(serviceInstanceId);
+    this.siteUpstreamBindings.delete(serviceInstanceId);
     this.terminals.endService(serviceInstanceId, "container_gone");
     await this.cleanupSecrets(serviceInstanceId);
 
@@ -1485,7 +1584,40 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
 
   public pullAppStackImage(req: AppStackPullIpcRequest) { return this.appStacks.pullAppStackImage(req); }
   public prepareAppStack(req: AppStackPlanIpcRequest) { return this.appStacks.prepareAppStack(req); }
-  public createAppStackComponents(req: AppStackCreateIpcRequest) { return this.appStacks.createAppStackComponents(req); }
+  public async createAppStackComponents(req: AppStackCreateIpcRequest) {
+    if (req.upstreamBindings !== undefined) {
+      const ingressTargets = new Set(
+        req.plan.ingress.map((entry) => `${entry.componentKey}:${String(entry.port)}`),
+      );
+      for (const binding of req.upstreamBindings) {
+        if (
+          !isPrivateWireguardIpv4(binding.wireguardIp) ||
+          !Number.isInteger(binding.publishedPort) ||
+          binding.publishedPort < EDGE_UPSTREAM_PORT_MIN ||
+          binding.publishedPort > EDGE_UPSTREAM_PORT_MAX
+        ) {
+          throw new ExecutorCodedError(
+            `App stack upstream binding must use a private WireGuard IPv4 and port in ${String(EDGE_UPSTREAM_PORT_MIN)}..${String(EDGE_UPSTREAM_PORT_MAX)}`,
+            "HOST_POLICY_DENIED",
+          );
+        }
+        if (!ingressTargets.has(`${binding.componentKey}:${String(binding.containerPort)}`)) {
+          throw new ExecutorCodedError(
+            "App stack upstream binding must target an ingress port declared in the plan",
+            "HOST_POLICY_DENIED",
+          );
+        }
+      }
+    }
+    const result = await this.appStacks.createAppStackComponents(req);
+    if (req.upstreamBindings !== undefined) {
+      this.appStackUpstreamBindings.set(
+        req.plan.stackId,
+        req.upstreamBindings.map((b) => ({ ...b })),
+      );
+    }
+    return result;
+  }
   public resolveAppStackImage(req: AppStackImageResolveIpcRequest) { return this.appStacks.resolveAppStackImage(req); }
   public startAppStackComponent(req: AppStackComponentIpcRequest) { return this.appStacks.startAppStackComponent(req); }
   public restartAppStackComponent(req: AppStackComponentIpcRequest) { return this.appStacks.restartAppStackComponent(req); }

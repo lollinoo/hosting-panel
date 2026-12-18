@@ -7,6 +7,13 @@ import {
   DEFAULT_PHPMYADMIN_PORT,
   DEFAULT_PHP_VERSION,
   DEFAULT_SFTP_PORT,
+  EDGE_UPSTREAM_PORT_MAX,
+  EDGE_UPSTREAM_PORT_MIN,
+  isPrivateWireguardIpv4,
+  type EdgeRouteListIpcResult,
+  type EdgeRouteRemoveIpcResult,
+  type EdgeRouteUpsertIpcRequest,
+  type EdgeRouteUpsertIpcResult,
   PHPMYADMIN_IMAGE,
   RESTIC_IMAGE,
   SECRET_KEY_PATTERN,
@@ -199,6 +206,7 @@ import {
   assertSafeIdentifier,
   assertSiteHostRoutes,
   siteRouteOptions,
+  buildEdgeMultiUpstreamTraefikYaml,
   buildIngressProxyContainerPayload,
   getManagedVolumeName,
   getSiteEdgeNetworkName,
@@ -427,6 +435,7 @@ export function resolveDefaultSafeCapabilities(
 export function isServiceHttpExposed(spec: ApprovedServiceSpec): boolean {
   return (
     Boolean(spec.exposeHttp) ||
+    Boolean(spec.upstreamBind) ||
     (spec.domains !== undefined && spec.domains.length > 0) ||
     (spec.hostRoutes !== undefined && spec.hostRoutes.length > 0)
   );
@@ -569,6 +578,8 @@ export function validateExecutorServiceSpec(
       pidsLimit: input.pidsLimit,
       siteMail: input.siteMail,
       phpIni: input.phpIni,
+      upstreamBind: input.upstreamBind,
+      skipLocalIngress: input.skipLocalIngress,
       volumeMounts: input.volumeMounts ? [...input.volumeMounts] : undefined,
       resolvedSecrets: validatedResolvedSecrets,
       rawConfig: declarativeFields,
@@ -860,6 +871,33 @@ export function buildHardenedContainerCreatePayload(
       list.push({ HostIp: "127.0.0.1", HostPort: String(pb.hostPort) });
       portBindingsMap[portKey] = list;
     }
+  }
+  if (spec.upstreamBind !== undefined) {
+    // Re-check here in case a caller constructed or cast a spec outside createApprovedServiceSpec.
+    if (!isPrivateWireguardIpv4(spec.upstreamBind.wireguardIp)) {
+      throw new ExecutorCodedError(
+        "Site upstreamBind wireguardIp must be a private RFC1918 or CGNAT IPv4 address",
+        "HOST_POLICY_DENIED",
+      );
+    }
+    const { publishedPort } = spec.upstreamBind;
+    if (
+      !Number.isInteger(publishedPort) ||
+      publishedPort < EDGE_UPSTREAM_PORT_MIN ||
+      publishedPort > EDGE_UPSTREAM_PORT_MAX ||
+      RESERVED_HOST_PORTS.has(publishedPort)
+    ) {
+      throw new ExecutorCodedError(
+        `Site upstreamBind publishedPort must be an unreserved integer in ${String(EDGE_UPSTREAM_PORT_MIN)}..${String(EDGE_UPSTREAM_PORT_MAX)}`,
+        "HOST_POLICY_DENIED",
+      );
+    }
+    const effectiveInternalPort = spec.internalPort ?? spec.portBindings[0]?.containerPort ?? 80;
+    const upstreamPortKey = `${String(effectiveInternalPort)}/tcp`;
+    exposedPorts[upstreamPortKey] = {};
+    const list = portBindingsMap[upstreamPortKey] ?? [];
+    list.push({ HostIp: spec.upstreamBind.wireguardIp, HostPort: String(publishedPort) });
+    portBindingsMap[upstreamPortKey] = list;
   }
 
   const cpuMilli = spec.resourceLimits?.cpuMilli ?? DEFAULT_CPU_MILLI;
@@ -1281,6 +1319,10 @@ export interface DockerEngineSocketAdapterOptions {
   readonly manualTlsProbe?: { readonly deadlineMs?: number; readonly intervalMs?: number };
   /** null/undefined ⇒ panel ingress disabled. */
   readonly panel?: PanelIngressConfig | null;
+  /** Whether getPanelContainers() expects the shared database container (defaults to true). */
+  readonly expectSharedDatabase?: boolean;
+  /** Whether getPanelContainers() expects the ingress proxy container (defaults to Boolean(panel)). */
+  readonly expectIngressProxy?: boolean;
   readonly requestTimeoutMs?: number;
   readonly pullMissingImages?: boolean;
   readonly sharedDbDataDir?: string;
@@ -1379,6 +1421,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly ingressHttpPort: number;
   private readonly ingressHttpsPort: number | undefined;
   private readonly panel: PanelIngressConfig | null;
+  private readonly expectSharedDatabase: boolean;
+  private readonly expectIngressProxy: boolean;
+  private readonly reservedHosts: ReadonlySet<string>;
   private readonly pullMissingImages: boolean;
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
   /** Services with a deploy, restart or stop in flight, with how many; recovery reads it to leave them alone (#331). */
@@ -1490,6 +1535,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     this.ingressHttpsPort = options?.ingressHttpsPort;
     this.manualTlsProbe = options?.manualTlsProbe ?? {};
     this.panel = options?.panel ?? null;
+    this.expectSharedDatabase = options?.expectSharedDatabase ?? true;
+    this.expectIngressProxy = options?.expectIngressProxy ?? Boolean(this.panel);
+    this.reservedHosts = new Set(siteRouteOptions(this.panel).reservedHosts);
     this.pullMissingImages = options?.pullMissingImages ?? true;
     this.sharedDbContainerName = options?.sharedDbContainerName ?? SHARED_DB_CONTAINER_NAME;
     assertSafeIdentifier(this.sharedDbContainerName, "sharedDbContainerName");
@@ -1771,6 +1819,31 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       this.ingressEnsureInFlight = null;
     });
     return this.ingressEnsureInFlight;
+  }
+
+  public async applyEdgeRoute(req: EdgeRouteUpsertIpcRequest): Promise<EdgeRouteUpsertIpcResult> {
+    for (const hostname of req.hostnames) {
+      if (this.reservedHosts.has(hostname.trim().toLowerCase())) {
+        throw new ExecutorCodedError(
+          "Edge route hostname conflicts with reserved panel host",
+          "HOST_POLICY_DENIED",
+        );
+      }
+    }
+    const yaml = buildEdgeMultiUpstreamTraefikYaml(req);
+    await this.ensureIngressProxy();
+    const { changed } = await this.ingressManager.writeEdgeMultiUpstreamRoutes(req.routeKey, yaml);
+    return { routeKey: req.routeKey, changed };
+  }
+
+  public async removeEdgeRoute(routeKey: string): Promise<EdgeRouteRemoveIpcResult> {
+    const removed = await this.ingressManager.removeEdgeMultiUpstreamRoutes(routeKey);
+    return { routeKey, removed };
+  }
+
+  public async listEdgeRoutes(): Promise<EdgeRouteListIpcResult> {
+    const routeKeys = await this.ingressManager.listEdgeMultiUpstreamRouteKeys();
+    return { routeKeys };
   }
 
   private async ensureIngressProxyOnce(): Promise<IngressEnsureResult> {
@@ -2453,7 +2526,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   private async deployValidatedService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     const httpExposed = isServiceHttpExposed(spec);
-    const hasHostPort = spec.portBindings.some((pb) => pb.hostPort !== undefined);
+    const hasHostPort =
+      spec.portBindings.some((pb) => pb.hostPort !== undefined) || Boolean(spec.upstreamBind);
 
     await this.ensureImageAvailable(spec.image);
 
@@ -2589,7 +2663,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     let ingressConfigured = false;
     const hosts: readonly SiteHostRoute[] =
       spec.hostRoutes ?? (spec.domains ?? []).map(plainHostRoute);
-    if (hosts.length > 0) {
+    if (spec.skipLocalIngress === true) {
+      await this.ingressManager.removeServiceRoute(spec.serviceInstanceId, spec.siteId);
+    } else if (hosts.length > 0) {
       await this.ensureIngressProxy();
       const edgeNetworkName = getSiteEdgeNetworkName(spec.siteId);
       await this.connectContainerToNetwork(edgeNetworkName, this.ingressProxyContainerName);
@@ -3699,8 +3775,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       const status = seen[i]!;
       const exists = status.state !== "missing";
       const expected = {
-        ingress_proxy: this.panel !== null || exists,
-        shared_database: true,
+        ingress_proxy: this.expectIngressProxy || exists,
+        shared_database: this.expectSharedDatabase,
         phpmyadmin: exists,
         sftp: sftpState === "unreadable" || (sftpState?.users.length ?? 0) > 0,
         mail_relay: relaySecret,

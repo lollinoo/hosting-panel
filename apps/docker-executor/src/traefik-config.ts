@@ -7,6 +7,8 @@ import {
   APP_STACK_KEY_PATTERN,
   AppStackRoutePathSchema,
   AppStackRouteProtectionSchema,
+  EDGE_UPSTREAM_PORT_MAX,
+  EDGE_UPSTREAM_PORT_MIN,
   MAX_APP_ROUTE_PATHS,
   MAX_APP_STACK_DOMAINS,
   VOLUME_SUFFIX_PATTERN,
@@ -51,6 +53,8 @@ const ACME_STAGING_URL = "https://acme-staging-v02.api.letsencrypt.org/directory
 const CUSTOM_CA_FILE_NAME = "custom-ca.pem";
 const MAX_SITE_ROUTE_HOSTS = 20;
 const EDGE_ROUTE_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const EDGE_DYNAMIC_FILE_PATTERN = /^edge_([a-z0-9][a-z0-9_-]{0,63})\.yml$/;
+const EDGE_HOSTS_COMMENT_PREFIX = "# @hp-edge-hosts ";
 const STRICT_CANONICAL_IPV4_PATTERN =
   /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/;
 const EDGE_HEALTH_CHECK_PATH_PATTERN = /^\/[A-Za-z0-9._~:@!&()*+,;=%/?-]*$/;
@@ -956,6 +960,12 @@ export function buildEdgeMultiUpstreamTraefikYaml(input: EdgeMultiUpstreamRouteI
     const hostId = assertSafeIdentifier(upstream.hostId, "upstream.hostId");
     const wireguardIp = assertPrivateWireguardIpv4(upstream.wireguardIp, "Upstream wireguardIp");
     assertValidPort(upstream.port, "Upstream port");
+    if (upstream.port < EDGE_UPSTREAM_PORT_MIN || upstream.port > EDGE_UPSTREAM_PORT_MAX) {
+      throw new ExecutorCodedError(
+        `Upstream port must be between ${String(EDGE_UPSTREAM_PORT_MIN)} and ${String(EDGE_UPSTREAM_PORT_MAX)}`,
+        "HOST_POLICY_DENIED",
+      );
+    }
     if (upstream.weight !== undefined) {
       if (!Number.isInteger(upstream.weight) || upstream.weight < 1 || upstream.weight > 65535) {
         throw new ExecutorCodedError("Upstream weight must be an integer between 1 and 65535", "VALIDATION_ERROR");
@@ -1081,6 +1091,7 @@ export function buildEdgeMultiUpstreamTraefikYaml(input: EdgeMultiUpstreamRouteI
 
   return [
     `# Managed by hp-docker-executor for edge route ${routeKey} — DO NOT EDIT`,
+    `${EDGE_HOSTS_COMMENT_PREFIX}${JSON.stringify(hostnames)}`,
     "http:",
     "  routers:",
     ...routers,
@@ -1089,6 +1100,26 @@ export function buildEdgeMultiUpstreamTraefikYaml(input: EdgeMultiUpstreamRouteI
     ...services,
     "",
   ].join("\n");
+}
+
+function parsePersistedEdgeHostnamesFromYaml(yamlContent: string): string[] {
+  const hostnames: string[] = [];
+  for (const line of yamlContent.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith(EDGE_HOSTS_COMMENT_PREFIX)) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed.slice(EDGE_HOSTS_COMMENT_PREFIX.length));
+      if (!Array.isArray(parsed)) continue;
+      for (const entry of parsed as unknown[]) {
+        if (typeof entry !== "string") continue;
+        const normalized = normalizeSiteDomain(entry);
+        if (normalized !== null) hostnames.push(normalized);
+      }
+    } catch {
+      // Ignore malformed comment lines so one corrupt edge file cannot blind SNI guards.
+    }
+  }
+  return hostnames;
 }
 
 /** The routes of the file; a line that does not parse is skipped. */
@@ -1390,6 +1421,14 @@ export class TraefikIngressFileManager {
         if (!stackId) continue;
         for (const entry of await this.readAppStackRoutesNow(stackId)) {
           for (const routeHost of entry.hosts) hostnames.add(routeHost.hostname);
+        }
+      }
+      for (const name of names) {
+        const edgeMatch = EDGE_DYNAMIC_FILE_PATTERN.exec(name);
+        if (!edgeMatch?.[1]) continue;
+        const content = await readFile(this.getEdgeDynamicFilePath(edgeMatch[1]), "utf8").catch(() => "");
+        for (const hostname of parsePersistedEdgeHostnamesFromYaml(content)) {
+          hostnames.add(hostname);
         }
       }
       return [...hostnames].sort();
@@ -1771,6 +1810,29 @@ export class TraefikIngressFileManager {
   /** True when an edge_<routeKey>.yml file existed. */
   public removeEdgeMultiUpstreamRoutes(routeKey: string): Promise<boolean> {
     return this.inSiteFileLine(() => this.removeDynamicFile(this.getEdgeDynamicFilePath(routeKey)));
+  }
+
+  /** Sorted unique route keys from edge_<routeKey>.yml files in dynamicDirPath ([] on ENOENT). */
+  public listEdgeMultiUpstreamRouteKeys(): Promise<string[]> {
+    return this.inSiteFileLine(async () => {
+      let names: string[];
+      try {
+        names = await readdir(this.dynamicDirPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+          return [];
+        }
+        throw err;
+      }
+      const keys = new Set<string>();
+      for (const name of names) {
+        const match = EDGE_DYNAMIC_FILE_PATTERN.exec(name);
+        if (match?.[1]) {
+          keys.add(match[1]);
+        }
+      }
+      return [...keys].sort();
+    });
   }
 
   private async removeDynamicFile(filePath: string): Promise<boolean> {
