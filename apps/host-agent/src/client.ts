@@ -2,6 +2,7 @@ import http from "node:http";
 import { z } from "zod";
 import {
   ApiErrorEnvelopeSchema,
+  DecommissionWorkerIpcResultSchema,
   HostAgentHealthResponseSchema,
   HostFirewallStateWireSchema,
   HostJobStateWireSchema,
@@ -10,12 +11,17 @@ import {
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
+  WireguardReconcileIpcResultSchema,
   signIpcRequest,
+  type DecommissionWorkerIpcRequest,
+  type DecommissionWorkerIpcResult,
   type ErrorCode,
   type ErrorDetail,
   type HostAgentHealthResponse,
   type IpcSigningKey,
   type SharedReadinessReport,
+  type WireguardReconcileIpcRequest,
+  type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
 import {
   createApprovedHostMaintenanceCommand,
@@ -477,5 +483,22 @@ export class SignedHostAgentIpcClient implements HostAgentPort {
 
   public async getSharedReadiness(): Promise<SharedReadinessReport> {
     return this.call(SharedReadinessReportWireSchema, "GET", "/v1/shared-readiness");
+  }
+
+  public async reconcileWireguardMesh(
+    request: WireguardReconcileIpcRequest,
+  ): Promise<WireguardReconcileIpcResult> {
+    return this.call(WireguardReconcileIpcResultSchema, "POST", "/v1/wireguard/reconcile", request);
+  }
+
+  public async decommissionWorkerNode(
+    request: DecommissionWorkerIpcRequest,
+  ): Promise<DecommissionWorkerIpcResult> {
+    return this.call(
+      DecommissionWorkerIpcResultSchema,
+      "POST",
+      "/v1/worker/decommission",
+      request,
+    );
   }
 }

@@ -11,11 +11,15 @@ const PORT_DIGITS_PATTERN = /^[1-9]\d{0,4}$/;
 const PREFIX_DIGITS_PATTERN = /^(?:0|[1-9]\d{0,2})$/;
 const INI_FORBIDDEN_PATTERN = /[\r\n\0=[\];#\s]/;
 
+export const WIREGUARD_SYNCCONF_PATH = "/run/hosting-panel/hp-wg0.syncconf" as const;
+
+export type WireguardConfigMode = "wg-quick" | "syncconf";
+
 export interface WireguardPeerConfigInput {
   readonly publicKey: string;
-  readonly endpoint?: string;
+  readonly endpoint?: string | null;
   readonly allowedIps: readonly string[] | string;
-  readonly persistentKeepalive?: number;
+  readonly persistentKeepalive?: number | null;
 }
 
 export interface BuildWireguardInterfaceConfigInput {
@@ -24,6 +28,8 @@ export interface BuildWireguardInterfaceConfigInput {
   readonly privateKey?: string;
   readonly privateKeyPathPlaceholder?: string;
   readonly listenPort?: number;
+  readonly mtu?: number;
+  readonly mode?: WireguardConfigMode;
   readonly peers: readonly WireguardPeerConfigInput[];
 }
 
@@ -176,6 +182,17 @@ export function buildWireguardInterfaceConfig(
   const safeInterfaceName = assertSafeWireguardInterfaceName(input.interfaceName);
   const safeAddressCidr = assertValidCidr(input.addressCidr, false, "interface address");
 
+  const mode = input.mode ?? "wg-quick";
+  if (mode !== "wg-quick" && mode !== "syncconf") {
+    throw new HostPolicyDeniedError("WireGuard config mode must be 'wg-quick' or 'syncconf'");
+  }
+
+  if (input.mtu !== undefined) {
+    if (!Number.isInteger(input.mtu) || input.mtu < 1280 || input.mtu > 1500) {
+      throw new HostPolicyDeniedError("WireGuard mtu must be an integer between 1280 and 1500");
+    }
+  }
+
   let privateKeyLineValue: string;
   if (input.privateKey !== undefined) {
     privateKeyLineValue = assertValidWireguardKey(input.privateKey, "privateKey");
@@ -190,8 +207,14 @@ export function buildWireguardInterfaceConfig(
   const lines: string[] = [
     `# Hosting Panel WireGuard mesh interface: ${safeInterfaceName}`,
     "[Interface]",
-    `Address = ${safeAddressCidr}`,
   ];
+
+  if (mode === "wg-quick") {
+    lines.push(`Address = ${safeAddressCidr}`);
+    if (input.mtu !== undefined) {
+      lines.push(`MTU = ${input.mtu}`);
+    }
+  }
 
   if (input.listenPort !== undefined) {
     if (
@@ -212,13 +235,13 @@ export function buildWireguardInterfaceConfig(
 
     lines.push("", "[Peer]", `PublicKey = ${publicKey}`);
 
-    if (peer.endpoint !== undefined) {
+    if (peer.endpoint !== undefined && peer.endpoint !== null) {
       lines.push(`Endpoint = ${assertValidEndpoint(peer.endpoint)}`);
     }
 
     lines.push(`AllowedIPs = ${allowedIps.join(", ")}`);
 
-    if (peer.persistentKeepalive !== undefined) {
+    if (peer.persistentKeepalive !== undefined && peer.persistentKeepalive !== null) {
       if (
         !Number.isInteger(peer.persistentKeepalive) ||
         peer.persistentKeepalive < 0 ||

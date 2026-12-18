@@ -192,6 +192,9 @@ describe("@hosting-panel/database — Edge TLS Fleet, ACME Broker & DNS Failover
   it("lists enrolled edge nodes and manages edge_tls_publish_state", async () => {
     const edges = await listEdgeNodes(client.db, "cluster_default");
     expect(edges.map((e) => e.id)).toEqual(["hst_edge_enrolled_1"]);
+    expect(edges[0]?.networkExposure).toBe("public-direct");
+    expect(edges[0]?.privateIpv4).toBeNull();
+    expect(edges[0]?.publicIpv4).toBeNull();
 
     const allEdges = await listEdgeNodes(client.db);
     expect(allEdges.map((e) => e.id)).toEqual(["hst_edge_enrolled_1"]);

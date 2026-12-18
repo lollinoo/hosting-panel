@@ -9,7 +9,17 @@ import {
   ControlPlaneBootstrapInfoDtoSchema,
   type ControlPlaneBootstrapInfoDto,
 } from "@hosting-panel/contracts";
-import { asc, hosts, type DatabaseClient } from "@hosting-panel/database";
+import {
+  DEFAULT_CLUSTER_ID,
+  DEFAULT_CLUSTER_WIREGUARD_LISTEN_PORT,
+  DEFAULT_CLUSTER_WIREGUARD_MTU,
+  asc,
+  clusters,
+  eq,
+  hosts,
+  type DatabaseClient,
+} from "@hosting-panel/database";
+import { sanitizePublicErrorMessage } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -295,6 +305,33 @@ export class ControlPlaneBootstrapService {
       this.readReleaseVersion(),
     ]);
     const tlsPin = await this.inspectControlPlaneTlsPin(controlPlaneUrl);
+    let wireguardUdpPort = DEFAULT_CLUSTER_WIREGUARD_LISTEN_PORT;
+    let wireguardMtu = DEFAULT_CLUSTER_WIREGUARD_MTU;
+    try {
+      const [defaultCluster] = await this.dbClient.db
+        .select({
+          wireguardListenPort: clusters.wireguardListenPort,
+          wireguardMtu: clusters.wireguardMtu,
+        })
+        .from(clusters)
+        .where(eq(clusters.id, DEFAULT_CLUSTER_ID))
+        .limit(1);
+      if (defaultCluster) {
+        wireguardUdpPort = Number(defaultCluster.wireguardListenPort);
+        wireguardMtu = Number(defaultCluster.wireguardMtu);
+      }
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          component: "hp-api",
+          event: "bootstrap_info_cluster_lookup_failed",
+          clusterId: DEFAULT_CLUSTER_ID,
+          error: sanitizePublicErrorMessage(
+            err instanceof Error ? err.message : "Cluster WireGuard lookup failed",
+          ),
+        }),
+      );
+    }
     return ControlPlaneBootstrapInfoDtoSchema.parse({
       controlPlaneUrl,
       releaseVersion,
@@ -302,7 +339,8 @@ export class ControlPlaneBootstrapService {
       tlsCaFingerprintSha256: tlsPin.tlsCaFingerprintSha256,
       tlsCaCertPem: tlsPin.tlsCaCertPem,
       bootstrapScriptPath: "/v1/nodes/bootstrap-script",
-      wireguardUdpPort: 51820,
+      wireguardUdpPort,
+      wireguardMtu,
     });
   }
 }

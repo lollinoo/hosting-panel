@@ -3,15 +3,295 @@ import { z } from "zod";
 const IsoDateTimeSchema = z.string().datetime({ offset: true });
 const EntityIdSchema = z.string().min(1).max(128);
 const NodeSlugSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/);
+const HOSTNAME_PATTERN =
+  /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 const HostnameSchema = z
   .string()
   .trim()
   .min(1)
   .max(253)
-  .regex(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/);
+  .regex(HOSTNAME_PATTERN);
 
 const OCTET_PATTERN = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const IPV4_PATTERN = new RegExp(
+  `^(${OCTET_PATTERN})\\.(${OCTET_PATTERN})\\.(${OCTET_PATTERN})\\.(${OCTET_PATTERN})$`,
+);
 const IPV4_CIDR_PATTERN = new RegExp(`^(${OCTET_PATTERN})\\.(${OCTET_PATTERN})\\.(${OCTET_PATTERN})\\.(${OCTET_PATTERN})\\/(\\d{1,2})$`);
+const IPV6_GROUP_PATTERN = /^[0-9a-fA-F]{1,4}$/;
+const PRINTABLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
+const ENDPOINT_PORT_PATTERN = /^[1-9]\d{0,4}$/;
+const IPV4_LIKE_HOST_PATTERN = /^[0-9.]+$/;
+
+function parseCanonicalIpv4(value: string): readonly [number, number, number, number] | null {
+  const match = IPV4_PATTERN.exec(value);
+  if (!match) {
+    return null;
+  }
+  return [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+}
+
+/**
+ * Returns true if `ip` is a private (RFC 1918), CGNAT (100.64/10), loopback (127/8),
+ * link-local (169.254/16), unspecified (0/8), multicast/reserved (>=224), or malformed IPv4 address.
+ */
+export function isPrivateOrCgnatIpv4(ip: string): boolean {
+  const octets = parseCanonicalIpv4(ip);
+  if (!octets) {
+    return true;
+  }
+  const [o1, o2] = octets;
+  if (o1 === 0 || o1 === 10 || o1 === 127 || o1 >= 224) {
+    return true;
+  }
+  if (o1 === 100 && o2 >= 64 && o2 <= 127) {
+    return true;
+  }
+  if (o1 === 169 && o2 === 254) {
+    return true;
+  }
+  if (o1 === 172 && o2 >= 16 && o2 <= 31) {
+    return true;
+  }
+  if (o1 === 192 && o2 === 168) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true only for strict canonical IPv4 addresses outside private, CGNAT, loopback,
+ * link-local, unspecified, and multicast/reserved ranges.
+ */
+export function isPublicRoutableIpv4(ip: string): boolean {
+  return parseCanonicalIpv4(ip) !== null && !isPrivateOrCgnatIpv4(ip);
+}
+
+/**
+ * Expands a strict IPv6 literal (including `::` compression and IPv4-mapped/embedded
+ * dotted-quad suffixes) into 8 16-bit integer groups, or returns `null` if malformed.
+ */
+function expandIpv6Groups(
+  ip: string,
+): readonly [number, number, number, number, number, number, number, number] | null {
+  if (ip.length < 2 || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) {
+    return null;
+  }
+
+  let normalized = ip;
+  if (normalized.includes(".")) {
+    const lastColon = normalized.lastIndexOf(":");
+    if (lastColon < 0) {
+      return null;
+    }
+    const ipv4Part = normalized.slice(lastColon + 1);
+    const octets = parseCanonicalIpv4(ipv4Part);
+    if (!octets) {
+      return null;
+    }
+    const [o1, o2, o3, o4] = octets;
+    const hi = ((o1 << 8) | o2).toString(16);
+    const lo = ((o3 << 8) | o4).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+    if (normalized.includes(".")) {
+      return null;
+    }
+  }
+
+  const doubleColonParts = normalized.split("::");
+  if (doubleColonParts.length > 2) {
+    return null;
+  }
+
+  const groups: number[] = [];
+  if (doubleColonParts.length === 1) {
+    const parts = normalized.split(":");
+    if (parts.length !== 8) {
+      return null;
+    }
+    for (const part of parts) {
+      if (!IPV6_GROUP_PATTERN.test(part)) {
+        return null;
+      }
+      groups.push(Number.parseInt(part, 16));
+    }
+  } else {
+    const [leftStr = "", rightStr = ""] = doubleColonParts;
+    const leftParts = leftStr === "" ? [] : leftStr.split(":");
+    const rightParts = rightStr === "" ? [] : rightStr.split(":");
+    const missing = 8 - (leftParts.length + rightParts.length);
+    if (missing < 1) {
+      return null;
+    }
+    for (const part of leftParts) {
+      if (!IPV6_GROUP_PATTERN.test(part)) {
+        return null;
+      }
+      groups.push(Number.parseInt(part, 16));
+    }
+    for (let i = 0; i < missing; i += 1) {
+      groups.push(0);
+    }
+    for (const part of rightParts) {
+      if (!IPV6_GROUP_PATTERN.test(part)) {
+        return null;
+      }
+      groups.push(Number.parseInt(part, 16));
+    }
+  }
+
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+  if (
+    g0 === undefined ||
+    g1 === undefined ||
+    g2 === undefined ||
+    g3 === undefined ||
+    g4 === undefined ||
+    g5 === undefined ||
+    g6 === undefined ||
+    g7 === undefined
+  ) {
+    return null;
+  }
+
+  return [g0, g1, g2, g3, g4, g5, g6, g7];
+}
+
+/**
+ * Returns true only for publicly routable IPv6 addresses: global unicast (`2000::/3`) or
+ * IPv4-mapped IPv6 (`::ffff:a.b.c.d`) whose embedded IPv4 passes `isPublicRoutableIpv4`.
+ * Rejects malformed literals, unspecified (`::`), loopback (`::1` in any form),
+ * link-local (`fe80::/10`), unique local (`fc00::/7`, including `fd00:ec2::254`), and multicast (`ff00::/8`).
+ */
+export function isPublicRoutableIpv6(ip: string): boolean {
+  const groups = expandIpv6Groups(ip);
+  if (!groups) {
+    return false;
+  }
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0 &&
+    g6 === 0 &&
+    (g7 === 0 || g7 === 1)
+  ) {
+    return false;
+  }
+
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0xffff
+  ) {
+    const embeddedIpv4 = `${(g6 >>> 8) & 0xff}.${g6 & 0xff}.${(g7 >>> 8) & 0xff}.${g7 & 0xff}`;
+    return isPublicRoutableIpv4(embeddedIpv4);
+  }
+
+  if ((g0 & 0xffc0) === 0xfe80) {
+    return false;
+  }
+  if ((g0 & 0xfe00) === 0xfc00) {
+    return false;
+  }
+  if ((g0 & 0xff00) === 0xff00) {
+    return false;
+  }
+
+  return (g0 & 0xe000) === 0x2000;
+}
+
+export interface ParsedWireguardEndpoint {
+  readonly host: string;
+  readonly port: number;
+}
+
+function parseWireguardEndpointPort(rawPort: string): number | null {
+  if (!ENDPOINT_PORT_PATTERN.test(rawPort)) {
+    return null;
+  }
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+/**
+ * Parses a WireGuard endpoint formatted as `<host>:<port>` or `[<ipv6>]:<port>`.
+ * Rejects whitespace/control characters, unbracketed multi-colon inputs, invalid ports,
+ * malformed IPv4/IPv6 literals, and invalid RFC hostnames.
+ */
+export function parseWireguardEndpoint(raw: string): ParsedWireguardEndpoint | null {
+  if (raw.length < 3 || raw.length > 260 || !PRINTABLE_ASCII_PATTERN.test(raw)) {
+    return null;
+  }
+
+  if (raw.startsWith("[")) {
+    const closeIdx = raw.indexOf("]:");
+    if (closeIdx <= 1) {
+      return null;
+    }
+    const host = raw.slice(1, closeIdx);
+    const rawPort = raw.slice(closeIdx + 2);
+    if (host.includes("[") || host.includes("]") || expandIpv6Groups(host) === null) {
+      return null;
+    }
+    const port = parseWireguardEndpointPort(rawPort);
+    return port === null ? null : { host, port };
+  }
+
+  const firstColon = raw.indexOf(":");
+  if (firstColon <= 0 || firstColon !== raw.lastIndexOf(":")) {
+    return null;
+  }
+
+  const host = raw.slice(0, firstColon);
+  const rawPort = raw.slice(firstColon + 1);
+  const port = parseWireguardEndpointPort(rawPort);
+  if (port === null) {
+    return null;
+  }
+
+  if (IPV4_LIKE_HOST_PATTERN.test(host)) {
+    return parseCanonicalIpv4(host) !== null ? { host, port } : null;
+  }
+
+  if (host.length > 253 || !HOSTNAME_PATTERN.test(host)) {
+    return null;
+  }
+
+  return { host, port };
+}
+
+/**
+ * Returns true if `raw` is a syntactically valid WireGuard endpoint whose host is a
+ * publicly routable IPv4, publicly routable bracketed IPv6, or non-localhost RFC hostname.
+ */
+export function isPublicRoutableWireguardEndpoint(raw: string): boolean {
+  const parsed = parseWireguardEndpoint(raw);
+  if (!parsed) {
+    return false;
+  }
+
+  const { host } = parsed;
+  if (host.includes(":")) {
+    return isPublicRoutableIpv6(host);
+  }
+  if (IPV4_LIKE_HOST_PATTERN.test(host)) {
+    return isPublicRoutableIpv4(host);
+  }
+
+  const lowerHost = host.toLowerCase();
+  if (lowerHost === "localhost" || lowerHost.endsWith(".localhost")) {
+    return false;
+  }
+
+  return true;
+}
 
 export function isValidWireguardIpv4Cidr(value: string): boolean {
   const match = IPV4_CIDR_PATTERN.exec(value);
@@ -34,6 +314,21 @@ export function isValidWireguardIpv4Cidr(value: string): boolean {
 export const WireguardCidrSchema = z.string().refine(isValidWireguardIpv4Cidr, {
   message: "wireguardCidr must be a valid IPv4 network CIDR with prefix /8 to /30 and zeroed host bits",
 });
+
+export const WireguardPortSchema = z.number().int().min(1024).max(65535);
+export const WireguardMtuSchema = z.number().int().min(1280).max(1500);
+export const WireguardEndpointSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    if (!isPublicRoutableWireguardEndpoint(value)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        params: { reason: "wireguard_endpoint_invalid" },
+        message: "wireguardEndpoint must be a publicly routable host:port (or [ipv6]:port) with port 1..65535",
+      });
+    }
+  });
 
 export const WireguardPublicKeySchema = z
   .string()
@@ -60,6 +355,14 @@ export const NODE_TRANSPORT_MODES = ["local-uds", "remote-outbound"] as const;
 export const NodeTransportModeSchema = z.enum(NODE_TRANSPORT_MODES);
 export type NodeTransportMode = z.infer<typeof NodeTransportModeSchema>;
 
+export const NODE_NETWORK_EXPOSURES = [
+  "public-direct",
+  "nat-outbound",
+  "nat-port-forwarded",
+] as const;
+export const NodeNetworkExposureSchema = z.enum(NODE_NETWORK_EXPOSURES);
+export type NodeNetworkExposure = z.infer<typeof NodeNetworkExposureSchema>;
+
 export const NODE_ENROLLMENT_STATUSES = ["pending", "enrolled", "revoked", "expired"] as const;
 export const NodeEnrollmentStatusSchema = z.enum(NODE_ENROLLMENT_STATUSES);
 export type NodeEnrollmentStatus = z.infer<typeof NodeEnrollmentStatusSchema>;
@@ -72,7 +375,15 @@ export const ClusterDtoSchema = z.object({
   id: EntityIdSchema,
   name: z.string().min(1).max(120),
   slug: z.string().min(1).max(64),
+  description: z.string().max(500).nullable().optional(),
+  region: z.string().max(120).nullable().optional(),
   wireguardCidr: WireguardCidrSchema,
+  wireguardListenPort: WireguardPortSchema.optional(),
+  wireguardMtu: WireguardMtuSchema.optional(),
+  defaultNodePoolId: EntityIdSchema.nullable().optional(),
+  nodeCount: z.number().int().nonnegative().optional(),
+  poolCount: z.number().int().nonnegative().optional(),
+  faultDomainCount: z.number().int().nonnegative().optional(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
@@ -81,9 +392,38 @@ export type ClusterDto = z.infer<typeof ClusterDtoSchema>;
 export const CreateClusterRequestSchema = z.object({
   name: z.string().trim().min(1).max(120),
   slug: NodeSlugSchema,
+  description: z.string().trim().max(500).nullable().optional(),
+  region: z.string().trim().max(120).nullable().optional(),
   wireguardCidr: WireguardCidrSchema.optional(),
+  wireguardListenPort: WireguardPortSchema.optional(),
+  wireguardMtu: WireguardMtuSchema.optional(),
 });
 export type CreateClusterRequest = z.infer<typeof CreateClusterRequestSchema>;
+
+export const UpdateClusterRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    description: z.string().trim().max(500).nullable().optional(),
+    region: z.string().trim().max(120).nullable().optional(),
+    wireguardCidr: WireguardCidrSchema.optional(),
+    wireguardListenPort: WireguardPortSchema.optional(),
+    wireguardMtu: WireguardMtuSchema.optional(),
+    defaultNodePoolId: EntityIdSchema.nullable().optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined ||
+      value.description !== undefined ||
+      value.region !== undefined ||
+      value.wireguardCidr !== undefined ||
+      value.wireguardListenPort !== undefined ||
+      value.wireguardMtu !== undefined ||
+      value.defaultNodePoolId !== undefined,
+    {
+      message: "At least one field must be provided to update a cluster",
+    },
+  );
+export type UpdateClusterRequest = z.infer<typeof UpdateClusterRequestSchema>;
 
 export const FaultDomainDtoSchema = z.object({
   id: EntityIdSchema,
@@ -103,6 +443,16 @@ export const CreateFaultDomainRequestSchema = z.object({
 });
 export type CreateFaultDomainRequest = z.infer<typeof CreateFaultDomainRequestSchema>;
 
+export const UpdateFaultDomainRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    providerLabel: z.string().trim().min(1).max(64).optional(),
+  })
+  .refine((value) => value.name !== undefined || value.providerLabel !== undefined, {
+    message: "At least one field must be provided to update a fault domain",
+  });
+export type UpdateFaultDomainRequest = z.infer<typeof UpdateFaultDomainRequestSchema>;
+
 export const UniqueNodeRolesSchema = z
   .array(NodeRoleSchema)
   .min(1)
@@ -110,6 +460,56 @@ export const UniqueNodeRolesSchema = z
   .refine((roles) => new Set(roles).size === roles.length, {
     message: "intendedRoles must not contain duplicate roles",
   });
+
+export const UpdateHostTopologyRequestSchema = z
+  .object({
+    clusterId: EntityIdSchema.optional(),
+    faultDomainId: EntityIdSchema.optional(),
+    nodeRoles: UniqueNodeRolesSchema.optional(),
+    networkExposure: NodeNetworkExposureSchema.optional(),
+    privateIpv4: z.string().ipv4().nullable().optional(),
+    publicIpv4: z.string().ipv4().nullable().optional(),
+    wireguardEndpoint: WireguardEndpointSchema.nullable().optional(),
+  })
+  .refine(
+    (value) =>
+      value.clusterId !== undefined ||
+      value.faultDomainId !== undefined ||
+      value.nodeRoles !== undefined ||
+      value.networkExposure !== undefined ||
+      value.privateIpv4 !== undefined ||
+      value.publicIpv4 !== undefined ||
+      value.wireguardEndpoint !== undefined,
+    {
+      message: "At least one topology field must be provided",
+    },
+  );
+export type UpdateHostTopologyRequest = z.infer<typeof UpdateHostTopologyRequestSchema>;
+
+export const DeleteHostRequestSchema = z.object({
+  cleanupRemote: z.boolean().optional().default(false),
+});
+export type DeleteHostRequest = z.infer<typeof DeleteHostRequestSchema>;
+
+export const HOST_REMOTE_CLEANUP_STATUSES = [
+  "not_requested",
+  "scheduled",
+  "skipped_offline",
+  "failed",
+] as const;
+export const HostRemoteCleanupStatusSchema = z.enum(HOST_REMOTE_CLEANUP_STATUSES);
+export type HostRemoteCleanupStatus = z.infer<typeof HostRemoteCleanupStatusSchema>;
+
+export const DeleteHostResultDtoSchema = z.object({
+  hostId: EntityIdSchema,
+  deleted: z.literal(true),
+  remoteCleanupAttempted: z.boolean(),
+  remoteCleanupStatus: HostRemoteCleanupStatusSchema,
+  remoteCleanupMessage: z.string().nullable(),
+  wireguardReconciled: z.boolean(),
+  manualCleanupCommand: z.string().min(1),
+});
+export type DeleteHostResultDto = z.infer<typeof DeleteHostResultDtoSchema>;
 
 export const CreateNodeEnrollmentRequestSchema = z.object({
   clusterId: EntityIdSchema,
@@ -150,6 +550,10 @@ export const CompleteNodeEnrollmentRequestSchema = z.object({
   hostname: HostnameSchema,
   ipv4Address: z.string().ipv4(),
   ipv6Address: z.string().ipv6().nullable().optional(),
+  networkExposure: NodeNetworkExposureSchema.optional(),
+  privateIpv4: z.string().ipv4().nullable().optional(),
+  publicIpv4: z.string().ipv4().nullable().optional(),
+  wireguardEndpoint: WireguardEndpointSchema.nullable().optional(),
   wireguardPublicKey: WireguardPublicKeySchema,
   ipcEd25519PublicKey: Ed25519PublicKeyPemSchema,
   totalCpuMilli: z.number().int().positive(),
@@ -165,12 +569,10 @@ export const CompleteNodeEnrollmentResponseSchema = z.object({
   nodeRoles: z.array(NodeRoleSchema).min(1),
   wireguardIp: z.string().ipv4(),
   wireguardCidr: WireguardCidrSchema,
+  wireguardListenPort: WireguardPortSchema.default(51820),
+  wireguardMtu: WireguardMtuSchema.default(1420),
   controlPlaneWireguardPublicKey: WireguardPublicKeySchema.nullable(),
-  controlPlaneWireguardEndpoint: z
-    .string()
-    .regex(/^[A-Za-z0-9._:-]{1,253}:[1-9]\d{0,4}$/)
-    .nullable()
-    .optional(),
+  controlPlaneWireguardEndpoint: WireguardEndpointSchema.nullable().optional(),
   controlPlaneEd25519PublicKey: Ed25519PublicKeyPemSchema,
   controlPlaneKeyId: z.string().min(1).max(128),
 });
@@ -388,6 +790,8 @@ export const StartNodeSshProvisioningRequestSchema = z.object({
   ttlMinutes: z.number().int().min(5).max(1440).optional().default(60),
   hostname: HostnameSchema.optional(),
   ipv4Address: z.string().ipv4().optional(),
+  networkExposure: NodeNetworkExposureSchema.optional(),
+  publicIpv4: z.string().ipv4().nullable().optional(),
   skipFirewall: z.boolean().optional().default(false),
   controlPlaneUrl: SafeControlPlaneUrlSchema.optional(),
   ssh: NodeSshConnectionInputSchema,
@@ -462,6 +866,7 @@ export const ControlPlaneBootstrapInfoDtoSchema = z
       .nullable(),
     bootstrapScriptPath: z.literal("/v1/nodes/bootstrap-script"),
     wireguardUdpPort: z.number().int().min(1).max(65535),
+    wireguardMtu: WireguardMtuSchema.optional(),
   })
   .strict();
 export type ControlPlaneBootstrapInfoDto = z.infer<typeof ControlPlaneBootstrapInfoDtoSchema>;

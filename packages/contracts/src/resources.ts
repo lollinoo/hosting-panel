@@ -4,7 +4,11 @@ import { SiteDomainSchema, SUPPORTED_PHP_VERSIONS } from "./site-runtime.js";
 import { CertificateAlertDtoSchema } from "./site-domains.js";
 import { AdminSiteTemplateRefDtoSchema } from "./site-templates/dto.js";
 import { SiteTypeKeySchema } from "./site-types/keys.js";
-import { NodeRoleSchema, NodeTransportModeSchema } from "./nodes.js";
+import {
+  NodeNetworkExposureSchema,
+  NodeRoleSchema,
+  NodeTransportModeSchema,
+} from "./nodes.js";
 import { SharedReadinessReportSchema } from "./pools.js";
 
 export const PLATFORM_OPS_ORG_ID = "org_platform_ops";
@@ -601,14 +605,20 @@ export const HostDtoSchema = z.object({
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
   clusterId: z.string().optional(),
+  clusterName: z.string().nullable().optional(),
   faultDomainId: z.string().optional(),
   faultDomainName: z.string().nullable().optional(),
   nodeRoles: z.array(NodeRoleSchema).optional(),
   transportMode: NodeTransportModeSchema.optional(),
+  networkExposure: NodeNetworkExposureSchema.optional(),
+  privateIpv4: z.string().ipv4().nullable().optional(),
+  publicIpv4: z.string().ipv4().nullable().optional(),
   wireguardIp: z.string().nullable().optional(),
+  wireguardEndpoint: z.string().nullable().optional(),
   enrollmentStatus: z.enum(["pending", "enrolled", "revoked"]).optional(),
   fencingEpoch: z.number().int().positive().optional(),
   tunnelConnected: z.boolean().optional(),
+  lastHeartbeatAt: IsoDateTimeSchema.nullable().optional(),
   nodePoolId: z.string().nullable().optional(),
   sharedReadiness: SharedReadinessReportSchema.nullable().optional(),
   sharedReadinessCheckedAt: IsoDateTimeSchema.nullable().optional(),

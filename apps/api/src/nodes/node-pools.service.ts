@@ -22,6 +22,7 @@ import {
 import {
   and,
   assignHostToNodePool,
+  clusters,
   createNodePool,
   createPoolAllocation,
   eq,
@@ -119,7 +120,10 @@ export class NodePoolsService {
       .where(eq(nodePools.id, poolId))
       .limit(1);
     if (!pool) {
-      throw new ControlPlaneError("NOT_FOUND", `Node pool '${poolId}' not found.`);
+      const msg = `Node pool '${poolId}' not found.`;
+      throw new ControlPlaneError("NOT_FOUND", msg, {
+        details: [{ field: "poolId", reason: "node_pool_not_found", message: msg }],
+      });
     }
 
     const [host] = await this.dbClient.db
@@ -128,14 +132,33 @@ export class NodePoolsService {
       .where(eq(hosts.id, hostId))
       .limit(1);
     if (!host) {
-      throw new ControlPlaneError("NOT_FOUND", `Host '${hostId}' not found.`);
+      const msg = `Host '${hostId}' not found.`;
+      throw new ControlPlaneError("NOT_FOUND", msg, {
+        details: [{ field: "hostId", reason: "host_not_found", message: msg }],
+      });
     }
 
     if (host.clusterId && host.clusterId !== pool.clusterId) {
-      throw new ControlPlaneError(
-        "VALIDATION_ERROR",
-        `Host '${host.id}' belongs to cluster '${host.clusterId}' and cannot join pool '${pool.id}' in cluster '${pool.clusterId}'.`,
-      );
+      const clusterRows = await this.dbClient.db
+        .select({ id: clusters.id, name: clusters.name })
+        .from(clusters)
+        .where(inArray(clusters.id, [host.clusterId, pool.clusterId]));
+      const clusterNameById = new Map(clusterRows.map((c) => [c.id, c.name]));
+      const hostClusterName = clusterNameById.get(host.clusterId) ?? host.clusterId;
+      const poolClusterName = clusterNameById.get(pool.clusterId) ?? pool.clusterId;
+      const hostLabel = host.name || host.hostname || host.id;
+      const poolLabel = pool.name || pool.id;
+      const msg = `Host '${hostLabel}' belongs to cluster '${hostClusterName}' and cannot join pool '${poolLabel}' in cluster '${poolClusterName}'.`;
+      throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+        details: [{ field: "hostId", reason: "cluster_mismatch", message: msg }],
+      });
+    }
+
+    if (pool.status !== "active") {
+      const msg = `Cannot assign host to node pool '${pool.name || pool.id}' with status '${pool.status}'.`;
+      throw new ControlPlaneError("HOST_POLICY_DENIED", msg, {
+        details: [{ field: "poolId", reason: "pool_not_active", message: msg }],
+      });
     }
 
     let sharedReadiness = parseSharedReadinessSnapshot(host.sharedReadinessSnapshot);
@@ -185,10 +208,12 @@ export class NodePoolsService {
       const repoErr = err as {
         code?: ErrorCode;
         message?: string;
+        details?: readonly ErrorDetail[];
         failedGates?: readonly SharedReadinessGateKey[];
       } | null;
       if (repoErr && typeof repoErr.code === "string" && ERROR_CODE_SET.has(repoErr.code)) {
-        const details: ErrorDetail[] = [];
+        const message = repoErr.message || `Error code: ${repoErr.code}`;
+        const details: ErrorDetail[] = repoErr.details ? [...repoErr.details] : [];
         if (repoErr.code === "SHARED_MODE_GATED") {
           const gatesToReport =
             repoErr.failedGates && repoErr.failedGates.length > 0
@@ -206,13 +231,24 @@ export class NodePoolsService {
               reason: gate ? "SHARED_READINESS_GATE_FAILED" : "SHARED_READINESS_UNPROBED",
             });
           }
+        } else if (details.length === 0) {
+          if (repoErr.code === "HOST_POLICY_DENIED") {
+            const isPoolStatus = message.toLowerCase().includes("node pool status");
+            details.push({
+              field: isPoolStatus ? "poolId" : "hostId",
+              reason: isPoolStatus ? "pool_not_active" : "host_policy_denied",
+              message,
+            });
+          } else if (repoErr.code === "DEDICATED_HOST_OCCUPIED") {
+            details.push({
+              field: "hostId",
+              reason: "dedicated_host_occupied",
+              message,
+            });
+          }
         }
 
-        throw new ControlPlaneError(
-          repoErr.code,
-          repoErr.message || `Error code: ${repoErr.code}`,
-          { details },
-        );
+        throw new ControlPlaneError(repoErr.code, message, { details });
       }
       throw err;
     }
@@ -227,17 +263,31 @@ export class NodePoolsService {
       faultDomainName = fd?.name ?? null;
     }
 
+    let clusterName: string | null = null;
+    if (updated.clusterId) {
+      const [cluster] = await this.dbClient.db
+        .select({ name: clusters.name })
+        .from(clusters)
+        .where(eq(clusters.id, updated.clusterId))
+        .limit(1);
+      clusterName = cluster?.name ?? null;
+    }
+
     return mapHostToDto(
       updated,
       faultDomainName,
       this.nodeRouter?.isTunnelConnected(updated.id) ?? false,
+      clusterName,
     );
   }
 
   public async listAllocations(poolId: string): Promise<PoolAllocationDto[]> {
     const pool = await findNodePoolById(this.dbClient.db, poolId);
     if (!pool) {
-      throw new ControlPlaneError("NOT_FOUND", `Node pool '${poolId}' not found.`);
+      const msg = `Node pool '${poolId}' not found.`;
+      throw new ControlPlaneError("NOT_FOUND", msg, {
+        details: [{ field: "poolId", reason: "node_pool_not_found", message: msg }],
+      });
     }
     const rows = await listPoolAllocations(this.dbClient.db, { nodePoolId: poolId });
     return rows.map(mapPoolAllocationDto);
@@ -255,13 +305,16 @@ export class NodePoolsService {
         .limit(1)
         .for("update");
       if (!pool) {
-        throw new ControlPlaneError("NOT_FOUND", `Node pool '${poolId}' not found.`);
+        const msg = `Node pool '${poolId}' not found.`;
+        throw new ControlPlaneError("NOT_FOUND", msg, {
+          details: [{ field: "poolId", reason: "node_pool_not_found", message: msg }],
+        });
       }
       if (pool.status !== "active") {
-        throw new ControlPlaneError(
-          "HOST_POLICY_DENIED",
-          `Cannot create allocation on node pool '${pool.id}' with status '${pool.status}'.`,
-        );
+        const msg = `Cannot create allocation on node pool '${pool.id}' with status '${pool.status}'.`;
+        throw new ControlPlaneError("HOST_POLICY_DENIED", msg, {
+          details: [{ field: "poolId", reason: "pool_not_active", message: msg }],
+        });
       }
 
       if (pool.isolationPolicy === "dedicated" && input.organizationId !== PLATFORM_OPS_ORG_ID) {
@@ -342,7 +395,10 @@ export class NodePoolsService {
   ): Promise<SchedulePreviewResponse> {
     const pool = await findNodePoolById(this.dbClient.db, poolId);
     if (!pool) {
-      throw new ControlPlaneError("NOT_FOUND", `Node pool '${poolId}' not found.`);
+      const msg = `Node pool '${poolId}' not found.`;
+      throw new ControlPlaneError("NOT_FOUND", msg, {
+        details: [{ field: "poolId", reason: "node_pool_not_found", message: msg }],
+      });
     }
 
     const candidates = await listPoolCandidateNodes(this.dbClient.db, poolId);
@@ -362,7 +418,10 @@ export class NodePoolsService {
       .where(eq(hosts.id, hostId))
       .limit(1);
     if (!host) {
-      throw new ControlPlaneError("NOT_FOUND", `Host '${hostId}' not found.`);
+      const msg = `Host '${hostId}' not found.`;
+      throw new ControlPlaneError("NOT_FOUND", msg, {
+        details: [{ field: "hostId", reason: "host_not_found", message: msg }],
+      });
     }
 
     const hostAgent = this.nodeRouter

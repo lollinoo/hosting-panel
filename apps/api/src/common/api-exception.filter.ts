@@ -5,6 +5,7 @@ import {
   type ExceptionFilter,
 } from "@nestjs/common";
 import {
+  APP_STACK_SECRET_VALUE_LIMITS,
   ERROR_CODES,
   ERROR_CODE_HTTP_STATUS,
   createErrorEnvelope,
@@ -67,31 +68,46 @@ export class ApiExceptionFilter implements ExceptionFilter {
       typeof (exception as { code: unknown }).code === "string" &&
       ERROR_CODE_SET.has((exception as { code: string }).code)
     ) {
-      const errWithCode = exception as { code: ErrorCode; message?: string };
+      const errWithCode = exception as { code: ErrorCode; message?: string; details?: unknown };
       code = errWithCode.code;
       message = sanitizePublicErrorMessage(errWithCode.message || `Error code: ${code}`);
+      let overridden = false;
       if (code === "UNAUTHENTICATED") {
         // Only the API raises a session refusal, as a ControlPlaneError. This one is a daemon refusing the API's own
         // signature: the caller's session is fine, so the web must not read it as "sign in again".
         const fromHostAgent = exception instanceof HostAgentIpcClientError;
         code = fromHostAgent ? "HOST_AGENT_UNAVAILABLE" : "DOCKER_ENGINE_UNAVAILABLE";
         message = fromHostAgent ? HOST_AGENT_UNAVAILABLE_MESSAGE : DOCKER_ENGINE_UNAVAILABLE_MESSAGE;
+        overridden = true;
       } else if (isIpcNonceRefusal(exception)) {
         // A daemon refused the API's own call for its nonce (a replay, or a full cache): it did nothing, and the
         // caller's idempotency key is not at fault.
         code = exception instanceof HostAgentIpcClientError ? "HOST_AGENT_UNAVAILABLE" : "DOCKER_ENGINE_UNAVAILABLE";
         message = IPC_NONCE_REFUSED_MESSAGE;
         retryable = true;
+        overridden = true;
+      }
+      if (!overridden && Array.isArray(errWithCode.details)) {
+        details = sanitizeErrorDetails(errWithCode.details);
       }
     } else if (exception instanceof ZodError) {
       code = "VALIDATION_ERROR";
       message = "Request validation failed.";
       retryable = false;
-      details = exception.issues.map((issue) => ({
-        ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
-        message: redactSensitiveString(issue.message),
-        reason: issue.code,
-      }));
+      details = exception.issues.map((issue) => {
+        const customReason = (
+          issue as { readonly params?: { readonly reason?: unknown } }
+        ).params?.reason;
+        const reason =
+          typeof customReason === "string" && customReason.trim().length > 0
+            ? redactSensitiveString(customReason.trim())
+            : issue.code;
+        return {
+          ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
+          message: redactSensitiveString(issue.message),
+          reason,
+        };
+      });
     } else if (exception instanceof HttpException) {
       const status = exception.getStatus();
       if (status === 401) {
@@ -167,6 +183,46 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
     void reply.status(statusCode).send(envelope);
   }
+}
+
+// Sanitize and validate ErrorDetail entries attached to non-ControlPlaneError coded exceptions
+// (e.g. repository validation errors or host-agent/executor IPC errors).
+function sanitizeErrorDetails(rawDetails: readonly unknown[]): ErrorDetail[] {
+  const sanitized: ErrorDetail[] = [];
+  for (const entry of rawDetails) {
+    if (entry === null || typeof entry !== "object") {
+      continue;
+    }
+    const raw = entry as {
+      readonly field?: unknown;
+      readonly message?: unknown;
+      readonly reason?: unknown;
+      readonly limit?: unknown;
+    };
+    if (typeof raw.message !== "string") {
+      continue;
+    }
+    const cleanMessage = sanitizePublicErrorMessage(raw.message).trim();
+    if (!cleanMessage) {
+      continue;
+    }
+    const cleanField =
+      typeof raw.field === "string" ? redactSensitiveString(raw.field).trim() : "";
+    const cleanReason =
+      typeof raw.reason === "string" ? redactSensitiveString(raw.reason).trim() : "";
+    const cleanLimit =
+      typeof raw.limit === "string"
+        ? APP_STACK_SECRET_VALUE_LIMITS.find((allowed) => allowed === raw.limit)
+        : undefined;
+
+    sanitized.push({
+      ...(cleanField ? { field: cleanField } : {}),
+      message: cleanMessage,
+      ...(cleanReason ? { reason: cleanReason } : {}),
+      ...(cleanLimit !== undefined ? { limit: cleanLimit } : {}),
+    });
+  }
+  return sanitized;
 }
 
 // Walk nested causes (e.g. DrizzleQueryError -> pg/PGlite error) for a matching PostgreSQL SQLSTATE.

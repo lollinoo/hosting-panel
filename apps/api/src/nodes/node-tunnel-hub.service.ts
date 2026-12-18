@@ -413,6 +413,21 @@ export class NodeTunnelHubService implements OnModuleDestroy {
     });
   }
 
+  public disconnectHost(
+    hostId: string,
+    reason: string = "Host disconnected by Control Plane",
+  ): number {
+    let disconnected = 0;
+    for (const stream of [...this.streams.values()]) {
+      if (stream.hostId === hostId && !stream.closed) {
+        this.#teardownStream(stream, reason);
+        disconnected += 1;
+      }
+    }
+    this.nonceCaches.delete(hostId);
+    return disconnected;
+  }
+
   public closeAll(): void {
     for (const stream of [...this.streams.values()]) {
       this.#teardownStream(stream, "Control Plane shutting down");

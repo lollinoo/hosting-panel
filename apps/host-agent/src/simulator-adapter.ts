@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  DecommissionWorkerIpcRequestSchema,
+  DecommissionWorkerIpcResultSchema,
   HostAgentHealthResponseSchema,
   HostFirewallStateWireSchema,
   HostJobStateWireSchema,
@@ -9,9 +11,15 @@ import {
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
+  WireguardReconcileIpcRequestSchema,
+  WireguardReconcileIpcResultSchema,
   redactSensitiveValue,
+  type DecommissionWorkerIpcRequest,
+  type DecommissionWorkerIpcResult,
   type HostAgentHealthResponse,
   type SharedReadinessReport,
+  type WireguardReconcileIpcRequest,
+  type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
 import {
   createApprovedHostMaintenanceCommand,
@@ -44,6 +52,7 @@ import {
   verifyStaticNftablesRuleset,
 } from "./nftables-baseline.js";
 import { DEFAULT_DOCKER_DATA_ROOT, buildSharedReadinessReport } from "./shared-readiness.js";
+import { buildWireguardInterfaceConfig } from "./wireguard-mesh.js";
 
 const DEFAULT_DISKS: readonly HostDisk[] = [
   { paths: ["panel_data", "docker_data", "database_data", "root"], usedBytes: "10737418240", totalBytes: "107374182400" },
@@ -74,6 +83,8 @@ interface SimulatedJob {
   due: boolean;
 }
 
+export type SimulatedDecommissionBehavior = "accept" | "unsupported" | "refuse";
+
 export interface InMemoryHostSimulatorOptions {
   /** How long a requested host job runs before it ends (default 50 ms). */
   readonly jobEndDelayMs?: number;
@@ -82,6 +93,8 @@ export interface InMemoryHostSimulatorOptions {
   readonly nftablesRulesetPath?: string;
   readonly expectedRulesetSha256?: string;
   readonly nowProvider?: () => Date;
+  readonly wireguardReconcileResult?: Partial<WireguardReconcileIpcResult>;
+  readonly decommissionBehavior?: SimulatedDecommissionBehavior;
 }
 
 export class InMemoryHostSimulatorAdapter implements HostAgentPort {
@@ -106,6 +119,12 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
   private osPackages: HostOsPackages = DEFAULT_OS_PACKAGES;
   private readonly jobs = new Map<HostJob, SimulatedJob>();
   private sharedReadinessOverride: SharedReadinessReport | null = null;
+  private lastWireguardReconcileRequest: WireguardReconcileIpcRequest | null = null;
+  private readonly wireguardReconcileHistory: WireguardReconcileIpcRequest[] = [];
+  private wireguardReconcileOverride: Partial<WireguardReconcileIpcResult> | null = null;
+  private lastDecommissionRequest: DecommissionWorkerIpcRequest | null = null;
+  private readonly decommissionHistory: DecommissionWorkerIpcRequest[] = [];
+  private decommissionBehavior: SimulatedDecommissionBehavior = "accept";
 
   public constructor(options?: InMemoryHostSimulatorOptions) {
     this.jobEndDelayMs = options?.jobEndDelayMs ?? 50;
@@ -117,6 +136,10 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
     this.expectedRulesetSha256 =
       options?.expectedRulesetSha256 ?? DEDICATED_NFTABLES_RULESET_SHA256;
     this.nowProvider = options?.nowProvider ?? (() => new Date());
+    this.wireguardReconcileOverride = options?.wireguardReconcileResult
+      ? structuredClone(options.wireguardReconcileResult)
+      : null;
+    this.decommissionBehavior = options?.decommissionBehavior ?? "accept";
   }
 
   public setSharedReadiness(report: SharedReadinessReport | null): void {
@@ -179,6 +202,34 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
 
   public getExecutedSecurityHistory(): readonly HostSecurityResult[] {
     return [...this.securityHistory];
+  }
+
+  public getLastWireguardReconcileRequest(): WireguardReconcileIpcRequest | null {
+    return this.lastWireguardReconcileRequest
+      ? structuredClone(this.lastWireguardReconcileRequest)
+      : null;
+  }
+
+  public getWireguardReconcileHistory(): readonly WireguardReconcileIpcRequest[] {
+    return this.wireguardReconcileHistory.map((item) => structuredClone(item));
+  }
+
+  public setWireguardReconcileOverride(
+    override: Partial<WireguardReconcileIpcResult> | null,
+  ): void {
+    this.wireguardReconcileOverride = override ? structuredClone(override) : null;
+  }
+
+  public getLastDecommissionRequest(): DecommissionWorkerIpcRequest | null {
+    return this.lastDecommissionRequest ? structuredClone(this.lastDecommissionRequest) : null;
+  }
+
+  public getDecommissionHistory(): readonly DecommissionWorkerIpcRequest[] {
+    return this.decommissionHistory.map((item) => structuredClone(item));
+  }
+
+  public setDecommissionBehavior(behavior: SimulatedDecommissionBehavior): void {
+    this.decommissionBehavior = behavior;
   }
 
   public async checkHealth(): Promise<HostAgentHealthResponse> {
@@ -431,6 +482,79 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
       nftablesTablePresent: false,
       dockerSocketPresent: this.defaultTelemetry.dockerEngineReachable ?? true,
       checkedAt: this.nowProvider().toISOString(),
+    });
+  }
+
+  public async reconcileWireguardMesh(
+    request: WireguardReconcileIpcRequest,
+  ): Promise<WireguardReconcileIpcResult> {
+    this.assertAvailable();
+    const parsed = WireguardReconcileIpcRequestSchema.parse(request);
+    // Validate WireGuard INI/CIDR/endpoint policy identically to the Linux adapter.
+    buildWireguardInterfaceConfig({
+      interfaceName: parsed.interfaceName,
+      addressCidr: parsed.addressCidr,
+      privateKeyPathPlaceholder: "/etc/hosting-panel/wg.key",
+      listenPort: parsed.listenPort,
+      mtu: parsed.mtu,
+      mode: "syncconf",
+      peers: parsed.peers.map((peer) => ({
+        publicKey: peer.publicKey,
+        allowedIps: peer.allowedIps,
+        endpoint: peer.endpoint ?? undefined,
+        persistentKeepalive: peer.persistentKeepalive ?? undefined,
+      })),
+    });
+
+    const recorded = structuredClone(parsed);
+    this.lastWireguardReconcileRequest = recorded;
+    this.wireguardReconcileHistory.push(recorded);
+
+    return WireguardReconcileIpcResultSchema.parse({
+      interfaceName: parsed.interfaceName,
+      applied: true,
+      peerCount: parsed.peers.length,
+      activePeerCount: parsed.peers.length,
+      status: "applied",
+      message: null,
+      ...this.wireguardReconcileOverride,
+    });
+  }
+
+  public async decommissionWorkerNode(
+    request: DecommissionWorkerIpcRequest,
+  ): Promise<DecommissionWorkerIpcResult> {
+    this.assertAvailable();
+    const parsed = DecommissionWorkerIpcRequestSchema.parse(request);
+    const recorded = structuredClone(parsed);
+    this.lastDecommissionRequest = recorded;
+    this.decommissionHistory.push(recorded);
+
+    if (this.decommissionBehavior === "refuse") {
+      throw new HostPolicyDeniedError(
+        "Refusing worker decommission on a non-worker (Control Plane) host",
+      );
+    }
+
+    if (this.decommissionBehavior === "unsupported") {
+      return DecommissionWorkerIpcResultSchema.parse({
+        hostId: parsed.hostId,
+        accepted: false,
+        scheduledUnitsStopped: [],
+        message:
+          "Worker decommission systemd unit is not installed on this host; run the manual cleanup command.",
+      });
+    }
+
+    return DecommissionWorkerIpcResultSchema.parse({
+      hostId: parsed.hostId,
+      accepted: true,
+      scheduledUnitsStopped: [
+        "hp-docker-executor.service",
+        "hp-host-agent.service",
+        "wg-quick@hp-wg0.service",
+      ],
+      message: "Scheduled asynchronous worker decommission.",
     });
   }
 

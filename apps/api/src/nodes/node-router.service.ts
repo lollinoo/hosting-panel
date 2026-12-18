@@ -19,6 +19,7 @@ import {
   AppStackWritableSizesIpcResultSchema,
   BACKUPS_RESULT_SCHEMAS,
   CertificateStatusReportWireSchema,
+  DecommissionWorkerIpcResultSchema,
   EmptyDataEnvelopeSchema,
   ErrorCodeSchema,
   ExecutorHealthResponseSchema,
@@ -46,6 +47,7 @@ import {
   TerminalOpenWireSchema,
   TerminalReadWireSchema,
   TerminalSessionsEnvelopeSchema,
+  WireguardReconcileIpcResultSchema,
   type AppStackComponentActionIpcResult,
   type AppStackComponentIpcRequest,
   type AppStackComponentsRemoveIpcRequest,
@@ -77,6 +79,8 @@ import {
   type AppStackTerminalOpenIpcRequest,
   type AppStackWritableSizesIpcResult,
   type CertificateStatusIpcRequest,
+  type DecommissionWorkerIpcRequest,
+  type DecommissionWorkerIpcResult,
   type DeployServiceIpcRequest,
   type DnsProviderApplyRequest,
   type ErrorCode,
@@ -91,6 +95,8 @@ import {
   type SiteJobIpcRequest,
   type SitePurgeIpcRequest,
   type SiteRoutesIpcRequest,
+  type WireguardReconcileIpcRequest,
+  type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
 import { eq, hosts, type DatabaseClient } from "@hosting-panel/database";
 import {
@@ -1252,6 +1258,28 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
     return this.#call(SharedReadinessReportWireSchema, "GET", "/v1/shared-readiness");
   }
 
+  public async reconcileWireguardMesh(
+    request: WireguardReconcileIpcRequest,
+  ): Promise<WireguardReconcileIpcResult> {
+    return this.#call(
+      WireguardReconcileIpcResultSchema,
+      "POST",
+      "/v1/wireguard/reconcile",
+      request,
+    );
+  }
+
+  public async decommissionWorkerNode(
+    request: DecommissionWorkerIpcRequest,
+  ): Promise<DecommissionWorkerIpcResult> {
+    return this.#call(
+      DecommissionWorkerIpcResultSchema,
+      "POST",
+      "/v1/worker/decommission",
+      request,
+    );
+  }
+
   async #call<T>(
     schema: z.ZodType<T>,
     method: "GET" | "POST",
@@ -1349,6 +1377,11 @@ export class NodeRouterService {
 
   public isTunnelConnected(hostId: string, component?: NodeTunnelComponent): boolean {
     return this.tunnelHub.isConnected(hostId, component);
+  }
+
+  public evictHost(hostId: string): void {
+    this.remoteExecutors.delete(hostId);
+    this.remoteHostAgents.delete(hostId);
   }
 
   public async getExecutorForHost(hostId: string): Promise<DockerExecutorPort> {

@@ -4,6 +4,8 @@ import {
   NODE_PROVISIONING_STEP_KEYS,
   NodeProvisioningJobDtoSchema,
   NodeSshPreflightResultDtoSchema,
+  isPublicRoutableIpv4,
+  type NodeNetworkExposure,
   type NodeProvisioningJobDto,
   type NodeProvisioningStepDto,
   type NodeProvisioningStepKey,
@@ -15,7 +17,7 @@ import {
   type StartNodeSshProvisioningRequest,
 } from "@hosting-panel/contracts";
 import {
-  and,
+  clusters,
   eq,
   hosts,
   nodeEnrollments,
@@ -573,18 +575,126 @@ export class NodeProvisioningService implements OnModuleDestroy {
     createdByUserId: string,
     fallbackOrigin?: string,
   ): Promise<NodeProvisioningJobDto> {
+    if (
+      input.publicIpv4 !== undefined &&
+      input.publicIpv4 !== null &&
+      !isPublicRoutableIpv4(input.publicIpv4)
+    ) {
+      const msg = "publicIpv4 must be a publicly routable IPv4 address.";
+      throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+        details: [
+          {
+            field: "publicIpv4",
+            reason: "public_ipv4_required",
+            message: msg,
+          },
+        ],
+      });
+    }
+    if (input.networkExposure === "nat-outbound" && input.intendedRoles.includes("edge")) {
+      const msg =
+        "A host behind NAT (outbound-only) cannot be provisioned with the public Edge role.";
+      throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+        details: [
+          {
+            field: "intendedRoles",
+            reason: "nat_node_cannot_be_public_edge",
+            message: msg,
+          },
+        ],
+      });
+    }
+    if (
+      input.networkExposure === "nat-port-forwarded" &&
+      (!input.publicIpv4 || !isPublicRoutableIpv4(input.publicIpv4))
+    ) {
+      const msg = "A publicly routable IPv4 address is required for port-forwarded NAT mode.";
+      throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+        details: [
+          {
+            field: "publicIpv4",
+            reason: "public_ipv4_required",
+            message: msg,
+          },
+        ],
+      });
+    }
+    if (input.networkExposure === "public-direct") {
+      if (input.publicIpv4 !== undefined && input.publicIpv4 !== null) {
+        if (!isPublicRoutableIpv4(input.publicIpv4)) {
+          const msg =
+            "A publicly routable IPv4 address is required when network exposure is public-direct.";
+          throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+            details: [
+              {
+                field: "publicIpv4",
+                reason: "public_ipv4_required",
+                message: msg,
+              },
+            ],
+          });
+        }
+      } else if (input.ipv4Address && !isPublicRoutableIpv4(input.ipv4Address)) {
+        const msg =
+          "A publicly routable IPv4 address is required when network exposure is public-direct.";
+        throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+          details: [
+            {
+              field: "publicIpv4",
+              reason: "public_ipv4_required",
+              message: msg,
+            },
+          ],
+        });
+      }
+    }
+
     const resolved = await resolveAndValidateSshTarget(input.ssh.host, this.dnsLookup);
+
+    const [targetCluster] = await this.dbClient.db
+      .select({
+        id: clusters.id,
+        name: clusters.name,
+        wireguardListenPort: clusters.wireguardListenPort,
+      })
+      .from(clusters)
+      .where(eq(clusters.id, input.clusterId))
+      .limit(1);
+    if (!targetCluster) {
+      const msg = `Cluster '${input.clusterId}' was not found.`;
+      throw new ControlPlaneError("NOT_FOUND", msg, {
+        details: [{ field: "clusterId", reason: "cluster_not_found", message: msg }],
+      });
+    }
+
     if (input.nodePoolId) {
       const [pool] = await this.dbClient.db
-        .select({ id: nodePools.id })
+        .select({
+          id: nodePools.id,
+          name: nodePools.name,
+          clusterId: nodePools.clusterId,
+        })
         .from(nodePools)
-        .where(and(eq(nodePools.id, input.nodePoolId), eq(nodePools.clusterId, input.clusterId)))
+        .where(eq(nodePools.id, input.nodePoolId))
         .limit(1);
       if (!pool) {
-        throw new ControlPlaneError(
-          "NOT_FOUND",
-          `Node pool '${input.nodePoolId}' was not found in cluster '${input.clusterId}'.`,
-        );
+        const msg = `Node pool '${input.nodePoolId}' was not found.`;
+        throw new ControlPlaneError("NOT_FOUND", msg, {
+          details: [{ field: "nodePoolId", reason: "node_pool_not_found", message: msg }],
+        });
+      }
+      if (pool.clusterId !== input.clusterId) {
+        const [poolCluster] = await this.dbClient.db
+          .select({ name: clusters.name })
+          .from(clusters)
+          .where(eq(clusters.id, pool.clusterId))
+          .limit(1);
+        const poolClusterName = poolCluster?.name ?? pool.clusterId;
+        const targetClusterName = targetCluster.name || targetCluster.id;
+        const msg = `Node pool '${pool.name || pool.id}' belongs to cluster '${poolClusterName}' and cannot be used for provisioning in cluster '${targetClusterName}'.`;
+        throw new ControlPlaneError("VALIDATION_ERROR", msg, {
+          details: [{ field: "nodePoolId", reason: "cluster_mismatch", message: msg }],
+        });
       }
     }
     const createdEnrollment = await this.nodesService.createEnrollment(
@@ -673,6 +783,9 @@ export class NodeProvisioningService implements OnModuleDestroy {
       roles: input.intendedRoles,
       hostname: input.hostname,
       ipv4Address: input.ipv4Address,
+      networkExposure: input.networkExposure,
+      publicIpv4: input.publicIpv4 ?? null,
+      wireguardListenPort: Number(targetCluster.wireguardListenPort),
       skipFirewall: input.skipFirewall,
       nodePoolId: input.nodePoolId ?? null,
     });
@@ -851,6 +964,9 @@ export class NodeProvisioningService implements OnModuleDestroy {
       readonly roles: readonly string[];
       readonly hostname?: string;
       readonly ipv4Address?: string;
+      readonly networkExposure?: NodeNetworkExposure;
+      readonly publicIpv4?: string | null;
+      readonly wireguardListenPort: number;
       readonly skipFirewall: boolean;
       readonly nodePoolId: string | null;
     },
@@ -924,6 +1040,8 @@ export class NodeProvisioningService implements OnModuleDestroy {
         shellSingleQuote(ctx.roles.join(",")),
         "--ssh-port",
         shellSingleQuote(String(ctx.ssh.port)),
+        "--wg-port",
+        shellSingleQuote(String(ctx.wireguardListenPort)),
       ];
       if (/^\d+\.\d+\.\d+$/.test(ctx.releaseVersion)) {
         args.push("--version", shellSingleQuote(ctx.releaseVersion));
@@ -933,6 +1051,12 @@ export class NodeProvisioningService implements OnModuleDestroy {
       }
       if (ctx.ipv4Address) {
         args.push("--ipv4", shellSingleQuote(ctx.ipv4Address));
+      }
+      if (ctx.networkExposure) {
+        args.push("--network-exposure", shellSingleQuote(ctx.networkExposure));
+      }
+      if (ctx.publicIpv4) {
+        args.push("--public-ipv4", shellSingleQuote(ctx.publicIpv4));
       }
       if (ctx.skipFirewall) {
         args.push("--skip-firewall");

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WireguardPublicKeySchema } from "./nodes.js";
 import { SharedReadinessReportSchema } from "./pools.js";
 import { CERT_CHALLENGES, CERT_PROBLEMS } from "./site-domains.js";
 import { TLS_FINGERPRINT_PATTERN, TLS_VERSION_ID_PATTERN } from "./tls-certificates.js";
@@ -502,6 +503,57 @@ export type HostAgentHealthResponse = z.infer<typeof HostAgentHealthResponseSche
 
 export const SharedReadinessReportWireSchema = SharedReadinessReportSchema;
 export type SharedReadinessReportWire = z.infer<typeof SharedReadinessReportWireSchema>;
+
+export const WireguardPeerSpecWireSchema = z
+  .object({
+    publicKey: WireguardPublicKeySchema,
+    allowedIps: z.array(z.string().min(3).max(64)).min(1),
+    endpoint: z.string().min(3).max(260).nullable().optional(),
+    persistentKeepalive: z.number().int().min(0).max(65535).nullable().optional(),
+  })
+  .strict();
+export type WireguardPeerSpecWire = z.infer<typeof WireguardPeerSpecWireSchema>;
+
+export const WireguardReconcileIpcRequestSchema = z
+  .object({
+    interfaceName: z.literal("hp-wg0").default("hp-wg0"),
+    addressCidr: z.string().min(5).max(64),
+    listenPort: z.number().int().min(1024).max(65535).default(51820),
+    mtu: z.number().int().min(1280).max(1500).default(1420),
+    peers: z.array(WireguardPeerSpecWireSchema).max(512),
+  })
+  .strict();
+export type WireguardReconcileIpcRequest = z.infer<typeof WireguardReconcileIpcRequestSchema>;
+
+export const WireguardReconcileIpcResultSchema = z
+  .object({
+    interfaceName: z.string().min(1).max(15),
+    applied: z.boolean(),
+    peerCount: z.number().int().nonnegative(),
+    activePeerCount: z.number().int().nonnegative(),
+    status: z.enum(["applied", "skipped_no_wg", "failed"]),
+    message: z.string().max(512).nullable().optional(),
+  })
+  .strict();
+export type WireguardReconcileIpcResult = z.infer<typeof WireguardReconcileIpcResultSchema>;
+
+export const DecommissionWorkerIpcRequestSchema = z
+  .object({
+    hostId: z.string().min(1).max(128),
+    reason: z.string().max(256).optional(),
+  })
+  .strict();
+export type DecommissionWorkerIpcRequest = z.infer<typeof DecommissionWorkerIpcRequestSchema>;
+
+export const DecommissionWorkerIpcResultSchema = z
+  .object({
+    hostId: z.string().min(1).max(128),
+    accepted: z.boolean(),
+    scheduledUnitsStopped: z.array(z.string()),
+    message: z.string().max(512),
+  })
+  .strict();
+export type DecommissionWorkerIpcResult = z.infer<typeof DecommissionWorkerIpcResultSchema>;
 
 export const MailRelayApplyRequestSchema = z.object({
   host: MailRelayHostSchema,

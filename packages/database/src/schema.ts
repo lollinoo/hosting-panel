@@ -63,6 +63,7 @@ import type {
   ManagedServiceKind,
   ManagedServiceStatus,
   NodeEnrollmentStatus,
+  NodeNetworkExposure,
   NodePoolStatus,
   NodeRole,
   NodeTransportMode,
@@ -110,11 +111,18 @@ export const platformInstallations = pgTable("platform_installations", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// Circular FK default_node_pool_id -> node_pools(id) ON DELETE SET NULL lives in SQL (0050),
+// matching siteTemplates.defaultVersionId and tlsCertificates.activeVersionId.
 export const clusters = pgTable("clusters", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
+  description: text("description"),
+  region: text("region"),
   wireguardCidr: text("wireguard_cidr").notNull().default("10.200.0.0/16"),
+  wireguardListenPort: integer("wireguard_listen_port").notNull().default(51820),
+  wireguardMtu: integer("wireguard_mtu").notNull().default(1420),
+  defaultNodePoolId: text("default_node_pool_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -228,8 +236,15 @@ export const hosts = pgTable(
       .notNull()
       .default(["control-plane", "edge", "worker", "data"]),
     transportMode: text("transport_mode").$type<NodeTransportMode>().notNull().default("local-uds"),
+    networkExposure: text("network_exposure")
+      .$type<NodeNetworkExposure>()
+      .notNull()
+      .default("public-direct"),
+    privateIpv4: text("private_ipv4"),
+    publicIpv4: text("public_ipv4"),
     wireguardPublicKey: text("wireguard_public_key"),
     wireguardIp: text("wireguard_ip"),
+    wireguardEndpoint: text("wireguard_endpoint"),
     ipcEd25519PublicKey: text("ipc_ed25519_public_key"),
     enrollmentStatus: text("enrollment_status")
       .$type<"pending" | "enrolled" | "revoked">()
