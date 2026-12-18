@@ -8,6 +8,7 @@ import {
   type BackupJobStatus,
   type BackupKind,
   type BackupProblem,
+  type BackupRepoKeyScope,
   type BackupsIpcRequest,
   type ErrorCode,
 } from "@hosting-panel/contracts";
@@ -30,6 +31,7 @@ import {
   renewOperationLease,
   repairLegacyBackupCopies,
   resolveDispatchTarget,
+  setSiteBackupCopyKeyMetadata,
   settleOperation,
   settleSiteBackup,
   settleSiteBackupAggregate,
@@ -52,6 +54,7 @@ import {
 } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   RECOVERY_UNCONFIRMED_TEXT,
@@ -260,11 +263,55 @@ export class SiteBackupsApplier {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(SiteSftpService) sftp?: SiteSftpService,
-    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(NodeRouterService) public readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(TenantBackupKeysService) private readonly tenantBackupKeys?: TenantBackupKeysService,
   ) {
     this.sftp = sftp ?? null;
     this.#restore = new SiteRestoreApplier(this, dbClient, dockerExecutor, config);
     this.panel = new PanelBackupApplier(this, dbClient, dockerExecutor, config);
+  }
+
+  /**
+   * @internal Resolves the transient per-tenant encryption key and repository scope for a backup copy.
+   * Returns null for legacy host-key copies (metadata columns null). Fails closed when a copy carries
+   * per-tenant key metadata and TenantBackupKeysService is unavailable.
+   */
+  public async resolveTenantKeyForCopy(
+    copy: {
+      readonly backupKeyVersion: number | null;
+      readonly backupKeyOrganizationId: string | null;
+    },
+    options?: { readonly allowDeletedOrganization?: boolean },
+  ): Promise<{ readonly backupKeyOverride: string; readonly repoKeyScope: BackupRepoKeyScope } | null> {
+    if (copy.backupKeyVersion === null || copy.backupKeyOrganizationId === null) {
+      return null;
+    }
+    if (!this.tenantBackupKeys) {
+      throw new ControlPlaneError(
+        "INTERNAL_ERROR",
+        "Backup encryption key service is unavailable.",
+        {
+          details: [
+            {
+              message: "Backup encryption key service is unavailable.",
+              reason: "key_file_missing",
+            },
+          ],
+        },
+      );
+    }
+    const rec = await this.tenantBackupKeys.resolveDecryptedTenantBackupKeyByVersion(
+      copy.backupKeyOrganizationId,
+      copy.backupKeyVersion,
+      options,
+    );
+    return {
+      backupKeyOverride: rec.backupKey,
+      repoKeyScope: {
+        organizationId: copy.backupKeyOrganizationId,
+        keyVersion: copy.backupKeyVersion,
+      },
+    };
   }
 
   /** @internal Resolves the executor that owns the given site (local fallback when no nodeRouter is wired or site is local). */
@@ -623,6 +670,7 @@ export class SiteBackupsApplier {
           copy,
           {
             siteId: site.id,
+            organizationId: site.organizationId,
             serviceInstanceId,
             siteType,
           },
@@ -688,7 +736,12 @@ export class SiteBackupsApplier {
     op: BackupOperationRef,
     backupId: string,
     copy: CopyRow,
-    job: { siteId: string; serviceInstanceId: string; siteType: NonNullable<ReturnType<typeof siteTypeKeyOf>> },
+    job: {
+      siteId: string;
+      organizationId: string;
+      serviceInstanceId: string;
+      siteType: NonNullable<ReturnType<typeof siteTypeKeyOf>>;
+    },
     busyWait: BusyWait | null,
     siteExecutor: DockerExecutorPort,
   ): Promise<CopyFailure | null> {
@@ -704,7 +757,34 @@ export class SiteBackupsApplier {
     let statusRes: BackupJobStatus;
     try {
       const jobId = copy.jobId ?? op.id;
-      const req: Extract<BackupsIpcRequest, { action: "start" }> = { action: "start", jobId, ...job, target };
+      let tenantKeyFields:
+        | { readonly backupKeyOverride: string; readonly repoKeyScope: BackupRepoKeyScope }
+        | undefined;
+      if (this.tenantBackupKeys) {
+        const keyRec = await this.tenantBackupKeys.ensureAndResolveLatestTenantBackupKey(job.organizationId);
+        // CRITICAL CRASH-RECOVERY RULE: persist copy key metadata BEFORE dispatching to the executor
+        // so crash recovery, restores, downloads, and retention always know which key encrypted this copy.
+        await setSiteBackupCopyKeyMetadata(this.dbClient.db, copy.id, {
+          keyVersion: keyRec.keyVersion,
+          organizationId: job.organizationId,
+        });
+        tenantKeyFields = {
+          backupKeyOverride: keyRec.backupKey,
+          repoKeyScope: {
+            organizationId: job.organizationId,
+            keyVersion: keyRec.keyVersion,
+          },
+        };
+      }
+      const req: Extract<BackupsIpcRequest, { action: "start" }> = {
+        action: "start",
+        jobId,
+        siteId: job.siteId,
+        serviceInstanceId: job.serviceInstanceId,
+        siteType: job.siteType,
+        target,
+        ...(tenantKeyFields ?? {}),
+      };
       const startRes =
         busyWait === null
           ? await siteExecutor.backups(req)
@@ -837,16 +917,28 @@ export class SiteBackupsApplier {
       const rowsById = new Map(rows.map((row) => [row.id, row]));
       const siteExists = Boolean(siteRow);
 
-      // Every target of the run needs its own executor job id (a repeated id answers the cached status): -forget,
-      // -forget-t2 … -forget-t9. The targets past the ninth wait for the next run.
-      const targetIds = (await listTargetsWithCopiesForSite(db, op.resourceId)).slice(0, MAX_RETENTION_TARGETS);
-      for (const [index, targetId] of targetIds.entries()) {
+      // Every forget group across targets needs its own executor job id (a repeated id answers the cached status):
+      // -forget, -forget-t2 … -forget-t9. Groups past the ninth wait for the next run.
+      let forgetIndex = 0;
+      const allocateForgetSuffix = (): string | null => {
+        if (forgetIndex >= MAX_RETENTION_TARGETS) {
+          return null;
+        }
+        forgetIndex += 1;
+        return forgetIndex === 1 ? "-forget" : `-forget-t${String(forgetIndex)}`;
+      };
+      const targetIds = await listTargetsWithCopiesForSite(db, op.resourceId);
+      for (const targetId of targetIds) {
         try {
-          await this.#retainTarget(op, targetId, index === 0 ? "-forget" : `-forget-t${String(index + 1)}`, {
+          const targetRetry = await this.#retainTarget(op, targetId, {
             retentionDays,
             siteExists,
             rowsById,
+            allocateForgetSuffix,
           });
+          if (targetRetry) {
+            retry = true;
+          }
         } catch (err) {
           if (isAmbiguousError(err)) {
             throw err;
@@ -893,13 +985,13 @@ export class SiteBackupsApplier {
   async #retainTarget(
     op: BackupOperationRef,
     targetId: string,
-    forgetSuffix: string,
     ctx: {
       retentionDays: number;
       siteExists: boolean;
       rowsById: ReadonlyMap<string, typeof siteBackups.$inferSelect>;
+      allocateForgetSuffix: () => string | null;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const db = this.dbClient.db;
     const copies = await listRetentionCopies(db, op.resourceId, targetId);
     const byCopyId = new Map(copies.map((copy) => [copy.copyId, copy]));
@@ -928,37 +1020,90 @@ export class SiteBackupsApplier {
       op.targetHostId,
     );
 
-    const batch = forget.slice(0, MAX_FORGET_BATCH);
-    const snapshotIds = batch
-      .map((row) => row.snapshotId)
-      .filter((id): id is string => typeof id === "string" && id.length > 0);
-    if (snapshotIds.length === 0) {
-      return;
+    const batch = forget
+      .slice(0, MAX_FORGET_BATCH)
+      .filter((row): row is RetentionRow & { snapshotId: string } => typeof row.snapshotId === "string" && row.snapshotId.length > 0);
+    if (batch.length === 0) {
+      return false;
     }
+
+    // Group expired copies by (backupKeyOrganizationId, backupKeyVersion) because each key scope lives in its own restic repo.
+    const groups = new Map<
+      string,
+      {
+        readonly backupKeyOrganizationId: string | null;
+        readonly backupKeyVersion: number | null;
+        readonly rows: Array<RetentionRow & { snapshotId: string }>;
+      }
+    >();
+    for (const row of batch) {
+      const copy = byCopyId.get(row.id)!;
+      const orgId = copy.backupKeyOrganizationId ?? null;
+      const keyVersion = copy.backupKeyVersion ?? null;
+      const groupKey = `${orgId ?? ""}:${String(keyVersion ?? 0)}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = {
+          backupKeyOrganizationId: orgId,
+          backupKeyVersion: keyVersion,
+          rows: [],
+        };
+        groups.set(groupKey, group);
+      }
+      group.rows.push(row);
+    }
+
     const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId);
     if (!target) {
       throw new ControlPlaneError("VALIDATION_ERROR", "not_configured");
     }
     const siteExecutor = await this.executorForSite(op.resourceId, undefined, op.targetHostId);
-    const forgetJobId = `${op.id}${forgetSuffix}`;
-    const startForget = await siteExecutor.backups({
-      action: "forget",
-      jobId: forgetJobId,
-      siteId: op.resourceId,
-      target,
-      snapshotIds,
-    });
-    const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget, undefined, siteExecutor);
-    if (forgetStatus.state !== "succeeded") {
-      throw new ControlPlaneError("INTERNAL_ERROR", "retention_forget_failed");
+
+    let needsRetry = false;
+    for (const group of groups.values()) {
+      const forgetSuffix = ctx.allocateForgetSuffix();
+      if (forgetSuffix === null) {
+        needsRetry = true;
+        break;
+      }
+      try {
+        const tenantKey = await this.resolveTenantKeyForCopy(
+          {
+            backupKeyOrganizationId: group.backupKeyOrganizationId,
+            backupKeyVersion: group.backupKeyVersion,
+          },
+          { allowDeletedOrganization: true },
+        );
+        const forgetJobId = `${op.id}${forgetSuffix}`;
+        const startForget = await siteExecutor.backups({
+          action: "forget",
+          jobId: forgetJobId,
+          siteId: op.resourceId,
+          target,
+          snapshotIds: group.rows.map((row) => row.snapshotId),
+          ...(tenantKey ?? {}),
+        });
+        const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget, undefined, siteExecutor);
+        if (forgetStatus.state !== "succeeded") {
+          throw new ControlPlaneError("INTERNAL_ERROR", "retention_forget_failed");
+        }
+        await this.#removeCopies(
+          group.rows.map((row) => row.id),
+          backupIdsOf(group.rows),
+          ctx.rowsById,
+          op.resourceId,
+          op.targetHostId,
+        );
+      } catch (err) {
+        if (isAmbiguousError(err)) {
+          throw err;
+        }
+        needsRetry = true;
+        const code = extractKnownErrorCode(err) ?? "RETENTION_ERROR";
+        this.#logger.warn(`Retention forget group skipped for ${op.id} (${code}); will retry next night`);
+      }
     }
-    await this.#removeCopies(
-      batch.map((row) => row.id),
-      backupIdsOf(batch),
-      ctx.rowsById,
-      op.resourceId,
-      op.targetHostId,
-    );
+    return needsRetry;
   }
 
   /** @internal */
@@ -983,11 +1128,18 @@ export class SiteBackupsApplier {
           .where(eq(operations.id, operationId))
           .limit(1);
         if (opRow && opRow.kind !== "panel.backups.create" && opRow.resourceType === "site") {
-          targetExecutor = await this.executorForSite(
-            opRow.resourceId,
-            { requireAvailable: false },
-            opRow.targetHostId,
-          );
+          if (opRow.targetHostId) {
+            const resolved = await this.nodeRouter.resolveHostExecutor(opRow.targetHostId, {
+              requireAvailable: false,
+            });
+            targetExecutor = resolved.isRemote ? resolved.executor : this.dockerExecutor;
+          } else {
+            targetExecutor = await this.executorForSite(
+              opRow.resourceId,
+              { requireAvailable: false },
+              opRow.targetHostId,
+            );
+          }
         } else {
           targetExecutor = this.dockerExecutor;
         }

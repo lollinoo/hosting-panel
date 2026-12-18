@@ -1,5 +1,11 @@
-import { Inject, Injectable } from "@nestjs/common";
-import { APP_AUDIT_ACTIONS, appStackScheduledBackupSkip, type AppStackBackupSkipReason } from "@hosting-panel/contracts";
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import {
+  APP_AUDIT_ACTIONS,
+  appStackScheduledBackupSkip,
+  isBackupAvailable,
+  isLocalBackupTarget,
+  type AppStackBackupSkipReason,
+} from "@hosting-panel/contracts";
 import {
   AppStackBackupRepositoryError,
   AppStackRepositoryError,
@@ -25,6 +31,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { appStackBackupsAvailable } from "./app-stack-backup-runtime.js";
 
@@ -64,12 +71,14 @@ export class AppStackNightlyBackupsService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** One pass. True when a backup was queued, so the caller wakes the worker. */
   public async run(): Promise<boolean> {
     const db = this.dbClient.db;
-    if (!appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) return false;
+    if (!isBackupAvailable(this.config.runtimeBackend)) return false;
+    if (!this.nodeRouter && !appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) return false;
     const state = await getNightlyRunState(db);
     // The sites come first: a run that is still going, or none yet, leaves the applications for a later pass.
     if (!state || state.nightlyRunStartedAt !== null || state.lastNightlyRunOn === null) return false;
@@ -104,8 +113,19 @@ export class AppStackNightlyBackupsService {
     // Each application is saved where its own destinations say (ADR-0038 K14), so they are read one application at a time.
     const targets = await resolveAppStackBackupTargets(this.dbClient.db, due.stackId);
     if (targets.length === 0) return this.#noDestination(due, runDay);
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = this.nodeRouter
+        ? await this.nodeRouter.getExecutorForAppStack(due.stackId, { requireAvailable: false })
+        : { hostId: null, isRemote: false, executor: this.executor };
+    } catch {
+      return "later";
+    }
+    if (!appStackBackupsAvailable(resolved.executor, this.config.runtimeBackend)) {
+      return "later";
+    }
     // A destination that would refuse the copy for lack of room is found out before the application is stopped for it.
-    const room = await this.#room(targets);
+    const room = await this.#room(targets, resolved);
     if (room === "busy") return "stop";
     if (room === "no_space") return this.#close(due, runDay, "no_space");
     return this.queue(due, runDay);
@@ -240,16 +260,20 @@ export class AppStackNightlyBackupsService {
    * to settle (and to say). The answers are not stored: the administrator's own test of a destination keeps its record.
    * A test already running on the executor is left to finish: the pass waits.
    */
-  async #room(targets: Targets): Promise<"ok" | "no_space" | "busy"> {
+  async #room(targets: Targets, resolved: ResolvedSiteExecutor): Promise<"ok" | "no_space" | "busy"> {
     const noSpace: boolean[] = [];
     for (const target of targets) {
       const dispatch = await resolveDispatchTarget(this.dbClient.db, this.config.secretsMasterKey, target.targetId);
-      if (dispatch === null) {
+      if (dispatch === null || (resolved.isRemote && isLocalBackupTarget(dispatch))) {
         noSpace.push(false);
         continue;
       }
       try {
-        const answer = await this.executor.backups({ action: "test", target: dispatch });
+        const answer = await resolved.executor.backups({
+          action: "test",
+          target: dispatch,
+          ...(resolved.isRemote ? { probeOnly: true } : {}),
+        });
         noSpace.push(answer.outcome === "failed" && answer.problem === "no_space");
       } catch (err) {
         if (hasCode(err, "RESOURCE_LOCKED")) return "busy";

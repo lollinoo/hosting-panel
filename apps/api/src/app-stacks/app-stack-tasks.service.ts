@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
   appStackTaskRunRefusal,
@@ -30,6 +30,7 @@ import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-templa
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { mapAppStackError } from "./app-stack-errors.js";
 import { appStackTaskDto, appStackTaskPort, appStackTaskRunDto, installedAppStackTasks } from "./app-stack-tasks.js";
@@ -66,7 +67,15 @@ export class AppStackTasksService {
     @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
+
+  async #resolveExecutor(stackId: string): Promise<ResolvedSiteExecutor> {
+    if (!this.nodeRouter) {
+      return { hostId: null, isRemote: false, executor: this.executor };
+    }
+    return this.nodeRouter.getExecutorForAppStack(stackId, { requireAvailable: false });
+  }
 
   /**
    * The tasks of the installed version, in the order of the template; none when nothing is installed. `mayControl`: the
@@ -90,7 +99,13 @@ export class AppStackTasksService {
   async #runState(stack: AppStackRow, mayControl: boolean): Promise<AppStackTaskRunState> {
     const refused = (reason: NonNullable<AppStackTaskRunState["reason"]>): AppStackTaskRunState => ({ allowed: false, reason });
     if (!mayControl) return refused("forbidden");
-    if (appStackTaskPort({ executor: this.executor, config: this.config }) === null) return refused("unavailable");
+    let resolved: ResolvedSiteExecutor;
+    try {
+      resolved = await this.#resolveExecutor(stack.id);
+    } catch {
+      return refused("unavailable");
+    }
+    if (appStackTaskPort({ executor: resolved.executor, config: this.config }) === null) return refused("unavailable");
     const reason = appStackTaskRunRefusal(stack.status, stack.appliedRevisionId, await appStackHeldForTaskRun(this.dbClient.db, stack.id));
     return reason === null ? { allowed: true, reason: null } : refused(reason);
   }
@@ -116,7 +131,20 @@ export class AppStackTasksService {
     });
     // A retry of a request that was accepted is answered as before, whatever the application runs by now.
     const replay = await this.#keyUsed(ctx);
-    if (!replay && appStackTaskPort({ executor: this.executor, config: this.config }) === null) throw tasksUnavailable();
+    if (!replay) {
+      if (this.config.runtimeBackend === "disabled") throw tasksUnavailable();
+      const resolved = await this.#resolveExecutor(stack.id);
+      if (appStackTaskPort({ executor: resolved.executor, config: this.config }) === null) {
+        if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+          throw new ControlPlaneError(
+            "NODE_TUNNEL_OFFLINE",
+            "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+            { retryable: true },
+          );
+        }
+        throw tasksUnavailable();
+      }
+    }
     const found = replay ? null : await this.#task(stack, taskKey);
     const result = await guardedApp(mapAppStackError, () =>
       db.transaction(async (tx) => {

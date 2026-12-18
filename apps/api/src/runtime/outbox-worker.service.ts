@@ -68,6 +68,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
+import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -301,9 +302,11 @@ export class OutboxWorkerService {
     @Optional() @Inject(AppStackTaskRuntime) appStackTaskRuntime?: AppStackTaskRuntime,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(TenantBackupKeysService) private readonly tenantBackupKeys?: TenantBackupKeysService,
   ) {
     this.#backupsApplier =
-      siteBackupsApplier ?? new SiteBackupsApplier(dbClient, dockerExecutor, config, undefined, nodeRouter);
+      siteBackupsApplier ??
+      new SiteBackupsApplier(dbClient, dockerExecutor, config, undefined, nodeRouter, tenantBackupKeys);
     this.#wordpressApplier = new SiteWordpressApplier(
       this.#backupsApplier,
       dbClient,
@@ -319,8 +322,21 @@ export class OutboxWorkerService {
       config,
       nodeRouter,
     );
-    this.#appStacks = appStackRuntime ?? new AppStackRuntime(dbClient, dockerExecutor, config);
-    this.#appStackTasks = appStackTaskRuntime ?? new AppStackTaskRuntime(dbClient, dockerExecutor, config);
+    this.#appStacks =
+      appStackRuntime ??
+      new AppStackRuntime(
+        dbClient,
+        dockerExecutor,
+        config,
+        undefined,
+        undefined,
+        undefined,
+        nodeRouter,
+        tenantBackupKeys,
+      );
+    this.#appStackTasks =
+      appStackTaskRuntime ??
+      new AppStackTaskRuntime(dbClient, dockerExecutor, config, undefined, nodeRouter);
   }
 
   public startBackgroundLoop(): void {

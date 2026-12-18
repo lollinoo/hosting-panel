@@ -5,17 +5,20 @@ import {
   closeAppStackTaskSlot,
   enqueueAppStackTaskRunTransactional,
   getAppStack,
+  listAppStackHostsByStackIds,
   listAppStackTaskSchedulesOfLiveStacks,
   newAppEntityId,
   noteAppStackTaskSlotRefused,
   repairAppStackTaskSchedulesAheadOfClock,
   repairOrphanedAppStackTaskRunsTransactional,
+  type AppStackHostInfo,
   type AppStackTaskScheduleRow,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -56,6 +59,7 @@ export class AppStackTaskSchedulerService {
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public startBackgroundLoop(intervalMs: number | null | undefined): void {
@@ -103,23 +107,57 @@ export class AppStackTaskSchedulerService {
     let queued = 0;
     let refused = 0;
     let skipped = 0;
-    const runnable = appStackTaskPort({ executor: this.executor, config: this.config }) !== null;
+    const dueEntries = (await listAppStackTaskSchedulesOfLiveStacks(db))
+      .map(({ schedule: row }) => ({
+        row,
+        due: appStackTaskDueSlot({
+          schedule: appStackTaskScheduleOf(row),
+          now,
+          changedAt: row.changedAt,
+          servedSlotAt: row.servedSlotAt,
+        }),
+      }))
+      .filter(
+        (entry): entry is { row: AppStackTaskScheduleRow; due: NonNullable<ReturnType<typeof appStackTaskDueSlot>> } =>
+          entry.due !== null,
+      );
+
+    const hostByStackId =
+      this.nodeRouter && dueEntries.length > 0
+        ? await listAppStackHostsByStackIds(db, dueEntries.map((entry) => entry.row.stackId))
+        : new Map<string, AppStackHostInfo>();
+    const runnableByHost = new Map<string | null, boolean>();
+    const isStackRunnable = async (stackId: string): Promise<boolean> => {
+      if (!this.nodeRouter) {
+        const cached = runnableByHost.get(null);
+        if (cached !== undefined) return cached;
+        const ok = appStackTaskPort({ executor: this.executor, config: this.config }) !== null;
+        runnableByHost.set(null, ok);
+        return ok;
+      }
+      const hostId = hostByStackId.get(stackId)?.hostId ?? null;
+      const cached = runnableByHost.get(hostId);
+      if (cached !== undefined) return cached;
+      let ok: boolean;
+      try {
+        const resolved = await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false });
+        ok = appStackTaskPort({ executor: resolved.executor, config: this.config }) !== null;
+      } catch {
+        ok = false;
+      }
+      runnableByHost.set(hostId, ok);
+      return ok;
+    };
+
     const installedOf = new Map<string, InstalledAppStackTasks | null>();
-    for (const { schedule: row } of await listAppStackTaskSchedulesOfLiveStacks(db)) {
-      const due = appStackTaskDueSlot({
-        schedule: appStackTaskScheduleOf(row),
-        now,
-        changedAt: row.changedAt,
-        servedSlotAt: row.servedSlotAt,
-      });
-      if (due === null) continue;
+    for (const { row, due } of dueEntries) {
       const slot = { stackId: row.stackId, taskKey: row.taskKey, changedAt: row.changedAt, slot: due.slot };
       try {
         if (!due.queueable) {
           if (await closeAppStackTaskSlot(db, { ...slot, skipped: true })) skipped += 1;
           continue;
         }
-        if (!runnable) continue;
+        if (!(await isStackRunnable(row.stackId))) continue;
         if (!installedOf.has(row.stackId)) installedOf.set(row.stackId, await this.#installed(row));
         const installed = installedOf.get(row.stackId) ?? null;
         if (installed === null) {

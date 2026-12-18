@@ -56,13 +56,14 @@ function canonicalJson(value: unknown): string {
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** Drops every siteType key at any depth and collects its values. */
+/** Drops every siteType key (and post-pin tenant backup key metadata) at any depth and collects siteType values. */
 function stripSiteType(value: unknown, seen: unknown[]): unknown {
   if (Array.isArray(value)) return value.map((v) => stripSiteType(v, seen));
   if (value === null || typeof value !== "object") return value;
   const out: Json = {};
   for (const [k, v] of Object.entries(value as Json)) {
     if (k === "siteType") seen.push(v);
+    else if (k === "backupKeyOverride" || k === "repoKeyScope") continue;
     else out[k] = stripSiteType(v, seen);
   }
   return out;

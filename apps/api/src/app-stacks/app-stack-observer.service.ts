@@ -32,6 +32,7 @@ import {
   isNull,
   listAppStackComponents,
   listAppStackDomains,
+  listAppStackHostsByStackIds,
   listDeletedAppStacksWithArchive,
   operations,
   or,
@@ -41,6 +42,7 @@ import {
   touchAppStackComponentWritableObservedTransactional,
   updateAppStackDomainState,
   type AppStackDomainRow,
+  type AppStackHostInfo,
   type AppStackRow,
   type DatabaseClient,
   type HostingPanelDatabase,
@@ -49,6 +51,7 @@ import { isStackExecutor, type CertificateStatusReport, type DockerExecutorPort 
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -88,6 +91,7 @@ import {
 } from "./app-stack-runtime-policy.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
+const LOCAL_CERT_BUCKET = "__local__";
 /** The deleted applications whose download archive the first pass releases; the rest follow the next start (#357). */
 const ARCHIVE_RELEASE_BATCH = 50;
 const OBSERVED_STATUSES: AppStackStatus[] = ["running", "degraded", "failed", "unknown"];
@@ -107,6 +111,7 @@ interface StackRef {
 }
 
 interface ManagedStack extends StackRef {
+  readonly hostId: string;
   readonly status: AppStackStatus;
   readonly appliedRoutesHash: string | null;
   readonly appliedAddressesHash: string | null;
@@ -149,6 +154,7 @@ export class AppStackObserverService {
     @Optional() @Inject(AppStackLinksApplier) private readonly links: AppStackLinksApplier | null = null,
     @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions | null = null,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -236,11 +242,29 @@ export class AppStackObserverService {
     if (this.#archivesReleased) return;
     try {
       const stackIds = await listDeletedAppStacksWithArchive(this.dbClient.db, ARCHIVE_RELEASE_BATCH);
+      let allAttempted = true;
       for (const stackId of stackIds) {
         if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) return;
-        await discardAppStackArchives(this.dbClient.db, this.executor, stackId);
+        let executor = this.executor;
+        if (this.nodeRouter) {
+          try {
+            const resolved = await this.nodeRouter.getExecutorForAppStack(stackId, {
+              requireAvailable: false,
+            });
+            if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+              // Remote worker is offline: leave archive unreleased so a later pass retries once reconnected.
+              allAttempted = false;
+              continue;
+            }
+            executor = resolved.executor;
+          } catch {
+            allAttempted = false;
+            continue;
+          }
+        }
+        await discardAppStackArchives(this.dbClient.db, executor, stackId);
       }
-      this.#archivesReleased = true;
+      if (allAttempted) this.#archivesReleased = true;
     } catch {
       // The archives expire by themselves; the next pass tries to list them again.
     }
@@ -270,11 +294,13 @@ export class AppStackObserverService {
       .select({
         stackId: appStacks.id,
         organizationId: appStacks.organizationId,
+        hostId: hosts.id,
         status: appStacks.status,
         appliedRevisionId: appStacks.appliedRevisionId,
         appliedRoutesHash: appStacks.appliedRoutesHash,
         appliedAddressesHash: appStacks.appliedAddressesHash,
-        ipv4: hosts.ipv4Address,
+        ipv4Address: hosts.ipv4Address,
+        publicIpv4: hosts.publicIpv4,
         hasDomains: hasDomainRows,
       })
       .from(appStacks)
@@ -287,8 +313,9 @@ export class AppStackObserverService {
           or(isNotNull(appStacks.appliedRoutesHash), hasDomainRows),
         ),
       );
-    const managed: ManagedStack[] = rows.map((r) => ({
+    const managed: ManagedStack[] = rows.map(({ ipv4Address, publicIpv4, ...r }) => ({
       ...r,
+      ipv4: publicIpv4?.trim() || ipv4Address,
       busy: (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(r.status),
     }));
 
@@ -297,34 +324,67 @@ export class AppStackObserverService {
       else await this.#checkDns(stack, now, forceDns).catch(() => undefined);
     }
 
-    let report: CertificateStatusReport | null = null;
-    const withDomains = managed.filter((s) => s.hasDomains);
-    if (withDomains.length > 0) {
-      const requestedAt = (
-        await db
-          .select({ at: appStackDomains.certRequestedAt })
-          .from(appStackDomains)
-          .where(and(inArray(appStackDomains.stackId, withDomains.map((s) => s.stackId)), eq(appStackDomains.certStatus, "requested")))
-      )
-        // An order stamped later than now (a clock that was ahead) counts as placed now: its failures are asked for from now.
-        .map((r) => (r.at ? notLaterThan(r.at, now).getTime() : undefined))
-        .filter((t): t is number => t !== undefined);
-      const failuresSince = new Date(requestedAt.length > 0 ? Math.min(...requestedAt) : now.getTime() - FAILURE_WINDOW_MS);
-      // The site reconciler owns the panel_certificate heartbeat: a failed read only skips this pass.
-      report = await this.executor.getCertificateStatus({ failuresSince: failuresSince.toISOString() }).catch(() => null);
+    // Group managed stacks by physical host (collapsing local-uds hosts into one local bucket)
+    // so ACME/certificate status is queried per host and offline remote workers are isolated cleanly.
+    const resolvedByHost = new Map<string, ResolvedSiteExecutor | null>();
+    for (const hostId of new Set(managed.map((s) => s.hostId))) {
+      if (!this.nodeRouter) {
+        resolvedByHost.set(hostId, { hostId, isRemote: false, executor: this.executor });
+      } else {
+        try {
+          resolvedByHost.set(
+            hostId,
+            await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false }),
+          );
+        } catch {
+          resolvedByHost.set(hostId, null);
+        }
+      }
+    }
+
+    const stacksByBucket = new Map<string, ManagedStack[]>();
+    const executorByBucket = new Map<string, DockerExecutorPort>();
+    for (const stack of managed) {
+      const resolved = resolvedByHost.get(stack.hostId);
+      if (!resolved) continue;
+      const bucket = resolved.isRemote ? stack.hostId : LOCAL_CERT_BUCKET;
+      const list = stacksByBucket.get(bucket);
+      if (list) list.push(stack);
+      else stacksByBucket.set(bucket, [stack]);
+      if (!executorByBucket.has(bucket)) executorByBucket.set(bucket, resolved.executor);
     }
 
     let enqueued = false;
-    for (const stack of managed) {
-      const work = async () => {
-        if (stack.hasDomains) {
-          if (report === null) return;
-          await this.#updateCertificates(stack, now, report);
-        }
-        enqueued = (await this.#refreshRoutes(stack, now, report?.acmeEnabled ?? false, optionsChanged)) || enqueued;
-      };
-      if (only) await work();
-      else await work().catch(() => undefined);
+    for (const [bucket, bucketStacks] of stacksByBucket) {
+      const executor = executorByBucket.get(bucket)!;
+      const withDomains = bucketStacks.filter((s) => s.hasDomains);
+      let report: CertificateStatusReport | null = null;
+      if (withDomains.length > 0 && (bucket === LOCAL_CERT_BUCKET || executor.isRuntimeAvailable)) {
+        const requestedAt = (
+          await db
+            .select({ at: appStackDomains.certRequestedAt })
+            .from(appStackDomains)
+            .where(and(inArray(appStackDomains.stackId, withDomains.map((s) => s.stackId)), eq(appStackDomains.certStatus, "requested")))
+        )
+          // An order stamped later than now (a clock that was ahead) counts as placed now: its failures are asked for from now.
+          .map((r) => (r.at ? notLaterThan(r.at, now).getTime() : undefined))
+          .filter((t): t is number => t !== undefined);
+        const failuresSince = new Date(requestedAt.length > 0 ? Math.min(...requestedAt) : now.getTime() - FAILURE_WINDOW_MS);
+        // The site reconciler owns the panel_certificate heartbeat: a failed read only skips this host for this pass.
+        report = await executor.getCertificateStatus({ failuresSince: failuresSince.toISOString() }).catch(() => null);
+      }
+
+      for (const stack of bucketStacks) {
+        const work = async () => {
+          if (stack.hasDomains) {
+            if (report === null) return;
+            await this.#updateCertificates(stack, now, report);
+          }
+          enqueued = (await this.#refreshRoutes(stack, now, report?.acmeEnabled ?? false, optionsChanged)) || enqueued;
+        };
+        if (only) await work();
+        else await work().catch(() => undefined);
+      }
     }
     if (enqueued) this.outboxWorker.triggerAsync();
     // Last, within what is left of the pass budget: a size read can take up to the IPC timeout on the very layers it
@@ -341,8 +401,7 @@ export class AppStackObserverService {
    * the stack moves to the back of the queue instead of starving the others.
    */
   async #observeHealth(now: Date, passStart: number): Promise<void> {
-    const port = this.executor;
-    if (!isStackExecutor(port)) return;
+    if (!this.nodeRouter && !isStackExecutor(this.executor)) return;
     const db = this.dbClient.db;
     const oldest = sql`(SELECT min(${appStackComponents.healthObservedAt}) FROM ${appStackComponents} WHERE ${appStackComponents.stackId} = ${appStacks.id})`;
     const candidates: StackRef[] = await db
@@ -351,9 +410,31 @@ export class AppStackObserverService {
       .where(observable)
       .orderBy(sql`${oldest} ASC NULLS FIRST`, asc(appStacks.id))
       .limit(APP_STACK_OBSERVE_BATCH);
+    if (candidates.length === 0) return;
+
+    const hostByStackId = this.nodeRouter
+      ? await listAppStackHostsByStackIds(db, candidates.map((s) => s.stackId))
+      : new Map<string, AppStackHostInfo>();
+    const resolvedByHost = new Map<string | null, ResolvedSiteExecutor | null>();
+    const resolveForStack = async (stackId: string): Promise<ResolvedSiteExecutor | null> => {
+      if (!this.nodeRouter) return { hostId: null, isRemote: false, executor: this.executor };
+      const hostId = hostByStackId.get(stackId)?.hostId ?? null;
+      if (resolvedByHost.has(hostId)) return resolvedByHost.get(hostId) ?? null;
+      try {
+        const resolved = await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false });
+        resolvedByHost.set(hostId, resolved);
+        return resolved;
+      } catch {
+        resolvedByHost.set(hostId, null);
+        return null;
+      }
+    };
+
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
+        const resolved = await resolveForStack(stack.stackId);
+        if (resolved !== null && !isStackExecutor(resolved.executor)) return;
         // The stored plan: this read sends the executor the ids of the stack and the commands of the health checks the
         // template version gives (readAppStackStatus below), never a plan, and only the keys and health checks of its
         // components are used, so a plan the whole rule refuses still has its health read (issue #247).
@@ -361,7 +442,16 @@ export class AppStackObserverService {
         if (plan === null) return;
         // The reading is as old as the moment its read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
-        const observed = await readAppStackStatus({ db, validation: this.validation ?? undefined }, port, stack, plan).catch(() => null);
+        // Offline/unresolvable remote worker: record unknown without probing local Docker or stalling on offline RPC,
+        // so the stack moves to the back of the queue instead of starving healthy hosts.
+        const port =
+          resolved === null || (resolved.isRemote && !resolved.executor.isRuntimeAvailable) || !isStackExecutor(resolved.executor)
+            ? null
+            : resolved.executor;
+        const observed =
+          port === null
+            ? null
+            : await readAppStackStatus({ db, validation: this.validation ?? undefined }, port, stack, plan).catch(() => null);
         await db.transaction(async (tx) => {
           // Lock the row, then look again in a second statement (a single locking select would test the old snapshot): a
           // stop, a delete or an operation that committed during the read is seen, one that comes later waits for this commit.
@@ -395,8 +485,7 @@ export class AppStackObserverService {
    * the sizes known and only moves the time, so the application goes to the back of the queue.
    */
   async #measureWritable(now: Date, passStart: number): Promise<void> {
-    const port = this.executor;
-    if (!isStackExecutor(port)) return;
+    if (!this.nodeRouter && !isStackExecutor(this.executor)) return;
     const db = this.dbClient.db;
     // The oldest time of a row that has one, as the health pass reads it: a row no measure writes (a component the applied
     // plan does not have yet) must not keep the stack due for ever, and only a stack with no time at all is never measured.
@@ -408,9 +497,31 @@ export class AppStackObserverService {
       .where(and(observable, or(hasStandardComponent, hasKeptSize), sql`(${measuredAt} IS NULL OR ${measuredAt} <= ${dueBefore.toISOString()}::timestamptz)`))
       .orderBy(sql`${measuredAt} ASC NULLS FIRST`, asc(appStacks.id))
       .limit(APP_STACK_MEASURE_BATCH);
+    if (candidates.length === 0) return;
+
+    const hostByStackId = this.nodeRouter
+      ? await listAppStackHostsByStackIds(db, candidates.map((s) => s.stackId))
+      : new Map<string, AppStackHostInfo>();
+    const resolvedByHost = new Map<string | null, ResolvedSiteExecutor | null>();
+    const resolveForStack = async (stackId: string): Promise<ResolvedSiteExecutor | null> => {
+      if (!this.nodeRouter) return { hostId: null, isRemote: false, executor: this.executor };
+      const hostId = hostByStackId.get(stackId)?.hostId ?? null;
+      if (resolvedByHost.has(hostId)) return resolvedByHost.get(hostId) ?? null;
+      try {
+        const resolved = await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false });
+        resolvedByHost.set(hostId, resolved);
+        return resolved;
+      } catch {
+        resolvedByHost.set(hostId, null);
+        return null;
+      }
+    };
+
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
+        const resolved = await resolveForStack(stack.stackId);
+        if (resolved !== null && !isStackExecutor(resolved.executor)) return;
         const plan = await this.#observedPlan(stack);
         // As old as the moment the read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
@@ -418,9 +529,10 @@ export class AppStackObserverService {
         // A plan that cannot be read is not asked about: it is tried again after the quarter hour, like a failed read. A plan
         // with no standard component has nothing to ask either: the sizes it still keeps are cleared below.
         const asked = plan !== null && standard.size > 0;
-        const answer = asked
-          ? await port.getAppStackWritableSizes({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null)
-          : null;
+        const answer =
+          !asked || resolved === null || (resolved.isRemote && !resolved.executor.isRuntimeAvailable) || !isStackExecutor(resolved.executor)
+            ? null
+            : await resolved.executor.getAppStackWritableSizes({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null);
         await db.transaction(async (tx) => {
           // The same lock and second look as the health write: a stop, a delete or an operation that committed during the
           // read is seen, and one that comes later waits for this commit.

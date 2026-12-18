@@ -235,7 +235,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(res.status, res.raw).toBe(200);
     const dto = AdminAppStackDtoSchema.parse(res.body.data);
     expect(Object.keys(res.body.data as Json).sort()).toEqual(
-      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber", "volumes"],
+      ["components", "faultDomainName", "hostHostname", "hostId", "id", "name", "nodePoolId", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber", "volumes"],
     );
     expect(dto).toMatchObject({
       id: cacheId,

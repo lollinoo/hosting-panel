@@ -1,7 +1,8 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_STACK_ID_PATTERN,
   appStackArchiveFileName,
+  isBackupAvailable,
   type AdminAppStackBackupDto,
   type AdminAppStackBackupsDto,
   type AdminAppStackDownloadAcceptedDto,
@@ -23,6 +24,7 @@ import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { AdminAppStacksService } from "./admin-app-stacks.service.js";
 import { appStackBackupsAvailable } from "./app-stack-backup-runtime.js";
@@ -52,6 +54,14 @@ function archiveGoneError(): ControlPlaneError {
   });
 }
 
+function tunnelOfflineError(): ControlPlaneError {
+  return new ControlPlaneError(
+    "NODE_TUNNEL_OFFLINE",
+    "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+    { retryable: true },
+  );
+}
+
 /** The copy an archive is read from: the one asked for, else the first good one; none is the same 404 as no backup. */
 function goodCopy(copies: readonly AppStackBackupCopyRow[], targetId: string | undefined): AppStackBackupCopyRow | null {
   const good = copies.filter((copy) => copy.status === "succeeded" && copy.snapshotId !== null);
@@ -79,12 +89,28 @@ export class AppStackDownloadsService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(AdminAppStacksService) private readonly stacks: AdminAppStacksService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
+
+  async #resolveExecutor(stackId: string): Promise<ResolvedSiteExecutor> {
+    if (!this.nodeRouter) {
+      return { hostId: null, isRemote: false, executor: this.executor };
+    }
+    return this.nodeRouter.getExecutorForAppStack(stackId, { requireAvailable: false });
+  }
 
   /** The good backups of one application, newest first, with what each one's archive is doing. */
   public async list(stackId: string): Promise<AdminAppStackBackupsDto> {
     const { stack } = await this.stacks.require(stackId);
-    const available = appStackBackupsAvailable(this.executor, this.config.runtimeBackend);
+    let available = false;
+    if (isBackupAvailable(this.config.runtimeBackend)) {
+      try {
+        const resolved = await this.#resolveExecutor(stack.id);
+        available = appStackBackupsAvailable(resolved.executor, this.config.runtimeBackend);
+      } catch {
+        available = false;
+      }
+    }
     const rows = await listAppStackDownloadableBackups(this.dbClient.db, { organizationId: stack.organizationId, stackId: stack.id });
     const nowMs = Date.now();
     return {
@@ -120,8 +146,9 @@ export class AppStackDownloadsService {
     input: PrepareAppStackDownloadInput,
     request: AppStackDownloadRequest,
   ): Promise<{ readonly organizationId: string; readonly targetId: string; readonly data: AdminAppStackDownloadAcceptedDto }> {
-    this.#requireAvailable();
+    this.#requireBackendAvailable();
     const { stack } = await this.stacks.require(stackId);
+    await this.#requireStackExecutorAvailable(stack.id);
     const { row, copy } = await this.#requireBackup(stack.organizationId, stack.id, backupId, input.targetId);
     if (archiveIsActive(row, Date.now()) && row.archiveTargetId === copy.targetId) {
       return { organizationId: stack.organizationId, targetId: copy.targetId, data: { stackId: stack.id, backupId: row.id, operationId: row.archiveOperationId! } };
@@ -155,8 +182,9 @@ export class AppStackDownloadsService {
     backupId: string,
     query: AppStackArchiveReadQuery,
   ): Promise<{ readonly organizationId: string; readonly operationId: string; readonly targetId: string; readonly data: AppStackArchiveChunkDto }> {
-    this.#requireAvailable();
+    this.#requireBackendAvailable();
     const { stack } = await this.stacks.require(stackId);
+    const executor = await this.#requireStackExecutorAvailable(stack.id);
     const row = await this.#requireGoodBackup(stack.organizationId, stack.id, backupId);
     if (row.archiveStatus === "preparing" && row.archiveOperationId !== null) throw archivePreparingError();
     const operationId = row.archiveOperationId;
@@ -174,9 +202,13 @@ export class AppStackDownloadsService {
 
     let chunk: BackupArchiveChunk;
     try {
-      chunk = await this.executor.backups({ action: "readArchive", jobId: operationId, offset: query.offset, length: query.length });
+      chunk = await executor.backups({ action: "readArchive", jobId: operationId, offset: query.offset, length: query.length });
     } catch (err) {
       const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
+      if (code === "NODE_TUNNEL_OFFLINE") {
+        // Never clear archive metadata when the remote host is temporarily unreachable.
+        throw tunnelOfflineError();
+      }
       if (code === "NOT_FOUND") {
         // The executor lost or dropped the file ahead of the row: forget it now, so the page stops offering it.
         await clearAppStackArchive(this.dbClient.db, row.id, operationId);
@@ -204,11 +236,23 @@ export class AppStackDownloadsService {
     };
   }
 
-  #requireAvailable(): void {
-    if (!appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) {
+  #requireBackendAvailable(): void {
+    if (!isBackupAvailable(this.config.runtimeBackend)) {
       const message = "Application backups are not available on this server.";
       throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
     }
+  }
+
+  async #requireStackExecutorAvailable(stackId: string): Promise<DockerExecutorPort> {
+    const resolved = await this.#resolveExecutor(stackId);
+    if (!appStackBackupsAvailable(resolved.executor, this.config.runtimeBackend)) {
+      if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+        throw tunnelOfflineError();
+      }
+      const message = "Application backups are not available on this server.";
+      throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
+    }
+    return resolved.executor;
   }
 
   /** A backup of this application that ended good: a foreign, failed or absent one is the same 404. */

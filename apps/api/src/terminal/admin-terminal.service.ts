@@ -216,8 +216,15 @@ export class AdminTerminalService {
     if (!components.some((c) => c.componentKey === componentKey)) throw notFound();
 
     // Refusals that spend no code. An executor that does not offer the call is the same 503 (ADR-0041 T8).
-    const executor = this.executor;
-    if (!executor.isRuntimeAvailable || !isAppStackTerminalExecutor(executor)) throw unavailable();
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForAppStack(stackId, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.executor };
+    const executor = resolved.executor;
+    if (!executor.isRuntimeAvailable) {
+      if (resolved.isRemote) throw tunnelOfflineError();
+      throw unavailable();
+    }
+    if (!isAppStackTerminalExecutor(executor)) throw unavailable();
     const [lock] = await db
       .select({ id: operations.id })
       .from(operations)
@@ -242,6 +249,7 @@ export class AdminTerminalService {
       componentKey,
       organizationId,
       containerName,
+      hostId: resolved.hostId,
       ipAddress: extractClientIp(req),
       userAgent: extractRawHeader(req.headers as Record<string, string | string[] | undefined>, "user-agent") ?? null,
       requestId,
@@ -359,7 +367,11 @@ export class AdminTerminalService {
     }
     const hostId =
       row.hostId ??
-      (row.siteId ? (await this.nodeRouter.resolveSiteHost(row.siteId))?.hostId ?? null : null);
+      (row.siteId
+        ? (await this.nodeRouter.resolveSiteHost(row.siteId))?.hostId ?? null
+        : row.stackId
+          ? (await this.nodeRouter.resolveAppStackHost(row.stackId))?.hostId ?? null
+          : null);
     if (!hostId) {
       return this.executor;
     }
@@ -409,13 +421,22 @@ export class AdminTerminalService {
 
     const candidateHostIds = new Set<string>();
     const siteHostCache = new Map<string, string | null>();
+    const stackHostCache = new Map<string, string | null>();
     const resolveRowHostId = async (row: AdminTerminalSessionRow): Promise<string | null> => {
       if (row.hostId) return row.hostId;
-      if (!row.siteId) return null;
-      if (siteHostCache.has(row.siteId)) return siteHostCache.get(row.siteId) ?? null;
-      const hostId = (await nodeRouter.resolveSiteHost(row.siteId))?.hostId ?? null;
-      siteHostCache.set(row.siteId, hostId);
-      return hostId;
+      if (row.siteId) {
+        if (siteHostCache.has(row.siteId)) return siteHostCache.get(row.siteId) ?? null;
+        const hostId = (await nodeRouter.resolveSiteHost(row.siteId))?.hostId ?? null;
+        siteHostCache.set(row.siteId, hostId);
+        return hostId;
+      }
+      if (row.stackId) {
+        if (stackHostCache.has(row.stackId)) return stackHostCache.get(row.stackId) ?? null;
+        const hostId = (await nodeRouter.resolveAppStackHost(row.stackId))?.hostId ?? null;
+        stackHostCache.set(row.stackId, hostId);
+        return hostId;
+      }
+      return null;
     };
 
     for (const row of initialOpen) {

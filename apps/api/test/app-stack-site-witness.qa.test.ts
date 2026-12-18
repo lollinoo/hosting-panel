@@ -78,11 +78,15 @@ function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
-/** Drops every siteType key at any depth (the pins are compared without it). */
+/** Drops every siteType key (and post-pin tenant backup key metadata) at any depth (the pins are compared without them). */
 function stripSiteType(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripSiteType);
   if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value as Json).filter(([k]) => k !== "siteType").map(([k, v]) => [k, stripSiteType(v)]));
+  return Object.fromEntries(
+    Object.entries(value as Json)
+      .filter(([k]) => k !== "siteType" && k !== "backupKeyOverride" && k !== "repoKeyScope")
+      .map(([k, v]) => [k, stripSiteType(v)]),
+  );
 }
 
 /** Random-by-design values become stable tokens numbered by first appearance; secrets keep only their key. Same rules as the pin test. */

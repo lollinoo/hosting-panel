@@ -100,8 +100,10 @@ import {
 } from "@hosting-panel/contracts";
 import {
   eq,
+  findAppStackHostInfo,
   findSiteHostInfo,
   hosts,
+  type AppStackHostInfo,
   type DatabaseClient,
   type SiteHostInfo,
 } from "@hosting-panel/database";
@@ -1483,6 +1485,21 @@ export class NodeRouterService {
     options?: { readonly requireAvailable?: boolean },
   ): Promise<ResolvedSiteExecutor> {
     const info = await this.resolveSiteHost(siteId);
+    if (!info) {
+      return { hostId: null, isRemote: false, executor: this.localDockerExecutor };
+    }
+    return this.resolveHostExecutor(info.hostId, options);
+  }
+
+  public async resolveAppStackHost(stackId: string): Promise<AppStackHostInfo | null> {
+    return findAppStackHostInfo(this.dbClient.db, stackId);
+  }
+
+  public async getExecutorForAppStack(
+    stackId: string,
+    options?: { readonly requireAvailable?: boolean },
+  ): Promise<ResolvedSiteExecutor> {
+    const info = await this.resolveAppStackHost(stackId);
     if (!info) {
       return { hostId: null, isRemote: false, executor: this.localDockerExecutor };
     }

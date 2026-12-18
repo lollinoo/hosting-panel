@@ -12,8 +12,10 @@ import {
   type DatabaseExecutor,
   type operations,
 } from "@hosting-panel/database";
+import { ControlPlaneError } from "../common/control-plane.error.js";
+import type { ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import { readAppStackStatus } from "./app-stack-health-commands.js";
-import { appStackPort, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
+import { readAppStackPlan, resolveAppStackExecutor, stackPortForExecutor, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
   appStackAggregate,
@@ -73,8 +75,35 @@ export async function recoverAppStackOperation(
     return "settled";
   }
 
-  const port = appStackPort(deps);
+  let resolved: ResolvedSiteExecutor;
+  try {
+    resolved = await resolveAppStackExecutor(deps, op.resourceId, op.targetHostId, {
+      requireAvailable: false,
+    });
+  } catch (err) {
+    await parkAppStackOperationUnknown(db, op, deployment.id);
+    const giveUp = reads?.failed(op.id, err) ?? null;
+    if (giveUp === null) return "pending";
+    const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) => writeAppStackUnconfirmed(tx, op, deployment.id));
+    return closed ? "unconfirmed" : "pending";
+  }
+
+  const port = stackPortForExecutor(resolved.executor, deps.config);
   if (!port) {
+    if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+      // Remote worker tunnel is temporarily offline: do NOT fail closed as OPERATION_INTERRUPTED.
+      // Feed NODE_TUNNEL_OFFLINE into RecoveryReadBound (honest wait -> returns "pending").
+      await parkAppStackOperationUnknown(db, op, deployment.id);
+      const offlineErr = new ControlPlaneError(
+        "NODE_TUNNEL_OFFLINE",
+        "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+        { retryable: true },
+      );
+      const giveUp = reads?.failed(op.id, offlineErr) ?? null;
+      if (giveUp === null) return "pending";
+      const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) => writeAppStackUnconfirmed(tx, op, deployment.id));
+      return closed ? "unconfirmed" : "pending";
+    }
     // Nothing can be read: fail closed so the customer can act again.
     await settleAppStackOperation(db, op, deployment.id, {
       outcome: "failed",

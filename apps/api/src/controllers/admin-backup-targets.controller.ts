@@ -1,5 +1,9 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Req } from "@nestjs/common";
-import type { AdminBackupTargetDto, BackupTargetsDto } from "@hosting-panel/contracts";
+import {
+  TestBackupTargetInputSchema,
+  type AdminBackupTargetDto,
+  type BackupTargetsDto,
+} from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AuthzContextService } from "../auth/authz-context.service.js";
@@ -50,8 +54,14 @@ export class AdminBackupTargetsController {
     @Body() raw?: unknown,
   ): Promise<{ data: BackupTargetTestResultDto }> {
     const auth = await requireServerAdmin(this.authz, req, null, TARGET);
-    EmptyBodySchema.parse(raw ?? {});
-    return { data: await this.targets.test(targetId, auth.user.id) };
+    const body = TestBackupTargetInputSchema.parse(raw ?? {});
+    return {
+      data: await this.targets.test(
+        targetId,
+        auth.user.id,
+        body.hostId !== undefined ? { hostId: body.hostId } : undefined,
+      ),
+    };
   }
 
   @Post(":targetId/initialize")

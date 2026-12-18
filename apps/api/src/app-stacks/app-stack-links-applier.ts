@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { APP_DATABASE_TEMPLATE_CATEGORY, ApprovedStackPlanSchema, type AppStackLinksIpcResult } from "@hosting-panel/contracts";
 import {
   and,
@@ -18,6 +18,7 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { isStackExecutor, type DockerExecutorPort, type StackExecutorPort } from "@hosting-panel/executor-contracts";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 
 // Brings the server to the recorded links of a database (ADR-0039): one idempotent executor call that carries the whole
@@ -56,6 +57,7 @@ export class AppStackLinksApplier {
     @Inject(DATABASE_CLIENT_TOKEN) dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {
     this.#db = dbClient.db;
   }
@@ -120,9 +122,23 @@ export class AppStackLinksApplier {
     }
   }
 
-  #port(): StackExecutorPort | null {
-    const { executor } = this;
-    return isStackExecutor(executor) && executor.isRuntimeAvailable && this.config.runtimeBackend !== "disabled" ? executor : null;
+  async #portFor(providerStackId: string): Promise<StackExecutorPort | null> {
+    if (this.config.runtimeBackend === "disabled") return null;
+    let executor = this.executor;
+    if (this.nodeRouter) {
+      try {
+        const resolved = await this.nodeRouter.getExecutorForAppStack(providerStackId, {
+          requireAvailable: false,
+        });
+        if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+          return null;
+        }
+        executor = resolved.executor;
+      } catch {
+        return null;
+      }
+    }
+    return isStackExecutor(executor) && executor.isRuntimeAvailable ? executor : null;
   }
 
   async #pass(providerStackId: string, rollout: RolloutPass | undefined): Promise<void> {
@@ -151,9 +167,13 @@ export class AppStackLinksApplier {
     if (rollout === undefined && revisionId === null) return settle([]);
     const components = rollout?.components ?? (await this.#components(provider, revisionId));
     const [only, ...others] = components ?? [];
-    const port = this.#port();
-    // No server to ask: the rows stay as they are.
-    if (port === null) return;
+    const port = await this.#portFor(providerStackId);
+    // No server to ask (or remote worker offline): keep link states as-is, but touch updated_at so
+    // listAppStackLinkProvidersDue rotates this provider to the back of the retry batch.
+    if (port === null) {
+      await settleAppStackLinks(db, { providerStackId, active: [], pending: [], removed: [] });
+      return;
+    }
     // More than one component, or a stored version that cannot be read: the server cannot be asked, and nothing on it was
     // changed. The rows keep their state and are only touched, which moves the database behind the others in the retry order.
     if (only === undefined || others.length > 0) return settleAppStackLinks(db, { providerStackId, active: [], pending: [], removed: [] });
