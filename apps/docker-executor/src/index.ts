@@ -428,10 +428,13 @@ export { SimulatedSiteDatabases } from "./simulator-databases.js";
 
 export {
   SimulatedBackups,
+  SimulatedSharedS3Store,
   type SimulatedAppStackArchiveJob,
   type SimulatedAppStackBackupJob,
   type SimulatedAppStackReadiness,
   type SimulatedBackupsOptions,
+  type SimulatedRepoState,
+  type SimulatedSnapshotMeta,
 } from "./simulator-backups.js";
 
 export {
@@ -566,6 +569,7 @@ export {
   BACKUP_TEST_BUDGET_MS,
   BACKUP_TMPFS,
   BACKUP_UPLOAD_TIMEOUT_MS,
+  backupRepoSegments,
   buildAwsSharedCredentials,
   buildBackupDumpContainerPayload,
   buildBackupForgetContainerPayload,
@@ -580,6 +584,7 @@ export {
   computeDumpNeedKb,
   parseBackupKeyFileContent,
   parseResticSummary,
+  resolveBackupRepository,
   type BackupContainerCreatePayload,
   type BackupContainerSpec,
   type BackupResticRepoKind,
