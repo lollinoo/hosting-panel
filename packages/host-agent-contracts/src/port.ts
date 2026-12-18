@@ -1,5 +1,19 @@
-import type { HostDiskPath, SharedReadinessReport } from "@hosting-panel/contracts";
-export type { SharedReadinessReport } from "@hosting-panel/contracts";
+import type {
+  DecommissionWorkerIpcRequest,
+  DecommissionWorkerIpcResult,
+  HostDiskPath,
+  SharedReadinessReport,
+  WireguardReconcileIpcRequest,
+  WireguardReconcileIpcResult,
+} from "@hosting-panel/contracts";
+export type {
+  DecommissionWorkerIpcRequest,
+  DecommissionWorkerIpcResult,
+  SharedReadinessReport,
+  WireguardPeerSpecWire,
+  WireguardReconcileIpcRequest,
+  WireguardReconcileIpcResult,
+} from "@hosting-panel/contracts";
 import type { ApprovedHostMaintenanceCommand } from "./maintenance.js";
 import type { ApprovedHostSecurityCommand } from "./security.js";
 import type {
@@ -66,4 +80,10 @@ export interface HostAgentPort {
   requestHostJob(job: HostJob): Promise<HostJobState>;
   readHostJob(job: HostJob): Promise<HostJobState>;
   getSharedReadiness?(): Promise<SharedReadinessReport>;
+  reconcileWireguardMesh?(
+    request: WireguardReconcileIpcRequest,
+  ): Promise<WireguardReconcileIpcResult>;
+  decommissionWorkerNode?(
+    request: DecommissionWorkerIpcRequest,
+  ): Promise<DecommissionWorkerIpcResult>;
 }
