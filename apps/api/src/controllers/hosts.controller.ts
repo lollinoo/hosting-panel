@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -14,12 +15,14 @@ import {
 } from "@nestjs/common";
 import {
   CreateHostAllocationInputSchema,
+  DeleteHostRequestSchema,
   HostMaintenanceInputSchema,
   HostSecurityInputSchema,
   PLATFORM_OPS_ORG_ID,
-  SharedReadinessReportSchema,
   UpdateHostModeInputSchema,
+  UpdateHostTopologyRequestSchema,
   type AsyncAcceptedEnvelope,
+  type DeleteHostResultDto,
   type HostAllocationDto,
   type HostDaemonHeartbeatDto,
   type HostDto,
@@ -27,12 +30,12 @@ import {
   type OperationDto,
   type ReadMeta,
   type RuntimeBackend,
-  type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import {
   allocateHostTransactional,
   and,
   asc,
+  clusters,
   desc,
   enqueueOperationTransactional,
   eq,
@@ -56,6 +59,7 @@ import {
 } from "@hosting-panel/host-agent-contracts";
 import { evaluateHostModeTransition } from "@hosting-panel/policy-engine";
 import type { FastifyRequest } from "fastify";
+import { z } from "zod";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { ensurePlatformOpsOrg } from "../backups/backup-scheduler.service.js";
 import {
@@ -67,6 +71,11 @@ import {
 } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
+import {
+  NodesService,
+  mapHostToDto,
+  parseSharedReadinessSnapshot,
+} from "../nodes/nodes.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -75,63 +84,31 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 
+export { mapHostToDto, parseSharedReadinessSnapshot };
+
 const HOST_OPERATION_STEPS = [
   { key: "validate_spec", label: "Validate host policy allowlist" },
   { key: "dispatch_ipc", label: "Dispatch signed command to host-agent" },
   { key: "reconcile_state", label: "Verify host posture" },
 ] as const;
 
+const DeleteHostQuerySchema = z.object({
+  cleanupRemote: z
+    .union([z.boolean(), z.enum(["true", "false", "1", "0"]), z.literal("")])
+    .optional()
+    .transform((value): boolean | undefined => {
+      if (value === undefined || value === "") {
+        return undefined;
+      }
+      return value === true || value === "true" || value === "1";
+    }),
+});
+
 function toIsoString(date: Date | string | null | undefined): string {
   if (!date) {
     return new Date().toISOString();
   }
   return date instanceof Date ? date.toISOString() : String(date);
-}
-
-export function parseSharedReadinessSnapshot(raw: unknown): SharedReadinessReport | null {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  const parsed = SharedReadinessReportSchema.safeParse(raw);
-  return parsed.success ? parsed.data : null;
-}
-
-export function mapHostToDto(
-  host: typeof hosts.$inferSelect,
-  faultDomainName: string | null = null,
-  tunnelConnected: boolean = false,
-): HostDto {
-  return {
-    id: host.id,
-    name: host.name,
-    hostname: host.hostname,
-    ipv4Address: host.ipv4Address,
-    ipv6Address: host.ipv6Address ?? null,
-    status: host.status,
-    hostingMode: host.hostingMode,
-    totalCpuMilli: host.totalCpuMilli,
-    totalMemoryBytes: host.totalMemoryBytes,
-    totalStorageBytes: host.totalStorageBytes,
-    securityReviewed: host.securityReviewed,
-    sharedApproved: host.sharedApproved,
-    metadata: (host.metadata ?? {}) as Record<string, unknown>,
-    createdAt: toIsoString(host.createdAt),
-    updatedAt: toIsoString(host.updatedAt),
-    ...(host.clusterId ? { clusterId: host.clusterId } : {}),
-    ...(host.faultDomainId ? { faultDomainId: host.faultDomainId } : {}),
-    faultDomainName,
-    nodeRoles: [...host.nodeRoles],
-    transportMode: host.transportMode,
-    wireguardIp: host.wireguardIp ?? null,
-    enrollmentStatus: host.enrollmentStatus,
-    fencingEpoch: Number(host.fencingEpoch),
-    tunnelConnected,
-    nodePoolId: host.nodePoolId ?? null,
-    sharedReadiness: parseSharedReadinessSnapshot(host.sharedReadinessSnapshot),
-    sharedReadinessCheckedAt: host.sharedReadinessCheckedAt
-      ? toIsoString(host.sharedReadinessCheckedAt)
-      : null,
-  };
 }
 
 function mapAllocationToDto(alloc: typeof hostAllocations.$inferSelect): HostAllocationDto {
@@ -211,6 +188,7 @@ export class HostsController {
     @Inject(AuthzContextService) private readonly authzService: AuthzContextService,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(NodesService) private readonly nodesService?: NodesService,
   ) {}
 
   @Get("hosts")
@@ -230,9 +208,11 @@ export class HostsController {
       .select({
         host: hosts,
         faultDomainName: faultDomains.name,
+        clusterName: clusters.name,
       })
       .from(hosts)
       .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
+      .leftJoin(clusters, eq(hosts.clusterId, clusters.id))
       .orderBy(asc(hosts.name));
 
     const dtoList = rows.map((row) =>
@@ -240,6 +220,7 @@ export class HostsController {
         row.host,
         row.faultDomainName ?? null,
         this.nodeRouter?.isTunnelConnected(row.host.id) ?? false,
+        row.clusterName ?? null,
       ),
     );
     const paginated = paginateItems(dtoList, pagination);
@@ -268,9 +249,11 @@ export class HostsController {
       .select({
         host: hosts,
         faultDomainName: faultDomains.name,
+        clusterName: clusters.name,
       })
       .from(hosts)
       .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
+      .leftJoin(clusters, eq(hosts.clusterId, clusters.id))
       .where(eq(hosts.id, hostId))
       .limit(1);
 
@@ -283,6 +266,7 @@ export class HostsController {
         row.host,
         row.faultDomainName ?? null,
         this.nodeRouter?.isTunnelConnected(row.host.id) ?? false,
+        row.clusterName ?? null,
       ),
     };
   }
@@ -381,9 +365,11 @@ export class HostsController {
       .select({
         host: hosts,
         faultDomainName: faultDomains.name,
+        clusterName: clusters.name,
       })
       .from(hosts)
       .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
+      .leftJoin(clusters, eq(hosts.clusterId, clusters.id))
       .where(eq(hosts.id, hostId))
       .limit(1);
 
@@ -445,8 +431,100 @@ export class HostsController {
         updatedHost,
         row.faultDomainName ?? null,
         this.nodeRouter?.isTunnelConnected(updatedHost.id) ?? false,
+        row.clusterName ?? null,
       ),
     };
+  }
+
+  @Patch("hosts/:hostId/topology")
+  public async updateHostTopology(
+    @Req() req: FastifyRequest,
+    @Param("hostId") hostId: string,
+    @Body() rawBody: unknown,
+  ): Promise<{ data: HostDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "host",
+      hostId,
+    );
+
+    if (!this.nodesService) {
+      throw new ControlPlaneError(
+        "NOT_SUPPORTED",
+        "Host topology management service is not available.",
+      );
+    }
+
+    const body = UpdateHostTopologyRequestSchema.parse(rawBody ?? {});
+    const updated = await this.nodesService.updateHostTopology(hostId, body);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "host.topology.update",
+      targetType: "host",
+      targetId: hostId,
+      details: {
+        clusterId: updated.clusterId ?? null,
+        faultDomainId: updated.faultDomainId ?? null,
+        nodeRoles: updated.nodeRoles ?? [],
+        networkExposure: updated.networkExposure ?? null,
+        privateIpv4: updated.privateIpv4 ?? null,
+        publicIpv4: updated.publicIpv4 ?? null,
+        wireguardEndpoint: updated.wireguardEndpoint ?? null,
+      },
+    });
+
+    return { data: updated };
+  }
+
+  @Delete("hosts/:hostId")
+  @HttpCode(HttpStatus.OK)
+  public async deleteHost(
+    @Req() req: FastifyRequest,
+    @Param("hostId") hostId: string,
+    @Query() rawQuery?: Record<string, unknown>,
+    @Body() rawBody?: unknown,
+  ): Promise<{ data: DeleteHostResultDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "host",
+      hostId,
+    );
+
+    if (!this.nodesService) {
+      throw new ControlPlaneError(
+        "NOT_SUPPORTED",
+        "Host deletion service is not available.",
+      );
+    }
+
+    const { cleanupRemote: queryCleanup } = DeleteHostQuerySchema.parse(rawQuery ?? {});
+    const parsedBody =
+      rawBody !== undefined && rawBody !== null && rawBody !== ""
+        ? DeleteHostRequestSchema.parse(rawBody)
+        : undefined;
+    const cleanupRemote = queryCleanup ?? parsedBody?.cleanupRemote ?? false;
+
+    const result = await this.nodesService.deleteHost(hostId, { cleanupRemote });
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "host.delete",
+      targetType: "host",
+      targetId: hostId,
+      details: {
+        cleanupRemote,
+        remoteCleanupAttempted: result.remoteCleanupAttempted,
+        remoteCleanupStatus: result.remoteCleanupStatus,
+        wireguardReconciled: result.wireguardReconciled,
+      },
+    });
+
+    return { data: result };
   }
 
   @Post("hosts/:hostId/maintenance")

@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -22,6 +23,8 @@ import {
   NodeTunnelComponentSchema,
   NodeTunnelRpcResponseFrameSchema,
   StartNodeSshProvisioningRequestSchema,
+  UpdateClusterRequestSchema,
+  UpdateFaultDomainRequestSchema,
   type ClusterDto,
   type CompleteNodeEnrollmentRequest,
   type CompleteNodeEnrollmentResponse,
@@ -115,11 +118,80 @@ export class NodesController {
       targetId: created.id,
       details: {
         slug: created.slug,
+        region: created.region,
         wireguardCidr: created.wireguardCidr,
+        wireguardListenPort: created.wireguardListenPort,
+        wireguardMtu: created.wireguardMtu,
       },
     });
 
     return { data: created };
+  }
+
+  @Patch("clusters/:clusterId")
+  public async updateCluster(
+    @Req() req: FastifyRequest,
+    @Param("clusterId") clusterId: string,
+    @Body() rawBody: unknown,
+  ): Promise<{ data: ClusterDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "cluster",
+      clusterId,
+    );
+
+    const body = UpdateClusterRequestSchema.parse(rawBody ?? {});
+    const updated = await this.nodesService.updateCluster(clusterId, body);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "cluster.update",
+      targetType: "cluster",
+      targetId: updated.id,
+      details: {
+        slug: updated.slug,
+        name: updated.name,
+        region: updated.region,
+        wireguardCidr: updated.wireguardCidr,
+        wireguardListenPort: updated.wireguardListenPort,
+        wireguardMtu: updated.wireguardMtu,
+        defaultNodePoolId: updated.defaultNodePoolId,
+      },
+    });
+
+    return { data: updated };
+  }
+
+  @Delete("clusters/:clusterId")
+  @HttpCode(HttpStatus.OK)
+  public async deleteCluster(
+    @Req() req: FastifyRequest,
+    @Param("clusterId") clusterId: string,
+  ): Promise<{ data: ClusterDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "cluster",
+      clusterId,
+    );
+
+    const deleted = await this.nodesService.deleteCluster(clusterId);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "cluster.delete",
+      targetType: "cluster",
+      targetId: deleted.id,
+      details: {
+        slug: deleted.slug,
+        name: deleted.name,
+      },
+    });
+
+    return { data: deleted };
   }
 
   @Get("fault-domains")
@@ -190,6 +262,70 @@ export class NodesController {
     });
 
     return { data: created };
+  }
+
+  @Patch("fault-domains/:faultDomainId")
+  public async updateFaultDomain(
+    @Req() req: FastifyRequest,
+    @Param("faultDomainId") faultDomainId: string,
+    @Body() rawBody: unknown,
+  ): Promise<{ data: FaultDomainDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "fault_domain",
+      faultDomainId,
+    );
+
+    const body = UpdateFaultDomainRequestSchema.parse(rawBody ?? {});
+    const updated = await this.nodesService.updateFaultDomain(faultDomainId, body);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "fault_domain.update",
+      targetType: "fault_domain",
+      targetId: updated.id,
+      details: {
+        clusterId: updated.clusterId,
+        slug: updated.slug,
+        name: updated.name,
+        providerLabel: updated.providerLabel,
+      },
+    });
+
+    return { data: updated };
+  }
+
+  @Delete("fault-domains/:faultDomainId")
+  @HttpCode(HttpStatus.OK)
+  public async deleteFaultDomain(
+    @Req() req: FastifyRequest,
+    @Param("faultDomainId") faultDomainId: string,
+  ): Promise<{ data: FaultDomainDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "fault_domain",
+      faultDomainId,
+    );
+
+    const deleted = await this.nodesService.deleteFaultDomain(faultDomainId);
+
+    await this.authzService.recordAudit(auth, req, {
+      action: "fault_domain.delete",
+      targetType: "fault_domain",
+      targetId: deleted.id,
+      details: {
+        clusterId: deleted.clusterId,
+        slug: deleted.slug,
+        name: deleted.name,
+      },
+    });
+
+    return { data: deleted };
   }
 
   @Get("nodes/enrollments")

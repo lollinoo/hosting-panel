@@ -1,38 +1,54 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
-  CompleteNodeEnrollmentResponseSchema,
   ClusterDtoSchema,
+  CompleteNodeEnrollmentResponseSchema,
+  DeleteHostResultDtoSchema,
   FaultDomainDtoSchema,
   NodeEnrollmentCreatedDtoSchema,
   NodeEnrollmentDtoSchema,
+  SharedReadinessReportSchema,
   type ClusterDto,
   type CompleteNodeEnrollmentRequest,
   type CompleteNodeEnrollmentResponse,
   type CreateClusterRequest,
   type CreateFaultDomainRequest,
   type CreateNodeEnrollmentRequest,
+  type DeleteHostResultDto,
   type FaultDomainDto,
+  type HostDto,
+  type HostRemoteCleanupStatus,
   type NodeEnrollmentCreatedDto,
   type NodeEnrollmentDto,
+  type SharedReadinessReport,
+  type UpdateClusterRequest,
+  type UpdateFaultDomainRequest,
+  type UpdateHostTopologyRequest,
   type VerifiedIpcContext,
 } from "@hosting-panel/contracts";
 import {
   appendAuditEvent,
-  asc,
   consumeNodeEnrollmentTransactional,
   createCluster,
   createFaultDomain,
   createNodeEnrollment,
+  deleteCluster,
+  deleteFaultDomain,
+  deleteHostTransactional,
   eq,
   hosts,
   isAuthRateLimited,
-  listClusters,
+  listClustersWithCounts,
   listFaultDomains,
   listNodeEnrollments,
+  prepareHostForDecommissionTransactional,
   recordAuthRateLimitHit,
   revokeNodeEnrollment,
+  updateCluster,
+  updateFaultDomain,
+  updateHostTopology,
   type ClusterRecord,
+  type ClusterWithCountsRecord,
   type DatabaseClient,
   type FaultDomainRecord,
   type NodeEnrollmentRecord,
@@ -41,20 +57,104 @@ import type { FastifyRequest } from "fastify";
 import {
   ControlPlaneError,
   extractClientIp,
+  sanitizePublicErrorMessage,
 } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
+import { NodeRouterService } from "./node-router.service.js";
 import { NodeTunnelHubService } from "./node-tunnel-hub.service.js";
+import {
+  WireguardReconcilerService,
+  resolveControlPlaneWireguardEndpoint,
+  type ClusterWireguardReconcileSummary,
+} from "./wireguard-reconciler.service.js";
 
 const ENROLL_RATE_LIMIT_WINDOW_MS = 60_000;
 const ENROLL_RATE_LIMIT_MAX_FAILURES = 20;
 const ENROLL_RATE_LIMIT_LOCK_MS = 60_000;
 
-function mapClusterDto(row: ClusterRecord): ClusterDto {
+export const MANUAL_WORKER_CLEANUP_COMMAND =
+  "if sudo test -x /usr/local/sbin/hp-decommission-worker; then sudo /usr/local/sbin/hp-decommission-worker; elif sudo test -f /etc/hosting-panel/worker-mode; then sudo systemctl disable --now hp-docker-executor hp-host-agent wg-quick@hp-wg0; sudo rm -f /etc/hosting-panel/node.env /etc/hosting-panel/node-ed25519.key /etc/hosting-panel/node-ed25519.pub /etc/hosting-panel/cp-ed25519.pub /etc/hosting-panel/cp-tls-ca.pem /etc/hosting-panel/wg.key /etc/hosting-panel/wg.pub /etc/hosting-panel/wireguard-hp-wg0.conf /etc/hosting-panel/worker-mode /etc/wireguard/hp-wg0.conf; else echo 'Refusing cleanup: /etc/hosting-panel/worker-mode not found (not a worker node).' >&2; exit 1; fi";
+
+function toIsoString(date: Date | string | null | undefined): string {
+  if (!date) {
+    return new Date().toISOString();
+  }
+  return date instanceof Date ? date.toISOString() : String(date);
+}
+
+export function parseSharedReadinessSnapshot(raw: unknown): SharedReadinessReport | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const parsed = SharedReadinessReportSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function mapHostToDto(
+  host: typeof hosts.$inferSelect,
+  faultDomainName: string | null = null,
+  tunnelConnected: boolean = false,
+  clusterName: string | null = null,
+): HostDto {
+  return {
+    id: host.id,
+    name: host.name,
+    hostname: host.hostname,
+    ipv4Address: host.ipv4Address,
+    ipv6Address: host.ipv6Address ?? null,
+    status: host.status,
+    hostingMode: host.hostingMode,
+    totalCpuMilli: host.totalCpuMilli,
+    totalMemoryBytes: host.totalMemoryBytes,
+    totalStorageBytes: host.totalStorageBytes,
+    securityReviewed: host.securityReviewed,
+    sharedApproved: host.sharedApproved,
+    metadata: (host.metadata ?? {}) as Record<string, unknown>,
+    createdAt: toIsoString(host.createdAt),
+    updatedAt: toIsoString(host.updatedAt),
+    ...(host.clusterId ? { clusterId: host.clusterId } : {}),
+    clusterName,
+    ...(host.faultDomainId ? { faultDomainId: host.faultDomainId } : {}),
+    faultDomainName,
+    nodeRoles: [...host.nodeRoles],
+    transportMode: host.transportMode,
+    networkExposure: host.networkExposure,
+    privateIpv4: host.privateIpv4 ?? null,
+    publicIpv4: host.publicIpv4 ?? null,
+    wireguardIp: host.wireguardIp ?? null,
+    wireguardEndpoint: host.wireguardEndpoint ?? null,
+    enrollmentStatus: host.enrollmentStatus,
+    fencingEpoch: Number(host.fencingEpoch),
+    tunnelConnected,
+    lastHeartbeatAt: host.lastHeartbeatAt ? toIsoString(host.lastHeartbeatAt) : null,
+    nodePoolId: host.nodePoolId ?? null,
+    sharedReadiness: parseSharedReadinessSnapshot(host.sharedReadinessSnapshot),
+    sharedReadinessCheckedAt: host.sharedReadinessCheckedAt
+      ? toIsoString(host.sharedReadinessCheckedAt)
+      : null,
+  };
+}
+
+function mapClusterDto(row: ClusterRecord | ClusterWithCountsRecord): ClusterDto {
+  const counts =
+    "nodeCount" in row
+      ? {
+          nodeCount: row.nodeCount,
+          poolCount: row.poolCount,
+          faultDomainCount: row.faultDomainCount,
+        }
+      : {};
   return ClusterDtoSchema.parse({
     id: row.id,
     name: row.name,
     slug: row.slug,
+    description: row.description,
+    region: row.region,
     wireguardCidr: row.wireguardCidr,
+    wireguardListenPort: row.wireguardListenPort,
+    wireguardMtu: row.wireguardMtu,
+    defaultNodePoolId: row.defaultNodePoolId,
+    ...counts,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   });
@@ -97,10 +197,14 @@ export class NodesService {
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(NodeTunnelHubService) private readonly tunnelHub: NodeTunnelHubService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional()
+    @Inject(WireguardReconcilerService)
+    private readonly wireguardReconciler?: WireguardReconcilerService,
   ) {}
 
   public async listClusters(): Promise<ClusterDto[]> {
-    const rows = await listClusters(this.dbClient.db);
+    const rows = await listClustersWithCounts(this.dbClient.db);
     return rows.map(mapClusterDto);
   }
 
@@ -108,9 +212,49 @@ export class NodesService {
     const created = await createCluster(this.dbClient.db, {
       name: input.name,
       slug: input.slug,
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.region !== undefined ? { region: input.region } : {}),
       ...(input.wireguardCidr !== undefined ? { wireguardCidr: input.wireguardCidr } : {}),
+      ...(input.wireguardListenPort !== undefined
+        ? { wireguardListenPort: input.wireguardListenPort }
+        : {}),
+      ...(input.wireguardMtu !== undefined ? { wireguardMtu: input.wireguardMtu } : {}),
     });
     return mapClusterDto(created);
+  }
+
+  public async updateCluster(
+    clusterId: string,
+    input: UpdateClusterRequest,
+  ): Promise<ClusterDto> {
+    const updated = await updateCluster(this.dbClient.db, clusterId, {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.region !== undefined ? { region: input.region } : {}),
+      ...(input.wireguardCidr !== undefined ? { wireguardCidr: input.wireguardCidr } : {}),
+      ...(input.wireguardListenPort !== undefined
+        ? { wireguardListenPort: input.wireguardListenPort }
+        : {}),
+      ...(input.wireguardMtu !== undefined ? { wireguardMtu: input.wireguardMtu } : {}),
+      ...(input.defaultNodePoolId !== undefined
+        ? { defaultNodePoolId: input.defaultNodePoolId }
+        : {}),
+    });
+
+    if (
+      input.wireguardCidr !== undefined ||
+      input.wireguardListenPort !== undefined ||
+      input.wireguardMtu !== undefined
+    ) {
+      await this.#reconcileWireguardBestEffort(clusterId, "cluster.update");
+    }
+
+    return mapClusterDto(updated);
+  }
+
+  public async deleteCluster(clusterId: string): Promise<ClusterDto> {
+    const deleted = await deleteCluster(this.dbClient.db, clusterId);
+    return mapClusterDto(deleted);
   }
 
   public async listFaultDomains(clusterId?: string): Promise<FaultDomainDto[]> {
@@ -126,6 +270,22 @@ export class NodesService {
       providerLabel: input.providerLabel,
     });
     return mapFaultDomainDto(created);
+  }
+
+  public async updateFaultDomain(
+    faultDomainId: string,
+    input: UpdateFaultDomainRequest,
+  ): Promise<FaultDomainDto> {
+    const updated = await updateFaultDomain(this.dbClient.db, faultDomainId, {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.providerLabel !== undefined ? { providerLabel: input.providerLabel } : {}),
+    });
+    return mapFaultDomainDto(updated);
+  }
+
+  public async deleteFaultDomain(faultDomainId: string): Promise<FaultDomainDto> {
+    const deleted = await deleteFaultDomain(this.dbClient.db, faultDomainId);
+    return mapFaultDomainDto(deleted);
   }
 
   public async listEnrollments(clusterId?: string): Promise<NodeEnrollmentDto[]> {
@@ -196,6 +356,12 @@ export class NodesService {
         hostname: input.hostname,
         ipv4Address: input.ipv4Address,
         ipv6Address: input.ipv6Address ?? null,
+        ...(input.networkExposure !== undefined ? { networkExposure: input.networkExposure } : {}),
+        ...(input.privateIpv4 !== undefined ? { privateIpv4: input.privateIpv4 } : {}),
+        ...(input.publicIpv4 !== undefined ? { publicIpv4: input.publicIpv4 } : {}),
+        ...(input.wireguardEndpoint !== undefined
+          ? { wireguardEndpoint: input.wireguardEndpoint }
+          : {}),
         wireguardPublicKey: input.wireguardPublicKey,
         ipcEd25519PublicKey: input.ipcEd25519PublicKey,
         totalCpuMilli: input.totalCpuMilli,
@@ -228,24 +394,20 @@ export class NodesService {
         enrollmentId: result.enrollment.id,
         clusterId: result.cluster.id,
         faultDomainId: result.faultDomain.id,
+        networkExposure: result.host.networkExposure,
         wireguardIp: result.host.wireguardIp,
         nodeRoles: result.host.nodeRoles,
       },
     });
 
     const identity = this.tunnelHub.getControlPlaneIdentity();
-    let controlPlaneWireguardEndpoint: string | null = null;
-    if (identity.wireguardPublicKey) {
-      const [cpHost] = await this.dbClient.db
-        .select({ ipv4Address: hosts.ipv4Address })
-        .from(hosts)
-        .where(eq(hosts.transportMode, "local-uds"))
-        .orderBy(asc(hosts.createdAt))
-        .limit(1);
-      if (cpHost?.ipv4Address) {
-        controlPlaneWireguardEndpoint = `${cpHost.ipv4Address}:51820`;
-      }
-    }
+    const controlPlaneWireguardEndpoint = await resolveControlPlaneWireguardEndpoint(
+      this.dbClient.db,
+      result.cluster.wireguardListenPort,
+      identity,
+    );
+
+    await this.#reconcileWireguardBestEffort(result.cluster.id, "node.enrollment.complete");
 
     return CompleteNodeEnrollmentResponseSchema.parse({
       nodeId: result.host.id,
@@ -254,11 +416,172 @@ export class NodesService {
       nodeRoles: result.host.nodeRoles,
       wireguardIp: result.host.wireguardIp!,
       wireguardCidr: result.cluster.wireguardCidr,
+      wireguardListenPort: result.cluster.wireguardListenPort,
+      wireguardMtu: result.cluster.wireguardMtu,
       controlPlaneWireguardPublicKey: identity.wireguardPublicKey,
       controlPlaneWireguardEndpoint,
       controlPlaneEd25519PublicKey: identity.publicKeyPem,
       controlPlaneKeyId: identity.keyId,
     });
+  }
+
+  public async updateHostTopology(
+    hostId: string,
+    input: UpdateHostTopologyRequest,
+  ): Promise<HostDto> {
+    const [existing] = await this.dbClient.db
+      .select({ clusterId: hosts.clusterId })
+      .from(hosts)
+      .where(eq(hosts.id, hostId))
+      .limit(1);
+    const previousClusterId = existing?.clusterId ?? null;
+
+    const updated = await updateHostTopology(this.dbClient.db, hostId, {
+      ...(input.clusterId !== undefined ? { clusterId: input.clusterId } : {}),
+      ...(input.faultDomainId !== undefined ? { faultDomainId: input.faultDomainId } : {}),
+      ...(input.nodeRoles !== undefined ? { nodeRoles: input.nodeRoles } : {}),
+      ...(input.networkExposure !== undefined ? { networkExposure: input.networkExposure } : {}),
+      ...(input.privateIpv4 !== undefined ? { privateIpv4: input.privateIpv4 } : {}),
+      ...(input.publicIpv4 !== undefined ? { publicIpv4: input.publicIpv4 } : {}),
+      ...(input.wireguardEndpoint !== undefined
+        ? { wireguardEndpoint: input.wireguardEndpoint }
+        : {}),
+    });
+
+    const affectedClusterIds = new Set<string>();
+    if (previousClusterId) {
+      affectedClusterIds.add(previousClusterId);
+    }
+    if (updated.host.clusterId) {
+      affectedClusterIds.add(updated.host.clusterId);
+    }
+    for (const clusterId of affectedClusterIds) {
+      await this.#reconcileWireguardBestEffort(clusterId, "host.topology.update");
+    }
+
+    return mapHostToDto(
+      updated.host,
+      updated.faultDomain?.name ?? null,
+      this.nodeRouter?.isTunnelConnected(updated.host.id) ?? false,
+      updated.cluster?.name ?? null,
+    );
+  }
+
+  public async deleteHost(
+    hostId: string,
+    options: { readonly cleanupRemote: boolean },
+  ): Promise<DeleteHostResultDto> {
+    await prepareHostForDecommissionTransactional(this.dbClient.db, hostId);
+
+    let remoteCleanupAttempted = false;
+    let remoteCleanupStatus: HostRemoteCleanupStatus = "not_requested";
+    let remoteCleanupMessage: string | null = null;
+
+    if (options.cleanupRemote) {
+      remoteCleanupAttempted = true;
+      const hostAgentConnected = this.nodeRouter
+        ? this.nodeRouter.isTunnelConnected(hostId, "host-agent")
+        : this.tunnelHub.isConnected(hostId, "host-agent");
+      if (!this.nodeRouter || !hostAgentConnected) {
+        remoteCleanupStatus = "skipped_offline";
+        remoteCleanupMessage =
+          "Node outbound tunnel is offline; removed from Control Plane only. Run the manual cleanup command on the server.";
+      } else {
+        try {
+          const agent = await this.nodeRouter.getHostAgentForHost(hostId);
+          if (typeof agent.decommissionWorkerNode !== "function") {
+            remoteCleanupStatus = "failed";
+            remoteCleanupMessage =
+              "Remote host-agent does not support automated decommissioning. Run the manual cleanup command on the server.";
+          } else {
+            const res = await agent.decommissionWorkerNode({
+              hostId,
+              reason: "Host deleted by administrator",
+            });
+            if (res.accepted) {
+              remoteCleanupStatus = "scheduled";
+              remoteCleanupMessage =
+                res.message || "Worker decommission scheduled on remote node.";
+            } else {
+              remoteCleanupStatus = "failed";
+              remoteCleanupMessage =
+                res.message ||
+                "Remote host-agent declined decommissioning. Run the manual cleanup command on the server.";
+            }
+          }
+        } catch (err) {
+          remoteCleanupStatus = "failed";
+          const rawMessage = err instanceof Error ? err.message : "Remote cleanup RPC failed.";
+          remoteCleanupMessage = sanitizePublicErrorMessage(rawMessage);
+        }
+      }
+    }
+
+    const deleted = await deleteHostTransactional(this.dbClient.db, hostId);
+    this.tunnelHub.disconnectHost(hostId, "Host deleted by administrator");
+    this.nodeRouter?.evictHost(hostId);
+
+    let wireguardReconciled = false;
+    if (deleted.clusterId) {
+      const wgRes = await this.#reconcileWireguardBestEffort(deleted.clusterId, "host.delete");
+      wireguardReconciled = Boolean(wgRes && wgRes.applied > 0);
+    }
+
+    return DeleteHostResultDtoSchema.parse({
+      hostId: deleted.id,
+      deleted: true,
+      remoteCleanupAttempted,
+      remoteCleanupStatus,
+      remoteCleanupMessage,
+      wireguardReconciled,
+      manualCleanupCommand: MANUAL_WORKER_CLEANUP_COMMAND,
+    });
+  }
+
+  async #reconcileWireguardBestEffort(
+    clusterId: string,
+    trigger: string,
+  ): Promise<ClusterWireguardReconcileSummary | null> {
+    if (!this.wireguardReconciler) {
+      return null;
+    }
+    try {
+      const summary = await this.wireguardReconciler.reconcileCluster(clusterId);
+      if (summary.failed > 0) {
+        console.warn(
+          JSON.stringify({
+            component: "hp-api",
+            event: "wireguard_reconcile_degraded",
+            trigger,
+            clusterId,
+            attempted: summary.attempted,
+            applied: summary.applied,
+            skipped: summary.skipped,
+            failed: summary.failed,
+            failedHosts: summary.results
+              .filter((result) => result.status === "failed")
+              .map((result) => ({
+                hostId: result.hostId,
+                message: result.message ? sanitizePublicErrorMessage(result.message) : null,
+              })),
+          }),
+        );
+      }
+      return summary;
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          component: "hp-api",
+          event: "wireguard_reconcile_degraded",
+          trigger,
+          clusterId,
+          error: sanitizePublicErrorMessage(
+            err instanceof Error ? err.message : "WireGuard reconciliation failed",
+          ),
+        }),
+      );
+      return null;
+    }
   }
 
   public async authenticateNodeTunnelRequest(

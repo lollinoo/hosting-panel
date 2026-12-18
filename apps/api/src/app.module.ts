@@ -111,6 +111,7 @@ import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
 import { NodePoolsService } from "./nodes/node-pools.service.js";
 import { NodesService } from "./nodes/nodes.service.js";
+import { WireguardReconcilerService } from "./nodes/wireguard-reconciler.service.js";
 import { AdminTerminalService } from "./terminal/admin-terminal.service.js";
 import { OutboxWorkerService } from "./runtime/outbox-worker.service.js";
 import { SiteProvisioner } from "./runtime/site-provisioner.js";
@@ -367,6 +368,7 @@ export class AppModule {
           : [NodeProvisioningService]),
         NodeTunnelHubService,
         NodeRouterService,
+        WireguardReconcilerService,
         NodesService,
         NodePoolsService,
         OidcService,
@@ -486,6 +488,7 @@ export class AppModule {
           : [NodeProvisioningService]),
         NodeTunnelHubService,
         NodeRouterService,
+        WireguardReconcilerService,
         NodesService,
         NodePoolsService,
         OidcService,

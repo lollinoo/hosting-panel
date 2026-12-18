@@ -4,11 +4,13 @@ import {
   DnsFailoverRecordDtoSchema,
   STRICT_RFC_HOSTNAME_REGEX,
   UpsertDnsFailoverRecordRequestSchema,
+  isPublicRoutableIpv4,
   type DnsFailoverHealthStatus,
   type DnsFailoverMode,
   type DnsFailoverRecordDto,
   type EdgeSlaLevel,
   type HostStatus,
+  type NodeNetworkExposure,
   type NodeTransportMode,
   type UpsertDnsFailoverRecordRequest,
 } from "@hosting-panel/contracts";
@@ -50,6 +52,9 @@ export interface EdgeFailoverCandidateNode {
   readonly id: string;
   readonly hostname: string;
   readonly ipv4Address: string;
+  readonly networkExposure?: NodeNetworkExposure;
+  readonly privateIpv4?: string | null;
+  readonly publicIpv4?: string | null;
   readonly status: HostStatus;
   readonly enrollmentStatus: "pending" | "enrolled" | "revoked";
   readonly transportMode: NodeTransportMode;
@@ -100,12 +105,33 @@ function isCanonicalIpv4(ip: string): boolean {
   return STRICT_CANONICAL_IPV4_PATTERN.test(ip) && isIPv4(ip);
 }
 
+/**
+ * Resolves the publicly routable Edge IPv4 address eligible for DNS A-record publication.
+ * Rejects `nat-outbound` nodes, RFC 1918 private ranges, CGNAT (`100.64/10`), loopback,
+ * link-local, and `nat-port-forwarded` nodes without an explicit publicly routable `publicIpv4`.
+ */
+export function resolvePublicEdgeIpv4(
+  node: Pick<EdgeFailoverCandidateNode, "ipv4Address" | "networkExposure" | "publicIpv4">,
+): string | null {
+  if (node.networkExposure === "nat-outbound") {
+    return null;
+  }
+  const explicitPublic = node.publicIpv4?.trim();
+  if (explicitPublic) {
+    return isPublicRoutableIpv4(explicitPublic) ? explicitPublic : null;
+  }
+  if (node.networkExposure === "nat-port-forwarded") {
+    return null;
+  }
+  const ip = node.ipv4Address.trim();
+  return isPublicRoutableIpv4(ip) ? ip : null;
+}
+
 function isHealthyEdgeCandidate(node: EdgeFailoverCandidateNode): boolean {
   if (node.status !== "ready" || node.enrollmentStatus !== "enrolled") {
     return false;
   }
-  const ip = node.ipv4Address.trim();
-  if (!isCanonicalIpv4(ip)) {
+  if (resolvePublicEdgeIpv4(node) === null) {
     return false;
   }
   if (node.transportMode === "remote-outbound" && node.tunnelConnected === false) {
@@ -139,7 +165,8 @@ export function evaluateEdgeFailoverPlan(input: EvaluateEdgeFailoverPlanInput): 
 
   if (input.mode === "static-single-a") {
     const primary = healthyNodes[0];
-    const activeIps = primary ? [primary.ipv4Address.trim()] : [];
+    const primaryIp = primary ? resolvePublicEdgeIpv4(primary) : null;
+    const activeIps = primaryIp ? [primaryIp] : [];
     const distinctFaultDomains = primary?.faultDomainId ? 1 : 0;
     const slaNotice =
       healthyEdgeCount === 0
@@ -157,7 +184,13 @@ export function evaluateEdgeFailoverPlan(input: EvaluateEdgeFailoverPlanInput): 
     };
   }
 
-  const activeIps = [...new Set(healthyNodes.map((n) => n.ipv4Address.trim()))].sort();
+  const activeIps = [
+    ...new Set(
+      healthyNodes
+        .map((n) => resolvePublicEdgeIpv4(n))
+        .filter((ip): ip is string => ip !== null),
+    ),
+  ].sort();
   const distinctFaultDomains = new Set(
     healthyNodes
       .map((n) => n.faultDomainId)
@@ -271,7 +304,7 @@ export function renderAuthoritativeZoneFile(input: RenderAuthoritativeZoneFileIn
       );
     }
     const ips = [...new Set(record.activeIps.map((ip) => ip.trim()))]
-      .filter(isCanonicalIpv4)
+      .filter(isPublicRoutableIpv4)
       .sort();
     if (ips.length === 0) {
       lines.push(`; ${fqdn} has no healthy Edge IPv4 addresses`);
@@ -530,20 +563,22 @@ export class EdgeDnsFailoverService {
 
     const nsHostnames: ZoneNameserverInput[] =
       nsEdges.length >= 2
-        ? nsEdges.map((edge, idx) => ({
-            hostname: `ns${String(idx + 1)}.${zoneOrigin}`,
-            ...(isCanonicalIpv4(edge.ipv4Address.trim())
-              ? { ipv4Address: edge.ipv4Address.trim() }
-              : {}),
-          }))
+        ? nsEdges.map((edge, idx) => {
+            const glueIp = resolvePublicEdgeIpv4(edge);
+            return {
+              hostname: `ns${String(idx + 1)}.${zoneOrigin}`,
+              ...(glueIp !== null ? { ipv4Address: glueIp } : {}),
+            };
+          })
         : nsEdges.length === 1
           ? [
-              {
-                hostname: `ns1.${zoneOrigin}`,
-                ...(isCanonicalIpv4(nsEdges[0]!.ipv4Address.trim())
-                  ? { ipv4Address: nsEdges[0]!.ipv4Address.trim() }
-                  : {}),
-              },
+              (() => {
+                const glueIp = resolvePublicEdgeIpv4(nsEdges[0]!);
+                return {
+                  hostname: `ns1.${zoneOrigin}`,
+                  ...(glueIp !== null ? { ipv4Address: glueIp } : {}),
+                };
+              })(),
               { hostname: `ns2.${zoneOrigin}` },
             ]
           : [
@@ -569,6 +604,9 @@ export class EdgeDnsFailoverService {
       id: node.id,
       hostname: node.hostname,
       ipv4Address: node.ipv4Address,
+      networkExposure: node.networkExposure,
+      privateIpv4: node.privateIpv4,
+      publicIpv4: node.publicIpv4,
       status: node.status,
       enrollmentStatus: node.enrollmentStatus,
       transportMode: node.transportMode,
@@ -608,7 +646,10 @@ export class EdgeDnsFailoverService {
     const activeIpSet = new Set(record.activeIps);
     const activeNodes =
       record.lastSyncedAt !== null
-        ? candidates.filter((node) => activeIpSet.has(node.ipv4Address.trim()))
+        ? candidates.filter((node) => {
+            const publicIp = resolvePublicEdgeIpv4(node);
+            return publicIp !== null && activeIpSet.has(publicIp);
+          })
         : candidates.filter(isHealthyEdgeCandidate);
     const distinctFaultDomains =
       record.lastSyncedAt !== null

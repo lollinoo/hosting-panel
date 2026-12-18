@@ -240,6 +240,7 @@ describe("every administrator route refuses a customer before it does anything",
       requestId: `rpc_${randomUUID().replace(/-/g, "")}`,
       recordId: `dfr_${randomUUID().replace(/-/g, "")}`,
       clusterId: "cluster_default",
+      faultDomainId: "fd_default",
       token: `acme_tok_${randomUUID().replace(/-/g, "")}`,
     };
   });

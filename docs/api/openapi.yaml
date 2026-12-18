@@ -1016,6 +1016,51 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Hosts]
+      operationId: deleteHost
+      summary: Remove a worker host node with safety checks and optional remote cleanup (host.security.manage)
+      parameters:
+        - $ref: "#/components/parameters/HostIdParam"
+        - in: query
+          name: cleanupRemote
+          required: false
+          description: When true, trigger best-effort remote worker decommissioning over the outbound host-agent tunnel before removing the host from the Control Plane (overrides request body cleanupRemote)
+          schema:
+            type: boolean
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteHostRequest"
+      responses:
+        "200":
+          description: Host removed from Control Plane with remote cleanup status and manual cleanup command
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DeleteHostResultDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Host is the local Control Plane host or still has active sites, app stacks, allocations, or HA workload replicas (`RESOURCE_LOCKED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
 
   /v1/hosts/{hostId}/telemetry:
     get:
@@ -1125,6 +1170,47 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: Shared mode transition gated (AC-F1-06 / AC-F2-10)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/hosts/{hostId}/topology:
+    patch:
+      tags: [Hosts]
+      operationId: updateHostTopology
+      summary: Update host cluster, fault domain, roles, and NAT/WireGuard networking profile (host.security.manage)
+      parameters:
+        - $ref: "#/components/parameters/HostIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateHostTopologyRequest"
+      responses:
+        "200":
+          description: Host topology and networking profile updated and WireGuard mesh peers reconciled
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/HostDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Target cluster WireGuard CIDR has no remaining IP addresses (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/hosts/{hostId}/maintenance:
@@ -11910,14 +11996,14 @@ paths:
   /v1/clusters:
     get:
       tags: [Nodes]
-      summary: List managed clusters
+      summary: List managed clusters with topology counts
       operationId: listClusters
       parameters:
         - $ref: "#/components/parameters/CursorQuery"
         - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Paginated cluster list
+          description: Paginated cluster list including node, pool, and fault domain counts
           content:
             application/json:
               schema:
@@ -11964,6 +12050,68 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/clusters/{clusterId}:
+    patch:
+      tags: [Nodes]
+      summary: Update cluster metadata, WireGuard parameters, or default node pool
+      operationId: updateCluster
+      parameters:
+        - $ref: "#/components/parameters/ClusterIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateClusterRequest"
+      responses:
+        "200":
+          description: Cluster updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ClusterDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: WireGuard CIDR cannot be changed while nodes have assigned WireGuard IPs (`RESOURCE_LOCKED`)
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Nodes]
+      summary: Delete an empty non-default cluster
+      operationId: deleteCluster
+      parameters:
+        - $ref: "#/components/parameters/ClusterIdParam"
+      responses:
+        "200":
+          description: Cluster deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ClusterDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Default cluster is protected or cluster still owns registered nodes or node pools (`RESOURCE_LOCKED`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/node-pools:
@@ -12233,6 +12381,65 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/fault-domains/{faultDomainId}:
+    patch:
+      tags: [Nodes]
+      summary: Update fault domain display name or provider label
+      operationId: updateFaultDomain
+      parameters:
+        - $ref: "#/components/parameters/FaultDomainIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFaultDomainRequest"
+      responses:
+        "200":
+          description: Fault domain updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/FaultDomainDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Nodes]
+      summary: Delete an empty non-default fault domain
+      operationId: deleteFaultDomain
+      parameters:
+        - $ref: "#/components/parameters/FaultDomainIdParam"
+      responses:
+        "200":
+          description: Fault domain deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/FaultDomainDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Default fault domain is protected or still has registered nodes or pending enrollments (`RESOURCE_LOCKED`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/nodes/enrollments:
@@ -13261,6 +13468,12 @@ paths:
       required: true
       schema:
         type: string
+    FaultDomainIdParam:
+      in: path
+      name: faultDomainId
+      required: true
+      schema:
+        type: string
     DnsFailoverRecordIdParam:
       in: path
       name: recordId
@@ -13964,6 +14177,9 @@ paths:
           format: date-time
         clusterId:
           type: string
+        clusterName:
+          type: string
+          nullable: true
         faultDomainId:
           type: string
         faultDomainName:
@@ -13977,9 +14193,21 @@ paths:
         transportMode:
           type: string
           enum: [local-uds, remote-outbound]
+        networkExposure:
+          $ref: "#/components/schemas/NodeNetworkExposure"
+        privateIpv4:
+          type: string
+          nullable: true
+        publicIpv4:
+          type: string
+          nullable: true
         wireguardIp:
           type: string
           nullable: true
+        wireguardEndpoint:
+          type: string
+          nullable: true
+          description: "Publicly routable WireGuard UDP endpoint formatted as <host>:<port> or [<ipv6>]:<port> (for example 203.0.113.10:51820 or [2001:db8::1]:51820)"
         enrollmentStatus:
           type: string
           enum: [pending, enrolled, revoked]
@@ -13987,6 +14215,10 @@ paths:
           type: integer
         tunnelConnected:
           type: boolean
+        lastHeartbeatAt:
+          type: string
+          format: date-time
+          nullable: true
         nodePoolId:
           type: string
           nullable: true
@@ -13999,6 +14231,10 @@ paths:
           format: date-time
           nullable: true
 
+    NodeNetworkExposure:
+      type: string
+      enum: [public-direct, nat-outbound, nat-port-forwarded]
+
     UpdateHostModeInput:
       type: object
       required: [hostingMode]
@@ -14008,6 +14244,79 @@ paths:
           enum: [dedicated, shared]
         reason:
           type: string
+
+    UpdateHostTopologyRequest:
+      type: object
+      minProperties: 1
+      properties:
+        clusterId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        faultDomainId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        nodeRoles:
+          type: array
+          minItems: 1
+          maxItems: 4
+          uniqueItems: true
+          items:
+            type: string
+            enum: [control-plane, edge, worker, data]
+        networkExposure:
+          $ref: "#/components/schemas/NodeNetworkExposure"
+        privateIpv4:
+          type: string
+          nullable: true
+        publicIpv4:
+          type: string
+          nullable: true
+        wireguardEndpoint:
+          type: string
+          nullable: true
+          description: "Publicly routable WireGuard UDP endpoint formatted as <host>:<port> or [<ipv6>]:<port> (for example 203.0.113.10:51820 or [2001:db8::1]:51820)"
+
+    DeleteHostRequest:
+      type: object
+      properties:
+        cleanupRemote:
+          type: boolean
+          default: false
+
+    HostRemoteCleanupStatus:
+      type: string
+      enum: [not_requested, scheduled, skipped_offline, failed]
+
+    DeleteHostResultDto:
+      type: object
+      required:
+        - hostId
+        - deleted
+        - remoteCleanupAttempted
+        - remoteCleanupStatus
+        - remoteCleanupMessage
+        - wireguardReconciled
+        - manualCleanupCommand
+      properties:
+        hostId:
+          type: string
+        deleted:
+          type: boolean
+          enum: [true]
+        remoteCleanupAttempted:
+          type: boolean
+        remoteCleanupStatus:
+          $ref: "#/components/schemas/HostRemoteCleanupStatus"
+        remoteCleanupMessage:
+          type: string
+          nullable: true
+        wireguardReconciled:
+          type: boolean
+        manualCleanupCommand:
+          type: string
+          minLength: 1
 
     HostMaintenanceInput:
       type: object
@@ -21789,10 +22098,44 @@ paths:
           type: string
         name:
           type: string
+          minLength: 1
+          maxLength: 120
         slug:
           type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+          nullable: true
+        region:
+          type: string
+          maxLength: 120
+          nullable: true
         wireguardCidr:
           type: string
+        wireguardListenPort:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+          default: 51820
+        wireguardMtu:
+          type: integer
+          minimum: 1280
+          maximum: 1500
+          default: 1420
+        defaultNodePoolId:
+          type: string
+          nullable: true
+        nodeCount:
+          type: integer
+          minimum: 0
+        poolCount:
+          type: integer
+          minimum: 0
+        faultDomainCount:
+          type: integer
+          minimum: 0
         createdAt:
           type: string
           format: date-time
@@ -21806,10 +22149,59 @@ paths:
       properties:
         name:
           type: string
+          minLength: 1
+          maxLength: 120
         slug:
           type: string
+          pattern: "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"
+        description:
+          type: string
+          maxLength: 500
+          nullable: true
+        region:
+          type: string
+          maxLength: 120
+          nullable: true
         wireguardCidr:
           type: string
+        wireguardListenPort:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+        wireguardMtu:
+          type: integer
+          minimum: 1280
+          maximum: 1500
+
+    UpdateClusterRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+          nullable: true
+        region:
+          type: string
+          maxLength: 120
+          nullable: true
+        wireguardCidr:
+          type: string
+        wireguardListenPort:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+        wireguardMtu:
+          type: integer
+          minimum: 1280
+          maximum: 1500
+        defaultNodePoolId:
+          type: string
+          nullable: true
 
     FaultDomainDto:
       type: object
@@ -21841,6 +22233,19 @@ paths:
           type: string
         providerLabel:
           type: string
+
+    UpdateFaultDomainRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        providerLabel:
+          type: string
+          minLength: 1
+          maxLength: 64
 
     NodeEnrollmentDto:
       type: object
@@ -21918,6 +22323,18 @@ paths:
         ipv6Address:
           type: string
           nullable: true
+        networkExposure:
+          $ref: "#/components/schemas/NodeNetworkExposure"
+        privateIpv4:
+          type: string
+          nullable: true
+        publicIpv4:
+          type: string
+          nullable: true
+        wireguardEndpoint:
+          type: string
+          nullable: true
+          description: "Publicly routable WireGuard UDP endpoint formatted as <host>:<port> or [<ipv6>]:<port> (for example 203.0.113.10:51820 or [2001:db8::1]:51820)"
         wireguardPublicKey:
           type: string
         ipcEd25519PublicKey:
@@ -21931,7 +22348,18 @@ paths:
 
     CompleteNodeEnrollmentResponse:
       type: object
-      required: [nodeId, clusterId, faultDomainId, nodeRoles, wireguardIp, wireguardCidr, controlPlaneWireguardPublicKey, controlPlaneEd25519PublicKey, controlPlaneKeyId]
+      required:
+        - nodeId
+        - clusterId
+        - faultDomainId
+        - nodeRoles
+        - wireguardIp
+        - wireguardCidr
+        - wireguardListenPort
+        - wireguardMtu
+        - controlPlaneWireguardPublicKey
+        - controlPlaneEd25519PublicKey
+        - controlPlaneKeyId
       properties:
         nodeId:
           type: string
@@ -21948,9 +22376,23 @@ paths:
           type: string
         wireguardCidr:
           type: string
+        wireguardListenPort:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+          default: 51820
+        wireguardMtu:
+          type: integer
+          minimum: 1280
+          maximum: 1500
+          default: 1420
         controlPlaneWireguardPublicKey:
           type: string
           nullable: true
+        controlPlaneWireguardEndpoint:
+          type: string
+          nullable: true
+          description: "Publicly routable WireGuard UDP endpoint formatted as <host>:<port> or [<ipv6>]:<port> (for example 203.0.113.10:51820 or [2001:db8::1]:51820)"
         controlPlaneEd25519PublicKey:
           type: string
         controlPlaneKeyId:
