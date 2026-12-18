@@ -17,7 +17,7 @@ export type ReadClass =
   | { kind: "refused"; status: number; body: unknown }
   | { kind: "retry" };
 
-export type ReadLoopEnd = { reason: TerminalEndReason | "lost" } | { status: number; body: unknown };
+export type ReadLoopEnd = { reason: TerminalEndReason | "lost"; code?: string } | { status: number; body: unknown };
 
 /** What the page does with one answer of the read route. */
 export function classifyRead(status: number, body: unknown): ReadClass {
@@ -73,8 +73,18 @@ export function terminalErrorText(m: Messages, status: number, body: unknown, ki
     return TERMINAL_REFUSALS.find((r) => r === reason) ? e[reason as (typeof TERMINAL_REFUSALS)[number]] : e.generic;
   }
   if (code === "PERMISSION_DENIED") return m.errors.PERMISSION_DENIED;
+  if (code === "NODE_TUNNEL_OFFLINE") return m.errors.NODE_TUNNEL_OFFLINE;
   const known = CODES.find((c) => c === code);
   return known ? e[known] : e.generic;
+}
+
+/** The fixed sentence for a refused terminal write; surfaces NODE_TUNNEL_OFFLINE before generic 5xx write failure. */
+export function writeErrorText(m: Messages, status: number, body: unknown, kind: TerminalKind = "site"): string {
+  const errCode = (body as { error?: { code?: unknown } } | null)?.error?.code;
+  if (errCode === "NODE_TUNNEL_OFFLINE") return terminalErrorText(m, status, body, kind);
+  if (status === 0 || status >= 500) return m.admin.terminal.writeFailed;
+  if (status === 400) return m.admin.terminal.tooLong;
+  return terminalErrorText(m, status, body, kind);
 }
 
 export const endText = (m: Messages, reason: TerminalEndReason | "lost", kind: TerminalKind = "site"): string =>
@@ -96,6 +106,7 @@ export async function runReadLoop(o: {
   const now = o.now ?? Date.now;
   let cursor = 0;
   let failures = 0;
+  let lastFailureCode: string | null = null;
   let lastAnswer = now();
   while (!o.signal.aborted) {
     let status = 0;
@@ -124,6 +135,7 @@ export async function runReadLoop(o: {
     const c = classifyRead(status, body);
     if (c.kind === "read") {
       failures = 0;
+      lastFailureCode = null;
       lastAnswer = now();
       cursor = c.read.cursor;
       o.onRead(c.read);
@@ -133,7 +145,14 @@ export async function runReadLoop(o: {
     }
     if (c.kind === "ended") return { reason: c.reason };
     if (c.kind === "refused") return { status: c.status, body: c.body };
-    if (isLost(lastAnswer, now())) return { reason: "lost" };
+    const failureCode = (body as { error?: { code?: unknown } } | null)?.error?.code;
+    if (typeof failureCode === "string") lastFailureCode = failureCode;
+    else if (status > 0) lastFailureCode = null;
+    if (isLost(lastAnswer, now())) {
+      return lastFailureCode === "NODE_TUNNEL_OFFLINE"
+        ? { reason: "lost", code: "NODE_TUNNEL_OFFLINE" }
+        : { reason: "lost" };
+    }
     o.onRetry();
     await sleep(readRetryDelay(++failures));
   }

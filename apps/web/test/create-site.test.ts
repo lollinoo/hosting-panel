@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { en } from "@/i18n/en";
@@ -41,7 +41,9 @@ import { POST as createSite } from "@/app/api/bff/orgs/[orgId]/managed-sites/rou
 import { POST as siteAction } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/actions/route";
 import { NewSite, createErrorView, isLimitFull } from "@/components/customer/new-site";
 import { SiteForm, buildParameterValues } from "@/components/customer/site-form";
+import { SiteWizard, type SiteWizardSubmitResult } from "@/components/customer/site-wizard";
 import NewSitePage from "@/app/(customer)/sites/new/page";
+import { els, mountWithHooks } from "./hook-runtime";
 
 // What the form sends: the BFF checks the body with the API's schema before it forwards it (#259).
 const newSiteBody = {
@@ -292,6 +294,30 @@ describe("createErrorView", () => {
       expect(createErrorView(m, "NOT_FOUND", [], false)).toEqual({ error: m.errors.NOT_FOUND, fieldErrors: {}, refresh: false });
       expect(createErrorView(m, "NOT_FOUND", [])).toEqual({ error: m.errors.NOT_FOUND, fieldErrors: {}, refresh: false });
       expect(createErrorView(m, "PERMISSION_DENIED", [], true).error).toBe(m.errors.PERMISSION_DENIED);
+    }
+  });
+
+  it("does not misclassify placement NOT_FOUND as siteTypeUnavailable and maps NODE_TUNNEL_OFFLINE clearly", () => {
+    for (const [, m] of locales) {
+      for (const details of [
+        [{ field: "hostId", reason: "host_not_found" }],
+        [{ field: "nodePoolId", reason: "node_pool_not_found" }],
+        [{ field: "hostId" }],
+        [{ field: "nodePoolId" }],
+        [{ reason: "host_not_found" }],
+        [{ reason: "node_pool_not_found" }],
+      ]) {
+        const result = createErrorView(m, "NOT_FOUND", details, true);
+        expect(result).toEqual({ error: m.errors.NOT_FOUND, fieldErrors: {}, refresh: false });
+        expect(result.error).not.toBe(m.site.create.siteTypeUnavailable);
+      }
+
+      for (const sent of [true, false]) {
+        const offline = createErrorView(m, "NODE_TUNNEL_OFFLINE", [{ field: "hostId", reason: "node_tunnel_offline" }], sent);
+        expect(offline).toEqual({ error: m.errors.NODE_TUNNEL_OFFLINE, fieldErrors: {}, refresh: false });
+        expect(offline.error).not.toBe(m.site.create.invalid);
+        expect(offline.error).not.toBe(m.errors.generic);
+      }
     }
   });
 
@@ -753,6 +779,62 @@ describe("the form says what the server accepts (#336)", () => {
         adminEmail: m.site.create.fieldInvalid,
         adminPassword: m.site.create.fieldInvalid,
       });
+    }
+  });
+});
+
+describe("NewSite 503 NODE_TUNNEL_OFFLINE handling", () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("treats 503 NODE_TUNNEL_OFFLINE as a known pre-dispatch error, rotates idempotency key, and uses customer-safe copy", async () => {
+    for (const [, m] of locales) {
+      fetchMock.mockReset();
+      expect(m.errors.NODE_TUNNEL_OFFLINE).not.toMatch(/outbound tunnel|tunnel outbound/i);
+      const mount = mountWithHooks(
+        NewSite,
+        { orgId: "org-1", csrfToken: "csrf-1", siteTypes: [wordpress], limit: null },
+        m,
+      );
+      const submit = els(mount.tree).find((e) => e.type === SiteWizard)!.props.onSubmit as (
+        body: typeof newSiteBody & { phpVersion: string },
+      ) => Promise<SiteWizardSubmitResult>;
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "NODE_TUNNEL_OFFLINE", message: "Worker disconnected" } }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const firstRes = await submit({ ...newSiteBody, phpVersion: "8.4" });
+      expect(firstRes).toEqual({
+        ok: false,
+        error: m.errors.NODE_TUNNEL_OFFLINE,
+        fieldErrors: {},
+        unknown: false,
+      });
+      const firstKey = ((fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>)["Idempotency-Key"];
+
+      // Retry uses a fresh idempotency key; generic 503 still returns unknown=true and keeps the key.
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "boom" } }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const secondRes = await submit({ ...newSiteBody, phpVersion: "8.4" });
+      expect(secondRes).toEqual({
+        ok: false,
+        error: m.apps.wizard.createUnknown,
+        fieldErrors: {},
+        unknown: true,
+      });
+      const secondKey = ((fetchMock.mock.calls[1]![1] as RequestInit).headers as Record<string, string>)["Idempotency-Key"];
+      expect(secondKey).not.toBe(firstKey);
     }
   });
 });

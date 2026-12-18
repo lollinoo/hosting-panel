@@ -5,7 +5,7 @@ import { AppTerminalSessionDtoSchema, TerminalSessionDtoSchema, type TerminalSes
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { emptyText, feed, lineText, type TerminalRun, type TerminalStyle, type TerminalText } from "@/lib/terminal-text";
-import { endText, inputFits, keyToInput, runReadLoop, terminalErrorText } from "@/lib/terminal-session";
+import { endText, inputFits, keyToInput, runReadLoop, terminalErrorText, writeErrorText } from "@/lib/terminal-session";
 
 // The classes of a run come from these fixed lists and nowhere else: a class is never built from what the shell printed
 // (DESIGN.md "Terminal"). They are written out in full so that Tailwind finds each one in the source.
@@ -236,7 +236,13 @@ export function TerminalConsole({ siteId, component, csrfToken, subject }: Termi
     // The server may still hold a session the page counts as lost: give it up there too.
     if ("reason" in ended && ended.reason === "lost") void leave();
     live.current = null;
-    end("reason" in ended ? endText(m, ended.reason, kind) : terminalErrorText(m, ended.status, ended.body, kind));
+    end(
+      "reason" in ended
+        ? ended.reason === "lost" && ended.code === "NODE_TUNNEL_OFFLINE"
+          ? m.errors.NODE_TUNNEL_OFFLINE
+          : endText(m, ended.reason, kind)
+        : terminalErrorText(m, ended.status, ended.body, kind),
+    );
   }
 
   // Writes go one after another so Ctrl-C never overtakes the line before it.
@@ -257,7 +263,7 @@ export function TerminalConsole({ siteId, component, csrfToken, subject }: Termi
         setLine((cur) => (cur === "" ? sentLine : cur));
         setCaret(null);
       }
-      setInputError(!res || res.status >= 500 ? t.writeFailed : res.status === 400 ? t.tooLong : terminalErrorText(m, res.status, body, kind));
+      setInputError(writeErrorText(m, res?.status ?? 0, body, kind));
     });
   }
 

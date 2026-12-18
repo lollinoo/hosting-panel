@@ -5,6 +5,7 @@ import { SiteBackups } from "@/components/customer/site-backups";
 import { LoadError } from "@/components/shared/load-error";
 import { FeatureOff } from "@/components/shared/page-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorState } from "@/components/ui/states";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
@@ -72,6 +73,9 @@ export async function SiteBackupsPage({
           </AlertDescription>
         </Alert>
       );
+    }
+    if (backupsRes.code === "NODE_TUNNEL_OFFLINE") {
+      return <ErrorState title={m.shell.loadErrorTitle} body={errorMessage(m, "NODE_TUNNEL_OFFLINE")} />;
     }
     return <LoadError m={m} />;
   }

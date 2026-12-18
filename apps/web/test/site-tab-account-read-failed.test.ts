@@ -38,6 +38,7 @@ import SiteOverviewPage from "@/app/(customer)/sites/[siteId]/page";
 import SiteWordpressPage from "@/app/(customer)/sites/[siteId]/wordpress/page";
 import SiteWordpressImportPage from "@/app/(customer)/sites/[siteId]/wordpress/import/page";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
+import { fetchServerAdminSite } from "@/lib/server-api";
 
 const ORG = "org_1";
 const ME = {
@@ -99,7 +100,7 @@ describe("a site tab when the account read fails", () => {
   for (const [name, tab] of [...Object.entries(NOT_FOUND_TABS), ...Object.entries(EMPTY_TABS)]) {
     it(`the ${name} tab shows the load error, not the not-found page`, async () => {
       state.me = "failed";
-      const html = render(await tab());
+      const html = render(await tab()).replaceAll("&#x27;", "'");
       expect(html).toContain(en.shell.loadErrorBody);
       expect(html).toContain('role="alert"');
       expect(notFound).not.toHaveBeenCalled();
@@ -141,7 +142,7 @@ describe("a site tab when the account read works but the site read itself fails"
     for (const [name, tab] of Object.entries(EMPTY_TABS)) {
       it(`the ${name} tab shows the load error, not an empty page or the not-found page, when the site read ${why}`, async () => {
         state.site = site;
-        const html = render(await tab());
+        const html = render(await tab()).replaceAll("&#x27;", "'");
         expect(html).toContain(en.shell.loadErrorBody);
         expect(html).toContain('role="alert"');
         expect(notFound).not.toHaveBeenCalled();
@@ -171,5 +172,48 @@ describe("getSite", () => {
     state.site = "missing";
     const ctx = await getCustomerContext();
     expect(await getSite(ctx.orgId, "site_1")).toMatchObject({ ok: false, outcome: "notFound" });
+  });
+});
+
+describe("server-rendered site tabs surface 503 NODE_TUNNEL_OFFLINE and fetchServerAdminSite fetches one site", () => {
+  const TUNNEL_OFFLINE_TABS: Record<string, () => Promise<unknown>> = {
+    database: () => SiteDatabasePage({ params }),
+    sftp: () => SiteSftpPage({ params }),
+    wordpress: () => SiteWordpressPage({ params }),
+    "wordpress import": () => SiteWordpressImportPage({ params }),
+    backups: () => SiteBackupsPage({ params, searchParams: Promise.resolve({}) }),
+  };
+
+  for (const [name, tab] of Object.entries(TUNNEL_OFFLINE_TABS)) {
+    it(`the ${name} tab surfaces NODE_TUNNEL_OFFLINE instead of generic loadErrorBody`, async () => {
+      fetchUpstream.mockImplementation(async (path: string) => {
+        if (path === "v1/me") return answer(ME);
+        if (path === `v1/organizations/${ORG}/sites/site_1`) return answer(SITE);
+        return refused(503, "NODE_TUNNEL_OFFLINE");
+      });
+      const html = render(await tab()).replaceAll("&#x27;", "'");
+      expect(html).toContain('role="alert"');
+      expect(html).toContain(en.shell.loadErrorTitle);
+      expect(html).toContain(en.errors.NODE_TUNNEL_OFFLINE);
+      expect(html).not.toContain(en.shell.loadErrorBody);
+      expect(notFound).not.toHaveBeenCalled();
+    });
+  }
+
+  it("fetchServerAdminSite queries v1/admin/sites/:siteId and rejects invalid path segments", async () => {
+    fetchUpstream.mockImplementation(async (path: string) => {
+      if (path === "v1/admin/sites/site_1") {
+        return answer({ id: "site_1", hostId: "host_2", hostHostname: "worker-02.example.test" });
+      }
+      return refused(404, "NOT_FOUND");
+    });
+
+    const found = await fetchServerAdminSite("site_1");
+    expect(found).toMatchObject({ id: "site_1", hostId: "host_2", hostHostname: "worker-02.example.test" });
+    expect(fetchUpstream).toHaveBeenCalledWith("v1/admin/sites/site_1", { accessToken: "tok" });
+
+    fetchUpstream.mockClear();
+    expect(await fetchServerAdminSite("../etc/passwd")).toBeNull();
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 });

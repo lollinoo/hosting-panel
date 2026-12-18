@@ -5,7 +5,7 @@ import type { CustomerAppTemplateDto } from "@hosting-panel/contracts";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import type { Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 
 const fetchUpstream = vi.fn();
 const getServerSession = vi.fn();
@@ -211,5 +211,87 @@ describe("Admin unified catalog and template wizard pages", () => {
     expect(out).toContain("Acme (owner@acme.test)");
     expect(out).toContain('id="site-adminPassword-suggest"');
     expect(out).toContain('href="/admin/sites/new"');
+    expect(out).not.toContain('id="create-placement"');
+  });
+
+  it("renders placement selector on /admin/sites/new/wordpress when >= 2 worker hosts exist and hides it on single-node", async () => {
+    const now = "2026-12-01T10:00:00.000Z";
+    const cpHost = {
+      id: "host_cp",
+      name: "Control Plane",
+      hostname: "cp-01.example.test",
+      ipv4Address: "203.0.113.10",
+      status: "ready",
+      hostingMode: "dedicated",
+      totalCpuMilli: 4000,
+      totalMemoryBytes: "8589934592",
+      totalStorageBytes: "107374182400",
+      securityReviewed: true,
+      sharedApproved: false,
+      metadata: {},
+      createdAt: now,
+      updatedAt: now,
+      nodeRoles: ["control-plane", "worker"],
+      transportMode: "local-uds",
+      enrollmentStatus: "enrolled",
+      tunnelConnected: true,
+    };
+    const remoteWorker = {
+      ...cpHost,
+      id: "host_w2",
+      name: "Worker Milan",
+      hostname: "worker-mi-02.example.test",
+      nodeRoles: ["worker"],
+      transportMode: "remote-outbound",
+      tunnelConnected: false,
+    };
+    const pool = {
+      id: "pool_eu",
+      clusterId: "cluster_1",
+      name: "EU Dedicated",
+      slug: "eu-dedicated",
+      isolationPolicy: "dedicated",
+      dedicatedOrganizationId: null,
+      allowCustomCompose: true,
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const mockWithHosts = (hostsPayload: unknown[]) => {
+      fetchUpstream.mockImplementation(async (path: string) => {
+        if (path === "v1/admin/sites") return { ok: true, status: 200, data: { data: { sites: [], customers, certificateAlerts: [] } } };
+        if (path === "v1/admin/site-templates/catalog") {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              data: {
+                siteTypes: [{ id: "stpl_wp", name: "WordPress", description: null, module: "wordpress", phpVersions: ["8.3", "8.4"], defaultPhpVersion: "8.4", parameters: [] }],
+              },
+            },
+          };
+        }
+        if (path === "v1/hosts") return { ok: true, status: 200, data: { data: hostsPayload } };
+        if (path === "v1/node-pools") return { ok: true, status: 200, data: { data: [pool] } };
+        return { ok: false, status: 404, error: { code: "NOT_FOUND" } };
+      });
+    };
+
+    mockWithHosts([cpHost]);
+    const singleOut = html(await AdminNewWordPressPage({ searchParams: Promise.resolve({ type: "stpl_wp" }) }));
+    expect(singleOut).not.toContain('id="create-placement"');
+
+    mockWithHosts([cpHost, remoteWorker]);
+    const multiOut = html(await AdminNewWordPressPage({ searchParams: Promise.resolve({ type: "stpl_wp" }) }));
+    expect(multiOut).toContain('id="create-placement"');
+    expect(multiOut).toContain(en.admin.sites.placementLabel);
+    expect(multiOut).toContain(`<optgroup label="${en.admin.sites.placementPoolsGroup}">`);
+    expect(multiOut).toContain(`<option value="pool:pool_eu">EU Dedicated</option>`);
+    expect(multiOut).toContain(`<optgroup label="${en.admin.sites.placementHostsGroup}">`);
+    expect(multiOut).toContain(`<option value="host:host_cp">cp-01.example.test</option>`);
+    expect(multiOut).toContain(
+      `<option value="host:host_w2">${format(en.admin.sites.placementOfflineLabel, { hostname: "worker-mi-02.example.test" })}</option>`,
+    );
   });
 });

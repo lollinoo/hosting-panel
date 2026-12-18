@@ -41,6 +41,27 @@ describe("admin sites BFF", () => {
     );
   });
 
+  it("forwards create with hostId or nodePoolId placement fields", async () => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 202, data: { data: { siteId: "s2", operationId: "o2" } } });
+    const withHost = await createSite(
+      req("POST", { "Idempotency-Key": "k-host" }, { name: "x", ownerOrganizationId: "org-1", hostId: "host_2" }),
+    );
+    expect(withHost.status).toBe(202);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/admin/sites",
+      expect.objectContaining({ method: "POST", idempotencyKey: "k-host", body: { name: "x", ownerOrganizationId: "org-1", hostId: "host_2" } }),
+    );
+
+    const withPool = await createSite(
+      req("POST", { "Idempotency-Key": "k-pool" }, { name: "y", ownerOrganizationId: null, nodePoolId: "pool_1" }),
+    );
+    expect(withPool.status).toBe(202);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/admin/sites",
+      expect.objectContaining({ method: "POST", idempotencyKey: "k-pool", body: { name: "y", ownerOrganizationId: null, nodePoolId: "pool_1" } }),
+    );
+  });
+
   it("owner BFF forwards null for not assigned", async () => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 202, data: {} });
     await changeOwner(req("POST", { "Idempotency-Key": "k2" }, { ownerOrganizationId: null }), site);

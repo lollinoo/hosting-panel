@@ -3,8 +3,9 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SftpAccess } from "@/components/customer/sftp-access";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorState } from "@/components/ui/states";
 import { pageTitle } from "@/lib/page-title";
-import { getMessages } from "@/i18n";
+import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { serverGet } from "@/lib/server-api";
 
@@ -26,6 +27,9 @@ export default async function SiteSftpPage({
     { timeoutMs: 20_000 },
   );
   if (!sftpRes.ok && sftpRes.status !== 403) {
+    if (sftpRes.code === "NODE_TUNNEL_OFFLINE") {
+      return <ErrorState title={m.shell.loadErrorTitle} body={errorMessage(m, "NODE_TUNNEL_OFFLINE")} />;
+    }
     return <LoadError m={m} />;
   }
 

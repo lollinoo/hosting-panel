@@ -50,7 +50,7 @@ export type SiteWizardSubmitResult =
   | { ok: true }
   | { ok: false; error: string | null; fieldErrors: Record<string, string>; unknown?: boolean };
 
-const CONFIGURE_FIELDS = new Set(["name", "title", "adminUser", "adminEmail", "adminPassword", "phpVersion"]);
+const CONFIGURE_FIELDS = new Set(["name", "title", "adminUser", "adminEmail", "adminPassword", "phpVersion", "hostId", "nodePoolId"]);
 
 /** Which step owns the first refused field: configure fields take priority, else domain. */
 export function siteWizardErrorStep(fieldErrors: Readonly<Record<string, string>>): Extract<WizardStep, "configure" | "domains"> | null {

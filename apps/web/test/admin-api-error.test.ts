@@ -363,6 +363,48 @@ describe("resolveAdminApiError, formatAdminErrorText & hasFieldError", () => {
     expect(plain.field).toBeNull();
     expect(plain.fieldErrors).toEqual({});
   });
+
+  it("resolves all multi-node site placement domain reason codes in EN and IT", () => {
+    const placementCases = [
+      ["NOT_FOUND", "hostId", "host_not_found"],
+      ["NOT_FOUND", "nodePoolId", "node_pool_not_found"],
+      ["VALIDATION_ERROR", "hostId", "host_not_worker"],
+      ["RESOURCE_LOCKED", "hostId", "host_not_ready"],
+      ["RESOURCE_LOCKED", "hostId", "host_not_enrolled"],
+      ["RESOURCE_LOCKED", "nodePoolId", "pool_not_active"],
+      ["RESOURCE_LOCKED", "nodePoolId", "pool_no_eligible_hosts"],
+      ["VALIDATION_ERROR", "hostId", "placement_conflict"],
+      ["HOST_POLICY_DENIED", "hostId", "placement_not_allowed"],
+      ["NODE_TUNNEL_OFFLINE", "hostId", "node_tunnel_offline"],
+      ["DEDICATED_HOST_OCCUPIED", "hostId", "dedicated_host_occupied"],
+      ["SHARED_MODE_GATED", "hostId", "shared_mode_gated"],
+    ] as const;
+
+    for (const [code, field, reason] of placementCases) {
+      const enResolved = resolveAdminApiError(en, {
+        error: {
+          code,
+          message: "Request validation failed.",
+          details: [{ field, reason }],
+        },
+      });
+      const itResolved = resolveAdminApiError(itMessages, {
+        error: {
+          code,
+          message: "Dati della richiesta non validi",
+          details: [{ field, reason }],
+        },
+      });
+
+      expect(enResolved.message, `en:${reason}`).toBe(en.admin.hosts.errors[reason]);
+      expect(itResolved.message, `it:${reason}`).toBe(itMessages.admin.hosts.errors[reason]);
+      expect(enResolved.message, `en!=it:${reason}`).not.toBe(itResolved.message);
+      expect(enResolved.fieldErrors[field], `en field:${reason}`).toBe(en.admin.hosts.errors[reason]);
+      expect(itResolved.fieldErrors[field], `it field:${reason}`).toBe(itMessages.admin.hosts.errors[reason]);
+      expect(hasFieldError(enResolved, field), `hasFieldError en:${reason}`).toBe(true);
+      expect(hasFieldError(itResolved, field), `hasFieldError it:${reason}`).toBe(true);
+    }
+  });
 });
 
 describe("effectiveHostStatusView, networkExposureLabel & networkExposureView", () => {

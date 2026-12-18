@@ -34,6 +34,7 @@ export function SiteActions({
   phpVersions,
   csrfToken,
   statusHint,
+  statusExtra,
   progress,
   children,
   activity,
@@ -48,6 +49,8 @@ export function SiteActions({
   csrfToken: string;
   /** What the "Stato" panel says about the site's state: that panel holds the power actions, which share state with the settings. */
   statusHint: string;
+  /** Optional details appended inside the "Stato" panel below the status hint (e.g. hosting server fact during a support visit). */
+  statusExtra?: ReactNode;
   /** The setup's progress, above the panels. */
   progress?: ReactNode;
   /** The panels beside "Stato" in the grid. */
@@ -201,6 +204,7 @@ export function SiteActions({
           }
         >
           <p className="px-5 py-4 text-body text-muted">{statusHint}</p>
+          {statusExtra ? <div className="border-t">{statusExtra}</div> : null}
         </Panel>
         {children}
       </div>
