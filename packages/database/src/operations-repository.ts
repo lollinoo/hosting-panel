@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, exists, inArray, isNull, not, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNull, ne, not, sql } from "drizzle-orm";
 import {
+  PLATFORM_OPS_ORG_ID,
+  SHARED_READINESS_GATE_KEYS,
   canTransitionOperation,
   findForbiddenPublicDtoKeys,
   findPemValues,
@@ -10,12 +12,16 @@ import {
   type AuditActorType,
   type DomainStatus,
   type ErrorCode,
+  type HostStatus,
   type HostingMode,
+  type NodeTransportMode,
   type OperationKind,
   type OperationResourceType,
   type OperationStatus,
   type PhpVersion,
   type ServiceDesiredStatus,
+  type SharedReadinessGateKey,
+  type SharedReadinessReport,
   type SiteStatus,
   type SiteTemplateParameterEntry,
   type SiteTypeKey,
@@ -34,8 +40,10 @@ import {
   auditEvents,
   dockerResources,
   domains,
+  faultDomains,
   hostAllocations,
   hosts,
+  nodePools,
   observedStates,
   operationSteps,
   operations,
@@ -76,9 +84,8 @@ export async function allocateHostTransactional(
   return db.transaction(async (tx) => {
     // The customer first, before any write: a missing or removed one takes no server, and the lock (shared with the
     // removal, which locks the same row FOR UPDATE) keeps it from being removed while the allocation is written.
-    // The customer row is locked before the host row, and the removal never locks a host row. The one exception is
-    // ensureAdminHoldingAllocation (apps/api), which locks the host first to serialize the first use of platform-ops:
-    // a cycle needs an allocation request naming platform-ops at that moment, and PostgreSQL then ends one of the two.
+    // The customer row is locked before the host row, and the removal never locks a host row. All allocation helpers
+    // (including ensureSiteHostAllocationTransactional and ensureAdminHoldingAllocation) follow this exact order.
     const [customer] = await tx
       .select({ id: organizations.id })
       .from(organizations)
@@ -182,6 +189,424 @@ export async function allocateHostTransactional(
 
     return { allocation: allocation!, quota: quota! };
   });
+}
+
+export type SiteHostAllocationErrorReason =
+  | "organization_not_found"
+  | "host_not_found"
+  | "pool_not_active"
+  | "host_not_ready"
+  | "host_not_enrolled"
+  | "host_revoked"
+  | "host_not_worker"
+  | "placement_not_allowed"
+  | "shared_mode_gated"
+  | "dedicated_host_occupied"
+  | "host_policy_denied";
+
+export class SiteHostAllocationError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    readonly reason: SiteHostAllocationErrorReason,
+    message: string,
+    readonly failedGates?: readonly SharedReadinessGateKey[],
+  ) {
+    super(message);
+    this.name = "SiteHostAllocationError";
+  }
+}
+
+export interface EnsureSiteHostAllocationInput {
+  readonly hostId: string;
+  readonly organizationId: string;
+  /** When true (default), hosts in an active shared node pool are admitted based on verified shared-readiness gates. */
+  readonly allowSharedPoolReady?: boolean;
+  /** When true, rejects if no active allocation already exists for (organizationId, hostId); never auto-creates one. */
+  readonly requireExistingAllocation?: boolean;
+  /** When true, requires the target host to include the "worker" node role. */
+  readonly requireWorkerRole?: boolean;
+  readonly actorId?: string;
+  readonly initialQuotaLimits?: AllocateHostInput["initialQuotaLimits"];
+}
+
+export interface EnsureSiteHostAllocationResult {
+  readonly allocation: typeof hostAllocations.$inferSelect;
+  readonly host: typeof hosts.$inferSelect;
+  readonly created: boolean;
+}
+
+export function isSnapshotSharedReady(snapshot: SharedReadinessReport | null | undefined): boolean {
+  if (!snapshot || snapshot.ready !== true) {
+    return false;
+  }
+  return SHARED_READINESS_GATE_KEYS.every((key) => snapshot.gates?.[key]?.passed === true);
+}
+
+function getFailedSharedReadinessGates(
+  snapshot: SharedReadinessReport | null | undefined,
+): SharedReadinessGateKey[] {
+  if (!snapshot) {
+    return [...SHARED_READINESS_GATE_KEYS];
+  }
+  return SHARED_READINESS_GATE_KEYS.filter((key) => snapshot.gates?.[key]?.passed !== true);
+}
+
+function mapHostAdmissionError(
+  errorCode: ErrorCode | null,
+  message: string,
+  hostStatus: HostStatus,
+): SiteHostAllocationError {
+  const code = errorCode ?? "HOST_POLICY_DENIED";
+  let reason: SiteHostAllocationErrorReason = "host_policy_denied";
+  let safeMessage = message;
+  if (code === "DEDICATED_HOST_OCCUPIED") {
+    reason = "dedicated_host_occupied";
+    safeMessage = "The selected dedicated server is already occupied by another organization.";
+  } else if (code === "SHARED_MODE_GATED") {
+    reason = "shared_mode_gated";
+  } else if (hostStatus !== "ready") {
+    reason = "host_not_ready";
+    safeMessage = "The selected server is not ready for site placement.";
+  }
+  return new SiteHostAllocationError(code, reason, safeMessage);
+}
+
+/**
+ * Ensures an active `host_allocations` row exists for `(organizationId, hostId)` without duplicating rows.
+ *
+ * Lock order: `organizations` (`FOR NO KEY UPDATE`) before `hosts` (`FOR UPDATE`), matching
+ * `allocateHostTransactional` so concurrent allocations and org removals never deadlock.
+ * Runs in a savepoint when passed an existing transaction, or opens a new transaction when passed a database.
+ */
+export async function ensureSiteHostAllocationTransactional(
+  dbOrTx: DatabaseExecutor,
+  input: EnsureSiteHostAllocationInput,
+): Promise<EnsureSiteHostAllocationResult> {
+  return dbOrTx.transaction(async (tx) => {
+    // 1. Lock organization row before host row to preserve deadlock-free lock ordering with allocateHostTransactional.
+    const [customer] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deletedAt)))
+      .for("no key update");
+    if (!customer) {
+      throw new SiteHostAllocationError(
+        "NOT_FOUND",
+        "organization_not_found",
+        "The requested organization was not found.",
+      );
+    }
+
+    // 2. Lock target host row FOR UPDATE to serialize concurrent allocation checks and creation on this host.
+    const [host] = await tx
+      .select()
+      .from(hosts)
+      .where(eq(hosts.id, input.hostId))
+      .for("update");
+    if (!host) {
+      throw new SiteHostAllocationError(
+        "NOT_FOUND",
+        "host_not_found",
+        "The selected server was not found.",
+      );
+    }
+
+    // 3. Enforce host and pool placement eligibility BEFORE reusing or creating an allocation.
+    if (host.enrollmentStatus === "revoked") {
+      throw new SiteHostAllocationError(
+        "HOST_POLICY_DENIED",
+        "host_revoked",
+        "The selected server's enrollment has been revoked and cannot accept allocations.",
+      );
+    }
+    if (host.enrollmentStatus !== "enrolled") {
+      throw new SiteHostAllocationError(
+        "HOST_POLICY_DENIED",
+        "host_not_enrolled",
+        "The selected server is not enrolled and cannot host sites.",
+      );
+    }
+    if (host.status !== "ready") {
+      throw new SiteHostAllocationError(
+        "HOST_POLICY_DENIED",
+        "host_not_ready",
+        "The selected server is not ready for site placement.",
+      );
+    }
+    if (input.requireWorkerRole === true && !host.nodeRoles.includes("worker")) {
+      throw new SiteHostAllocationError(
+        "HOST_POLICY_DENIED",
+        "host_not_worker",
+        "The selected server does not have the worker role and cannot host sites.",
+      );
+    }
+
+    const pool = host.nodePoolId
+      ? (await tx.select().from(nodePools).where(eq(nodePools.id, host.nodePoolId)).limit(1))[0] ?? null
+      : null;
+
+    const allowSharedPoolReady = input.allowSharedPoolReady ?? true;
+
+    if (pool) {
+      if (pool.status !== "active") {
+        throw new SiteHostAllocationError(
+          "HOST_POLICY_DENIED",
+          "pool_not_active",
+          "The selected node pool is not active for site placement.",
+        );
+      }
+      if (pool.isolationPolicy === "shared" && allowSharedPoolReady) {
+        if (!isSnapshotSharedReady(host.sharedReadinessSnapshot)) {
+          const failedGates = getFailedSharedReadinessGates(host.sharedReadinessSnapshot);
+          throw new SiteHostAllocationError(
+            "SHARED_MODE_GATED",
+            "shared_mode_gated",
+            failedGates.length > 0
+              ? `The selected server in the shared pool is not shared-ready (failing gates: ${failedGates.join(", ")}).`
+              : "The selected server in the shared pool is not shared-ready.",
+            failedGates,
+          );
+        }
+      }
+      if (
+        pool.isolationPolicy === "dedicated" &&
+        input.organizationId !== PLATFORM_OPS_ORG_ID &&
+        pool.dedicatedOrganizationId !== null &&
+        pool.dedicatedOrganizationId !== input.organizationId
+      ) {
+        throw new SiteHostAllocationError(
+          "DEDICATED_HOST_OCCUPIED",
+          "dedicated_host_occupied",
+          "The selected dedicated node pool is already assigned to another organization.",
+        );
+      }
+    }
+
+    // 4. Deduplicate: return any existing active allocation for (organizationId, hostId), or enforce requireExistingAllocation.
+    const [existingActive] = await tx
+      .select()
+      .from(hostAllocations)
+      .where(
+        and(
+          eq(hostAllocations.organizationId, input.organizationId),
+          eq(hostAllocations.hostId, input.hostId),
+          eq(hostAllocations.status, "active"),
+        ),
+      )
+      .orderBy(asc(hostAllocations.createdAt), asc(hostAllocations.id))
+      .limit(1);
+
+    if (existingActive) {
+      return { allocation: existingActive, host, created: false };
+    }
+
+    if (input.requireExistingAllocation === true) {
+      throw new SiteHostAllocationError(
+        "HOST_POLICY_DENIED",
+        "placement_not_allowed",
+        "This organization is not allowed to place sites on the selected server.",
+      );
+    }
+
+    // 5. Evaluate dedicated/shared host admission policy before inserting a new allocation.
+    const existing = await tx
+      .select()
+      .from(hostAllocations)
+      .where(eq(hostAllocations.hostId, input.hostId));
+
+    let targetMode: HostingMode;
+    let dedicatedScope: boolean;
+
+    if (pool) {
+      if (pool.isolationPolicy === "shared") {
+        if (!allowSharedPoolReady) {
+          const admission = evaluateHostAllocationAdmission(
+            host,
+            input.organizationId,
+            existing,
+            "shared",
+          );
+          if (!admission.admitted) {
+            throw mapHostAdmissionError(admission.errorCode, admission.reason, host.status);
+          }
+        }
+        targetMode = "shared";
+        dedicatedScope = false;
+      } else {
+        const admission = evaluateHostAllocationAdmission(
+          host,
+          input.organizationId,
+          existing,
+          "dedicated",
+        );
+        if (!admission.admitted) {
+          throw mapHostAdmissionError(admission.errorCode, admission.reason, host.status);
+        }
+        targetMode = "dedicated";
+        dedicatedScope = true;
+      }
+    } else {
+      targetMode = host.hostingMode;
+      const admission = evaluateHostAllocationAdmission(
+        host,
+        input.organizationId,
+        existing,
+        targetMode,
+      );
+      if (!admission.admitted) {
+        throw mapHostAdmissionError(admission.errorCode, admission.reason, host.status);
+      }
+      dedicatedScope = targetMode === "dedicated";
+    }
+
+    // 5. Insert allocation, default quota for this allocation, and audit record.
+    const allocationId = generatePrefixedId("alloc");
+    const [allocation] = await tx
+      .insert(hostAllocations)
+      .values({
+        id: allocationId,
+        hostId: input.hostId,
+        organizationId: input.organizationId,
+        status: "active",
+        hostingMode: targetMode,
+        dedicatedScope,
+      })
+      .returning();
+
+    const limits = input.initialQuotaLimits ?? {
+      maxSites: 10,
+      maxServices: 20,
+      maxCpuMilli: host.totalCpuMilli,
+      maxMemoryBytes: host.totalMemoryBytes,
+      maxStorageBytes: host.totalStorageBytes,
+    };
+
+    await tx.insert(resourceQuotas).values({
+      id: generatePrefixedId("qta"),
+      organizationId: input.organizationId,
+      hostAllocationId: allocationId,
+      maxSites: limits.maxSites,
+      maxServices: limits.maxServices,
+      maxCpuMilli: limits.maxCpuMilli,
+      maxMemoryBytes: limits.maxMemoryBytes,
+      maxStorageBytes: limits.maxStorageBytes,
+      usedSites: 0,
+      usedServices: 0,
+      usedCpuMilli: 0,
+      usedMemoryBytes: "0",
+      usedStorageBytes: "0",
+    });
+
+    await tx.insert(auditEvents).values({
+      id: generatePrefixedId("aud"),
+      actorId: input.actorId ?? null,
+      actorType: "user",
+      organizationId: input.organizationId,
+      action: "allocation.create",
+      targetType: "host_allocation",
+      targetId: allocationId,
+      details: {
+        hostId: input.hostId,
+        hostingMode: targetMode,
+        ...(pool ? { nodePoolId: pool.id } : {}),
+      },
+    });
+
+    return { allocation: allocation!, host, created: true };
+  });
+}
+
+export interface SiteHostInfo {
+  readonly siteId: string;
+  readonly hostId: string;
+  readonly hostHostname: string;
+  readonly transportMode: NodeTransportMode;
+  readonly enrollmentStatus: "pending" | "enrolled" | "revoked";
+  readonly status: HostStatus;
+  readonly nodePoolId: string | null;
+  readonly faultDomainName: string | null;
+}
+
+/**
+ * Batch-resolves host placement metadata for the given site IDs.
+ * Returns a Map keyed by `siteId`; unknown site IDs are omitted.
+ */
+export async function listSiteHostsBySiteIds(
+  db: DatabaseExecutor,
+  siteIds: readonly string[],
+): Promise<Map<string, SiteHostInfo>> {
+  const result = new Map<string, SiteHostInfo>();
+  const uniqueIds = [...new Set(siteIds)];
+  if (uniqueIds.length === 0) {
+    return result;
+  }
+
+  const rows = await db
+    .select({
+      siteId: sites.id,
+      hostId: hosts.id,
+      hostHostname: hosts.hostname,
+      transportMode: hosts.transportMode,
+      enrollmentStatus: hosts.enrollmentStatus,
+      status: hosts.status,
+      nodePoolId: hosts.nodePoolId,
+      faultDomainName: faultDomains.name,
+    })
+    .from(sites)
+    .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+    .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+    .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
+    .where(inArray(sites.id, uniqueIds));
+
+  for (const row of rows) {
+    result.set(row.siteId, {
+      siteId: row.siteId,
+      hostId: row.hostId,
+      hostHostname: row.hostHostname,
+      transportMode: row.transportMode,
+      enrollmentStatus: row.enrollmentStatus,
+      status: row.status,
+      nodePoolId: row.nodePoolId ?? null,
+      faultDomainName: row.faultDomainName ?? null,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Resolves host placement metadata for a single site, or `null` when not found.
+ */
+export async function findSiteHostInfo(
+  db: DatabaseExecutor,
+  siteId: string,
+): Promise<SiteHostInfo | null> {
+  const bySite = await listSiteHostsBySiteIds(db, [siteId]);
+  return bySite.get(siteId) ?? null;
+}
+
+/**
+ * Returns host IDs currently holding a `pending`, `active`, or `suspended` allocation
+ * belonging to a customer organization other than `excludeOrganizationId` (excluding `PLATFORM_OPS_ORG_ID`).
+ */
+export async function listOccupiedDedicatedHostIds(
+  db: DatabaseExecutor,
+  excludeOrganizationId?: string | null,
+): Promise<Set<string>> {
+  const conditions = [
+    inArray(hostAllocations.status, ["pending", "active", "suspended"]),
+    ne(hostAllocations.organizationId, PLATFORM_OPS_ORG_ID),
+  ];
+  if (excludeOrganizationId) {
+    conditions.push(ne(hostAllocations.organizationId, excludeOrganizationId));
+  }
+
+  const rows = await db
+    .selectDistinct({ hostId: hostAllocations.hostId })
+    .from(hostAllocations)
+    .where(and(...conditions));
+
+  return new Set(rows.map((row) => row.hostId));
 }
 
 export interface ReserveQuotaInput {

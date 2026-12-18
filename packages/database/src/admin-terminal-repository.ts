@@ -5,10 +5,11 @@ import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { appendAuditEvent } from "./operations-repository.js";
 import { adminTerminalSessions } from "./schema.js";
 
-type AdminTerminalSessionRow = typeof adminTerminalSessions.$inferSelect;
+export type AdminTerminalSessionRow = typeof adminTerminalSessions.$inferSelect;
 
-interface OpenTerminalSessionInput {
+export interface OpenTerminalSessionInput {
   id: string; userId: string; organizationId: string; containerName: string;
+  hostId?: string | null;
   ipAddress: string | null; userAgent: string | null; requestId: string;
 }
 /** The container a session is in: a site's, or the one of a component of an application (ADR-0041). */
@@ -63,6 +64,7 @@ async function openSession(
       ...("siteId" in target ? { siteId: target.siteId } : { stackId: target.stackId, componentKey: target.componentKey }),
       organizationId: input.organizationId,
       containerName: input.containerName,
+      hostId: input.hostId ?? null,
     });
     await appendAuditEvent(tx, {
       actorId: input.userId,
