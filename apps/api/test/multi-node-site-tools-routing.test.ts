@@ -13,10 +13,12 @@ import {
   allocateHostTransactional,
   auditEvents,
   bumpTlsDesiredGeneration,
+  clusters,
   createDatabaseClient,
   createServiceWithRevisionTransactional,
   createSiteTransactional,
   domains,
+  edgeTlsPublishState,
   encryptSecretAesGcm,
   enqueueOperationTransactional,
   ensurePresetRolesAndPermissions,
@@ -623,8 +625,12 @@ describe("Wave 2B — Multi-node remote executor routing for site tools, domains
   // 1. Domains: SiteDomainsApplier, SiteDomainsService, DomainReconcilerService
   // ---------------------------------------------------------------------------
   describe("Domains routing & offline isolation", () => {
-    it("SiteDomainsApplier routes getCertificateStatus and applySiteRoutes to Host A (never local) and fails with NODE_TUNNEL_OFFLINE when Host B is offline", async () => {
-      const applier = new SiteDomainsApplier(dbClient, localExecutor, config, nodeRouter);
+    it("SiteDomainsApplier routes getCertificateStatus to Host A, delegates remote publishing to EdgeRouteReconciler (skipping worker-local applySiteRoutes), and fails with NODE_TUNNEL_OFFLINE when Host B is offline", async () => {
+      const reconcileSiteSpy = vi.fn(async (_targetSiteId: string) => null);
+      const mockEdgeReconciler = {
+        reconcileSite: reconcileSiteSpy,
+      } as unknown as import("../src/edge/edge-route-reconciler.service.js").EdgeRouteReconcilerService;
+      const applier = new SiteDomainsApplier(dbClient, localExecutor, config, nodeRouter, mockEdgeReconciler);
 
       const enqueuedA = await enqueueSiteDomainsOperation(db, {
         organizationId: orgId,
@@ -637,10 +643,8 @@ describe("Wave 2B — Multi-node remote executor routing for site tools, domains
       await applier.apply(enqueuedA.operation);
 
       expect(hostAExecutor.getCertificateStatusSpy).toHaveBeenCalledTimes(1);
-      expect(hostAExecutor.applySiteRoutesSpy).toHaveBeenCalledTimes(1);
-      expect(hostAExecutor.applySiteRoutesSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ siteId: siteAId, serviceInstanceId: svcAId }),
-      );
+      expect(hostAExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
+      expect(reconcileSiteSpy).toHaveBeenCalledWith(siteAId);
       expect(localExecutor.getCertificateStatusSpy).not.toHaveBeenCalled();
       expect(localExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
       expect(hostBExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
@@ -803,57 +807,83 @@ describe("Wave 2B — Multi-node remote executor routing for site tools, domains
       });
     });
 
-    it("enqueueSiteTlsOperation sets targetHostId and SiteTlsApplier applies on Host A (never local) and preserves NODE_TUNNEL_OFFLINE on Host B", async () => {
+    it("enqueueSiteTlsOperation sets targetHostId, SiteTlsApplier publishes to Edge fleet (skipping worker-only manualTls & applySiteRoutes), calls EdgeRouteReconciler, and preserves NODE_TUNNEL_OFFLINE on Host B", async () => {
+      const reconcileSiteSpy = vi.fn(async (_targetSiteId: string) => null);
+      const mockEdgeReconciler = {
+        reconcileSite: reconcileSiteSpy,
+      } as unknown as import("../src/edge/edge-route-reconciler.service.js").EdgeRouteReconcilerService;
       const publisher = new TlsPublishService(dbClient, localExecutor, config, undefined, nodeRouter);
-      const applier = new SiteTlsApplier(dbClient, localExecutor, config, publisher, nodeRouter);
+      const applier = new SiteTlsApplier(
+        dbClient,
+        localExecutor,
+        config,
+        publisher,
+        nodeRouter,
+        mockEdgeReconciler,
+      );
       const { versionId: verA } = await seedCertVersion("site-a.example.test", siteAId);
 
-      const enqueuedA = await db.transaction((tx) =>
-        enqueueSiteTlsOperation(tx, {
-          organizationId: orgId,
-          siteId: siteAId,
+      // Configure Host A and Host B as worker-only nodes while Host Local stays the Edge node.
+      await db.update(hosts).set({ nodeRoles: ["worker"] }).where(eq(hosts.id, hostAId));
+      await db.update(hosts).set({ nodeRoles: ["worker"] }).where(eq(hosts.id, hostBId));
+      try {
+        const enqueuedA = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteAId,
+            changes: [{ domainId: domainAId, versionId: verA }],
+          }),
+        );
+        expect(enqueuedA.operation.targetHostId).toBe(hostAId);
+        await transitionOperation(db, enqueuedA.operation.id, "processing");
+
+        await applier.apply(enqueuedA.operation, {
           changes: [{ domainId: domainAId, versionId: verA }],
-        }),
-      );
-      expect(enqueuedA.operation.targetHostId).toBe(hostAId);
-      await transitionOperation(db, enqueuedA.operation.id, "processing");
+        });
 
-      await applier.apply(enqueuedA.operation, {
-        changes: [{ domainId: domainAId, versionId: verA }],
-      });
+        expect(hostAExecutor.getCertificateStatusSpy).toHaveBeenCalledTimes(1);
+        expect(hostAExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        expect(hostAExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
+        expect(hostBExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        expect(localExecutor.manualTlsSpy).toHaveBeenCalled();
+        expect(reconcileSiteSpy).toHaveBeenCalledWith(siteAId);
+        expect(localExecutor.getCertificateStatusSpy).not.toHaveBeenCalled();
+        expect(localExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
 
-      expect(hostAExecutor.getCertificateStatusSpy).toHaveBeenCalledTimes(1);
-      expect(hostAExecutor.manualTlsSpy).toHaveBeenCalled();
-      expect(hostAExecutor.applySiteRoutesSpy).toHaveBeenCalledTimes(1);
-      expect(localExecutor.getCertificateStatusSpy).not.toHaveBeenCalled();
-      expect(localExecutor.manualTlsSpy).not.toHaveBeenCalled();
-      expect(localExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
+        // Offline Host B -> NODE_TUNNEL_OFFLINE (not generic CERTIFICATE_APPLY_FAILED)
+        const { versionId: verB } = await seedCertVersion("site-b.example.test", siteBId);
+        const enqueuedB = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteBId,
+            changes: [{ domainId: domainBId, versionId: verB }],
+          }),
+        );
+        expect(enqueuedB.operation.targetHostId).toBe(hostBId);
+        await transitionOperation(db, enqueuedB.operation.id, "processing");
 
-      // Offline Host B -> NODE_TUNNEL_OFFLINE (not generic CERTIFICATE_APPLY_FAILED)
-      const { versionId: verB } = await seedCertVersion("site-b.example.test", siteBId);
-      const enqueuedB = await db.transaction((tx) =>
-        enqueueSiteTlsOperation(tx, {
-          organizationId: orgId,
-          siteId: siteBId,
-          changes: [{ domainId: domainBId, versionId: verB }],
-        }),
-      );
-      expect(enqueuedB.operation.targetHostId).toBe(hostBId);
-      await transitionOperation(db, enqueuedB.operation.id, "processing");
-
-      hostBExecutor.online = false;
-      await expect(
-        applier.apply(enqueuedB.operation, {
-          changes: [{ domainId: domainBId, versionId: verB }],
-        }),
-      ).rejects.toMatchObject({
-        code: "NODE_TUNNEL_OFFLINE",
-        retryable: true,
-      });
-      const [opB] = await db.select().from(operations).where(eq(operations.id, enqueuedB.operation.id));
-      expect(opB?.status).toBe("failed");
-      expect(opB?.errorCode).toBe("NODE_TUNNEL_OFFLINE");
-      expect(localExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        hostBExecutor.online = false;
+        await expect(
+          applier.apply(enqueuedB.operation, {
+            changes: [{ domainId: domainBId, versionId: verB }],
+          }),
+        ).rejects.toMatchObject({
+          code: "NODE_TUNNEL_OFFLINE",
+          retryable: true,
+        });
+        const [opB] = await db.select().from(operations).where(eq(operations.id, enqueuedB.operation.id));
+        expect(opB?.status).toBe("failed");
+        expect(opB?.errorCode).toBe("NODE_TUNNEL_OFFLINE");
+      } finally {
+        await db
+          .update(hosts)
+          .set({ nodeRoles: ["control-plane", "edge", "worker", "data"] })
+          .where(eq(hosts.id, hostAId));
+        await db
+          .update(hosts)
+          .set({ nodeRoles: ["control-plane", "edge", "worker", "data"] })
+          .where(eq(hosts.id, hostBId));
+      }
     });
   });
 
@@ -1447,158 +1477,429 @@ describe("Wave 2B — Multi-node remote executor routing for site tools, domains
       };
     }
 
-    it("TLS blast-radius isolation: SiteTlsApplier pushes ONLY the target host's keys, and TlsPublishService.converge() converges local + remote hosts independently without cross-host SNI failure", async () => {
+    it("TLS Edge-fleet convergence: worker-only Host A never receives manualTls/applySiteRoutes, converge() keeps full Edge TLS set without evicting remote certs, isolates offline Edge Host B, and rolls back Edge nodes on failure", async () => {
+      const reconcileSiteSpy = vi.fn(async (_targetSiteId: string) => null);
+      const mockEdgeReconciler = {
+        reconcileSite: reconcileSiteSpy,
+      } as unknown as import("../src/edge/edge-route-reconciler.service.js").EdgeRouteReconcilerService;
       const publisher = new TlsPublishService(dbClient, localExecutor, config, undefined, nodeRouter);
-      const applier = new SiteTlsApplier(dbClient, localExecutor, config, publisher, nodeRouter);
+      const applier = new SiteTlsApplier(
+        dbClient,
+        localExecutor,
+        config,
+        publisher,
+        nodeRouter,
+        mockEdgeReconciler,
+      );
 
-      // Seed active manual certs on Control Plane (local-site) and Worker B (site-b) first.
-      const localCert = await seedCertVersionForWaveB("local-site.example.test", siteLocalId);
-      const bCert = await seedCertVersionForWaveB("site-b.example.test", siteBId);
-      const aCert = await seedCertVersionForWaveB("site-a.example.test", siteAId);
+      // Host A is worker-only (no Traefik); Host Local and Host B are eligible Edge nodes.
+      await db.update(hosts).set({ nodeRoles: ["worker"] }).where(eq(hosts.id, hostAId));
+      await db.delete(edgeTlsPublishState);
+      try {
+        const localCert = await seedCertVersionForWaveB("local-site.example.test", siteLocalId);
+        const bCert = await seedCertVersionForWaveB("site-b.example.test", siteBId);
+        const aCert = await seedCertVersionForWaveB("site-a.example.test", siteAId);
 
-      // Apply local cert to local-site
-      const enqLocal = await db.transaction((tx) =>
-        enqueueSiteTlsOperation(tx, {
-          organizationId: orgId,
-          siteId: siteLocalId,
+        // Apply local cert to local-site
+        const enqLocal = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteLocalId,
+            changes: [{ domainId: domainLocalId, versionId: localCert.versionId }],
+          }),
+        );
+        await transitionOperation(db, enqLocal.operation.id, "processing");
+        await applier.apply(enqLocal.operation, {
           changes: [{ domainId: domainLocalId, versionId: localCert.versionId }],
-        }),
-      );
-      await transitionOperation(db, enqLocal.operation.id, "processing");
-      await applier.apply(enqLocal.operation, {
-        changes: [{ domainId: domainLocalId, versionId: localCert.versionId }],
-      });
+        });
 
-      // Apply Host B cert to site-b
-      const enqB = await db.transaction((tx) =>
-        enqueueSiteTlsOperation(tx, {
-          organizationId: orgId,
-          siteId: siteBId,
+        // Apply Host B cert to site-b
+        const enqB = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteBId,
+            changes: [{ domainId: domainBId, versionId: bCert.versionId }],
+          }),
+        );
+        await transitionOperation(db, enqB.operation.id, "processing");
+        await applier.apply(enqB.operation, {
           changes: [{ domainId: domainBId, versionId: bCert.versionId }],
-        }),
-      );
-      await transitionOperation(db, enqB.operation.id, "processing");
-      await applier.apply(enqB.operation, {
-        changes: [{ domainId: domainBId, versionId: bCert.versionId }],
-      });
+        });
 
-      // Reset spies and now apply Host A cert to site-a:
-      // Worker A MUST receive ONLY aCert (NEVER localCert or bCert private keys!)
-      localExecutor.manualTlsSpy.mockClear();
-      hostAExecutor.manualTlsSpy.mockClear();
-      hostBExecutor.manualTlsSpy.mockClear();
+        // Reset spies and apply Host A (worker-only) cert to site-a:
+        // Worker A MUST receive ZERO manualTls/applySiteRoutes calls; Edge nodes receive full Edge TLS set.
+        localExecutor.manualTlsSpy.mockClear();
+        hostAExecutor.manualTlsSpy.mockClear();
+        hostAExecutor.applySiteRoutesSpy.mockClear();
+        hostBExecutor.manualTlsSpy.mockClear();
+        reconcileSiteSpy.mockClear();
 
-      const enqA = await db.transaction((tx) =>
-        enqueueSiteTlsOperation(tx, {
-          organizationId: orgId,
-          siteId: siteAId,
+        const enqA = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteAId,
+            changes: [{ domainId: domainAId, versionId: aCert.versionId }],
+          }),
+        );
+        await transitionOperation(db, enqA.operation.id, "processing");
+        await applier.apply(enqA.operation, {
           changes: [{ domainId: domainAId, versionId: aCert.versionId }],
-        }),
-      );
-      await transitionOperation(db, enqA.operation.id, "processing");
-      await applier.apply(enqA.operation, {
-        changes: [{ domainId: domainAId, versionId: aCert.versionId }],
-      });
+        });
 
-      const hostAPuts = hostAExecutor.manualTlsSpy.mock.calls
-        .map(([req]) => req)
-        .filter((req): req is Extract<ManualTlsRequest, { action: "putVersion" }> => req.action === "putVersion");
-      expect(hostAPuts.map((r) => r.versionId)).toEqual([aCert.versionId]);
-      expect(hostAPuts.some((r) => r.versionId === localCert.versionId || r.versionId === bCert.versionId)).toBe(false);
+        expect(hostAExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        expect(hostAExecutor.applySiteRoutesSpy).not.toHaveBeenCalled();
+        expect(reconcileSiteSpy).toHaveBeenCalledWith(siteAId);
 
-      const hostAPublishes = hostAExecutor.manualTlsSpy.mock.calls
-        .map(([req]) => req)
-        .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
-      expect(hostAPublishes).toHaveLength(1);
-      expect(hostAPublishes[0]!.entries).toEqual([
-        { versionId: aCert.versionId, assignedHosts: ["site-a.example.test"] },
-      ]);
-      expect(localExecutor.manualTlsSpy).not.toHaveBeenCalled();
-      expect(hostBExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        const expectedFullEntries = [
+          { versionId: localCert.versionId, assignedHosts: ["local-site.example.test"] },
+          { versionId: bCert.versionId, assignedHosts: ["site-b.example.test"] },
+          { versionId: aCert.versionId, assignedHosts: ["site-a.example.test"] },
+        ].sort((x, y) => x.versionId.localeCompare(y.versionId));
 
-      // Now verify TlsPublishService.converge() with a dirty generation:
-      // Simulate strict local SNI check that rejects any remote worker domain if ever sent to local Traefik!
-      await bumpTlsDesiredGeneration(db);
-      const [beforeState] = await db.select().from(tlsPublishState);
-      expect(beforeState!.desiredGeneration).toBeGreaterThan(beforeState!.confirmedGeneration);
-
-      localExecutor.manualTlsSpy.mockClear();
-      hostAExecutor.manualTlsSpy.mockClear();
-      hostBExecutor.manualTlsSpy.mockClear();
-
-      const originalLocalManualTls = localExecutor.manualTlsSpy.getMockImplementation()!;
-      localExecutor.manualTlsSpy.mockImplementation(async (req) => {
-        if (req.action === "publish") {
-          const pushedHosts = req.entries.flatMap((e) => e.assignedHosts);
-          if (pushedHosts.includes("site-a.example.test") || pushedHosts.includes("site-b.example.test")) {
-            return { outcome: "not_served_reverted", generation: req.baseGeneration, evicted: [], collateralHosts: [] };
-          }
+        for (const edgeExec of [localExecutor, hostBExecutor]) {
+          const pubs = edgeExec.manualTlsSpy.mock.calls
+            .map(([req]) => req)
+            .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
+          expect(pubs).toHaveLength(1);
+          expect(pubs[0]!.entries).toEqual(expectedFullEntries);
         }
-        return originalLocalManualTls(req);
+
+        // Verify TlsPublishService.converge() with a dirty generation:
+        // Local Edge converges with FULL Edge TLS set (never evicting remote-worker certs!),
+        // worker-only Host A is skipped, offline Edge Host B is isolated and recorded in edge_tls_publish_state.
+        await bumpTlsDesiredGeneration(db);
+        const [beforeState] = await db.select().from(tlsPublishState);
+        expect(beforeState!.desiredGeneration).toBeGreaterThan(beforeState!.confirmedGeneration);
+
+        localExecutor.manualTlsSpy.mockClear();
+        hostAExecutor.manualTlsSpy.mockClear();
+        hostBExecutor.manualTlsSpy.mockClear();
+
+        hostBExecutor.online = false;
+        const partialRes = await publisher.converge();
+        expect(partialRes.status).toBe("unconverged");
+        const [afterPartialState] = await db.select().from(tlsPublishState);
+        expect(afterPartialState!.confirmedGeneration).toBeLessThan(afterPartialState!.desiredGeneration);
+
+        const localPublished = localExecutor.manualTlsSpy.mock.calls
+          .map(([req]) => req)
+          .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
+        expect(localPublished[0]?.entries).toEqual(expectedFullEntries);
+        expect(hostAExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        expect(hostBExecutor.manualTlsSpy).not.toHaveBeenCalled();
+
+        const [edgeBStateOffline] = await db
+          .select()
+          .from(edgeTlsPublishState)
+          .where(eq(edgeTlsPublishState.hostId, hostBId));
+        expect(edgeBStateOffline?.lastError).toBeTruthy();
+
+        // Bring Edge Host B back online -> converge() converges Host B with full Edge TLS set and advances confirmedGeneration.
+        hostBExecutor.online = true;
+        hostBExecutor.manualTlsSpy.mockClear();
+        const fullRes = await publisher.converge();
+        expect(fullRes.status).toBe("converged");
+        const hostBConverged = hostBExecutor.manualTlsSpy.mock.calls
+          .map(([req]) => req)
+          .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
+        expect(hostBConverged[0]?.entries).toEqual(expectedFullEntries);
+        const [afterFullState] = await db.select().from(tlsPublishState);
+        expect(afterFullState!.confirmedGeneration).toBeGreaterThanOrEqual(afterFullState!.desiredGeneration);
+
+        // Verify SiteTlsApplier rollback on speculative Edge refusal restores Edge 1 without touching worker-only Host A
+        // and leaves edge_tls_publish_state free of stale lastError.
+        const aCert2 = await seedCertVersionForWaveB("site-a.example.test", siteAId);
+        const enqAFail = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteAId,
+            changes: [{ domainId: domainAId, versionId: aCert2.versionId }],
+          }),
+        );
+        await transitionOperation(db, enqAFail.operation.id, "processing");
+        localExecutor.manualTlsSpy.mockClear();
+        hostAExecutor.manualTlsSpy.mockClear();
+        hostBExecutor.manualTlsSpy.mockClear();
+        const [edgeBBeforeSpeculative] = await db
+          .select()
+          .from(edgeTlsPublishState)
+          .where(eq(edgeTlsPublishState.hostId, hostBId));
+        expect(edgeBBeforeSpeculative?.lastError).toBeNull();
+        const origHostBManualTls = hostBExecutor.sim.manualTls.bind(hostBExecutor.sim);
+        hostBExecutor.manualTlsSpy.mockImplementationOnce(async (req) => origHostBManualTls(req));
+        hostBExecutor.manualTlsSpy.mockImplementation(async (req) => {
+          if (req.action === "publish") {
+            return {
+              outcome: "acme_eviction_required",
+              generation: 0,
+              evicted: [],
+              collateralHosts: [],
+            };
+          }
+          return origHostBManualTls(req);
+        });
+        await db.update(domains).set({ certMode: "acme", manualCertificateVersionId: null }).where(eq(domains.id, domainAId));
+        try {
+          await expect(
+            applier.apply(enqAFail.operation, {
+              changes: [{ domainId: domainAId, versionId: aCert2.versionId }],
+            }),
+          ).rejects.toMatchObject({ code: "CERTIFICATE_SNI_MISMATCH" });
+        } finally {
+          hostBExecutor.manualTlsSpy.mockImplementation(origHostBManualTls);
+        }
+        expect(hostAExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        const expectedRollbackEntries = [
+          { versionId: localCert.versionId, assignedHosts: ["local-site.example.test"] },
+          { versionId: bCert.versionId, assignedHosts: ["site-b.example.test"] },
+        ].sort((x, y) => x.versionId.localeCompare(y.versionId));
+        const localRollbackPublishes = localExecutor.manualTlsSpy.mock.calls
+          .map(([req]) => req)
+          .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
+        expect(localRollbackPublishes).toHaveLength(2);
+        expect(localRollbackPublishes[1]!.entries).toEqual(expectedRollbackEntries);
+        const [edgeBAfterSpeculative] = await db
+          .select()
+          .from(edgeTlsPublishState)
+          .where(eq(edgeTlsPublishState.hostId, hostBId));
+        expect(edgeBAfterSpeculative?.lastError).toBeNull();
+        expect(edgeBAfterSpeculative?.confirmedGeneration).toBe(edgeBBeforeSpeculative?.confirmedGeneration);
+        await db.update(domains).set({ certMode: "manual", manualCertificateVersionId: aCert.versionId }).where(eq(domains.id, domainAId));
+
+        // Verify applying manual TLS to a LOCAL CP-hosted site in multi-node mode publishes the FULL set
+        // across ALL eligible Edges (preserving remote-worker cert aCert) and reconciles routes AFTER settle commits.
+        const localCert2 = await seedCertVersionForWaveB("local-site.example.test", siteLocalId);
+        let domainStateDuringReconcile: { certMode: string; certStatus: string; versionId: string | null } | null = null;
+        reconcileSiteSpy.mockImplementationOnce(async (targetSiteId: string) => {
+          if (targetSiteId === siteLocalId) {
+            const [d] = await db.select().from(domains).where(eq(domains.id, domainLocalId));
+            domainStateDuringReconcile = d
+              ? { certMode: d.certMode, certStatus: d.certStatus, versionId: d.manualCertificateVersionId }
+              : null;
+          }
+          return null;
+        });
+        await db.update(domains).set({ certMode: "acme", manualCertificateVersionId: null }).where(eq(domains.id, domainLocalId));
+        localExecutor.manualTlsSpy.mockClear();
+        hostBExecutor.manualTlsSpy.mockClear();
+        reconcileSiteSpy.mockClear();
+        const enqLocalMulti = await db.transaction((tx) =>
+          enqueueSiteTlsOperation(tx, {
+            organizationId: orgId,
+            siteId: siteLocalId,
+            changes: [{ domainId: domainLocalId, versionId: localCert2.versionId }],
+          }),
+        );
+        await transitionOperation(db, enqLocalMulti.operation.id, "processing");
+        await applier.apply(enqLocalMulti.operation, {
+          changes: [{ domainId: domainLocalId, versionId: localCert2.versionId }],
+        });
+        const expectedLocalMultiEntries = [
+          { versionId: localCert2.versionId, assignedHosts: ["local-site.example.test"] },
+          { versionId: bCert.versionId, assignedHosts: ["site-b.example.test"] },
+          { versionId: aCert.versionId, assignedHosts: ["site-a.example.test"] },
+        ].sort((x, y) => x.versionId.localeCompare(y.versionId));
+        for (const edgeExec of [localExecutor, hostBExecutor]) {
+          const pubs = edgeExec.manualTlsSpy.mock.calls
+            .map(([req]) => req)
+            .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
+          expect(pubs).toHaveLength(1);
+          expect(pubs[0]!.entries).toEqual(expectedLocalMultiEntries);
+        }
+        expect(reconcileSiteSpy).toHaveBeenCalledWith(siteLocalId);
+        expect(domainStateDuringReconcile).toEqual({
+          certMode: "manual",
+          certStatus: "active",
+          versionId: localCert2.versionId,
+        });
+
+        // Verify converge() catches up a newly added/missing Edge state row even when global desired <= confirmed,
+        // and getEdgeFleetStatus() excludes nat-outbound Edge nodes.
+        const [settledState] = await db.select().from(tlsPublishState);
+        expect(settledState!.confirmedGeneration).toBeGreaterThanOrEqual(settledState!.desiredGeneration);
+        await db.delete(edgeTlsPublishState).where(eq(edgeTlsPublishState.hostId, hostBId));
+        hostBExecutor.manualTlsSpy.mockClear();
+        const catchupRes = await publisher.converge();
+        expect(catchupRes.status).toBe("converged");
+        const [caughtUpB] = await db
+          .select()
+          .from(edgeTlsPublishState)
+          .where(eq(edgeTlsPublishState.hostId, hostBId));
+        expect(caughtUpB?.confirmedGeneration).toBe(settledState!.desiredGeneration);
+        expect(caughtUpB?.lastError).toBeNull();
+
+        // Verify converge() retries an Edge with lastError !== null even when confirmedGeneration === desiredGeneration.
+        await db
+          .update(edgeTlsPublishState)
+          .set({ lastError: "transient rpc error" })
+          .where(eq(edgeTlsPublishState.hostId, hostBId));
+        hostBExecutor.manualTlsSpy.mockClear();
+        const recoverErrRes = await publisher.converge();
+        expect(recoverErrRes.status).toBe("converged");
+        expect(hostBExecutor.manualTlsSpy).toHaveBeenCalled();
+        const [edgeBRecovered] = await db
+          .select()
+          .from(edgeTlsPublishState)
+          .where(eq(edgeTlsPublishState.hostId, hostBId));
+        expect(edgeBRecovered?.lastError).toBeNull();
+
+        await db.update(hosts).set({ networkExposure: "nat-outbound" }).where(eq(hosts.id, hostBId));
+        try {
+          const fleetStatus = await publisher.getEdgeFleetStatus();
+          expect(fleetStatus.edges.map((e) => e.hostId)).not.toContain(hostBId);
+          expect(fleetStatus.edges.map((e) => e.hostId)).toContain(hostLocalId);
+        } finally {
+          await db.update(hosts).set({ networkExposure: "public-direct" }).where(eq(hosts.id, hostBId));
+        }
+
+        // Verify revoked remote hosts do NOT flip single-node installs into multi-node Edge mode.
+        await db.update(hosts).set({ enrollmentStatus: "revoked" }).where(eq(hosts.id, hostAId));
+        await db.update(hosts).set({ enrollmentStatus: "revoked" }).where(eq(hosts.id, hostBId));
+        try {
+          const localOnlySet = await publisher.buildSetForHost(hostLocalId);
+          expect(localOnlySet.entries).toEqual(expectedLocalMultiEntries);
+          localExecutor.manualTlsSpy.mockClear();
+          const idleRes = await publisher.converge();
+          expect(idleRes.status).toBe("idle");
+        } finally {
+          await db.update(hosts).set({ enrollmentStatus: "enrolled" }).where(eq(hosts.id, hostAId));
+          await db.update(hosts).set({ enrollmentStatus: "enrolled" }).where(eq(hosts.id, hostBId));
+        }
+      } finally {
+        await db
+          .update(hosts)
+          .set({ nodeRoles: ["control-plane", "edge", "worker", "data"] })
+          .where(eq(hosts.id, hostAId));
+        await db.delete(edgeTlsPublishState);
+      }
+    });
+
+    it("NAT-outbound worker resolves DNS/serverIpv4 from cluster public Edge and uses centralized ACME cert status for remote SiteDomainsApplier", async () => {
+      const testClusterId = `cls_nat_edge_${randomUUID().slice(0, 6)}`;
+      const edgePublicIp = "203.0.113.10";
+      const natWorkerPrivateIp = "172.16.20.105";
+      await db.insert(clusters).values({
+        id: testClusterId,
+        name: "NAT Edge Test Cluster",
+        slug: `nat-edge-${randomUUID().slice(0, 6)}`,
+        wireguardCidr: "10.99.0.0/24",
       });
+      await db
+        .update(hosts)
+        .set({ clusterId: testClusterId, publicIpv4: edgePublicIp })
+        .where(eq(hosts.id, hostLocalId));
+      await db
+        .update(hosts)
+        .set({
+          clusterId: testClusterId,
+          nodeRoles: ["worker"],
+          networkExposure: "nat-outbound",
+          ipv4Address: natWorkerPrivateIp,
+          publicIpv4: null,
+        })
+        .where(eq(hosts.id, hostAId));
 
-      // While Host B is offline -> Local & Host A converge cleanly, Host B skipped, returns unconverged, confirmed does NOT advance!
-      hostBExecutor.online = false;
-      const partialRes = await publisher.converge();
-      expect(partialRes.status).toBe("unconverged");
-      const [afterPartialState] = await db.select().from(tlsPublishState);
-      expect(afterPartialState!.confirmedGeneration).toBeLessThan(afterPartialState!.desiredGeneration);
+      try {
+        const outbox = { triggerAsync: vi.fn() } as unknown as OutboxWorkerService;
+        const dnsPointsToEdge: DnsLookup = { lookup: async () => ({ a: [edgePublicIp], aaaa: [] }) };
+        const reconcilerEdge = new DomainReconcilerService(
+          dbClient,
+          localExecutor,
+          dnsPointsToEdge,
+          config,
+          outbox,
+          undefined,
+          nodeRouter,
+        );
+        const mailRelay = {
+          customerView: async () => ({ configured: false, senderAddress: null, state: "unconfigured" }),
+        } as unknown as MailRelayService;
+        const domainsService = new SiteDomainsService(dbClient, localExecutor, reconcilerEdge, mailRelay, nodeRouter);
 
-      const localPublished = localExecutor.manualTlsSpy.mock.calls
-        .map(([req]) => req)
-        .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
-      expect(localPublished[0]?.entries).toEqual([
-        { versionId: localCert.versionId, assignedHosts: ["local-site.example.test"] },
-      ]);
-      const hostAConverged = hostAExecutor.manualTlsSpy.mock.calls
-        .map(([req]) => req)
-        .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
-      expect(hostAConverged[0]?.entries).toEqual([
-        { versionId: aCert.versionId, assignedHosts: ["site-a.example.test"] },
-      ]);
-      expect(hostBExecutor.manualTlsSpy).not.toHaveBeenCalled();
+        const dto = await domainsService.list(siteAId, orgId);
+        expect(dto.serverIpv4).toBe(edgePublicIp);
 
-      // Bring Host B back online -> converge() converges Host B with ONLY bCert and advances confirmedGeneration!
-      hostBExecutor.online = true;
-      hostBExecutor.manualTlsSpy.mockClear();
-      const fullRes = await publisher.converge();
-      expect(fullRes.status).toBe("converged");
-      const hostBConverged = hostBExecutor.manualTlsSpy.mock.calls
-        .map(([req]) => req)
-        .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
-      expect(hostBConverged[0]?.entries).toEqual([
-        { versionId: bCert.versionId, assignedHosts: ["site-b.example.test"] },
-      ]);
-      const [afterFullState] = await db.select().from(tlsPublishState);
-      expect(afterFullState!.confirmedGeneration).toBeGreaterThanOrEqual(afterFullState!.desiredGeneration);
+        await db.update(domains).set({ dnsStatus: "unchecked" }).where(eq(domains.id, domainAId));
+        await reconcilerEdge.reconcileSite(siteAId, new Date(), { forceDnsCheck: true });
+        const [domOk] = await db.select().from(domains).where(eq(domains.id, domainAId));
+        expect(domOk?.dnsStatus).toBe("ok");
 
-      // Also verify SiteTlsApplier rollback on failure uses per-host buildSetForHost (never leaks local or Host B keys onto Host A!)
-      const aCert2 = await seedCertVersionForWaveB("site-a.example.test", siteAId);
-      const enqAFail = await db.transaction((tx) =>
-        enqueueSiteTlsOperation(tx, {
+        const dnsPointsToPrivate: DnsLookup = { lookup: async () => ({ a: [natWorkerPrivateIp], aaaa: [] }) };
+        const reconcilerPrivate = new DomainReconcilerService(
+          dbClient,
+          localExecutor,
+          dnsPointsToPrivate,
+          config,
+          outbox,
+          undefined,
+          nodeRouter,
+        );
+        await reconcilerPrivate.reconcileSite(siteAId, new Date(), { forceDnsCheck: true });
+        const [domWrong] = await db.select().from(domains).where(eq(domains.id, domainAId));
+        expect(domWrong?.dnsStatus).toBe("points_elsewhere");
+
+        // Remote worker reports acmeEnabled=false (panel === null), but centralized ACME broker activated cert in DB.
+        await db.delete(operations).where(eq(operations.resourceId, siteAId));
+        hostAExecutor.certReportOverride = { acmeEnabled: false };
+        await db
+          .update(domains)
+          .set({
+            certMode: "acme",
+            certStatus: "active",
+            certExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+          })
+          .where(eq(domains.id, domainAId));
+        const enqProvision = await enqueueOperationTransactional(db, {
+          organizationId: orgId,
+          kind: "site.provision",
+          resourceType: "site",
+          resourceId: siteAId,
+          targetHostId: hostAId,
+          lockKey: `site:${siteAId}`,
+          steps: [{ key: "finish", label: "Finish" }],
+        });
+        await transitionOperation(db, enqProvision.operation.id, "processing");
+        await db
+          .update(operations)
+          .set({ status: "succeeded" })
+          .where(eq(operations.id, enqProvision.operation.id));
+        await db.update(sites).set({ siteUrl: "http://site-a.example.test" }).where(eq(sites.id, siteAId));
+
+        const reconcileSiteSpy = vi.fn(async (_targetSiteId: string) => null);
+        const applier = new SiteDomainsApplier(dbClient, localExecutor, config, nodeRouter, {
+          reconcileSite: reconcileSiteSpy,
+        } as unknown as import("../src/edge/edge-route-reconciler.service.js").EdgeRouteReconcilerService);
+        localExecutor.getCertificateStatusSpy.mockClear();
+        const enqDom = await enqueueSiteDomainsOperation(db, {
           organizationId: orgId,
           siteId: siteAId,
-          changes: [{ domainId: domainAId, versionId: aCert2.versionId }],
-        }),
-      );
-      await transitionOperation(db, enqAFail.operation.id, "processing");
-      hostAExecutor.manualTlsSpy.mockClear();
-      hostAExecutor.applySiteRoutesSpy.mockRejectedValueOnce(new Error("route write failed"));
-      // Force mode switch so routes runs after publish -> fails -> triggers rollback publish on Host A
-      await db.update(domains).set({ certMode: "acme", manualCertificateVersionId: null }).where(eq(domains.id, domainAId));
-      await expect(
-        applier.apply(enqAFail.operation, {
-          changes: [{ domainId: domainAId, versionId: aCert2.versionId }],
-        }),
-      ).rejects.toMatchObject({ code: "CERTIFICATE_APPLY_FAILED" });
-      const rollbackPublishes = hostAExecutor.manualTlsSpy.mock.calls
-        .map(([req]) => req)
-        .filter((req): req is Extract<ManualTlsRequest, { action: "publish" }> => req.action === "publish");
-      expect(rollbackPublishes).toHaveLength(2);
-      // Rollback publish on Host A MUST contain ZERO local-site or site-b certificates!
-      expect(rollbackPublishes[1]!.entries).toEqual([]);
-      // Restore domainAId manual state for cleanliness
-      await db.update(domains).set({ certMode: "manual", manualCertificateVersionId: aCert.versionId }).where(eq(domains.id, domainAId));
+          targetHostId: hostAId,
+        });
+        await transitionOperation(db, enqDom.operation.id, "processing");
+        await applier.apply(enqDom.operation);
+
+        const [updatedSite] = await db.select().from(sites).where(eq(sites.id, siteAId));
+        expect(updatedSite?.siteUrl).toBe("https://site-a.example.test");
+        expect(localExecutor.getCertificateStatusSpy).not.toHaveBeenCalled();
+        expect(reconcileSiteSpy).toHaveBeenCalledWith(siteAId);
+      } finally {
+        await db
+          .update(hosts)
+          .set({ clusterId: null, publicIpv4: null })
+          .where(eq(hosts.id, hostLocalId));
+        await db
+          .update(hosts)
+          .set({
+            clusterId: null,
+            nodeRoles: ["control-plane", "edge", "worker", "data"],
+            networkExposure: "public-direct",
+            ipv4Address: "198.51.100.11",
+            publicIpv4: null,
+          })
+          .where(eq(hosts.id, hostAId));
+        await db.update(sites).set({ siteUrl: "http://site-a.example.test" }).where(eq(sites.id, siteAId));
+        await db.delete(clusters).where(eq(clusters.id, testClusterId));
+      }
     });
 
     it("SiteSftpService strict targetHostId scoping, dual local-uds bucket dedup & null-host isolation", async () => {

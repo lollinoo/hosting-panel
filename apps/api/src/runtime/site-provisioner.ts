@@ -26,6 +26,7 @@ import {
   moveSiteToOrganizationTransactional,
   operationSteps,
   operations,
+  releaseHostUpstreamPortsForWorkload,
   renewOperationLease,
   resolveDecryptedSecretRefs,
   serviceInstances,
@@ -41,6 +42,7 @@ import {
 import { isUnreadableChangeAnswer } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -168,6 +170,7 @@ export class SiteProvisioner {
     // A stored type in, its definition or null out; the seam tests pass a type that is in no registry.
     @Optional() private readonly resolveSiteType: (value: string | null | undefined) => ApiSiteType | null = findApiSiteType,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {}
 
   async #resolveExecutor(
@@ -238,6 +241,7 @@ export class SiteProvisioner {
         const spec = await buildApprovedServiceSpec(db, this.config, {
           organizationId,
           serviceInstanceId: svc.id,
+          ...(op.targetHostId ? { targetHostId: op.targetHostId } : {}),
         });
         // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
         await holdRoutesBeforePublish(db, siteId, spec.hostRoutes ?? []);
@@ -343,6 +347,7 @@ export class SiteProvisioner {
           details: { operationId: op.id },
         });
       });
+      await this.edgeRouteReconciler?.reconcileSite(siteId).catch(() => undefined);
     } catch (err) {
       await this.#settleFailure(op, current, err, SITE_SETUP_FAILED, "site.provision.failed");
       throw err;
@@ -368,8 +373,17 @@ export class SiteProvisioner {
     };
 
     try {
-      // Resolve and pin the site's host executor BEFORE deleting any DB rows.
+      // Resolve and pin the site's host executor and clusterId BEFORE deleting any DB rows.
       const { executor } = await this.#resolveExecutor(siteId, undefined, op.targetHostId);
+      const siteHost = await findSiteHostInfo(db, siteId).catch(() => null);
+      const [hostCluster] = siteHost
+        ? await db
+            .select({ clusterId: hosts.clusterId })
+            .from(hosts)
+            .where(eq(hosts.id, siteHost.hostId))
+            .limit(1)
+        : [undefined];
+      const clusterId = hostCluster?.clusterId ?? null;
       const siteDbs = await listSiteDatabases(db, { organizationId, siteId });
       const services = await db
         .select()
@@ -428,6 +442,11 @@ export class SiteProvisioner {
           details: { operationId: op.id },
         });
       });
+      await releaseHostUpstreamPortsForWorkload(db, "site", siteId).catch(() => undefined);
+      await (clusterId
+        ? this.edgeRouteReconciler?.reconcileCluster(clusterId)
+        : this.edgeRouteReconciler?.reconcileSite(siteId)
+      )?.catch(() => undefined);
     } catch (err) {
       await this.#settleFailure(op, current, err, SITE_DELETE_FAILED, "site.delete.failed");
       throw err;
@@ -469,6 +488,7 @@ export class SiteProvisioner {
         throw new ControlPlaneError("NOT_FOUND", `Host allocation for site '${siteId}' not found`);
       }
       const siteHostId = siteHost.hostId;
+      const previousHostId = siteHostId;
       // Resolve and verify the remote executor BEFORE mutating ownership in the DB so an offline
       // remote worker never leaves the former org holding live database credentials.
       const { executor } = await this.#resolveExecutor(siteId, undefined, siteHostId);
@@ -598,6 +618,11 @@ export class SiteProvisioner {
           details: { operationId: op.id, from, to },
         });
       });
+      const updatedHost = await findSiteHostInfo(db, siteId).catch(() => null);
+      if (updatedHost && updatedHost.hostId !== previousHostId) {
+        await releaseHostUpstreamPortsForWorkload(db, "site", siteId, previousHostId).catch(() => undefined);
+      }
+      await this.edgeRouteReconciler?.reconcileSite(siteId).catch(() => undefined);
     } catch (err) {
       await this.#settleFailure({ ...op, organizationId: owner }, current, err, SITE_REASSIGN_FAILED, "admin.site.reassign.failed");
       throw err;

@@ -25,12 +25,15 @@ import {
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
+import { TlsPublishService } from "../certificates/tls-publish.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { ControlPlaneBootstrapService } from "./control-plane-bootstrap.service.js";
 import { NodeTunnelHubService } from "./node-tunnel-hub.service.js";
 import { NodesService } from "./nodes.service.js";
 import { resolveAndValidateSshTarget, type SshDnsLookupFn } from "./ssh-target-guard.js";
+import { WireguardReconcilerService } from "./wireguard-reconciler.service.js";
 
 export const SSH_TRANSPORT_ADAPTER_TOKEN = Symbol.for(
   "hosting-panel.api.sshTransportAdapter",
@@ -44,6 +47,26 @@ const PREFLIGHT_EXEC_TIMEOUT_MS = 20_000;
 const BOOTSTRAP_EXEC_TIMEOUT_MS = 12 * 60_000;
 const DEFAULT_TUNNEL_WAIT_MS = 45_000;
 const DEFAULT_TUNNEL_POLL_MS = 1_000;
+const POST_CONNECT_SYNC_TIMEOUT_MS = 2_000;
+
+async function awaitBestEffortWithTimeout(
+  work: Promise<void>,
+  timeoutMs: number,
+): Promise<void> {
+  const safeWork = work.catch(() => undefined);
+  let timer: NodeJS.Timeout | null = null;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref();
+  });
+  try {
+    await Promise.race([safeWork, timeout]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export interface SshExecResult {
   readonly exitCode: number;
@@ -458,6 +481,15 @@ export class NodeProvisioningService implements OnModuleDestroy {
     transportAdapter?: SshTransportAdapter,
     @Optional()
     options?: NodeProvisioningServiceOptions,
+    @Optional()
+    @Inject(WireguardReconcilerService)
+    private readonly wireguardReconciler?: WireguardReconcilerService,
+    @Optional()
+    @Inject(EdgeRouteReconcilerService)
+    private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional()
+    @Inject(TlsPublishService)
+    private readonly tlsPublish?: TlsPublishService,
   ) {
     this.transport = transportAdapter ?? createRealSsh2TransportAdapter();
     this.dnsLookup = options?.dnsLookup;
@@ -1207,6 +1239,36 @@ export class NodeProvisioningService implements OnModuleDestroy {
           : verifyStatus === "warning"
             ? "Worker enrolled; waiting for both outbound daemon tunnels to finish connecting."
             : "Bootstrap finished but enrollment record was not consumed by the Control Plane.";
+
+      if (verifyStatus === "succeeded" && enrolledHostId) {
+        const postConnectSync = (async () => {
+          const [enrolledHost] = await this.dbClient.db
+            .select({
+              clusterId: hosts.clusterId,
+              nodeRoles: hosts.nodeRoles,
+              networkExposure: hosts.networkExposure,
+            })
+            .from(hosts)
+            .where(eq(hosts.id, enrolledHostId))
+            .limit(1);
+          const effectiveClusterId = enrolledHost?.clusterId ?? job.dto.clusterId;
+          await this.wireguardReconciler
+            ?.reconcileCluster(effectiveClusterId)
+            .catch(() => undefined);
+          if (
+            enrolledHost &&
+            enrolledHost.nodeRoles.includes("edge") &&
+            enrolledHost.networkExposure !== "nat-outbound"
+          ) {
+            await this.tlsPublish?.publishToEdgeFleet(effectiveClusterId).catch(() => undefined);
+            await this.edgeRouteReconciler
+              ?.reconcileCluster(effectiveClusterId)
+              .catch(() => undefined);
+          }
+        })();
+        // Cap best-effort post-connect sync so a slow peer RPC never stalls an enrolled worker job.
+        await awaitBestEffortWithTimeout(postConnectSync, POST_CONNECT_SYNC_TIMEOUT_MS);
+      }
 
       this.updateStep(job, "start_verify", verifyStatus, verifyMessage);
       this.updateJob(job, {

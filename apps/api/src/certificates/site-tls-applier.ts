@@ -15,6 +15,8 @@ import {
   holdRoutesBeforePublish,
   hosts,
   inArray,
+  listEdgeNodes,
+  listEdgeTlsPublishStates,
   listSiteDomains,
   lockTlsPublishState,
   operationSteps,
@@ -28,12 +30,14 @@ import {
   tlsCertificates,
   tlsPublishState,
   updateOperationStepTransactional,
+  upsertEdgeTlsPublishState,
   type DatabaseClient,
   type DomainRow,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import { buildApprovedServiceSpec } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS, isAmbiguousFailure } from "../runtime/site-provisioner.js";
@@ -78,6 +82,7 @@ interface TlsProgress {
   step: TlsStep;
   published: boolean;
   publishedHosts: (string | null)[];
+  usedEdgeFleet: boolean;
   /** Sites whose routes call was started: restored on failure, their applied hash forgotten when in doubt. */
   routeSites: string[];
   /** What a served publish took out of the ACME store: audited on failure too (ids and hostnames only). */
@@ -193,6 +198,7 @@ export class SiteTlsApplier {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(TlsPublishService) private readonly publisher: TlsPublishService,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {}
 
   /** Runs one queued `site.tls.apply` under the publish mutex. Throws a fixed-text error after settling a failure. */
@@ -207,6 +213,7 @@ export class SiteTlsApplier {
       step: "stage",
       published: false,
       publishedHosts: [],
+      usedEdgeFleet: false,
       routeSites: [],
       evicted: [],
       collateralHosts: [],
@@ -299,9 +306,55 @@ export class SiteTlsApplier {
         executorByHost.set(hostId, resolved.executor);
         isRemoteByHost.set(hostId, resolved.isRemote);
       }
+      const [anyRemoteHost] = await db
+        .select({ id: hosts.id })
+        .from(hosts)
+        .where(and(eq(hosts.transportMode, "remote-outbound"), eq(hosts.enrollmentStatus, "enrolled")))
+        .limit(1);
+      const multiNodeMode = anyRemoteHost !== undefined;
+      const hasRemoteSite = distinctHostIds.some((id) => isRemoteByHost.get(id) === true);
+      let eligibleEdgeNodes: Awaited<ReturnType<typeof listEdgeNodes>> = [];
+      if (multiNodeMode || hasRemoteSite) {
+        const nonNullHostIds = distinctHostIds.filter((id): id is string => id !== null);
+        const hostRows =
+          nonNullHostIds.length > 0
+            ? await db
+                .select({ id: hosts.id, clusterId: hosts.clusterId })
+                .from(hosts)
+                .where(inArray(hosts.id, nonNullHostIds))
+            : [];
+        const clusterIds = new Set(hostRows.map((h) => h.clusterId));
+        if (clusterIds.size === 0 || clusterIds.has(null)) {
+          eligibleEdgeNodes = (await listEdgeNodes(db)).filter(
+            (edge) => edge.networkExposure !== "nat-outbound",
+          );
+        } else {
+          const seenEdgeIds = new Set<string>();
+          for (const cid of clusterIds) {
+            if (!cid) continue;
+            for (const edge of await listEdgeNodes(db, cid)) {
+              if (edge.networkExposure !== "nat-outbound" && !seenEdgeIds.has(edge.id)) {
+                seenEdgeIds.add(edge.id);
+                eligibleEdgeNodes.push(edge);
+              }
+            }
+          }
+        }
+      }
+      // In multi-node mode, even CP-hosted sites publish the full Edge TLS set across all eligible Edges
+      // so remote-worker certificates are never evicted and remote Edges stay in sync.
+      const useEdgeFleet = (multiNodeMode || hasRemoteSite) && eligibleEdgeNodes.length > 0;
+      let localCpAcmeEnabled: boolean | undefined;
       for (const hostId of distinctHostIds) {
         const hostExecutor = executorByHost.get(hostId)!;
-        const { acmeEnabled } = await hostExecutor.getCertificateStatus({ failuresSince: now.toISOString() });
+        let { acmeEnabled } = await hostExecutor.getCertificateStatus({ failuresSince: now.toISOString() });
+        if (!acmeEnabled && useEdgeFleet && isRemoteByHost.get(hostId) === true) {
+          localCpAcmeEnabled ??= await this.executor
+            .getCertificateStatus({ failuresSince: now.toISOString() })
+            .then((r) => r.acmeEnabled)
+            .catch(() => false);
+          acmeEnabled = localCpAcmeEnabled;
+        }
         acmeByHost.set(hostId, acmeEnabled);
       }
       const toManual = input.changes.filter((c) => c.versionId !== null);
@@ -350,8 +403,11 @@ export class SiteTlsApplier {
       const desired = await this.publisher.readDesiredGeneration();
       const overlay = new Map(input.changes.map((c) => [c.domainId, c.versionId] as const));
       const setByHost = new Map<string | null, TlsSet>();
-      for (const hostId of distinctHostIds) {
-        setByHost.set(hostId, await this.publisher.buildSetForHost(hostId, overlay));
+      const edgeSet = useEdgeFleet ? await this.publisher.buildSet(overlay) : null;
+      if (!useEdgeFleet) {
+        for (const hostId of distinctHostIds) {
+          setByHost.set(hostId, await this.publisher.buildSetForHost(hostId, overlay));
+        }
       }
       // A host going back to ACME must stop serving the version it had: its fingerprint is the "not" expectation.
       const leavingIds = [
@@ -395,14 +451,20 @@ export class SiteTlsApplier {
         const currentUrl = site.siteUrl ?? (primary ? `http://${primary.hostname}` : null);
         const wanted = desiredWordpressUrl(ctx.overlayRows, now, currentUrl, ctxAcmeEnabled);
         const spec = await buildApprovedServiceSpec(db, this.config, { organizationId, serviceInstanceId: svc.id });
-        const publishRoutes = (hosts: readonly SiteHostRoute[]) =>
-          ctxExecutor.applySiteRoutes({
+        const isRemote = isRemoteByHost.get(ctx.hostId) === true;
+        const publishRoutes = async (routeHosts: readonly SiteHostRoute[]) => {
+          if (isRemote) {
+            // Remote workers do not run Traefik ingress; Edge routes reconcile post-commit once DB rows reflect the change.
+            return;
+          }
+          await ctxExecutor.applySiteRoutes({
             siteId: site.id,
             serviceInstanceId: svc.id,
             containerName: spec.containerName,
             internalPort: spec.internalPort ?? 80,
-            hosts,
+            hosts: routeHosts,
           });
+        };
         ctx.finalRoutes = buildSiteHostRoutes(ctx.overlayRows, now, { transition: wanted !== currentUrl, acmeEnabled: ctxAcmeEnabled });
         // The hash keeps the not-yet-switched WordPress address, so the domain reconciler finishes that switch.
         ctx.hashUrl = site.siteUrl !== null && wanted !== site.siteUrl ? site.siteUrl : wanted;
@@ -415,12 +477,32 @@ export class SiteTlsApplier {
       }
 
       const generationsByHost = new Map<string | null, number>();
-      const hasEntriesToStage = [...setByHost.values()].some((hostSet) => hostSet.entries.length > 0);
+      let edgeMaxGeneration = 0;
+      let fleetAllConverged = false;
+      let edgeServedHostIds: string[] = [];
+      let edgeFailedEdges: readonly { readonly hostId: string; readonly lastError: string }[] = [];
+      const edgeHostIds = eligibleEdgeNodes.map((e) => e.id);
+      const hasEntriesToStage = useEdgeFleet
+        ? edgeSet!.entries.length > 0
+        : [...setByHost.values()].some((hostSet) => hostSet.entries.length > 0);
       const runStage = () =>
         step(
           "stage",
           hasEntriesToStage
             ? async () => {
+                if (useEdgeFleet) {
+                  for (const edge of eligibleEdgeNodes) {
+                    if (
+                      edge.transportMode === "remote-outbound" &&
+                      this.nodeRouter &&
+                      !this.nodeRouter.isTunnelConnected(edge.id, "docker-executor")
+                    ) {
+                      continue;
+                    }
+                    await this.publisher.putMissingOnHost(edge.id, edgeSet!).catch(() => undefined);
+                  }
+                  return;
+                }
                 for (const hostId of distinctHostIds) {
                   const hostSet = setByHost.get(hostId)!;
                   if (hostSet.entries.length === 0) continue;
@@ -431,6 +513,43 @@ export class SiteTlsApplier {
         );
       const runPublish = () =>
         step("publish", async () => {
+          if (hasRemoteSite && !useEdgeFleet) {
+            throw new TlsApplyError(
+              "CERTIFICATE_APPLY_FAILED",
+              APPLY_FAILED_MESSAGE,
+              "apply_failed",
+              "no_edge_nodes",
+            );
+          }
+          if (useEdgeFleet) {
+            const edgeExpect = distinctHostIds.flatMap((hostId) => expectForHost(hostId));
+            const fanOut = await this.publisher.publishSetToEdgeFleet(edgeSet!, {
+              hostIds: edgeHostIds,
+              desiredGeneration: desired,
+              expect: edgeExpect,
+              evictAcme: input.evictAcme,
+              // Defer edge_tls_publish_state writes until settle commits so rejected speculative applies leave no stale lastError.
+              updateEdgeState: false,
+            });
+            edgeServedHostIds = fanOut.servedHostIds;
+            edgeFailedEdges = fanOut.failedEdges;
+            if (fanOut.servedHostIds.length > 0) {
+              progress.published = true;
+              progress.usedEdgeFleet = true;
+              progress.publishedHosts.push(...fanOut.servedHostIds);
+              progress.evicted.push(...fanOut.evicted);
+              progress.collateralHosts.push(...fanOut.collateralHosts);
+              edgeMaxGeneration = fanOut.maxGeneration;
+            }
+            if (fanOut.failureOutcome !== undefined) {
+              throw (OUTCOME_ERRORS[fanOut.failureOutcome] ?? OUTCOME_ERRORS["start_failed_restored"]!)();
+            }
+            if (fanOut.servedHostIds.length === 0) {
+              throw fanOut.failureError ?? new Error("No edge nodes served the TLS certificate.");
+            }
+            fleetAllConverged = fanOut.allConverged;
+            return;
+          }
           for (const hostId of distinctHostIds) {
             const hostSet = setByHost.get(hostId)!;
             const hostResult: TlsPublishResult = await this.publisher.publishSetOnHost(hostId, hostSet, {
@@ -470,17 +589,19 @@ export class SiteTlsApplier {
         await runRoutes();
       }
 
-      let generation = 0;
+      let generation = edgeMaxGeneration;
       const removedSet = new Set<string>();
-      for (const hostId of distinctHostIds) {
-        const hostGen = generationsByHost.get(hostId) ?? 0;
-        if (hostGen > generation) generation = hostGen;
-        const hostExecutor = executorByHost.get(hostId)!;
-        const hostRemoved = await hostExecutor
-          .manualTls({ action: "gc", baseGeneration: hostGen })
-          .then((r) => r.removed)
-          .catch(() => [] as string[]);
-        for (const id of hostRemoved) removedSet.add(id);
+      if (!useEdgeFleet) {
+        for (const hostId of distinctHostIds) {
+          const hostGen = generationsByHost.get(hostId) ?? 0;
+          if (hostGen > generation) generation = hostGen;
+          const hostExecutor = executorByHost.get(hostId)!;
+          const hostRemoved = await hostExecutor
+            .manualTls({ action: "gc", baseGeneration: hostGen })
+            .then((r) => r.removed)
+            .catch(() => [] as string[]);
+          for (const id of hostRemoved) removedSet.add(id);
+        }
       }
       const removed = [...removedSet];
 
@@ -499,13 +620,23 @@ export class SiteTlsApplier {
           now,
           generation,
           desired,
-          publishedHostIds: distinctHostIds.filter((id): id is string => id !== null),
+          publishedHostIds: progress.publishedHosts.filter((id): id is string => id !== null),
           includesLocalHost: distinctHostIds.some((id) => isRemoteByHost.get(id) !== true),
+          usedEdgeFleet: useEdgeFleet,
+          fleetAllConverged,
+          edgeServedHostIds,
+          edgeFailedEdges,
           removed,
           evicted: progress.evicted,
           collateralHosts: progress.collateralHosts,
         });
       });
+
+      if (useEdgeFleet && this.edgeRouteReconciler) {
+        for (const ctx of ctxs) {
+          await this.edgeRouteReconciler.reconcileSite(ctx.site.id).catch(() => undefined);
+        }
+      }
     } catch (err) {
       await this.#settleFailure(op, input, progress, err, restoreRoutes);
     }
@@ -525,6 +656,10 @@ export class SiteTlsApplier {
       desired: number;
       publishedHostIds: readonly string[];
       includesLocalHost: boolean;
+      usedEdgeFleet: boolean;
+      fleetAllConverged: boolean;
+      edgeServedHostIds: readonly string[];
+      edgeFailedEdges: readonly { readonly hostId: string; readonly lastError: string }[];
       removed: readonly string[];
       evicted: readonly { resolver: string; main: string }[];
       collateralHosts: readonly string[];
@@ -627,9 +762,34 @@ export class SiteTlsApplier {
       .select({ id: hosts.id })
       .from(hosts)
       .where(and(eq(hosts.transportMode, "remote-outbound"), eq(hosts.enrollmentStatus, "enrolled")));
-    const publishedAllHosts =
-      enrolledRemoteHosts.length === 0 ||
-      (r.includesLocalHost && enrolledRemoteHosts.every((h) => r.publishedHostIds.includes(h.id)));
+    const publishedAllHosts = r.usedEdgeFleet
+      ? r.fleetAllConverged
+      : enrolledRemoteHosts.length === 0 ||
+        (r.includesLocalHost && enrolledRemoteHosts.every((h) => r.publishedHostIds.includes(h.id)));
+    if (r.usedEdgeFleet) {
+      const existingEdgeStates =
+        r.edgeFailedEdges.length > 0 ? await listEdgeTlsPublishStates(tx) : [];
+      const prevConfirmedByHost = new Map(
+        existingEdgeStates.map((s) => [s.hostId, s.confirmedGeneration]),
+      );
+      for (const hostId of r.edgeServedHostIds) {
+        await upsertEdgeTlsPublishState(tx, {
+          hostId,
+          desiredGeneration: r.desired,
+          confirmedGeneration: r.desired,
+          lastError: null,
+        });
+      }
+      for (const failed of r.edgeFailedEdges) {
+        const prevConfirmed = prevConfirmedByHost.get(failed.hostId) ?? 0;
+        await upsertEdgeTlsPublishState(tx, {
+          hostId: failed.hostId,
+          desiredGeneration: r.desired,
+          confirmedGeneration: Math.min(prevConfirmed, r.desired),
+          lastError: failed.lastError,
+        });
+      }
+    }
     if (publishedAllHosts) {
       await tx
         .update(tlsPublishState)
@@ -695,10 +855,21 @@ export class SiteTlsApplier {
     try {
       for (const id of progress.routeSites) await restoreRoutes.get(id)?.();
       if (progress.publishedHosts.length > 0) {
-        for (const hostId of progress.publishedHosts) {
-          const currentForHost = await this.publisher.buildSetForHost(hostId);
-          const back = await this.publisher.publishSetOnHost(hostId, currentForHost, { expect: [] });
-          if (back.outcome !== "served") throw new Error("rollback not served");
+        if (progress.usedEdgeFleet) {
+          const currentFullSet = await this.publisher.buildSet();
+          const servedEdgeIds = progress.publishedHosts.filter((id): id is string => id !== null);
+          const back = await this.publisher.publishSetToEdgeFleet(currentFullSet, {
+            hostIds: servedEdgeIds,
+            expect: [],
+            updateEdgeState: false,
+          });
+          if (!back.allConverged) throw new Error("rollback not served");
+        } else {
+          for (const hostId of progress.publishedHosts) {
+            const currentForHost = await this.publisher.buildSetForHost(hostId);
+            const back = await this.publisher.publishSetOnHost(hostId, currentForHost, { expect: [] });
+            if (back.outcome !== "served") throw new Error("rollback not served");
+          }
         }
       }
     } catch {

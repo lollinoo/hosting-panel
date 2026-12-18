@@ -54,6 +54,7 @@ import {
   poolAllocations,
   rotateTenantBackupKey,
   setPolicyTargets,
+  sql,
   transitionOperation,
   users,
   type DatabaseClient,
@@ -1834,6 +1835,7 @@ describe("M1-B Wave 2C — Multi-Node App Stacks Placement, Remote Execution, Pe
         hostname: "obs-a.test",
         ipv4Address: "10.40.0.10",
         publicIpv4: "203.0.113.55",
+        nodeRoles: ["edge", "worker"],
       });
       await h.insertRemoteHost({
         id: "hst_obs_offline",
@@ -2747,6 +2749,114 @@ describe("M1-B Wave 2C — Multi-Node App Stacks Placement, Remote Execution, Pe
       h.localCalls.length = 0;
       await expect(terminalService.sweepOnce()).resolves.toBeUndefined();
       expect(h.localCalls.filter((c) => c !== "listTerminals")).toEqual([]);
+    });
+
+    it("preserves a running stack when pre-flight allocateHostUpstreamPort fails before createAppStackComponents", async () => {
+      h = await startMultiNodeAppHarness();
+      const { templateId, versionId: v1Id } = await h.publishTemplate(
+        HTTP_CACHE_TEMPLATE.source,
+        "preflight-port",
+      );
+      const remoteSim = await h.insertRemoteHost({
+        id: "hst_preflight_wg",
+        hostname: "preflight-wg.test",
+        ipv4Address: "10.60.0.10",
+      });
+      const disc = h.connectTunnel("hst_preflight_wg");
+
+      try {
+        const created = await h.api<StackCreateAccepted>("POST", "/v1/admin/app-stacks", {
+          token: h.adminToken,
+          idempotencyKey: "preflight-port-create",
+          body: {
+            ownerOrganizationId: h.orgUnassignedId,
+            templateVersionId: v1Id,
+            name: "Preflight Port Stack",
+            deploy: true,
+            hostId: "hst_preflight_wg",
+          },
+        });
+        expect(created.status, created.raw).toBe(202);
+        const stackId = created.body.data.stackId;
+        await h.drainOutbox(20);
+
+        const [runningBefore] = await h.dbClient.db
+          .select()
+          .from(appStacks)
+          .where(eq(appStacks.id, stackId));
+        expect(runningBefore?.status).toBe("running");
+
+        // Publish v2 after v1 is deployed so v1 is the active default during initial install.
+        const v2Source = HTTP_CACHE_TEMPLATE.source.replace(
+          "memory: 128M",
+          "memory: 256M",
+        );
+        const addedV2 = await h.api<{ data: { versionId: string } }>(
+          "POST",
+          `/v1/admin/app-templates/${templateId}/versions`,
+          { token: h.adminToken, body: { source: v2Source, makeDefault: true } },
+        );
+        expect(addedV2.status, addedV2.raw).toBe(201);
+        const v2Id = addedV2.body.data.versionId;
+
+        // Enable WireGuard on the host after v1 deploy and make host_upstream_ports insert fail
+        // so upgrade hits a pre-flight failure inside allocateHostUpstreamPort before createAppStackComponents.
+        await h.dbClient.db
+          .update(hosts)
+          .set({ wireguardIp: "10.99.0.10" })
+          .where(eq(hosts.id, "hst_preflight_wg"));
+        await h.dbClient.db.execute(sql`
+          CREATE OR REPLACE FUNCTION fail_upstream_port_insert()
+          RETURNS trigger AS $$
+          BEGIN
+            RAISE EXCEPTION 'simulated upstream port pool exhaustion';
+          END;
+          $$ LANGUAGE plpgsql;
+        `);
+        await h.dbClient.db.execute(sql`
+          CREATE TRIGGER trg_fail_upstream_port_insert
+          BEFORE INSERT ON host_upstream_ports
+          FOR EACH ROW EXECUTE FUNCTION fail_upstream_port_insert();
+        `);
+
+        const createSpy = vi.spyOn(remoteSim, "createAppStackComponents");
+        try {
+          const planRes = await h.api<{ data: { planHash: string } }>(
+            "POST",
+            `/v1/organizations/${h.orgUnassignedId}/app-stacks/${stackId}/plan`,
+            { token: h.orgUnassignedToken, body: { templateVersionId: v2Id } },
+          );
+          expect(planRes.status, planRes.raw).toBe(200);
+
+          const upgRes = await h.api<OperationAccepted>(
+            "POST",
+            `/v1/organizations/${h.orgUnassignedId}/app-stacks/${stackId}/upgrade`,
+            {
+              token: h.orgUnassignedToken,
+              idempotencyKey: "preflight-port-upgrade",
+              body: { templateVersionId: v2Id, planHash: planRes.body.data.planHash },
+            },
+          );
+          expect(upgRes.status, upgRes.raw).toBe(202);
+          await h.drainOutbox(20);
+
+          expect(createSpy).not.toHaveBeenCalled();
+          const [afterFail] = await h.dbClient.db
+            .select()
+            .from(appStacks)
+            .where(eq(appStacks.id, stackId));
+          expect(afterFail?.status).toBe("running");
+          expect(afterFail?.appliedRevisionId).toBe(runningBefore?.appliedRevisionId);
+          expect(afterFail?.templateVersionId).toBe(v1Id);
+        } finally {
+          await h.dbClient.db.execute(
+            sql`DROP TRIGGER IF EXISTS trg_fail_upstream_port_insert ON host_upstream_ports`,
+          );
+          await h.dbClient.db.execute(sql`DROP FUNCTION IF EXISTS fail_upstream_port_insert()`);
+        }
+      } finally {
+        disc();
+      }
     });
   });
 });

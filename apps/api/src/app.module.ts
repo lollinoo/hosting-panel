@@ -164,6 +164,11 @@ import {
   EdgeDnsFailoverService,
   type DnsRecordSyncPort,
 } from "./dns/edge-dns-failover.service.js";
+import {
+  EDGE_ROUTE_RECONCILER_OPTIONS_TOKEN,
+  EdgeRouteReconcilerService,
+  type EdgeRouteReconcilerOptions,
+} from "./edge/edge-route-reconciler.service.js";
 import { AcmeChallengeController } from "./controllers/acme-challenge.controller.js";
 import { EdgeTlsDnsController } from "./controllers/edge-tls-dns.controller.js";
 import { HaWorkloadsController } from "./controllers/ha-workloads.controller.js";
@@ -201,6 +206,7 @@ export interface AppModuleOptions {
   /** Tests only: fake SSH transport adapter for NodeProvisioningService. */
   readonly sshTransportAdapter?: SshTransportAdapter;
   readonly nodeProvisioningOptions?: NodeProvisioningServiceOptions;
+  readonly edgeRouteReconcilerOptions?: EdgeRouteReconcilerOptions;
 }
 
 @Module({})
@@ -348,6 +354,9 @@ export class AppModule {
                   nodesService: NodesService,
                   tunnelHub: NodeTunnelHubService,
                   bootstrapService: ControlPlaneBootstrapService,
+                  wireguardReconciler: WireguardReconcilerService,
+                  edgeRouteReconciler: EdgeRouteReconcilerService,
+                  tlsPublish: TlsPublishService,
                 ): NodeProvisioningService =>
                   new NodeProvisioningService(
                     dbClient,
@@ -356,16 +365,31 @@ export class AppModule {
                     bootstrapService,
                     options.sshTransportAdapter,
                     options.nodeProvisioningOptions,
+                    wireguardReconciler,
+                    edgeRouteReconciler,
+                    tlsPublish,
                   ),
                 inject: [
                   DATABASE_CLIENT_TOKEN,
                   NodesService,
                   NodeTunnelHubService,
                   ControlPlaneBootstrapService,
+                  WireguardReconcilerService,
+                  EdgeRouteReconcilerService,
+                  TlsPublishService,
                 ],
               },
             ]
           : [NodeProvisioningService]),
+        ...(options.edgeRouteReconcilerOptions !== undefined
+          ? [
+              {
+                provide: EDGE_ROUTE_RECONCILER_OPTIONS_TOKEN,
+                useValue: options.edgeRouteReconcilerOptions,
+              },
+            ]
+          : []),
+        EdgeRouteReconcilerService,
         NodeTunnelHubService,
         NodeRouterService,
         WireguardReconcilerService,
@@ -468,6 +492,9 @@ export class AppModule {
                   nodesService: NodesService,
                   tunnelHub: NodeTunnelHubService,
                   bootstrapService: ControlPlaneBootstrapService,
+                  wireguardReconciler: WireguardReconcilerService,
+                  edgeRouteReconciler: EdgeRouteReconcilerService,
+                  tlsPublish: TlsPublishService,
                 ): NodeProvisioningService =>
                   new NodeProvisioningService(
                     dbClient,
@@ -476,16 +503,31 @@ export class AppModule {
                     bootstrapService,
                     options.sshTransportAdapter,
                     options.nodeProvisioningOptions,
+                    wireguardReconciler,
+                    edgeRouteReconciler,
+                    tlsPublish,
                   ),
                 inject: [
                   DATABASE_CLIENT_TOKEN,
                   NodesService,
                   NodeTunnelHubService,
                   ControlPlaneBootstrapService,
+                  WireguardReconcilerService,
+                  EdgeRouteReconcilerService,
+                  TlsPublishService,
                 ],
               },
             ]
           : [NodeProvisioningService]),
+        ...(options.edgeRouteReconcilerOptions !== undefined
+          ? [
+              {
+                provide: EDGE_ROUTE_RECONCILER_OPTIONS_TOKEN,
+                useValue: options.edgeRouteReconcilerOptions,
+              },
+            ]
+          : []),
+        EdgeRouteReconcilerService,
         NodeTunnelHubService,
         NodeRouterService,
         WireguardReconcilerService,

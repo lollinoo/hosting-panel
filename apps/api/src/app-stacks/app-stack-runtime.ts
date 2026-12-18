@@ -8,11 +8,14 @@ import {
   appStackPlanEnvironmentSecretRefs,
   appStackPlanImageProblems,
   appStackPlanSecretRefs,
+  isPrivateWireguardIpv4,
   type AppStackStatus,
   type AppStackStepKey,
+  type AppStackUpstreamBind,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import {
+  allocateHostUpstreamPort,
   and,
   AppStackSecretError,
   appStackDeployments,
@@ -21,11 +24,13 @@ import {
   getAppStack,
   getAppStackDeployment,
   getAppStackRevision,
+  hosts,
   listAppStackComponents,
   listAppStackDomains,
   listAppStackVolumes,
   readAppStackSecretFiles,
   recordAppStackComponentHealthTransactional,
+  releaseHostUpstreamPortsForWorkload,
   renewOperationLease,
   setAppStackVolumeStatusTransactional,
   transitionAppStackTransactional,
@@ -42,6 +47,7 @@ import { computeAppStackComponentHash, verifyAppStackPlanHash } from "@hosting-p
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
@@ -114,6 +120,7 @@ export interface AppStackRuntimeDeps {
   readonly validation?: AppTemplateValidationOptions;
   readonly nodeRouter?: NodeRouterService;
   readonly tenantBackupKeys?: TenantBackupKeysService;
+  readonly edgeRouteReconciler?: EdgeRouteReconcilerService;
 }
 
 const REMOTE_HOST_UNAVAILABLE_MESSAGE =
@@ -208,6 +215,7 @@ interface StackContext {
   readonly deploymentId: string;
   readonly revisionId: string | null;
   readonly executor: DockerExecutorPort;
+  readonly hostId: string | null;
   readonly isRemote: boolean;
   readonly port: StackExecutorPort | null;
   /** `stack.recreate_component` only: the one component to replace (#352). */
@@ -247,6 +255,7 @@ export class AppStackRuntime {
     @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) validation?: AppTemplateValidationOptions,
     @Optional() @Inject(NodeRouterService) nodeRouter?: NodeRouterService,
     @Optional() @Inject(TenantBackupKeysService) tenantBackupKeys?: TenantBackupKeysService,
+    @Optional() @Inject(EdgeRouteReconcilerService) edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {
     this.#deps = {
       db: dbClient.db,
@@ -256,6 +265,7 @@ export class AppStackRuntime {
       ...(validation ? { validation } : {}),
       ...(nodeRouter ? { nodeRouter } : {}),
       ...(tenantBackupKeys ? { tenantBackupKeys } : {}),
+      ...(edgeRouteReconciler ? { edgeRouteReconciler } : {}),
     };
     this.#links = links ?? new AppStackLinksApplier(dbClient, executor, config, nodeRouter);
     this.#backups = new AppStackBackupRuntime(this.#deps);
@@ -345,6 +355,7 @@ export class AppStackRuntime {
       deploymentId: parsed.data.deploymentId,
       revisionId: parsed.data.revisionId,
       executor: resolved.executor,
+      hostId: resolved.hostId,
       isRemote: resolved.isRemote,
       port: stackPortForExecutor(resolved.executor, this.#deps.config),
       recreate: op.kind === "stack.recreate_component" ? parsed.data.componentKey : undefined,
@@ -439,10 +450,14 @@ export class AppStackRuntime {
   }
 
   /** The certificate report is a POST that only reads: its failure is never in doubt. */
-  async #acmeEnabled(ctx: StackContext): Promise<boolean> {
+  async #acmeEnabled(ctx: StackContext, domains: DomainRows): Promise<boolean> {
+    const nowMs = this.#deps.clock.now();
+    const hasUsableCert =
+      ctx.isRemote &&
+      domains.some((d) => d.certStatus === "active" && d.certExpiresAt !== null && d.certExpiresAt.getTime() > nowMs);
     try {
-      const since = new Date(this.#deps.clock.now() - 10 * 60_000).toISOString();
-      return (await ctx.executor.getCertificateStatus({ failuresSince: since })).acmeEnabled;
+      const since = new Date(nowMs - 10 * 60_000).toISOString();
+      return (await ctx.executor.getCertificateStatus({ failuresSince: since })).acmeEnabled || hasUsableCert;
     } catch (err) {
       const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
       if (code === "NODE_TUNNEL_OFFLINE") {
@@ -588,6 +603,33 @@ export class AppStackRuntime {
             wanted.length === 0
               ? []
               : (await this.#secretFiles(ctx, plan)).filter((f) => wanted.some((w) => w.parameterKey === f.parameterKey && w.version === f.version));
+          let upstreamBindings: AppStackUpstreamBind[] | undefined;
+          if (plan.ingress.length > 0 && ctx.hostId) {
+            const [host] = await db
+              .select({ id: hosts.id, wireguardIp: hosts.wireguardIp })
+              .from(hosts)
+              .where(eq(hosts.id, ctx.hostId))
+              .limit(1);
+            if (host?.wireguardIp && isPrivateWireguardIpv4(host.wireguardIp)) {
+              upstreamBindings = [];
+              for (const entry of plan.ingress) {
+                const portRow = await allocateHostUpstreamPort(db, {
+                  hostId: host.id,
+                  workloadKind: "app_stack",
+                  workloadId: ctx.ref.stackId,
+                  componentKey: entry.componentKey,
+                  internalPort: entry.port,
+                });
+                upstreamBindings.push({
+                  componentKey: entry.componentKey,
+                  containerPort: entry.port,
+                  wireguardIp: host.wireguardIp,
+                  publishedPort: portRow.publishedPort,
+                });
+              }
+            }
+          }
+          // Set only after pre-flight port allocation succeeds so a pre-flight failure keeps a running stack untouched.
           st.createAsked = true;
           let result;
           try {
@@ -595,6 +637,7 @@ export class AppStackRuntime {
               plan,
               ...(wanted.length === 0 ? {} : { secretContents }),
               ...(recreate === undefined ? {} : { recreate }),
+              ...(upstreamBindings && upstreamBindings.length > 0 ? { upstreamBindings } : {}),
             });
           } catch (err) {
             st.createRefusedBeforeChange = appStackCreateRefusedBeforeChange(err);
@@ -699,6 +742,7 @@ export class AppStackRuntime {
         appliedAddressesHash: appStackAddressesHash(domains, routesHash),
         health: { observedAt: this.#now(), components: health },
       });
+      await this.#deps.edgeRouteReconciler?.reconcileAppStack(ctx.ref.stackId).catch(() => undefined);
     };
 
     await this.#guard(ctx, body, async (problem) => {
@@ -811,7 +855,7 @@ export class AppStackRuntime {
     const ready = new Set(targets.filter((key) => appStackComponentReady(appStackObservedComponent(observed, key))));
     const undecided = new Set(targets.filter((key) => !judged.has(key) && appStackCheckNotRun(appStackObservedComponent(observed, key))));
     // With no address nothing is published: no certificate read can block the withdrawal.
-    const acmeEnabled = domains.length > 0 && (await this.#acmeEnabled(ctx));
+    const acmeEnabled = domains.length > 0 && (await this.#acmeEnabled(ctx, domains));
     const { entries } = appStackRoutePlanKeeping({
       plan,
       domains,
@@ -822,7 +866,7 @@ export class AppStackRuntime {
       acmeEnabled,
     });
     const hash = entries.length > 0 ? appStackRoutesHash(entries) : null;
-    if (hash !== stack.appliedRoutesHash) {
+    if (!ctx.isRemote && hash !== stack.appliedRoutesHash) {
       await this.#renew(ctx);
       await (entries.length > 0 ? port.publishAppStackRoutes({ plan, routes: entries }) : port.unpublishAppStackRoutes(ctx.ref));
     }
@@ -868,6 +912,7 @@ export class AppStackRuntime {
         appliedRoutesHash: routesHash,
         appliedAddressesHash: appStackAddressesHash(domains, routesHash),
       });
+      await this.#deps.edgeRouteReconciler?.reconcileAppStack(ctx.ref.stackId).catch(() => undefined);
     };
     // The previous route file stays in place on a definite failure.
     await this.#guard(ctx, body, (problem) =>
@@ -891,11 +936,13 @@ export class AppStackRuntime {
       if (!planned) {
         ctx.current = "settle";
         await settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "succeeded", problem: null, stackStatus: "stopped" });
+        await this.#deps.edgeRouteReconciler?.reconcileAppStack(ctx.ref.stackId).catch(() => undefined);
         return;
       }
       const port = ctx.port!;
       // Always asked (idempotent): the stored routes hash can be null while a route file is still in place.
       await this.#step(ctx, "unpublish", async () => {
+        if (ctx.isRemote) return;
         await port.unpublishAppStackRoutes(ctx.ref);
         st.unpublished = true;
       });
@@ -909,6 +956,7 @@ export class AppStackRuntime {
         appliedRoutesHash: null,
         ...(stopped ? { health: { observedAt: this.#now(), components: stopped } } : {}),
       });
+      await this.#deps.edgeRouteReconciler?.reconcileAppStack(ctx.ref.stackId).catch(() => undefined);
     };
     await this.#guard(ctx, body, async (problem) => {
       // The executor refuses to stop while a task of the application runs, and nothing was stopped: the addresses
@@ -964,7 +1012,10 @@ export class AppStackRuntime {
       });
       const port = ctx.port;
       if (port) {
-        await this.#step(ctx, "unpublish", () => port.unpublishAppStackRoutes(ctx.ref));
+        await this.#step(ctx, "unpublish", async () => {
+          if (ctx.isRemote) return;
+          await port.unpublishAppStackRoutes(ctx.ref);
+        });
         await this.#step(ctx, "stop", () => port.stopAppStack({ ...ctx.ref, ...order }));
         await this.#step(ctx, "remove", async () => {
           const removed = await port.removeAppStack({ ...ctx.ref, removeVolumes: destroy, ...order });
@@ -973,6 +1024,8 @@ export class AppStackRuntime {
       }
       ctx.current = "settle";
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "succeeded", problem: null, stackStatus: "deleted" });
+      await releaseHostUpstreamPortsForWorkload(db, "app_stack", ctx.ref.stackId).catch(() => undefined);
+      await this.#deps.edgeRouteReconciler?.reconcileAppStack(ctx.ref.stackId).catch(() => undefined);
       // The archive of a backup (#61) is no use to anyone now: release it. It never fails the delete.
       await discardAppStackArchives(db, ctx.executor, ctx.ref.stackId);
     };

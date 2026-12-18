@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   NodeFailoverDecisionDtoSchema,
   RecordObserverReportRequestSchema,
@@ -40,6 +40,7 @@ import {
   type ScheduleWorkloadReplicasResult,
 } from "@hosting-panel/policy-engine";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -133,6 +134,7 @@ export class QuorumFailoverService {
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {}
 
   public async recordObserverReport(
@@ -519,6 +521,8 @@ export class QuorumFailoverService {
         });
       });
 
+      // Reconcile edge routes after the transaction commits so EdgeRouteReconciler observes the offline host and promoted replicas.
+      await this.edgeRouteReconciler?.reconcileHost(decision.targetHostId).catch(() => undefined);
       return decision;
     } catch (err) {
       rethrowAsControlPlaneError(err);
