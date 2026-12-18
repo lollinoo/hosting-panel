@@ -577,6 +577,39 @@ describe("EdgeTlsFleetPanel", () => {
     expect(updatedHtml).toContain("2 / 2");
     expect(updatedHtml).not.toContain("Edge tunnel timeout");
   });
+
+  it("surfaces concrete domain error messages instead of generic validation copy when fleet sync fails", async () => {
+    const detailedError = "No healthy edge nodes with a public IPv4 address are enrolled in this cluster.";
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: detailedError,
+            details: [],
+          },
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      EdgeTlsFleetPanel,
+      { csrfToken: "csrf-sync-err", initialStatus: FLEET_DIVERGED },
+      en,
+    );
+
+    const syncBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.certificates.edgeTls.syncButton),
+    )!;
+    await (syncBtn.props.onClick as () => Promise<void>)();
+    mounted.render();
+
+    const errHtml = renderHtml(en, mounted.tree);
+    expect(errHtml).toContain(detailedError);
+    expect(errHtml).not.toContain(en.errors.VALIDATION_ERROR);
+  });
 });
 
 describe("EdgeDnsFailoverPanel", () => {
@@ -813,6 +846,216 @@ describe("EdgeDnsFailoverPanel", () => {
     const afterRemoveHtml = renderHtml(en, mounted.tree);
     expect(afterRemoveHtml).toContain(en.admin.certificates.dnsFailover.empty);
     expect(afterRemoveHtml).toContain(en.admin.certificates.dnsFailover.removedNotice.replace("{hostname}", "legacy.example.com"));
+  });
+
+  it("surfaces concrete domain validation messages, mapped reasons, and DOMAIN_CONFLICT fallback via resolveAdminApiError", async () => {
+    const detailedValidation =
+      "Edge host host_nat_1 uses nat-outbound exposure and cannot publish public DNS A records.";
+    let putAttempt = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/edge/dns-failover" && init?.method === "PUT") {
+        putAttempt += 1;
+        if (putAttempt === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "VALIDATION_ERROR",
+                message: detailedValidation,
+                details: [],
+              },
+            }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "DOMAIN_CONFLICT",
+              message: "Invalid request",
+              details: [],
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/admin/edge/dns-failover/dfr_static_2/sync" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Request validation failed.",
+              details: [
+                {
+                  field: "targetEdgeHostIds",
+                  reason: "cluster_mismatch",
+                  message: "Edge host host_other belongs to cluster_eu.",
+                },
+              ],
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      EdgeDnsFailoverPanel,
+      {
+        csrfToken: "csrf-err",
+        initialRecords: [RECORD_STATIC_A],
+        initialClusters: [CLUSTER],
+        organizations: [{ id: "org_1", name: "Acme Corp" }],
+      },
+      en,
+    );
+
+    // 1. Trigger sync returning mapped cluster_mismatch reason + concrete detail
+    const syncItem = els(mounted.tree).find(
+      (e) => e.type === RowActionsItem && textOf(e).includes(en.admin.certificates.dnsFailover.syncNow),
+    )!;
+    await (syncItem.props.onSelect as () => Promise<void>)();
+    mounted.render();
+
+    const afterSyncErrHtml = renderHtml(en, mounted.tree);
+    expect(afterSyncErrHtml).toContain(en.admin.hosts.errors.cluster_mismatch);
+    expect(afterSyncErrHtml).toContain("Edge host host_other belongs to cluster_eu.");
+    expect(afterSyncErrHtml).not.toContain(en.errors.VALIDATION_ERROR);
+
+    // 2. Open drawer and submit PUT returning descriptive VALIDATION_ERROR
+    const openBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.certificates.dnsFailover.configureButton),
+    )!;
+    (openBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const hostInput = els(mounted.tree).find((e) => e.props.id === "dns-failover-hostname")!;
+    (hostInput.props.onChange as (ev: { target: { value: string } }) => void)({ target: { value: "fail.example.com" } });
+    mounted.render();
+
+    const form = els(mounted.tree).find((e) => e.type === "form" && e.props.id === "edge-dns-failover-form")!;
+    await (form.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({ preventDefault() {} });
+    mounted.render();
+
+    const validationHtml = renderHtml(en, mounted.tree);
+    expect(validationHtml).toContain(detailedValidation);
+    expect(validationHtml).not.toContain(en.errors.VALIDATION_ERROR);
+
+    // 3. Submit again returning DOMAIN_CONFLICT without concrete message -> localized domainConflict copy
+    const formRetry = els(mounted.tree).find((e) => e.type === "form" && e.props.id === "edge-dns-failover-form")!;
+    await (formRetry.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({ preventDefault() {} });
+    mounted.render();
+
+    const conflictHtml = renderHtml(en, mounted.tree);
+    expect(conflictHtml).toContain(en.admin.certificates.dnsFailover.domainConflict);
+    expect(conflictHtml).not.toContain(en.errors.generic);
+  });
+
+  it("renders structured API errors via AdminApiErrorAlert, sets aria-invalid on offending fields, and clears errors on input change", async () => {
+    let putAttempt = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/edge/dns-failover" && init?.method === "PUT") {
+        putAttempt += 1;
+        if (putAttempt === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "Request validation failed.",
+                details: [
+                  {
+                    field: "targetEdgeHostIds",
+                    reason: "nat_node_cannot_be_public_edge",
+                    message: "Host edge-nat-1 is nat-outbound.",
+                  },
+                ],
+              },
+            }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "DOMAIN_CONFLICT",
+              message: "Hostname already exists in org_2.",
+              details: [
+                {
+                  field: "hostname",
+                  reason: "domain_conflict",
+                  message: "Hostname already exists in org_2.",
+                },
+              ],
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      EdgeDnsFailoverPanel,
+      {
+        csrfToken: "csrf-invalid",
+        initialRecords: [RECORD_MULTI_A],
+        initialClusters: [CLUSTER],
+        organizations: [{ id: "org_1", name: "Acme Corp" }],
+        edgeNodes: [{ hostId: "host_nat_1", hostname: "edge-nat-1.example.test" }],
+      },
+      en,
+    );
+
+    // Multi-IP cell must not force whitespace-nowrap so long IP lists wrap cleanly.
+    const initialHtml = renderHtml(en, mounted.tree);
+    expect(initialHtml).not.toMatch(/<span class="[^"]*whitespace-nowrap[^"]*">198\.51\.100\.10, 203\.0\.113\.20<\/span>/);
+
+    // Open drawer and submit invalid hostname -> client-side validation sets aria-invalid on hostname input.
+    const openBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.certificates.dnsFailover.configureButton),
+    )!;
+    (openBtn.props.onClick as () => void)();
+    mounted.render();
+
+    const submitEmpty = els(mounted.tree).find((e) => e.type === "form" && e.props.id === "edge-dns-failover-form")!;
+    await (submitEmpty.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({ preventDefault() {} });
+    mounted.render();
+
+    const clientErrHtml = renderHtml(en, mounted.tree);
+    expect(clientErrHtml).toContain(en.admin.certificates.dnsFailover.hostnameInvalid);
+    expect(clientErrHtml).toMatch(/id="dns-failover-hostname"[^>]*aria-invalid="true"/);
+
+    // Editing hostname clears formError and removes aria-invalid.
+    const hostInput = els(mounted.tree).find((e) => e.props.id === "dns-failover-hostname")!;
+    (hostInput.props.onChange as (ev: { target: { value: string } }) => void)({ target: { value: "edge.example.com" } });
+    mounted.render();
+
+    const clearedHtml = renderHtml(en, mounted.tree);
+    expect(clearedHtml).not.toContain(en.admin.certificates.dnsFailover.hostnameInvalid);
+    expect(clearedHtml).not.toMatch(/id="dns-failover-hostname"[^>]*aria-invalid="true"/);
+
+    // Submit PUT -> structured nat_node_cannot_be_public_edge error on targetEdgeHostIds via AdminApiErrorAlert.
+    const submitNat = els(mounted.tree).find((e) => e.type === "form" && e.props.id === "edge-dns-failover-form")!;
+    await (submitNat.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({ preventDefault() {} });
+    mounted.render();
+
+    const natErrHtml = renderHtml(en, mounted.tree);
+    expect(natErrHtml).toContain(en.admin.hosts.errors.nat_node_cannot_be_public_edge);
+    expect(natErrHtml).toContain("Host edge-nat-1 is nat-outbound.");
+    expect(natErrHtml).toContain(">VALIDATION_ERROR</p>");
+    expect(natErrHtml).toMatch(/id="dns-failover-target-edges"[^>]*aria-invalid="true"/);
+
+    // Submit PUT again -> DOMAIN_CONFLICT on hostname marks #dns-failover-hostname with aria-invalid="true".
+    const submitConflict = els(mounted.tree).find((e) => e.type === "form" && e.props.id === "edge-dns-failover-form")!;
+    await (submitConflict.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({ preventDefault() {} });
+    mounted.render();
+
+    const hostnameConflictHtml = renderHtml(en, mounted.tree);
+    expect(hostnameConflictHtml).toContain(en.admin.certificates.dnsFailover.domainConflict);
+    expect(hostnameConflictHtml).toContain(">DOMAIN_CONFLICT</p>");
+    expect(hostnameConflictHtml).toMatch(/id="dns-failover-hostname"[^>]*aria-invalid="true"/);
   });
 });
 

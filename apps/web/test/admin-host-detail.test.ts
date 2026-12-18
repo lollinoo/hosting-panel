@@ -6,13 +6,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HOST_ALLOCATION_STATUSES, HOST_DAEMON_STATUSES, HOST_STATUSES, RUNTIME_BACKENDS } from "@hosting-panel/contracts";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { SharedReadinessPanel } from "@/components/admin/shared-readiness-panel";
+import { Button } from "@/components/ui/button";
 import { TabsContent } from "@/components/ui/tabs";
 import { ALLOCATION_STATUS_TONE, HOST_STATUS_TONE, allocationStatusView, daemonStatusView, runtimeBackendLabel } from "@/lib/host-status";
+import { els, mountWithHooks, textOf } from "./hook-runtime";
 import { classesOf, classesOfText, unescape } from "./markup-helpers";
 
 const fetchUpstream = vi.fn();
@@ -104,6 +107,7 @@ type Served = {
   daemons?: unknown[];
   allocations?: unknown[] | null;
   clusters?: unknown[] | null;
+  faultDomains?: unknown[] | null;
   telemetryFails?: boolean;
 };
 const serve = ({
@@ -113,6 +117,7 @@ const serve = ({
   daemons = [],
   allocations = [],
   clusters = [{ id: "cluster_default", name: "Primary Cluster", slug: "default", wireguardCidr: "10.200.0.0/24", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }],
+  faultDomains = [{ id: "fd_se_mi", clusterId: "cluster_default", name: "ServerEasy Milan", slug: "servereasy-milan", providerLabel: "ServerEasy", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }],
   telemetryFails = false,
 }: Served = {}) =>
   fetchUpstream.mockImplementation(async (p: string) => {
@@ -121,6 +126,7 @@ const serve = ({
     if (p === "v1/hosts/host_1/telemetry") return telemetryFails ? { ok: false, status: 504, data: null, error: null } : ok({ hostId: "host_1", runtimeBackend: backend, telemetry: tel, daemons });
     if (p === "v1/hosts/host_1/allocations") return allocations === null ? { ok: false, status: 500, data: null, error: null } : ok(allocations);
     if (p === "v1/clusters") return clusters === null ? { ok: false, status: 500, data: null, error: null } : ok(clusters);
+    if (p === "v1/fault-domains") return faultDomains === null ? { ok: false, status: 500, data: null, error: null } : ok(faultDomains);
     return { ok: false, status: 404, data: null, error: null };
   });
 
@@ -159,6 +165,10 @@ const labels = (out: string) => [...out.matchAll(/<dt[^>]*>([^<]*)<\/dt>/g)].map
 beforeEach(() => {
   fetchUpstream.mockReset();
   mockLocale.current = "en";
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("the server page's header", () => {
@@ -203,6 +213,39 @@ describe("the server page's header", () => {
       expect(pills(head)[0]).toEqual({ tone: "idle", text: m.admin.hosts.unknown });
       expect(head).not.toContain("quarantined");
     }
+  });
+
+  it("downgrades a ready remote-outbound worker with a disconnected tunnel to a warning Disconnected pill", async () => {
+    serve({
+      host: host({
+        status: "ready",
+        transportMode: "remote-outbound",
+        tunnelConnected: false,
+      }),
+    });
+    for (const [, m] of LOCALES) {
+      const head = header(await page(m));
+      expect(pills(head)[0]).toEqual({ tone: "warn", text: m.admin.hosts.tunnel.disconnected });
+      expect(pills(head)[0]?.text).not.toBe(m.admin.hosts.statuses.ready);
+    }
+
+    serve({
+      host: host({
+        status: "ready",
+        transportMode: "remote-outbound",
+        tunnelConnected: true,
+      }),
+    });
+    expect(pills(header(await page()))[0]).toEqual({ tone: "ok", text: en.admin.hosts.statuses.ready });
+
+    serve({
+      host: host({
+        status: "ready",
+        transportMode: "local-uds",
+        tunnelConnected: false,
+      }),
+    });
+    expect(pills(header(await page()))[0]).toEqual({ tone: "ok", text: en.admin.hosts.statuses.ready });
   });
 
   it("shows the hosting mode as a tag in words and the backend as a tag, both beside the title and without a hue", async () => {
@@ -285,20 +328,25 @@ describe("the page's tabs", () => {
   });
 });
 
-describe("the overview's two panels", () => {
-  it("is two panels with their titles and descriptions, in the order telemetry, configuration, and no card", async () => {
+describe("the overview panels", () => {
+  it("renders telemetry, configuration, topology management, and lifecycle panels in order, and no card", async () => {
     serve({ daemons: [heartbeat("docker_executor", "online"), heartbeat("host_agent", "online")] });
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
       const out = await page(m);
       const found = sections(out);
-      expect(found).toHaveLength(2);
+      expect(found).toHaveLength(4);
       expect(found[0]).toContain(`>${t.telemetryTitle}</h2>`);
       expect(found[0]).toContain(t.telemetryHint);
       expect(found[1]).toContain(`>${t.configTitle}</h2>`);
       expect(found[1]).toContain(t.configHint);
+      expect(found[2]).toContain(`>${t.networkTitle}</h2>`);
+      expect(found[2]).toContain(t.editTopologyButton);
+      expect(found[3]).toContain(`>${t.dangerTitle}</h2>`);
+      expect(found[3]).toContain(t.removeNodeButton);
       expect(out).not.toContain("text-card-foreground");
-      expect(out).not.toContain("<svg");
+      expect(found[0]).not.toContain("<svg");
+      expect(found[1]).not.toContain("<svg");
       expect(out).not.toMatch(/(?:text|bg|border)-(?:blue|emerald|purple|amber|green|red|sky|violet)-\d/);
     }
   });
@@ -392,7 +440,7 @@ describe("the overview's two panels", () => {
     }
   });
 
-  it("puts the identity, reviews and multi-node topology in the configuration panel as facts", async () => {
+  it("puts the identity, reviews, multi-node topology, and NAT network profile in the configuration panel as facts", async () => {
     serve();
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
@@ -409,9 +457,14 @@ describe("the overview's two panels", () => {
         t.transportMode,
         t.wireguardIp,
         t.outboundTunnel,
+        t.networkExposure,
+        t.privateIpv4,
+        t.publicIpv4,
+        t.wireguardEndpoint,
       ]);
       expect(config).toContain(">host_1<");
       expect(config).toContain(t.notConfigured);
+      expect(config).toContain(`>${m.admin.hosts.unknown}</span>`);
       expect(pills(config)).toEqual([
         { tone: "ok", text: t.approved },
         { tone: "idle", text: t.sharedDisabled },
@@ -427,6 +480,10 @@ describe("the overview's two panels", () => {
         nodeRoles: ["worker", "edge"],
         transportMode: "remote-outbound",
         wireguardIp: "10.200.0.2",
+        networkExposure: "nat-port-forwarded",
+        privateIpv4: "10.0.1.25",
+        publicIpv4: "198.51.100.77",
+        wireguardEndpoint: "198.51.100.77:51845",
         fencingEpoch: 3,
         tunnelConnected: true,
       }),
@@ -436,11 +493,27 @@ describe("the overview's two panels", () => {
       expect(config).toContain("Primary Cluster");
       expect(config).toContain("ServerEasy Milan");
       expect(config).toContain("10.200.0.2");
+      expect(config).toContain("10.0.1.25");
+      expect(config).toContain("198.51.100.77");
+      expect(config).toContain("198.51.100.77:51845");
       expect(config).toContain(">3<");
       expect(config).toContain(m.admin.hosts.roles.worker);
       expect(config).toContain(m.admin.hosts.roles.edge);
       expect(config).toContain(m.admin.hosts.transports["remote-outbound"]);
       expect(pills(config)).toContainEqual({ tone: "ok", text: m.admin.hosts.tunnel.connected });
+      // Network exposure is a neutral Tag, never a warning StatusPill.
+      const exposureWord = m.admin.hosts.networkExposures["nat-port-forwarded"];
+      expect(config).toContain(`>${exposureWord}</span>`);
+      expect(pills(config).map((p) => p.text)).not.toContain(exposureWord);
+    }
+    for (const exposure of ["public-direct", "nat-outbound"] as const) {
+      serve({ host: host({ networkExposure: exposure }) });
+      for (const [, m] of LOCALES) {
+        const config = sections(await page(m))[1]!;
+        const exposureWord = m.admin.hosts.networkExposures[exposure];
+        expect(config).toContain(`>${exposureWord}</span>`);
+        expect(pills(config).map((p) => p.text)).not.toContain(exposureWord);
+      }
     }
     serve({
       host: host({
@@ -461,6 +534,51 @@ describe("the overview's two panels", () => {
     expect(pills(localConfig)).toContainEqual({ tone: "ok", text: en.admin.hosts.tunnel.local });
   });
 
+  it("mounts HostDetailManagementControls with Edit topology and lifecycle danger zone, always fetching clusters and fault domains, and disables Remove on local-uds", async () => {
+    serve({
+      host: host({
+        transportMode: "remote-outbound",
+        tunnelConnected: true,
+      }),
+    });
+    const remoteCallsBefore = fetchUpstream.mock.calls.length;
+    for (const [, m] of LOCALES) {
+      const t = m.admin.host;
+      const out = await page(m);
+      const [, , topologyPanel, dangerPanel] = sections(out);
+      expect(topologyPanel).toContain(t.editTopologyButton);
+      expect(dangerPanel).toContain(t.dangerTitle);
+      expect(dangerPanel).toContain(t.dangerHint);
+      expect(dangerPanel).toContain(t.removeNodeButton);
+      expect(dangerPanel).not.toContain(t.dangerControlPlaneNote);
+      const removeButtonTag = new RegExp(`<button[^>]*>[\\s\\S]*?${t.removeNodeButton}[\\s\\S]*?</button>`).exec(
+        dangerPanel!,
+      );
+      expect(removeButtonTag).not.toBeNull();
+      expect(removeButtonTag![0]).not.toMatch(/\bdisabled(?:=|(?=\s|>))/);
+    }
+    const calledPaths = fetchUpstream.mock.calls.slice(remoteCallsBefore).map((call) => call[0]);
+    expect(calledPaths).toContain("v1/clusters");
+    expect(calledPaths).toContain("v1/fault-domains");
+
+    serve({
+      host: host({
+        transportMode: "local-uds",
+        nodeRoles: ["control-plane", "worker"],
+      }),
+    });
+    for (const [, m] of LOCALES) {
+      const t = m.admin.host;
+      const [, , , dangerPanel] = sections(await page(m));
+      expect(dangerPanel).toContain(t.dangerControlPlaneNote);
+      const removeButtonTag = new RegExp(`<button[^>]*>[\\s\\S]*?${t.removeNodeButton}[\\s\\S]*?</button>`).exec(
+        dangerPanel!,
+      );
+      expect(removeButtonTag).not.toBeNull();
+      expect(removeButtonTag![0]).toMatch(/\bdisabled(?:=""|(?=\s|>))/);
+    }
+  });
+
   it("writes no label of a fact with a colon, in either language", () => {
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
@@ -479,6 +597,10 @@ describe("the overview's two panels", () => {
         t.transportMode,
         t.wireguardIp,
         t.outboundTunnel,
+        t.networkExposure,
+        t.privateIpv4,
+        t.publicIpv4,
+        t.wireguardEndpoint,
       ]) {
         expect(label).not.toMatch(/:\s*$/);
       }
@@ -577,6 +699,40 @@ describe("the services tab", () => {
     expect(out).not.toContain(en.admin.host.runtimePlanned);
     expect(out).not.toContain("backend:");
     for (const word of Object.values(en.admin.host.backends)) expect(out).not.toContain(word);
+  });
+
+  it("surfaces descriptive API error details in SharedReadinessPanel via resolveAdminApiError", async () => {
+    const concreteMessage = "Host agent socket /run/hp/host-agent.sock timed out during quota probe.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "HOST_AGENT_UNAVAILABLE",
+              message: concreteMessage,
+              details: [],
+            },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    const mounted = mountWithHooks(
+      SharedReadinessPanel,
+      { hostId: "host_1", initialNodePoolId: null, initialReport: null },
+      en,
+    );
+    const checkBtn = els(mounted.tree).find(
+      (e) => e.type === Button && textOf(e).includes(en.admin.host.sharedReadiness.checkButton),
+    )!;
+    await (checkBtn.props.onClick as () => Promise<void>)();
+    mounted.render();
+
+    const html = markup(mounted.tree, en);
+    expect(html).toContain(concreteMessage);
+    expect(html).not.toContain(en.errors.generic);
   });
 });
 

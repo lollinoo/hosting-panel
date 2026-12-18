@@ -8,17 +8,17 @@ import {
   type SharedReadinessReport,
 } from "@hosting-panel/contracts";
 import { Loader2 } from "lucide-react";
+import { AdminApiErrorAlert, makeClientAdminError } from "@/components/admin/admin-api-error-alert";
 import { LocalTime } from "@/components/shared/local-time";
 import { ACTION_ICON } from "@/components/ui/action-icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Facts } from "@/components/ui/facts";
 import { Panel } from "@/components/ui/panel";
 import { EmptyState } from "@/components/ui/states";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { errorMessage, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { resolveAdminApiError, type ResolvedAdminApiError } from "@/lib/admin-api-error";
 import { diskQuotaBackendLabel, sharedReadinessStatusView } from "@/lib/host-status";
 
 const CheckIcon = ACTION_ICON.check;
@@ -42,9 +42,8 @@ function isSharedReadinessReport(value: unknown): value is SharedReadinessReport
   );
 }
 
-function resolveProbeErrorText(m: Messages, payload: unknown): string {
-  const err = (payload as { error?: { code?: string } } | null)?.error;
-  return err?.code ? errorMessage(m, err.code) : m.errors.generic;
+function readPayloadData(payload: unknown): unknown {
+  return typeof payload === "object" && payload !== null && "data" in payload ? payload.data : undefined;
 }
 
 export function SharedReadinessPanel({
@@ -63,29 +62,27 @@ export function SharedReadinessPanel({
     initialReport?.checkedAt ?? initialCheckedAt ?? null,
   );
   const [checking, setChecking] = React.useState(false);
-  const [probeError, setProbeError] = React.useState<string | null>(null);
+  const [probeError, setProbeError] = React.useState<ResolvedAdminApiError | null>(null);
 
   const overall = sharedReadinessStatusView(r.statuses, report ? report.ready : null);
   const backendWords = { backends: r.backends, unknown: m.admin.hosts.unknown };
 
   async function handleCheckReadiness() {
+    if (checking) return;
     setChecking(true);
     setProbeError(null);
     try {
       const res = await fetch(`/api/admin/hosts/${encodeURIComponent(hostId)}/shared-readiness`, {
         method: "GET",
       });
-      const json = (await res.json().catch(() => null)) as {
-        data?: unknown;
-        error?: { code?: string };
-      } | null;
+      const json: unknown = await res.json().catch(() => null);
+      const raw = readPayloadData(json);
 
-      if (!res.ok || !json?.data) {
-        setProbeError(resolveProbeErrorText(m, json));
+      if (!res.ok || !raw) {
+        setProbeError(resolveAdminApiError(m, json));
         return;
       }
 
-      const raw = json.data;
       const nextReport = isSharedReadinessReport(raw)
         ? raw
         : isSharedReadinessReport((raw as { sharedReadiness?: unknown }).sharedReadiness)
@@ -95,7 +92,7 @@ export function SharedReadinessPanel({
             : null;
 
       if (!nextReport) {
-        setProbeError(m.errors.generic);
+        setProbeError(makeClientAdminError(m.errors.generic));
         return;
       }
 
@@ -103,7 +100,7 @@ export function SharedReadinessPanel({
       setCheckedAt(nextReport.checkedAt);
       router.refresh();
     } catch {
-      setProbeError(m.errors.generic);
+      setProbeError(makeClientAdminError(m.errors.generic));
     } finally {
       setChecking(false);
     }
@@ -117,7 +114,7 @@ export function SharedReadinessPanel({
         <>
           <StatusPill tone={overall.tone}>{overall.label}</StatusPill>
           <Button type="button" variant="outline" disabled={checking} onClick={handleCheckReadiness}>
-            {checking ? <Loader2 aria-hidden className="animate-spin" /> : <CheckIcon aria-hidden />}
+            {checking ? <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" /> : <CheckIcon aria-hidden />}
             {checking ? r.checking : r.checkButton}
           </Button>
         </>
@@ -161,9 +158,7 @@ export function SharedReadinessPanel({
 
       {probeError ? (
         <div className="border-t p-4">
-          <Alert variant="down" role="alert">
-            <AlertDescription>{probeError}</AlertDescription>
-          </Alert>
+          <AdminApiErrorAlert error={probeError} />
         </div>
       ) : null}
 
@@ -172,8 +167,8 @@ export function SharedReadinessPanel({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>{r.colGate}</TableHead>
-                <TableHead>{r.colStatus}</TableHead>
+                <TableHead className="whitespace-nowrap">{r.colGate}</TableHead>
+                <TableHead className="whitespace-nowrap">{r.colStatus}</TableHead>
                 <TableHead className={FROM_SM}>{r.colDetail}</TableHead>
               </TableRow>
             </TableHeader>
@@ -196,7 +191,7 @@ export function SharedReadinessPanel({
                         ) : null}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap">
                       <StatusPill tone={gate.passed ? "ok" : "down"}>
                         {gate.passed ? r.gatePassed : r.gateFailed}
                       </StatusPill>

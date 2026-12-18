@@ -7,6 +7,7 @@ import {
   type EdgeTlsFleetStatusDto,
 } from "@hosting-panel/contracts";
 import { Loader2 } from "lucide-react";
+import { AdminApiErrorAlert, makeClientAdminError } from "@/components/admin/admin-api-error-alert";
 import { LoadError } from "@/components/shared/load-error";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -16,9 +17,9 @@ import { Panel } from "@/components/ui/panel";
 import { EmptyState } from "@/components/ui/states";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { errorMessage, format, type Messages } from "@/i18n";
+import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { refusalCode } from "@/lib/csrf-stale";
+import { resolveAdminApiError, type ResolvedAdminApiError } from "@/lib/admin-api-error";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 
 const SYNC_PATH = "/api/admin/edge/tls-sync";
@@ -27,17 +28,8 @@ const FROM_SM = "hidden sm:table-cell";
 
 const RefreshIcon = ACTION_ICON.refresh;
 
-type ApiErrorEnvelope = {
-  error?: {
-    code?: string;
-    details?: Array<{ reason?: string }>;
-  };
-} | null;
-
-function resolveSyncErrorText(m: Messages, payload: unknown): string {
-  const err = (payload as ApiErrorEnvelope)?.error;
-  const code = refusalCode(err?.code, err?.details?.[0]?.reason);
-  return code ? errorMessage(m, code) : m.errors.generic;
+function readPayloadData(payload: unknown): unknown {
+  return typeof payload === "object" && payload !== null && "data" in payload ? payload.data : undefined;
 }
 
 export interface EdgeTlsFleetPanelProps {
@@ -65,11 +57,12 @@ export function EdgeTlsFleetPanel({
   }, [initialStatus]);
 
   const [syncing, setSyncing] = React.useState(false);
-  const [syncError, setSyncError] = React.useState<string | null>(null);
+  const [syncError, setSyncError] = React.useState<ResolvedAdminApiError | null>(null);
   const [syncNotice, setSyncNotice] = React.useState<string | null>(null);
   const keys = React.useRef<KeptKeys>({});
 
   async function handleSyncFleet() {
+    if (syncing) return;
     setSyncing(true);
     setSyncError(null);
     setSyncNotice(null);
@@ -87,19 +80,20 @@ export function EdgeTlsFleetPanel({
       });
       settleKey(keys.current, "edge:tls-sync", res.status);
 
-      const json = (await res.json().catch(() => null)) as { data?: unknown } | ApiErrorEnvelope;
+      const json: unknown = await res.json().catch(() => null);
       if (!res.ok) {
-        setSyncError(resolveSyncErrorText(m, json));
+        setSyncError(resolveAdminApiError(m, json));
         return;
       }
 
-      const direct = json && "data" in json ? EdgeTlsFleetStatusDtoSchema.safeParse(json.data) : null;
+      const directData = readPayloadData(json);
+      const direct = directData !== undefined ? EdgeTlsFleetStatusDtoSchema.safeParse(directData) : null;
       if (direct?.success) {
         setStatus(direct.data);
       } else {
         const refreshRes = await fetch(STATUS_PATH, { method: "GET", cache: "no-store" });
-        const refreshJson = (await refreshRes.json().catch(() => null)) as { data?: unknown } | null;
-        const refreshed = refreshRes.ok ? EdgeTlsFleetStatusDtoSchema.safeParse(refreshJson?.data) : null;
+        const refreshJson: unknown = await refreshRes.json().catch(() => null);
+        const refreshed = refreshRes.ok ? EdgeTlsFleetStatusDtoSchema.safeParse(readPayloadData(refreshJson)) : null;
         if (refreshed?.success) {
           setStatus(refreshed.data);
         }
@@ -108,7 +102,7 @@ export function EdgeTlsFleetPanel({
       setSyncNotice(t.syncRequested);
       router.refresh();
     } catch {
-      setSyncError(m.errors.generic);
+      setSyncError(makeClientAdminError(m.errors.generic));
     } finally {
       setSyncing(false);
     }
@@ -127,9 +121,7 @@ export function EdgeTlsFleetPanel({
     >
       {syncError ? (
         <div className="border-b px-5 py-3">
-          <Alert variant="down" role="alert">
-            <AlertDescription>{syncError}</AlertDescription>
-          </Alert>
+          <AdminApiErrorAlert error={syncError} />
         </div>
       ) : null}
 
@@ -192,26 +184,26 @@ export function EdgeTlsFleetPanel({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>{t.colHostname}</TableHead>
-                    <TableHead className={FROM_SM}>{t.colFaultDomain}</TableHead>
-                    <TableHead className={`${FROM_SM} text-right tabular-nums`}>{t.colGeneration}</TableHead>
-                    <TableHead>{t.colStatus}</TableHead>
+                    <TableHead className="whitespace-nowrap">{t.colHostname}</TableHead>
+                    <TableHead className={`${FROM_SM} whitespace-nowrap`}>{t.colFaultDomain}</TableHead>
+                    <TableHead className={`${FROM_SM} whitespace-nowrap text-right tabular-nums`}>{t.colGeneration}</TableHead>
+                    <TableHead className="whitespace-nowrap">{t.colStatus}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {status.edges.map((edge) => (
                     <TableRow key={edge.hostId}>
                       <TableCell>
-                        <div className="font-mono font-medium text-foreground">{edge.hostname}</div>
+                        <div className="font-mono font-medium text-foreground whitespace-nowrap">{edge.hostname}</div>
                       </TableCell>
                       <TableCell className={FROM_SM}>
                         {edge.faultDomainId ? (
-                          <span className="font-mono text-caption text-muted">{edge.faultDomainId}</span>
+                          <span className="font-mono text-caption text-muted whitespace-nowrap">{edge.faultDomainId}</span>
                         ) : (
-                          <span className="text-muted">{t.unassigned}</span>
+                          <span className="text-muted whitespace-nowrap">{t.unassigned}</span>
                         )}
                       </TableCell>
-                      <TableCell className={`${FROM_SM} text-right font-mono tabular-nums`}>
+                      <TableCell className={`${FROM_SM} whitespace-nowrap text-right font-mono tabular-nums`}>
                         {`${edge.confirmedGeneration} / ${edge.desiredGeneration}`}
                       </TableCell>
                       <TableCell>

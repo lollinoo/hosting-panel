@@ -21,6 +21,8 @@ const mockApi = vi.hoisted(() => ({
   fetchServerHost: vi.fn(),
   fetchServerHostAllocations: vi.fn(),
   fetchServerHostTelemetry: vi.fn(),
+  fetchServerClusters: vi.fn(async () => []),
+  fetchServerFaultDomains: vi.fn(async () => []),
 }));
 const mockLocale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 

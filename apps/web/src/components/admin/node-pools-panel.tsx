@@ -12,6 +12,10 @@ import {
   type SharedReadinessGateKey,
 } from "@hosting-panel/contracts";
 import { AlertTriangle } from "lucide-react";
+import {
+  AdminApiErrorAlert,
+  makeClientAdminError,
+} from "@/components/admin/admin-api-error-alert";
 import { LoadError } from "@/components/shared/load-error";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -39,9 +43,14 @@ import { EmptyState } from "@/components/ui/states";
 import { StatusPill } from "@/components/ui/status-pill";
 import { ToggleSwitch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { errorMessage, format, type Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { refusalCode } from "@/lib/csrf-stale";
+import {
+  formatAdminErrorText,
+  hasFieldError,
+  resolveAdminApiError,
+  type ResolvedAdminApiError,
+} from "@/lib/admin-api-error";
 import { poolIsolationLabel, poolStatusView } from "@/lib/host-status";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 
@@ -124,9 +133,7 @@ export function extractGatedFeedback(payload: unknown): SharedModeGatedFeedback 
 }
 
 export function resolvePoolErrorText(m: Messages, payload: unknown): string {
-  const err = (payload as ApiErrorEnvelope)?.error;
-  const code = refusalCode(err?.code, err?.details?.[0]?.reason);
-  return code ? errorMessage(m, code) : m.errors.generic;
+  return formatAdminErrorText(resolveAdminApiError(m, payload));
 }
 
 export interface NodePoolsPanelProps {
@@ -159,6 +166,11 @@ export function NodePoolsPanel({
   const [drawerOpen, setDrawerOpen] = React.useState(false);
 
   const [clusterId, setClusterId] = React.useState<string>(initialClusters[0]?.id ?? "");
+  React.useEffect(() => {
+    setClusterId((prev) =>
+      initialClusters.some((c) => c.id === prev) ? prev : (initialClusters[0]?.id ?? ""),
+    );
+  }, [initialClusters]);
   const [name, setName] = React.useState("");
   const [slug, setSlug] = React.useState("");
   const [slugEdited, setSlugEdited] = React.useState(false);
@@ -167,19 +179,51 @@ export function NodePoolsPanel({
   const [dedicatedOrganizationId, setDedicatedOrganizationId] = React.useState("");
 
   const [busy, setBusy] = React.useState<"create" | "assign" | null>(null);
-  const [createError, setCreateError] = React.useState<string | null>(null);
+  const [createError, setCreateError] = React.useState<ResolvedAdminApiError | null>(null);
   const [listNotice, setListNotice] = React.useState<{ tone: "ok" | "down"; text: string } | null>(null);
 
   const [assignOpen, setAssignOpen] = React.useState(false);
   const [assignPoolId, setAssignPoolId] = React.useState<string>("");
   const [assignHostId, setAssignHostId] = React.useState<string>(hosts[0]?.id ?? "");
-  const [assignError, setAssignError] = React.useState<string | null>(null);
+  const [assignError, setAssignError] = React.useState<ResolvedAdminApiError | null>(null);
   const [assignGated, setAssignGated] = React.useState<SharedModeGatedFeedback | null>(null);
 
   const keys = React.useRef<KeptKeys>({});
 
   const activePools = React.useMemo(() => pools.filter((pool) => pool.status === "active"), [pools]);
+  const clusterById = React.useMemo(
+    () => new Map(initialClusters.map((cluster) => [cluster.id, cluster])),
+    [initialClusters],
+  );
+  const selectedPool = React.useMemo(
+    () => activePools.find((item) => item.id === assignPoolId) ?? null,
+    [activePools, assignPoolId],
+  );
+  const { compatibleHosts, incompatibleHosts } = React.useMemo(() => {
+    if (!selectedPool) {
+      return { compatibleHosts: hosts, incompatibleHosts: [] as HostDto[] };
+    }
+    const compatible: HostDto[] = [];
+    const incompatible: HostDto[] = [];
+    for (const host of hosts) {
+      if (!host.clusterId || host.clusterId === selectedPool.clusterId) {
+        compatible.push(host);
+      } else {
+        incompatible.push(host);
+      }
+    }
+    return { compatibleHosts: compatible, incompatibleHosts: incompatible };
+  }, [hosts, selectedPool]);
   const hasRowActions = hosts.length > 0 && activePools.length > 0;
+
+  function pickCompatibleHostId(targetPoolId: string, currentHostId: string): string {
+    const targetPool = activePools.find((item) => item.id === targetPoolId) ?? null;
+    const eligible = targetPool
+      ? hosts.filter((host) => !host.clusterId || host.clusterId === targetPool.clusterId)
+      : hosts;
+    if (eligible.some((host) => host.id === currentHostId)) return currentHostId;
+    return eligible[0]?.id ?? "";
+  }
 
   function openCreateDrawer() {
     setCreateError(null);
@@ -189,7 +233,9 @@ export function NodePoolsPanel({
     setIsolationPolicy("dedicated");
     setAllowCustomCompose(false);
     setDedicatedOrganizationId("");
-    setClusterId((prev) => prev || initialClusters[0]?.id || "");
+    setClusterId((prev) =>
+      initialClusters.some((c) => c.id === prev) ? prev : (initialClusters[0]?.id ?? ""),
+    );
     setDrawerOpen(true);
   }
 
@@ -199,6 +245,7 @@ export function NodePoolsPanel({
   }
 
   function handleNameChange(next: string) {
+    setCreateError(null);
     setName(next);
     if (!slugEdited) {
       setSlug(slugifyNodePoolName(next));
@@ -206,6 +253,7 @@ export function NodePoolsPanel({
   }
 
   function handlePolicyChange(nextPolicy: PoolIsolationPolicy) {
+    setCreateError(null);
     setIsolationPolicy(nextPolicy);
     if (nextPolicy === "shared") {
       // Shared pools strictly prohibit custom Compose definitions.
@@ -217,28 +265,33 @@ export function NodePoolsPanel({
   function openAssignDialog(pool?: NodePoolDto) {
     setAssignError(null);
     setAssignGated(null);
-    setAssignPoolId(pool?.id ?? activePools[0]?.id ?? pools[0]?.id ?? "");
-    setAssignHostId((prev) => prev || hosts[0]?.id || "");
+    const nextPoolId = pool?.id ?? activePools[0]?.id ?? pools[0]?.id ?? "";
+    setAssignPoolId(nextPoolId);
+    setAssignHostId((prev) => pickCompatibleHostId(nextPoolId, prev));
     setAssignOpen(true);
   }
 
   async function handleCreatePool(ev: React.FormEvent) {
     ev.preventDefault();
+    if (busy !== null) return;
     setCreateError(null);
     setListNotice(null);
 
     if (!clusterId) {
-      setCreateError(p.noClusters);
+      setCreateError(makeClientAdminError(p.noClusters, "clusterId"));
       return;
     }
     const cleanName = name.trim();
     const cleanSlug = slug.trim();
     if (!cleanName || !cleanSlug) {
-      setCreateError(p.nameRequired);
+      const fieldErrs: Record<string, string> = {};
+      if (!cleanName) fieldErrs["name"] = p.nameRequired;
+      if (!cleanSlug) fieldErrs["slug"] = p.nameRequired;
+      setCreateError(makeClientAdminError(p.nameRequired, fieldErrs));
       return;
     }
     if (!POOL_SLUG_PATTERN.test(cleanSlug)) {
-      setCreateError(p.slugInvalid);
+      setCreateError(makeClientAdminError(p.slugInvalid, "slug"));
       return;
     }
 
@@ -268,7 +321,7 @@ export function NodePoolsPanel({
 
       const json = (await res.json().catch(() => null)) as { data?: NodePoolDto } | ApiErrorEnvelope;
       if (!res.ok || !(json && "data" in json && json.data)) {
-        setCreateError(resolvePoolErrorText(m, json));
+        setCreateError(resolveAdminApiError(m, json));
         return;
       }
 
@@ -278,7 +331,7 @@ export function NodePoolsPanel({
       setListNotice({ tone: "ok", text: p.createdNotice });
       router.refresh();
     } catch {
-      setCreateError(m.errors.generic);
+      setCreateError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
@@ -286,12 +339,16 @@ export function NodePoolsPanel({
 
   async function handleAssignHost(ev: React.FormEvent) {
     ev.preventDefault();
+    if (busy !== null) return;
     setAssignError(null);
     setAssignGated(null);
     setListNotice(null);
 
     if (!assignPoolId || !assignHostId) {
-      setAssignError(p.assignRequired);
+      const fieldErrs: Record<string, string> = {};
+      if (!assignPoolId) fieldErrs["poolId"] = p.assignRequired;
+      if (!assignHostId) fieldErrs["hostId"] = p.assignRequired;
+      setAssignError(makeClientAdminError(p.assignRequired, fieldErrs));
       return;
     }
 
@@ -317,7 +374,7 @@ export function NodePoolsPanel({
         if (gated) {
           setAssignGated(gated);
         } else {
-          setAssignError(resolvePoolErrorText(m, json));
+          setAssignError(resolveAdminApiError(m, json));
         }
         return;
       }
@@ -372,7 +429,7 @@ export function NodePoolsPanel({
       setListNotice({ tone: "ok", text: p.assignedNotice });
       router.refresh();
     } catch {
-      setAssignError(m.errors.generic);
+      setAssignError(makeClientAdminError(m.errors.generic));
     } finally {
       setBusy(null);
     }
@@ -380,6 +437,12 @@ export function NodePoolsPanel({
 
   const statusWords = { statuses: p.statuses, unknown: t.unknown };
   const policyWords = { policies: p.policies, unknown: t.unknown };
+
+  function formatPoolOptionLabel(pool: NodePoolDto): string {
+    const base = `${pool.name} (${poolIsolationLabel(policyWords, pool.isolationPolicy)})`;
+    const clusterName = clusterById.get(pool.clusterId)?.name ?? pool.clusterId;
+    return format(p.clusterLabelInline, { name: base, cluster: clusterName });
+  }
 
   return (
     <>
@@ -422,8 +485,8 @@ export function NodePoolsPanel({
             <TableHeader>
               <TableRow>
                 <TableHead>{p.colName}</TableHead>
+                <TableHead className={FROM_MD}>{p.colCluster}</TableHead>
                 <TableHead className={FROM_SM}>{p.colPolicy}</TableHead>
-                <TableHead className={FROM_MD}>{p.colCompose}</TableHead>
                 <TableHead className={`${FROM_SM} text-right tabular-nums`}>{p.colNodes}</TableHead>
                 <TableHead>{p.colStatus}</TableHead>
                 {hasRowActions ? (
@@ -436,6 +499,7 @@ export function NodePoolsPanel({
             <TableBody>
               {pools.map((pool) => {
                 const status = poolStatusView(statusWords, pool.status);
+                const cluster = clusterById.get(pool.clusterId);
                 const nodeCount = pool.nodeCount ?? 0;
                 const readyCount = pool.sharedReadyNodeCount ?? 0;
                 const canAssign = hosts.length > 0 && pool.status === "active";
@@ -449,15 +513,20 @@ export function NodePoolsPanel({
                         <div className="font-mono text-caption text-muted">{pool.dedicatedOrganizationId}</div>
                       ) : null}
                     </TableCell>
+                    <TableCell className={`${FROM_MD} whitespace-nowrap`}>
+                      {cluster ? (
+                        <span className="text-foreground">{cluster.name}</span>
+                      ) : (
+                        <span className="font-mono text-caption text-muted">{pool.clusterId}</span>
+                      )}
+                    </TableCell>
                     <TableCell className={FROM_SM}>
                       <Tag>{poolIsolationLabel(policyWords, pool.isolationPolicy)}</Tag>
-                    </TableCell>
-                    <TableCell className={FROM_MD}>
-                      <span className={pool.allowCustomCompose ? "text-foreground" : "text-muted"}>
+                      <div className="mt-1 text-caption text-muted">
                         {pool.allowCustomCompose ? p.composeAllowed : p.catalogOnly}
-                      </span>
+                      </div>
                     </TableCell>
-                    <TableCell className={`${FROM_SM} text-right tabular-nums`}>
+                    <TableCell className={`${FROM_SM} whitespace-nowrap text-right tabular-nums`}>
                       <div className="font-medium text-foreground">
                         {format(nodeCount === 1 ? p.nodesOne : p.nodesMany, { n: nodeCount })}
                       </div>
@@ -465,7 +534,7 @@ export function NodePoolsPanel({
                         {format(readyCount === 1 ? p.readyOne : p.readyMany, { n: readyCount })}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap">
                       <StatusPill tone={status.tone}>{status.label}</StatusPill>
                     </TableCell>
                     {hasRowActions ? (
@@ -513,8 +582,12 @@ export function NodePoolsPanel({
               <Label htmlFor="node-pool-cluster">{p.clusterLabel}</Label>
               <NativeSelect
                 id="node-pool-cluster"
+                aria-invalid={hasFieldError(createError, "clusterId")}
                 value={clusterId}
-                onChange={(ev) => setClusterId(ev.target.value)}
+                onChange={(ev) => {
+                  setClusterId(ev.target.value);
+                  setCreateError(null);
+                }}
                 disabled={busy !== null}
               >
                 {initialClusters.map((c) => (
@@ -530,6 +603,7 @@ export function NodePoolsPanel({
             <Label htmlFor="node-pool-name">{p.nameLabel}</Label>
             <Input
               id="node-pool-name"
+              aria-invalid={hasFieldError(createError, "name")}
               value={name}
               onChange={(ev) => handleNameChange(ev.target.value)}
               placeholder={p.namePlaceholder}
@@ -543,10 +617,12 @@ export function NodePoolsPanel({
             <Input
               id="node-pool-slug"
               aria-describedby="node-pool-slug-hint"
+              aria-invalid={hasFieldError(createError, "slug")}
               value={slug}
               onChange={(ev) => {
                 setSlugEdited(true);
                 setSlug(ev.target.value);
+                setCreateError(null);
               }}
               className="font-mono"
               maxLength={64}
@@ -561,6 +637,7 @@ export function NodePoolsPanel({
             <Label htmlFor="node-pool-policy">{p.policyLabel}</Label>
             <NativeSelect
               id="node-pool-policy"
+              aria-invalid={hasFieldError(createError, "isolationPolicy")}
               value={isolationPolicy}
               onChange={(ev) => handlePolicyChange(ev.target.value as PoolIsolationPolicy)}
               disabled={busy !== null}
@@ -582,7 +659,10 @@ export function NodePoolsPanel({
                 isolationPolicy === "shared" ? "node-pool-shared-catalog-notice" : undefined
               }
               onChange={(next) => {
-                if (isolationPolicy !== "shared") setAllowCustomCompose(next);
+                if (isolationPolicy !== "shared") {
+                  setAllowCustomCompose(next);
+                  setCreateError(null);
+                }
               }}
               label={p.customComposeLabel}
               description={p.customComposeHint}
@@ -600,8 +680,12 @@ export function NodePoolsPanel({
               <Input
                 id="node-pool-dedicated-org"
                 aria-describedby="node-pool-dedicated-org-hint"
+                aria-invalid={hasFieldError(createError, "dedicatedOrganizationId")}
                 value={dedicatedOrganizationId}
-                onChange={(ev) => setDedicatedOrganizationId(ev.target.value)}
+                onChange={(ev) => {
+                  setDedicatedOrganizationId(ev.target.value);
+                  setCreateError(null);
+                }}
                 placeholder={p.dedicatedOrgPlaceholder}
                 className="font-mono"
                 maxLength={128}
@@ -613,11 +697,7 @@ export function NodePoolsPanel({
             </div>
           ) : null}
 
-          {createError ? (
-            <Alert variant="down" role="alert">
-              <AlertDescription>{createError}</AlertDescription>
-            </Alert>
-          ) : null}
+          <AdminApiErrorAlert error={createError} />
 
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
             <Button type="button" variant="outline" disabled={busy !== null} onClick={closeCreateDrawer}>
@@ -651,9 +731,12 @@ export function NodePoolsPanel({
               <Label htmlFor="node-pool-assign-pool">{p.assignPoolLabel}</Label>
               <NativeSelect
                 id="node-pool-assign-pool"
+                aria-invalid={hasFieldError(assignError, "poolId", "nodePoolId")}
                 value={assignPoolId}
                 onChange={(ev) => {
-                  setAssignPoolId(ev.target.value);
+                  const nextPoolId = ev.target.value;
+                  setAssignPoolId(nextPoolId);
+                  setAssignHostId((prev) => pickCompatibleHostId(nextPoolId, prev));
                   setAssignGated(null);
                   setAssignError(null);
                 }}
@@ -661,7 +744,7 @@ export function NodePoolsPanel({
               >
                 {activePools.map((pool) => (
                   <option key={pool.id} value={pool.id}>
-                    {pool.name} ({p.policies[pool.isolationPolicy]})
+                    {formatPoolOptionLabel(pool)}
                   </option>
                 ))}
               </NativeSelect>
@@ -671,21 +754,56 @@ export function NodePoolsPanel({
               <Label htmlFor="node-pool-assign-host">{p.assignHostLabel}</Label>
               <NativeSelect
                 id="node-pool-assign-host"
+                aria-describedby={incompatibleHosts.length > 0 ? "node-pool-assign-cluster-note" : undefined}
+                aria-invalid={hasFieldError(assignError, "hostId")}
                 value={assignHostId}
                 onChange={(ev) => {
                   setAssignHostId(ev.target.value);
                   setAssignGated(null);
                   setAssignError(null);
                 }}
-                disabled={busy === "assign"}
+                disabled={busy === "assign" || compatibleHosts.length === 0}
               >
-                {hosts.map((host) => (
-                  <option key={host.id} value={host.id}>
-                    {host.name} ({host.hostname})
+                {compatibleHosts.length > 0 ? (
+                  <optgroup label={p.compatibleHostsHeading}>
+                    {compatibleHosts.map((host) => (
+                      <option key={host.id} value={host.id}>
+                        {host.name} ({host.hostname})
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : (
+                  <option value="" disabled>
+                    {p.selectIncompatiblePlaceholder}
                   </option>
-                ))}
+                )}
+                {incompatibleHosts.length > 0 ? (
+                  <optgroup label={p.incompatibleHostsHeading}>
+                    {incompatibleHosts.map((host) => {
+                      const hostClusterName = host.clusterId
+                        ? (clusterById.get(host.clusterId)?.name ?? host.clusterId)
+                        : t.notAssigned;
+                      return (
+                        <option key={host.id} value={host.id} disabled>
+                          {format(p.clusterLabelInline, { name: host.name, cluster: hostClusterName })}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                ) : null}
               </NativeSelect>
+              {incompatibleHosts.length > 0 ? (
+                <p id="node-pool-assign-cluster-note" className="text-caption text-muted">
+                  {p.clusterMismatchNote}
+                </p>
+              ) : null}
             </div>
+
+            {compatibleHosts.length === 0 ? (
+              <Alert variant="idle" role="status">
+                <AlertDescription>{p.noCompatibleHosts}</AlertDescription>
+              </Alert>
+            ) : null}
 
             {assignGated ? (
               <Alert variant="warn" role="alert">
@@ -715,11 +833,7 @@ export function NodePoolsPanel({
               </Alert>
             ) : null}
 
-            {assignError ? (
-              <Alert variant="down" role="alert">
-                <AlertDescription>{assignError}</AlertDescription>
-              </Alert>
-            ) : null}
+            <AdminApiErrorAlert error={assignError} />
 
             <DialogFooter>
               <Button
@@ -734,7 +848,10 @@ export function NodePoolsPanel({
               >
                 {m.common.cancel}
               </Button>
-              <Button type="submit" disabled={busy === "assign" || activePools.length === 0 || hosts.length === 0}>
+              <Button
+                type="submit"
+                disabled={busy === "assign" || activePools.length === 0 || compatibleHosts.length === 0 || !assignHostId}
+              >
                 {busy === "assign" ? p.assigning : p.assignSubmit}
               </Button>
             </DialogFooter>
