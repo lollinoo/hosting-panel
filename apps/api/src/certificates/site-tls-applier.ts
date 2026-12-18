@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   canTransitionOperation,
   isTerminalOperationStatus,
@@ -13,6 +13,7 @@ import {
   domains,
   eq,
   holdRoutesBeforePublish,
+  hosts,
   inArray,
   listSiteDomains,
   lockTlsPublishState,
@@ -33,6 +34,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { buildApprovedServiceSpec } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS, isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { buildSiteHostRoutes, desiredWordpressUrl, routePlanHash } from "../sites/domain-policy.js";
@@ -75,6 +77,7 @@ const APPLY_FAILED_MESSAGE = "The certificate could not be put in use.";
 interface TlsProgress {
   step: TlsStep;
   published: boolean;
+  publishedHosts: (string | null)[];
   /** Sites whose routes call was started: restored on failure, their applied hash forgotten when in doubt. */
   routeSites: string[];
   /** What a served publish took out of the ACME store: audited on failure too (ids and hostnames only). */
@@ -97,6 +100,7 @@ interface TlsApplyInput {
 interface SiteCtx {
   site: typeof sites.$inferSelect;
   svc: typeof serviceInstances.$inferSelect;
+  hostId: string | null;
   rows: DomainRow[];
   changes: readonly TlsChangeInput[];
   switchesMode: boolean;
@@ -113,8 +117,12 @@ class TlsApplyError extends ControlPlaneError {
     message: string,
     public readonly problem: TlsVersionProblem,
     reason: string,
+    retryable?: boolean,
   ) {
-    super(code, message, { details: [{ field: "versionId", reason, message }] });
+    super(code, message, {
+      details: [{ field: "versionId", reason, message }],
+      ...(retryable !== undefined ? { retryable } : {}),
+    });
   }
 }
 
@@ -140,6 +148,15 @@ const OUTCOME_ERRORS: Readonly<Record<string, () => TlsApplyError>> = {
 function toFixedError(err: unknown): TlsApplyError {
   if (err instanceof TlsApplyError) return err;
   const code = (err as { code?: unknown } | null)?.code;
+  if (code === "NODE_TUNNEL_OFFLINE") {
+    return new TlsApplyError(
+      "NODE_TUNNEL_OFFLINE",
+      "The server hosting this site is temporarily unavailable. Try again in a moment.",
+      "apply_failed",
+      "node_tunnel_offline",
+      true,
+    );
+  }
   const { reason } = executorReason(err);
   const retryable = reason === "TLS_MANIFEST_CONFLICT" || reason === "TLS_VERSION_MISSING" || reason === "TLS_VERSION_CONFLICT";
   if (!retryable && (code === "CERTIFICATE_INVALID" || code === "CERTIFICATE_EXPIRED" || code === "CERTIFICATE_HOSTNAME_MISMATCH")) {
@@ -175,6 +192,7 @@ export class SiteTlsApplier {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(TlsPublishService) private readonly publisher: TlsPublishService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Runs one queued `site.tls.apply` under the publish mutex. Throws a fixed-text error after settling a failure. */
@@ -185,7 +203,14 @@ export class SiteTlsApplier {
   async #run(op: typeof operations.$inferSelect, input: TlsApplyInput): Promise<void> {
     const db = this.dbClient.db;
     const { organizationId, resourceId: siteId } = op;
-    const progress: TlsProgress = { step: "stage", published: false, routeSites: [], evicted: [], collateralHosts: [] };
+    const progress: TlsProgress = {
+      step: "stage",
+      published: false,
+      publishedHosts: [],
+      routeSites: [],
+      evicted: [],
+      collateralHosts: [],
+    };
     const restoreRoutes = new Map<string, () => Promise<void>>();
 
     const step = async (key: TlsStep, work: (() => Promise<void>) | null): Promise<void> => {
@@ -223,9 +248,13 @@ export class SiteTlsApplier {
         if (!site || !type || !svc) {
           throw new ControlPlaneError("NOT_FOUND", `Managed site '${id}' is incomplete`);
         }
+        const hostId = this.nodeRouter
+          ? ((await this.nodeRouter.resolveSiteHost(id))?.hostId ?? (id === siteId ? (op.targetHostId ?? null) : null))
+          : null;
         ctxs.push({
           site,
           svc,
+          hostId,
           rows: await listSiteDomains(db, id),
           changes: [],
           switchesMode: false,
@@ -259,12 +288,34 @@ export class SiteTlsApplier {
         }
       }
 
-      const { acmeEnabled } = await this.executor.getCertificateStatus({ failuresSince: now.toISOString() });
+      const distinctHostIds = [...new Set(ctxs.map((c) => c.hostId))];
+      const executorByHost = new Map<string | null, DockerExecutorPort>();
+      const isRemoteByHost = new Map<string | null, boolean>();
+      const acmeByHost = new Map<string | null, boolean>();
+      for (const hostId of distinctHostIds) {
+        const resolved = this.nodeRouter
+          ? await this.nodeRouter.resolveHostExecutor(hostId)
+          : { hostId, isRemote: false, executor: this.executor };
+        executorByHost.set(hostId, resolved.executor);
+        isRemoteByHost.set(hostId, resolved.isRemote);
+      }
+      for (const hostId of distinctHostIds) {
+        const hostExecutor = executorByHost.get(hostId)!;
+        const { acmeEnabled } = await hostExecutor.getCertificateStatus({ failuresSince: now.toISOString() });
+        acmeByHost.set(hostId, acmeEnabled);
+      }
       const toManual = input.changes.filter((c) => c.versionId !== null);
       const toAcme = input.changes.filter((c) => c.versionId === null);
 
+      const domainHostId = new Map<string, string | null>();
+      const acmeEnabledByDomain = new Map<string, boolean>();
       // Per site, the rows as they will be after the settle: what the route plan and the manual set are computed from.
       for (const ctx of ctxs) {
+        const ctxAcmeEnabled = acmeByHost.get(ctx.hostId) ?? true;
+        for (const row of ctx.rows) {
+          domainHostId.set(row.id, ctx.hostId);
+          acmeEnabledByDomain.set(row.id, ctxAcmeEnabled);
+        }
         const mine = input.changes.filter((c) => ctx.rows.some((r) => r.id === c.domainId));
         ctx.changes = mine;
         ctx.switchesMode = mine.some((c) => (rowById.get(c.domainId)!.certMode === "manual") !== (c.versionId !== null));
@@ -287,7 +338,7 @@ export class SiteTlsApplier {
             ...row,
             certMode: "acme",
             manualCertificateVersionId: null,
-            certStatus: acmeEnabled ? "requested" : "none",
+            certStatus: ctxAcmeEnabled ? "requested" : "none",
             certProblem: null,
             certExpiresAt: null,
             certChallenge: input.challenge ?? row.certChallenge,
@@ -298,7 +349,10 @@ export class SiteTlsApplier {
 
       const desired = await this.publisher.readDesiredGeneration();
       const overlay = new Map(input.changes.map((c) => [c.domainId, c.versionId] as const));
-      const set: TlsSet = await this.publisher.buildSet(overlay);
+      const setByHost = new Map<string | null, TlsSet>();
+      for (const hostId of distinctHostIds) {
+        setByHost.set(hostId, await this.publisher.buildSetForHost(hostId, overlay));
+      }
       // A host going back to ACME must stop serving the version it had: its fingerprint is the "not" expectation.
       const leavingIds = [
         ...new Set(
@@ -317,33 +371,39 @@ export class SiteTlsApplier {
               .where(inArray(tlsCertificateVersions.id, leavingIds))
         ).map((v) => [v.id, v.fingerprint] as const),
       );
-      const expect: TlsExpectation[] = [
-        ...toManual.map((c) => ({
-          hostname: rowById.get(c.domainId)!.hostname.toLowerCase(),
-          fingerprintSha256: versions.get(c.versionId!)!.fingerprintSha256,
-        })),
-        ...toAcme.flatMap((c) => {
-          const old = rowById.get(c.domainId)!;
-          const fingerprint = old.manualCertificateVersionId ? leaving.get(old.manualCertificateVersionId) : undefined;
-          return fingerprint ? [{ hostname: old.hostname.toLowerCase(), notFingerprintSha256: fingerprint }] : [];
-        }),
+      const expectForHost = (hostId: string | null): TlsExpectation[] => [
+        ...toManual
+          .filter((c) => domainHostId.get(c.domainId) === hostId)
+          .map((c) => ({
+            hostname: rowById.get(c.domainId)!.hostname.toLowerCase(),
+            fingerprintSha256: versions.get(c.versionId!)!.fingerprintSha256,
+          })),
+        ...toAcme
+          .filter((c) => domainHostId.get(c.domainId) === hostId)
+          .flatMap((c) => {
+            const old = rowById.get(c.domainId)!;
+            const fingerprint = old.manualCertificateVersionId ? leaving.get(old.manualCertificateVersionId) : undefined;
+            return fingerprint ? [{ hostname: old.hostname.toLowerCase(), notFingerprintSha256: fingerprint }] : [];
+          }),
       ];
 
       for (const ctx of ctxs) {
         const { site, svc, rows } = ctx;
+        const ctxAcmeEnabled = acmeByHost.get(ctx.hostId) ?? true;
+        const ctxExecutor = executorByHost.get(ctx.hostId)!;
         const primary = rows.find((r) => r.isPrimary && r.status === "active");
         const currentUrl = site.siteUrl ?? (primary ? `http://${primary.hostname}` : null);
-        const wanted = desiredWordpressUrl(ctx.overlayRows, now, currentUrl, acmeEnabled);
+        const wanted = desiredWordpressUrl(ctx.overlayRows, now, currentUrl, ctxAcmeEnabled);
         const spec = await buildApprovedServiceSpec(db, this.config, { organizationId, serviceInstanceId: svc.id });
         const publishRoutes = (hosts: readonly SiteHostRoute[]) =>
-          this.executor.applySiteRoutes({
+          ctxExecutor.applySiteRoutes({
             siteId: site.id,
             serviceInstanceId: svc.id,
             containerName: spec.containerName,
             internalPort: spec.internalPort ?? 80,
             hosts,
           });
-        ctx.finalRoutes = buildSiteHostRoutes(ctx.overlayRows, now, { transition: wanted !== currentUrl, acmeEnabled });
+        ctx.finalRoutes = buildSiteHostRoutes(ctx.overlayRows, now, { transition: wanted !== currentUrl, acmeEnabled: ctxAcmeEnabled });
         // The hash keeps the not-yet-switched WordPress address, so the domain reconciler finishes that switch.
         ctx.hashUrl = site.siteUrl !== null && wanted !== site.siteUrl ? site.siteUrl : wanted;
         // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
@@ -351,20 +411,41 @@ export class SiteTlsApplier {
           await holdRoutesBeforePublish(db, site.id, ctx.finalRoutes);
           await publishRoutes(ctx.finalRoutes);
         };
-        restoreRoutes.set(site.id, () => publishRoutes(buildSiteHostRoutes(rows, now, { acmeEnabled })));
+        restoreRoutes.set(site.id, () => publishRoutes(buildSiteHostRoutes(rows, now, { acmeEnabled: ctxAcmeEnabled })));
       }
 
-      let result: TlsPublishResult | null = null;
-      const runStage = () => step("stage", set.entries.length > 0 ? async () => void (await this.publisher.putMissing(set)) : null);
+      const generationsByHost = new Map<string | null, number>();
+      const hasEntriesToStage = [...setByHost.values()].some((hostSet) => hostSet.entries.length > 0);
+      const runStage = () =>
+        step(
+          "stage",
+          hasEntriesToStage
+            ? async () => {
+                for (const hostId of distinctHostIds) {
+                  const hostSet = setByHost.get(hostId)!;
+                  if (hostSet.entries.length === 0) continue;
+                  await this.publisher.putMissingOnHost(hostId, hostSet);
+                }
+              }
+            : null,
+        );
       const runPublish = () =>
         step("publish", async () => {
-          result = await this.publisher.publishSet(set, { expect, evictAcme: input.evictAcme });
-          if (result.outcome !== "served") {
-            throw (OUTCOME_ERRORS[result.outcome] ?? OUTCOME_ERRORS["start_failed_restored"]!)();
+          for (const hostId of distinctHostIds) {
+            const hostSet = setByHost.get(hostId)!;
+            const hostResult: TlsPublishResult = await this.publisher.publishSetOnHost(hostId, hostSet, {
+              expect: expectForHost(hostId),
+              evictAcme: input.evictAcme,
+            });
+            if (hostResult.outcome !== "served") {
+              throw (OUTCOME_ERRORS[hostResult.outcome] ?? OUTCOME_ERRORS["start_failed_restored"]!)();
+            }
+            progress.published = true;
+            progress.publishedHosts.push(hostId);
+            generationsByHost.set(hostId, hostResult.generation);
+            progress.evicted.push(...hostResult.evicted.map((e) => ({ resolver: e.resolver, main: e.main })));
+            progress.collateralHosts.push(...hostResult.collateralHosts);
           }
-          progress.published = true;
-          progress.evicted = result.evicted.map((e) => ({ resolver: e.resolver, main: e.main }));
-          progress.collateralHosts = [...result.collateralHosts];
         });
       const runRoutes = () =>
         step(
@@ -389,12 +470,19 @@ export class SiteTlsApplier {
         await runRoutes();
       }
 
-      const served = result as TlsPublishResult | null;
-      const generation = served?.generation ?? 0;
-      const removed = await this.executor
-        .manualTls({ action: "gc", baseGeneration: generation })
-        .then((r) => r.removed)
-        .catch(() => [] as string[]);
+      let generation = 0;
+      const removedSet = new Set<string>();
+      for (const hostId of distinctHostIds) {
+        const hostGen = generationsByHost.get(hostId) ?? 0;
+        if (hostGen > generation) generation = hostGen;
+        const hostExecutor = executorByHost.get(hostId)!;
+        const hostRemoved = await hostExecutor
+          .manualTls({ action: "gc", baseGeneration: hostGen })
+          .then((r) => r.removed)
+          .catch(() => [] as string[]);
+        for (const id of hostRemoved) removedSet.add(id);
+      }
+      const removed = [...removedSet];
 
       await settleOperation(db, op.id, { status: "succeeded" }, async (tx) => {
         await this.#settleSuccess(tx, {
@@ -407,13 +495,15 @@ export class SiteTlsApplier {
           changes: input.changes,
           versions,
           challenge: input.challenge,
-          acmeEnabled,
+          acmeEnabledByDomain,
           now,
           generation,
           desired,
+          publishedHostIds: distinctHostIds.filter((id): id is string => id !== null),
+          includesLocalHost: distinctHostIds.some((id) => isRemoteByHost.get(id) !== true),
           removed,
-          evicted: served?.evicted ?? [],
-          collateralHosts: served?.collateralHosts ?? [],
+          evicted: progress.evicted,
+          collateralHosts: progress.collateralHosts,
         });
       });
     } catch (err) {
@@ -429,10 +519,12 @@ export class SiteTlsApplier {
       changes: readonly TlsChangeInput[];
       versions: ReadonlyMap<string, { id: string; certificateId: string; notAfter: Date }>;
       challenge: CertChallenge | null;
-      acmeEnabled: boolean;
+      acmeEnabledByDomain: ReadonlyMap<string, boolean>;
       now: Date;
       generation: number;
       desired: number;
+      publishedHostIds: readonly string[];
+      includesLocalHost: boolean;
       removed: readonly string[];
       evicted: readonly { resolver: string; main: string }[];
       collateralHosts: readonly string[];
@@ -492,6 +584,7 @@ export class SiteTlsApplier {
           .returning({ id: domains.id });
         if (updated.length === 0) addressGone = true;
       } else {
+        const domainAcmeEnabled = r.acmeEnabledByDomain.get(change.domainId) ?? true;
         const [before] = await tx.select({ mode: domains.certMode, version: domains.manualCertificateVersionId }).from(domains).where(eq(domains.id, change.domainId));
         if (before?.mode === "manual" && before.version) left.add(before.version);
         await tx
@@ -499,12 +592,12 @@ export class SiteTlsApplier {
           .set({
             certMode: "acme",
             manualCertificateVersionId: null,
-            certStatus: r.acmeEnabled ? "requested" : "none",
+            certStatus: domainAcmeEnabled ? "requested" : "none",
             certProblem: null,
             certRetryAt: null,
             certAttempts: 0,
             certExpiresAt: null,
-            certRequestedAt: r.acmeEnabled ? r.now : null,
+            certRequestedAt: domainAcmeEnabled ? r.now : null,
             ...(challenge ? { certChallenge: challenge } : {}),
             updatedAt: r.now,
           })
@@ -530,10 +623,19 @@ export class SiteTlsApplier {
         .set({ appliedRoutes: site.routes.plan, appliedRoutesHash: site.routes.hash, updatedAt: r.now })
         .where(eq(sites.id, site.siteId));
     }
-    await tx
-      .update(tlsPublishState)
-      .set({ confirmedGeneration: sql`greatest(${tlsPublishState.confirmedGeneration}, ${r.desired})`, updatedAt: r.now })
-      .where(eq(tlsPublishState.id, "default"));
+    const enrolledRemoteHosts = await tx
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(and(eq(hosts.transportMode, "remote-outbound"), eq(hosts.enrollmentStatus, "enrolled")));
+    const publishedAllHosts =
+      enrolledRemoteHosts.length === 0 ||
+      (r.includesLocalHost && enrolledRemoteHosts.every((h) => r.publishedHostIds.includes(h.id)));
+    if (publishedAllHosts) {
+      await tx
+        .update(tlsPublishState)
+        .set({ confirmedGeneration: sql`greatest(${tlsPublishState.confirmedGeneration}, ${r.desired})`, updatedAt: r.now })
+        .where(eq(tlsPublishState.id, "default"));
+    }
     // The publish served the version for a name that is gone: the next converge pass republishes the database set and
     // retires it. Without this the confirmed generation above would hide it.
     if (addressGone) await bumpTlsDesiredGeneration(tx);
@@ -592,10 +694,12 @@ export class SiteTlsApplier {
 
     try {
       for (const id of progress.routeSites) await restoreRoutes.get(id)?.();
-      if (progress.published) {
-        const current = await this.publisher.buildSet();
-        const back = await this.publisher.publishSet(current, { expect: [] });
-        if (back.outcome !== "served") throw new Error("rollback not served");
+      if (progress.publishedHosts.length > 0) {
+        for (const hostId of progress.publishedHosts) {
+          const currentForHost = await this.publisher.buildSetForHost(hostId);
+          const back = await this.publisher.publishSetOnHost(hostId, currentForHost, { expect: [] });
+          if (back.outcome !== "served") throw new Error("rollback not served");
+        }
       }
     } catch {
       // The executor may hold a set the database does not: the operation stays in doubt, its recovery raises the desired

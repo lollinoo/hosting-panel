@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createElement } from "react";
+import * as React from "react";
+import { createElement, type ReactElement } from "react";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
+import type { Messages } from "@/i18n";
 
 const fetchUpstream = vi.fn();
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -15,6 +17,7 @@ import { DELETE as deleteSite } from "@/app/api/bff/orgs/[orgId]/managed-sites/[
 import { PATCH as changeRuntime } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/runtime/route";
 import { GET as getLogs } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId]/logs/route";
 import { SITE_TABS } from "@/components/customer/site-pages";
+import { SiteLogs } from "@/components/customer/site-logs";
 import { DeleteSiteForm } from "@/components/customer/delete-site-dialog";
 import { Dialog } from "@/components/ui/dialog";
 import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
@@ -151,6 +154,90 @@ describe("site management UI", () => {
     const banned = /\b(container|image|docker|volume|network|revision|service|template|mariadb|job|organization|organizzazione|servizio)\b/i;
     for (const m of [en, itMsgs]) {
       expect(JSON.stringify([m.site.manage, m.site.logs, m.site.tabs, m.site.delete])).not.toMatch(banned);
+    }
+  });
+});
+
+describe("SiteLogs 503 NODE_TUNNEL_OFFLINE handling", () => {
+  const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
+  const fetchSpy = vi.fn();
+
+  beforeEach(() => {
+    fetchSpy.mockReset();
+    vi.stubGlobal("fetch", (...a: unknown[]) => fetchSpy(...a));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function runSiteLogs(
+    props: Parameters<typeof SiteLogs>[0],
+    locale: "en" | "it",
+    m: Messages,
+  ): Promise<string> {
+    const state: unknown[] = [];
+    const renderWithHooks = () => {
+      let i = 0;
+      const effects: Array<() => void | (() => void)> = [];
+      const prev = internals.H;
+      internals.H = {
+        useState: (init: unknown) => {
+          const idx = i++;
+          if (!(idx in state)) state[idx] = typeof init === "function" ? (init as () => unknown)() : init;
+          return [
+            state[idx],
+            (next: unknown) => {
+              state[idx] = typeof next === "function" ? (next as (prev: unknown) => unknown)(state[idx]) : next;
+            },
+          ];
+        },
+        useCallback: (fn: unknown) => fn,
+        useEffect: (fn: () => void | (() => void)) => void effects.push(fn),
+        useContext: () => ({ locale, messages: m }),
+      };
+      try {
+        return { tree: SiteLogs(props) as ReactElement, effects };
+      } finally {
+        internals.H = prev;
+      }
+    };
+
+    const first = renderWithHooks();
+    for (const eff of first.effects) eff();
+    for (let n = 0; n < 5; n++) await new Promise((r) => setTimeout(r, 0));
+    const second = renderWithHooks();
+    return renderToStaticMarkup(createElement(I18nProvider, { locale, messages: m, children: second.tree })).replaceAll("&#x27;", "'");
+  }
+
+  it("surfaces NODE_TUNNEL_OFFLINE on 503 before the generic 503 unavailable fallback in EN and IT", async () => {
+    for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
+      fetchSpy.mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: { code: "NODE_TUNNEL_OFFLINE", message: "Worker offline" } }),
+      });
+
+      const customerHtml = await runSiteLogs({ url: "/api/bff/orgs/org-1/managed-sites/s1/logs?tail=200" }, locale, m);
+      expect(customerHtml).toContain(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(customerHtml).not.toContain(m.site.logs.unavailable);
+
+      const adminHtml = await runSiteLogs({ url: "/api/admin/sites/s1/logs?tail=200", admin: true }, locale, m);
+      expect(adminHtml).toContain(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(adminHtml).not.toContain(m.admin.logs.viewer.unavailable);
+
+      const journalHtml = await runSiteLogs({ url: "/api/admin/logs/hp-api?tail=200", admin: true, journal: true }, locale, m);
+      expect(journalHtml).toContain(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(journalHtml).not.toContain(m.admin.logs.viewer.journalUnavailable);
+
+      // Other 503 errors keep the existing unavailable / journalUnavailable fallback.
+      fetchSpy.mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: { code: "DOCKER_ENGINE_UNAVAILABLE" } }),
+      });
+      const fallbackCustomer = await runSiteLogs({ url: "/api/bff/orgs/org-1/managed-sites/s1/logs?tail=200" }, locale, m);
+      expect(fallbackCustomer).toContain(m.site.logs.unavailable);
+      expect(fallbackCustomer).not.toContain(m.errors.NODE_TUNNEL_OFFLINE);
     }
   });
 });

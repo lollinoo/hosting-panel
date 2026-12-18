@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   type ErrorCode,
   isPhpMyAdminAvailable,
@@ -34,6 +34,7 @@ import {
   AuthzContextService,
 } from "../auth/authz-context.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   type ControlPlaneRuntimeConfig,
@@ -71,6 +72,7 @@ const PASS_CODES = new Set<ErrorCode>([
   "QUOTA_EXCEEDED",
   "RESOURCE_LOCKED",
   "NOT_SUPPORTED",
+  "NODE_TUNNEL_OFFLINE",
 ]);
 
 const SAFE_ERROR_MESSAGES: Partial<Readonly<Record<ErrorCode, string>>> = {
@@ -80,6 +82,7 @@ const SAFE_ERROR_MESSAGES: Partial<Readonly<Record<ErrorCode, string>>> = {
   QUOTA_EXCEEDED: "This site has reached its database limit.",
   RESOURCE_LOCKED: "Another change is in progress.",
   NOT_SUPPORTED: "Not available on this server.",
+  NODE_TUNNEL_OFFLINE: "The server hosting this site is temporarily unavailable. Try again in a moment.",
 };
 
 /** Generates a 24-character [A-Za-z0-9] password (~143 bits of entropy). */
@@ -114,7 +117,11 @@ export function mapSiteDatabaseExecutorError(err: unknown): ControlPlaneError {
     PASS_CODES.has(rec.code as ErrorCode)
   ) {
     const code = rec.code as ErrorCode;
-    return new ControlPlaneError(code, SAFE_ERROR_MESSAGES[code]!);
+    return new ControlPlaneError(
+      code,
+      SAFE_ERROR_MESSAGES[code]!,
+      code === "NODE_TUNNEL_OFFLINE" ? { retryable: true } : undefined,
+    );
   }
   return databasesUnavailableError();
 }
@@ -158,6 +165,7 @@ export class SiteDatabasesService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Returns true when phpMyAdmin sign-on is supported on the active runtime backend. */
@@ -167,7 +175,7 @@ export class SiteDatabasesService {
 
   /** Lists MariaDB databases and users belonging to a site, sorted primary-first then by name. */
   public async list(site: SiteRef): Promise<SiteDatabasesDto> {
-    const raw = await this.#call({ siteId: site.id, op: "list" });
+    const { data: raw, isRemote } = await this.#callWithContext({ siteId: site.id, op: "list" });
     if (
       !raw ||
       typeof raw !== "object" ||
@@ -203,7 +211,7 @@ export class SiteDatabasesService {
         databases: SITE_DATABASES_MAX,
         users: SITE_DATABASE_USERS_MAX,
       },
-      phpMyAdminAvailable: this.isPhpMyAdminAvailable(),
+      phpMyAdminAvailable: this.isPhpMyAdminAvailable() && !isRemote,
     });
     if (!parsed.success) {
       throw databasesUnavailableError();
@@ -389,7 +397,7 @@ export class SiteDatabasesService {
     site: SiteRef,
     actor: SiteDatabaseActor,
   ): Promise<SiteDatabaseSignOnDto> {
-    this.#assertPhpMyAdminAvailable();
+    await this.#assertPhpMyAdminAvailableForSite(site);
     await this.#assertSiteReady(site);
 
     const temporaryPassword = generateDatabasePassword();
@@ -421,7 +429,7 @@ export class SiteDatabasesService {
 
   /** Verifies phpMyAdmin availability and site readiness for the BFF forwarder without auditing. */
   public async assertPhpMyAdminAccess(site: SiteRef): Promise<void> {
-    this.#assertPhpMyAdminAvailable();
+    await this.#assertPhpMyAdminAvailableForSite(site);
     await this.#assertSiteReady(site);
   }
 
@@ -434,9 +442,15 @@ export class SiteDatabasesService {
     return parsed;
   }
 
-  #assertPhpMyAdminAvailable(): void {
+  async #assertPhpMyAdminAvailableForSite(site: SiteRef): Promise<void> {
     if (!this.isPhpMyAdminAvailable()) {
       throw new ControlPlaneError("NOT_SUPPORTED", SAFE_ERROR_MESSAGES.NOT_SUPPORTED!);
+    }
+    if (this.nodeRouter) {
+      const siteHost = await this.nodeRouter.resolveSiteHost(site.id);
+      if (siteHost?.transportMode === "remote-outbound") {
+        throw new ControlPlaneError("NOT_SUPPORTED", SAFE_ERROR_MESSAGES.NOT_SUPPORTED!);
+      }
     }
   }
 
@@ -469,17 +483,37 @@ export class SiteDatabasesService {
     }
   }
 
-  async #call<R extends SiteDatabasesRequest>(
+  async #callWithContext<R extends SiteDatabasesRequest>(
     req: R,
-  ): Promise<SiteDatabasesResult<R["op"]>> {
-    if (this.config.runtimeBackend === "disabled" || !this.dockerExecutor.isRuntimeAvailable) {
+  ): Promise<{ readonly data: SiteDatabasesResult<R["op"]>; readonly isRemote: boolean }> {
+    if (this.config.runtimeBackend === "disabled") {
+      throw new ControlPlaneError("NOT_SUPPORTED", SAFE_ERROR_MESSAGES.NOT_SUPPORTED!);
+    }
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(req.siteId, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    if (!resolved.executor.isRuntimeAvailable) {
+      if (resolved.isRemote) {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          SAFE_ERROR_MESSAGES.NODE_TUNNEL_OFFLINE!,
+          { retryable: true },
+        );
+      }
       throw new ControlPlaneError("NOT_SUPPORTED", SAFE_ERROR_MESSAGES.NOT_SUPPORTED!);
     }
     try {
-      return await this.dockerExecutor.siteDatabases(req);
+      const data = await resolved.executor.siteDatabases(req);
+      return { data, isRemote: resolved.isRemote };
     } catch (err) {
       throw mapSiteDatabaseExecutorError(err);
     }
+  }
+
+  async #call<R extends SiteDatabasesRequest>(
+    req: R,
+  ): Promise<SiteDatabasesResult<R["op"]>> {
+    return (await this.#callWithContext(req)).data;
   }
 
   async #audit(

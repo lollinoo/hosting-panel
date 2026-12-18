@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   canTransitionOperation,
   isTerminalOperationStatus,
@@ -26,6 +26,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { buildApprovedServiceSpec } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS, SiteJobFailedError } from "../runtime/site-provisioner.js";
 import { findApiSiteType } from "../site-types/index.js";
@@ -55,7 +56,13 @@ export const SITE_DOMAINS_INTERRUPTED = "This change was interrupted. We'll try 
 /** Queues a site.domains run under the site lock, so it never overlaps any other site operation. */
 export function enqueueSiteDomainsOperation(
   db: HostingPanelDatabase,
-  input: { organizationId: string; siteId: string; requestedByUserId?: string; idempotencyKey?: string },
+  input: {
+    organizationId: string;
+    siteId: string;
+    requestedByUserId?: string;
+    idempotencyKey?: string;
+    targetHostId?: string | null;
+  },
 ) {
   return enqueueOperationTransactional(db, {
     organizationId: input.organizationId,
@@ -64,6 +71,7 @@ export function enqueueSiteDomainsOperation(
     resourceId: input.siteId,
     ...(input.requestedByUserId ? { requestedByUserId: input.requestedByUserId } : {}),
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+    ...(input.targetHostId !== undefined ? { targetHostId: input.targetHostId } : {}),
     lockKey: `site:${input.siteId}`,
     steps: SITE_DOMAINS_STEPS,
   });
@@ -75,6 +83,7 @@ export class SiteDomainsApplier {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /**
@@ -118,7 +127,13 @@ export class SiteDomainsApplier {
       const now = new Date();
       const rows = await listSiteDomains(db, siteId);
       const spec = await buildApprovedServiceSpec(db, this.config, { organizationId, serviceInstanceId: svc.id });
-      const { acmeEnabled } = await this.executor.getCertificateStatus({ failuresSince: now.toISOString() });
+      const resolved = this.nodeRouter
+        ? op.targetHostId
+          ? await this.nodeRouter.resolveHostExecutor(op.targetHostId)
+          : await this.nodeRouter.getExecutorForSite(siteId)
+        : { hostId: null, isRemote: false, executor: this.executor };
+      const executor = resolved.executor;
+      const { acmeEnabled } = await executor.getCertificateStatus({ failuresSince: now.toISOString() });
       const primary = rows.find((r) => r.isPrimary && r.status === "active");
       const currentUrl = site.siteUrl ?? (primary ? `http://${primary.hostname}` : null);
       const wanted = desiredWordpressUrl(rows, now, currentUrl, acmeEnabled);
@@ -129,7 +144,7 @@ export class SiteDomainsApplier {
       // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
       const publish = async (hosts: readonly SiteHostRoute[]) => {
         await holdRoutesBeforePublish(db, siteId, hosts);
-        return this.executor.applySiteRoutes({
+        return executor.applySiteRoutes({
           siteId,
           serviceInstanceId: svc.id,
           containerName: spec.containerName,
@@ -145,7 +160,7 @@ export class SiteDomainsApplier {
         "update_address",
         addressJob
           ? async () => {
-              const result = await this.executor.runSiteJob({
+              const result = await executor.runSiteJob({
                 jobId: `job_${op.id.replace(/^op_/, "")}_url`,
                 kind: addressJob.kind,
                 siteId,
@@ -210,8 +225,14 @@ export class SiteDomainsApplier {
     }
     const [latest] = await db.select().from(operations).where(eq(operations.id, op.id)).limit(1);
     if (latest && !isTerminalOperationStatus(latest.status) && canTransitionOperation(latest.status, "failed")) {
+      const errorCode =
+        err instanceof ControlPlaneError
+          ? err.code
+          : (err as { code?: unknown } | null)?.code === "NODE_TUNNEL_OFFLINE"
+            ? "NODE_TUNNEL_OFFLINE"
+            : "INTERNAL_ERROR";
       await transitionOperation(db, op.id, "failed", {
-        errorCode: err instanceof ControlPlaneError ? err.code : "INTERNAL_ERROR",
+        errorCode,
         errorMessage: SITE_DOMAINS_FAILED,
       });
     }

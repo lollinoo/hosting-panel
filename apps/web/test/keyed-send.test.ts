@@ -124,8 +124,40 @@ describe("keyedSend after a refusal that names fields", () => {
 
   it("has no fields when the refusal names none", async () => {
     answers(refusal("VALIDATION_ERROR", []), { status: 500, body: null });
-    expect(await send()).toMatchObject({ ok: false, code: "VALIDATION_ERROR", fields: [] });
-    expect(await send()).toMatchObject({ ok: false, fields: [] });
+    expect(await send()).toMatchObject({ ok: false, code: "VALIDATION_ERROR", fields: [], details: [] });
+    expect(await send()).toMatchObject({ ok: false, fields: [], details: [] });
+  });
+
+  it("preserves full sanitized details entries and top-level apiMessage for multi-field refusals", async () => {
+    answers({
+      status: 422,
+      body: {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Host validation failed.",
+          details: [
+            { field: "name", reason: "too_small", message: "Too short" },
+            { field: "hostId", reason: "host_not_worker", message: "Not a worker host" },
+            null,
+            { field: 42 },
+          ],
+        },
+      },
+    });
+    const sent = await send();
+    expect(sent).toMatchObject({
+      ok: false,
+      code: "VALIDATION_ERROR",
+      field: "name",
+      reason: "too_small",
+      message: "Too short",
+      fields: ["name", "hostId"],
+      apiMessage: "Host validation failed.",
+      details: [
+        { field: "name", reason: "too_small", message: "Too short" },
+        { field: "hostId", reason: "host_not_worker", message: "Not a worker host" },
+      ],
+    });
   });
 });
 

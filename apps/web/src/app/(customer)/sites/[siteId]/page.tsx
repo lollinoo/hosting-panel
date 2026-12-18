@@ -1,8 +1,12 @@
+import Link from "next/link";
 import type { OperationDto, OperationKind, OperationStatus } from "@hosting-panel/contracts";
 import { format, getMessages, type Messages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
-import { fetchServerOrgOperations } from "@/lib/server-api";
+import { fetchServerAdminSite, fetchServerOrgOperations } from "@/lib/server-api";
+import { Facts, type Fact } from "@/components/ui/facts";
+import { FOCUS_RING } from "@/components/ui/focus";
 import { Panel } from "@/components/ui/panel";
+import { cn } from "@/lib/utils";
 import { pageTitle } from "@/lib/page-title";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { toSiteStatusView } from "@/components/customer/status-pill";
@@ -35,7 +39,7 @@ export const generateMetadata = () => pageTitle((m) => m.site.tabs.overview);
 
 export default async function SiteOverviewPage({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
-  const { orgId, session, capabilities } = await getCustomerContext();
+  const { orgId, session, capabilities, support } = await getCustomerContext();
   const result = await getSite(orgId, siteId);
   const locale = await getRequestLocale();
   const m = getMessages(locale);
@@ -48,10 +52,29 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   // what is its own (issue #337): the API reads the site's ids and the kinds shown, and the setup is read on its own, so a
   // failed setup keeps its progress card and its retry button however many backups ran after it. The filtering below stays,
   // so an answer that did not apply the filters still shows only what belongs here.
-  const [operations, setup] = await Promise.all([
+  // Hosting server metadata is admin-only and is read exclusively during an active administrator support visit.
+  const [operations, setup, adminSite] = await Promise.all([
     fetchServerOrgOperations(orgId, { resourceIds: [...ids], kinds: ACTIVITY_KINDS, limit: RECENT_ACTIVITY }),
     fetchServerOrgOperations(orgId, { resourceIds: [site.id], kinds: ["site.provision"], limit: 1 }),
+    support ? fetchServerAdminSite(site.id).catch(() => null) : Promise.resolve(null),
   ]);
+  const serverFact: Fact | null = adminSite?.hostHostname
+    ? {
+        label: m.site.overview.serverLabel,
+        value: adminSite.hostId ? (
+          <Link
+            href={`/admin/hosts/${encodeURIComponent(adminSite.hostId)}`}
+            className={cn("font-mono text-foreground hover:underline", FOCUS_RING)}
+          >
+            {adminSite.hostHostname}
+          </Link>
+        ) : (
+          <span className="font-mono">{adminSite.hostHostname}</span>
+        ),
+        ...(adminSite.faultDomainName ? { context: adminSite.faultDomainName } : {}),
+      }
+    : null;
+  const serverFacts = serverFact ? <Facts items={[serverFact]} /> : null;
   const recent = (operations ?? [])
     .filter((op: OperationDto) => ids.has(op.resourceId) && ACTIVITY[op.kind])
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
@@ -119,6 +142,7 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
         <div className="grid gap-5 md:grid-cols-2">
           <Panel title={m.site.overview.statusTitle}>
             <p className="px-5 py-4 text-body text-muted">{statusHint}</p>
+            {serverFacts ? <div className="border-t">{serverFacts}</div> : null}
           </Panel>
           {domainsPanel}
           {card}
@@ -137,6 +161,7 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
       phpVersions={site.phpVersions}
       csrfToken={session.csrfToken}
       statusHint={statusHint}
+      statusExtra={serverFacts}
       progress={progressCard}
       activity={activity}
     >

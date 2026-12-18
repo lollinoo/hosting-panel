@@ -78,7 +78,7 @@ export const SITE_ADMIN_USER_MAX = 60;
 /** The administrator user name rule as pattern text. An HTML `pattern` is matched against the whole value, and in a browser's newest mode a `-` in a class must be escaped. */
 export const SITE_ADMIN_USER_PATTERN = `[A-Za-z0-9._@\\-]{${SITE_ADMIN_USER_MIN},${SITE_ADMIN_USER_MAX}}`;
 
-export const CreateManagedSiteInputSchema = z.object({
+const CreateManagedSiteBaseSchema = z.object({
   name: z.string().trim().min(1).max(SITE_NAME_MAX),
   domain: SiteDomainSchema,
   includeWww: z.boolean().default(false),
@@ -87,6 +87,9 @@ export const CreateManagedSiteInputSchema = z.object({
   // absent: the built-in template of the legacy site type
   templateId: EntityIdSchema.optional(),
   parameters: SiteTemplateParameterEntriesSchema.optional(),
+  // absent: placement is resolved from the caller's default allocation or eligible hosts
+  hostId: EntityIdSchema.optional(),
+  nodePoolId: EntityIdSchema.optional(),
   title: z.string().min(1).max(SITE_TITLE_MAX),
   adminUser: z.string().regex(new RegExp(`^${SITE_ADMIN_USER_PATTERN}$`)),
   adminEmail: z.string().email(),
@@ -96,11 +99,27 @@ export const CreateManagedSiteInputSchema = z.object({
     .max(128)
     .regex(/^[^\r\n\0]*$/, "Password contains forbidden characters"),
 });
+
+function validateSitePlacement(
+  v: { readonly hostId?: string | undefined; readonly nodePoolId?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (v.hostId !== undefined && v.nodePoolId !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["hostId"],
+      message: "Choose either a specific server or a node pool, not both.",
+      params: { reason: "placement_conflict" },
+    });
+  }
+}
+
+export const CreateManagedSiteInputSchema = CreateManagedSiteBaseSchema.superRefine(validateSitePlacement);
 export type CreateManagedSiteInput = z.infer<typeof CreateManagedSiteInputSchema>;
 
-export const AdminCreateSiteInputSchema = CreateManagedSiteInputSchema.extend({
+export const AdminCreateSiteInputSchema = CreateManagedSiteBaseSchema.extend({
   ownerOrganizationId: EntityIdSchema.nullable(),
-});
+}).superRefine(validateSitePlacement);
 export type AdminCreateSiteInput = z.infer<typeof AdminCreateSiteInputSchema>;
 
 export const ChangeSiteOwnerInputSchema = z.object({ ownerOrganizationId: EntityIdSchema.nullable() });

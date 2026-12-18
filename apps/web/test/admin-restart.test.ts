@@ -133,10 +133,20 @@ describe("keyedSend", () => {
   it("a refusal gives back the reason and the field of its first detail, and none without details", async () => {
     const refusal = { error: { code: "VALIDATION_ERROR", details: [{ field: "address", reason: "overlaps" }, { field: "note", reason: "note_invalid" }] } };
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(refusal), { status: 400 })));
-    expect(await keyedSend({}, "csrf", "n", "POST", "/x", {})).toEqual({ ok: false, code: "VALIDATION_ERROR", reason: "overlaps", field: "address", fields: ["address", "note"] });
+    expect(await keyedSend({}, "csrf", "n", "POST", "/x", {})).toEqual({
+      ok: false,
+      code: "VALIDATION_ERROR",
+      reason: "overlaps",
+      field: "address",
+      fields: ["address", "note"],
+      details: [
+        { field: "address", reason: "overlaps" },
+        { field: "note", reason: "note_invalid" },
+      ],
+    });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "RESOURCE_LOCKED" } }), { status: 409 })));
     const bare = await keyedSend({}, "csrf", "n", "POST", "/x", {});
-    expect(bare).toEqual({ ok: false, code: "RESOURCE_LOCKED", fields: [] });
+    expect(bare).toEqual({ ok: false, code: "RESOURCE_LOCKED", fields: [], details: [] });
     expect(bare.ok === false && bare.reason).toBeUndefined();
     expect(bare.ok === false && bare.field).toBeUndefined();
     expect(bare.ok === false && bare.limit).toBeUndefined();
@@ -145,7 +155,15 @@ describe("keyedSend", () => {
   it("a refusal of a value too long gives back the bound its first detail names", async () => {
     const refusal = { error: { code: "VALIDATION_ERROR", details: [{ field: "value", reason: "value_too_long", limit: "store" }] } };
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(refusal), { status: 400 })));
-    expect(await keyedSend({}, "csrf", "n", "POST", "/x", {})).toEqual({ ok: false, code: "VALIDATION_ERROR", reason: "value_too_long", field: "value", fields: ["value"], limit: "store" });
+    expect(await keyedSend({}, "csrf", "n", "POST", "/x", {})).toEqual({
+      ok: false,
+      code: "VALIDATION_ERROR",
+      reason: "value_too_long",
+      field: "value",
+      fields: ["value"],
+      limit: "store",
+      details: [{ field: "value", reason: "value_too_long" }],
+    });
   });
 });
 

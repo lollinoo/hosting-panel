@@ -953,6 +953,11 @@ export const AdminSiteDtoSchema = SiteSummaryDtoSchema.extend({
   // that only stopped running, which has nothing to retry. Absent from an older API: a degraded site is then offered
   // Try again, as before (#341, #346).
   retryable: z.boolean().optional(),
+  // Admin-only infrastructure placement metadata; never exposed on tenant-facing site DTOs.
+  hostId: EntityIdSchema.optional(),
+  hostHostname: z.string().min(1).optional(),
+  nodePoolId: EntityIdSchema.nullable().optional(),
+  faultDomainName: z.string().min(1).nullable().optional(),
 });
 export type AdminSiteDto = z.infer<typeof AdminSiteDtoSchema>;
 

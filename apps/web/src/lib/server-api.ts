@@ -19,6 +19,7 @@ import type {
   OperationKind,
   MeDto,
   AdminUserDto,
+  AdminSiteDto,
   AdminSitesListDto,
   EncryptedSecretMetadataDto,
   HostTelemetryDto,
@@ -297,6 +298,12 @@ export async function fetchServerAdminUsers(): Promise<AdminUserDto[] | null> {
 
 export async function fetchServerAdminSites(): Promise<AdminSitesListDto | null> {
   return orNull(await serverGet<AdminSitesListDto>("v1/admin/sites"));
+}
+
+/** Single site for the administrator (including hosting server placement metadata); null when missing or unreadable. */
+export async function fetchServerAdminSite(siteId: string): Promise<AdminSiteDto | null> {
+  if (!isValidPathSegment(siteId)) return null;
+  return orNull(await serverGet<AdminSiteDto>(`v1/admin/sites/${encodeURIComponent(siteId)}`));
 }
 
 /** The result, not null: the site's domains page tells a missing site (404) from a read that failed. */

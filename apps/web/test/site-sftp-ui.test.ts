@@ -549,12 +549,22 @@ describe("SiteSftpPage server component", () => {
     getSite.mockResolvedValue({ ok: true, data: { id: "s1", status: "ready" } as unknown as SiteDetailDto });
   });
 
-  it("renders LoadError when upstream SFTP fetch fails", async () => {
+  it("renders LoadError when upstream SFTP fetch fails, and NODE_TUNNEL_OFFLINE when worker tunnel is disconnected", async () => {
     serverGet.mockResolvedValue({ ok: false, outcome: "error", status: 500 });
     const el = await SiteSftpPage({ params: Promise.resolve({ siteId: "s1" }) });
     const html = renderToStaticMarkup(wrap(en, el!)).replaceAll("&#x27;", "'");
     expect(html).toContain(en.shell.loadErrorTitle);
     expect(html).toContain(en.shell.loadErrorBody);
+
+    for (const [locale, m] of [["en", en], ["it", itMsgs]] as const) {
+      getRequestLocale.mockResolvedValue(locale);
+      serverGet.mockResolvedValue({ ok: false, outcome: "error", status: 503, code: "NODE_TUNNEL_OFFLINE" });
+      const offlineEl = await SiteSftpPage({ params: Promise.resolve({ siteId: "s1" }) });
+      const offlineHtml = renderToStaticMarkup(wrap(m, offlineEl!)).replaceAll("&#x27;", "'");
+      expect(offlineHtml).toContain(m.shell.loadErrorTitle);
+      expect(offlineHtml).toContain(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(offlineHtml).not.toContain(m.shell.loadErrorBody);
+    }
   });
 
   it("renders PERMISSION_DENIED instead of LoadError when upstream SFTP fetch returns 403", async () => {

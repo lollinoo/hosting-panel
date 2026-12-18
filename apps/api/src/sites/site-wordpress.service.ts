@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   isWordpressSite,
   isWordpressStateStale,
@@ -43,6 +43,7 @@ import {
   extractRawHeader,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -73,6 +74,19 @@ const administratorUnknown = () =>
 const isLockRefusal = (err: unknown): boolean =>
   typeof err === "object" && err !== null && (err as { code?: unknown }).code === "RESOURCE_LOCKED" && (err as { ambiguousOutcome?: unknown }).ambiguousOutcome !== true;
 
+const TUNNEL_OFFLINE_MESSAGE =
+  "The server hosting this site is temporarily unavailable. Try again in a moment.";
+
+const tunnelOffline = () =>
+  new ControlPlaneError("NODE_TUNNEL_OFFLINE", TUNNEL_OFFLINE_MESSAGE, { retryable: true });
+
+/** Non-ambiguous tunnel disconnect before the job ran: never mask as outcome unknown. */
+const isTunnelOfflineRefusal = (err: unknown): boolean =>
+  typeof err === "object" &&
+  err !== null &&
+  (err as { code?: unknown }).code === "NODE_TUNNEL_OFFLINE" &&
+  (err as { ambiguousOutcome?: unknown }).ambiguousOutcome !== true;
+
 // Job reason → answer reason of a failed reset (api-wp Design, Password reset).
 const RESET_REASONS: Partial<Record<string, string>> = {
   not_wordpress: "not_installed",
@@ -87,6 +101,7 @@ export class SiteWordpressService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Stored state, last update, running WordPress operation and whether a copy is taken first. */
@@ -131,7 +146,7 @@ export class SiteWordpressService {
 
   /** Queues a check of versions and updates. */
   public async refresh(site: WordpressSite, actor: SiteDatabaseActor, idempotencyKey: string): Promise<SiteWordpressAcceptedDto> {
-    this.assertUsable(site);
+    await this.assertUsable(site);
     return this.#enqueue(site, actor, idempotencyKey, "site.wordpress.inspect", async (tx, operationId) => {
       await this.#audit(tx, site, actor, "site.wordpress.refresh", { outcome: "requested", operationId });
     });
@@ -144,7 +159,7 @@ export class SiteWordpressService {
     idempotencyKey: string,
     target: SiteWordpressUpdateRequest,
   ): Promise<SiteWordpressAcceptedDto> {
-    this.assertUsable(site);
+    await this.assertUsable(site);
     if (target.scope === "plugin" || target.scope === "theme") {
       const state = await this.#storedState(site);
       const items = target.scope === "plugin" ? state?.plugins : state?.themes;
@@ -168,7 +183,7 @@ export class SiteWordpressService {
 
   /** Sets a new password for one administrator; the password is answered once and stored nowhere. */
   public async resetPassword(site: WordpressSite, actor: SiteDatabaseActor, userId: string): Promise<SiteWordpressPasswordResetDto> {
-    this.assertUsable(site);
+    await this.assertUsable(site);
     const [busy] = await this.dbClient.db
       .select({ id: operations.id, status: operations.status })
       .from(operations)
@@ -195,11 +210,19 @@ export class SiteWordpressService {
       throw unavailable("unavailable");
     }
 
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(site.id, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+      throw tunnelOffline();
+    }
+    const executor = resolved.executor;
+
     const details = { userId: admin.id, login: admin.login };
     const temporaryPassword = generateDatabasePassword();
     let exitCode: number;
     try {
-      ({ exitCode } = await this.dockerExecutor.runSiteJob({
+      ({ exitCode } = await executor.runSiteJob({
         jobId: `job_${randomBytes(16).toString("hex")}_pwreset`,
         kind: "wordpress.reset-password",
         siteId: site.id,
@@ -213,6 +236,9 @@ export class SiteWordpressService {
       if (isLockRefusal(err)) {
         await this.#audit(this.dbClient.db, site, actor, "site.wordpress.password_reset", { outcome: "failed", ...details, reason: "busy" });
         throw refusal("RESOURCE_LOCKED", "busy", "Another password reset of this site is running. Try again when it ends.");
+      }
+      if (isTunnelOfflineRefusal(err)) {
+        throw tunnelOffline();
       }
       // The end of the job was not seen: the password may have changed.
       await this.#audit(this.dbClient.db, site, actor, "site.wordpress.password_reset", { outcome: "unknown", ...details });
@@ -232,8 +258,17 @@ export class SiteWordpressService {
   }
 
   /** Guards of the mutating routes (also the import's), in the order of the design. */
-  public assertUsable(site: WordpressSite): void {
-    if (!isWordpressToolsAvailable(this.config.runtimeBackend) || !this.dockerExecutor.isRuntimeAvailable) {
+  public async assertUsable(site: WordpressSite): Promise<void> {
+    if (!isWordpressToolsAvailable(this.config.runtimeBackend)) {
+      throw refusal("NOT_SUPPORTED", "wordpress_unavailable", "WordPress tools are not available on this server.");
+    }
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(site.id, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    if (!resolved.executor.isRuntimeAvailable) {
+      if (resolved.isRemote) {
+        throw tunnelOffline();
+      }
       throw refusal("NOT_SUPPORTED", "wordpress_unavailable", "WordPress tools are not available on this server.");
     }
     if (!isWordpressSite(site)) {
@@ -253,6 +288,8 @@ export class SiteWordpressService {
     within: (tx: DatabaseExecutor, operationId: string, submittedAt: Date) => Promise<void>,
     payload: Record<string, unknown> = {},
   ): Promise<SiteWordpressAcceptedDto> {
+    const siteHost = this.nodeRouter ? await this.nodeRouter.resolveSiteHost(site.id) : null;
+    const targetHostId = siteHost?.hostId ?? null;
     const operationId = await this.dbClient.db.transaction(async (tx) => {
       const enqueued = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
         organizationId: site.organizationId,
@@ -260,6 +297,7 @@ export class SiteWordpressService {
         resourceType: "site",
         resourceId: site.id,
         requestedByUserId: actor.auth.user.id,
+        ...(targetHostId ? { targetHostId } : {}),
         idempotencyKey,
         lockKey: `site:${site.id}`,
         leaseDurationMs: SITE_STEP_LEASE_MS,

@@ -15,6 +15,7 @@ import {
   enqueueOperationTransactional,
   eq,
   gte,
+  hostAllocations,
   hosts,
   inArray,
   listAppStackHostnames,
@@ -327,6 +328,7 @@ export interface EnqueueTlsInput {
   /** The effective changes of `checkAssignment` (never empty). */
   readonly changes: readonly TlsChange[];
   readonly requestedByUserId?: string;
+  readonly targetHostId?: string | null;
   readonly idempotencyKey?: string;
   readonly requestHash?: string;
   readonly evictAcme?: boolean;
@@ -408,12 +410,24 @@ export async function enqueueSiteTlsOperation(tx: DatabaseExecutor, input: Enque
     }
   }
 
+  let targetHostId = input.targetHostId;
+  if (targetHostId === undefined && input.siteId) {
+    const [siteHost] = await tx
+      .select({ hostId: hostAllocations.hostId })
+      .from(sites)
+      .innerJoin(hostAllocations, eq(hostAllocations.id, sites.hostAllocationId))
+      .where(eq(sites.id, input.siteId))
+      .limit(1);
+    targetHostId = siteHost?.hostId ?? null;
+  }
+
   const enqueued = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
     organizationId: input.organizationId,
     kind: "site.tls.apply",
     resourceType: "site",
     resourceId: input.siteId,
     ...(input.requestedByUserId ? { requestedByUserId: input.requestedByUserId } : {}),
+    ...(targetHostId !== undefined ? { targetHostId } : {}),
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     ...(input.requestHash ? { requestHash: input.requestHash } : {}),
     lockKey: `site:${input.siteId}`,

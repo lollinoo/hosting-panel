@@ -52,8 +52,20 @@ export function createErrorView(
     return { ...view, error: m.site.create.limitReachedSubmit, refresh: true };
   }
   // The list changed under the customer: reloading shows what is offered now.
-  const reason = details[0]?.reason;
-  if (code === "NOT_FOUND" && (siteTypeSent || reason === "template_unavailable")) return { ...view, error: m.site.create.siteTypeUnavailable, refresh: true };
+  // Placement target NOT_FOUND (hostId / nodePoolId) must not be misclassified as a missing site type.
+  const first = details[0];
+  const reason = first?.reason;
+  const placementNotFound =
+    first?.field === "hostId" ||
+    first?.field === "nodePoolId" ||
+    reason === "host_not_found" ||
+    reason === "node_pool_not_found";
+  if (code === "NOT_FOUND" && !placementNotFound && (siteTypeSent || reason === "template_unavailable")) {
+    return { ...view, error: m.site.create.siteTypeUnavailable, refresh: true };
+  }
+  if (code === "NODE_TUNNEL_OFFLINE") {
+    return { ...view, error: m.errors.NODE_TUNNEL_OFFLINE };
+  }
   // An archived or no longer valid site type stays so: "retry" would mislead, the refreshed list shows what is offered now.
   if (code === "RESOURCE_LOCKED" && (reason === "template_archived" || reason === "template_invalid")) {
     return { ...view, error: m.site.create.siteTypeUnavailable, refresh: true };
@@ -123,10 +135,12 @@ export function NewSite({
         router.push(`/sites/${data.data.siteId}`);
         return { ok: true };
       }
-      const view = createErrorView(m, data?.error?.code ?? "", data?.error?.details ?? [], selected !== null, selected?.parameters.map((p) => p.key));
+      const code = typeof data?.error?.code === "string" ? data.error.code : "";
+      const view = createErrorView(m, code, data?.error?.details ?? [], selected !== null, selected?.parameters.map((p) => p.key));
       if (view.refresh) router.refresh();
       // A 4xx is not stored under its key and a fixed form is a new request; after a 5xx the same key must replay.
-      const known = renewKeyAfter(res.status);
+      // NODE_TUNNEL_OFFLINE is returned before dispatch, so rotating the key and surfacing the error is safe.
+      const known = renewKeyAfter(res.status) || code === "NODE_TUNNEL_OFFLINE";
       if (known) idempotencyKey.current = randomUuid();
       return {
         ok: false,

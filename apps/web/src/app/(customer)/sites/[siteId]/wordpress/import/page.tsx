@@ -4,6 +4,7 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { WordpressImport } from "@/components/customer/wordpress-import";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorState } from "@/components/ui/states";
 import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -43,6 +44,9 @@ export default async function SiteWordpressImportPage({ params }: { params: Prom
   if (!res.ok) {
     if (res.outcome === "notFound") notFound();
     if (res.status === 403) return refusal(res.code === "ORGANIZATION_SUSPENDED" ? t.errors.suspended : errorMessage(m, "PERMISSION_DENIED"));
+    if (res.code === "NODE_TUNNEL_OFFLINE") {
+      return <ErrorState title={m.shell.loadErrorTitle} body={errorMessage(m, "NODE_TUNNEL_OFFLINE")} />;
+    }
     return <LoadError m={m} />;
   }
 

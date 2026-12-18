@@ -42,6 +42,7 @@ import {
   readRetryDelay,
   runReadLoop,
   terminalErrorText,
+  writeErrorText,
 } from "@/lib/terminal-session";
 import { POST as openRoute } from "@/app/api/admin/sites/[siteId]/terminal/route";
 import { POST as writeRoute } from "@/app/api/admin/terminal/[sessionId]/write/route";
@@ -50,6 +51,7 @@ import { POST as closeRoute } from "@/app/api/admin/terminal/[sessionId]/close/r
 import { TerminalConsole, TerminalOutput } from "@/components/admin/terminal-console";
 import TerminalPage, { generateMetadata as terminalTitle } from "@/app/admin/sites/[siteId]/terminal/page";
 import { callHooks, menusOf } from "./menu-helpers";
+import { els, textOf } from "./hook-runtime";
 import { SitesTable } from "@/components/admin/sites-table";
 
 const SID = `term_${"ab".repeat(16)}`;
@@ -250,6 +252,9 @@ describe("terminal-session", () => {
       expect(terminalErrorText(m, 404, err("NOT_FOUND"))).toBe(e.NOT_FOUND);
       expect(terminalErrorText(m, 423, err("ACCOUNT_LOCKED"))).toBe(e.ACCOUNT_LOCKED);
       expect(terminalErrorText(m, 503, err("DOCKER_ENGINE_UNAVAILABLE"))).toBe(e.DOCKER_ENGINE_UNAVAILABLE);
+      expect(terminalErrorText(m, 503, err("NODE_TUNNEL_OFFLINE"))).toBe(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(terminalErrorText(m, 503, err("NODE_TUNNEL_OFFLINE"), "component")).toBe(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(terminalErrorText(m, 503, err("NODE_TUNNEL_OFFLINE"))).not.toBe(e.generic);
       for (const reason of TERMINAL_REFUSALS) {
         const text = terminalErrorText(m, 409, err("RESOURCE_LOCKED", reason));
         expect(text).toBe(e[reason]);
@@ -257,6 +262,15 @@ describe("terminal-session", () => {
       }
       for (const [s, body] of [[502, err("OPERATION_AMBIGUOUS")], [504, err("INTERNAL_ERROR")], [0, null], [409, err("RESOURCE_LOCKED")]] as const)
         expect(terminalErrorText(m, s, body)).toBe(e.generic);
+
+      // writeErrorText surfaces NODE_TUNNEL_OFFLINE before generic 5xx write failure
+      expect(writeErrorText(m, 503, err("NODE_TUNNEL_OFFLINE"))).toBe(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(writeErrorText(m, 503, err("NODE_TUNNEL_OFFLINE"), "component")).toBe(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(writeErrorText(m, 503, err("DOCKER_ENGINE_UNAVAILABLE"))).toBe(m.admin.terminal.writeFailed);
+      expect(writeErrorText(m, 500, null)).toBe(m.admin.terminal.writeFailed);
+      expect(writeErrorText(m, 0, null)).toBe(m.admin.terminal.writeFailed);
+      expect(writeErrorText(m, 400, err("VALIDATION_ERROR"))).toBe(m.admin.terminal.tooLong);
+      expect(writeErrorText(m, 403, err("PERMISSION_DENIED"))).toBe(m.errors.PERMISSION_DENIED);
     }
   });
 
@@ -340,6 +354,32 @@ describe("terminal-session", () => {
     });
     expect(end).toEqual({ reason: "lost" });
     expect(t).toBeGreaterThanOrEqual(TERMINAL_PAGE_LOST_MS);
+  });
+
+  it("runReadLoop tags exhausted retries on 503 NODE_TUNNEL_OFFLINE and clears the tag after recovery", async () => {
+    let t = 0;
+    const { fn } = fakeFetch(
+      Array.from({ length: 20 }, () => ({ status: 503, body: { error: { code: "NODE_TUNNEL_OFFLINE" } } })),
+    );
+    const offlineEnd = await runReadLoop({
+      sessionId: SID, csrfToken: "c", signal: new AbortController().signal, fetch: fn as unknown as typeof fetch,
+      sleep: async (ms) => void (t += ms), now: () => t, onRead: () => {}, onRetry: () => {},
+    });
+    expect(offlineEnd).toEqual({ reason: "lost", code: "NODE_TUNNEL_OFFLINE" });
+    expect(t).toBeGreaterThanOrEqual(TERMINAL_PAGE_LOST_MS);
+
+    // After a successful read recovers, a later non-tunnel exhaustion falls back to plain { reason: "lost" }.
+    let t2 = 0;
+    const { fn: fn2 } = fakeFetch([
+      { status: 503, body: { error: { code: "NODE_TUNNEL_OFFLINE" } } },
+      { status: 200, body: { data: { output: "ok", cursor: 2, dropped: false, ended: null } } },
+      ...Array.from({ length: 20 }, () => ({ status: 504 })),
+    ]);
+    const recoveredThenLost = await runReadLoop({
+      sessionId: SID, csrfToken: "c", signal: new AbortController().signal, fetch: fn2 as unknown as typeof fetch,
+      sleep: async (ms) => void (t2 += ms), now: () => t2, onRead: () => {}, onRetry: () => {},
+    });
+    expect(recoveredThenLost).toEqual({ reason: "lost" });
   });
 
   it("runReadLoop returns null once aborted", async () => {
@@ -680,5 +720,121 @@ describe("terminal page and console", () => {
     expect(links).toEqual(["/admin/sites/a/terminal", "/admin/sites/b/terminal", undefined, undefined, undefined]);
     expect(menus[0]!.label).toBe(format(en.admin.sites.actionsFor, { name: "wp-a.example.test" }));
     expect(menus[0]!.items.find((i) => i.href === "/admin/sites/a/terminal")!.label).toBe(en.admin.terminal.linkLabel);
+  });
+
+  it("TerminalConsole surfaces NODE_TUNNEL_OFFLINE on 503 write and on exhausted read retries", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const mountConsole = (m: Messages) => {
+      const states: unknown[] = [];
+      const seenState = new Set<number>();
+      const refs: { current: unknown }[] = [];
+      const callbacks: { deps: readonly unknown[]; fn: unknown }[] = [];
+      const ctx = { locale: m === en ? "en" : "it", messages: m };
+      let tree: ReactNode = null;
+      const render = () => {
+        let s = 0;
+        let r = 0;
+        let c = 0;
+        const prev = internals.H;
+        internals.H = {
+          useState: (init: unknown) => {
+            const k = s++;
+            if (!seenState.has(k)) {
+              seenState.add(k);
+              states[k] = typeof init === "function" ? (init as () => unknown)() : init;
+            }
+            return [states[k], (x: unknown) => void (states[k] = typeof x === "function" ? (x as (v: unknown) => unknown)(states[k]) : x)];
+          },
+          useRef: (v: unknown) => (refs[r++] ??= { current: v }),
+          useCallback: (fn: unknown, deps: readonly unknown[]) => {
+            const k = c++;
+            const prevCb = callbacks[k];
+            if (prevCb && prevCb.deps.length === deps.length && deps.every((d, i) => Object.is(d, prevCb.deps[i]))) {
+              return prevCb.fn;
+            }
+            callbacks[k] = { deps, fn };
+            return fn;
+          },
+          useEffect: () => {},
+          useContext: () => ctx,
+        };
+        try {
+          tree = TerminalConsole({ siteId: "s1", csrfToken: "csrf", subject: SUBJECT });
+        } finally {
+          internals.H = prev;
+        }
+        return tree;
+      };
+      render();
+      return { render, get tree() { return tree; } };
+    };
+    try {
+      for (const m of [en, itMsgs] as Messages[]) {
+        fetchMock.mockReset();
+        const sessionPayload = {
+          sessionId: SID,
+          siteId: "s1",
+          containerName: "hp-site-s1",
+          openedAt: "2026-12-01T10:00:00.000Z",
+          expiresAt: "2026-12-01T10:30:00.000Z",
+        };
+        let releaseFirstRead: (() => void) | null = null;
+        fetchMock.mockImplementation(async (url: string) => {
+          if (url === "/api/admin/sites/s1/terminal") {
+            return new Response(JSON.stringify({ data: sessionPayload }), { status: 201 });
+          }
+          if (url === `/api/admin/terminal/${SID}/write`) {
+            return new Response(JSON.stringify({ error: { code: "NODE_TUNNEL_OFFLINE" } }), { status: 503 });
+          }
+          if (url === `/api/admin/terminal/${SID}/read`) {
+            if (!releaseFirstRead) {
+              await new Promise<void>((resolve) => {
+                releaseFirstRead = resolve;
+              });
+            }
+            return new Response(JSON.stringify({ error: { code: "NODE_TUNNEL_OFFLINE" } }), { status: 503 });
+          }
+          return new Response(null, { status: 204 });
+        });
+
+        const mount = mountConsole(m);
+        const openForm = els(mount.tree).find((e) => e.type === "form")!;
+        const openPromise = (openForm.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({
+          preventDefault: () => {},
+        });
+        // Flush open() microtasks so the console enters "open" phase and starts reading.
+        await vi.advanceTimersByTimeAsync(0);
+        mount.render();
+
+        // Trigger a command write that fails with 503 NODE_TUNNEL_OFFLINE
+        const writeForm = els(mount.tree).find((e) => e.type === "form")!;
+        (writeForm.props.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault: () => {} });
+        await vi.advanceTimersByTimeAsync(0);
+        mount.render();
+
+        const writeAlert = textOf(mount.tree);
+        expect(writeAlert).toContain(m.errors.NODE_TUNNEL_OFFLINE);
+        expect(writeAlert).not.toContain(m.admin.terminal.writeFailed);
+
+        // Now let the read loop exhaust retries on 503 NODE_TUNNEL_OFFLINE
+        releaseFirstRead!();
+        await vi.advanceTimersByTimeAsync(TERMINAL_PAGE_LOST_MS + 10_000);
+        await openPromise;
+        mount.render();
+
+        const endedText = textOf(mount.tree);
+        expect(endedText).toContain(m.errors.NODE_TUNNEL_OFFLINE);
+        expect(endedText).not.toContain(m.admin.terminal.ended.lost);
+        expect(fetchMock).toHaveBeenCalledWith(
+          `/api/admin/terminal/${SID}/close`,
+          expect.objectContaining({ method: "POST", keepalive: true }),
+        );
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });

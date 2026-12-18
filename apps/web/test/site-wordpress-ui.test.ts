@@ -413,6 +413,19 @@ describe("wordpressErrorText", () => {
     }
   });
 
+  it("surfaces 503 NODE_TUNNEL_OFFLINE for check, update, and reset (pre-dispatch), while OPERATION_AMBIGUOUS keeps reset unknown", () => {
+    for (const m of [en, itCatalog]) {
+      const offline = m.errors.NODE_TUNNEL_OFFLINE;
+      expect(offline).not.toBe(m.errors.INTERNAL_ERROR);
+      expect(offline).not.toBe(m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE);
+      expect(offline).not.toBe(m.site.wordpress.reset.failed.unknown);
+      for (const action of ["check", "update", "reset"] as const) {
+        expect(wordpressErrorText(m, action, 503, err("NODE_TUNNEL_OFFLINE")), action).toBe(offline);
+      }
+      expect(wordpressErrorText(m, "reset", 502, err("OPERATION_AMBIGUOUS"))).toBe(m.site.wordpress.reset.failed.unknown);
+    }
+  });
+
   it("maps suspension, permission, unavailability and session", () => {
     expect(wordpressErrorText(en, "update", 403, err("ORGANIZATION_SUSPENDED"))).toBe(t.errors.suspended);
     expect(wordpressErrorText(en, "update", 403, err("PERMISSION_DENIED"))).toBe(en.errors.PERMISSION_DENIED);

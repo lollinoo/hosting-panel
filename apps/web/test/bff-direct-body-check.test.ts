@@ -144,12 +144,15 @@ const ROUTES: Route[] = [
           { key: "workers", value: 4 },
         ],
       }],
+      ["with a target hostId", { ...SITE_BODY, hostId: "host_2" }],
+      ["with a target nodePoolId", { ...SITE_BODY, nodePoolId: "pool_1" }],
     ],
     refused: [
       ["no password", without(SITE_BODY, "adminPassword")],
       ["a password of the wrong type", { ...SITE_BODY, adminPassword: 123456789012345 }],
       ["a PHP version that is not supported", { ...SITE_BODY, phpVersion: "5.6" }],
       ["a flag of the wrong type", { ...SITE_BODY, includeWww: "yes" }],
+      ["both hostId and nodePoolId together", { ...SITE_BODY, hostId: "host_2", nodePoolId: "pool_1" }],
     ],
   },
   {

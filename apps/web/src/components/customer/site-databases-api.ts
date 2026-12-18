@@ -42,6 +42,14 @@ export async function resolveDatabaseFailureText(
   refresh: () => Promise<boolean>,
   prefixText?: string
 ): Promise<string> {
+  if (code === "NODE_TUNNEL_OFFLINE") {
+    const offline = errorMessage(m, "NODE_TUNNEL_OFFLINE");
+    if (prefixText) {
+      await refresh().catch(() => false);
+      return `${prefixText} ${offline}`;
+    }
+    return offline;
+  }
   const baseText = databaseErrorText(m, code);
   const fullText = prefixText ? `${prefixText} ${baseText}` : baseText;
   const needsRefresh = Boolean(prefixText) || (status !== undefined && isUnresolvedStatus(status));

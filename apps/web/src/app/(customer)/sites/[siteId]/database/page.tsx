@@ -4,6 +4,7 @@ import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SiteDatabases } from "@/components/customer/site-databases";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorState } from "@/components/ui/states";
 import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -47,6 +48,9 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
           </AlertDescription>
         </Alert>
       );
+    }
+    if (dbRes.code === "NODE_TUNNEL_OFFLINE") {
+      return <ErrorState title={m.shell.loadErrorTitle} body={errorMessage(m, "NODE_TUNNEL_OFFLINE")} />;
     }
     return <LoadError m={m} />;
   }

@@ -82,6 +82,8 @@ export function wordpressErrorText(
   if (reasons.includes("item_unknown")) return t.errors.itemUnknown;
   if (reasons.includes("administrator_unknown")) return t.errors.adminUnknown;
   const uncertain = status === 0 || status === 502 || status === 504 || code === "OPERATION_AMBIGUOUS";
+  // NODE_TUNNEL_OFFLINE is returned strictly before job dispatch (mid-flight disconnects return OPERATION_AMBIGUOUS).
+  if (status === 503 && code === "NODE_TUNNEL_OFFLINE") return errorMessage(m, "NODE_TUNNEL_OFFLINE");
   if (action === "reset") {
     const known = status === 503 ? reasons.find((r): r is keyof typeof NOT_CHANGED => Object.hasOwn(NOT_CHANGED, r)) : undefined;
     if (known) return t.reset.failed[NOT_CHANGED[known]];

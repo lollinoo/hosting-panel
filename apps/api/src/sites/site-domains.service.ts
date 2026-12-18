@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
   DOMAIN_HELD_REASON,
   SITE_TYPE_KEYS,
@@ -44,6 +44,7 @@ import { checkAssignment, enqueueSiteTlsOperation } from "../certificates/tls-as
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { lockDnsProviderRow } from "../certificates/dns-provider.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN } from "../tokens.js";
 import {
   certRetryAt,
@@ -179,6 +180,7 @@ export class SiteDomainsService {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(DomainReconcilerService) private readonly reconciler: DomainReconcilerService,
     @Inject(MailRelayService) private readonly mailRelay: MailRelayService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public async list(siteId: string, organizationId: string): Promise<SiteDomainsDto> {
@@ -189,7 +191,7 @@ export class SiteDomainsService {
     const now = new Date();
     return {
       serverIpv4: site.ipv4,
-      routesPending: routesPending(rows, now, site.site, await this.#acmeEnabled()),
+      routesPending: routesPending(rows, now, site.site, await this.#acmeEnabled(site.hostId)),
       domains: rows.map((r) => ({
         id: r.id,
         hostname: r.hostname,
@@ -419,15 +421,24 @@ export class SiteDomainsService {
   }
 
   async #site(siteId: string, organizationId: string) {
-    const [site] = await this.dbClient.db
-      .select({ site: sites, ipv4: hosts.ipv4Address })
+    const [row] = await this.dbClient.db
+      .select({
+        site: sites,
+        ipv4Address: hosts.ipv4Address,
+        publicIpv4: hosts.publicIpv4,
+        hostId: hosts.id,
+      })
       .from(sites)
       .innerJoin(hostAllocations, eq(hostAllocations.id, sites.hostAllocationId))
       .innerJoin(hosts, eq(hosts.id, hostAllocations.hostId))
       .where(and(eq(sites.id, siteId), eq(sites.organizationId, organizationId), inArray(sites.siteType, [...SITE_TYPE_KEYS])))
       .limit(1);
-    if (!site) throw notFound();
-    return site;
+    if (!row) throw notFound();
+    return {
+      site: row.site,
+      ipv4: row.publicIpv4?.trim() || row.ipv4Address,
+      hostId: row.hostId,
+    };
   }
 
   /** Runs `work` with the site row locked, so concurrent edits see each other's rows. */
@@ -458,9 +469,15 @@ export class SiteDomainsService {
     }
   }
 
-  async #acmeEnabled(): Promise<boolean> {
+  async #acmeEnabled(hostId?: string | null): Promise<boolean> {
     try {
-      return (await this.executor.getCertificateStatus({ failuresSince: new Date().toISOString() })).acmeEnabled;
+      const executor = this.nodeRouter
+        ? (await this.nodeRouter.resolveHostExecutor(hostId ?? null, { requireAvailable: false })).executor
+        : this.executor;
+      if (executor.isRuntimeAvailable === false) {
+        return true;
+      }
+      return (await executor.getCertificateStatus({ failuresSince: new Date().toISOString() })).acmeEnabled;
     } catch {
       return true; // Same default as the route plan.
     }

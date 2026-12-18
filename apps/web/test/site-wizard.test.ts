@@ -95,6 +95,9 @@ describe("SiteWizard pure helpers", () => {
     expect(siteWizardErrorStep({ adminEmail: "bad", domain: "conflict" })).toBe("configure");
     expect(siteWizardErrorStep({ "param:workers": "bad" })).toBe("configure");
     expect(siteWizardErrorStep({ phpVersion: "bad" })).toBe("configure");
+    expect(siteWizardErrorStep({ hostId: "offline" })).toBe("configure");
+    expect(siteWizardErrorStep({ nodePoolId: "pool_no_eligible_hosts" })).toBe("configure");
+    expect(siteWizardErrorStep({ hostId: "bad", domain: "conflict" })).toBe("configure");
     expect(siteWizardErrorStep({})).toBeNull();
   });
 });

@@ -54,6 +54,7 @@ export class ManagedSitesController {
       body,
       actorId: auth.user.id,
       idempotencyKey,
+      placementAccess: "customer",
     });
     this.outboxWorker.triggerAsync();
     return this.#accepted(orgId, accepted);

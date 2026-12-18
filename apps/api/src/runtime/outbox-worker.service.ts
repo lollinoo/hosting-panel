@@ -303,12 +303,13 @@ export class OutboxWorkerService {
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {
     this.#backupsApplier =
-      siteBackupsApplier ?? new SiteBackupsApplier(dbClient, dockerExecutor, config);
+      siteBackupsApplier ?? new SiteBackupsApplier(dbClient, dockerExecutor, config, undefined, nodeRouter);
     this.#wordpressApplier = new SiteWordpressApplier(
       this.#backupsApplier,
       dbClient,
       dockerExecutor,
       config,
+      nodeRouter,
     );
     this.#wordpressImportApplier = new SiteWordpressImportApplier(
       this.#backupsApplier,
@@ -316,6 +317,7 @@ export class OutboxWorkerService {
       dbClient,
       dockerExecutor,
       config,
+      nodeRouter,
     );
     this.#appStacks = appStackRuntime ?? new AppStackRuntime(dbClient, dockerExecutor, config);
     this.#appStackTasks = appStackTaskRuntime ?? new AppStackTaskRuntime(dbClient, dockerExecutor, config);
@@ -781,7 +783,17 @@ export class OutboxWorkerService {
       .where(eq(serviceInstances.id, op.resourceId))
       .limit(1);
     const hostId = await this.#resolveTargetHostId(op, payload, svc?.siteId ?? null);
-    const executor = await this.#executorForHost(hostId).catch(() => this.dockerExecutor);
+    let executor: DockerExecutorPort;
+    if (this.nodeRouter && hostId) {
+      try {
+        executor = (await this.nodeRouter.resolveHostExecutor(hostId)).executor;
+      } catch {
+        // Remote host is offline or revoked: cannot confirm the previous revision still runs; never probe local Docker.
+        return null;
+      }
+    } else {
+      executor = this.dockerExecutor;
+    }
     return (await previousRevisionStillRuns(this.dbClient.db, executor, op.resourceId, replaces)) ? replaces : null;
   }
 
@@ -795,12 +807,22 @@ export class OutboxWorkerService {
     const hostId = await this.#resolveTargetHostId(op, payload, owner?.siteId ?? null);
     const executor = await this.#executorForHost(hostId);
     if (!executor.isRuntimeAvailable) {
-      throw new ControlPlaneError(
-        executor === this.dockerExecutor ? "NOT_SUPPORTED" : "NODE_TUNNEL_OFFLINE",
-        executor === this.dockerExecutor
-          ? "Docker executor runtime is unavailable"
-          : `Outbound tunnel for host '${String(hostId)}' (docker-executor) is offline.`,
-      );
+      throw executor === this.dockerExecutor
+        ? new ControlPlaneError("NOT_SUPPORTED", "Docker executor runtime is unavailable")
+        : new ControlPlaneError(
+            "NODE_TUNNEL_OFFLINE",
+            "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+            {
+              retryable: true,
+              details: [
+                {
+                  field: "hostId",
+                  message: "The selected remote server is currently unreachable.",
+                  reason: "node_tunnel_offline",
+                },
+              ],
+            },
+          );
     }
 
     if (owner && (await latestSiteOperation(db, { siteId: owner.siteId, kind: "site.delete" }))) {
@@ -891,12 +913,22 @@ export class OutboxWorkerService {
     const hostId = await this.#resolveTargetHostId(op, payload, svc?.siteId ?? null);
     const executor = await this.#executorForHost(hostId);
     if (!executor.isRuntimeAvailable) {
-      throw new ControlPlaneError(
-        executor === this.dockerExecutor ? "NOT_SUPPORTED" : "NODE_TUNNEL_OFFLINE",
-        executor === this.dockerExecutor
-          ? "Docker executor runtime is unavailable"
-          : `Outbound tunnel for host '${String(hostId)}' (docker-executor) is offline.`,
-      );
+      throw executor === this.dockerExecutor
+        ? new ControlPlaneError("NOT_SUPPORTED", "Docker executor runtime is unavailable")
+        : new ControlPlaneError(
+            "NODE_TUNNEL_OFFLINE",
+            "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+            {
+              retryable: true,
+              details: [
+                {
+                  field: "hostId",
+                  message: "The selected remote server is currently unreachable.",
+                  reason: "node_tunnel_offline",
+                },
+              ],
+            },
+          );
     }
 
     if (!svc) {
@@ -1328,9 +1360,49 @@ export class OutboxWorkerService {
             .limit(1);
 
           const hostId = await this.#resolveTargetHostId(op, {}, svc?.siteId ?? null);
-          const executor = await this.#executorForHost(hostId);
+          let executor: DockerExecutorPort;
+          try {
+            executor = await this.#executorForHost(hostId);
+          } catch (err) {
+            const giveUp = this.recoveryReads.failed(op.id, err);
+            if (giveUp === null) continue;
+            const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) =>
+              this.#settleNonTerminalSteps(op.id, "failed", RECOVERY_UNCONFIRMED_TEXT, tx),
+            );
+            if (!closed) continue;
+            this.recoveryReads.forget(op.id);
+            await this.#settleAssociatedOutboxEvents(op.id, "failed", RECOVERY_UNCONFIRMED_TEXT);
+            convergedFailed += 1;
+            continue;
+          }
 
           if (!executor.isRuntimeAvailable) {
+            if (executor !== this.dockerExecutor) {
+              const offlineErr = new ControlPlaneError(
+                "NODE_TUNNEL_OFFLINE",
+                "The server hosting this resource is temporarily unavailable. Try again in a moment.",
+                {
+                  retryable: true,
+                  details: [
+                    {
+                      field: "hostId",
+                      message: "The selected remote server is currently unreachable.",
+                      reason: "node_tunnel_offline",
+                    },
+                  ],
+                },
+              );
+              const giveUp = this.recoveryReads.failed(op.id, offlineErr);
+              if (giveUp === null) continue;
+              const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) =>
+                this.#settleNonTerminalSteps(op.id, "failed", RECOVERY_UNCONFIRMED_TEXT, tx),
+              );
+              if (!closed) continue;
+              this.recoveryReads.forget(op.id);
+              await this.#settleAssociatedOutboxEvents(op.id, "failed", RECOVERY_UNCONFIRMED_TEXT);
+              convergedFailed += 1;
+              continue;
+            }
             await this.#convergeUnknownToFailed(
               op,
               "Operation interrupted while Docker executor runtime was unavailable; read-only recovery could not verify target state",

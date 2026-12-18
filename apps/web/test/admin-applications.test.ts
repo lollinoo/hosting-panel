@@ -80,6 +80,22 @@ describe("SitesTable with application stacks", () => {
     expect(heads(table(m, [site("a")]))).toEqual([t.colName, t.colKind, t.colDomain, t.colOwner, t.colPhp, t.colTemplate, t.colStatus, t.colActions]);
   });
 
+  it.each(locales)("shows the conditional Server column between Owner and PHP when any site carries hostHostname (%s)", (_l, m) => {
+    const t = m.admin.sites;
+    const out = table(
+      m,
+      [site("a", { hostId: "host_2", hostHostname: "worker-02.example.test", faultDomainName: "EU Milan" }), site("b")],
+      [stack("s1")],
+    );
+    expect(heads(out)).toEqual([t.colName, t.colKind, t.colDomain, t.colOwner, t.colHost, t.colPhp, t.colTemplate, t.colStatus, t.colActions]);
+    expect(rowOf(out, "wp-a")).toContain('href="/admin/hosts/host_2"');
+    expect(rowOf(out, "wp-a")).toContain("worker-02.example.test");
+    expect(rowOf(out, "wp-a")).toContain("EU Milan");
+    expect(cells(rowOf(out, "wp-b"))[4]).toBe("-");
+    expect(cells(rowOf(out, "notes-s1"))).toHaveLength(9);
+    expect(cells(rowOf(out, "notes-s1"))[4]).toBe("-");
+  });
+
   it("shows the site type's name as the kind of a WordPress row, a dash for a site without one", () => {
     const out = table(en, [site("a"), site("b", { siteType: null })]);
     expect(cells(rowOf(out, "wp-a"))[1]).toBe("WordPress");

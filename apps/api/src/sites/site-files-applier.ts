@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   SiteFileArchiveRequestSchema,
   SiteFileExtractRequestSchema,
@@ -22,6 +22,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -74,6 +75,7 @@ export class SiteFilesApplier {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** Applies a queued `site.files.archive` or `site.files.extract` operation via the executor IPC port. */
@@ -107,16 +109,23 @@ export class SiteFilesApplier {
         throw new ControlPlaneError("NOT_FOUND", "The managed site was not found.");
       }
 
+      const resolved = this.nodeRouter
+        ? op.targetHostId
+          ? await this.nodeRouter.resolveHostExecutor(op.targetHostId)
+          : await this.nodeRouter.getExecutorForSite(site.id)
+        : { hostId: null, isRemote: false, executor: this.executor };
+      const executor = resolved.executor;
+
       const serviceInstanceId = await resolveSiteFilesServiceId(
         db,
-        this.executor,
+        executor,
         this.config,
         site,
       );
 
       const count = isArchive
-        ? await this.#runArchive(serviceInstanceId, siteType, parseArchivePayload(eventPayload))
-        : await this.#runExtract(serviceInstanceId, siteType, parseExtractPayload(eventPayload));
+        ? await this.#runArchive(executor, serviceInstanceId, siteType, parseArchivePayload(eventPayload))
+        : await this.#runExtract(executor, serviceInstanceId, siteType, parseExtractPayload(eventPayload));
 
       const message = formatEntryCountMessage(
         count,
@@ -132,11 +141,12 @@ export class SiteFilesApplier {
   }
 
   async #runArchive(
+    executor: DockerExecutorPort,
     serviceInstanceId: string,
     siteType: SiteTypeKey,
     input: { readonly paths: readonly string[]; readonly to: string },
   ): Promise<number> {
-    const result = await this.executor.siteFiles({
+    const result = await executor.siteFiles({
       serviceInstanceId,
       siteType,
       op: "archive",
@@ -147,11 +157,12 @@ export class SiteFilesApplier {
   }
 
   async #runExtract(
+    executor: DockerExecutorPort,
     serviceInstanceId: string,
     siteType: SiteTypeKey,
     input: { readonly path: string; readonly to: string },
   ): Promise<number> {
-    const result = await this.executor.siteFiles({
+    const result = await executor.siteFiles({
       serviceInstanceId,
       siteType,
       op: "extract",

@@ -375,6 +375,26 @@ describe("site databases UI", () => {
     expect(noPrefixMsg).toBe(en.site.database.errors.DOCKER_ENGINE_UNAVAILABLE);
   });
 
+  it("surfaces NODE_TUNNEL_OFFLINE on 503 without falling back to DOCKER_ENGINE_UNAVAILABLE", async () => {
+    for (const m of [en, itMsgs]) {
+      const refreshSpy = vi.fn(async () => false);
+      const direct = await resolveDatabaseFailureText(m, 503, "NODE_TUNNEL_OFFLINE", refreshSpy);
+      expect(direct).toBe(m.errors.NODE_TUNNEL_OFFLINE);
+      expect(direct).not.toBe(m.site.database.errors.DOCKER_ENGINE_UNAVAILABLE);
+      expect(refreshSpy).not.toHaveBeenCalled();
+
+      const partial = await resolveDatabaseFailureText(
+        m,
+        503,
+        "NODE_TUNNEL_OFFLINE",
+        refreshSpy,
+        m.site.database.users.grants.partial,
+      );
+      expect(partial).toBe(`${m.site.database.users.grants.partial} ${m.errors.NODE_TUNNEL_OFFLINE}`);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("renders AddDatabaseNameFormView with prefix in front of input and aria-invalid only for name errors", () => {
     const validHtml = renderEn(
       createElement(AddDatabaseNameFormView, {
@@ -678,6 +698,14 @@ describe("site databases UI", () => {
     serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "error", status: 503, code: "SERVICE_UNAVAILABLE" });
     const page503 = renderEn(await SiteDatabasePage({ params }));
     expect(page503).toContain(en.shell.loadErrorTitle);
+    expect(page503).toContain(en.shell.loadErrorBody);
+
+    // 503 NODE_TUNNEL_OFFLINE surfaces the disconnected server message
+    serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "error", status: 503, code: "NODE_TUNNEL_OFFLINE" });
+    const pageOffline = renderEn(await SiteDatabasePage({ params }));
+    expect(pageOffline).toContain(en.shell.loadErrorTitle);
+    expect(pageOffline).toContain(en.errors.NODE_TUNNEL_OFFLINE);
+    expect(pageOffline).not.toContain(en.shell.loadErrorBody);
 
     // 404 notFound
     serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "notFound" });

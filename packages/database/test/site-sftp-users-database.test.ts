@@ -140,6 +140,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0048_edge_tls_and_dns_failover.sql",
       "0049_ha_workloads_managed_services_fencing.sql",
       "0050_cluster_params_and_host_nat_profiles.sql",
+      "0051_admin_terminal_session_host.sql",
     ]);
 
     const after0008 = await db().execute(

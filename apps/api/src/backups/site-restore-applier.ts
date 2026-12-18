@@ -10,6 +10,7 @@ import {
   appendAuditEvent,
   asc,
   eq,
+  findSiteHostInfo,
   getBackupTarget,
   listSiteBackupCopies,
   listSiteDatabases,
@@ -43,6 +44,7 @@ import { resolveSiteFilesServiceId } from "../sites/site-files.service.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
 import {
   BackupSettledFailure,
+  REMOTE_SITE_UNAVAILABLE_MSG,
   extractKnownErrorCode,
   isAmbiguousError,
   isTerminalStepStatus,
@@ -165,6 +167,17 @@ export class SiteRestoreApplier {
     private readonly resolveSiteType: (value: string | null | undefined) => ApiSiteType | null = findApiSiteType,
   ) {}
 
+  async #executorForSite(
+    siteId: string | null | undefined,
+    fallbackHostId?: string | null,
+    options?: { readonly requireAvailable?: boolean },
+  ): Promise<DockerExecutorPort> {
+    if (!siteId || typeof this.parent.executorForSite !== "function") {
+      return this.dockerExecutor;
+    }
+    return this.parent.executorForSite(siteId, options, fallbackHostId, this.dockerExecutor);
+  }
+
   /** Dispatches queued restore or archive download operations. */
   public async apply(op: BackupOperationRef): Promise<void> {
     if (op.kind === "site.backups.restore") {
@@ -216,9 +229,10 @@ export class SiteRestoreApplier {
         throw new BackupSettledFailure(err);
       }
 
+      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
       const serviceInstanceId = await resolveSiteFilesServiceId(
         db,
-        this.dockerExecutor,
+        siteExecutor,
         this.config,
         site,
       );
@@ -235,12 +249,12 @@ export class SiteRestoreApplier {
 
       let createVolume = false;
       if (admin) {
-        createVolume = await this.#runProvisionStep(op, site, serviceInstanceId);
+        createVolume = await this.#runProvisionStep(op, site, serviceInstanceId, siteExecutor);
         await this.parent.safeUpdateStep(op.id, "restore", "running", RESTORE_RUNNING_MSG);
         await renewOperationLease(db, op.id, this.parent.leaseMs);
       }
 
-      const startRes = await this.dockerExecutor.backups({
+      const startRes = await siteExecutor.backups({
         action: "restore",
         jobId: op.id,
         siteId: site.id,
@@ -251,7 +265,13 @@ export class SiteRestoreApplier {
         ...(createVolume ? { createVolume: true as const } : {}),
       });
 
-      const statusRes = await this.parent.pollJobStatus(op.id, op.id, startRes, this.parent.restoreDeadlineMs);
+      const statusRes = await this.parent.pollJobStatus(
+        op.id,
+        op.id,
+        startRes,
+        this.parent.restoreDeadlineMs,
+        siteExecutor,
+      );
       restored = statusRes.state === "succeeded";
 
       await this.#finishRestore(
@@ -277,10 +297,18 @@ export class SiteRestoreApplier {
       const problem: BackupProblem = unsettled ? "earlier_restore_unsettled" : code === "RESOURCE_LOCKED" ? "site_busy" : "other";
       const safeMessage = unsettled
         ? EARLIER_RESTORE_UNSETTLED_MSG
-        : err instanceof ControlPlaneError ? err.message : RESTORE_FAILED_MSG;
+        : code === "NODE_TUNNEL_OFFLINE"
+          ? REMOTE_SITE_UNAVAILABLE_MSG
+          : err instanceof ControlPlaneError
+            ? err.message
+            : RESTORE_FAILED_MSG;
       await this.#settleRestoreRowAndAudit(op, "failed", problem);
       await this.#failRestoreStepsAndOp(op.id, safeMessage, code, safeMessage);
-      throw err instanceof ControlPlaneError ? err : new ControlPlaneError(code, safeMessage);
+      throw code === "NODE_TUNNEL_OFFLINE"
+        ? new ControlPlaneError(code, safeMessage, { retryable: true })
+        : err instanceof ControlPlaneError
+          ? err
+          : new ControlPlaneError(code, safeMessage);
     }
   }
 
@@ -328,7 +356,8 @@ export class SiteRestoreApplier {
         throw new BackupSettledFailure(err);
       }
 
-      const startRes = await this.dockerExecutor.backups({
+      const siteExecutor = await this.#executorForSite(op.resourceId, op.targetHostId);
+      const startRes = await siteExecutor.backups({
         action: "archive",
         jobId: op.id,
         siteId: op.resourceId,
@@ -336,7 +365,7 @@ export class SiteRestoreApplier {
         snapshotId,
       });
 
-      const statusRes = await this.parent.pollJobStatus(op.id, op.id, startRes);
+      const statusRes = await this.parent.pollJobStatus(op.id, op.id, startRes, undefined, siteExecutor);
 
       await this.#finishDownload(op, statusRes, { throwOnFailure: true });
     } catch (err) {
@@ -352,7 +381,11 @@ export class SiteRestoreApplier {
       const code = extractKnownErrorCode(err) ?? "INTERNAL_ERROR";
       const problem: BackupProblem = code === "RESOURCE_LOCKED" ? "site_busy" : "other";
       const safeMessage =
-        err instanceof ControlPlaneError ? err.message : ARCHIVE_FAILED_MSG;
+        code === "NODE_TUNNEL_OFFLINE"
+          ? REMOTE_SITE_UNAVAILABLE_MSG
+          : err instanceof ControlPlaneError
+            ? err.message
+            : ARCHIVE_FAILED_MSG;
       await settleSiteArchive(db, op.id, {
         status: "failed",
         readyUntil: null,
@@ -360,7 +393,11 @@ export class SiteRestoreApplier {
       });
       await this.parent.safeUpdateStep(op.id, "prepare", "failed", safeMessage);
       await this.parent.failOperation(op.id, code, safeMessage);
-      throw err instanceof ControlPlaneError ? err : new ControlPlaneError(code, safeMessage);
+      throw code === "NODE_TUNNEL_OFFLINE"
+        ? new ControlPlaneError(code, safeMessage, { retryable: true })
+        : err instanceof ControlPlaneError
+          ? err
+          : new ControlPlaneError(code, safeMessage);
     }
   }
 
@@ -420,7 +457,8 @@ export class SiteRestoreApplier {
 
     let settleRes: BackupJobStatus;
     try {
-      settleRes = await this.dockerExecutor.backups({ action: "settle", jobId: op.id });
+      const siteExecutor = await this.#executorForSite(op.resourceId, op.targetHostId);
+      settleRes = await siteExecutor.backups({ action: "settle", jobId: op.id });
     } catch (err) {
       const giveUp = reads?.failed(op.id, err) ?? null;
       return giveUp === null ? "pending" : this.#restoreUnconfirmed(op, giveUp);
@@ -544,7 +582,8 @@ export class SiteRestoreApplier {
   async #recoverDownload(op: BackupOperationRef, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     let statusRes: BackupJobStatus;
     try {
-      statusRes = await this.dockerExecutor.backups({ action: "status", jobId: op.id });
+      const siteExecutor = await this.#executorForSite(op.resourceId, op.targetHostId);
+      statusRes = await siteExecutor.backups({ action: "status", jobId: op.id });
     } catch (err) {
       const giveUp = reads?.failed(op.id, err) ?? null;
       return giveUp === null ? "pending" : this.#downloadUnconfirmed(op.id, giveUp);
@@ -722,11 +761,12 @@ export class SiteRestoreApplier {
     // The job may pull its image first and outlive the lease the last poll left (issue #238).
     await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);
     try {
+      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
-        (await resolveSiteFilesServiceId(db, this.dockerExecutor, this.config, site));
+        (await resolveSiteFilesServiceId(db, siteExecutor, this.config, site));
       const job = writer.job(site);
-      const res = await this.dockerExecutor.runSiteJob({
+      const res = await siteExecutor.runSiteJob({
         jobId: `job_${op.id.replace(/^op_/, "")}_rdbpw`,
         kind: job.kind,
         siteId: site.id,
@@ -814,11 +854,12 @@ export class SiteRestoreApplier {
 
     let addressFailed = false;
     try {
+      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
-        (await resolveSiteFilesServiceId(db, this.dockerExecutor, this.config, site));
+        (await resolveSiteFilesServiceId(db, siteExecutor, this.config, site));
 
-      const urlResult = await this.dockerExecutor.runSiteJob({
+      const urlResult = await siteExecutor.runSiteJob({
         jobId: `job_${op.id.replace(/^op_/, "")}_rurl`,
         kind: job.kind,
         siteId: site.id,
@@ -951,13 +992,15 @@ export class SiteRestoreApplier {
     op: BackupOperationRef,
     site: RestoreSiteRef,
     serviceInstanceId: string,
+    executor?: DockerExecutorPort,
   ): Promise<boolean> {
     const db = this.dbClient.db;
     await this.parent.safeUpdateStep(op.id, "provision_database", "running", DB_RUNNING_MSG);
     await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);
     let createVolume: boolean;
     try {
-      const state = await this.dockerExecutor.backups({
+      const siteExecutor = executor ?? (await this.#executorForSite(site.id, op.targetHostId));
+      const state = await siteExecutor.backups({
         action: "siteState",
         siteId: site.id,
         serviceInstanceId,
@@ -975,7 +1018,7 @@ export class SiteRestoreApplier {
       if (!siteDb) {
         throw new ControlPlaneError("NOT_FOUND", DB_FAILED_MSG);
       }
-      const res = await this.dockerExecutor.runSiteJob({
+      const res = await siteExecutor.runSiteJob({
         jobId: `job_${op.id.replace(/^op_/, "")}_rdb`,
         kind: "db.provision",
         siteId: site.id,
@@ -994,11 +1037,12 @@ export class SiteRestoreApplier {
     } catch (err) {
       if (isAmbiguousError(err)) throw err;
       const code = extractKnownErrorCode(err) ?? "INTERNAL_ERROR";
-      await this.parent.safeUpdateStep(op.id, "provision_database", "failed", DB_FAILED_MSG);
+      const message = code === "NODE_TUNNEL_OFFLINE" ? REMOTE_SITE_UNAVAILABLE_MSG : DB_FAILED_MSG;
+      await this.parent.safeUpdateStep(op.id, "provision_database", "failed", message);
       await this.parent.safeUpdateStep(op.id, "restore", "skipped", NOT_FINISHED_MSG);
       await this.#settleRestoreRowAndAudit(op, "failed", "restore_prepare_failed");
-      await this.#failRestoreStepsAndOp(op.id, DB_FAILED_MSG, code, DB_FAILED_MSG);
-      throw new BackupSettledFailure(new ControlPlaneError(code, DB_FAILED_MSG));
+      await this.#failRestoreStepsAndOp(op.id, message, code, message);
+      throw new BackupSettledFailure(new ControlPlaneError(code, message));
     }
     await this.parent.safeUpdateStep(op.id, "provision_database", "succeeded", DB_DONE_MSG);
     return createVolume;
@@ -1032,9 +1076,10 @@ export class SiteRestoreApplier {
       if (!site) {
         throw new ControlPlaneError("NOT_FOUND", "Site not found for restore");
       }
+      const siteExecutor = await this.#executorForSite(site.id, op.targetHostId);
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
-        (await resolveSiteFilesServiceId(db, this.dockerExecutor, this.config, site));
+        (await resolveSiteFilesServiceId(db, siteExecutor, this.config, site));
       const [svc] = await db
         .select({ desiredStatus: serviceInstances.desiredStatus })
         .from(serviceInstances)
@@ -1047,10 +1092,10 @@ export class SiteRestoreApplier {
       // A deploy whose answer was lost may still pull and build: until it ends there is no container to see, and the
       // question below would send the deploy again under it (#459). Read before it, so a deploy that ends in between
       // is seen by it.
-      if ((await this.dockerExecutor.getObservedState(serviceInstanceId))?.changing === true) {
+      if ((await siteExecutor.getObservedState(serviceInstanceId))?.changing === true) {
         throw new StartStillRunning();
       }
-      const state = await this.dockerExecutor.backups({
+      const state = await siteExecutor.backups({
         action: "siteState",
         siteId: site.id,
         serviceInstanceId,
@@ -1064,7 +1109,7 @@ export class SiteRestoreApplier {
         organizationId: site.organizationId,
         serviceInstanceId,
       });
-      await recordDeployedState(db, this.dockerExecutor, spec, await this.dockerExecutor.deployService(spec));
+      await recordDeployedState(db, siteExecutor, spec, await siteExecutor.deployService(spec));
       await db.update(sites).set({ status: "ready", updatedAt: new Date() }).where(eq(sites.id, site.id));
     } catch (err) {
       // R104: an unknown outcome is left to recovery, which asks again before any deploy.
@@ -1089,7 +1134,8 @@ export class SiteRestoreApplier {
     }
     await this.parent.safeUpdateStep(op.id, "sftp", "running", SFTP_RUNNING_MSG);
     try {
-      await sftp.ensureApplied(true);
+      const siteHost = await findSiteHostInfo(this.dbClient.db, op.resourceId);
+      await sftp.ensureApplied(true, siteHost?.hostId ?? op.targetHostId ?? undefined);
     } catch {
       await this.parent.safeUpdateStep(op.id, "sftp", "failed", SFTP_FAILED_MSG);
       return;

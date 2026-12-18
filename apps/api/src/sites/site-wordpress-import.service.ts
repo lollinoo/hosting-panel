@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   isWordpressSite,
   isWordpressToolsAvailable,
@@ -31,6 +31,7 @@ import type { DockerExecutorPort, SiteFilesRequest, SiteFilesResult } from "@hos
 import { createBackupWithCopies } from "../backups/site-backups.service.js";
 import { assertHeavyActionAllowed } from "../backups/site-restore.service.js";
 import { ControlPlaneError, extractClientIp, extractRawHeader, resolveRequestId } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -64,14 +65,34 @@ export class SiteWordpressImportService {
     @Inject(DOCKER_EXECUTOR_TOKEN) readonly dockerExecutor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) readonly config: ControlPlaneRuntimeConfig,
     @Inject(SiteWordpressService) readonly wordpressService: SiteWordpressService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   /** The two slots, the running import and the outcome of the last one. */
   public async get(site: ManagedSiteDto): Promise<SiteWordpressImportDto> {
-    const available =
-      isWordpressToolsAvailable(this.config.runtimeBackend) && this.dockerExecutor.isRuntimeAvailable && isWordpressSite(site);
-    // A failed or unanswered stat still lets the tab render (slots: null).
-    const stat = available ? await this.#files(site, { op: "import.stat" }).catch(() => null) : null;
+    const toolsSupported = isWordpressToolsAvailable(this.config.runtimeBackend) && isWordpressSite(site);
+    let runtimeAvailable = this.dockerExecutor.isRuntimeAvailable;
+    if (toolsSupported && this.nodeRouter) {
+      const resolved = await this.nodeRouter.getExecutorForSite(site.id, { requireAvailable: false });
+      if (resolved.isRemote && !resolved.executor.isRuntimeAvailable) {
+        throw new ControlPlaneError(
+          "NODE_TUNNEL_OFFLINE",
+          "The server hosting this site is temporarily unavailable. Try again in a moment.",
+          { retryable: true },
+        );
+      }
+      runtimeAvailable = resolved.executor.isRuntimeAvailable;
+    }
+    const available = toolsSupported && runtimeAvailable;
+    // A failed or unanswered stat still lets the tab render (slots: null), except a tunnel disconnect.
+    const stat = available
+      ? await this.#files(site, { op: "import.stat" }).catch((err: unknown) => {
+          if (err instanceof ControlPlaneError && err.code === "NODE_TUNNEL_OFFLINE") {
+            throw err;
+          }
+          return null;
+        })
+      : null;
     const stored = await getSiteWordpressState(this.dbClient.db, { organizationId: site.organizationId, siteId: site.id });
     return {
       available,
@@ -115,7 +136,7 @@ export class SiteWordpressImportService {
 
   /** Queues the import, with a copy first when backups are set up (as `SiteWordpressService.update`). */
   public async start(site: ManagedSiteDto, idempotencyKey: string, actor: SiteDatabaseActor): Promise<SiteWordpressAcceptedDto> {
-    this.wordpressService.assertUsable(site);
+    await this.wordpressService.assertUsable(site);
     // A replay answers its operation even while it runs or after it emptied the slots.
     const [replay] = await this.dbClient.db
       .select({ id: operations.id })
@@ -141,6 +162,8 @@ export class SiteWordpressImportService {
       throw refusal("files_incomplete");
     }
     const backupsConfigured = await this.wordpressService.backupsConfigured(site.id);
+    const siteHost = this.nodeRouter ? await this.nodeRouter.resolveSiteHost(site.id) : null;
+    const targetHostId = siteHost?.hostId ?? null;
     const operationId = await this.dbClient.db.transaction(async (tx) => {
       const enqueued = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
         organizationId: site.organizationId,
@@ -148,6 +171,7 @@ export class SiteWordpressImportService {
         resourceType: "site",
         resourceId: site.id,
         requestedByUserId: actor.auth.user.id,
+        ...(targetHostId ? { targetHostId } : {}),
         idempotencyKey,
         lockKey: `site:${site.id}`,
         leaseDurationMs: SITE_STEP_LEASE_MS,
@@ -169,7 +193,7 @@ export class SiteWordpressImportService {
 
   /** The shipped WordPress guards, then no import of this site may be active. */
   async #assertChangeable(site: ManagedSiteDto): Promise<void> {
-    this.wordpressService.assertUsable(site);
+    await this.wordpressService.assertUsable(site);
     await this.#assertNoImport(site);
   }
 
@@ -216,9 +240,18 @@ export class SiteWordpressImportService {
     site: ManagedSiteDto,
     req: R,
   ): Promise<SiteFilesResult<R["op"]>> {
-    const serviceInstanceId = await resolveSiteFilesServiceId(this.dbClient.db, this.dockerExecutor, this.config, site);
+    const resolved = this.nodeRouter
+      ? await this.nodeRouter.getExecutorForSite(site.id, { requireAvailable: false })
+      : { hostId: null, isRemote: false, executor: this.dockerExecutor };
+    const serviceInstanceId = await resolveSiteFilesServiceId(
+      this.dbClient.db,
+      resolved.executor,
+      this.config,
+      site,
+      { isRemote: resolved.isRemote },
+    );
     try {
-      return await this.dockerExecutor.siteFiles({ ...req, serviceInstanceId } as SiteFilesRequest & { op: R["op"] });
+      return await resolved.executor.siteFiles({ ...req, serviceInstanceId } as SiteFilesRequest & { op: R["op"] });
     } catch (err) {
       throw mapSiteFileExecutorError(err);
     }

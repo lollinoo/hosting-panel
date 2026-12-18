@@ -8,7 +8,13 @@ import type { OperationDto, SiteDetailDto } from "@hosting-panel/contracts";
 // of the reader answers as the route does: its filters, newest first, 50 at most when no limit is given.
 
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSite: vi.fn() }));
-const mockApi = vi.hoisted(() => ({ serverGet: vi.fn(), fetchServerSiteDomains: vi.fn(), fetchServerOrgOperations: vi.fn() }));
+const mockApi = vi.hoisted(() => ({
+  serverGet: vi.fn(),
+  fetchServerSiteDomains: vi.fn(),
+  fetchServerOrgOperations: vi.fn(),
+  fetchServerAdminSite: vi.fn(),
+  fetchServerAdminSites: vi.fn(),
+}));
 
 vi.mock("@/lib/server-session", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
@@ -98,6 +104,8 @@ describe("the site overview reads its own operations (issue #337)", () => {
     });
     mockData.getSite.mockResolvedValue({ ok: true, data: SITE });
     mockApi.fetchServerSiteDomains.mockResolvedValue(null);
+    mockApi.fetchServerAdminSite.mockResolvedValue(null);
+    mockApi.fetchServerAdminSites.mockResolvedValue(null);
     mockApi.serverGet.mockResolvedValue({ ok: false });
   });
   afterEach(() => vi.clearAllMocks());
@@ -167,5 +175,87 @@ describe("the site overview reads its own operations (issue #337)", () => {
     const html = await overview();
     expect(html.replaceAll("&#x27;", "'")).toContain(en.site.overview.activityLoadError);
     expect(html).not.toContain(en.site.overview.noActivity);
+  });
+
+  it("never exposes hosting server metadata to customers", async () => {
+    answerAs([]);
+    mockData.getCustomerContext.mockResolvedValue({
+      orgId: "org_o1",
+      session: { csrfToken: "csrf-o1" },
+      loadError: false,
+      capabilities: { wordpressToolsAvailable: true },
+      support: null,
+    });
+    mockApi.fetchServerAdminSite.mockResolvedValue({
+      id: "site_o1",
+      hostId: "host_2",
+      hostHostname: "worker-eu-01.example.test",
+      faultDomainName: "EU Milan",
+    });
+    const html = await overview();
+    expect(mockApi.fetchServerAdminSite).not.toHaveBeenCalled();
+    expect(mockApi.fetchServerAdminSites).not.toHaveBeenCalled();
+    expect(html).not.toContain("worker-eu-01.example.test");
+    expect(html).not.toContain("/admin/hosts/");
+  });
+
+  it("fetches single admin site and renders hosting server fact inside the Status panel without duplicate Server heading (with and without phpVersion)", async () => {
+    answerAs([]);
+    mockData.getCustomerContext.mockResolvedValue({
+      orgId: "org_o1",
+      session: { csrfToken: "csrf-o1" },
+      loadError: false,
+      capabilities: { wordpressToolsAvailable: true },
+      support: { organizationId: "org_o1", organizationName: "Acme", expiresAt: "2026-12-01T12:00:00.000Z" },
+    });
+    mockApi.fetchServerAdminSite.mockResolvedValue({
+      id: "site_o1",
+      hostId: "host_2",
+      hostHostname: "worker-eu-01.example.test",
+      faultDomainName: "EU Milan",
+    });
+
+    const wpHtml = await overview();
+    expect(mockApi.fetchServerAdminSite).toHaveBeenCalledTimes(1);
+    expect(mockApi.fetchServerAdminSite).toHaveBeenCalledWith("site_o1");
+    expect(mockApi.fetchServerAdminSites).not.toHaveBeenCalled();
+    expect(wpHtml).toContain(en.site.overview.serverLabel);
+    expect(wpHtml).toContain('href="/admin/hosts/host_2"');
+    expect(wpHtml).toContain("worker-eu-01.example.test");
+    expect(wpHtml).toContain("EU Milan");
+    // Hosting server fact sits inside the Status panel rather than a duplicate "Server" panel heading.
+    expect(wpHtml).not.toContain(`<h2 class="text-section font-semibold text-foreground">${en.site.overview.serverLabel}</h2>`);
+    expect(wpHtml.indexOf(en.site.overview.statusTitle)).toBeLessThan(wpHtml.indexOf("worker-eu-01.example.test"));
+    expect(wpHtml.indexOf("worker-eu-01.example.test")).toBeLessThan(wpHtml.indexOf(en.site.overview.domainsTitle));
+
+    mockData.getSite.mockResolvedValueOnce({ ok: true, data: { ...SITE, phpVersion: null } });
+    const nonPhpHtml = await overview();
+    expect(mockApi.fetchServerAdminSite).toHaveBeenCalledTimes(2);
+    expect(nonPhpHtml).toContain(en.site.overview.serverLabel);
+    expect(nonPhpHtml).toContain('href="/admin/hosts/host_2"');
+    expect(nonPhpHtml).toContain("worker-eu-01.example.test");
+    expect(nonPhpHtml).toContain("EU Milan");
+    expect(nonPhpHtml).not.toContain(`<h2 class="text-section font-semibold text-foreground">${en.site.overview.serverLabel}</h2>`);
+    expect(nonPhpHtml.indexOf(en.site.overview.statusTitle)).toBeLessThan(nonPhpHtml.indexOf("worker-eu-01.example.test"));
+    expect(nonPhpHtml.indexOf("worker-eu-01.example.test")).toBeLessThan(nonPhpHtml.indexOf(en.site.overview.domainsTitle));
+  });
+
+  it("omits the hosting server fact cleanly during a support visit when admin site read fails or hostHostname is absent", async () => {
+    answerAs([]);
+    mockData.getCustomerContext.mockResolvedValue({
+      orgId: "org_o1",
+      session: { csrfToken: "csrf-o1" },
+      loadError: false,
+      capabilities: { wordpressToolsAvailable: true },
+      support: { organizationId: "org_o1", organizationName: "Acme", expiresAt: "2026-12-01T12:00:00.000Z" },
+    });
+    mockApi.fetchServerAdminSite.mockRejectedValueOnce(new Error("boom"));
+    const failedHtml = await overview();
+    expect(failedHtml).not.toContain("/admin/hosts/");
+    expect(failedHtml).toContain(en.site.overview.statusTitle);
+
+    mockApi.fetchServerAdminSite.mockResolvedValueOnce({ id: "site_o1" });
+    const noHostHtml = await overview();
+    expect(noHostHtml).not.toContain("/admin/hosts/");
   });
 });

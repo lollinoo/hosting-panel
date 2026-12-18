@@ -240,4 +240,55 @@ describe("admin terminal sessions repository", () => {
     await insert(", stack_id, component_key", ", 'stk', 'web'");
     expect(await client.db.select().from(adminTerminalSessions)).toHaveLength(1);
   });
+
+  it("applies migration 0051 and persists hostId on site and app sessions without a foreign key", async () => {
+    const rows = await client.db.select().from(schemaMigrations);
+    expect(rows.map((r) => r.filename)).toContain("0051_admin_terminal_session_host.sql");
+
+    // Omitting hostId defaults to null (backwards compatible)
+    expect(await open(1, "site_no_host")).toBe("opened");
+    expect((await findTerminalSession(client.db, sid(1), "u_admin"))?.hostId).toBeNull();
+
+    // Site session with hostId (non-existent host id verifies intentionally no FK)
+    expect(
+      await openTerminalSession(client.db, {
+        id: sid(2),
+        userId: "u_admin",
+        siteId: "site_remote",
+        organizationId: "org_a",
+        containerName: "hp_svc_remote",
+        hostId: "hst_worker_deleted_later",
+        ipAddress: "192.0.2.10",
+        userAgent: "vitest",
+        requestId: "req_2",
+      }),
+    ).toBe("opened");
+    const siteSession = await findTerminalSession(client.db, sid(2), "u_admin");
+    expect(siteSession?.hostId).toBe("hst_worker_deleted_later");
+
+    // App session with hostId
+    expect(
+      await openAppTerminalSession(client.db, {
+        id: sid(3),
+        userId: "u_admin",
+        stackId: "stk_remote",
+        componentKey: "web",
+        organizationId: "org_a",
+        containerName: "hp_app_stk_remote_web",
+        hostId: "hst_worker_02",
+        ipAddress: "192.0.2.10",
+        userAgent: "vitest",
+        requestId: "req_3",
+      }),
+    ).toBe("opened");
+    const appSession = await findTerminalSession(client.db, sid(3), "u_admin");
+    expect(appSession?.hostId).toBe("hst_worker_02");
+
+    const openSessions = await listOpenTerminalSessions(client.db);
+    expect(openSessions.map((r) => ({ id: r.id, hostId: r.hostId }))).toEqual([
+      { id: sid(1), hostId: null },
+      { id: sid(2), hostId: "hst_worker_deleted_later" },
+      { id: sid(3), hostId: "hst_worker_02" },
+    ]);
+  });
 });

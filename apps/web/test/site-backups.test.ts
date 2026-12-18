@@ -1393,6 +1393,21 @@ describe("SiteBackupsPage server component", () => {
       await SiteBackupsPage({ params: Promise.resolve({ siteId: SITE_ID }) }),
     );
     expect(unavailableHtml).toContain(en.shell.loadErrorTitle);
+    expect(unavailableHtml).toContain(en.shell.loadErrorBody);
+
+    mockServerApi.serverGet.mockResolvedValueOnce({
+      ok: false,
+      outcome: "error",
+      status: 503,
+      code: "NODE_TUNNEL_OFFLINE",
+    });
+    const offlineHtml = renderWithLocale(
+      "en",
+      await SiteBackupsPage({ params: Promise.resolve({ siteId: SITE_ID }) }),
+    );
+    expect(offlineHtml).toContain(en.shell.loadErrorTitle);
+    expect(offlineHtml).toContain(en.errors.NODE_TUNNEL_OFFLINE);
+    expect(offlineHtml).not.toContain(en.shell.loadErrorBody);
 
     mockServerApi.serverGet.mockResolvedValueOnce({
       ok: false,

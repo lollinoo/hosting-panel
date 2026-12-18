@@ -5,6 +5,7 @@ import { SiteWordpress } from "@/components/customer/site-wordpress";
 import { WordpressImportCard } from "@/components/customer/wordpress-import-card";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorState } from "@/components/ui/states";
 import { FeatureOff } from "@/components/shared/page-notice";
 import { errorMessage, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -60,7 +61,12 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
 
   if (!res.ok) {
     if (res.outcome === "notFound") notFound();
-    if (res.status !== 403) return <LoadError m={m} />;
+    if (res.status !== 403) {
+      if (res.code === "NODE_TUNNEL_OFFLINE") {
+        return <ErrorState title={m.shell.loadErrorTitle} body={errorMessage(m, "NODE_TUNNEL_OFFLINE")} />;
+      }
+      return <LoadError m={m} />;
+    }
     return (
       <Alert variant="destructive" role="alert">
         <AlertDescription>{res.code === "ORGANIZATION_SUSPENDED" ? t.errors.suspended : errorMessage(m, "PERMISSION_DENIED")}</AlertDescription>

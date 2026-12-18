@@ -46,11 +46,13 @@ export function SiteLogs({
       if (res.ok && Array.isArray(body?.data)) setLines(body.data);
       else
         setError(
-          res.status === 503
-            ? journal ? m.admin.logs.viewer.journalUnavailable : t.unavailable
-            : admin && res.status === 404
-              ? m.admin.logs.viewer.notFound
-              : errorMessage(m, body?.error?.code ?? ""),
+          body?.error?.code === "NODE_TUNNEL_OFFLINE"
+            ? errorMessage(m, "NODE_TUNNEL_OFFLINE")
+            : res.status === 503
+              ? journal ? m.admin.logs.viewer.journalUnavailable : t.unavailable
+              : admin && res.status === 404
+                ? m.admin.logs.viewer.notFound
+                : errorMessage(m, body?.error?.code ?? ""),
         );
     } catch {
       setError(m.errors.generic);
