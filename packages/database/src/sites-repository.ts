@@ -2,12 +2,17 @@ import {
   DEFAULT_PHP_VERSION,
   resolveWordpressImage,
   type ErrorCode,
+  type HaTier,
+  type HostStatus,
+  type NodeTransportMode,
   type OperationKind,
+  type SiteStatus,
+  type WarmFailoverIntervalMinutes,
   WORDPRESS_SITE_TYPE,
 } from "@hosting-panel/contracts";
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { encryptedSecrets, operations, resourceGrants, serviceInstances, serviceTemplates, siteDatabases, sites, siteSftpUsers, tlsCertificates } from "./schema.js";
+import { backupTargets, encryptedSecrets, hostAllocations, hosts, operations, resourceGrants, serviceInstances, serviceTemplates, siteDatabases, sites, siteSftpUsers, tlsCertificates } from "./schema.js";
 import { decryptSecretAesGcm, encryptSecretAesGcm } from "./secrets-crypto.js";
 import { assertSiteLimitAvailable } from "./site-limit.js";
 import { ensureBuiltInSiteTemplates } from "./site-templates-repository.js";
@@ -36,6 +41,7 @@ export async function ensureWordpressTemplate(db: DatabaseExecutor): Promise<voi
   await ensureBuiltInSiteTemplates(db);
 }
 
+export type SiteRow = typeof sites.$inferSelect;
 export type SiteDatabaseRow = typeof siteDatabases.$inferInsert;
 
 export async function insertSiteDatabase(tx: DatabaseExecutor, row: SiteDatabaseRow) {
@@ -160,5 +166,207 @@ export async function moveSiteToOrganizationTransactional(
           : eq(operations.resourceId, siteId),
       );
   });
+}
+
+export interface UpdateSiteAvailabilityInput {
+  readonly siteId: string;
+  readonly haTier: HaTier;
+  readonly nodePoolId: string | null;
+  readonly warmFailoverTargetId: string | null;
+  readonly warmFailoverIntervalMinutes: WarmFailoverIntervalMinutes | null;
+}
+
+/** Updates a site's HA tier, node pool affinity, and warm-failover sync settings. */
+export async function updateSiteAvailabilityTransactional(
+  dbOrTx: DatabaseExecutor,
+  input: UpdateSiteAvailabilityInput,
+): Promise<SiteRow | null> {
+  const [updated] = await dbOrTx
+    .update(sites)
+    .set({
+      haTier: input.haTier,
+      nodePoolId: input.nodePoolId,
+      warmFailoverTargetId: input.warmFailoverTargetId,
+      warmFailoverIntervalMinutes: input.warmFailoverIntervalMinutes,
+      updatedAt: new Date(),
+    })
+    .where(eq(sites.id, input.siteId))
+    .returning();
+  return updated ?? null;
+}
+
+/** Advances last_warm_sync_at only when syncedAt is newer than the stored value (or NULL). */
+export async function touchSiteLastWarmSyncAt(
+  dbOrTx: DatabaseExecutor,
+  siteId: string,
+  syncedAt: Date = new Date(),
+): Promise<void> {
+  await dbOrTx
+    .update(sites)
+    .set({
+      lastWarmSyncAt: syncedAt,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sites.id, siteId),
+        or(isNull(sites.lastWarmSyncAt), lt(sites.lastWarmSyncAt, syncedAt)),
+      ),
+    );
+}
+
+/** Atomically increments a site's fencing_epoch and returns the new epoch, or null when missing. */
+export async function bumpSiteFencingEpochTransactional(
+  dbOrTx: DatabaseExecutor,
+  siteId: string,
+): Promise<number | null> {
+  const [updated] = await dbOrTx
+    .update(sites)
+    .set({
+      fencingEpoch: sql`${sites.fencingEpoch} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(eq(sites.id, siteId))
+    .returning({ fencingEpoch: sites.fencingEpoch });
+  return updated ? Number(updated.fencingEpoch) : null;
+}
+
+export interface SiteDueForWarmFailoverSyncRow {
+  readonly siteId: string;
+  readonly organizationId: string;
+  readonly name: string;
+  readonly status: SiteStatus;
+  readonly hostId: string;
+  readonly hostStatus: HostStatus;
+  readonly hostTransportMode: NodeTransportMode;
+  readonly warmFailoverTargetId: string;
+  readonly warmFailoverIntervalMinutes: WarmFailoverIntervalMinutes;
+  readonly lastWarmSyncAt: Date | null;
+}
+
+/** Lists warm-failover sites whose sync interval has elapsed (or never synced), oldest first. */
+export async function listSitesDueForWarmFailoverSync(
+  dbOrTx: DatabaseExecutor,
+  now: Date,
+  limit?: number,
+): Promise<SiteDueForWarmFailoverSyncRow[]> {
+  if (limit !== undefined && limit <= 0) {
+    return [];
+  }
+  const nowIso = now.toISOString();
+  const baseQuery = dbOrTx
+    .select({
+      siteId: sites.id,
+      organizationId: sites.organizationId,
+      name: sites.name,
+      status: sites.status,
+      hostId: hosts.id,
+      hostStatus: hosts.status,
+      hostTransportMode: hosts.transportMode,
+      warmFailoverTargetId: sites.warmFailoverTargetId,
+      warmFailoverIntervalMinutes: sites.warmFailoverIntervalMinutes,
+      lastWarmSyncAt: sites.lastWarmSyncAt,
+    })
+    .from(sites)
+    .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+    .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+    .innerJoin(backupTargets, eq(sites.warmFailoverTargetId, backupTargets.id))
+    .where(
+      and(
+        eq(sites.haTier, "warm-failover"),
+        inArray(sites.status, ["ready", "degraded"]),
+        eq(hosts.status, "ready"),
+        eq(hosts.enrollmentStatus, "enrolled"),
+        isNotNull(sites.warmFailoverTargetId),
+        isNotNull(sites.warmFailoverIntervalMinutes),
+        eq(backupTargets.kind, "s3"),
+        eq(backupTargets.enabled, true),
+        isNull(backupTargets.archivedAt),
+        or(
+          isNull(sites.lastWarmSyncAt),
+          sql`${sites.lastWarmSyncAt} + make_interval(mins => ${sites.warmFailoverIntervalMinutes}) <= ${nowIso}::timestamptz`,
+        ),
+      ),
+    )
+    .orderBy(sql`${sites.lastWarmSyncAt} ASC NULLS FIRST`, asc(sites.id));
+
+  const rows = limit !== undefined ? await baseQuery.limit(limit) : await baseQuery;
+  return rows.map((row) => ({
+    siteId: row.siteId,
+    organizationId: row.organizationId,
+    name: row.name,
+    status: row.status,
+    hostId: row.hostId,
+    hostStatus: row.hostStatus,
+    hostTransportMode: row.hostTransportMode,
+    warmFailoverTargetId: row.warmFailoverTargetId!,
+    warmFailoverIntervalMinutes: row.warmFailoverIntervalMinutes!,
+    lastWarmSyncAt: row.lastWarmSyncAt ?? null,
+  }));
+}
+
+export interface HostedSiteForHostRow {
+  readonly siteId: string;
+  readonly organizationId: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly status: SiteStatus;
+  readonly siteType: string | null;
+  readonly hostAllocationId: string;
+  readonly haTier: HaTier;
+  readonly nodePoolId: string | null;
+  readonly warmFailoverTargetId: string | null;
+  readonly fencingEpoch: number;
+}
+
+/** Lists all sites placed on hostId, ordered deterministically by creation time and ID. */
+export async function listHostedSitesForHost(
+  dbOrTx: DatabaseExecutor,
+  hostId: string,
+): Promise<HostedSiteForHostRow[]> {
+  const rows = await dbOrTx
+    .select({
+      siteId: sites.id,
+      organizationId: sites.organizationId,
+      name: sites.name,
+      slug: sites.slug,
+      status: sites.status,
+      siteType: sites.siteType,
+      hostAllocationId: sites.hostAllocationId,
+      haTier: sites.haTier,
+      nodePoolId: sites.nodePoolId,
+      warmFailoverTargetId: sites.warmFailoverTargetId,
+      fencingEpoch: sites.fencingEpoch,
+    })
+    .from(sites)
+    .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+    .where(eq(hostAllocations.hostId, hostId))
+    .orderBy(asc(sites.createdAt), asc(sites.id));
+
+  return rows.map((row) => ({
+    siteId: row.siteId,
+    organizationId: row.organizationId,
+    name: row.name,
+    slug: row.slug,
+    status: row.status,
+    siteType: row.siteType ?? null,
+    hostAllocationId: row.hostAllocationId,
+    haTier: row.haTier,
+    nodePoolId: row.nodePoolId ?? null,
+    warmFailoverTargetId: row.warmFailoverTargetId ?? null,
+    fencingEpoch: Number(row.fencingEpoch),
+  }));
+}
+
+/** Counts sites whose warm_failover_target_id references backupTargetId. */
+export async function countSitesUsingWarmFailoverTarget(
+  dbOrTx: DatabaseExecutor,
+  backupTargetId: string,
+): Promise<number> {
+  const [row] = await dbOrTx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(sites)
+    .where(eq(sites.warmFailoverTargetId, backupTargetId));
+  return Number(row?.count ?? 0);
 }
 

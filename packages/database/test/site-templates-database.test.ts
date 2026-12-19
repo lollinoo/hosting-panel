@@ -173,7 +173,16 @@ describe("0024 site_templates migration", () => {
           .sort();
       expect(declared(siteTemplates)).toEqual(present("site_templates"));
       expect(declared(siteTemplateVersions)).toEqual(present("site_template_versions"));
-      expect(declared(sites)).toEqual(present("sites"));
+      // Columns added after migration 0024 (by 0054_site_warm_failover.sql).
+      const addedAfter0024 = new Set([
+        "fencing_epoch",
+        "ha_tier",
+        "last_warm_sync_at",
+        "node_pool_id",
+        "warm_failover_interval_minutes",
+        "warm_failover_target_id",
+      ]);
+      expect(declared(sites).filter((c) => !addedAfter0024.has(c))).toEqual(present("sites"));
     });
   });
 

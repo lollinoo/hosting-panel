@@ -389,7 +389,7 @@ export const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NU
 
 /**
  * Deletes the row of a target nothing refers to (site, application and panel copies, policies, the destinations an
- * application chose, a restore/download in progress or finished). The legacy target never goes. Repository data is not touched: the row only.
+ * application chose, warm-failover site bindings, a restore/download in progress or finished). The legacy target never goes. Repository data is not touched: the row only.
  *
  * An application copy that failed without a snapshot id, of a backup that has ended, does not count: it holds no copy the
  * panel knows of, and a destination that no longer answers could never be cleaned of it (ADR-0038 K7). Those rows go in
@@ -420,6 +420,7 @@ export async function deleteBackupTargetIfUnreferenced(
     OR EXISTS (SELECT 1 FROM panel_backup_copies WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM backup_policy_targets WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM app_stack_backup_targets WHERE target_id = ${id})
+    OR EXISTS (SELECT 1 FROM sites WHERE warm_failover_target_id = ${id})
     OR EXISTS (SELECT 1 FROM site_backups WHERE restore_target_id = ${id} OR archive_target_id = ${id})`);
   if (referenced.rows.length > 0) return "in_use";
   await tx.execute(sql`DELETE FROM app_stack_backup_copies c USING app_stack_backups b
