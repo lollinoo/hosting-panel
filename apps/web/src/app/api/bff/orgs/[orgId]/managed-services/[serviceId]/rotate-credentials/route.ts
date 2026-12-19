@@ -1,4 +1,4 @@
-import { emptyBody } from "@/lib/bff-body";
+import { RotateManagedServiceCredentialsRequestSchema } from "@hosting-panel/contracts";
 import { validatePathSegments } from "@/lib/bff-guard";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
@@ -15,7 +15,7 @@ export async function POST(req: Request, context: Ctx) {
     undefined,
     {
       idempotencyKey: true,
-      body: emptyBody,
+      body: (b) => b === undefined || RotateManagedServiceCredentialsRequestSchema.safeParse(b),
     },
   );
 }

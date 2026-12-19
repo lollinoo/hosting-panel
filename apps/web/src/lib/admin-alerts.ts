@@ -97,6 +97,13 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
         + (a.details.problem ? format(t.certificateProblem, { problem: problem(a.details.problem) }) : "");
     case "app_certificate_not_issued":
       return format(t.alerts.app_certificate_not_issued, { host: a.details.hostname, app: a.details.stackName, problem: problem(a.details.problem) });
+    case "node_failover_triggered":
+      return format(t.alerts.node_failover_triggered, {
+        name: a.details.name,
+        host: a.details.host,
+        queued: a.details.queuedFailovers,
+        degraded: a.details.degradedSites,
+      });
     default:
       return t.unknownAlert; // a kind newer than this page
   }
@@ -104,7 +111,7 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
 
 export type AlertLink = {
   href: string;
-  label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp";
+  label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp" | "openServers";
 };
 
 /** Where the next step of an alert is done, or null when it is done on the server. */
@@ -141,6 +148,8 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
       return (PANEL_CONTAINERS as readonly string[]).includes(a.details.component)
         ? { href: `/admin/logs?source=${a.details.component}`, label: "openLog" }
         : null;
+    case "node_failover_triggered":
+      return { href: "/admin/hosts", label: "openServers" };
     default:
       return null;
   }

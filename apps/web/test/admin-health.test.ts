@@ -96,6 +96,10 @@ const raw: Record<AlertKind, unknown> = {
     severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_not_issued",
     details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", problem: null },
   },
+  node_failover_triggered: {
+    severity: "critical", subject: "host_2", since: T, kind: "node_failover_triggered",
+    details: { host: "worker-2.example.test", name: "Worker Two", queuedFailovers: 2, degradedSites: 1 },
+  },
 };
 const A = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
 
@@ -242,6 +246,7 @@ describe("alert sentences and links (a, b, c)", () => {
       app_stack_down: { href: "/admin/apps/stk_1", label: "openApp" },
       app_certificate_expiring: { href: "/admin/apps/stk_1", label: "openApp" },
       app_certificate_not_issued: { href: "/admin/apps/stk_1", label: "openApp" },
+      node_failover_triggered: { href: "/admin/hosts", label: "openServers" },
     });
     const apiDown = AdminAlertDtoSchema.parse({ ...A.component_down, details: { component: "api", state: "down", reason: "not_reporting" } });
     expect(alertLink(apiDown)).toBeNull();

@@ -2,7 +2,22 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { BindManagedServiceRequestSchema, CreateManagedServiceRequestSchema, ENV_PREFIX_PATTERN, HA_TIERS, MANAGED_SERVICE_KINDS, MANAGED_SERVICE_NAME_PATTERN, type HaTier, type ManagedServiceDto, type ManagedServiceKind, type ManagedServiceStatus, type WorkloadManagedServiceBindingDto } from "@hosting-panel/contracts";
+import {
+  BindManagedServiceRequestSchema,
+  CreateManagedServiceRequestSchema,
+  ENV_PREFIX_PATTERN,
+  HA_TIERS,
+  MANAGED_SERVICE_KINDS,
+  MANAGED_SERVICE_MODES,
+  MANAGED_SERVICE_NAME_PATTERN,
+  RotateManagedServiceCredentialsRequestSchema,
+  type HaTier,
+  type ManagedServiceDto,
+  type ManagedServiceKind,
+  type ManagedServiceMode,
+  type ManagedServiceStatus,
+  type WorkloadManagedServiceBindingDto,
+} from "@hosting-panel/contracts";
 import { LoadError } from "@/components/shared/load-error";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -17,11 +32,13 @@ import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { EmptyState } from "@/components/ui/states";
 import { StatusPill, type Tone } from "@/components/ui/status-pill";
+import { ToggleSwitch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { randomUuid } from "@/lib/random-uuid";
 
 const FROM_SM = "hidden sm:table-cell";
 const FROM_MD = "hidden md:table-cell";
@@ -43,6 +60,17 @@ const DEFAULT_ENV_PREFIX: Readonly<Record<ManagedServiceKind, string>> = {
   "s3-ha": "S3_MAIN",
   "valkey-ha": "VALKEY_MAIN",
 };
+
+const DEFAULT_EXTERNAL_PORT: Readonly<Record<ManagedServiceKind, string>> = {
+  "mariadb-ha": "3306",
+  "postgres-ha": "5432",
+  "s3-ha": "443",
+  "valkey-ha": "6379",
+};
+
+function isDatabaseKind(kind: ManagedServiceKind): boolean {
+  return kind === "mariadb-ha" || kind === "postgres-ha";
+}
 
 export interface ManagedServicesClusterOption {
   id: string;
@@ -120,14 +148,32 @@ export function ManagedServicesPanel({
   const [clusterId, setClusterId] = React.useState(defaultClusterId);
   const [nodePoolId, setNodePoolId] = React.useState("");
   const [kind, setKind] = React.useState<ManagedServiceKind>("postgres-ha");
+  const [mode, setMode] = React.useState<ManagedServiceMode>("managed");
   const [name, setName] = React.useState("");
   const [haTier, setHaTier] = React.useState<HaTier>("warm-failover");
+
+  const [extHost, setExtHost] = React.useState("");
+  const [extPort, setExtPort] = React.useState(DEFAULT_EXTERNAL_PORT["postgres-ha"]);
+  const [extDatabaseName, setExtDatabaseName] = React.useState("");
+  const [extUsername, setExtUsername] = React.useState("");
+  const [extPassword, setExtPassword] = React.useState("");
+  const [extTlsRequired, setExtTlsRequired] = React.useState(true);
+  const [extBucket, setExtBucket] = React.useState("");
+  const [extRegion, setExtRegion] = React.useState("");
+  const [extEndpointUrl, setExtEndpointUrl] = React.useState("");
+  const [extForcePathStyle, setExtForcePathStyle] = React.useState(false);
+  const [extAccessKeyId, setExtAccessKeyId] = React.useState("");
+  const [extSecretKey, setExtSecretKey] = React.useState("");
 
   const [busy, setBusy] = React.useState<"provision" | "rotate" | "bind" | null>(null);
   const [formError, setFormError] = React.useState<string | null>(null);
   const [listNotice, setListNotice] = React.useState<{ tone: "ok" | "down"; text: string } | null>(null);
 
   const [rotatingEntry, setRotatingEntry] = React.useState<ManagedServiceDto | null>(null);
+  const [rotateUsername, setRotateUsername] = React.useState("");
+  const [rotatePassword, setRotatePassword] = React.useState("");
+  const [rotateAccessKeyId, setRotateAccessKeyId] = React.useState("");
+  const [rotateSecretKey, setRotateSecretKey] = React.useState("");
   const [rotateError, setRotateError] = React.useState<string | null>(null);
 
   const [bindingEntry, setBindingEntry] = React.useState<ManagedServiceDto | null>(null);
@@ -135,6 +181,17 @@ export function ManagedServicesPanel({
   const [bindError, setBindError] = React.useState<string | null>(null);
 
   const keys = React.useRef<KeptKeys>({});
+  // Synchronous mirror prevents duplicate mutations on rapid double-clicks.
+  const busyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const orgBase = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-services`;
 
   const bindingById = React.useMemo(() => {
@@ -147,20 +204,63 @@ export function ManagedServicesPanel({
 
   const hasRowActions = canUpdate && entries.length > 0;
 
+  function clearExternalSecrets() {
+    setExtPassword("");
+    setExtSecretKey("");
+  }
+
+  function resetExternalFields(nextKind: ManagedServiceKind) {
+    setExtHost("");
+    setExtPort(DEFAULT_EXTERNAL_PORT[nextKind]);
+    setExtDatabaseName("");
+    setExtUsername("");
+    setExtPassword("");
+    setExtTlsRequired(true);
+    setExtBucket("");
+    setExtRegion("");
+    setExtEndpointUrl("");
+    setExtForcePathStyle(false);
+    setExtAccessKeyId("");
+    setExtSecretKey("");
+  }
+
+  function clearRotateFields() {
+    setRotateUsername("");
+    setRotatePassword("");
+    setRotateAccessKeyId("");
+    setRotateSecretKey("");
+  }
+
   function openProvisionDrawer() {
     setFormError(null);
     setClusterId((prev) => prev || defaultClusterId);
     setNodePoolId("");
     setKind("postgres-ha");
+    setMode("managed");
     setName("");
     setHaTier("warm-failover");
+    resetExternalFields("postgres-ha");
     setDrawerOpen(true);
   }
 
   function closeProvisionDrawer() {
-    if (busy === "provision") return;
+    if (busyRef.current) return;
     setDrawerOpen(false);
     setFormError(null);
+    clearExternalSecrets();
+  }
+
+  function openRotateDialog(entry: ManagedServiceDto) {
+    setRotateError(null);
+    clearRotateFields();
+    setRotatingEntry(entry);
+  }
+
+  function closeRotateDialog() {
+    if (busyRef.current) return;
+    setRotatingEntry(null);
+    setRotateError(null);
+    clearRotateFields();
   }
 
   function openBindDialog(entry: ManagedServiceDto) {
@@ -171,6 +271,7 @@ export function ManagedServicesPanel({
 
   async function handleProvision(ev: React.FormEvent) {
     ev.preventDefault();
+    if (busyRef.current) return;
     setFormError(null);
     setListNotice(null);
 
@@ -187,22 +288,117 @@ export function ManagedServicesPanel({
     }
 
     const cleanPool = nodePoolId.trim();
-    const candidate = {
+    let candidate: Record<string, unknown> = {
       clusterId: cleanCluster,
       ...(cleanPool ? { nodePoolId: cleanPool } : {}),
       kind,
+      mode,
       name: cleanName,
       haTier,
     };
 
+    if (mode === "external") {
+      const cleanHost = extHost.trim();
+      if (!cleanHost) {
+        setFormError(t.externalHostRequired);
+        return;
+      }
+      const parsedPort = Number(extPort.trim());
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        setFormError(t.externalPortInvalid);
+        return;
+      }
+
+      if (isDatabaseKind(kind)) {
+        const cleanDb = extDatabaseName.trim();
+        const cleanUser = extUsername.trim();
+        if (!cleanDb) {
+          setFormError(t.externalDatabaseRequired);
+          return;
+        }
+        if (!cleanUser) {
+          setFormError(t.externalUsernameRequired);
+          return;
+        }
+        if (!extPassword) {
+          setFormError(t.externalPasswordRequired);
+          return;
+        }
+        candidate = {
+          ...candidate,
+          external: {
+            endpointHost: cleanHost,
+            endpointPort: parsedPort,
+            databaseName: cleanDb,
+            username: cleanUser,
+            password: extPassword,
+            tlsRequired: extTlsRequired,
+          },
+        };
+      } else if (kind === "s3-ha") {
+        const cleanBucket = extBucket.trim();
+        const cleanRegion = extRegion.trim();
+        const cleanEndpointUrl = extEndpointUrl.trim();
+        const cleanAccessKey = extAccessKeyId.trim();
+        if (!cleanBucket) {
+          setFormError(t.externalBucketRequired);
+          return;
+        }
+        if (!cleanAccessKey) {
+          setFormError(t.externalAccessKeyRequired);
+          return;
+        }
+        if (!extSecretKey) {
+          setFormError(t.externalSecretKeyRequired);
+          return;
+        }
+        candidate = {
+          ...candidate,
+          external: {
+            endpointHost: cleanHost,
+            endpointPort: parsedPort,
+            bucket: cleanBucket,
+            ...(cleanRegion ? { region: cleanRegion } : {}),
+            ...(cleanEndpointUrl ? { endpointUrl: cleanEndpointUrl } : {}),
+            forcePathStyle: extForcePathStyle,
+            accessKeyId: cleanAccessKey,
+            secretKey: extSecretKey,
+          },
+        };
+      } else {
+        if (!extPassword) {
+          setFormError(t.externalPasswordRequired);
+          return;
+        }
+        candidate = {
+          ...candidate,
+          external: {
+            endpointHost: cleanHost,
+            endpointPort: parsedPort,
+            password: extPassword,
+            tlsRequired: extTlsRequired,
+          },
+        };
+      }
+    }
+
     const parsed = CreateManagedServiceRequestSchema.safeParse(candidate);
     if (!parsed.success) {
-      setFormError(m.errors.VALIDATION_ERROR);
+      const badUrl = parsed.error.issues.some((issue) => issue.path.includes("endpointUrl"));
+      setFormError(badUrl ? t.externalEndpointUrlInvalid : m.errors.VALIDATION_ERROR);
       return;
     }
 
     const sentBody = JSON.stringify(parsed.data);
+    const isExternal = mode === "external";
+    // Avoid retaining plaintext external credentials inside the idempotency ref map.
     const slot = `managed:provision:${cleanName}`;
+    const idempotencyKey = isExternal ? randomUuid() : keyFor(keys.current, slot, sentBody);
+    if (isExternal) {
+      clearExternalSecrets();
+    }
+
+    busyRef.current = true;
     setBusy("provision");
     try {
       const res = await fetch(orgBase, {
@@ -210,13 +406,14 @@ export function ManagedServicesPanel({
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
-          "Idempotency-Key": keyFor(keys.current, slot, sentBody),
+          "Idempotency-Key": idempotencyKey,
         },
         body: sentBody,
       });
-      settleKey(keys.current, slot, res.status);
+      if (!isExternal) settleKey(keys.current, slot, res.status);
 
       const json = (await res.json().catch(() => null)) as { data?: ManagedServiceDto } | ApiErrorEnvelope;
+      if (!mountedRef.current) return;
       if (!res.ok || !(json && "data" in json && json.data)) {
         setFormError(resolveManagedErrorText(m, json));
         return;
@@ -231,20 +428,66 @@ export function ManagedServicesPanel({
       });
       router.refresh();
     } catch {
-      setFormError(m.errors.generic);
+      if (mountedRef.current) setFormError(m.errors.generic);
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   async function handleConfirmRotate() {
-    if (!rotatingEntry) return;
+    if (!rotatingEntry || busyRef.current) return;
     setRotateError(null);
     setListNotice(null);
 
     const target = rotatingEntry;
+    const isExternal = target.mode === "external";
+    let sentBody = "{}";
+
+    if (isExternal) {
+      const candidate: Record<string, string> = {};
+      if (isDatabaseKind(target.kind)) {
+        if (!rotatePassword) {
+          setRotateError(t.externalPasswordRequired);
+          return;
+        }
+        const cleanUser = rotateUsername.trim();
+        if (cleanUser) candidate.username = cleanUser;
+        candidate.password = rotatePassword;
+      } else if (target.kind === "s3-ha") {
+        const cleanAccess = rotateAccessKeyId.trim();
+        if (!cleanAccess) {
+          setRotateError(t.externalAccessKeyRequired);
+          return;
+        }
+        if (!rotateSecretKey) {
+          setRotateError(t.externalSecretKeyRequired);
+          return;
+        }
+        candidate.accessKeyId = cleanAccess;
+        candidate.secretKey = rotateSecretKey;
+      } else {
+        if (!rotatePassword) {
+          setRotateError(t.externalPasswordRequired);
+          return;
+        }
+        candidate.password = rotatePassword;
+      }
+
+      const parsed = RotateManagedServiceCredentialsRequestSchema.safeParse(candidate);
+      if (!parsed.success) {
+        setRotateError(m.errors.VALIDATION_ERROR);
+        return;
+      }
+      sentBody = JSON.stringify(parsed.data);
+      clearRotateFields();
+    }
+
     const slot = `managed:rotate:${target.id}`;
-    const body = "{}";
+    // Avoid retaining plaintext external credentials inside the idempotency ref map.
+    const idempotencyKey = isExternal ? randomUuid() : keyFor(keys.current, slot, sentBody);
+
+    busyRef.current = true;
     setBusy("rotate");
     try {
       const res = await fetch(`${orgBase}/${encodeURIComponent(target.id)}/rotate-credentials`, {
@@ -252,13 +495,14 @@ export function ManagedServicesPanel({
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
-          "Idempotency-Key": keyFor(keys.current, slot, body),
+          "Idempotency-Key": idempotencyKey,
         },
-        body,
+        body: sentBody,
       });
-      settleKey(keys.current, slot, res.status);
+      if (!isExternal) settleKey(keys.current, slot, res.status);
 
       const json = (await res.json().catch(() => null)) as { data?: ManagedServiceDto } | ApiErrorEnvelope;
+      if (!mountedRef.current) return;
       if (!res.ok) {
         setRotateError(resolveManagedErrorText(m, json));
         return;
@@ -274,21 +518,23 @@ export function ManagedServicesPanel({
         ),
       );
       setRotatingEntry(null);
+      clearRotateFields();
       setListNotice({
         tone: "ok",
         text: format(t.rotatedNotice, { name: target.name, version: nextVersion }),
       });
       router.refresh();
     } catch {
-      setRotateError(m.errors.generic);
+      if (mountedRef.current) setRotateError(m.errors.generic);
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   async function handleConfirmBind(ev: React.FormEvent) {
     ev.preventDefault();
-    if (!stackId || !bindingEntry) return;
+    if (!stackId || !bindingEntry || busyRef.current) return;
     setBindError(null);
     setListNotice(null);
 
@@ -309,6 +555,7 @@ export function ManagedServicesPanel({
 
     const sentBody = JSON.stringify(parsed.data);
     const slot = `managed:bind:${stackId}:${bindingEntry.id}`;
+    busyRef.current = true;
     setBusy("bind");
     try {
       const res = await fetch(
@@ -328,6 +575,7 @@ export function ManagedServicesPanel({
       const json = (await res.json().catch(() => null)) as
         | { data?: WorkloadManagedServiceBindingDto }
         | ApiErrorEnvelope;
+      if (!mountedRef.current) return;
       if (!res.ok || !(json && "data" in json && json.data)) {
         setBindError(resolveManagedErrorText(m, json));
         return;
@@ -342,20 +590,40 @@ export function ManagedServicesPanel({
       });
       router.refresh();
     } catch {
-      setBindError(m.errors.generic);
+      if (mountedRef.current) setBindError(m.errors.generic);
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   const clusterInputId = `${baseId}-cluster`;
   const poolInputId = `${baseId}-pool`;
   const kindInputId = `${baseId}-kind`;
+  const modeInputId = `${baseId}-mode`;
   const nameInputId = `${baseId}-name`;
   const nameHintId = `${baseId}-name-hint`;
   const haTierInputId = `${baseId}-tier`;
+  const extHostInputId = `${baseId}-ext-host`;
+  const extPortInputId = `${baseId}-ext-port`;
+  const extDbInputId = `${baseId}-ext-db`;
+  const extUserInputId = `${baseId}-ext-user`;
+  const extPassInputId = `${baseId}-ext-pass`;
+  const extTlsInputId = `${baseId}-ext-tls`;
+  const extBucketInputId = `${baseId}-ext-bucket`;
+  const extRegionInputId = `${baseId}-ext-region`;
+  const extEndpointUrlInputId = `${baseId}-ext-endpoint-url`;
+  const extPathStyleInputId = `${baseId}-ext-path-style`;
+  const extAccessKeyInputId = `${baseId}-ext-access-key`;
+  const extSecretKeyInputId = `${baseId}-ext-secret-key`;
+  const rotateUserInputId = `${baseId}-rotate-user`;
+  const rotatePassInputId = `${baseId}-rotate-pass`;
+  const rotateAccessKeyInputId = `${baseId}-rotate-access-key`;
+  const rotateSecretKeyInputId = `${baseId}-rotate-secret-key`;
   const envPrefixInputId = `${baseId}-env-prefix`;
   const envPrefixHintId = `${baseId}-env-prefix-hint`;
+
+  const rotatingIsExternal = rotatingEntry?.mode === "external";
 
   return (
     <>
@@ -422,6 +690,7 @@ export function ManagedServicesPanel({
                           <div className="min-w-0">
                             <div className="font-medium text-foreground">{item.name}</div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <Tag>{t.modes[item.mode ?? "managed"]}</Tag>
                               <Tag>{m.apps.ha.tiers[item.haTier]}</Tag>
                               {binding ? (
                                 <Tag className="font-mono">
@@ -453,10 +722,7 @@ export function ManagedServicesPanel({
                               <RowActionsItem
                                 icon={RotateIcon}
                                 disabled={busy !== null}
-                                onSelect={() => {
-                                  setRotateError(null);
-                                  setRotatingEntry(item);
-                                }}
+                                onSelect={() => openRotateDialog(item)}
                               >
                                 {t.rotateCredentials}
                               </RowActionsItem>
@@ -491,7 +757,7 @@ export function ManagedServicesPanel({
         title={t.drawerTitle}
         description={t.drawerDescription}
       >
-        <form onSubmit={handleProvision} className="space-y-4">
+        <form onSubmit={handleProvision} className="space-y-4" noValidate>
           <div className="space-y-1.5">
             <Label htmlFor={clusterInputId}>{t.clusterLabel}</Label>
             {clusters.length > 0 ? (
@@ -554,12 +820,40 @@ export function ManagedServicesPanel({
             <NativeSelect
               id={kindInputId}
               value={kind}
-              onChange={(ev) => setKind(ev.target.value as ManagedServiceKind)}
+              onChange={(ev) => {
+                const nextKind = ev.target.value as ManagedServiceKind;
+                setKind(nextKind);
+                setExtPort(DEFAULT_EXTERNAL_PORT[nextKind]);
+                clearExternalSecrets();
+                setFormError(null);
+              }}
               disabled={busy !== null}
             >
               {MANAGED_SERVICE_KINDS.map((k) => (
                 <option key={k} value={k}>
                   {t.kinds[k]}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={modeInputId}>{t.modeLabel}</Label>
+            <NativeSelect
+              id={modeInputId}
+              value={mode}
+              onChange={(ev) => {
+                const nextMode = ev.target.value as ManagedServiceMode;
+                setMode(nextMode);
+                if (nextMode === "managed") clearExternalSecrets();
+                else setExtPort(DEFAULT_EXTERNAL_PORT[kind]);
+                setFormError(null);
+              }}
+              disabled={busy !== null}
+            >
+              {MANAGED_SERVICE_MODES.map((option) => (
+                <option key={option} value={option}>
+                  {t.modes[option]}
                 </option>
               ))}
             </NativeSelect>
@@ -597,6 +891,189 @@ export function ManagedServicesPanel({
             </NativeSelect>
           </div>
 
+          {mode === "external" ? (
+            <div className="space-y-4 border-t border-border-soft pt-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor={extHostInputId}>{t.externalHostLabel}</Label>
+                  <Input
+                    id={extHostInputId}
+                    type="text"
+                    value={extHost}
+                    onChange={(ev) => setExtHost(ev.target.value)}
+                    placeholder={t.externalHostPlaceholder}
+                    className="font-mono"
+                    maxLength={253}
+                    disabled={busy !== null}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={extPortInputId}>{t.externalPortLabel}</Label>
+                  <Input
+                    id={extPortInputId}
+                    type="number"
+                    min={1}
+                    max={65535}
+                    inputMode="numeric"
+                    value={extPort}
+                    onChange={(ev) => setExtPort(ev.target.value)}
+                    className="font-mono tabular-nums"
+                    disabled={busy !== null}
+                  />
+                </div>
+              </div>
+
+              {isDatabaseKind(kind) ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extDbInputId}>{t.externalDatabaseLabel}</Label>
+                    <Input
+                      id={extDbInputId}
+                      type="text"
+                      value={extDatabaseName}
+                      onChange={(ev) => setExtDatabaseName(ev.target.value)}
+                      className="font-mono"
+                      maxLength={128}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extUserInputId}>{t.externalUsernameLabel}</Label>
+                    <Input
+                      id={extUserInputId}
+                      type="text"
+                      autoComplete="off"
+                      value={extUsername}
+                      onChange={(ev) => setExtUsername(ev.target.value)}
+                      className="font-mono"
+                      maxLength={128}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extPassInputId}>{t.externalPasswordLabel}</Label>
+                    <Input
+                      id={extPassInputId}
+                      type="password"
+                      autoComplete="new-password"
+                      value={extPassword}
+                      onChange={(ev) => setExtPassword(ev.target.value)}
+                      maxLength={512}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <ToggleSwitch
+                    id={extTlsInputId}
+                    checked={extTlsRequired}
+                    onChange={setExtTlsRequired}
+                    disabled={busy !== null}
+                    label={t.externalTlsLabel}
+                    description={t.externalTlsDescription}
+                  />
+                </>
+              ) : null}
+
+              {kind === "s3-ha" ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extBucketInputId}>{t.externalBucketLabel}</Label>
+                    <Input
+                      id={extBucketInputId}
+                      type="text"
+                      value={extBucket}
+                      onChange={(ev) => setExtBucket(ev.target.value)}
+                      className="font-mono"
+                      maxLength={255}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extRegionInputId}>{t.externalRegionLabel}</Label>
+                    <Input
+                      id={extRegionInputId}
+                      type="text"
+                      value={extRegion}
+                      onChange={(ev) => setExtRegion(ev.target.value)}
+                      className="font-mono"
+                      maxLength={64}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extEndpointUrlInputId}>{t.externalEndpointUrlLabel}</Label>
+                    <Input
+                      id={extEndpointUrlInputId}
+                      type="url"
+                      value={extEndpointUrl}
+                      onChange={(ev) => setExtEndpointUrl(ev.target.value)}
+                      className="font-mono"
+                      maxLength={512}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <ToggleSwitch
+                    id={extPathStyleInputId}
+                    checked={extForcePathStyle}
+                    onChange={setExtForcePathStyle}
+                    disabled={busy !== null}
+                    label={t.externalForcePathStyleLabel}
+                    description={t.externalForcePathStyleDescription}
+                  />
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extAccessKeyInputId}>{t.externalAccessKeyLabel}</Label>
+                    <Input
+                      id={extAccessKeyInputId}
+                      type="text"
+                      autoComplete="off"
+                      value={extAccessKeyId}
+                      onChange={(ev) => setExtAccessKeyId(ev.target.value)}
+                      className="font-mono"
+                      maxLength={256}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extSecretKeyInputId}>{t.externalSecretKeyLabel}</Label>
+                    <Input
+                      id={extSecretKeyInputId}
+                      type="password"
+                      autoComplete="new-password"
+                      value={extSecretKey}
+                      onChange={(ev) => setExtSecretKey(ev.target.value)}
+                      maxLength={512}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {kind === "valkey-ha" ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={extPassInputId}>{t.externalPasswordLabel}</Label>
+                    <Input
+                      id={extPassInputId}
+                      type="password"
+                      autoComplete="new-password"
+                      value={extPassword}
+                      onChange={(ev) => setExtPassword(ev.target.value)}
+                      maxLength={512}
+                      disabled={busy !== null}
+                    />
+                  </div>
+                  <ToggleSwitch
+                    id={extTlsInputId}
+                    checked={extTlsRequired}
+                    onChange={setExtTlsRequired}
+                    disabled={busy !== null}
+                    label={t.externalTlsLabel}
+                    description={t.externalTlsDescription}
+                  />
+                </>
+              ) : null}
+            </div>
+          ) : null}
+
           {formError ? (
             <Alert variant="down" role="alert">
               <AlertDescription>{formError}</AlertDescription>
@@ -617,40 +1094,137 @@ export function ManagedServicesPanel({
       <Dialog
         open={rotatingEntry !== null}
         onOpenChange={(open) => {
-          if (!open && busy !== "rotate") {
-            setRotatingEntry(null);
-            setRotateError(null);
-          }
+          if (!open) closeRotateDialog();
         }}
       >
         <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
-          <DialogHeader>
-            <DialogTitle>{rotatingEntry ? format(t.rotateTitle, { name: rotatingEntry.name }) : ""}</DialogTitle>
-            <DialogDescription>{t.rotateBody}</DialogDescription>
-          </DialogHeader>
-
-          {rotateError ? (
-            <Alert variant="down" role="alert">
-              <AlertDescription>{rotateError}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy === "rotate"}
-              onClick={() => {
-                setRotatingEntry(null);
-                setRotateError(null);
+          {rotatingIsExternal ? (
+            <form
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                void handleConfirmRotate();
               }}
+              className="space-y-4"
+              noValidate
             >
-              {m.common.cancel}
-            </Button>
-            <Button type="button" disabled={busy === "rotate"} onClick={handleConfirmRotate}>
-              {busy === "rotate" ? t.rotating : t.rotateConfirm}
-            </Button>
-          </DialogFooter>
+              <DialogHeader>
+                <DialogTitle>{rotatingEntry ? format(t.rotateTitle, { name: rotatingEntry.name }) : ""}</DialogTitle>
+                <DialogDescription>{t.rotateExternalBody}</DialogDescription>
+              </DialogHeader>
+
+              {rotatingEntry && isDatabaseKind(rotatingEntry.kind) ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={rotateUserInputId}>{t.externalUsernameLabel}</Label>
+                    <Input
+                      id={rotateUserInputId}
+                      type="text"
+                      autoComplete="off"
+                      value={rotateUsername}
+                      onChange={(ev) => setRotateUsername(ev.target.value)}
+                      className="font-mono"
+                      maxLength={128}
+                      disabled={busy === "rotate"}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={rotatePassInputId}>{t.externalPasswordLabel}</Label>
+                    <Input
+                      id={rotatePassInputId}
+                      type="password"
+                      autoComplete="new-password"
+                      value={rotatePassword}
+                      onChange={(ev) => setRotatePassword(ev.target.value)}
+                      maxLength={512}
+                      disabled={busy === "rotate"}
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {rotatingEntry?.kind === "s3-ha" ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={rotateAccessKeyInputId}>{t.externalAccessKeyLabel}</Label>
+                    <Input
+                      id={rotateAccessKeyInputId}
+                      type="text"
+                      autoComplete="off"
+                      value={rotateAccessKeyId}
+                      onChange={(ev) => setRotateAccessKeyId(ev.target.value)}
+                      className="font-mono"
+                      maxLength={256}
+                      disabled={busy === "rotate"}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={rotateSecretKeyInputId}>{t.externalSecretKeyLabel}</Label>
+                    <Input
+                      id={rotateSecretKeyInputId}
+                      type="password"
+                      autoComplete="new-password"
+                      value={rotateSecretKey}
+                      onChange={(ev) => setRotateSecretKey(ev.target.value)}
+                      maxLength={512}
+                      disabled={busy === "rotate"}
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {rotatingEntry?.kind === "valkey-ha" ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor={rotatePassInputId}>{t.externalPasswordLabel}</Label>
+                  <Input
+                    id={rotatePassInputId}
+                    type="password"
+                    autoComplete="new-password"
+                    value={rotatePassword}
+                    onChange={(ev) => setRotatePassword(ev.target.value)}
+                    maxLength={512}
+                    disabled={busy === "rotate"}
+                  />
+                </div>
+              ) : null}
+
+              {rotateError ? (
+                <Alert variant="down" role="alert">
+                  <AlertDescription>{rotateError}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={busy === "rotate"} onClick={closeRotateDialog}>
+                  {m.common.cancel}
+                </Button>
+                <Button type="submit" disabled={busy === "rotate"}>
+                  {busy === "rotate" ? t.rotating : t.rotateConfirm}
+                </Button>
+              </DialogFooter>
+            </form>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>{rotatingEntry ? format(t.rotateTitle, { name: rotatingEntry.name }) : ""}</DialogTitle>
+                <DialogDescription>{t.rotateBody}</DialogDescription>
+              </DialogHeader>
+
+              {rotateError ? (
+                <Alert variant="down" role="alert">
+                  <AlertDescription>{rotateError}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={busy === "rotate"} onClick={closeRotateDialog}>
+                  {m.common.cancel}
+                </Button>
+                <Button type="button" disabled={busy === "rotate"} onClick={handleConfirmRotate}>
+                  {busy === "rotate" ? t.rotating : t.rotateConfirm}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 
