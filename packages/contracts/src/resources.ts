@@ -10,6 +10,7 @@ import {
   NodeTransportModeSchema,
 } from "./nodes.js";
 import { SharedReadinessReportSchema } from "./pools.js";
+import { HaTierSchema, WarmFailoverIntervalMinutesSchema } from "./ha-workloads.js";
 
 export const PLATFORM_OPS_ORG_ID = "org_platform_ops";
 
@@ -582,7 +583,14 @@ export const MeDtoSchema = z.object({
 export type MeDto = z.infer<typeof MeDtoSchema>;
 
 // Hosts & Allocations
-export const HOST_STATUSES = ["ready", "maintenance", "provisioning", "drained", "offline"] as const;
+export const HOST_STATUSES = [
+  "ready",
+  "maintenance",
+  "provisioning",
+  "draining",
+  "drained",
+  "offline",
+] as const;
 export const HostStatusSchema = z.enum(HOST_STATUSES);
 export type HostStatus = z.infer<typeof HostStatusSchema>;
 
@@ -960,6 +968,9 @@ export const AdminSiteDtoSchema = SiteSummaryDtoSchema.extend({
   hostHostname: z.string().min(1).optional(),
   nodePoolId: EntityIdSchema.nullable().optional(),
   faultDomainName: z.string().min(1).nullable().optional(),
+  haTier: HaTierSchema.optional(),
+  warmFailoverIntervalMinutes: WarmFailoverIntervalMinutesSchema.nullable().optional(),
+  lastWarmSyncAt: IsoDateTimeSchema.nullable().optional(),
 });
 export type AdminSiteDto = z.infer<typeof AdminSiteDtoSchema>;
 

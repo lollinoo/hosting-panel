@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { PLATFORM_OPS_ORG_ID } from "@hosting-panel/contracts";
 import {
   evaluateHaTierPolicy,
   evaluateQuorumNodeFailure,
+  evaluateSiteWarmFailoverPolicy,
   evaluateTenantComposeImportPolicy,
+  selectDrainTargetHost,
+  type DrainTargetHostCandidate,
 } from "../src/index.js";
 
 describe("@hosting-panel/policy-engine — HA Tier Policy (ADR-0052)", () => {
@@ -489,6 +493,379 @@ describe("@hosting-panel/policy-engine — Tenant Compose Import Policy (ADR-005
     expect(sharedEnabledAttempt.allowed).toBe(false);
     if (!sharedEnabledAttempt.allowed) {
       expect(sharedEnabledAttempt.errorCode).toBe("HOST_POLICY_DENIED");
+    }
+  });
+});
+
+describe("@hosting-panel/policy-engine — Site Warm-Failover Policy", () => {
+  const validInput = {
+    haTier: "warm-failover" as const,
+    warmFailoverIntervalMinutes: 15,
+    backupTargetKind: "s3" as const,
+    backupTargetEnabled: true,
+    backupTargetFaultDomainId: "fd_offsite",
+    primaryHostFaultDomainId: "fd_primary",
+    healthyWorkerNodeCount: 2,
+  };
+
+  it("allows single tier unconditionally regardless of backup target or node count", () => {
+    expect(
+      evaluateSiteWarmFailoverPolicy({
+        haTier: "single",
+        warmFailoverIntervalMinutes: null,
+        backupTargetKind: null,
+        backupTargetEnabled: false,
+        backupTargetFaultDomainId: null,
+        primaryHostFaultDomainId: "fd_primary",
+        healthyWorkerNodeCount: 1,
+      }),
+    ).toEqual({ allowed: true });
+  });
+
+  it("rejects active-active tier for stateful sites", () => {
+    const res = evaluateSiteWarmFailoverPolicy({
+      ...validInput,
+      haTier: "active-active",
+    });
+    expect(res.allowed).toBe(false);
+    if (!res.allowed) {
+      expect(res.errorCode).toBe("VALIDATION_ERROR");
+      expect(res.reason).toBe("active_active_requires_external_services");
+      expect(res.message.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("allows warm-failover when interval, enabled cross-FD S3 target, and healthy worker count pass", () => {
+    for (const interval of [5, 15, 30, 60]) {
+      expect(
+        evaluateSiteWarmFailoverPolicy({
+          ...validInput,
+          warmFailoverIntervalMinutes: interval,
+        }),
+      ).toEqual({ allowed: true });
+    }
+    expect(
+      evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        primaryHostFaultDomainId: null,
+        healthyWorkerNodeCount: 3,
+      }),
+    ).toEqual({ allowed: true });
+  });
+
+  it("rejects invalid warm-failover intervals", () => {
+    for (const interval of [null, undefined, 0, 10, 45, 120, Number.NaN]) {
+      const res = evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        warmFailoverIntervalMinutes: interval,
+      });
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.errorCode).toBe("VALIDATION_ERROR");
+        expect(res.reason).toBe("invalid_warm_failover_interval");
+      }
+    }
+  });
+
+  it("rejects disabled, missing, local, or fault-domain-less backup targets", () => {
+    for (const patch of [
+      { backupTargetEnabled: false },
+      { backupTargetEnabled: null },
+      { backupTargetEnabled: undefined },
+      { backupTargetKind: null },
+      { backupTargetKind: undefined },
+      { backupTargetKind: "local" as const },
+      { backupTargetFaultDomainId: null },
+      { backupTargetFaultDomainId: "   " },
+    ]) {
+      const res = evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        ...patch,
+      });
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.errorCode).toBe("HOST_POLICY_DENIED");
+        expect(res.reason).toBe("warm_failover_s3_target_required");
+      }
+    }
+  });
+
+  it("rejects S3 target in the same fault domain as the primary host", () => {
+    const res = evaluateSiteWarmFailoverPolicy({
+      ...validInput,
+      backupTargetFaultDomainId: "fd_primary",
+      primaryHostFaultDomainId: "fd_primary",
+    });
+    expect(res.allowed).toBe(false);
+    if (!res.allowed) {
+      expect(res.errorCode).toBe("HOST_POLICY_DENIED");
+      expect(res.reason).toBe("warm_failover_same_fault_domain");
+    }
+  });
+
+  it("rejects warm-failover when fewer than 2 healthy worker nodes exist", () => {
+    for (const count of [-1, 0, 1, 1.5, Number.NaN]) {
+      const res = evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        healthyWorkerNodeCount: count,
+      });
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.errorCode).toBe("HOST_POLICY_DENIED");
+        expect(res.reason).toBe("warm_failover_insufficient_healthy_nodes");
+      }
+    }
+  });
+});
+
+describe("@hosting-panel/policy-engine — Drain Target Host Selection", () => {
+  const makeNode = (
+    overrides: Partial<DrainTargetHostCandidate> & { hostId: string },
+  ): DrainTargetHostCandidate => ({
+    faultDomainId: "fd_a",
+    status: "ready",
+    enrollmentStatus: "enrolled",
+    nodeRoles: ["worker"],
+    sharedReadinessReady: true,
+    tunnelConnected: true,
+    freeCpuMilli: 2000,
+    freeMemoryBytes: 4 * 1024 ** 3,
+    freeStorageBytes: 20 * 1024 ** 3,
+    hostingMode: "dedicated",
+    dedicatedOrganizationId: null,
+    activeOrganizationIds: [],
+    ...overrides,
+  });
+
+  it("excludes drainingHostId and ineligible status, enrollment, role, tunnel, and shared readiness candidates", () => {
+    const nodes: DrainTargetHostCandidate[] = [
+      makeNode({ hostId: "hst_draining", faultDomainId: "fd_b", freeCpuMilli: 9000 }),
+      makeNode({ hostId: "hst_maint", status: "maintenance", faultDomainId: "fd_b" }),
+      makeNode({ hostId: "hst_pending", enrollmentStatus: "pending", faultDomainId: "fd_b" }),
+      makeNode({ hostId: "hst_edge", nodeRoles: ["edge"], faultDomainId: "fd_b" }),
+      makeNode({ hostId: "hst_offline_tunnel", tunnelConnected: false, faultDomainId: "fd_b" }),
+      makeNode({
+        hostId: "hst_not_shared_ready",
+        hostingMode: "shared",
+        sharedReadinessReady: false,
+        faultDomainId: "fd_b",
+      }),
+      makeNode({
+        hostId: "hst_valid",
+        hostingMode: "shared",
+        sharedReadinessReady: true,
+        faultDomainId: "fd_c",
+      }),
+    ];
+
+    const res = selectDrainTargetHost({
+      drainingHostId: "hst_draining",
+      sourceFaultDomainId: "fd_a",
+      organizationId: "org_acme",
+      poolIsolationPolicy: "shared",
+      nodes,
+    });
+    expect(res).toEqual({
+      selected: true,
+      hostId: "hst_valid",
+      faultDomainId: "fd_c",
+    });
+  });
+
+  it("enforces dedicated-host isolation across active allocations and dedicatedOrganizationId", () => {
+    const otherOrgNode = makeNode({
+      hostId: "hst_other_active",
+      faultDomainId: "fd_b",
+      activeOrganizationIds: ["org_other"],
+    });
+    const otherDedicatedNode = makeNode({
+      hostId: "hst_other_bound",
+      faultDomainId: "fd_b",
+      dedicatedOrganizationId: "org_other",
+    });
+    const sameOrgNode = makeNode({
+      hostId: "hst_same_org",
+      faultDomainId: "fd_c",
+      activeOrganizationIds: ["org_acme"],
+      freeCpuMilli: 1500,
+    });
+    const unallocatedNode = makeNode({
+      hostId: "hst_free",
+      faultDomainId: "fd_c",
+      activeOrganizationIds: [PLATFORM_OPS_ORG_ID],
+      freeCpuMilli: 3000,
+    });
+
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "dedicated",
+        nodes: [otherOrgNode, otherDedicatedNode],
+      }).selected,
+    ).toBe(false);
+
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "dedicated",
+        nodes: [otherOrgNode, otherDedicatedNode, sameOrgNode],
+      }),
+    ).toEqual({
+      selected: true,
+      hostId: "hst_same_org",
+      faultDomainId: "fd_c",
+    });
+
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "dedicated",
+        nodes: [otherOrgNode, sameOrgNode, unallocatedNode],
+      }),
+    ).toEqual({
+      selected: true,
+      hostId: "hst_free",
+      faultDomainId: "fd_c",
+    });
+
+    // Dedicated host inside a shared pool check still refuses cross-org placement.
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "shared",
+        nodes: [otherOrgNode],
+      }).selected,
+    ).toBe(false);
+
+    // Platform-ops unassigned sites are not blocked by dedicated hosts.
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: PLATFORM_OPS_ORG_ID,
+        poolIsolationPolicy: "dedicated",
+        nodes: [otherOrgNode],
+      }),
+    ).toEqual({
+      selected: true,
+      hostId: "hst_other_active",
+      faultDomainId: "fd_b",
+    });
+
+    // Shared hosts accept multiple organizations.
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "shared",
+        nodes: [
+          makeNode({
+            hostId: "hst_shared",
+            hostingMode: "shared",
+            faultDomainId: "fd_b",
+            activeOrganizationIds: ["org_other"],
+          }),
+        ],
+      }),
+    ).toEqual({
+      selected: true,
+      hostId: "hst_shared",
+      faultDomainId: "fd_b",
+    });
+  });
+
+  it("prefers distinct fault domains first, falls back when none eligible, then breaks ties by headroom and hostId", () => {
+    const sameFdBigger = makeNode({
+      hostId: "hst_same_big",
+      faultDomainId: "fd_a",
+      freeCpuMilli: 8000,
+      freeMemoryBytes: 16 * 1024 ** 3,
+    });
+    const distinctLow = makeNode({
+      hostId: "hst_b_low",
+      faultDomainId: "fd_b",
+      freeCpuMilli: 1000,
+      freeMemoryBytes: 2 * 1024 ** 3,
+    });
+    const distinctHighZ = makeNode({
+      hostId: "hst_z_high",
+      faultDomainId: "fd_c",
+      freeCpuMilli: 4000,
+      freeMemoryBytes: 8 * 1024 ** 3,
+    });
+    const distinctHighA = makeNode({
+      hostId: "hst_a_high",
+      faultDomainId: "fd_b",
+      freeCpuMilli: 4000,
+      freeMemoryBytes: 8 * 1024 ** 3,
+    });
+
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "dedicated",
+        requiredCpuMilli: 500,
+        requiredMemoryBytes: 1024 ** 3,
+        nodes: [sameFdBigger, distinctLow, distinctHighZ, distinctHighA],
+      }),
+    ).toEqual({
+      selected: true,
+      hostId: "hst_a_high",
+      faultDomainId: "fd_b",
+    });
+
+    // Falls back to same fault domain when distinct FD node is ineligible.
+    expect(
+      selectDrainTargetHost({
+        drainingHostId: "hst_src",
+        sourceFaultDomainId: "fd_a",
+        organizationId: "org_acme",
+        poolIsolationPolicy: "dedicated",
+        nodes: [sameFdBigger, makeNode({ hostId: "hst_b_down", faultDomainId: "fd_b", status: "offline" })],
+      }),
+    ).toEqual({
+      selected: true,
+      hostId: "hst_same_big",
+      faultDomainId: "fd_a",
+    });
+  });
+
+  it("returns selected: false when no candidate has enough capacity or demand is invalid", () => {
+    const res = selectDrainTargetHost({
+      drainingHostId: "hst_src",
+      sourceFaultDomainId: "fd_a",
+      organizationId: "org_acme",
+      poolIsolationPolicy: "dedicated",
+      requiredCpuMilli: 10_000,
+      nodes: [makeNode({ hostId: "hst_small", faultDomainId: "fd_b", freeCpuMilli: 1000 })],
+    });
+    expect(res.selected).toBe(false);
+    if (!res.selected) {
+      expect(res.reason).toMatch(/capacity/i);
+    }
+
+    const invalid = selectDrainTargetHost({
+      drainingHostId: "hst_src",
+      sourceFaultDomainId: "fd_a",
+      organizationId: "org_acme",
+      poolIsolationPolicy: "dedicated",
+      requiredCpuMilli: 0,
+      nodes: [makeNode({ hostId: "hst_ok", faultDomainId: "fd_b" })],
+    });
+    expect(invalid.selected).toBe(false);
+    if (!invalid.selected) {
+      expect(invalid.reason).toMatch(/invalid/i);
     }
   });
 });
