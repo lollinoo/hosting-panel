@@ -26,6 +26,7 @@ const OPEN = new Set([
   "GET /health/live",
   "GET /health/ready",
   "GET /v1/branding",
+  "GET /v1/branding/assets/:slot",
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
@@ -222,7 +223,7 @@ describe("password change guard (#8)", () => {
       .filter((r) => /\/auth\/|token|\/me\/(refresh|session)|\/sessions?\b/i.test(r.path))
       .map((r) => `${r.method} ${r.path}`)
       .sort();
-    expect(tokenRoutes).toEqual([...OPEN, "POST /v1/auth/revoke"].filter((k) => !["GET /health/live", "GET /health/ready", "GET /v1/branding", "POST /v1/nodes/enroll", "GET /v1/nodes/bootstrap-script"].includes(k)).sort());
+    expect(tokenRoutes).toEqual([...OPEN, "POST /v1/auth/revoke"].filter((k) => !["GET /health/live", "GET /health/ready", "GET /v1/branding", "GET /v1/branding/assets/:slot", "POST /v1/nodes/enroll", "GET /v1/nodes/bootstrap-script"].includes(k)).sort());
 
     const u = await seed();
     const first = await login(u.email, PW);

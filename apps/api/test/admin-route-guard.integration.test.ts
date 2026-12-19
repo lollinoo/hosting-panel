@@ -36,6 +36,7 @@ const OPEN_ROUTES = [
   "GET /health/live",
   "GET /health/ready",
   "GET /v1/branding",
+  "GET /v1/branding/assets/:slot",
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",

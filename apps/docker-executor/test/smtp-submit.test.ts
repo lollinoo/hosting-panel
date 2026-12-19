@@ -1,6 +1,6 @@
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { encodeMailSubject, submitLocalMail } from "../src/smtp-submit.js";
+import { encodeMailSubject, formatMailFromHeader, submitLocalMail } from "../src/smtp-submit.js";
 
 const closers: Array<() => void> = [];
 afterEach(() => closers.splice(0).forEach((c) => c()));
@@ -88,6 +88,43 @@ describe("submitLocalMail", () => {
     await expect(submitLocalMail({ ...base, port: down.port })).rejects.toMatchObject({ code: "MAIL_RELAY_UNAVAILABLE" });
     const silent = await fake(null);
     await expect(submitLocalMail({ ...base, port: silent.port, timeoutMs: 100 })).rejects.toMatchObject({ code: "MAIL_RELAY_UNAVAILABLE" });
+  });
+
+  it("emits multipart/alternative HTML+text, From display name, Reply-To, and multipart/related CID inline logo", async () => {
+    const f = await fake("220 hp-mail ESMTP\r\n");
+    await expect(
+      submitLocalMail({
+        ...base,
+        port: f.port,
+        fromName: "Studio Rossi",
+        replyTo: "support@rossi.test",
+        html: "<p>Hello</p>",
+        inlineAttachment: {
+          contentId: "brand-logo@panel",
+          mimeType: "image/png",
+          dataBase64: "iVBORw0KGgo=",
+          filename: "logo.png",
+        },
+      }),
+    ).resolves.toEqual({ queueId: "4ABC123" });
+    const joined = f.received.join("\n");
+    expect(joined).toContain('From: "Studio Rossi" <n@x.it>');
+    expect(joined).toContain("Reply-To: support@rossi.test");
+    expect(joined).toContain('Content-Type: multipart/related; boundary="hp-rel-');
+    expect(joined).toContain('Content-Type: multipart/alternative; boundary="hp-alt-');
+    expect(joined).toContain("Content-Type: text/html; charset=UTF-8");
+    expect(joined).toContain("Content-ID: <brand-logo@panel>");
+    expect(joined).toContain('Content-Disposition: inline; filename="logo.png"');
+    expect(joined).toContain("iVBORw0KGgo=");
+    expect(formatMailFromHeader("n@x.it", "Caffè Rossi")).toMatch(/^=\?UTF-8\?B\?.* <n@x\.it>$/);
+  });
+
+  it("refuses CR/LF in fromName or replyTo", async () => {
+    const f = await fake("220 hi\r\n");
+    for (const bad of [{ fromName: "Bad\r\nBcc: x@y.it" }, { replyTo: "a@b.it\nBcc: x@y.it" }, { replyTo: "<a@b.it>" }]) {
+      await expect(submitLocalMail({ ...base, ...bad, port: f.port })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+    expect(f.connections()).toBe(0);
   });
 });
 

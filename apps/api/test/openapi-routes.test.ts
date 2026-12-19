@@ -150,8 +150,16 @@ describe("controller routes and docs/api/openapi.yaml agree", () => {
     }
   });
 
-  it("documents the branding routes, the public one without a session", () => {
-    for (const route of ["GET /v1/branding", "GET /v1/admin/branding", "PATCH /v1/admin/branding"]) {
+  it("documents the branding routes, the public ones without a session", () => {
+    for (const route of [
+      "GET /v1/branding",
+      "GET /v1/branding/assets/{slot}",
+      "GET /v1/admin/branding",
+      "PATCH /v1/admin/branding",
+      "PUT /v1/admin/branding/assets/{slot}",
+      "DELETE /v1/admin/branding/assets/{slot}",
+      "POST /v1/admin/branding/test-email",
+    ]) {
       expect(operations.has(route), route).toBe(true);
       expect(routes.has(route), route).toBe(true);
     }

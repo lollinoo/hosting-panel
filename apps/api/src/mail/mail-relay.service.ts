@@ -2,20 +2,24 @@ import { createHash } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   mailSenderAddress,
+  type BrandingTestEmailInput,
   type MailRelaySettingsDto,
   type MailRelaySettingsInput,
   type MailTestResult,
+  type PanelMailBranding,
 } from "@hosting-panel/contracts";
 import {
   appendAuditEvent,
   deleteMailRelaySettings,
   getMailRelaySettings,
   getMailRelaySettingsPublic,
+  hosts,
   upsertMailRelaySettings,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, PanelMailRequest } from "@hosting-panel/executor-contracts";
+import { BrandingService } from "../branding/branding.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
   ControlPlaneLeaderService,
@@ -69,6 +73,7 @@ export class MailRelayService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
+    @Optional() @Inject(BrandingService) private readonly branding?: BrandingService,
   ) {}
 
   public get(): Promise<MailRelaySettingsDto> {
@@ -130,6 +135,20 @@ export class MailRelayService {
   }
 
   public async sendTest(to: string, actorId: string): Promise<MailTestResult> {
+    return this.#sendTestInternal({ to, kind: "test", locale: "it" }, actorId, "admin.mail_relay.test", "mail_relay");
+  }
+
+  /** Sends a branded test email of the requested template kind & locale using the saved branding config. */
+  public async sendBrandedTest(input: BrandingTestEmailInput, actorId: string): Promise<MailTestResult> {
+    return this.#sendTestInternal(input, actorId, "admin.branding.test_email", "panel_branding");
+  }
+
+  async #sendTestInternal(
+    input: { to: string; kind: "password_reset" | "notification" | "test"; locale: "it" | "en" },
+    actorId: string,
+    auditAction: string,
+    targetType: "mail_relay" | "panel_branding",
+  ): Promise<MailTestResult> {
     const row = await getMailRelaySettingsPublic(this.dbClient.db);
     if (row === null) {
       throw new ControlPlaneError("VALIDATION_ERROR", "not_configured", { details: [{ message: "not_configured" }] });
@@ -137,19 +156,49 @@ export class MailRelayService {
     const unavailable = () =>
       new ControlPlaneError("MAIL_RELAY_UNAVAILABLE", "Email sending is not running on this server yet.", { retryable: true });
     if (fingerprint(row) !== this.#appliedFingerprint) throw unavailable();
+    const [branding, panelUrl] = await Promise.all([this.#readBrandingSnapshot(), this.#panelUrl()]);
     let result: MailTestResult;
     try {
-      result = await this.#queue(() => this.executor.sendTestMail({ to, from: mailSenderAddress(row.senderDomain) }));
+      result = await this.#queue(() =>
+        this.executor.sendTestMail({
+          to: input.to,
+          from: mailSenderAddress(row.senderDomain),
+          kind: input.kind,
+          locale: input.locale,
+          panelUrl,
+          ...(branding ? { branding } : {}),
+        }),
+      );
     } catch (err) {
       if (UNAVAILABLE_CODES.has(codeOf(err))) throw unavailable();
       if (codeOf(err) === "OPERATION_AMBIGUOUS") {
         // The executor timed out after the request was written: the email may have been sent.
-        await this.#audit(this.dbClient.db, actorId, "admin.mail_relay.test", { to, outcome: "unknown", problem: null });
+        await appendAuditEvent(this.dbClient.db, {
+          actorId,
+          actorType: "user",
+          action: auditAction,
+          targetType,
+          targetId: null,
+          details:
+            targetType === "panel_branding"
+              ? { to: input.to, kind: input.kind, locale: input.locale, outcome: "unknown", problem: null }
+              : { to: input.to, outcome: "unknown", problem: null },
+        });
         throw new ControlPlaneError("OPERATION_AMBIGUOUS", "The test email may have been sent. Check the inbox.");
       }
       throw err;
     }
-    await this.#audit(this.dbClient.db, actorId, "admin.mail_relay.test", { to, outcome: result.outcome, problem: result.problem });
+    await appendAuditEvent(this.dbClient.db, {
+      actorId,
+      actorType: "user",
+      action: auditAction,
+      targetType,
+      targetId: null,
+      details:
+        targetType === "panel_branding"
+          ? { to: input.to, kind: input.kind, locale: input.locale, outcome: result.outcome, problem: result.problem }
+          : { to: input.to, outcome: result.outcome, problem: result.problem },
+    });
     return result;
   }
 
@@ -159,10 +208,29 @@ export class MailRelayService {
       const row = await getMailRelaySettingsPublic(this.dbClient.db);
       if (row === null || fingerprint(row) !== this.#appliedFingerprint) return "not_sent";
       const from = mailSenderAddress(row.senderDomain);
-      return (await this.#queue(() => this.executor.sendPanelMail({ ...req, from }))).outcome;
+      const branding = req.branding ?? (await this.#readBrandingSnapshot());
+      return (
+        await this.#queue(() =>
+          this.executor.sendPanelMail({ ...req, from, ...(branding ? { branding } : {}) }),
+        )
+      ).outcome;
     } catch {
       return "failed";
     }
+  }
+
+  async #readBrandingSnapshot(): Promise<PanelMailBranding | undefined> {
+    if (!this.branding) return undefined;
+    try {
+      return await this.branding.getMailBranding();
+    } catch {
+      return undefined;
+    }
+  }
+
+  async #panelUrl(): Promise<string | null> {
+    const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
+    return host ? `https://${host.hostname}` : null;
   }
 
   public async customerView(): Promise<{ configured: boolean; fromAddress: string | null }> {
