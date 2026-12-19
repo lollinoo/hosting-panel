@@ -5,6 +5,7 @@ import type {
   CertStatus,
   DomainStatus,
   ErrorCode,
+  HaTier,
   HostStatus,
   NodeNetworkExposure,
   NodeRole,
@@ -23,7 +24,9 @@ import {
   hosts,
   hostUpstreamPorts,
   serviceInstances,
+  siteReplicas,
   sites,
+  workloadReplicas,
 } from "./schema.js";
 
 export const HOST_UPSTREAM_PORT_MIN = 18000;
@@ -82,6 +85,7 @@ export interface ClusterEdgeSiteDomainRecord {
 export interface ClusterEdgeSiteRecord {
   readonly hostId: string;
   readonly siteId: string;
+  readonly haTier: HaTier;
   readonly status: SiteStatus;
   readonly serviceDesiredStatus: ServiceDesiredStatus | null;
   readonly appliedRoutes: SiteHostRoute[] | null;
@@ -346,6 +350,31 @@ function appendGrouped<T>(map: Map<string, T[]>, key: string, item: T): void {
   }
 }
 
+function collectUpstreamPortsForHosts(
+  primaryHostId: string,
+  replicaHostIds: readonly string[],
+  workloadKind: HostUpstreamWorkloadKind,
+  workloadId: string,
+  portsByHostAndWorkload: Map<string, HostUpstreamPortRow[]>,
+): HostUpstreamPortRow[] {
+  const hostIdsToCheck = new Set<string>([primaryHostId, ...replicaHostIds]);
+  const seenPortIds = new Set<string>();
+  const ports: HostUpstreamPortRow[] = [];
+  for (const hostId of hostIdsToCheck) {
+    const hostPorts = portsByHostAndWorkload.get(`${hostId}:${workloadKind}:${workloadId}`);
+    if (!hostPorts) {
+      continue;
+    }
+    for (const port of hostPorts) {
+      if (!seenPortIds.has(port.id)) {
+        seenPortIds.add(port.id);
+        ports.push(port);
+      }
+    }
+  }
+  return ports;
+}
+
 /**
  * Loads cluster topology, non-deleted sites, non-deleted app stacks, their routable domains,
  * and their allocated upstream ports in bounded batch queries (no N+1 queries).
@@ -391,6 +420,7 @@ export async function listClusterEdgeWorkloads(
       .select({
         hostId: hostAllocations.hostId,
         siteId: sites.id,
+        haTier: sites.haTier,
         status: sites.status,
         serviceDesiredStatus: firstServiceSq.desiredStatus,
         appliedRoutes: sites.appliedRoutes,
@@ -430,36 +460,59 @@ export async function listClusterEdgeWorkloads(
   const siteIds = siteRows.map((row) => row.siteId);
   const stackIds = appStackRows.map((row) => row.stackId);
 
-  const [siteDomainRows, appStackDomainRows] = await Promise.all([
-    siteIds.length > 0
-      ? db
-          .select({
-            siteId: domains.siteId,
-            hostname: domains.hostname,
-            status: domains.status,
-            certStatus: domains.certStatus,
-            certMode: domains.certMode,
-            isPrimary: domains.isPrimary,
-          })
-          .from(domains)
-          .where(and(inArray(domains.siteId, siteIds), eq(domains.status, "active")))
-          .orderBy(asc(domains.hostname))
-      : Promise.resolve([]),
-    stackIds.length > 0
-      ? db
-          .select({
-            stackId: appStackDomains.stackId,
-            hostname: appStackDomains.hostname,
-            componentKey: appStackDomains.componentKey,
-            internalPort: appStackDomains.internalPort,
-            certStatus: appStackDomains.certStatus,
-            removalRequestedAt: appStackDomains.removalRequestedAt,
-          })
-          .from(appStackDomains)
-          .where(inArray(appStackDomains.stackId, stackIds))
-          .orderBy(asc(appStackDomains.hostname))
-      : Promise.resolve([]),
-  ]);
+  const [siteDomainRows, appStackDomainRows, runningSiteReplicaRows, runningStackReplicaRows] =
+    await Promise.all([
+      siteIds.length > 0
+        ? db
+            .select({
+              siteId: domains.siteId,
+              hostname: domains.hostname,
+              status: domains.status,
+              certStatus: domains.certStatus,
+              certMode: domains.certMode,
+              isPrimary: domains.isPrimary,
+            })
+            .from(domains)
+            .where(and(inArray(domains.siteId, siteIds), eq(domains.status, "active")))
+            .orderBy(asc(domains.hostname))
+        : Promise.resolve([]),
+      stackIds.length > 0
+        ? db
+            .select({
+              stackId: appStackDomains.stackId,
+              hostname: appStackDomains.hostname,
+              componentKey: appStackDomains.componentKey,
+              internalPort: appStackDomains.internalPort,
+              certStatus: appStackDomains.certStatus,
+              removalRequestedAt: appStackDomains.removalRequestedAt,
+            })
+            .from(appStackDomains)
+            .where(inArray(appStackDomains.stackId, stackIds))
+            .orderBy(asc(appStackDomains.hostname))
+        : Promise.resolve([]),
+      siteIds.length > 0
+        ? db
+            .select({
+              siteId: siteReplicas.siteId,
+              hostId: siteReplicas.hostId,
+            })
+            .from(siteReplicas)
+            .where(and(inArray(siteReplicas.siteId, siteIds), eq(siteReplicas.status, "running")))
+            .orderBy(asc(siteReplicas.siteId), asc(siteReplicas.replicaIndex))
+        : Promise.resolve([]),
+      stackIds.length > 0
+        ? db
+            .select({
+              stackId: workloadReplicas.stackId,
+              hostId: workloadReplicas.hostId,
+            })
+            .from(workloadReplicas)
+            .where(
+              and(inArray(workloadReplicas.stackId, stackIds), eq(workloadReplicas.status, "running")),
+            )
+            .orderBy(asc(workloadReplicas.stackId), asc(workloadReplicas.replicaIndex))
+        : Promise.resolve([]),
+    ]);
 
   const domainsBySite = new Map<string, ClusterEdgeSiteDomainRecord[]>();
   for (const row of siteDomainRows) {
@@ -483,7 +536,17 @@ export async function listClusterEdgeWorkloads(
     });
   }
 
-  // Key by hostId as well so ports allocated on one host are never paired with another host's record.
+  const replicaHostsBySite = new Map<string, string[]>();
+  for (const row of runningSiteReplicaRows) {
+    appendGrouped(replicaHostsBySite, row.siteId, row.hostId);
+  }
+
+  const replicaHostsByStack = new Map<string, string[]>();
+  for (const row of runningStackReplicaRows) {
+    appendGrouped(replicaHostsByStack, row.stackId, row.hostId);
+  }
+
+  // Key by hostId as well so ports allocated on one host are only paired with its primary host or a running replica host.
   const portsByHostAndWorkload = new Map<string, HostUpstreamPortRow[]>();
   for (const row of portRows) {
     const hostWorkloadGroup = `${row.hostId}:${row.workloadKind}:${row.workloadId}`;
@@ -495,18 +558,31 @@ export async function listClusterEdgeWorkloads(
     sites: siteRows.map((row) => ({
       hostId: row.hostId,
       siteId: row.siteId,
+      haTier: row.haTier,
       status: row.status,
       serviceDesiredStatus: row.serviceDesiredStatus ?? null,
       appliedRoutes: row.appliedRoutes ?? null,
       domains: domainsBySite.get(row.siteId) ?? [],
-      upstreamPorts: portsByHostAndWorkload.get(`${row.hostId}:site:${row.siteId}`) ?? [],
+      upstreamPorts: collectUpstreamPortsForHosts(
+        row.hostId,
+        replicaHostsBySite.get(row.siteId) ?? [],
+        "site",
+        row.siteId,
+        portsByHostAndWorkload,
+      ),
     })),
     appStacks: appStackRows.map((row) => ({
       hostId: row.hostId,
       stackId: row.stackId,
       status: row.status,
       appStackDomains: domainsByStack.get(row.stackId) ?? [],
-      upstreamPorts: portsByHostAndWorkload.get(`${row.hostId}:app_stack:${row.stackId}`) ?? [],
+      upstreamPorts: collectUpstreamPortsForHosts(
+        row.hostId,
+        replicaHostsByStack.get(row.stackId) ?? [],
+        "app_stack",
+        row.stackId,
+        portsByHostAndWorkload,
+      ),
     })),
   };
 }

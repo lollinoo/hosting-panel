@@ -1,7 +1,9 @@
 import {
   DEFAULT_PHP_VERSION,
   resolveWordpressImage,
+  type BackupKind,
   type ErrorCode,
+  type ErrorDetail,
   type HaTier,
   type HostStatus,
   type NodeTransportMode,
@@ -12,7 +14,7 @@ import {
 } from "@hosting-panel/contracts";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { backupTargets, encryptedSecrets, hostAllocations, hosts, operations, resourceGrants, serviceInstances, serviceTemplates, siteDatabases, sites, siteSftpUsers, tlsCertificates } from "./schema.js";
+import { backupTargets, encryptedSecrets, hostAllocations, hosts, operations, resourceGrants, serviceInstances, serviceTemplates, siteBackupCopies, siteBackups, siteDatabases, siteManagedServiceBindings, sites, siteSftpUsers, tlsCertificates } from "./schema.js";
 import { decryptSecretAesGcm, encryptSecretAesGcm } from "./secrets-crypto.js";
 import { assertSiteLimitAvailable } from "./site-limit.js";
 import { ensureBuiltInSiteTemplates } from "./site-templates-repository.js";
@@ -22,6 +24,13 @@ export const WORDPRESS_TEMPLATE_ID = WORDPRESS_SITE_TYPE.templateId;
 
 function notFound(message: string): Error {
   return Object.assign(new Error(message), { code: "NOT_FOUND" satisfies ErrorCode });
+}
+
+function conflictError(message: string, details: readonly ErrorDetail[]): Error {
+  return Object.assign(new Error(message), {
+    code: "RESOURCE_LOCKED" satisfies ErrorCode,
+    details: [...details],
+  });
 }
 
 export async function ensureWordpressTemplate(db: DatabaseExecutor): Promise<void> {
@@ -99,11 +108,33 @@ export async function moveSiteToOrganizationTransactional(
     await assertSiteLimitAvailable(tx, to);
 
     const [site] = await tx
-      .select({ id: sites.id })
+      .select({ id: sites.id, haTier: sites.haTier })
       .from(sites)
       .where(and(eq(sites.id, siteId), eq(sites.organizationId, from)))
       .for("update");
     if (!site) throw notFound(`Site '${siteId}' not found in organization '${from}'`);
+
+    if (site.haTier === "active-active") {
+      const msg = "Active-active sites must be downgraded to single before changing organization.";
+      throw conflictError(msg, [
+        { field: "haTier", reason: "active_active_site_cannot_reassign", message: msg },
+      ]);
+    }
+
+    const [bindingCountRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(siteManagedServiceBindings)
+      .where(eq(siteManagedServiceBindings.siteId, siteId));
+    if (Number(bindingCountRow?.count ?? 0) > 0) {
+      const msg = "Site has bound managed services and must be unbound before changing organization.";
+      throw conflictError(msg, [
+        {
+          field: "managedServiceBindings",
+          reason: "site_has_managed_service_bindings",
+          message: msg,
+        },
+      ]);
+    }
 
     await assertSiteMovable(tx, { siteId, toOrganizationId: to });
     // The provenance FK (site, organization) is ON UPDATE NO ACTION: detach the certificates created for this site.
@@ -368,5 +399,64 @@ export async function countSitesUsingWarmFailoverTarget(
     .from(sites)
     .where(eq(sites.warmFailoverTargetId, backupTargetId));
   return Number(row?.count ?? 0);
+}
+
+export interface LatestSucceededS3BackupCopyRow {
+  readonly backupId: string;
+  readonly copyId: string;
+  readonly backupKind: BackupKind;
+  readonly snapshotId: string;
+  readonly backupTargetId: string;
+  readonly backupKeyVersion: number | null;
+  readonly backupKeyOrganizationId: string | null;
+  readonly finishedAt: Date;
+}
+
+/** Finds the newest succeeded S3 backup copy with a snapshot on an enabled, unarchived S3 target for a site. */
+export async function findLatestSucceededS3BackupCopyForSite(
+  dbOrTx: DatabaseExecutor,
+  siteId: string,
+): Promise<LatestSucceededS3BackupCopyRow | null> {
+  const finishedAtExpr = sql<Date>`COALESCE(${siteBackupCopies.finishedAt}, ${siteBackups.finishedAt}, ${siteBackups.startedAt})`;
+  const [row] = await dbOrTx
+    .select({
+      backupId: siteBackups.id,
+      copyId: siteBackupCopies.id,
+      backupKind: siteBackups.kind,
+      snapshotId: siteBackupCopies.snapshotId,
+      backupTargetId: siteBackupCopies.targetId,
+      backupKeyVersion: siteBackupCopies.backupKeyVersion,
+      backupKeyOrganizationId: siteBackupCopies.backupKeyOrganizationId,
+      finishedAt: finishedAtExpr,
+    })
+    .from(siteBackupCopies)
+    .innerJoin(siteBackups, eq(siteBackupCopies.backupId, siteBackups.id))
+    .innerJoin(backupTargets, eq(siteBackupCopies.targetId, backupTargets.id))
+    .where(
+      and(
+        eq(siteBackups.siteId, siteId),
+        eq(siteBackupCopies.status, "succeeded"),
+        isNotNull(siteBackupCopies.snapshotId),
+        eq(backupTargets.kind, "s3"),
+        eq(backupTargets.enabled, true),
+        isNull(backupTargets.archivedAt),
+      ),
+    )
+    .orderBy(sql`${finishedAtExpr} DESC`, desc(siteBackupCopies.id))
+    .limit(1);
+
+  if (!row) {
+    return null;
+  }
+  return {
+    backupId: row.backupId,
+    copyId: row.copyId,
+    backupKind: row.backupKind,
+    snapshotId: row.snapshotId!,
+    backupTargetId: row.backupTargetId,
+    backupKeyVersion: row.backupKeyVersion === null ? null : Number(row.backupKeyVersion),
+    backupKeyOrganizationId: row.backupKeyOrganizationId ?? null,
+    finishedAt: row.finishedAt instanceof Date ? row.finishedAt : new Date(row.finishedAt),
+  };
 }
 

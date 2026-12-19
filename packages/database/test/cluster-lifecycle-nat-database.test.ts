@@ -941,6 +941,7 @@ describe("@hosting-panel/database — Cluster Lifecycle, Fault Domain CRUD, NAT 
       appStackCount: 1,
       activeAllocationCount: 1,
       workloadReplicaCount: 1,
+      siteReplicaCount: 0,
       hasBlockers: true,
     });
 
@@ -978,6 +979,7 @@ describe("@hosting-panel/database — Cluster Lifecycle, Fault Domain CRUD, NAT 
       appStackCount: 0,
       activeAllocationCount: 0,
       workloadReplicaCount: 0,
+      siteReplicaCount: 0,
       hasBlockers: false,
     });
 

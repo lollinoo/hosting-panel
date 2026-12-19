@@ -31,6 +31,7 @@ import {
   nodeEnrollments,
   nodePools,
   platformInstallations,
+  siteReplicas,
   sites,
   workloadReplicas,
 } from "./schema.js";
@@ -198,6 +199,7 @@ export interface HostDeletionBlockers {
   readonly appStackCount: number;
   readonly activeAllocationCount: number;
   readonly workloadReplicaCount: number;
+  readonly siteReplicaCount: number;
   readonly hasBlockers: boolean;
 }
 
@@ -1761,10 +1763,16 @@ export async function checkHostDeletionBlockers(
     .from(workloadReplicas)
     .where(eq(workloadReplicas.hostId, hostId));
 
+  const [siteReplicaCountRow] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(siteReplicas)
+    .where(eq(siteReplicas.hostId, hostId));
+
   const siteCount = Number(siteCountRow?.count ?? 0);
   const appStackCount = Number(appStackCountRow?.count ?? 0);
   const activeAllocationCount = Number(allocationCountRow?.count ?? 0);
   const workloadReplicaCount = Number(replicaCountRow?.count ?? 0);
+  const siteReplicaCount = Number(siteReplicaCountRow?.count ?? 0);
 
   return {
     hostId,
@@ -1773,12 +1781,14 @@ export async function checkHostDeletionBlockers(
     appStackCount,
     activeAllocationCount,
     workloadReplicaCount,
+    siteReplicaCount,
     hasBlockers:
       isControlPlane ||
       siteCount > 0 ||
       appStackCount > 0 ||
       activeAllocationCount > 0 ||
-      workloadReplicaCount > 0,
+      workloadReplicaCount > 0 ||
+      siteReplicaCount > 0,
   };
 }
 
@@ -1787,7 +1797,8 @@ function hasActiveWorkloadBlockers(blockers: HostDeletionBlockers): boolean {
     blockers.siteCount > 0 ||
     blockers.appStackCount > 0 ||
     blockers.activeAllocationCount > 0 ||
-    blockers.workloadReplicaCount > 0
+    blockers.workloadReplicaCount > 0 ||
+    blockers.siteReplicaCount > 0
   );
 }
 
@@ -1800,6 +1811,9 @@ function formatActiveWorkloadParts(blockers: HostDeletionBlockers): string[] {
   }
   if (blockers.workloadReplicaCount > 0) {
     parts.push(`${blockers.workloadReplicaCount} HA workload replica(s)`);
+  }
+  if (blockers.siteReplicaCount > 0) {
+    parts.push(`${blockers.siteReplicaCount} HA site replica(s)`);
   }
   return parts;
 }

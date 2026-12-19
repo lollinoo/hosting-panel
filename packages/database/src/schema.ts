@@ -61,6 +61,7 @@ import type {
   HostStatus,
   HostingMode,
   ManagedServiceKind,
+  ManagedServiceMode,
   ManagedServiceStatus,
   NodeEnrollmentStatus,
   NodeNetworkExposure,
@@ -2053,6 +2054,7 @@ export const managedServices = pgTable(
       .references(() => clusters.id, { onDelete: "cascade" }),
     nodePoolId: text("node_pool_id").references(() => nodePools.id, { onDelete: "set null" }),
     kind: text("kind").$type<ManagedServiceKind>().notNull(),
+    mode: text("mode").$type<ManagedServiceMode>().notNull().default("managed"),
     name: text("name").notNull(),
     haTier: text("ha_tier").$type<HaTier>().notNull().default("warm-failover"),
     status: text("status").$type<ManagedServiceStatus>().notNull().default("ready"),
@@ -2089,6 +2091,60 @@ export const workloadManagedServiceBindings = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique("uq_workload_managed_service_bindings_stack_svc").on(t.stackId, t.managedServiceId)],
+);
+
+export const siteManagedServiceBindings = pgTable(
+  "site_managed_service_bindings",
+  {
+    id: text("id").primaryKey(),
+    siteId: text("site_id")
+      .notNull()
+      .references(() => sites.id, { onDelete: "cascade" }),
+    managedServiceId: text("managed_service_id")
+      .notNull()
+      .references(() => managedServices.id, { onDelete: "restrict" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    envPrefix: text("env_prefix").notNull(),
+    credentialVersion: integer("credential_version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_site_managed_service_bindings_site_service").on(t.siteId, t.managedServiceId),
+    index("idx_site_managed_service_bindings_site").on(t.siteId),
+    index("idx_site_managed_service_bindings_service").on(t.managedServiceId),
+  ],
+);
+
+export const siteReplicas = pgTable(
+  "site_replicas",
+  {
+    id: text("id").primaryKey(),
+    siteId: text("site_id")
+      .notNull()
+      .references(() => sites.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    hostId: text("host_id")
+      .notNull()
+      .references(() => hosts.id, { onDelete: "restrict" }),
+    replicaIndex: integer("replica_index").notNull(),
+    role: text("role").$type<WorkloadReplicaRole>().notNull().default("active"),
+    status: text("status").$type<WorkloadReplicaStatus>().notNull().default("provisioning"),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    wireguardIp: text("wireguard_ip"),
+    publishedPort: integer("published_port"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_site_replicas_site_index").on(t.siteId, t.replicaIndex),
+    unique("uq_site_replicas_site_host").on(t.siteId, t.hostId),
+    index("idx_site_replicas_host_status").on(t.hostId, t.status),
+    index("idx_site_replicas_site").on(t.siteId),
+  ],
 );
 
 export const nodeObserverReports = pgTable(
