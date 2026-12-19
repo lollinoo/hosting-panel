@@ -100,6 +100,7 @@ export const APP_STACK_BACKUP_ACTION_WINDOW_MS = 3_600_000;
  * first by a request that is not the night's (ADR-0038 K12).
  */
 export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
+export const FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX = "failover-restore:";
 export const HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX = "host-drain:";
 export const WARM_SYNC_IDEMPOTENCY_KEY_PREFIX = "warm-sync:";
 
@@ -112,6 +113,7 @@ export const WARM_SYNC_IDEMPOTENCY_KEY_PREFIX = "warm-sync:";
  *
  * - `app-backup:<application>:<day>`: the night's backup of an application.
  * - `app-prune:<application>:<day>`: the night's clean-up of an application's old backups.
+ * - `failover-restore:`: an automatic failover restore of a site after quorum confirms a node offline.
  * - `host-drain:<operation>:<site>`: a site move started while draining a host.
  * - `panel-backup:<day>`: the night's copy of the panel itself.
  * - `resume:<operation>`: the start of an application after the backup or restore that stopped it.
@@ -124,6 +126,7 @@ export const WARM_SYNC_IDEMPOTENCY_KEY_PREFIX = "warm-sync:";
 export const RESERVED_IDEMPOTENCY_KEY_PREFIXES: readonly string[] = [
   APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
   "app-prune:",
+  FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX,
   HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
   "panel-backup:",
   "resume:",

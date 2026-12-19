@@ -2,11 +2,20 @@ import { describe, expect, it } from "vitest";
 import {
   DeployServiceIpcRequestSchema,
   ExecutorHealthResponseSchema,
+  FENCING_LEASE_STATUSES,
+  FencingLeaseListIpcResultSchema,
+  FencingLeaseRecordIpcDtoSchema,
+  FencingLeaseRegisterIpcRequestSchema,
+  FencingLeaseReleaseIpcResultSchema,
+  FencingLeaseRenewIpcRequestSchema,
+  FencingLeaseRenewIpcResultSchema,
   ObservedServiceStateWireSchema,
   Phase1DisabledDockerExecutor,
+  SELF_FENCING_REASONS,
   ServiceInstanceActionIpcRequestSchema,
   createApprovedServiceSpec,
   type BackupsRequest,
+  type DockerExecutorPort,
   type SiteDatabasesRequest,
 } from "../src/index.js";
 
@@ -437,5 +446,88 @@ describe("Phase1DisabledDockerExecutor siteDatabases", () => {
     for (const req of requests) {
       await expect(executor.backups(req)).rejects.toMatchObject({ code: "NOT_SUPPORTED" });
     }
+  });
+});
+
+describe("fencing lease IPC schemas and optional DockerExecutorPort methods", () => {
+  it("validates register, renew, record, release, and list schemas with self-fencing bounds", async () => {
+    expect(FENCING_LEASE_STATUSES).toEqual(["active", "fencing", "fenced"]);
+    expect(SELF_FENCING_REASONS).toEqual(["lease_expired", "superseded_epoch"]);
+
+    const registerReq = FencingLeaseRegisterIpcRequestSchema.parse({
+      workloadId: "site_1",
+      replicaId: "rep_1",
+      containerNames: ["hp_site_1_web"],
+      fencingEpoch: 2,
+      leaseTtlMs: 30_000,
+    });
+    expect(registerReq.fencingEpoch).toBe(2);
+
+    // Reject out-of-bounds TTL, epoch, container names, and control chars
+    expect(
+      FencingLeaseRegisterIpcRequestSchema.safeParse({ ...registerReq, leaseTtlMs: 999 }).success,
+    ).toBe(false);
+    expect(
+      FencingLeaseRegisterIpcRequestSchema.safeParse({ ...registerReq, leaseTtlMs: 300_001 }).success,
+    ).toBe(false);
+    expect(
+      FencingLeaseRegisterIpcRequestSchema.safeParse({ ...registerReq, fencingEpoch: 0 }).success,
+    ).toBe(false);
+    expect(
+      FencingLeaseRegisterIpcRequestSchema.safeParse({ ...registerReq, containerNames: [] }).success,
+    ).toBe(false);
+    expect(
+      FencingLeaseRegisterIpcRequestSchema.safeParse({
+        ...registerReq,
+        containerNames: Array.from({ length: 33 }, (_, i) => `c_${String(i)}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      FencingLeaseRegisterIpcRequestSchema.safeParse({
+        ...registerReq,
+        workloadId: "bad\nid",
+      }).success,
+    ).toBe(false);
+
+    const renewReq = FencingLeaseRenewIpcRequestSchema.parse({
+      workloadId: "site_1",
+      fencingEpoch: 2,
+      leaseTtlMs: 15_000,
+    });
+    const record = FencingLeaseRecordIpcDtoSchema.parse({
+      workloadId: registerReq.workloadId,
+      replicaId: registerReq.replicaId,
+      containerNames: registerReq.containerNames,
+      fencingEpoch: registerReq.fencingEpoch,
+      leaseExpiresAtMs: 1_700_000_030_000,
+      status: "active",
+    });
+    const renewed = FencingLeaseRenewIpcResultSchema.parse({
+      fenced: false,
+      leaseExpiresAtMs: 1_700_000_045_000,
+    });
+    const fenced = FencingLeaseRenewIpcResultSchema.parse({
+      fenced: true,
+      reason: "superseded_epoch",
+    });
+    expect(renewed.fenced).toBe(false);
+    expect(fenced.fenced).toBe(true);
+    expect(FencingLeaseReleaseIpcResultSchema.parse({ released: true })).toEqual({
+      released: true,
+    });
+    expect(FencingLeaseListIpcResultSchema.parse({ leases: [record] })).toEqual({
+      leases: [record],
+    });
+
+    const mockPort: Partial<DockerExecutorPort> = {
+      registerFencingLease: async () => record,
+      renewFencingLease: async () => renewed,
+      releaseFencingLease: async () => ({ released: true }),
+      listFencingLeases: async () => ({ leases: [record] }),
+    };
+    await expect(mockPort.registerFencingLease?.(registerReq)).resolves.toEqual(record);
+    await expect(mockPort.renewFencingLease?.(renewReq)).resolves.toEqual(renewed);
+    await expect(mockPort.releaseFencingLease?.("site_1")).resolves.toEqual({ released: true });
+    await expect(mockPort.listFencingLeases?.()).resolves.toEqual({ leases: [record] });
   });
 });

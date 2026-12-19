@@ -13,7 +13,7 @@ import { scheduleWorkloadReplicas, type SchedulerCandidateNode } from "./schedul
 export const DEFAULT_QUORUM_GRACE_WINDOW_MS = 35_000;
 export const DEFAULT_QUORUM_MIN_FAULT_DOMAINS = 2;
 export const RECENT_OBSERVER_REPORT_WINDOW_MS = 60_000;
-export const ANTI_FLAPPING_HEALTHY_WINDOW_MS = 10_000;
+export const ANTI_FLAPPING_HEALTHY_WINDOW_MS = 25_000;
 
 export interface EvaluateHaTierPolicyInput {
   readonly haTier: HaTier;
@@ -314,10 +314,14 @@ export interface EvaluateSiteWarmFailoverPolicyInput {
   readonly backupTargetFaultDomainId: string | null | undefined;
   readonly primaryHostFaultDomainId: string | null | undefined;
   readonly healthyWorkerNodeCount: number;
+  readonly boundExternalServiceKinds?: readonly ManagedServiceKind[];
+  readonly distinctWorkerFaultDomainCount?: number;
 }
 
 export type SiteWarmFailoverPolicyReason =
   | "active_active_requires_external_services"
+  | "active_active_insufficient_healthy_nodes"
+  | "active_active_insufficient_fault_domains"
   | "invalid_warm_failover_interval"
   | "warm_failover_s3_target_required"
   | "warm_failover_same_fault_domain"
@@ -344,13 +348,43 @@ export function evaluateSiteWarmFailoverPolicy(
   }
 
   if (input.haTier === "active-active") {
-    return {
-      allowed: false,
-      errorCode: "VALIDATION_ERROR",
-      reason: "active_active_requires_external_services",
-      message:
-        "HA tier 'active-active' is not supported for stateful sites without externalized database, object storage, and session services",
-    };
+    const boundKinds = new Set<ManagedServiceKind>(input.boundExternalServiceKinds ?? []);
+    const hasExternalDb = boundKinds.has("mariadb-ha") || boundKinds.has("postgres-ha");
+    const hasExternalS3 = boundKinds.has("s3-ha");
+    if (!hasExternalDb || !hasExternalS3) {
+      return {
+        allowed: false,
+        errorCode: "VALIDATION_ERROR",
+        reason: "active_active_requires_external_services",
+        message:
+          "Active-active sites require bound external database (MariaDB/PostgreSQL) and external S3 storage services.",
+      };
+    }
+
+    if (!Number.isInteger(input.healthyWorkerNodeCount) || input.healthyWorkerNodeCount < 2) {
+      return {
+        allowed: false,
+        errorCode: "HOST_POLICY_DENIED",
+        reason: "active_active_insufficient_healthy_nodes",
+        message: "Active-active sites require at least 2 healthy worker nodes.",
+      };
+    }
+
+    if (
+      input.distinctWorkerFaultDomainCount !== undefined &&
+      (!Number.isInteger(input.distinctWorkerFaultDomainCount) ||
+        input.distinctWorkerFaultDomainCount < 2)
+    ) {
+      return {
+        allowed: false,
+        errorCode: "HOST_POLICY_DENIED",
+        reason: "active_active_insufficient_fault_domains",
+        message:
+          "Active-active sites require healthy worker servers in at least 2 distinct fault domains.",
+      };
+    }
+
+    return { allowed: true };
   }
 
   if (

@@ -38,9 +38,15 @@ describe("@hosting-panel/contracts — site HA, move, drain & warm failover", ()
     expect(HostStatusSchema.parse("draining")).toBe("draining");
     expect(BACKUP_KINDS).toEqual(["nightly", "manual", "pre_update", "warm_sync"]);
     expect(HEAVY_BACKUP_OPERATION_KINDS).toContain("site.move");
+    expect(HEAVY_BACKUP_OPERATION_KINDS).toContain("site.failover_restore");
     expect(OPERATION_KINDS.indexOf("host.drain")).toBe(OPERATION_KINDS.indexOf("host.job") + 1);
     expect(OPERATION_KINDS.indexOf("site.move")).toBe(OPERATION_KINDS.indexOf("site.tls.apply") + 1);
-    expect(OPERATION_KINDS.indexOf("site.move")).toBeLessThan(OPERATION_KINDS.indexOf("stack.deploy"));
+    expect(OPERATION_KINDS.indexOf("site.failover_restore")).toBe(
+      OPERATION_KINDS.indexOf("site.move") + 1,
+    );
+    expect(OPERATION_KINDS.indexOf("site.failover_restore")).toBeLessThan(
+      OPERATION_KINDS.indexOf("stack.deploy"),
+    );
   });
 
   it("validates WARM_FAILOVER_INTERVAL_MINUTES strictly", () => {
@@ -179,6 +185,65 @@ describe("@hosting-panel/contracts — site HA, move, drain & warm failover", ()
       SiteAvailabilityDtoSchema.safeParse({ ...availability, warmFailoverIntervalMinutes: 10 })
         .success,
     ).toBe(false);
+
+    const activeActiveAvailability = {
+      ...availability,
+      haTier: "active-active" as const,
+      bindings: [
+        {
+          id: "smb_1",
+          siteId: "site_1",
+          managedServiceId: "msv_1",
+          managedServiceName: "ext-db",
+          managedServiceKind: "mariadb-ha" as const,
+          managedServiceMode: "external" as const,
+          organizationId: "org_1",
+          envPrefix: "WP_EXTERNAL_DB",
+          credentialVersion: 1,
+          createdAt: SAMPLE_TIMESTAMP,
+        },
+      ],
+      replicas: [
+        {
+          id: "srep_1",
+          siteId: "site_1",
+          organizationId: "org_1",
+          hostId: "hst_worker_1",
+          replicaIndex: 0,
+          role: "active" as const,
+          status: "running" as const,
+          fencingEpoch: 2,
+          wireguardIp: "10.200.0.10",
+          publishedPort: 18001,
+          createdAt: SAMPLE_TIMESTAMP,
+          updatedAt: SAMPLE_TIMESTAMP,
+        },
+      ],
+      eligibleExternalServices: [
+        {
+          id: "msv_1",
+          organizationId: "org_1",
+          clusterId: "cluster_1",
+          nodePoolId: null,
+          kind: "mariadb-ha" as const,
+          mode: "external" as const,
+          externalConfig: { databaseName: "wp_prod", tlsRequired: true },
+          name: "ext-db",
+          haTier: "active-active" as const,
+          status: "ready" as const,
+          endpointHost: "db.example.test",
+          endpointPort: 3306,
+          fencingEpoch: 1,
+          credentialVersion: 1,
+          createdAt: SAMPLE_TIMESTAMP,
+          updatedAt: SAMPLE_TIMESTAMP,
+        },
+      ],
+    };
+    expect(SiteAvailabilityDtoSchema.parse(activeActiveAvailability)).toEqual(
+      activeActiveAvailability,
+    );
+    expect(findForbiddenPublicDtoKeys(activeActiveAvailability)).toEqual([]);
   });
 
   it("validates strict input schemas and accepted response DTOs", () => {
@@ -199,7 +264,10 @@ describe("@hosting-panel/contracts — site HA, move, drain & warm failover", ()
       haTier: "single",
     });
     expect(
-      ConfigureSiteAvailabilityInputSchema.safeParse({ haTier: "active-active" }).success,
+      ConfigureSiteAvailabilityInputSchema.parse({ haTier: "active-active" }),
+    ).toEqual({ haTier: "active-active" });
+    expect(
+      ConfigureSiteAvailabilityInputSchema.safeParse({ haTier: "invalid-tier" }).success,
     ).toBe(false);
     expect(
       ConfigureSiteAvailabilityInputSchema.safeParse({ haTier: "single", extra: true }).success,

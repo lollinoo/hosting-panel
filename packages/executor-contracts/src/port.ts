@@ -7,6 +7,12 @@ import type {
   EdgeRouteRemoveIpcResult,
   EdgeRouteUpsertIpcRequest,
   EdgeRouteUpsertIpcResult,
+  FencingLeaseListIpcResult,
+  FencingLeaseRecordIpcDto,
+  FencingLeaseRegisterIpcRequest,
+  FencingLeaseReleaseIpcResult,
+  FencingLeaseRenewIpcRequest,
+  FencingLeaseRenewIpcResult,
   IngressEnsureIpcResult,
   OperationStatus,
   PanelContainer,
@@ -120,6 +126,10 @@ export interface DockerExecutorPort {
   applyEdgeRoute?(req: EdgeRouteUpsertIpcRequest): Promise<EdgeRouteUpsertIpcResult>;
   removeEdgeRoute?(routeKey: string): Promise<EdgeRouteRemoveIpcResult>;
   listEdgeRoutes?(): Promise<EdgeRouteListIpcResult>;
+  registerFencingLease?(req: FencingLeaseRegisterIpcRequest): Promise<FencingLeaseRecordIpcDto>;
+  renewFencingLease?(req: FencingLeaseRenewIpcRequest): Promise<FencingLeaseRenewIpcResult>;
+  releaseFencingLease?(workloadId: string): Promise<FencingLeaseReleaseIpcResult>;
+  listFencingLeases?(): Promise<FencingLeaseListIpcResult>;
 }
 
 export type TerminalExecutorEndReason = "closed" | "shell_exited" | "idle" | "time_limit" | "container_gone";

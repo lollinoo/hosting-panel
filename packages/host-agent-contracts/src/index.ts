@@ -12,6 +12,8 @@ export {
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
   WireguardPeerSpecWireSchema,
+  WireguardPeerStatusSchema,
+  WireguardPeersProbeResultSchema,
   WireguardReconcileIpcRequestSchema,
   WireguardReconcileIpcResultSchema,
   type HostAgentHealthResponse,
@@ -19,4 +21,6 @@ export {
   type HostSecurityIpcRequest,
   type HostTelemetryWire,
   type SharedReadinessReportWire,
+  type WireguardPeerStatus,
+  type WireguardPeersProbeResult,
 } from "@hosting-panel/contracts";

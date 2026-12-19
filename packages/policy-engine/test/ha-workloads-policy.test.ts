@@ -390,7 +390,7 @@ describe("@hosting-panel/policy-engine — Quorum Node Failure & Anti-Flapping (
     expect(res.graceWindowElapsed).toBe(true);
   });
 
-  it("rejects failover via anti-flapping if any observer in a distinct fault domain reported healthy within 10s", () => {
+  it("rejects failover via anti-flapping if any observer in a distinct fault domain reported healthy within 25s", () => {
     const blockedByRecentHealthy = evaluateQuorumNodeFailure({
       targetHostId: "hst_target",
       nowMs: NOW,
@@ -416,15 +416,16 @@ describe("@hosting-panel/policy-engine — Quorum Node Failure & Anti-Flapping (
           observerHostId: "hst_obs_3",
           observerFaultDomainId: "fd_3",
           observedStatus: "healthy",
-          firstObservedAtMs: NOW - 15_000,
-          lastObservedAtMs: NOW - 9_000, // within 10s
+          firstObservedAtMs: NOW - 30_000,
+          lastObservedAtMs: NOW - 24_000, // within 25s
         },
       ],
     });
     expect(blockedByRecentHealthy.confirmedOffline).toBe(false);
     expect(blockedByRecentHealthy.reason).toMatch(/anti-flapping/i);
+    expect(blockedByRecentHealthy.reason).toContain("25s");
 
-    // An old healthy report (> 10s ago) does NOT block failover
+    // An old healthy report (> 25s ago) does NOT block failover
     const allowedAfterHealthyAgedOut = evaluateQuorumNodeFailure({
       targetHostId: "hst_target",
       nowMs: NOW,
@@ -451,7 +452,7 @@ describe("@hosting-panel/policy-engine — Quorum Node Failure & Anti-Flapping (
           observerFaultDomainId: "fd_3",
           observedStatus: "healthy",
           firstObservedAtMs: NOW - 50_000,
-          lastObservedAtMs: NOW - 15_000, // > 10s ago
+          lastObservedAtMs: NOW - 26_000, // > 25s ago
         },
       ],
     });
@@ -522,16 +523,83 @@ describe("@hosting-panel/policy-engine — Site Warm-Failover Policy", () => {
     ).toEqual({ allowed: true });
   });
 
-  it("rejects active-active tier for stateful sites", () => {
-    const res = evaluateSiteWarmFailoverPolicy({
-      ...validInput,
-      haTier: "active-active",
-    });
-    expect(res.allowed).toBe(false);
-    if (!res.allowed) {
-      expect(res.errorCode).toBe("VALIDATION_ERROR");
-      expect(res.reason).toBe("active_active_requires_external_services");
-      expect(res.message.length).toBeGreaterThan(0);
+  it("rejects active-active tier without bound external DB and S3 services", () => {
+    for (const boundExternalServiceKinds of [
+      undefined,
+      [],
+      ["mariadb-ha" as const],
+      ["postgres-ha" as const],
+      ["s3-ha" as const],
+      ["valkey-ha" as const],
+      ["mariadb-ha" as const, "valkey-ha" as const],
+    ]) {
+      const res = evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        haTier: "active-active",
+        boundExternalServiceKinds,
+      });
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.errorCode).toBe("VALIDATION_ERROR");
+        expect(res.reason).toBe("active_active_requires_external_services");
+        expect(res.message.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("allows active-active tier with external DB + S3 and healthy multi-node/multi-FD placement", () => {
+    for (const dbKind of ["mariadb-ha", "postgres-ha"] as const) {
+      expect(
+        evaluateSiteWarmFailoverPolicy({
+          ...validInput,
+          haTier: "active-active",
+          boundExternalServiceKinds: [dbKind, "s3-ha"],
+          healthyWorkerNodeCount: 2,
+          distinctWorkerFaultDomainCount: 2,
+        }),
+      ).toEqual({ allowed: true });
+
+      // Backward-compatible when distinctWorkerFaultDomainCount is omitted
+      expect(
+        evaluateSiteWarmFailoverPolicy({
+          ...validInput,
+          haTier: "active-active",
+          boundExternalServiceKinds: [dbKind, "s3-ha"],
+          healthyWorkerNodeCount: 3,
+        }),
+      ).toEqual({ allowed: true });
+    }
+  });
+
+  it("rejects active-active tier with fewer than 2 healthy workers or fault domains", () => {
+    for (const count of [0, 1, 1.5, Number.NaN]) {
+      const res = evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        haTier: "active-active",
+        boundExternalServiceKinds: ["mariadb-ha", "s3-ha"],
+        healthyWorkerNodeCount: count,
+        distinctWorkerFaultDomainCount: 2,
+      });
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.errorCode).toBe("HOST_POLICY_DENIED");
+        expect(res.reason).toBe("active_active_insufficient_healthy_nodes");
+      }
+    }
+
+    for (const fdCount of [0, 1, 1.5, Number.NaN]) {
+      const res = evaluateSiteWarmFailoverPolicy({
+        ...validInput,
+        haTier: "active-active",
+        boundExternalServiceKinds: ["postgres-ha", "s3-ha"],
+        healthyWorkerNodeCount: 2,
+        distinctWorkerFaultDomainCount: fdCount,
+      });
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.errorCode).toBe("HOST_POLICY_DENIED");
+        expect(res.reason).toBe("active_active_insufficient_fault_domains");
+      }
     }
   });
 

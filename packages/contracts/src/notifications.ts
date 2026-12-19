@@ -24,6 +24,7 @@ export type NotificationGroup = (typeof NOTIFICATION_GROUPS)[number];
 /** The group of every alert kind: a new alert kind does not compile until it has one. */
 export const NOTIFICATION_GROUP_OF: Readonly<Record<AlertKind, NotificationGroup>> = {
   component_down: "availability", site_container_down: "availability", app_stack_down: "availability",
+  node_failover_triggered: "availability",
   backup_failed: "backups", backup_partial: "backups", panel_backup_failed: "backups", backup_storage_test_failed: "backups",
   backup_target_space_low: "backups", backup_site_without_target: "backups", panel_backup_without_target: "backups",
   restore_undo_incomplete: "backups", restore_stuck: "backups", app_backup_failed: "backups",
@@ -163,6 +164,8 @@ export function notificationEventFromAlert(alert: AdminAlertDto, id: string, sta
     case "operation_unknown":
     case "operation_stuck":
       return { ...head, site: site(alert.details.siteName), operation: alert.details.kind };
+    case "node_failover_triggered":
+      return { ...head, host: host(alert.details.host), name: cleanNotificationText(alert.details.name) };
   }
 }
 

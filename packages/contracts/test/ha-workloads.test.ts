@@ -1,19 +1,27 @@
 import { describe, expect, it } from "vitest";
 import {
   BindManagedServiceRequestSchema,
+  BindSiteManagedServiceRequestSchema,
   ConfigureWorkloadHaRequestSchema,
   CreateManagedServiceRequestSchema,
+  ExternalManagedServiceInputSchema,
   HA_TIERS,
   HaTierSchema,
   MANAGED_SERVICE_KINDS,
+  MANAGED_SERVICE_MODES,
   MANAGED_SERVICE_STATUSES,
   ManagedServiceDtoSchema,
+  ManagedServiceExternalConfigSchema,
   ManagedServiceKindSchema,
+  ManagedServiceModeSchema,
   ManagedServiceStatusSchema,
   NodeFailoverDecisionDtoSchema,
   OBSERVER_HOST_STATUSES,
   ObserverHostStatusSchema,
   RecordObserverReportRequestSchema,
+  RotateManagedServiceCredentialsRequestSchema,
+  SiteManagedServiceBindingDtoSchema,
+  SiteReplicaDtoSchema,
   TenantBackupKeyMetadataDtoSchema,
   TenantComposeImportRequestSchema,
   WORKLOAD_REPLICA_ROLES,
@@ -31,6 +39,7 @@ describe("@hosting-panel/contracts — HA Tiers, Managed Services & Quorum Failo
   it("exports canonical enums and Zod schemas", () => {
     expect(HA_TIERS).toEqual(["single", "warm-failover", "active-active"]);
     expect(MANAGED_SERVICE_KINDS).toEqual(["postgres-ha", "mariadb-ha", "s3-ha", "valkey-ha"]);
+    expect(MANAGED_SERVICE_MODES).toEqual(["managed", "external"]);
     expect(MANAGED_SERVICE_STATUSES).toEqual(["provisioning", "ready", "degraded", "stopped"]);
     expect(WORKLOAD_REPLICA_ROLES).toEqual(["primary", "active", "standby"]);
     expect(WORKLOAD_REPLICA_STATUSES).toEqual(["provisioning", "running", "degraded", "fenced", "stopped"]);
@@ -38,6 +47,7 @@ describe("@hosting-panel/contracts — HA Tiers, Managed Services & Quorum Failo
 
     for (const v of HA_TIERS) expect(HaTierSchema.parse(v)).toBe(v);
     for (const v of MANAGED_SERVICE_KINDS) expect(ManagedServiceKindSchema.parse(v)).toBe(v);
+    for (const v of MANAGED_SERVICE_MODES) expect(ManagedServiceModeSchema.parse(v)).toBe(v);
     for (const v of MANAGED_SERVICE_STATUSES) expect(ManagedServiceStatusSchema.parse(v)).toBe(v);
     for (const v of WORKLOAD_REPLICA_ROLES) expect(WorkloadReplicaRoleSchema.parse(v)).toBe(v);
     for (const v of WORKLOAD_REPLICA_STATUSES) expect(WorkloadReplicaStatusSchema.parse(v)).toBe(v);
@@ -62,8 +72,20 @@ describe("@hosting-panel/contracts — HA Tiers, Managed Services & Quorum Failo
       updatedAt: SAMPLE_TS,
     };
 
-    expect(ManagedServiceDtoSchema.parse(dto)).toEqual(dto);
-    expect(findForbiddenPublicDtoKeys(dto)).toEqual([]);
+    expect(ManagedServiceDtoSchema.parse(dto)).toEqual({ ...dto, mode: "managed" });
+    expect(findForbiddenPublicDtoKeys({ ...dto, mode: "managed" })).toEqual([]);
+
+    const externalDto = {
+      ...dto,
+      mode: "external" as const,
+      externalConfig: {
+        databaseName: "app_prod",
+        tlsRequired: true,
+      },
+    };
+    expect(ManagedServiceDtoSchema.parse(externalDto)).toEqual(externalDto);
+    expect(findForbiddenPublicDtoKeys(externalDto)).toEqual([]);
+    expect(ManagedServiceExternalConfigSchema.safeParse({ databaseName: "app", password: "nope" }).success).toBe(false);
 
     expect(
       ManagedServiceDtoSchema.safeParse({ ...dto, nodePoolId: null }).success,
@@ -95,6 +117,7 @@ describe("@hosting-panel/contracts — HA Tiers, Managed Services & Quorum Failo
     expect(defaulted).toEqual({
       clusterId: "cluster_default",
       kind: "valkey-ha",
+      mode: "managed",
       name: "cache-01",
       haTier: "warm-failover",
     });
@@ -303,5 +326,255 @@ describe("@hosting-panel/contracts — HA Tiers, Managed Services & Quorum Failo
     };
     expect(NodeFailoverDecisionDtoSchema.parse(decision)).toEqual(decision);
     expect(findForbiddenPublicDtoKeys(decision)).toEqual([]);
+
+    const extendedDecision = {
+      ...decision,
+      queuedSiteFailovers: [
+        { siteId: "site_1", targetHostId: "hst_2", operationId: "op_fail_1" },
+      ],
+      degradedSiteIds: ["site_2"],
+    };
+    expect(NodeFailoverDecisionDtoSchema.parse(extendedDecision)).toEqual(extendedDecision);
+  });
+
+  it("validates external managed service inputs, credential rotation, site bindings, and site replicas", () => {
+    // Reject external block when mode is managed
+    expect(
+      CreateManagedServiceRequestSchema.safeParse({
+        clusterId: "cluster_default",
+        kind: "mariadb-ha",
+        name: "ext-db",
+        mode: "managed",
+        external: {
+          endpointHost: "db.example.test",
+          endpointPort: 3306,
+          databaseName: "wp_prod",
+          username: "wp_user",
+          password: "secret",
+        },
+      }).success,
+    ).toBe(false);
+
+    // Reject mode external without external block
+    expect(
+      CreateManagedServiceRequestSchema.safeParse({
+        clusterId: "cluster_default",
+        kind: "mariadb-ha",
+        name: "ext-db",
+        mode: "external",
+      }).success,
+    ).toBe(false);
+
+    // External mariadb-ha / postgres-ha require databaseName, username, password
+    for (const kind of ["mariadb-ha", "postgres-ha"] as const) {
+      expect(
+        CreateManagedServiceRequestSchema.safeParse({
+          clusterId: "cluster_default",
+          kind,
+          name: "ext-db",
+          mode: "external",
+          external: {
+            endpointHost: "db.example.test",
+            endpointPort: kind === "mariadb-ha" ? 3306 : 5432,
+            databaseName: "app_db",
+            username: "app_user",
+            password: "pw",
+            tlsRequired: true,
+          },
+        }).success,
+      ).toBe(true);
+
+      for (const missing of ["databaseName", "username", "password"] as const) {
+        const ext = {
+          endpointHost: "db.example.test",
+          endpointPort: 3306,
+          databaseName: "app_db",
+          username: "app_user",
+          password: "pw",
+        };
+        delete ext[missing];
+        expect(
+          CreateManagedServiceRequestSchema.safeParse({
+            clusterId: "cluster_default",
+            kind,
+            name: "ext-db",
+            mode: "external",
+            external: ext,
+          }).success,
+          `${kind} missing ${missing}`,
+        ).toBe(false);
+      }
+    }
+
+    // External s3-ha requires bucket, accessKeyId, secretKey
+    expect(
+      CreateManagedServiceRequestSchema.safeParse({
+        clusterId: "cluster_default",
+        kind: "s3-ha",
+        name: "ext-s3",
+        mode: "external",
+        external: {
+          endpointHost: "s3.example.test",
+          endpointPort: 443,
+          bucket: "media",
+          region: "eu-central-1",
+          endpointUrl: "https://s3.example.test",
+          forcePathStyle: true,
+          accessKeyId: "AKIA123",
+          secretKey: "sec",
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      CreateManagedServiceRequestSchema.safeParse({
+        clusterId: "cluster_default",
+        kind: "s3-ha",
+        name: "ext-s3",
+        mode: "external",
+        external: {
+          endpointHost: "s3.example.test",
+          endpointPort: 443,
+          bucket: "media",
+        },
+      }).success,
+    ).toBe(false);
+
+    // External valkey-ha requires password
+    expect(
+      CreateManagedServiceRequestSchema.safeParse({
+        clusterId: "cluster_default",
+        kind: "valkey-ha",
+        name: "ext-cache",
+        mode: "external",
+        external: {
+          endpointHost: "cache.example.test",
+          endpointPort: 6379,
+          password: "pw",
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      CreateManagedServiceRequestSchema.safeParse({
+        clusterId: "cluster_default",
+        kind: "valkey-ha",
+        name: "ext-cache",
+        mode: "external",
+        external: {
+          endpointHost: "cache.example.test",
+          endpointPort: 6379,
+        },
+      }).success,
+    ).toBe(false);
+
+    // Reject whitespace, control characters, and >253-char hostnames in endpointHost
+    for (const badHost of ["db host.test", "db\nhost.test", "db\u0000host.test", "a".repeat(254)]) {
+      expect(
+        ExternalManagedServiceInputSchema.safeParse({
+          endpointHost: badHost,
+          endpointPort: 3306,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      ExternalManagedServiceInputSchema.safeParse({
+        endpointHost: "a".repeat(253),
+        endpointPort: 3306,
+      }).success,
+    ).toBe(true);
+
+    // Reject non-http(s) endpointUrl schemes in both input and external config DTO schemas
+    for (const badUrl of ["file:///etc/passwd", "ftp://s3.example.test/bucket"]) {
+      expect(
+        ExternalManagedServiceInputSchema.safeParse({
+          endpointHost: "s3.example.test",
+          endpointPort: 443,
+          endpointUrl: badUrl,
+        }).success,
+      ).toBe(false);
+      expect(
+        ManagedServiceExternalConfigSchema.safeParse({
+          endpointUrl: badUrl,
+        }).success,
+      ).toBe(false);
+    }
+    for (const goodUrl of ["http://s3.example.test:9000", "https://s3.example.test"]) {
+      expect(
+        ExternalManagedServiceInputSchema.safeParse({
+          endpointHost: "s3.example.test",
+          endpointPort: 443,
+          endpointUrl: goodUrl,
+        }).success,
+      ).toBe(true);
+      expect(
+        ManagedServiceExternalConfigSchema.safeParse({
+          endpointUrl: goodUrl,
+        }).success,
+      ).toBe(true);
+    }
+
+    // RotateManagedServiceCredentialsRequestSchema
+    expect(
+      RotateManagedServiceCredentialsRequestSchema.parse({ username: "u2", password: "p2" }),
+    ).toEqual({ username: "u2", password: "p2" });
+    expect(
+      RotateManagedServiceCredentialsRequestSchema.safeParse({ extra: "nope" }).success,
+    ).toBe(false);
+
+    // SiteManagedServiceBindingDtoSchema and BindSiteManagedServiceRequestSchema
+    expect(BindSiteManagedServiceRequestSchema.parse({ managedServiceId: "msv_1" })).toEqual({
+      managedServiceId: "msv_1",
+    });
+    expect(
+      BindSiteManagedServiceRequestSchema.parse({
+        managedServiceId: "msv_1",
+        envPrefix: "WP_EXTERNAL_DB",
+      }),
+    ).toEqual({ managedServiceId: "msv_1", envPrefix: "WP_EXTERNAL_DB" });
+    expect(
+      BindSiteManagedServiceRequestSchema.safeParse({
+        managedServiceId: "msv_1",
+        envPrefix: "wp_bad",
+      }).success,
+    ).toBe(false);
+
+    const siteBinding = {
+      id: "smb_1",
+      siteId: "site_1",
+      managedServiceId: "msv_1",
+      managedServiceName: "ext-mariadb",
+      managedServiceKind: "mariadb-ha" as const,
+      managedServiceMode: "external" as const,
+      organizationId: "org_1",
+      envPrefix: "WP_EXTERNAL_DB",
+      credentialVersion: 2,
+      createdAt: SAMPLE_TS,
+    };
+    expect(SiteManagedServiceBindingDtoSchema.parse(siteBinding)).toEqual(siteBinding);
+    expect(findForbiddenPublicDtoKeys(siteBinding)).toEqual([]);
+    expect(
+      SiteManagedServiceBindingDtoSchema.safeParse({ ...siteBinding, password: "leak" }).success,
+    ).toBe(false);
+
+    // SiteReplicaDtoSchema
+    const siteReplica = {
+      id: "srep_1",
+      siteId: "site_1",
+      organizationId: "org_1",
+      hostId: "hst_1",
+      hostname: "worker-1.internal",
+      faultDomainId: "fd_a",
+      faultDomainName: "AZ-A",
+      replicaIndex: 0,
+      role: "active" as const,
+      status: "running" as const,
+      fencingEpoch: 2,
+      wireguardIp: "10.200.0.10",
+      publishedPort: 18001,
+      createdAt: SAMPLE_TS,
+      updatedAt: SAMPLE_TS,
+    };
+    expect(SiteReplicaDtoSchema.parse(siteReplica)).toEqual(siteReplica);
+    expect(findForbiddenPublicDtoKeys(siteReplica)).toEqual([]);
+    expect(SiteReplicaDtoSchema.safeParse({ ...siteReplica, extra: true }).success).toBe(false);
   });
 });

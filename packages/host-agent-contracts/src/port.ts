@@ -3,6 +3,7 @@ import type {
   DecommissionWorkerIpcResult,
   HostDiskPath,
   SharedReadinessReport,
+  WireguardPeersProbeResult,
   WireguardReconcileIpcRequest,
   WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
@@ -11,6 +12,8 @@ export type {
   DecommissionWorkerIpcResult,
   SharedReadinessReport,
   WireguardPeerSpecWire,
+  WireguardPeerStatus,
+  WireguardPeersProbeResult,
   WireguardReconcileIpcRequest,
   WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
@@ -86,4 +89,5 @@ export interface HostAgentPort {
   decommissionWorkerNode?(
     request: DecommissionWorkerIpcRequest,
   ): Promise<DecommissionWorkerIpcResult>;
+  probeWireguardPeers?(): Promise<WireguardPeersProbeResult>;
 }

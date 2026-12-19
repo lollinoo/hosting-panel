@@ -92,6 +92,7 @@ export const ALERT_KINDS = [
   "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
   "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
   "app_writable_layer_large", "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
+  "node_failover_triggered",
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_SEVERITIES = ["warning", "critical"] as const;
@@ -107,6 +108,7 @@ export const ALERT_SEVERITY: Readonly<Record<AlertKind, AlertSeverity>> = {
   // Default only: the emitter overrides it per tier (critical above APP_WRITABLE_CRITICAL_BYTES).
   app_writable_layer_large: "warning",
   app_stack_down: "critical", app_certificate_expiring: "warning", app_certificate_not_issued: "warning",
+  node_failover_triggered: "critical",
 };
 
 const base = { severity: z.enum(ALERT_SEVERITIES), subject: z.string().min(1), since: IsoDateTimeSchema.nullable() };
@@ -173,5 +175,11 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   // The same rule as a site's addresses, read from the addresses of an application.
   alert("app_certificate_expiring", { ...app, hostname: z.string(), expiresAt: IsoDateTimeSchema.nullable(), problem: z.enum(CERT_PROBLEMS).nullable() }),
   alert("app_certificate_not_issued", { ...app, hostname: z.string(), problem: z.enum(CERT_PROBLEMS).nullable() }),
+  alert("node_failover_triggered", {
+    host: z.string().min(1),
+    name: z.string().min(1),
+    queuedFailovers: z.number().int().min(0),
+    degradedSites: z.number().int().min(0),
+  }),
 ]);
 export type AdminAlertDto = z.infer<typeof AdminAlertDtoSchema>;

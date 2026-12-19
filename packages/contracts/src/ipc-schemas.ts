@@ -408,6 +408,104 @@ export const IngressEnsureIpcResultSchema = z
   .strict();
 export type IngressEnsureIpcResult = z.infer<typeof IngressEnsureIpcResultSchema>;
 
+export const FENCING_LEASE_STATUSES = ["active", "fencing", "fenced"] as const;
+export const FencingLeaseStatusSchema = z.enum(FENCING_LEASE_STATUSES);
+export type FencingLeaseStatus = z.infer<typeof FencingLeaseStatusSchema>;
+
+export const SELF_FENCING_REASONS = ["lease_expired", "superseded_epoch"] as const;
+export const SelfFencingReasonSchema = z.enum(SELF_FENCING_REASONS);
+export type SelfFencingReason = z.infer<typeof SelfFencingReasonSchema>;
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const FencingIdentifierSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine((value) => !hasAsciiControlChar(value), "Control characters are not allowed");
+
+const FencingContainerNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine((value) => !/\s/.test(value) && !hasAsciiControlChar(value), "Invalid container name");
+
+const FencingEpochSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const FencingLeaseTtlMsSchema = z.number().int().min(1_000).max(300_000);
+const FencingLeaseExpiryMsSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+export const FencingLeaseRegisterIpcRequestSchema = z
+  .object({
+    workloadId: FencingIdentifierSchema,
+    replicaId: FencingIdentifierSchema,
+    containerNames: z.array(FencingContainerNameSchema).min(1).max(32),
+    fencingEpoch: FencingEpochSchema,
+    leaseTtlMs: FencingLeaseTtlMsSchema,
+  })
+  .strict();
+export type FencingLeaseRegisterIpcRequest = z.infer<typeof FencingLeaseRegisterIpcRequestSchema>;
+
+export const FencingLeaseRenewIpcRequestSchema = z
+  .object({
+    workloadId: FencingIdentifierSchema,
+    fencingEpoch: FencingEpochSchema,
+    leaseTtlMs: FencingLeaseTtlMsSchema,
+  })
+  .strict();
+export type FencingLeaseRenewIpcRequest = z.infer<typeof FencingLeaseRenewIpcRequestSchema>;
+
+export const FencingLeaseRecordIpcDtoSchema = z
+  .object({
+    workloadId: FencingIdentifierSchema,
+    replicaId: FencingIdentifierSchema,
+    containerNames: z.array(FencingContainerNameSchema).min(1).max(32),
+    fencingEpoch: FencingEpochSchema,
+    leaseExpiresAtMs: FencingLeaseExpiryMsSchema,
+    status: FencingLeaseStatusSchema,
+  })
+  .strict();
+export type FencingLeaseRecordIpcDto = z.infer<typeof FencingLeaseRecordIpcDtoSchema>;
+
+export const FencingLeaseRenewIpcResultSchema = z.discriminatedUnion("fenced", [
+  z
+    .object({
+      fenced: z.literal(false),
+      leaseExpiresAtMs: FencingLeaseExpiryMsSchema,
+    })
+    .strict(),
+  z
+    .object({
+      fenced: z.literal(true),
+      reason: SelfFencingReasonSchema,
+    })
+    .strict(),
+]);
+export type FencingLeaseRenewIpcResult = z.infer<typeof FencingLeaseRenewIpcResultSchema>;
+
+export const FencingLeaseReleaseIpcResultSchema = z
+  .object({
+    released: z.boolean(),
+  })
+  .strict();
+export type FencingLeaseReleaseIpcResult = z.infer<typeof FencingLeaseReleaseIpcResultSchema>;
+
+export const FencingLeaseListIpcResultSchema = z
+  .object({
+    leases: z.array(FencingLeaseRecordIpcDtoSchema),
+  })
+  .strict();
+export type FencingLeaseListIpcResult = z.infer<typeof FencingLeaseListIpcResultSchema>;
+
 export const CertificateStatusIpcRequestSchema = z.object({
   failuresSince: z.string().datetime({ offset: true }),
 });
@@ -666,6 +764,28 @@ export const WireguardReconcileIpcResultSchema = z
   })
   .strict();
 export type WireguardReconcileIpcResult = z.infer<typeof WireguardReconcileIpcResultSchema>;
+
+export const WireguardPeerStatusSchema = z
+  .object({
+    publicKey: WireguardPublicKeySchema,
+    endpoint: z.string().min(1).max(260).nullable(),
+    allowedIps: z.array(z.string().min(3).max(64)),
+    latestHandshakeEpoch: z.number().int().min(0),
+    rxBytes: z.number().int().min(0),
+    txBytes: z.number().int().min(0),
+  })
+  .strict();
+export type WireguardPeerStatus = z.infer<typeof WireguardPeerStatusSchema>;
+
+export const WireguardPeersProbeResultSchema = z
+  .object({
+    available: z.boolean(),
+    interfaceName: z.string().min(1).max(15),
+    sampledAt: z.string().datetime({ offset: true }),
+    peers: z.array(WireguardPeerStatusSchema).max(512),
+  })
+  .strict();
+export type WireguardPeersProbeResult = z.infer<typeof WireguardPeersProbeResultSchema>;
 
 export const DecommissionWorkerIpcRequestSchema = z
   .object({

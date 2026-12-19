@@ -22,6 +22,7 @@ export const HEAVY_BACKUP_OPERATION_KINDS: readonly OperationKind[] = [
   "site.backups.download",
   ...Object.values(SITE_TYPES).flatMap((t) => t.heavyOperationKinds),
   "site.move",
+  "site.failover_restore",
 ];
 
 export const BACKUP_PROBLEMS = [
