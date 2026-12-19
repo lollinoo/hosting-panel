@@ -1,15 +1,19 @@
 import {
   PhpSettingsSchema,
   SECRET_KEY_PATTERN,
+  isPrivateWireguardIpv4,
   type ServiceVolumeMountSpec,
   type SiteHostRoute,
 } from "@hosting-panel/contracts";
 import {
+  allocateHostUpstreamPort,
   and,
   asc,
   desc,
   domains,
   eq,
+  hostAllocations,
+  hosts,
   listEncryptedSecretsMetadata,
   rebindDockerResourceTransactional,
   recordObservedStateReconciliationTransactional,
@@ -111,7 +115,12 @@ export async function resolveRevisionSecrets(
 export async function buildApprovedServiceSpec(
   db: HostingPanelDatabase,
   config: Pick<ControlPlaneRuntimeConfig, "secretsMasterKey">,
-  input: { organizationId: string; serviceInstanceId: string },
+  input: {
+    organizationId: string;
+    serviceInstanceId: string;
+    readonly targetHostId?: string;
+    readonly allocateUpstreamPort?: boolean;
+  },
 ): Promise<ApprovedServiceSpec> {
   const { organizationId } = input;
   const [svc] = await db
@@ -288,6 +297,47 @@ export async function buildApprovedServiceSpec(
     memoryBytes: String(tpl.minMemoryBytes),
   };
 
+  const [host] = input.targetHostId
+    ? await db
+        .select({
+          id: hosts.id,
+          transportMode: hosts.transportMode,
+          wireguardIp: hosts.wireguardIp,
+        })
+        .from(hosts)
+        .where(eq(hosts.id, input.targetHostId))
+        .limit(1)
+    : await db
+        .select({
+          id: hosts.id,
+          transportMode: hosts.transportMode,
+          wireguardIp: hosts.wireguardIp,
+        })
+        .from(hostAllocations)
+        .innerJoin(hosts, eq(hostAllocations.hostId, hosts.id))
+        .where(eq(hostAllocations.id, site.hostAllocationId))
+        .limit(1);
+
+  const skipLocalIngress = host?.transportMode === "remote-outbound";
+  const upstreamBind =
+    exposeHttp &&
+    input.allocateUpstreamPort !== false &&
+    host?.wireguardIp &&
+    isPrivateWireguardIpv4(host.wireguardIp)
+      ? {
+          wireguardIp: host.wireguardIp,
+          publishedPort: (
+            await allocateHostUpstreamPort(db, {
+              hostId: host.id,
+              workloadKind: "site",
+              workloadId: site.id,
+              componentKey: "main",
+              internalPort: parsedPort,
+            })
+          ).publishedPort,
+        }
+      : undefined;
+
   return createApprovedServiceSpec({
     serviceInstanceId: svc.id,
     siteId: site.id,
@@ -310,6 +360,8 @@ export async function buildApprovedServiceSpec(
     ...(resolvedSecrets && Object.keys(resolvedSecrets).length > 0
       ? { resolvedSecrets }
       : {}),
+    ...(upstreamBind ? { upstreamBind } : {}),
+    ...(skipLocalIngress ? { skipLocalIngress: true } : {}),
   });
 }
 

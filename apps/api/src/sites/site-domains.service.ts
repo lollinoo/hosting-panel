@@ -24,6 +24,7 @@ import {
   hosts,
   inArray,
   insertSiteDomains,
+  listEdgeNodes,
   listPublishedHostnames,
   listSiteDomains,
   listSiteManualTls,
@@ -191,7 +192,7 @@ export class SiteDomainsService {
     const now = new Date();
     return {
       serverIpv4: site.ipv4,
-      routesPending: routesPending(rows, now, site.site, await this.#acmeEnabled(site.hostId)),
+      routesPending: routesPending(rows, now, site.site, await this.#acmeEnabled(site.hostId, rows, now)),
       domains: rows.map((r) => ({
         id: r.id,
         hostname: r.hostname,
@@ -427,6 +428,10 @@ export class SiteDomainsService {
         ipv4Address: hosts.ipv4Address,
         publicIpv4: hosts.publicIpv4,
         hostId: hosts.id,
+        clusterId: hosts.clusterId,
+        nodeRoles: hosts.nodeRoles,
+        transportMode: hosts.transportMode,
+        networkExposure: hosts.networkExposure,
       })
       .from(sites)
       .innerJoin(hostAllocations, eq(hostAllocations.id, sites.hostAllocationId))
@@ -434,9 +439,27 @@ export class SiteDomainsService {
       .where(and(eq(sites.id, siteId), eq(sites.organizationId, organizationId), inArray(sites.siteType, [...SITE_TYPE_KEYS])))
       .limit(1);
     if (!row) throw notFound();
+    let ipv4 = row.publicIpv4?.trim() || row.ipv4Address;
+    // Worker-only hosts, NAT-outbound workers, and remote workers receive ingress via cluster public Edge nodes.
+    if (
+      row.clusterId !== null &&
+      (!row.nodeRoles.includes("edge") ||
+        row.networkExposure === "nat-outbound" ||
+        row.transportMode === "remote-outbound")
+    ) {
+      const edgeHosts = (await listEdgeNodes(this.dbClient.db, row.clusterId)).filter(
+        (edge) => edge.networkExposure !== "nat-outbound",
+      );
+      const firstEdgeIp = edgeHosts
+        .map((edge) => edge.publicIpv4?.trim() || edge.ipv4Address)
+        .find((ip) => ip.length > 0);
+      if (firstEdgeIp) {
+        ipv4 = firstEdgeIp;
+      }
+    }
     return {
       site: row.site,
-      ipv4: row.publicIpv4?.trim() || row.ipv4Address,
+      ipv4,
       hostId: row.hostId,
     };
   }
@@ -469,15 +492,19 @@ export class SiteDomainsService {
     }
   }
 
-  async #acmeEnabled(hostId?: string | null): Promise<boolean> {
+  async #acmeEnabled(hostId?: string | null, rows: readonly DomainRow[] = [], now: Date = new Date()): Promise<boolean> {
     try {
-      const executor = this.nodeRouter
-        ? (await this.nodeRouter.resolveHostExecutor(hostId ?? null, { requireAvailable: false })).executor
-        : this.executor;
-      if (executor.isRuntimeAvailable === false) {
+      const resolved = this.nodeRouter
+        ? await this.nodeRouter.resolveHostExecutor(hostId ?? null, { requireAvailable: false })
+        : { hostId: hostId ?? null, isRemote: false, executor: this.executor };
+      if (resolved.executor.isRuntimeAvailable === false) {
         return true;
       }
-      return (await executor.getCertificateStatus({ failuresSince: new Date().toISOString() })).acmeEnabled;
+      const acmeEnabled = (await resolved.executor.getCertificateStatus({ failuresSince: now.toISOString() })).acmeEnabled;
+      return (
+        acmeEnabled ||
+        (resolved.isRemote && rows.some((r) => r.certMode === "acme" && certificateUsable(r, now)))
+      );
     } catch {
       return true; // Same default as the route plan.
     }

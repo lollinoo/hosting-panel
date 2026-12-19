@@ -28,8 +28,8 @@ function makeBaseInput(overrides: Partial<EdgeMultiUpstreamRouteInput> = {}): Ed
     routeKey: "site_alpha",
     hostnames: ["alpha.example.it"],
     upstreams: [
-      { hostId: "node_w1", wireguardIp: "10.200.0.11", port: 8080 },
-      { hostId: "node_w2", wireguardIp: "10.200.0.12", port: 8080 },
+      { hostId: "node_w1", wireguardIp: "10.200.0.11", port: 18080 },
+      { hostId: "node_w2", wireguardIp: "10.200.0.12", port: 18080 },
     ],
     ...overrides,
   };
@@ -42,6 +42,7 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
     expect(yaml).toBe(
       [
         "# Managed by hp-docker-executor for edge route site_alpha — DO NOT EDIT",
+        '# @hp-edge-hosts ["alpha.example.it"]',
         "http:",
         "  routers:",
         "    edge_site_alpha_http:",
@@ -67,8 +68,8 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
         "      loadBalancer:",
         "        passHostHeader: true",
         "        servers:",
-        '          - url: "http://10.200.0.11:8080"',
-        '          - url: "http://10.200.0.12:8080"',
+        '          - url: "http://10.200.0.11:18080"',
+        '          - url: "http://10.200.0.12:18080"',
         "        healthCheck:",
         '          path: "/"',
         '          interval: "2s"',
@@ -85,9 +86,9 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
         routeKey: "app-ha-01",
         hostnames: ["www.shop.example.it", "shop.example.it"],
         upstreams: [
-          { hostId: "worker_c", wireguardIp: "100.64.10.3", port: 9000, weight: 1 },
-          { hostId: "worker_a", wireguardIp: "172.16.5.10", port: 9000, weight: 3 },
-          { hostId: "worker_b", wireguardIp: "192.168.50.20", port: 9000, weight: 2 },
+          { hostId: "worker_c", wireguardIp: "100.64.10.3", port: 19000, weight: 1 },
+          { hostId: "worker_a", wireguardIp: "172.16.5.10", port: 19000, weight: 3 },
+          { hostId: "worker_b", wireguardIp: "192.168.50.20", port: 19000, weight: 2 },
         ],
         healthCheckPath: "/healthz?ready=1",
         healthCheckIntervalSec: 2,
@@ -99,6 +100,7 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
     expect(yaml).toBe(
       [
         "# Managed by hp-docker-executor for edge route app-ha-01 — DO NOT EDIT",
+        '# @hp-edge-hosts ["shop.example.it","www.shop.example.it"]',
         "http:",
         "  routers:",
         "    edge_app-ha-01_acme:",
@@ -130,11 +132,11 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
         "      loadBalancer:",
         "        passHostHeader: true",
         "        servers:",
-        '          - url: "http://172.16.5.10:9000"',
+        '          - url: "http://172.16.5.10:19000"',
         "            weight: 3",
-        '          - url: "http://192.168.50.20:9000"',
+        '          - url: "http://192.168.50.20:19000"',
         "            weight: 2",
-        '          - url: "http://100.64.10.3:9000"',
+        '          - url: "http://100.64.10.3:19000"',
         "            weight: 1",
         "        healthCheck:",
         '          path: "/healthz?ready=1"',
@@ -174,8 +176,8 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
       makeBaseInput({
         hostnames: ["b.example.it", "a.example.it"],
         upstreams: [
-          { hostId: "n1", wireguardIp: "10.200.0.10", port: 8080 },
-          { hostId: "n2", wireguardIp: "10.200.0.20", port: 8080 },
+          { hostId: "n1", wireguardIp: "10.200.0.10", port: 18080 },
+          { hostId: "n2", wireguardIp: "10.200.0.20", port: 18080 },
         ],
       }),
     );
@@ -183,15 +185,46 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
       makeBaseInput({
         hostnames: ["a.example.it", "b.example.it"],
         upstreams: [
-          { hostId: "n2", wireguardIp: "10.200.0.20", port: 8080 },
-          { hostId: "n1", wireguardIp: "10.200.0.10", port: 8080 },
+          { hostId: "n2", wireguardIp: "10.200.0.20", port: 18080 },
+          { hostId: "n1", wireguardIp: "10.200.0.10", port: 18080 },
         ],
       }),
     );
     expect(second).toBe(first);
   });
 
+  it("accepts reserved upstream port boundaries 18000 and 27999", () => {
+    const yaml = buildEdgeMultiUpstreamTraefikYaml(
+      makeBaseInput({
+        upstreams: [
+          { hostId: "w1", wireguardIp: "10.200.0.11", port: 18000 },
+          { hostId: "w2", wireguardIp: "10.200.0.12", port: 27999 },
+        ],
+      }),
+    );
+    expect(yaml).toContain('          - url: "http://10.200.0.11:18000"');
+    expect(yaml).toContain('          - url: "http://10.200.0.12:27999"');
+  });
+
   describe("adversarial security rejections", () => {
+    it.each([22, 80, 4000, 8080, 17999, 28000])(
+      "rejects upstream port %s outside 18000..27999 with HOST_POLICY_DENIED",
+      (badPort) => {
+        expect(() =>
+          buildEdgeMultiUpstreamTraefikYaml(
+            makeBaseInput({
+              upstreams: [{ hostId: "node_1", wireguardIp: "10.200.0.11", port: badPort }],
+            }),
+          ),
+        ).toThrow(
+          expect.objectContaining({
+            code: "HOST_POLICY_DENIED",
+            message: "Upstream port must be between 18000 and 27999",
+          }),
+        );
+      },
+    );
+
     it.each([
       ["cloud metadata IP 169.254.169.254", "169.254.169.254"],
       ["link-local IP 169.254.0.1", "169.254.0.1"],
@@ -207,12 +240,12 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
       ["IPv6 loopback ::1", "::1"],
       ["IPv4-mapped IPv6 ::ffff:10.0.0.1", "::ffff:10.0.0.1"],
       ["leading zero octal trick 010.0.0.1", "010.0.0.1"],
-      ["URL/injection in wireguardIp", "10.0.0.1:8080\n  evil: true"],
+      ["URL/injection in wireguardIp", "10.0.0.1:18080\n  evil: true"],
     ])("rejects forbidden upstream %s", (_label, badIp) => {
       expect(() =>
         buildEdgeMultiUpstreamTraefikYaml(
           makeBaseInput({
-            upstreams: [{ hostId: "node_1", wireguardIp: badIp, port: 8080 }],
+            upstreams: [{ hostId: "node_1", wireguardIp: badIp, port: 18080 }],
           }),
         ),
       ).toThrowError(ExecutorCodedError);
@@ -309,8 +342,8 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
         buildEdgeMultiUpstreamTraefikYaml(
           makeBaseInput({
             upstreams: [
-              { hostId: "w1", wireguardIp: "10.200.0.11", port: 8080 },
-              { hostId: "w2", wireguardIp: "10.200.0.11", port: 8080 },
+              { hostId: "w1", wireguardIp: "10.200.0.11", port: 18080 },
+              { hostId: "w2", wireguardIp: "10.200.0.11", port: 18080 },
             ],
           }),
         ),
@@ -332,7 +365,7 @@ describe("buildEdgeMultiUpstreamTraefikYaml", () => {
       expect(() =>
         buildEdgeMultiUpstreamTraefikYaml(
           makeBaseInput({
-            upstreams: [{ hostId: "w1", wireguardIp: "10.200.0.11", port: 8080, weight: 0 }],
+            upstreams: [{ hostId: "w1", wireguardIp: "10.200.0.11", port: 18080, weight: 0 }],
           }),
         ),
       ).toThrow(expect.objectContaining({ code: "VALIDATION_ERROR" }));

@@ -33,7 +33,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, ManualTlsResult } from "@hosting-panel/executor-contracts";
 import { sanitizePublicErrorMessage } from "../common/control-plane.error.js";
-import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
@@ -192,7 +192,7 @@ export class TlsPublishService {
     const [remoteExists] = await ex
       .select({ id: hosts.id })
       .from(hosts)
-      .where(eq(hosts.transportMode, "remote-outbound"))
+      .where(and(eq(hosts.transportMode, "remote-outbound"), eq(hosts.enrollmentStatus, "enrolled")))
       .limit(1);
     if (!remoteExists) {
       return this.buildSet(overlay, ex);
@@ -418,7 +418,9 @@ export class TlsPublishService {
   public async getEdgeFleetStatus(clusterId?: string): Promise<EdgeTlsFleetStatusDto> {
     const db = this.dbClient.db;
     const desiredGeneration = await this.readDesiredGeneration();
-    const edgeNodes = await listEdgeNodes(db, clusterId);
+    const edgeNodes = (await listEdgeNodes(db, clusterId)).filter(
+      (edge) => edge.networkExposure !== "nat-outbound",
+    );
     const states = await listEdgeTlsPublishStates(db, clusterId);
     const stateByHostId = new Map(states.map((s) => [s.hostId, s]));
 
@@ -462,12 +464,64 @@ export class TlsPublishService {
     return this.runExclusive(() => this.#publishToEdgeFleet(clusterId));
   }
 
+  /**
+   * Publishes an already-assembled `TlsSet` across eligible Edge Nodes without re-acquiring `runExclusive`.
+   * Callers (such as `SiteTlsApplier`) must already hold `runExclusive`.
+   */
+  public async publishSetToEdgeFleet(
+    set: TlsSet,
+    opts: {
+      readonly clusterId?: string;
+      readonly hostIds?: readonly string[];
+      readonly desiredGeneration?: number;
+      readonly expect: readonly TlsExpectation[];
+      readonly evictAcme?: boolean;
+      readonly updateEdgeState?: boolean;
+    },
+  ): Promise<{
+    readonly fleetStatus: EdgeTlsFleetStatusDto;
+    readonly servedHostIds: string[];
+    readonly allConverged: boolean;
+    readonly maxGeneration: number;
+    readonly evicted: { resolver: string; main: string }[];
+    readonly collateralHosts: string[];
+    readonly failureOutcome?: TlsPublishResult["outcome"];
+    readonly failureError?: unknown;
+    readonly failedEdges: { readonly hostId: string; readonly lastError: string }[];
+  }> {
+    const db = this.dbClient.db;
+    const hostIdFilter = opts.hostIds ? new Set(opts.hostIds) : null;
+    const edgeNodes = (await listEdgeNodes(db, opts.clusterId)).filter(
+      (edge) =>
+        edge.networkExposure !== "nat-outbound" &&
+        (hostIdFilter === null || hostIdFilter.has(edge.id)),
+    );
+    const existingStates = await listEdgeTlsPublishStates(db, opts.clusterId);
+    const desiredGeneration = opts.desiredGeneration ?? (await this.readDesiredGeneration());
+    const fanOut = await this.#publishToEdgeNodes({
+      edgeNodes,
+      set,
+      desiredGeneration,
+      existingStates,
+      expect: opts.expect,
+      evictAcme: opts.evictAcme,
+      updateEdgeState: opts.updateEdgeState,
+    });
+    const fleetStatus = await this.getEdgeFleetStatus(opts.clusterId);
+    return {
+      fleetStatus,
+      ...fanOut,
+    };
+  }
+
   async #publishToEdgeFleet(clusterId?: string): Promise<EdgeTlsFleetStatusDto> {
     const db = this.dbClient.db;
     const { desiredGeneration, set, edgeNodes, existingStates } = await db.transaction(async (tx) => {
       const state = await lockTlsPublishState(tx);
       const snapshotSet = await this.buildSet(new Map(), tx);
-      const nodes = await listEdgeNodes(tx, clusterId);
+      const nodes = (await listEdgeNodes(tx, clusterId)).filter(
+        (edge) => edge.networkExposure !== "nat-outbound",
+      );
       const states = await listEdgeTlsPublishStates(tx, clusterId);
       return {
         desiredGeneration: state.desiredGeneration,
@@ -477,43 +531,13 @@ export class TlsPublishService {
       };
     });
 
-    const expect = this.expectAll(set);
-    const stateByHostId = new Map(existingStates.map((s) => [s.hostId, s]));
-
-    await Promise.allSettled(
-      edgeNodes.map(async (edge) => {
-        const prevConfirmed = stateByHostId.get(edge.id)?.confirmedGeneration ?? 0;
-        try {
-          const targetExecutor = this.nodeRouter
-            ? await this.nodeRouter.getExecutorForHost(edge.id)
-            : this.executor;
-          const result = await this.#publishSetOnExecutor(targetExecutor, set, { expect });
-          if (result.outcome !== "served") {
-            throw new Error(`TLS publish rejected with outcome '${result.outcome}'`);
-          }
-          await targetExecutor
-            .manualTls({ action: "gc", baseGeneration: result.generation })
-            .catch(() => undefined);
-          await upsertEdgeTlsPublishState(db, {
-            hostId: edge.id,
-            desiredGeneration,
-            confirmedGeneration: desiredGeneration,
-            lastError: null,
-          });
-        } catch (err) {
-          const rawMessage =
-            err instanceof Error ? err.message : "Failed to publish TLS certificates to edge node.";
-          const safeMessage =
-            sanitizePublicErrorMessage(rawMessage).slice(0, 500) || "TLS publish failed";
-          await upsertEdgeTlsPublishState(db, {
-            hostId: edge.id,
-            desiredGeneration,
-            confirmedGeneration: Math.min(prevConfirmed, desiredGeneration),
-            lastError: safeMessage,
-          }).catch(() => undefined);
-        }
-      }),
-    );
+    await this.#publishToEdgeNodes({
+      edgeNodes,
+      set,
+      desiredGeneration,
+      existingStates,
+      expect: this.expectAll(set),
+    });
 
     const fleetStatus = await this.getEdgeFleetStatus(clusterId);
     if (
@@ -524,6 +548,138 @@ export class TlsPublishService {
       await this.#settleConverged(desiredGeneration).catch(() => undefined);
     }
     return fleetStatus;
+  }
+
+  async #publishToEdgeNodes(params: {
+    readonly edgeNodes: readonly Awaited<ReturnType<typeof listEdgeNodes>>[number][];
+    readonly set: TlsSet;
+    readonly desiredGeneration: number;
+    readonly existingStates: readonly Awaited<ReturnType<typeof listEdgeTlsPublishStates>>[number][];
+    readonly expect: readonly TlsExpectation[];
+    readonly evictAcme?: boolean;
+    readonly onlyIfDirty?: boolean;
+    readonly dirty?: boolean;
+    readonly updateEdgeState?: boolean;
+  }): Promise<{
+    readonly servedHostIds: string[];
+    readonly allConverged: boolean;
+    readonly maxGeneration: number;
+    readonly evicted: { resolver: string; main: string }[];
+    readonly collateralHosts: string[];
+    readonly failureOutcome?: TlsPublishResult["outcome"];
+    readonly failureError?: unknown;
+    readonly failedEdges: { readonly hostId: string; readonly lastError: string }[];
+  }> {
+    const db = this.dbClient.db;
+    const stateByHostId = new Map(params.existingStates.map((s) => [s.hostId, s]));
+    const servedHostIds: string[] = [];
+    const failedEdges: { readonly hostId: string; readonly lastError: string }[] = [];
+    const evicted: { resolver: string; main: string }[] = [];
+    const collateralHosts: string[] = [];
+    let allConverged = params.edgeNodes.length > 0;
+    let maxGeneration = 0;
+    let failureOutcome: TlsPublishResult["outcome"] | undefined;
+    let failureError: unknown;
+    const updateEdgeState = params.updateEdgeState !== false;
+
+    await Promise.allSettled(
+      params.edgeNodes.map(async (edge) => {
+        const prevConfirmed = stateByHostId.get(edge.id)?.confirmedGeneration ?? 0;
+        try {
+          if (!this.nodeRouter && edge.transportMode === "remote-outbound") {
+            throw new Error("Remote edge node router is unavailable.");
+          }
+          const targetExecutor = this.nodeRouter
+            ? await this.nodeRouter.getExecutorForHost(edge.id)
+            : this.executor;
+          // Strict false check so minimal test stubs omitting isRuntimeAvailable still proceed.
+          if (targetExecutor.isRuntimeAvailable === false) {
+            throw new Error("Edge node is temporarily unavailable.");
+          }
+          if (typeof targetExecutor.ensureIngressProxy === "function") {
+            try {
+              await targetExecutor.ensureIngressProxy();
+            } catch (ensureErr) {
+              const code =
+                ensureErr !== null && typeof ensureErr === "object" && "code" in ensureErr
+                  ? (ensureErr as { readonly code?: unknown }).code
+                  : undefined;
+              // Allow older remote docker-executor daemons without POST /v1/ingress/ensure to proceed to manualTls.
+              if (code !== "NOT_FOUND" && code !== "NOT_SUPPORTED") {
+                throw ensureErr;
+              }
+            }
+          }
+          let generation: number;
+          if (params.onlyIfDirty) {
+            const converged = await this.#convergeExecutor(
+              targetExecutor,
+              params.set,
+              params.dirty === true,
+            );
+            if (!converged.converged) {
+              allConverged = false;
+              failureOutcome ??= converged.outcome;
+              throw new Error(`TLS publish rejected with outcome '${converged.outcome}'`);
+            }
+            generation = converged.generation;
+          } else {
+            const result = await this.#publishSetOnExecutor(targetExecutor, params.set, {
+              expect: params.expect,
+              evictAcme: params.evictAcme,
+            });
+            if (result.outcome !== "served") {
+              allConverged = false;
+              failureOutcome ??= result.outcome;
+              throw new Error(`TLS publish rejected with outcome '${result.outcome}'`);
+            }
+            generation = result.generation;
+            evicted.push(...result.evicted.map((e) => ({ resolver: e.resolver, main: e.main })));
+            collateralHosts.push(...result.collateralHosts);
+          }
+          servedHostIds.push(edge.id);
+          if (generation > maxGeneration) maxGeneration = generation;
+          await targetExecutor
+            .manualTls({ action: "gc", baseGeneration: generation })
+            .catch(() => undefined);
+          if (updateEdgeState) {
+            await upsertEdgeTlsPublishState(db, {
+              hostId: edge.id,
+              desiredGeneration: params.desiredGeneration,
+              confirmedGeneration: params.desiredGeneration,
+              lastError: null,
+            });
+          }
+        } catch (err) {
+          allConverged = false;
+          failureError ??= err;
+          const rawMessage =
+            err instanceof Error ? err.message : "Failed to publish TLS certificates to edge node.";
+          const safeMessage =
+            sanitizePublicErrorMessage(rawMessage).slice(0, 500) || "TLS publish failed";
+          failedEdges.push({ hostId: edge.id, lastError: safeMessage });
+          if (updateEdgeState) {
+            await upsertEdgeTlsPublishState(db, {
+              hostId: edge.id,
+              desiredGeneration: params.desiredGeneration,
+              confirmedGeneration: Math.min(prevConfirmed, params.desiredGeneration),
+              lastError: safeMessage,
+            }).catch(() => undefined);
+          }
+        }
+      }),
+    );
+
+    return {
+      servedHostIds,
+      allConverged,
+      maxGeneration,
+      evicted,
+      collateralHosts,
+      ...(failureOutcome !== undefined ? { failureOutcome } : {}),
+      ...(failureError !== undefined ? { failureError } : {}),
+      failedEdges,
+    };
   }
 
   /** Fingerprint expectations for every host of `set` (capped at the wire limit). */
@@ -554,90 +710,64 @@ export class TlsPublishService {
       .where(eq(tlsCertificateVersions.status, "applying"))
       .limit(1);
     const dirty = desired > (state?.confirmedGeneration ?? 0) || orphans.length > 0;
-    if (!dirty && !boot) return { status: "idle" };
 
     const [anyRemoteHost] = await db
       .select({ id: hosts.id })
       .from(hosts)
-      .where(eq(hosts.transportMode, "remote-outbound"))
+      .where(and(eq(hosts.transportMode, "remote-outbound"), eq(hosts.enrollmentStatus, "enrolled")))
       .limit(1);
-    const [localHost] = await db
-      .select({ id: hosts.id })
-      .from(hosts)
-      .where(not(eq(hosts.transportMode, "remote-outbound")))
-      .limit(1);
-    const enrolledRemoteHosts = this.nodeRouter
-      ? await db
-          .select({ id: hosts.id })
-          .from(hosts)
-          .where(
-            and(
-              eq(hosts.transportMode, "remote-outbound"),
-              eq(hosts.enrollmentStatus, "enrolled"),
-            ),
-          )
-      : [];
 
-    const localSet =
-      anyRemoteHost === undefined
-        ? await this.buildSet()
-        : localHost
-          ? await this.buildSetForHost(localHost.id)
-          : { entries: [], fingerprints: new Map<string, string>() };
-
-    let allConverged = true;
-    let unconvergedOutcome: TlsPublishResult["outcome"] | undefined;
-    const gcTargets: Array<{ readonly executor: DockerExecutorPort; readonly generation: number }> = [];
-
-    const localResult = await this.#convergeExecutor(this.executor, localSet, dirty);
-    if (!localResult.converged) {
-      allConverged = false;
-      unconvergedOutcome = localResult.outcome;
-    } else {
-      gcTargets.push({ executor: this.executor, generation: localResult.generation });
+    if (anyRemoteHost === undefined) {
+      if (!dirty && !boot) return { status: "idle" };
+      const localSet = await this.buildSet();
+      const localResult = await this.#convergeExecutor(this.executor, localSet, dirty);
+      if (!localResult.converged) {
+        return { status: "unconverged", outcome: localResult.outcome };
+      }
+      await this.#settleConverged(desired);
+      await this.executor.manualTls({ action: "gc", baseGeneration: localResult.generation }).catch(() => undefined);
+      return { status: "converged" };
     }
 
-    if (this.nodeRouter && enrolledRemoteHosts.length > 0) {
-      for (const remoteHost of enrolledRemoteHosts) {
-        let resolved: ResolvedSiteExecutor;
-        try {
-          resolved = await this.nodeRouter.resolveHostExecutor(remoteHost.id, { requireAvailable: false });
-        } catch {
-          allConverged = false;
-          continue;
-        }
-        if (!resolved.executor.isRuntimeAvailable) {
-          allConverged = false;
-          continue;
-        }
-        const remoteSet = await this.buildSetForHost(remoteHost.id);
-        try {
-          const remoteResult = await this.#convergeExecutor(resolved.executor, remoteSet, dirty);
-          if (!remoteResult.converged) {
-            allConverged = false;
-            unconvergedOutcome ??= remoteResult.outcome;
-          } else {
-            gcTargets.push({ executor: resolved.executor, generation: remoteResult.generation });
-          }
-        } catch {
-          allConverged = false;
-        }
-      }
+    // Multi-node mode: converge eligible Edge nodes with the full TLS set so remote-worker certs
+    // are never evicted from local Edge and worker-only nodes never receive TLS keys or start Traefik.
+    // Also catch up newly promoted or enrolled Edge nodes missing a state row or lagging behind desired.
+    const edgeNodes = (await listEdgeNodes(db)).filter(
+      (edge) => edge.networkExposure !== "nat-outbound",
+    );
+    const existingStates = await listEdgeTlsPublishStates(db);
+    const stateByHostId = new Map(existingStates.map((s) => [s.hostId, s]));
+    const hasLaggingEdge = edgeNodes.some((edge) => {
+      const edgeState = stateByHostId.get(edge.id);
+      const effectiveDesired = Math.max(desired, edgeState?.desiredGeneration ?? 0);
+      return (
+        edgeState === undefined ||
+        edgeState.lastError !== null ||
+        edgeState.confirmedGeneration < effectiveDesired
+      );
+    });
+    if (!dirty && !boot && !hasLaggingEdge) return { status: "idle" };
+    if (edgeNodes.length === 0) {
+      return { status: "unconverged" };
     }
 
-    if (!allConverged) {
-      for (const target of gcTargets) {
-        await target.executor.manualTls({ action: "gc", baseGeneration: target.generation }).catch(() => undefined);
-      }
-      return unconvergedOutcome !== undefined
-        ? { status: "unconverged", outcome: unconvergedOutcome }
+    const fullSet = await this.buildSet();
+    const fanOut = await this.#publishToEdgeNodes({
+      edgeNodes,
+      set: fullSet,
+      desiredGeneration: desired,
+      existingStates,
+      expect: this.expectAll(fullSet),
+      onlyIfDirty: true,
+      dirty,
+    });
+    if (!fanOut.allConverged) {
+      return fanOut.failureOutcome !== undefined
+        ? { status: "unconverged", outcome: fanOut.failureOutcome }
         : { status: "unconverged" };
     }
 
     await this.#settleConverged(desired);
-    for (const target of gcTargets) {
-      await target.executor.manualTls({ action: "gc", baseGeneration: target.generation }).catch(() => undefined);
-    }
     return { status: "converged" };
   }
 

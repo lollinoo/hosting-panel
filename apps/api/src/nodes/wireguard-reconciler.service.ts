@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   WireguardPublicKeySchema,
   WireguardReconcileIpcRequestSchema,
+  isPrivateWireguardIpv4,
   isPublicRoutableIpv4,
   isPublicRoutableIpv6,
   isPublicRoutableWireguardEndpoint,
@@ -20,6 +21,7 @@ import {
   findClusterById,
   hosts,
   isNotNull,
+  isNull,
   listClusterWireguardPeers,
   type ClusterWireguardPeerRecord,
   type DatabaseClient,
@@ -47,6 +49,56 @@ export interface BuildNodeWireguardReconcileRequestInput {
   readonly controlPlaneWireguardPublicKey?: string | null;
   readonly controlPlaneWireguardEndpoint?: string | null;
   readonly peerListenPorts?: ReadonlyMap<string, number>;
+  readonly edgeUpstreamAllowedIps?: readonly string[];
+}
+
+export interface EdgeWireguardHostCandidate {
+  readonly enrollmentStatus: string;
+  readonly nodeRoles: readonly string[];
+  readonly networkExposure: string;
+  readonly transportMode: string;
+  readonly wireguardIp: string | null;
+}
+
+/**
+ * Returns sorted unique private RFC1918/CGNAT WireGuard IPv4 addresses for enrolled,
+ * publicly reachable edge hosts in a cluster so workers can allowlist them in `edge_wg_v4`.
+ */
+export function collectClusterEdgeWireguardIps(
+  clusterHosts: readonly EdgeWireguardHostCandidate[],
+  clusterCidr: string,
+): string[] {
+  const allowed = new Set<string>();
+  const derivedCpIp = deriveControlPlaneWireguardIp(clusterCidr);
+
+  for (const host of clusterHosts) {
+    if (host.enrollmentStatus !== "enrolled") {
+      continue;
+    }
+    if (!host.nodeRoles.includes("edge")) {
+      continue;
+    }
+    // nat-outbound edges cannot act as public ingress edge nodes forwarding upstream traffic.
+    if (host.networkExposure === "nat-outbound") {
+      continue;
+    }
+
+    const trimmedWgIp = host.wireguardIp?.trim() ?? "";
+    if (trimmedWgIp.length > 0 && isPrivateWireguardIpv4(trimmedWgIp)) {
+      allowed.add(trimmedWgIp);
+      continue;
+    }
+    if (
+      host.transportMode === "local-uds" &&
+      host.wireguardIp === null &&
+      derivedCpIp !== null &&
+      isPrivateWireguardIpv4(derivedCpIp)
+    ) {
+      allowed.add(derivedCpIp);
+    }
+  }
+
+  return [...allowed].sort();
 }
 
 export interface WireguardReconcileHostOutcome {
@@ -323,6 +375,9 @@ export function buildNodeWireguardReconcileRequest(
     listenPort: cluster.wireguardListenPort,
     mtu: cluster.wireguardMtu,
     peers: peerSpecs,
+    ...(input.edgeUpstreamAllowedIps !== undefined
+      ? { edgeUpstreamAllowedIps: [...input.edgeUpstreamAllowedIps] }
+      : {}),
   });
 }
 
@@ -361,7 +416,56 @@ export class WireguardReconcilerService {
       };
     }
 
-    const peers = await listClusterWireguardPeers(this.dbClient.db, clusterId);
+    const rawPeers = await listClusterWireguardPeers(this.dbClient.db, clusterId);
+    const derivedControlPlaneIp = deriveControlPlaneWireguardIp(cluster.wireguardCidr);
+    let peers = rawPeers;
+
+    // Persist the reserved .1 WireGuard IP on the local Control Plane host once the cluster
+    // gains a remote peer so CP-hosted workloads bind WireGuard upstreams cleanly; single-node
+    // installs remain with wireguardIp: null.
+    const hasEnrolledRemotePeers = rawPeers.some((peer) => peer.transportMode === "remote-outbound");
+    if (
+      hasEnrolledRemotePeers &&
+      derivedControlPlaneIp !== null &&
+      isPrivateWireguardIpv4(derivedControlPlaneIp)
+    ) {
+      const localUnassigned =
+        rawPeers.find(
+          (peer) =>
+            peer.transportMode === "local-uds" &&
+            peer.wireguardIp === null &&
+            peer.nodeRoles.includes("control-plane"),
+        ) ??
+        rawPeers.find((peer) => peer.transportMode === "local-uds" && peer.wireguardIp === null);
+      const cpIpTaken = rawPeers.some(
+        (peer) => peer.wireguardIp?.trim() === derivedControlPlaneIp,
+      );
+      if (localUnassigned && !cpIpTaken) {
+        const updatedRows = await this.dbClient.db
+          .update(hosts)
+          .set({ wireguardIp: derivedControlPlaneIp, updatedAt: new Date() })
+          .where(and(eq(hosts.id, localUnassigned.id), isNull(hosts.wireguardIp)))
+          .returning({ id: hosts.id });
+        if (updatedRows.length > 0) {
+          peers = rawPeers.map((peer) =>
+            peer.id === localUnassigned.id
+              ? { ...peer, wireguardIp: derivedControlPlaneIp }
+              : peer,
+          );
+        }
+      }
+    }
+
+    const edgeUpstreamAllowedIps = collectClusterEdgeWireguardIps(
+      peers.map((peer) => ({
+        enrollmentStatus: "enrolled",
+        nodeRoles: peer.nodeRoles,
+        networkExposure: peer.networkExposure,
+        transportMode: peer.transportMode,
+        wireguardIp: peer.wireguardIp,
+      })),
+      cluster.wireguardCidr,
+    );
     const identity = this.tunnelHub.getControlPlaneIdentity();
     const controlPlaneWireguardPublicKey = identity.wireguardPublicKey;
     const controlPlaneWireguardEndpoint = await resolveControlPlaneWireguardEndpoint(
@@ -369,7 +473,6 @@ export class WireguardReconcilerService {
       cluster.wireguardListenPort,
       identity,
     );
-    const derivedControlPlaneIp = deriveControlPlaneWireguardIp(cluster.wireguardCidr);
 
     const targets: ReconcileHostTarget[] = [];
     let hasLocalCpInTargets = false;
@@ -478,6 +581,7 @@ export class WireguardReconcilerService {
               controlPlaneWireguardPublicKey,
               controlPlaneWireguardEndpoint,
               peerListenPorts,
+              ...(host.transportMode === "remote-outbound" ? { edgeUpstreamAllowedIps } : {}),
             });
 
             const outcome = await hostAgent.reconcileWireguardMesh(request);

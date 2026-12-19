@@ -42,6 +42,13 @@ export interface NodeTunnelRpcReply {
   readonly bodyBuffer: Buffer;
 }
 
+export interface NodeTunnelStreamEvent {
+  readonly hostId: string;
+  readonly component: NodeTunnelComponent;
+  readonly state: "connected" | "disconnected";
+  readonly reason?: string;
+}
+
 export class TunnelRpcError extends Error {
   public readonly code: ErrorCode;
   public readonly statusCode: number;
@@ -121,11 +128,19 @@ export class NodeTunnelHubService implements OnModuleDestroy {
   private readonly streams = new Map<string, ActiveTunnelStream>();
   private readonly pendingRpcs = new Map<string, PendingTunnelRpc>();
   private readonly nonceCaches = new Map<string, IpcNonceReplayCache>();
+  private readonly streamListeners = new Set<(event: NodeTunnelStreamEvent) => void>();
 
   public constructor(
     @Inject(CONTROL_PLANE_IDENTITY_TOKEN)
     private readonly identity: ControlPlaneIdentity,
   ) {}
+
+  public onStreamChange(listener: (event: NodeTunnelStreamEvent) => void): () => void {
+    this.streamListeners.add(listener);
+    return () => {
+      this.streamListeners.delete(listener);
+    };
+  }
 
   public getControlPlaneIdentity(): ControlPlaneIdentity {
     return this.identity;
@@ -193,7 +208,8 @@ export class NodeTunnelHubService implements OnModuleDestroy {
     const streamKey = streamKeyOf(hostId, component);
     const existing = this.streams.get(streamKey);
     if (existing) {
-      this.#teardownStream(existing, "Replaced by a newer outbound tunnel connection");
+      // Suppress disconnect event on replacement so listeners do not observe a spurious offline flap.
+      this.#teardownStream(existing, "Replaced by a newer outbound tunnel connection", false);
     }
 
     const connectionId = randomUUID();
@@ -238,6 +254,10 @@ export class NodeTunnelHubService implements OnModuleDestroy {
       );
     } catch {
       this.#teardownStream(stream, "Outbound tunnel ready write failed");
+    }
+
+    if (!stream.closed) {
+      this.#emitStreamChange({ hostId, component, state: "connected" });
     }
 
     return () => {
@@ -438,16 +458,21 @@ export class NodeTunnelHubService implements OnModuleDestroy {
     this.closeAll();
   }
 
-  #teardownStream(stream: ActiveTunnelStream, reason: string): void {
+  #teardownStream(
+    stream: ActiveTunnelStream,
+    reason: string,
+    emitDisconnect: boolean = true,
+  ): void {
     if (stream.closed) {
       return;
     }
     stream.closed = true;
     clearInterval(stream.pingTimer);
 
-    const active = this.streams.get(stream.streamKey);
-    if (active && active.connectionId === stream.connectionId) {
+    let removedActive = false;
+    if (this.streams.get(stream.streamKey) === stream) {
       this.streams.delete(stream.streamKey);
+      removedActive = true;
     }
 
     for (const [requestId, pending] of this.pendingRpcs.entries()) {
@@ -483,6 +508,33 @@ export class NodeTunnelHubService implements OnModuleDestroy {
       stream.closeFn();
     } catch {
       // Ignore socket close failures on teardown
+    }
+
+    if (removedActive && emitDisconnect) {
+      this.#emitStreamChange({
+        hostId: stream.hostId,
+        component: stream.component,
+        state: "disconnected",
+        reason,
+      });
+    }
+  }
+
+  #emitStreamChange(event: NodeTunnelStreamEvent): void {
+    for (const listener of [...this.streamListeners]) {
+      try {
+        const result: unknown = listener(event);
+        if (
+          result !== null &&
+          typeof result === "object" &&
+          "catch" in result &&
+          typeof (result as { readonly catch?: unknown }).catch === "function"
+        ) {
+          void (result as Promise<unknown>).catch(() => undefined);
+        }
+      } catch {
+        // Listener failures must never disrupt tunnel registration or teardown
+      }
     }
   }
 }

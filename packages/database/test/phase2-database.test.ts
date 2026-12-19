@@ -106,6 +106,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0050_cluster_params_and_host_nat_profiles.sql",
       "0051_admin_terminal_session_host.sql",
       "0052_backup_copy_tenant_keys.sql",
+      "0053_edge_upstream_ports.sql",
     ]);
     await seedPhase1Dataset(client.db);
   });
@@ -169,6 +170,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0050_cluster_params_and_host_nat_profiles.sql",
       "0051_admin_terminal_session_host.sql",
       "0052_backup_copy_tenant_keys.sql",
+      "0053_edge_upstream_ports.sql",
     ]);
 
     const firstTimestamps = firstRows.map((r) => r.appliedAt.getTime());
@@ -228,6 +230,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0050_cluster_params_and_host_nat_profiles.sql",
       "0051_admin_terminal_session_host.sql",
       "0052_backup_copy_tenant_keys.sql",
+      "0053_edge_upstream_ports.sql",
     ]);
 
     const secondRows = await client.db.select().from(schemaMigrations);

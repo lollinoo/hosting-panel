@@ -5,7 +5,9 @@ import path from "node:path";
 import { getWorkspaceMetadata } from "@hosting-panel/config";
 import {
   DEFAULT_PHPMYADMIN_PORT,
+  NODE_ROLES,
   type IpcVerificationKey,
+  type NodeRole,
   type RuntimeBackend,
 } from "@hosting-panel/contracts";
 import { isInvokedDirectly } from "@hosting-panel/contracts/invoked-directly";
@@ -100,6 +102,56 @@ export function parsePhpMyAdminPortFromEnv(
       "22, 80, 443, 2222, 3000, 4000, or 5432",
     ) ?? DEFAULT_PHPMYADMIN_PORT
   );
+}
+
+const VALID_NODE_ROLES: ReadonlySet<string> = new Set(NODE_ROLES);
+
+export interface ExecutorBootProfile {
+  readonly roles: ReadonlySet<NodeRole>;
+  readonly networkExposure: string;
+  readonly shouldEnsureIngressProxy: boolean;
+  readonly isPureEdgeNode: boolean;
+}
+
+/** Parses comma-separated HP_NODE_ROLES against the closed NodeRole set, warning on unknown tokens. */
+export function parseNodeRolesFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): ReadonlySet<NodeRole> {
+  const raw = env["HP_NODE_ROLES"] ?? "";
+  const roles = new Set<NodeRole>();
+  for (const part of raw.split(",")) {
+    const token = part.trim();
+    if (token.length === 0) {
+      continue;
+    }
+    if (VALID_NODE_ROLES.has(token)) {
+      roles.add(token as NodeRole);
+    } else {
+      console.warn(
+        JSON.stringify({
+          component: "hp-docker-executor",
+          event: "unknown_node_role_ignored",
+          role: token.slice(0, 32),
+          timestamp: new Date().toISOString(),
+        }),
+      );
+    }
+  }
+  return roles;
+}
+
+/** Computes which local platform services boot for this node role and exposure profile. */
+export function resolveExecutorBootProfile(
+  env: NodeJS.ProcessEnv,
+  panel: PanelIngressConfig | null,
+): ExecutorBootProfile {
+  const roles = parseNodeRolesFromEnv(env);
+  const networkExposure = (env["HP_NETWORK_EXPOSURE"] ?? "").trim() || "public-direct";
+  const shouldEnsureIngressProxy =
+    Boolean(panel) || (roles.has("edge") && networkExposure !== "nat-outbound");
+  const isPureEdgeNode =
+    !panel && roles.size > 0 && roles.has("edge") && !roles.has("worker") && !roles.has("data");
+  return { roles, networkExposure, shouldEnsureIngressProxy, isPureEdgeNode };
 }
 
 /** Empty HP_PANEL_HOSTNAME ⇒ null (panel ingress disabled). Invalid values are logged and disable it too. */
@@ -361,6 +413,7 @@ export async function bootstrapDockerExecutorDaemon(
     );
   }
   const panel = parsePanelIngressConfigFromEnv(env);
+  const bootProfile = resolveExecutorBootProfile(env, panel);
   // One value for both the adapter's drift check and the files the binds point at.
   const siteMailDir = env.HP_SITE_MAIL_DIR?.trim() || DEFAULT_SITE_MAIL_DIR;
   const siteFilesDir = env.HP_SITE_FILES_DIR?.trim() || DEFAULT_SITE_FILES_DIR;
@@ -400,6 +453,8 @@ export async function bootstrapDockerExecutorDaemon(
         ingressHttpPort,
         ...(ingressHttpsPort !== undefined ? { ingressHttpsPort } : {}),
         panel,
+        expectSharedDatabase: !bootProfile.isPureEdgeNode,
+        expectIngressProxy: bootProfile.shouldEnsureIngressProxy,
         siteMailDir,
         siteFilesDir,
         ...(mailRelaySecretDir ? { mailRelaySecretDir } : {}),
@@ -558,7 +613,7 @@ export async function bootstrapDockerExecutorDaemon(
     }),
   );
 
-  if (dockerAdapter) {
+  if (dockerAdapter && !bootProfile.isPureEdgeNode) {
     // Independent of the panel ingress retry; a pull can take minutes, so startup does not wait.
     const ensureSharedDatabase = async (): Promise<void> => {
       try {
@@ -623,7 +678,7 @@ export async function bootstrapDockerExecutorDaemon(
     void dockerAdapter.prewarmSiteImages();
   }
 
-  if (panel && dockerAdapter) {
+  if (dockerAdapter && bootProfile.shouldEnsureIngressProxy) {
     // Never crashes the executor: failures are logged and retried until the proxy is up.
     const ensurePanelIngress = async (): Promise<void> => {
       try {
@@ -644,37 +699,41 @@ export async function bootstrapDockerExecutorDaemon(
         setTimeout(() => void ensurePanelIngress(), PANEL_INGRESS_RETRY_MS).unref();
       }
     };
-    // Public resolvers, as the API's DNS check (HP_DNS_RESOLVERS overrides for the test harness).
-    const servers = (env.HP_DNS_RESOLVERS ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-    const lookup = async (hostname: string): Promise<{ a: string[]; aaaa: string[] }> => {
-      const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
-      resolver.setServers(servers.length > 0 ? servers : ["1.1.1.1", "8.8.8.8", "9.9.9.9"]);
-      const none = (e: { code?: string }): string[] => {
-        if (e.code === dns.NODATA || e.code === dns.NOTFOUND) return [];
-        throw e;
+    if (panel) {
+      // Public resolvers, as the API's DNS check (HP_DNS_RESOLVERS overrides for the test harness).
+      const servers = (env.HP_DNS_RESOLVERS ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+      const lookup = async (hostname: string): Promise<{ a: string[]; aaaa: string[] }> => {
+        const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
+        resolver.setServers(servers.length > 0 ? servers : ["1.1.1.1", "8.8.8.8", "9.9.9.9"]);
+        const none = (e: { code?: string }): string[] => {
+          if (e.code === dns.NODATA || e.code === dns.NOTFOUND) return [];
+          throw e;
+        };
+        const [a, aaaa] = await Promise.all([
+          resolver.resolve4(hostname).catch(none),
+          resolver.resolve6(hostname).catch(none),
+        ]);
+        return { a, aaaa };
       };
-      const [a, aaaa] = await Promise.all([
-        resolver.resolve4(hostname).catch(none),
-        resolver.resolve6(hostname).catch(none),
-      ]);
-      return { a, aaaa };
-    };
-    let lastGate: boolean | null = null;
-    const gatePanelCertificate = async (): Promise<void> => {
-      const requested = await dockerAdapter.gatePanelCertificate(lookup).catch(() => lastGate);
-      if (requested === null || requested === lastGate) return;
-      lastGate = requested;
-      console.info(
-        JSON.stringify({
-          component: "hp-docker-executor",
-          status: requested ? "panel_certificate_requested" : "panel_certificate_waiting_for_dns",
-          hostname: panel.hostname,
-        }),
-      );
-    };
-    await gatePanelCertificate();
-    await ensurePanelIngress();
-    setInterval(() => void gatePanelCertificate(), PANEL_CERTIFICATE_GATE_MS).unref();
+      let lastGate: boolean | null = null;
+      const gatePanelCertificate = async (): Promise<void> => {
+        const requested = await dockerAdapter.gatePanelCertificate(lookup).catch(() => lastGate);
+        if (requested === null || requested === lastGate) return;
+        lastGate = requested;
+        console.info(
+          JSON.stringify({
+            component: "hp-docker-executor",
+            status: requested ? "panel_certificate_requested" : "panel_certificate_waiting_for_dns",
+            hostname: panel.hostname,
+          }),
+        );
+      };
+      await gatePanelCertificate();
+      await ensurePanelIngress();
+      setInterval(() => void gatePanelCertificate(), PANEL_CERTIFICATE_GATE_MS).unref();
+    } else {
+      await ensurePanelIngress();
+    }
   }
 
   return server;

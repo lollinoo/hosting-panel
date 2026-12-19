@@ -59,7 +59,9 @@ import {
   extractClientIp,
   sanitizePublicErrorMessage,
 } from "../common/control-plane.error.js";
+import { TlsPublishService } from "../certificates/tls-publish.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { NodeRouterService } from "./node-router.service.js";
 import { NodeTunnelHubService } from "./node-tunnel-hub.service.js";
 import {
@@ -201,6 +203,12 @@ export class NodesService {
     @Optional()
     @Inject(WireguardReconcilerService)
     private readonly wireguardReconciler?: WireguardReconcilerService,
+    @Optional()
+    @Inject(EdgeRouteReconcilerService)
+    private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional()
+    @Inject(TlsPublishService)
+    private readonly tlsPublish?: TlsPublishService,
   ) {}
 
   public async listClusters(): Promise<ClusterDto[]> {
@@ -430,7 +438,11 @@ export class NodesService {
     input: UpdateHostTopologyRequest,
   ): Promise<HostDto> {
     const [existing] = await this.dbClient.db
-      .select({ clusterId: hosts.clusterId })
+      .select({
+        clusterId: hosts.clusterId,
+        nodeRoles: hosts.nodeRoles,
+        networkExposure: hosts.networkExposure,
+      })
       .from(hosts)
       .where(eq(hosts.id, hostId))
       .limit(1);
@@ -448,6 +460,17 @@ export class NodesService {
         : {}),
     });
 
+    const wasEligibleEdge =
+      existing !== undefined &&
+      existing.nodeRoles.includes("edge") &&
+      existing.networkExposure !== "nat-outbound";
+    const isNowEligibleEdge =
+      updated.host.nodeRoles.includes("edge") &&
+      updated.host.networkExposure !== "nat-outbound";
+    if (wasEligibleEdge && !isNowEligibleEdge) {
+      await this.edgeRouteReconciler?.pruneHostEdgeRoutes(hostId).catch(() => undefined);
+    }
+
     const affectedClusterIds = new Set<string>();
     if (previousClusterId) {
       affectedClusterIds.add(previousClusterId);
@@ -457,6 +480,15 @@ export class NodesService {
     }
     for (const clusterId of affectedClusterIds) {
       await this.#reconcileWireguardBestEffort(clusterId, "host.topology.update");
+    }
+    if (!wasEligibleEdge && isNowEligibleEdge) {
+      // Newly promoted Edges do not yet have the fleet's persisted TLS certificates.
+      await this.tlsPublish
+        ?.publishToEdgeFleet(updated.host.clusterId ?? undefined)
+        .catch(() => undefined);
+    }
+    for (const clusterId of affectedClusterIds) {
+      await this.#reconcileEdgeRoutesBestEffort(clusterId, "host.topology.update");
     }
 
     return mapHostToDto(
@@ -525,6 +557,7 @@ export class NodesService {
     if (deleted.clusterId) {
       const wgRes = await this.#reconcileWireguardBestEffort(deleted.clusterId, "host.delete");
       wireguardReconciled = Boolean(wgRes && wgRes.applied > 0);
+      await this.#reconcileEdgeRoutesBestEffort(deleted.clusterId, "host.delete");
     }
 
     return DeleteHostResultDtoSchema.parse({
@@ -581,6 +614,42 @@ export class NodesService {
         }),
       );
       return null;
+    }
+  }
+
+  async #reconcileEdgeRoutesBestEffort(clusterId: string, trigger: string): Promise<void> {
+    if (!this.edgeRouteReconciler) {
+      return;
+    }
+    try {
+      const summary = await this.edgeRouteReconciler.reconcileCluster(clusterId);
+      if (summary.failed > 0) {
+        console.warn(
+          JSON.stringify({
+            component: "hp-api",
+            event: "edge_routes_reconcile_degraded",
+            trigger,
+            clusterId,
+            edgeCount: summary.edgeCount,
+            applied: summary.applied,
+            removed: summary.removed,
+            skipped: summary.skipped,
+            failed: summary.failed,
+          }),
+        );
+      }
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          component: "hp-api",
+          event: "edge_routes_reconcile_degraded",
+          trigger,
+          clusterId,
+          error: sanitizePublicErrorMessage(
+            err instanceof Error ? err.message : "Edge route reconciliation failed",
+          ),
+        }),
+      );
     }
   }
 

@@ -186,9 +186,13 @@ describe("P1 no shell in the agent source", () => {
         expect(text, e.name).not.toMatch(/child_process|\brequire\(|import\(/);
       }
       expect(text, e.name).not.toMatch(/\bspawn|\bexecSync|(?<![.\w])exec\(|\bfork\(|shell:\s*true|["'`](?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|dash|zsh)["'`]/);
-      // "-c" appears once: nft's check flag in the fixed verify form.
-      expect((text.match(/["'`]-c["'`]/g) ?? []).length, e.name).toBe(e.name === "linux-adapter.ts" ? 1 : 0);
-      if (e.name === "linux-adapter.ts") expect(text).toContain('execFileRunner(nftBinary, ["-c", "-f", this.nftablesRulesetPath])');
+      // "-c" appears only in nft's check forms: closed-arg validation, baseline verify, and edge WG allowlist check.
+      expect((text.match(/["'`]-c["'`]/g) ?? []).length, e.name).toBe(e.name === "linux-adapter.ts" ? 3 : 0);
+      if (e.name === "linux-adapter.ts") {
+        expect(text).toContain('args.length === 3 && args[0] === "-c" && args[1] === "-f"');
+        expect(text).toContain('execFileRunner(nftBinary, ["-c", "-f", this.nftablesRulesetPath])');
+        expect(text).toContain('execFileRunner(nftBinary, ["-c", "-f", programPath])');
+      }
     }
   });
 

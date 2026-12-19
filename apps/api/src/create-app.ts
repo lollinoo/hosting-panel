@@ -12,6 +12,7 @@ import {
   LEGACY_SITE_TYPE,
   NOTIFICATION_PASS_INTERVAL_MS,
   findForbiddenPublicDtoKeys,
+  isPrivateWireguardIpv4,
   type AppFeatureFlags,
   type IpcSigningKey,
   type RuntimeBackend,
@@ -23,6 +24,8 @@ import {
   ensureBuiltInAppTemplates,
   ensurePresetRolesAndPermissions,
   ensureWordpressTemplate,
+  eq,
+  hosts,
   isNotNull,
   isNull,
   parseSecretsMasterKey,
@@ -48,6 +51,11 @@ import type { DnsLookup } from "./sites/dns-check.js";
 import type { TlsValidatorOptions } from "./certificates/tls-certificate-validator.js";
 import { AcmeBrokerService, type AcmeBrokerOptions } from "./certificates/acme-broker.service.js";
 import { EdgeDnsFailoverService, type DnsRecordSyncPort } from "./dns/edge-dns-failover.service.js";
+import {
+  DEFAULT_EDGE_ROUTE_RECONCILE_INTERVAL_MS,
+  EdgeRouteReconcilerService,
+  type EdgeRouteReconcilerOptions,
+} from "./edge/edge-route-reconciler.service.js";
 import { DomainReconcilerService } from "./sites/domain-reconciler.service.js";
 import { SiteSftpService } from "./sites/site-sftp.service.js";
 import { MailRelayService } from "./mail/mail-relay.service.js";
@@ -77,6 +85,7 @@ import {
 } from "./common/control-plane.error.js";
 import { loadOrCreateControlPlaneIdentity } from "./nodes/control-plane-identity.js";
 import {
+  startAcmeChallengeListener,
   startNodeBridgeListener,
   type NodeBridgeListenerHandle,
 } from "./nodes/node-bridge-listener.js";
@@ -86,6 +95,7 @@ import type {
 } from "./nodes/node-provisioning.service.js";
 import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
+import { WireguardReconcilerService } from "./nodes/wireguard-reconciler.service.js";
 import {
   ControlPlaneLeaderService,
   DEFAULT_CONTROL_PLANE_LEASE_TTL_MS,
@@ -306,6 +316,10 @@ export interface CreateControlPlaneAppOptions {
   readonly controlPlaneEd25519PrivateKeyPem?: string;
   readonly controlPlaneWireguardPublicKey?: string | null;
   readonly internalNodeBindHost?: string | null;
+  readonly wireguardAcmeBindHost?: string | null;
+  readonly acmeHttp01Port?: number;
+  readonly edgeRouteReconcileIntervalMs?: number | null;
+  readonly edgeRouteReconcilerOptions?: EdgeRouteReconcilerOptions;
   readonly sshTransportAdapter?: SshTransportAdapter;
   readonly nodeProvisioningOptions?: NodeProvisioningServiceOptions;
 }
@@ -315,6 +329,7 @@ export interface ControlPlaneAppHandle {
   readonly fastify: FastifyInstance;
   readonly baseUrl: string | null;
   readonly internalNodeBaseUrl: string | null;
+  readonly acmeChallengeBaseUrl: string | null;
   readonly port: number | null;
   readonly runtimeBackend: RuntimeBackend;
   readonly dbClient: DatabaseClient;
@@ -332,11 +347,35 @@ export interface ControlPlaneAppHandle {
   readonly tlsPublish: TlsPublishService;
   readonly acmeBroker: AcmeBrokerService;
   readonly edgeDnsFailover: EdgeDnsFailoverService;
+  readonly edgeRouteReconciler: EdgeRouteReconcilerService;
   readonly notifications: NotificationDispatchService;
   readonly controlPlaneLeader: ControlPlaneLeaderService;
   readonly nodeTunnelHub: NodeTunnelHubService;
   readonly nodeRouter: NodeRouterService;
   close(): Promise<void>;
+}
+
+/**
+ * Validates `HP_ACME_HTTP01_PORT` when set and non-empty so invalid configuration fails fast
+ * at startup instead of silently falling back to the main API port.
+ */
+export function parseStrictAcmeHttp01PortEnv(raw: string | undefined): number | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (!/^[1-9]\d{0,4}$/.test(trimmed)) {
+    throw new Error(
+      `Invalid HP_ACME_HTTP01_PORT value '${trimmed}': expected an integer between 1 and 65535.`,
+    );
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(
+      `Invalid HP_ACME_HTTP01_PORT value '${trimmed}': expected an integer between 1 and 65535.`,
+    );
+  }
+  return parsed;
 }
 
 export async function createControlPlaneApp(
@@ -535,6 +574,66 @@ export async function createControlPlaneApp(
         ? (envTlsIntervalRaw && /^\d+$/.test(envTlsIntervalRaw) ? Number.parseInt(envTlsIntervalRaw, 10) : 60_000)
         : null;
 
+  const envEdgeRouteIntervalRaw = process.env["HP_EDGE_ROUTE_RECONCILE_INTERVAL_MS"]?.trim();
+  const parsedEnvEdgeRouteInterval =
+    envEdgeRouteIntervalRaw && /^\d+$/.test(envEdgeRouteIntervalRaw)
+      ? Number.parseInt(envEdgeRouteIntervalRaw, 10)
+      : undefined;
+  const edgeRouteReconcileIntervalMs =
+    options?.edgeRouteReconcileIntervalMs !== undefined
+      ? options.edgeRouteReconcileIntervalMs
+      : shouldListen && runtimeBackend !== "disabled"
+        ? (parsedEnvEdgeRouteInterval ?? DEFAULT_EDGE_ROUTE_RECONCILE_INTERVAL_MS)
+        : null;
+
+  const explicitWireguardAcmeBindHost = options?.wireguardAcmeBindHost !== undefined;
+  const wireguardAcmeBindHost = (
+    explicitWireguardAcmeBindHost
+      ? options.wireguardAcmeBindHost
+      : process.env["HP_API_WIREGUARD_BIND_ADDRESS"]
+  )?.trim() || "";
+  if (shouldListen && wireguardAcmeBindHost.length > 0) {
+    const isAllowedLoopbackTestHost =
+      explicitWireguardAcmeBindHost &&
+      process.env["NODE_ENV"] !== "production" &&
+      (wireguardAcmeBindHost === "127.0.0.1" || wireguardAcmeBindHost === "::1");
+    if (!isPrivateWireguardIpv4(wireguardAcmeBindHost) && !isAllowedLoopbackTestHost) {
+      throw new Error(
+        `Refusing to bind WireGuard ACME challenge listener to non-private address '${wireguardAcmeBindHost}'.`,
+      );
+    }
+  }
+
+  const parsedEnvAcmePort =
+    options?.acmeHttp01Port === undefined
+      ? parseStrictAcmeHttp01PortEnv(process.env["HP_ACME_HTTP01_PORT"])
+      : undefined;
+  const configuredAcmePort =
+    options?.acmeHttp01Port !== undefined ? options.acmeHttp01Port : parsedEnvAcmePort;
+  const validConfiguredAcmePort =
+    configuredAcmePort !== undefined &&
+    Number.isInteger(configuredAcmePort) &&
+    configuredAcmePort >= 1 &&
+    configuredAcmePort <= 65535
+      ? configuredAcmePort
+      : undefined;
+  const privateWireguardAcmeBindHost =
+    wireguardAcmeBindHost.length > 0 && isPrivateWireguardIpv4(wireguardAcmeBindHost)
+      ? wireguardAcmeBindHost
+      : undefined;
+  const resolvedEdgeRouteReconcilerOptions: EdgeRouteReconcilerOptions | undefined =
+    options?.edgeRouteReconcilerOptions !== undefined ||
+    privateWireguardAcmeBindHost !== undefined ||
+    validConfiguredAcmePort !== undefined
+      ? {
+          ...(privateWireguardAcmeBindHost !== undefined
+            ? { wireguardBindHost: privateWireguardAcmeBindHost }
+            : {}),
+          ...(validConfiguredAcmePort !== undefined ? { acmePort: validConfiguredAcmePort } : {}),
+          ...(options?.edgeRouteReconcilerOptions ?? {}),
+        }
+      : undefined;
+
   const notificationsIntervalMs =
     options?.notificationsIntervalMs !== undefined
       ? options.notificationsIntervalMs
@@ -665,6 +764,9 @@ export async function createControlPlaneApp(
       ...(options?.nodeProvisioningOptions !== undefined
         ? { nodeProvisioningOptions: options.nodeProvisioningOptions }
         : {}),
+      ...(resolvedEdgeRouteReconcilerOptions !== undefined
+        ? { edgeRouteReconcilerOptions: resolvedEdgeRouteReconcilerOptions }
+        : {}),
     }),
     fastifyAdapter,
     { logger: false, bodyParser: false },
@@ -680,6 +782,7 @@ export async function createControlPlaneApp(
   let baseUrl: string | null = null;
   let boundPort: number | null = null;
   let nodeBridgeListener: NodeBridgeListenerHandle | null = null;
+  let acmeChallengeListener: NodeBridgeListenerHandle | null = null;
 
   if (shouldListen) {
     await nestApp.listen(requestedPort, host);
@@ -706,6 +809,25 @@ export async function createControlPlaneApp(
         bridgePort,
       );
     }
+    if (wireguardAcmeBindHost.length > 0) {
+      const acmePort = configuredAcmePort ?? (boundPort ?? requestedPort);
+      const conflictsWithMain =
+        acmePort !== 0 &&
+        acmePort === boundPort &&
+        (wireguardAcmeBindHost === host || host === "0.0.0.0" || host === "::");
+      const conflictsWithBridge =
+        acmePort !== 0 &&
+        nodeBridgeListener !== null &&
+        acmePort === nodeBridgeListener.port &&
+        wireguardAcmeBindHost === internalBindHost;
+      if (!conflictsWithMain && !conflictsWithBridge) {
+        acmeChallengeListener = await startAcmeChallengeListener(
+          fastifyInstance,
+          wireguardAcmeBindHost,
+          acmePort,
+        );
+      }
+    }
   } else {
     await nestApp.init();
     await fastifyInstance.ready();
@@ -726,6 +848,8 @@ export async function createControlPlaneApp(
   const tlsPublish = nestApp.get(TlsPublishService);
   const acmeBroker = nestApp.get(AcmeBrokerService);
   const edgeDnsFailover = nestApp.get(EdgeDnsFailoverService);
+  const edgeRouteReconciler = nestApp.get(EdgeRouteReconcilerService);
+  const wireguardReconciler = nestApp.get(WireguardReconcilerService);
   const notifications = nestApp.get(NotificationDispatchService);
   const firewall = nestApp.get(FirewallService);
   const controlPlaneLeader = nestApp.get(ControlPlaneLeaderService);
@@ -743,6 +867,52 @@ export async function createControlPlaneApp(
     await nestApp.get(SiteBackupsApplier).panel.sweepStaleDumps().catch(() => undefined);
   }
 
+  const unsubscribeTunnelEvents = nodeTunnelHub.onStreamChange((event) => {
+    if (event.component === "host-agent" && event.state === "connected") {
+      void dbClient.db
+        .select({ clusterId: hosts.clusterId })
+        .from(hosts)
+        .where(eq(hosts.id, event.hostId))
+        .limit(1)
+        .then(([row]) =>
+          row?.clusterId ? wireguardReconciler.reconcileCluster(row.clusterId) : undefined,
+        )
+        .catch(() => undefined);
+      return;
+    }
+    if (event.component === "docker-executor") {
+      void edgeRouteReconciler.reconcileHost(event.hostId).catch(() => undefined);
+      if (event.state === "connected") {
+        void dbClient.db
+          .select({
+            clusterId: hosts.clusterId,
+            nodeRoles: hosts.nodeRoles,
+            networkExposure: hosts.networkExposure,
+            enrollmentStatus: hosts.enrollmentStatus,
+          })
+          .from(hosts)
+          .where(eq(hosts.id, event.hostId))
+          .limit(1)
+          .then(([row]) => {
+            if (
+              row &&
+              row.enrollmentStatus === "enrolled" &&
+              row.nodeRoles.includes("edge") &&
+              row.networkExposure !== "nat-outbound"
+            ) {
+              // Push existing cluster TLS certs when an enrolled remote Edge connects its executor tunnel.
+              return tlsPublish.publishToEdgeFleet(row.clusterId ?? undefined);
+            }
+            return undefined;
+          })
+          .catch(() => undefined);
+      }
+    }
+  });
+
+  if (edgeRouteReconcileIntervalMs !== null && edgeRouteReconcileIntervalMs > 0) {
+    edgeRouteReconciler.startBackgroundLoop(edgeRouteReconcileIntervalMs);
+  }
   outboxWorker.startBackgroundLoop();
   if (driftReconcileIntervalMs !== null && driftReconcileIntervalMs > 0) {
     void runWithLeaderIfEnabled(
@@ -772,6 +942,7 @@ export async function createControlPlaneApp(
     fastify: fastifyInstance,
     baseUrl,
     internalNodeBaseUrl: nodeBridgeListener?.baseUrl ?? null,
+    acmeChallengeBaseUrl: acmeChallengeListener?.baseUrl ?? null,
     port: boundPort,
     runtimeBackend,
     dbClient,
@@ -789,6 +960,7 @@ export async function createControlPlaneApp(
     tlsPublish,
     acmeBroker,
     edgeDnsFailover,
+    edgeRouteReconciler,
     notifications,
     controlPlaneLeader,
     nodeTunnelHub,
@@ -799,7 +971,12 @@ export async function createControlPlaneApp(
       }
       isClosed = true;
 
+      // Unsubscribe before closeAll so shutdown disconnects do not trigger reconciliations on a closing DB.
+      unsubscribeTunnelEvents();
+      edgeRouteReconciler.stopBackgroundLoop();
+      // Close tunnels first so in-flight remote edge RPCs unblock immediately before awaiting edgeRouteReconciler.stop().
       nodeTunnelHub.closeAll();
+      await edgeRouteReconciler.stop();
       await controlPlaneLeader.releaseAll();
       await terminal.stop();
       await notifications.stop();
@@ -814,6 +991,9 @@ export async function createControlPlaneApp(
       await mailRelay.stop();
       await dnsProvider.stop();
       await siteSftp.stop();
+      if (acmeChallengeListener) {
+        await acmeChallengeListener.close();
+      }
       if (nodeBridgeListener) {
         await nodeBridgeListener.close();
       }

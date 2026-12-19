@@ -497,6 +497,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   log_dry "  HP_NODE_ED25519_KEY_FILE=${STATE_DIR}/node-ed25519.key"
   log_dry "  HP_CP_ED25519_PUBKEY_FILE=${STATE_DIR}/cp-ed25519.pub"
   log_dry "  HP_CP_ED25519_KEY_ID=<returned controlPlaneKeyId>"
+  log_dry "  HP_NODE_ROLES=<returned nodeRoles>"
   log_dry "  HP_NETWORK_EXPOSURE=${NODE_NETWORK_EXPOSURE}"
   log_dry "  HP_WIREGUARD_PORT=<returned wireguardListenPort or 51820>"
   log_dry "  HP_WIREGUARD_MTU=<returned wireguardMtu or 1420>"
@@ -545,7 +546,20 @@ for (const key of ["nodeId", "wireguardIp", "wireguardCidr", "controlPlaneKeyId"
     throw new Error(`Unsafe newline in enrollment response field: ${key}`);
   }
 }
-if (!/^[^/\s]+\/(?:[1-9]|[12][0-9]|3[0-2])$/.test(data.wireguardCidr.trim())) {
+const wgIp = data.wireguardIp.trim();
+const wgCidr = data.wireguardCidr.trim();
+const isPrivateWireguardIpv4 = (ip) => {
+  const m = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.exec(ip);
+  if (!m) return false;
+  const o1 = Number(m[1]);
+  const o2 = Number(m[2]);
+  return o1 === 10 || (o1 === 172 && o2 >= 16 && o2 <= 31) || (o1 === 192 && o2 === 168) || (o1 === 100 && o2 >= 64 && o2 <= 127);
+};
+if (!isPrivateWireguardIpv4(wgIp)) {
+  throw new Error("Invalid wireguardIp in enrollment response (must be private RFC 1918 or CGNAT IPv4)");
+}
+const cidrMatch = /^([^/\s]+)\/(?:[1-9]|[12][0-9]|3[0-2])$/.exec(wgCidr);
+if (!cidrMatch || !isPrivateWireguardIpv4(cidrMatch[1])) {
   throw new Error("Invalid wireguardCidr in enrollment response");
 }
 const cpWgPub =
@@ -592,11 +606,28 @@ if (data.wireguardMtu !== undefined && data.wireguardMtu !== null) {
   }
   wgMtu = data.wireguardMtu;
 }
+const allowedRoles = new Set(["control-plane", "edge", "worker", "data"]);
+const nodeRoles = [];
+if (data.nodeRoles !== undefined && data.nodeRoles !== null) {
+  if (!Array.isArray(data.nodeRoles)) {
+    throw new Error("Invalid nodeRoles in enrollment response (expected array of strings)");
+  }
+  for (const role of data.nodeRoles) {
+    if (typeof role !== "string" || !allowedRoles.has(role)) {
+      throw new Error("Invalid role in enrollment response nodeRoles");
+    }
+    if (!nodeRoles.includes(role)) {
+      nodeRoles.push(role);
+    }
+  }
+}
+const nodeRolesCsv = nodeRoles.join(",");
 writeFileSync(process.argv[2], data.controlPlaneEd25519PublicKey.trim() + "\n", { mode: 0o644 });
 const envLines = [
   `nodeId=${data.nodeId}`,
-  `wireguardIp=${data.wireguardIp}`,
-  `wireguardCidr=${data.wireguardCidr}`,
+  `wireguardIp=${wgIp}`,
+  `wireguardCidr=${wgCidr}`,
+  `nodeRoles=${nodeRolesCsv}`,
   `controlPlaneKeyId=${data.controlPlaneKeyId}`,
   `controlPlaneWireguardPublicKey=${cpWgPub}`,
   `controlPlaneWireguardEndpoint=${cpWgEndpoint}`,
@@ -615,6 +646,7 @@ get_parsed_field() {
 NODE_ID="$(get_parsed_field nodeId)"
 WIREGUARD_IP="$(get_parsed_field wireguardIp)"
 WIREGUARD_CIDR="$(get_parsed_field wireguardCidr)"
+NODE_ROLES="$(get_parsed_field nodeRoles)"
 CP_KEY_ID="$(get_parsed_field controlPlaneKeyId)"
 CP_WG_PUBKEY="$(get_parsed_field controlPlaneWireguardPublicKey)"
 CP_WG_ENDPOINT="$(get_parsed_field controlPlaneWireguardEndpoint)"
@@ -622,6 +654,11 @@ WIREGUARD_LISTEN_PORT="$(get_parsed_field wireguardListenPort)"
 WIREGUARD_MTU="$(get_parsed_field wireguardMtu)"
 : "${WIREGUARD_LISTEN_PORT:=51820}"
 : "${WIREGUARD_MTU:=1420}"
+
+# Defense in depth: CP already rejects edge + nat-outbound combinations.
+if [[ ",${NODE_ROLES}," == *",edge,"* && "${NODE_NETWORK_EXPOSURE}" == "nat-outbound" ]]; then
+  die 1 "NAT-outbound nodes cannot serve as public Edge nodes (nodeRoles=${NODE_ROLES}, networkExposure=${NODE_NETWORK_EXPOSURE})"
+fi
 
 chmod 0644 "${WORK_TMP_DIR}/cp-ed25519.pub.tmp"
 mv -f -- "${WORK_TMP_DIR}/cp-ed25519.pub.tmp" "${CP_ED25519_PUBKEY_FILE}"
@@ -644,6 +681,7 @@ HP_CP_ED25519_PUBKEY_FILE=${CP_ED25519_PUBKEY_FILE}
 HP_CP_ED25519_KEY_ID=${CP_KEY_ID}
 HP_WIREGUARD_IP=${WIREGUARD_IP}
 HP_WIREGUARD_CIDR=${WIREGUARD_CIDR}
+HP_NODE_ROLES=${NODE_ROLES}
 HP_NETWORK_EXPOSURE=${NODE_NETWORK_EXPOSURE}
 HP_WIREGUARD_PORT=${WIREGUARD_LISTEN_PORT}
 HP_WIREGUARD_MTU=${WIREGUARD_MTU}
@@ -693,7 +731,7 @@ EOF
   log_info "Saved WireGuard configuration: ${WG_CONF_FILE}"
 fi
 
-log_info "Worker node enrolled successfully (nodeId=${NODE_ID}, wireguardIp=${WIREGUARD_IP}, networkExposure=${NODE_NETWORK_EXPOSURE}, wireguardPort=${WIREGUARD_LISTEN_PORT}, wireguardMtu=${WIREGUARD_MTU})"
+log_info "Worker node enrolled successfully (nodeId=${NODE_ID}, nodeRoles=${NODE_ROLES:-none}, wireguardIp=${WIREGUARD_IP}, networkExposure=${NODE_NETWORK_EXPOSURE}, wireguardPort=${WIREGUARD_LISTEN_PORT}, wireguardMtu=${WIREGUARD_MTU})"
 log_info "Saved Control Plane Ed25519 public key: ${CP_ED25519_PUBKEY_FILE}"
 log_info "Saved outbound node configuration: ${NODE_ENV_FILE}"
 log_info "Outbound-only tunnel mode active; no inbound Docker or IPC ports were exposed."

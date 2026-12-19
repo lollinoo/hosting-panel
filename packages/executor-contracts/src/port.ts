@@ -3,6 +3,11 @@ import type {
   BackupsIpcRequest,
   BackupsResultByAction,
   DnsProviderApplyRequest,
+  EdgeRouteListIpcResult,
+  EdgeRouteRemoveIpcResult,
+  EdgeRouteUpsertIpcRequest,
+  EdgeRouteUpsertIpcResult,
+  IngressEnsureIpcResult,
   OperationStatus,
   PanelContainer,
   PanelContainerState,
@@ -111,6 +116,10 @@ export interface DockerExecutorPort {
   restartPanelContainer(req: { readonly component: PanelContainer }): Promise<{ readonly startedAt: string | null }>;
   /** Re-ensures one pinned panel container, recreating it when its image differs from the pin. */
   applyPanelContainerPin(component: PinnedPanelContainer): Promise<PanelContainerStatus>;
+  ensureIngressProxy?(): Promise<IngressEnsureIpcResult>;
+  applyEdgeRoute?(req: EdgeRouteUpsertIpcRequest): Promise<EdgeRouteUpsertIpcResult>;
+  removeEdgeRoute?(routeKey: string): Promise<EdgeRouteRemoveIpcResult>;
+  listEdgeRoutes?(): Promise<EdgeRouteListIpcResult>;
 }
 
 export type TerminalExecutorEndReason = "closed" | "shell_exited" | "idle" | "time_limit" | "container_gone";

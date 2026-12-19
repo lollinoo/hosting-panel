@@ -10,14 +10,18 @@ import {
   APP_STACK_SECRET_ENV_LIMITS,
   APP_STACK_STANDARD_PIDS_LIMIT,
   APP_TEMPLATE_LIMITS,
+  EDGE_UPSTREAM_PORT_MAX,
+  EDGE_UPSTREAM_PORT_MIN,
   appStackComponentProfile,
   appStackComponentSecretEnvironment,
   appStackHealthPathProblem,
   appStackImageScratchPaths,
   appStackSecretFilePath,
+  isPrivateWireguardIpv4,
   type AppImageAllowlistEntry,
   type AppStackHealthcheckV2,
   type AppStackPlanComponent,
+  type AppStackUpstreamBind,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
@@ -91,6 +95,8 @@ export interface AppStackContainerCreatePayload {
       readonly ReadOnly: boolean;
     }[];
     readonly LogConfig: { readonly Type: string; readonly Config: Readonly<Record<string, string>> };
+    /** Only for ingress components bound to a private WireGuard IPv4 address and reserved upstream port. */
+    readonly PortBindings?: Readonly<Record<string, readonly { readonly HostIp: string; readonly HostPort: string }[]>>;
   };
   readonly NetworkingConfig: {
     readonly EndpointsConfig: Readonly<Record<string, { readonly Aliases: readonly string[] }>>;
@@ -153,9 +159,53 @@ export function expandAppStackSecretEnvironment(
   });
 }
 
-/** The stack container create body (L16): no ports, no Entrypoint; the run profile decides the root filesystem, the
- *  temporary areas, the process limit and the fixed capability set ("strict": read-only, no CapAdd, the temporary areas
- *  of `appStackTmpfs`). `secretContents` (parameterKey -> value) is needed only by a component with environment secrets. */
+/**
+ * Validates WireGuard-only upstream bindings against the approved plan before any container payload is created.
+ * Groups valid bindings by componentKey so non-ingress components never receive PortBindings.
+ */
+export function validateAppStackUpstreamBindings(
+  plan: ApprovedStackPlan,
+  bindings: readonly AppStackUpstreamBind[] | undefined,
+): ReadonlyMap<string, readonly AppStackUpstreamBind[]> {
+  const byComponent = new Map<string, AppStackUpstreamBind[]>();
+  if (bindings === undefined || bindings.length === 0) return byComponent;
+  const ingressPairs = new Set(plan.ingress.map((route) => `${route.componentKey}:${String(route.port)}`));
+  const seenComponentPorts = new Set<string>();
+  const seenPublishedPorts = new Set<number>();
+  for (const binding of bindings) {
+    if (!isPrivateWireguardIpv4(binding.wireguardIp)) {
+      throw new ExecutorCodedError("Upstream binding wireguardIp must be a private RFC 1918 or RFC 6598 IPv4 address", "HOST_POLICY_DENIED");
+    }
+    if (
+      !Number.isInteger(binding.publishedPort) ||
+      binding.publishedPort < EDGE_UPSTREAM_PORT_MIN ||
+      binding.publishedPort > EDGE_UPSTREAM_PORT_MAX
+    ) {
+      throw new ExecutorCodedError("Upstream binding publishedPort must be within the reserved upstream port range", "HOST_POLICY_DENIED");
+    }
+    const pairKey = `${binding.componentKey}:${String(binding.containerPort)}`;
+    if (!Number.isInteger(binding.containerPort) || !ingressPairs.has(pairKey)) {
+      throw new ExecutorCodedError("Upstream binding must target an ingress component and port from the plan", "HOST_POLICY_DENIED");
+    }
+    if (seenComponentPorts.has(pairKey)) {
+      throw new ExecutorCodedError("Duplicate upstream binding for component and container port", "HOST_POLICY_DENIED");
+    }
+    if (seenPublishedPorts.has(binding.publishedPort)) {
+      throw new ExecutorCodedError("Duplicate upstream publishedPort in request", "HOST_POLICY_DENIED");
+    }
+    seenComponentPorts.add(pairKey);
+    seenPublishedPorts.add(binding.publishedPort);
+    const list = byComponent.get(binding.componentKey);
+    if (list === undefined) byComponent.set(binding.componentKey, [binding]);
+    else list.push(binding);
+  }
+  return byComponent;
+}
+
+/** The stack container create body (L16): no Entrypoint, no ports except validated WireGuard-only ingress upstream
+ *  bindings; the run profile decides the root filesystem, the temporary areas, the process limit and the fixed
+ *  capability set ("strict": read-only, no CapAdd, the temporary areas of `appStackTmpfs`). `secretContents`
+ *  (parameterKey -> value) is needed only by a component with environment secrets. */
 export function buildAppStackContainerCreatePayload(
   plan: ApprovedStackPlan,
   componentKey: string,
@@ -163,15 +213,37 @@ export function buildAppStackContainerCreatePayload(
     readonly secretsRootDir: string;
     readonly allowlist?: readonly AppImageAllowlistEntry[];
     readonly secretContents?: Readonly<Record<string, string>>;
+    readonly upstreamBindings?: readonly AppStackUpstreamBind[];
   },
 ): AppStackContainerCreatePayload {
   const c = plan.components.find((component) => component.key === componentKey);
   if (c === undefined) throw new RangeError(`Unknown stack component: ${componentKey}`);
+  const componentBindings = validateAppStackUpstreamBindings(plan, ctx.upstreamBindings).get(c.key) ?? [];
   const standard = appStackComponentProfile(c) === "standard";
   const root = path.resolve(ctx.secretsRootDir);
   const net = appStackInternalNetworkName(plan.stackId);
   const isEdge = plan.ingress.some((route) => route.componentKey === c.key);
   const keys = [...new Set(c.secretFiles.map((file) => file.parameterKey))].sort();
+  const exposedPorts: Record<string, Readonly<Record<string, never>>> = Object.fromEntries(c.expose.map((port) => [`${port}/tcp`, {}]));
+  for (const binding of componentBindings) {
+    exposedPorts[`${binding.containerPort}/tcp`] = {};
+  }
+  const portBindings =
+    componentBindings.length > 0
+      ? Object.fromEntries(
+          componentBindings.map((binding) => [
+            `${binding.containerPort}/tcp`,
+            [{ HostIp: binding.wireguardIp, HostPort: String(binding.publishedPort) }],
+          ]),
+        )
+      : undefined;
+  const upstreamPortsLabel =
+    componentBindings.length > 0
+      ? [...componentBindings]
+          .sort((a, b) => a.containerPort - b.containerPort || a.publishedPort - b.publishedPort)
+          .map((binding) => `${binding.wireguardIp}:${String(binding.publishedPort)}->${String(binding.containerPort)}`)
+          .join(",")
+      : undefined;
   return {
     Image: c.image,
     ...(c.runAsUser !== null ? { User: c.runAsUser } : {}),
@@ -181,8 +253,11 @@ export function buildAppStackContainerCreatePayload(
       ...c.secretFiles.map((file) => `${file.envName}=${appStackSecretFilePath(file.parameterKey)}`),
       ...expandAppStackSecretEnvironment(c, ctx.secretContents ?? {}, plan.stackId),
     ],
-    Labels: appStackComponentLabels(plan, c.key),
-    ExposedPorts: Object.fromEntries(c.expose.map((port) => [`${port}/tcp`, {}])),
+    Labels: {
+      ...appStackComponentLabels(plan, c.key),
+      ...(upstreamPortsLabel === undefined ? {} : { [APP_STACK_LABELS.upstreamPorts]: upstreamPortsLabel }),
+    },
+    ExposedPorts: exposedPorts,
     StopTimeout: APP_STACK_STOP_TIMEOUT_SECONDS,
     HostConfig: {
       Privileged: false,
@@ -207,6 +282,7 @@ export function buildAppStackContainerCreatePayload(
         ReadOnly: mount.readOnly,
       })),
       LogConfig: { Type: APP_STACK_LOG_CONFIG.Type, Config: { ...APP_STACK_LOG_CONFIG.Config } },
+      ...(portBindings === undefined ? {} : { PortBindings: portBindings }),
     },
     NetworkingConfig: {
       EndpointsConfig: {
@@ -235,13 +311,50 @@ const HOST_CONFIG_KEYS = new Set([
   "Binds",
   "Mounts",
   "LogConfig",
+  "PortBindings",
 ]);
 /** "standard": the fixed capability set instead of the /tmp tmpfs. */
 const STANDARD_HOST_CONFIG_KEYS = new Set([...[...HOST_CONFIG_KEYS].filter((key) => key !== "Tmpfs"), "CapAdd"]);
 const MOUNT_KEYS = new Set(["Type", "Source", "Target", "ReadOnly"]);
+const PORT_BINDING_KEY_PATTERN = /^[1-9]\d{0,4}\/tcp$/;
+const UPSTREAM_HOST_PORT_PATTERN = /^[1-9]\d{4}$/;
 
 const onlyKeys = (value: object, allowed: ReadonlySet<string>) => Object.keys(value).every((key) => allowed.has(key));
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+};
 const inRange = (value: number, min: number, max: number) => Number.isSafeInteger(value) && value >= min && value <= max;
+
+/** Compares an inspected container's HostConfig.PortBindings against the expected upstream bindings for one component. */
+export function appStackPortBindingsMatch(
+  actualPortBindings: unknown,
+  expectedBindings: readonly AppStackUpstreamBind[] | undefined,
+): boolean {
+  const expected = expectedBindings ?? [];
+  if (expected.length === 0) {
+    if (actualPortBindings === undefined || actualPortBindings === null) return true;
+    return isPlainObject(actualPortBindings) && Object.keys(actualPortBindings).length === 0;
+  }
+  if (!isPlainObject(actualPortBindings)) return false;
+  const expectedByPort = new Map<string, AppStackUpstreamBind>();
+  for (const binding of expected) {
+    const portKey = `${binding.containerPort}/tcp`;
+    if (expectedByPort.has(portKey)) return false;
+    expectedByPort.set(portKey, binding);
+  }
+  if (Object.keys(actualPortBindings).length !== expectedByPort.size) return false;
+  for (const [portKey, binding] of expectedByPort) {
+    if (!Object.hasOwn(actualPortBindings, portKey)) return false;
+    const entries = actualPortBindings[portKey];
+    if (!Array.isArray(entries) || entries.length !== 1) return false;
+    const entry: unknown = entries[0];
+    if (!isPlainObject(entry) || Object.keys(entry).length !== 2) return false;
+    if (entry.HostIp !== binding.wireguardIp || entry.HostPort !== String(binding.publishedPort)) return false;
+  }
+  return true;
+}
 
 /** "Unchanged" at create: built from this plan (hash) by this builder (body version). A container without the version
  *  label predates it and counts as older. Only create asks this; the other hash checks stay on the hash alone. */
@@ -274,7 +387,7 @@ export function assertAppStackPayloadHardening(
   payload: AppStackContainerCreatePayload,
   ctx: { readonly secretsRootDir: string; readonly plan?: ApprovedStackPlan; readonly allowlist?: readonly AppImageAllowlistEntry[] },
 ): void {
-  const refuse = (rule: string): never => {
+  const refuse: (rule: string) => never = (rule) => {
     throw new ExecutorCodedError(`The application container body breaks the ${rule} rule`, "HOST_POLICY_DENIED");
   };
   const host = payload.HostConfig;
@@ -298,14 +411,20 @@ export function assertAppStackPayloadHardening(
     label.health,
     label.secretEnvironment,
     label.bodyVersion,
+    ...(Object.hasOwn(host, "PortBindings") ? [label.upstreamPorts] : []),
   ]);
   if (!onlyKeys(payload.Labels, labelKeys) || payload.Labels[label.role] !== APP_STACK_COMPONENT_ROLE) refuse("Labels");
   if (payload.Labels[label.bodyVersion] !== String(APP_STACK_CONTAINER_BODY_VERSION)) refuse("Labels");
   const { plan } = ctx;
   const component = plan?.stackId === stackId ? plan.components.find((c) => c.key === key) : undefined;
   if (plan !== undefined && component === undefined) refuse("Labels");
+  const edge = appStackEdgeNetworkName(stackId);
+  const onEdge =
+    plan === undefined ? Object.hasOwn(payload.NetworkingConfig.EndpointsConfig, edge) : plan.ingress.some((r) => r.componentKey === key);
   const standard = component !== undefined && appStackComponentProfile(component) === "standard";
-  if (!onlyKeys(host, standard ? STANDARD_HOST_CONFIG_KEYS : HOST_CONFIG_KEYS)) refuse("HostConfig keys");
+  if (!onlyKeys(host, standard ? STANDARD_HOST_CONFIG_KEYS : HOST_CONFIG_KEYS) || (!onEdge && Object.hasOwn(host, "PortBindings"))) {
+    refuse("HostConfig keys");
+  }
   if (component !== undefined && (payload.User ?? null) !== component.runAsUser) refuse("User");
   if (host.Privileged !== false) refuse("Privileged");
   if (!isDeepStrictEqual(host.CapDrop, ["ALL"])) refuse("CapDrop");
@@ -326,9 +445,6 @@ export function assertAppStackPayloadHardening(
   if (!inRange(host.NanoCpus / 1_000_000, cpuMilliMin, cpuMilliMax)) refuse("NanoCpus");
   if (host.NetworkMode !== appStackInternalNetworkName(stackId)) refuse("NetworkMode");
   // Only the stack's own networks, each with only its alias (no fixed address); the edge one for an ingress component.
-  const edge = appStackEdgeNetworkName(stackId);
-  const onEdge =
-    plan === undefined ? Object.hasOwn(payload.NetworkingConfig.EndpointsConfig, edge) : plan.ingress.some((r) => r.componentKey === key);
   const endpoints = {
     [host.NetworkMode]: { Aliases: [key] },
     ...(onEdge ? { [edge]: { Aliases: [appStackContainerName(stackId, key)] } } : {}),
@@ -347,6 +463,35 @@ export function assertAppStackPayloadHardening(
       hostPath(mount.Source)
     ) {
       refuse("Mounts");
+    }
+  }
+  if (Object.hasOwn(host, "PortBindings")) {
+    if (!onEdge) refuse("PortBindings");
+    const bindings: unknown = host.PortBindings;
+    if (!isPlainObject(bindings)) refuse("PortBindings");
+    const bindingEntries = Object.entries(bindings);
+    if (bindingEntries.length === 0) refuse("PortBindings");
+    const seenHostPorts = new Set<string>();
+    for (const [containerKey, entries] of bindingEntries) {
+      if (!PORT_BINDING_KEY_PATTERN.test(containerKey)) refuse("PortBindings");
+      if (!Object.hasOwn(payload.ExposedPorts ?? {}, containerKey)) refuse("PortBindings");
+      const containerPort = Number(containerKey.slice(0, -4));
+      if (!inRange(containerPort, 1, 65_535)) refuse("PortBindings");
+      if (plan !== undefined && !plan.ingress.some((route) => route.componentKey === key && route.port === containerPort)) {
+        refuse("PortBindings");
+      }
+      if (!Array.isArray(entries) || entries.length !== 1) refuse("PortBindings");
+      const entry: unknown = entries[0];
+      if (!isPlainObject(entry)) refuse("PortBindings");
+      const entryKeys = Object.keys(entry);
+      if (entryKeys.length !== 2 || !Object.hasOwn(entry, "HostIp") || !Object.hasOwn(entry, "HostPort")) refuse("PortBindings");
+      const hostIp = entry.HostIp;
+      const hostPort = entry.HostPort;
+      if (typeof hostIp !== "string" || !isPrivateWireguardIpv4(hostIp)) refuse("PortBindings");
+      if (typeof hostPort !== "string" || !UPSTREAM_HOST_PORT_PATTERN.test(hostPort)) refuse("PortBindings");
+      if (!inRange(Number(hostPort), EDGE_UPSTREAM_PORT_MIN, EDGE_UPSTREAM_PORT_MAX)) refuse("PortBindings");
+      if (seenHostPorts.has(hostPort)) refuse("PortBindings");
+      seenHostPorts.add(hostPort);
     }
   }
   // With the plan: its plain entries exactly and in order, then one entry per environment secret under the plan's name.

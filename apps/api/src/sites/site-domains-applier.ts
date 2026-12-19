@@ -26,6 +26,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import { buildApprovedServiceSpec } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS, SiteJobFailedError } from "../runtime/site-provisioner.js";
@@ -36,7 +37,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { SITE_DOMAINS_STEPS, buildSiteHostRoutes, desiredWordpressUrl, routePlanHash } from "./domain-policy.js";
+import { SITE_DOMAINS_STEPS, buildSiteHostRoutes, certificateUsable, desiredWordpressUrl, routePlanHash } from "./domain-policy.js";
 
 type SiteDomainsStep = (typeof SITE_DOMAINS_STEPS)[number]["key"];
 
@@ -84,6 +85,7 @@ export class SiteDomainsApplier {
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {}
 
   /**
@@ -126,7 +128,11 @@ export class SiteDomainsApplier {
 
       const now = new Date();
       const rows = await listSiteDomains(db, siteId);
-      const spec = await buildApprovedServiceSpec(db, this.config, { organizationId, serviceInstanceId: svc.id });
+      const spec = await buildApprovedServiceSpec(db, this.config, {
+        organizationId,
+        serviceInstanceId: svc.id,
+        allocateUpstreamPort: false,
+      });
       const resolved = this.nodeRouter
         ? op.targetHostId
           ? await this.nodeRouter.resolveHostExecutor(op.targetHostId)
@@ -134,26 +140,34 @@ export class SiteDomainsApplier {
         : { hostId: null, isRemote: false, executor: this.executor };
       const executor = resolved.executor;
       const { acmeEnabled } = await executor.getCertificateStatus({ failuresSince: now.toISOString() });
+      const effectiveAcmeEnabled =
+        acmeEnabled || (resolved.isRemote && rows.some((r) => r.certMode === "acme" && certificateUsable(r, now)));
       const primary = rows.find((r) => r.isPrimary && r.status === "active");
       const currentUrl = site.siteUrl ?? (primary ? `http://${primary.hostname}` : null);
-      const wanted = desiredWordpressUrl(rows, now, currentUrl, acmeEnabled);
+      const wanted = desiredWordpressUrl(rows, now, currentUrl, effectiveAcmeEnabled);
       const provisioned = (await latestSiteOperation(db, { siteId, kind: "site.provision" }))?.status === "succeeded";
       const switchUrl = provisioned && wanted !== null && currentUrl !== null && wanted !== currentUrl;
       // A type with no address job is skipped like a site that needs no switch.
       const addressJob = switchUrl ? type.addressJob(site, wanted, currentUrl) : null;
       // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
-      const publish = async (hosts: readonly SiteHostRoute[]) => {
+      const publish = async (hosts: readonly SiteHostRoute[]): Promise<void> => {
         await holdRoutesBeforePublish(db, siteId, hosts);
-        return executor.applySiteRoutes({
+        if (resolved.isRemote) {
+          // Remote workers do not run Traefik ingress; route publishing goes through cluster edge nodes.
+          await this.edgeRouteReconciler?.reconcileSite(siteId);
+          return;
+        }
+        await executor.applySiteRoutes({
           siteId,
           serviceInstanceId: svc.id,
           containerName: spec.containerName,
           internalPort: spec.internalPort ?? 80,
           hosts,
         });
+        await this.edgeRouteReconciler?.reconcileSite(siteId).catch(() => undefined);
       };
 
-      const transition = buildSiteHostRoutes(rows, now, { transition: true, acmeEnabled });
+      const transition = buildSiteHostRoutes(rows, now, { transition: true, acmeEnabled: effectiveAcmeEnabled });
       await step("prepare", addressJob ? () => publish(transition) : null);
 
       await step(
@@ -184,7 +198,7 @@ export class SiteDomainsApplier {
           : null,
       );
 
-      const final = buildSiteHostRoutes(rows, now, { acmeEnabled });
+      const final = buildSiteHostRoutes(rows, now, { acmeEnabled: effectiveAcmeEnabled });
       await step("publish", () => publish(final));
 
       // The routes are recorded as published only together with the operation's end.
@@ -207,6 +221,7 @@ export class SiteDomainsApplier {
           details: { operationId: op.id, wordpressUrl: addressJob ? wanted : null },
         });
       });
+      await this.edgeRouteReconciler?.reconcileSite(siteId).catch(() => undefined);
     } catch (err) {
       await this.#settleFailure(op, current, err);
       throw err;

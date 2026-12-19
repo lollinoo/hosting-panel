@@ -55,9 +55,11 @@ import { ExecutorCodedError, type AppStackRouteEntry } from "../traefik-config.j
 import {
   appStackBodyIsCurrent,
   appStackContainerIsCurrent,
+  appStackPortBindingsMatch,
   assertAppStackPayloadHardening,
   buildAppStackContainerCreatePayload,
   decodeAppStackHealthLabel,
+  validateAppStackUpstreamBindings,
   type AppStackContainerCreatePayload,
 } from "./container-payload.js";
 import { AppStackExecutorError, markRefusedBeforeChange } from "./errors.js";
@@ -181,8 +183,11 @@ interface ContainerInspect {
   readonly Name?: string;
   /** Env is read only to mask the logs; no inspect result leaves the executor. */
   readonly Config?: { readonly Labels?: Labels | null; readonly Env?: readonly string[] | null };
-  /** Binds is read only to know which secret files the container was given (log masking). */
-  readonly HostConfig?: { readonly Binds?: readonly string[] | null } | null;
+  /** Binds is read for secret log masking; PortBindings detects upstream binding drift on create. */
+  readonly HostConfig?: {
+    readonly Binds?: readonly string[] | null;
+    readonly PortBindings?: unknown;
+  } | null;
   readonly State?: {
     readonly Status?: string;
     readonly Running?: boolean;
@@ -222,6 +227,7 @@ interface OwnContainer {
   readonly key: string;
   readonly labels: Labels;
   readonly state: string;
+  readonly hasPublishedPort: boolean;
 }
 interface Ids {
   readonly stackId: string;
@@ -495,9 +501,13 @@ export class AppStackEngine implements StackExecutorPort, AppStackFilesPort {
         refuse("STACK_PLAN_INVALID", "The component to recreate is not in the plan");
       }
       // Environment secrets (version 2) live only in this call and in the create bodies built from it.
-      return { plan, secretContents: assertAppStackCreateSecretContents(plan, req.secretContents) };
+      return {
+        plan,
+        secretContents: assertAppStackCreateSecretContents(plan, req.secretContents),
+        upstreamBindings: validateAppStackUpstreamBindings(plan, req.upstreamBindings),
+      };
     };
-    return this.lockedOutsideBackups(req.plan.stackId, checked, async ({ plan, secretContents }) => {
+    return this.lockedOutsideBackups(req.plan.stackId, checked, async ({ plan, secretContents, upstreamBindings }) => {
       // The Engine refuses a CPU limit above its processor count only at create, after a replaced container is gone.
       const { NCPU } = await this.list<{ NCPU?: unknown }>("/info", "read the server information");
       if (typeof NCPU !== "number") throw malformed();
@@ -532,15 +542,30 @@ export class AppStackEngine implements StackExecutorPort, AppStackFilesPort {
       const bodies = new Map<string, AppStackContainerCreatePayload>();
       for (const { key } of touched) {
         const existing = listed.find((c) => c.key === key);
-        // An equal hash with an older body version (or none) is replaced, in place, like a changed hash (#96).
+        const componentBindings = upstreamBindings.get(key);
+        // An equal hash with an older body version (or none), or drifted upstream PortBindings, is replaced in place (#96).
         // The component of a recreation is replaced even when it is current: that is the point of it (#352).
-        if (req.recreate === undefined && existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
+        if (req.recreate === undefined && existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) {
+          const needsPortBindingCheck =
+            componentBindings !== undefined ||
+            Object.hasOwn(existing.labels, APP_STACK_LABELS.upstreamPorts) ||
+            existing.hasPublishedPort;
+          if (!needsPortBindingCheck) {
+            continue;
+          }
+          // List summaries omit HostConfig.PortBindings, so inspect only when WireGuard upstream bindings apply or exist.
+          const inspect = await this.get<ContainerInspect>(`/containers/${enc(existing.id)}/json`, "inspect an application container");
+          if (inspect !== null && appStackPortBindingsMatch(inspect.HostConfig?.PortBindings, componentBindings)) {
+            continue;
+          }
+        }
         const name = appStackContainerName(plan.stackId, key);
         if (existing === undefined && (await this.get(`/containers/${enc(name)}/json`, "inspect an application container")) !== null) {
           throw conflict();
         }
-        const body = buildAppStackContainerCreatePayload(plan, key, ctx);
-        assertAppStackPayloadHardening(body, ctx);
+        const componentCtx = componentBindings === undefined ? ctx : { ...ctx, upstreamBindings: componentBindings };
+        const body = buildAppStackContainerCreatePayload(plan, key, componentCtx);
+        assertAppStackPayloadHardening(body, componentCtx);
         bodies.set(key, body);
       }
       const keys = new Set(plan.components.map((c) => c.key));
@@ -1016,14 +1041,17 @@ export class AppStackEngine implements StackExecutorPort, AppStackFilesPort {
 
   /** Own containers by label; any labelled container that is not own refuses the call. */
   private async listContainers(ids: Ids): Promise<OwnContainer[]> {
-    const summaries = await this.list<{ Id: string; Names?: string[]; Labels?: Labels | null; State?: string }[]>(
+    const summaries = await this.list<
+      { Id: string; Names?: string[]; Labels?: Labels | null; State?: string; Ports?: { PublicPort?: number }[] | null }[]
+    >(
       `/containers/json?all=true&filters=${labelFilter(ids.stackId)}`,
       "list application containers",
     );
     return summaries.map((s) => {
       const key = ownComponentKey(s.Labels, s.Names?.[0], ids);
       if (key === null) throw conflict();
-      return { id: s.Id, key, labels: s.Labels ?? {}, state: s.State ?? "" };
+      const hasPublishedPort = Array.isArray(s.Ports) && s.Ports.some((p) => typeof p.PublicPort === "number");
+      return { id: s.Id, key, labels: s.Labels ?? {}, state: s.State ?? "", hasPublishedPort };
     });
   }
 

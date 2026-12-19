@@ -214,18 +214,32 @@ if [[ "${NODE_NETWORK_EXPOSURE}" == "nat-port-forwarded" && -z "${NODE_PUBLIC_IP
   die 2 "--network-exposure nat-port-forwarded requires --public-ipv4"
 fi
 
-HAS_EDGE_ROLE=0
-IFS=',' read -r -a _roles_arr <<<"${NODE_ROLES}"
-for _r in "${_roles_arr[@]}"; do
-  _r="${_r//[[:space:]]/}"
-  case "${_r}" in
-    worker|edge|data|control-plane)
-      [[ "${_r}" == "edge" ]] && HAS_EDGE_ROLE=1
-      ;;
-    "") ;;
-    *) die 2 "Invalid role in --roles: ${_r}" ;;
-  esac
-done
+PARSED_HAS_EDGE=0
+validate_roles_csv() { # <csv> <label> [exit-code]
+  local csv="$1" label="$2" code="${3:-2}" r
+  local -a roles_arr
+  PARSED_HAS_EDGE=0
+  IFS=',' read -r -a roles_arr <<<"${csv}"
+  for r in "${roles_arr[@]}"; do
+    r="${r//[[:space:]]/}"
+    case "${r}" in
+      worker|edge|data|control-plane)
+        if [[ "${r}" == "edge" ]]; then PARSED_HAS_EDGE=1; fi
+        ;;
+      "") ;;
+      *) die "${code}" "Invalid role in ${label}: ${r}" ;;
+    esac
+  done
+}
+
+validate_roles_csv "${NODE_ROLES}" "--roles" 2
+HAS_EDGE_ROLE="${PARSED_HAS_EDGE}"
+
+if ((HAS_EDGE_ROLE)) && [[ "${NODE_NETWORK_EXPOSURE}" == "nat-outbound" ]]; then
+  die 2 "NAT-outbound nodes cannot serve as public Edge nodes (--roles includes edge with --network-exposure nat-outbound)"
+fi
+
+EFFECTIVE_NETWORK_EXPOSURE="${NODE_NETWORK_EXPOSURE:-public-direct}"
 
 if ((DRY_RUN == 0)); then
   [[ "${EUID}" -eq 0 ]] || die 1 "bootstrap-worker.sh must run as root (use sudo), or pass --dry-run."
@@ -318,29 +332,41 @@ add_apt_repo() { # <keyring> <key-url> <list-name> <repo-line> <pkg> <msg>
   fi
 }
 
-render_worker_nftables() { # <ssh-ports-csv> <has-edge> [wg-port]
+render_worker_nftables() { # <ssh-ports-csv> <has-edge> [wg-port] [network-exposure]
   local ssh_csv="$1"
   local has_edge="$2"
   local wg_port="${3:-51820}"
-  local extra_tcp=""
-  if ((has_edge)); then
-    extra_tcp="    tcp dport { 80, 443 } ct state new accept"
+  local network_exposure="${4:-public-direct}"
+  local wg_header="permits WireGuard UDP ${wg_port}"
+  local optional_input=""
+  if [[ "${network_exposure}" != "nat-outbound" ]]; then
+    optional_input+="    udp dport ${wg_port} accept"$'\n'
+  else
+    wg_header="outbound-only WireGuard (no inbound UDP)"
+  fi
+  if ((has_edge)) && [[ "${network_exposure}" != "nat-outbound" ]]; then
+    # Allow an edge+worker node'\''s ingress container (br-*) to hairpin to its own WireGuard upstreams.
+    optional_input+="    iifname \"br-*\" tcp dport 18000-27999 ct state new accept"$'\n'
+    optional_input+="    tcp dport { 80, 443 } ct state new accept"$'\n'
   fi
   cat <<EOF
 #!/usr/sbin/nft -f
 # Hosting Panel — Worker Node Role-Aware Firewall Ruleset (ADR-0054)
-# Preserves detected SSH ports, allows WireGuard mesh UDP ${wg_port}, opens 80/443 only on edge nodes,
-# and drops Docker bridge traffic to cloud metadata endpoints without flushing Docker's tables.
+# Preserves detected SSH ports, ${wg_header}, restricts WireGuard upstreams
+# to @edge_wg_v4, opens 80/443 only on non-NAT-outbound edge nodes, and drops
+# Docker bridge traffic to cloud metadata endpoints without flushing Docker's tables.
 
 table inet hp_worker_filter
 delete table inet hp_worker_filter
 
 table inet hp_worker_filter {
+  # Reconciled atomically by hp-host-agent with cluster Edge WireGuard IPs.
+  set edge_wg_v4 { type ipv4_addr; }
+
   chain input {
     type filter hook input priority filter; policy drop;
 
-    iifname "lo" accept
-    iifname "hp-wg0" accept
+    iif "lo" accept
     ct state established,related accept
     ct state invalid drop
 
@@ -348,9 +374,9 @@ table inet hp_worker_filter {
     ip6 nexthdr ipv6-icmp accept
     ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp sport 547 udp dport 546 accept
 
+    iifname "hp-wg0" ip saddr @edge_wg_v4 tcp dport 18000-27999 ct state new accept
     tcp dport { ${ssh_csv} } ct state new accept
-    udp dport ${wg_port} ct state new accept
-${extra_tcp}
+${optional_input%$'\n'}
   }
 
   chain forward {
@@ -362,6 +388,15 @@ ${extra_tcp}
     iifname "br-*" ip daddr 169.254.0.0/16 drop
     iifname "docker0" ip6 daddr fd00:ec2::254 drop
     iifname "br-*" ip6 daddr fd00:ec2::254 drop
+
+    # Docker DNAT forwards published container ports across hp-wg0; restrict new flows to Edge peers.
+    # Separate rules avoid wildcard interface names inside anonymous sets (rejected by nftables 1.0.x).
+    iifname "hp-wg0" oifname "docker0" ct state established,related accept
+    iifname "hp-wg0" oifname "br-*" ct state established,related accept
+    iifname "hp-wg0" oifname "docker0" ip saddr @edge_wg_v4 ct state new accept
+    iifname "hp-wg0" oifname "br-*" ip saddr @edge_wg_v4 ct state new accept
+    iifname "hp-wg0" oifname "docker0" drop
+    iifname "hp-wg0" oifname "br-*" drop
   }
 
   chain output {
@@ -533,7 +568,16 @@ if ((DRY_RUN)); then
   if ((SKIP_FIREWALL)); then
     plan "skip firewall (--skip-firewall)"
   else
-    plan "would install role-aware nftables (SSH: ${SSH_PORTS_CSV}, UDP ${WG_PORT} WireGuard, edge 80/443=${HAS_EDGE_ROLE})"
+    EDGE_HTTP_ENABLED=0
+    if ((HAS_EDGE_ROLE)) && [[ "${EFFECTIVE_NETWORK_EXPOSURE}" != "nat-outbound" ]]; then
+      EDGE_HTTP_ENABLED=1
+    fi
+    WG_PLAN="UDP ${WG_PORT} WireGuard"
+    [[ "${EFFECTIVE_NETWORK_EXPOSURE}" != "nat-outbound" ]] || WG_PLAN="outbound-only WireGuard (no inbound UDP)"
+    plan "would install role-aware nftables (SSH: ${SSH_PORTS_CSV}, ${WG_PLAN}, edge 80/443=${EDGE_HTTP_ENABLED}, exposure=${EFFECTIVE_NETWORK_EXPOSURE})"
+    while IFS= read -r _nft_line; do
+      plan "  ${_nft_line}"
+    done < <(render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" "${EFFECTIVE_NETWORK_EXPOSURE}")
   fi
   emit_step "system_firewall" "succeeded" "Dry-run: worker runtime and firewall planned"
 else
@@ -617,15 +661,19 @@ else
   if ((SKIP_FIREWALL)); then
     info "Firewall skipped (--skip-firewall)"
   else
+    EDGE_HTTP_ENABLED=0
+    if ((HAS_EDGE_ROLE)) && [[ "${EFFECTIVE_NETWORK_EXPOSURE}" != "nat-outbound" ]]; then
+      EDGE_HTTP_ENABLED=1
+    fi
     NFT_DST="/etc/nftables.d/hosting-panel-worker.nft"
     install -d -m 0755 /etc/nftables.d
-    render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" > "${WORK_DIR}/worker.nft"
+    render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" "${EFFECTIVE_NETWORK_EXPOSURE}" > "${WORK_DIR}/worker.nft"
     nft -f "${WORK_DIR}/worker.nft"
     install -m 0644 -o root -g root "${WORK_DIR}/worker.nft" "${NFT_DST}"
     [[ -e /etc/nftables.conf ]] || printf '#!/usr/sbin/nft -f\n' >/etc/nftables.conf
     grep -qxF "include \"${NFT_DST}\"" /etc/nftables.conf || printf 'include "%s"\n' "${NFT_DST}" >>/etc/nftables.conf
     systemctl enable nftables >/dev/null 2>&1 || true
-    info "Installed worker nftables (SSH: ${SSH_PORTS_CSV}, WireGuard UDP ${WG_PORT}, edge 80/443=${HAS_EDGE_ROLE})"
+    info "Installed worker nftables (SSH: ${SSH_PORTS_CSV}, WireGuard UDP ${WG_PORT}, exposure=${EFFECTIVE_NETWORK_EXPOSURE}, edge 80/443=${EDGE_HTTP_ENABLED})"
   fi
 
   emit_step "system_firewall" "succeeded" "Worker runtime and role-aware firewall configured"
@@ -663,21 +711,51 @@ CURRENT_STEP="wireguard"
 emit_step "wireguard" "running" "Configuring WireGuard mesh interface hp-wg0"
 
 if ((DRY_RUN)); then
-  plan "would install /etc/wireguard/hp-wg0.conf and activate wg-quick@hp-wg0 (non-blocking if UDP ${WG_PORT} is closed)"
+  if [[ "${EFFECTIVE_NETWORK_EXPOSURE}" == "nat-outbound" ]]; then
+    plan "would install /etc/wireguard/hp-wg0.conf and activate wg-quick@hp-wg0 (outbound-only WireGuard with PersistentKeepalive=25)"
+  else
+    plan "would install /etc/wireguard/hp-wg0.conf and activate wg-quick@hp-wg0 (non-blocking if UDP ${WG_PORT} is closed)"
+  fi
   printf '[HP-WG-STATUS skipped]\n'
   emit_step "wireguard" "succeeded" "Dry-run: WireGuard mesh planned"
 else
   if [[ -r "${STATE_DIR}/node.env" ]]; then
+    NFT_NEEDS_UPDATE=0
     ENROLLED_WG_PORT="$(sed -n 's/^HP_WIREGUARD_PORT=//p' "${STATE_DIR}/node.env" | head -n1 || true)"
     if [[ "${ENROLLED_WG_PORT}" =~ ^[1-9][0-9]*$ ]] && (( ENROLLED_WG_PORT >= 1024 && ENROLLED_WG_PORT <= 65535 )) && [[ "${ENROLLED_WG_PORT}" != "${WG_PORT}" ]]; then
       WG_PORT="${ENROLLED_WG_PORT}"
-      if ((SKIP_FIREWALL == 0)); then
-        NFT_DST="/etc/nftables.d/hosting-panel-worker.nft"
-        render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" > "${WORK_DIR}/worker.nft"
-        nft -f "${WORK_DIR}/worker.nft"
-        install -m 0644 -o root -g root "${WORK_DIR}/worker.nft" "${NFT_DST}"
-        info "Updated worker nftables for enrolled WireGuard UDP ${WG_PORT}"
+      NFT_NEEDS_UPDATE=1
+    fi
+    ENROLLED_EXPOSURE="$(sed -n 's/^HP_NETWORK_EXPOSURE=//p' "${STATE_DIR}/node.env" | head -n1 || true)"
+    case "${ENROLLED_EXPOSURE}" in
+      public-direct|nat-outbound|nat-port-forwarded)
+        if [[ "${ENROLLED_EXPOSURE}" != "${EFFECTIVE_NETWORK_EXPOSURE}" ]]; then
+          EFFECTIVE_NETWORK_EXPOSURE="${ENROLLED_EXPOSURE}"
+          NFT_NEEDS_UPDATE=1
+        fi
+        ;;
+    esac
+    ENROLLED_ROLES="$(sed -n 's/^HP_NODE_ROLES=//p' "${STATE_DIR}/node.env" | head -n1 || true)"
+    if [[ -n "${ENROLLED_ROLES}" ]]; then
+      validate_roles_csv "${ENROLLED_ROLES}" "node.env HP_NODE_ROLES" 1
+      if ((PARSED_HAS_EDGE != HAS_EDGE_ROLE)); then
+        HAS_EDGE_ROLE="${PARSED_HAS_EDGE}"
+        NFT_NEEDS_UPDATE=1
       fi
+    fi
+    if ((HAS_EDGE_ROLE)) && [[ "${EFFECTIVE_NETWORK_EXPOSURE}" == "nat-outbound" ]]; then
+      die 1 "NAT-outbound nodes cannot serve as public Edge nodes (HP_NODE_ROLES=${ENROLLED_ROLES:-${NODE_ROLES}}, HP_NETWORK_EXPOSURE=${EFFECTIVE_NETWORK_EXPOSURE})"
+    fi
+    if ((SKIP_FIREWALL == 0 && NFT_NEEDS_UPDATE == 1)); then
+      EDGE_HTTP_ENABLED=0
+      if ((HAS_EDGE_ROLE)) && [[ "${EFFECTIVE_NETWORK_EXPOSURE}" != "nat-outbound" ]]; then
+        EDGE_HTTP_ENABLED=1
+      fi
+      NFT_DST="/etc/nftables.d/hosting-panel-worker.nft"
+      render_worker_nftables "${SSH_PORTS_CSV}" "${HAS_EDGE_ROLE}" "${WG_PORT}" "${EFFECTIVE_NETWORK_EXPOSURE}" > "${WORK_DIR}/worker.nft"
+      nft -f "${WORK_DIR}/worker.nft"
+      install -m 0644 -o root -g root "${WORK_DIR}/worker.nft" "${NFT_DST}"
+      info "Updated worker nftables (WireGuard UDP ${WG_PORT}, exposure=${EFFECTIVE_NETWORK_EXPOSURE}, edge 80/443=${EDGE_HTTP_ENABLED})"
     fi
   fi
   WG_SRC="${STATE_DIR}/wireguard-hp-wg0.conf"

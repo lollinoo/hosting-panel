@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TerminalPromptNameSchema, TerminalSessionIdSchema } from "../admin-terminal.js";
 import type { ErrorCode } from "../errors.js";
+import { AppStackUpstreamBindSchema } from "../ipc-schemas.js";
 import { APP_STACK_IMAGE_LOOKUP_MAX_LENGTH, APP_STACK_IMAGE_LOOKUP_PATTERN, APP_STACK_PLAN_IMAGE_PATTERN } from "./images.js";
 import {
   APP_STACK_DIGEST_PATTERN,
@@ -106,7 +107,12 @@ export type AppStackPlanIpcRequest = z.infer<typeof AppStackPlanIpcRequestSchema
  *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed.
  *  `recreate` names one component: only it is replaced, even when current, and no other container is touched (#352). */
 export const AppStackCreateIpcRequestSchema = z
-  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional(), recreate: AppStackKeySchema.optional() })
+  .object({
+    plan: ApprovedStackPlanSchema,
+    secretContents: AppStackSecretFileContentsSchema.optional(),
+    recreate: AppStackKeySchema.optional(),
+    upstreamBindings: z.array(AppStackUpstreamBindSchema).max(32).optional(),
+  })
   .strict();
 export type AppStackCreateIpcRequest = z.infer<typeof AppStackCreateIpcRequestSchema>;
 /** Tag to digest for the Compose importer and for the test of a registry login: "[registry/]repository[:tag]", no digest,

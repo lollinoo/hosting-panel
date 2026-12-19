@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { createControlPlaneApp } from "./create-app.js";
+import { createControlPlaneApp, parseStrictAcmeHttp01PortEnv } from "./create-app.js";
 
 async function bootstrap(): Promise<void> {
   const port = process.env["PORT"]
@@ -9,18 +9,23 @@ async function bootstrap(): Promise<void> {
       : 4000;
   const host = process.env["API_HOST"] ?? "127.0.0.1";
   const internalNodeBindHost = process.env["HP_API_INTERNAL_BIND_ADDRESS"]?.trim() || null;
+  const wireguardAcmeBindHost = process.env["HP_API_WIREGUARD_BIND_ADDRESS"]?.trim() || null;
+  const acmeHttp01Port = parseStrictAcmeHttp01PortEnv(process.env["HP_ACME_HTTP01_PORT"]);
 
   const handle = await createControlPlaneApp({
     host,
     port,
     listen: true,
     internalNodeBindHost,
+    wireguardAcmeBindHost,
+    ...(acmeHttp01Port !== undefined ? { acmeHttp01Port } : {}),
     corsOrigin: process.env["WEB_ORIGIN"] ?? "http://127.0.0.1:3000",
   });
 
   console.log(
     `[hosting-panel-api] Control Plane API listening on ${handle.baseUrl ?? `${host}:${String(port)}`}` +
-      (handle.internalNodeBaseUrl ? ` (node bridge: ${handle.internalNodeBaseUrl})` : ""),
+      (handle.internalNodeBaseUrl ? ` (node bridge: ${handle.internalNodeBaseUrl})` : "") +
+      (handle.acmeChallengeBaseUrl ? ` (acme wg: ${handle.acmeChallengeBaseUrl})` : ""),
   );
 
   let shuttingDown = false;

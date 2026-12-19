@@ -23,6 +23,8 @@ import {
   CertificateStatusIpcRequestSchema,
   DeployServiceIpcRequestSchema,
   DnsProviderApplyIpcRequestSchema,
+  EdgeRouteKeySchema,
+  EdgeRouteUpsertIpcRequestSchema,
   ERROR_CODE_HTTP_STATUS,
   ErrorCodeSchema,
   ExecutorHealthResponseSchema,
@@ -58,6 +60,10 @@ import {
   type ErrorCode,
   type ErrorDetail,
   type AppStackStatusIpcRequest,
+  type EdgeRouteListIpcResult,
+  type EdgeRouteRemoveIpcResult,
+  type EdgeRouteUpsertIpcRequest,
+  type EdgeRouteUpsertIpcResult,
   type ExecutorHealthResponse,
   type IpcVerificationKeyring,
   type RuntimeBackend,
@@ -97,6 +103,9 @@ export interface IngressCapableDockerExecutor extends DockerExecutorPort {
     readonly status: "running";
     readonly ensuredAt: string;
   }>;
+  applyEdgeRoute?(req: EdgeRouteUpsertIpcRequest): Promise<EdgeRouteUpsertIpcResult>;
+  removeEdgeRoute?(routeKey: string): Promise<EdgeRouteRemoveIpcResult>;
+  listEdgeRoutes?(): Promise<EdgeRouteListIpcResult>;
 }
 
 export interface DockerExecutorIpcServerOptions {
@@ -834,6 +843,48 @@ export class DockerExecutorIpcServer {
       return createJsonRpcResponse(200, { data: ensured });
     }
 
+    if (method === "POST" && pathname === "/v1/edge/routes") {
+      const req = this.parseBody(EdgeRouteUpsertIpcRequestSchema, rawBody, "edge route");
+      if (!this.executor.applyEdgeRoute) {
+        throw new ExecutorCodedError(
+          "Edge route management is not supported by active executor backend",
+          "NOT_SUPPORTED",
+        );
+      }
+      return createJsonRpcResponse(200, { data: await this.executor.applyEdgeRoute(req) });
+    }
+
+    if (method === "GET" && pathname === "/v1/edge/routes") {
+      if (!this.executor.listEdgeRoutes) {
+        throw new ExecutorCodedError(
+          "Edge route management is not supported by active executor backend",
+          "NOT_SUPPORTED",
+        );
+      }
+      return createJsonRpcResponse(200, { data: await this.executor.listEdgeRoutes() });
+    }
+
+    const edgeRouteMatch = /^\/v1\/edge\/routes\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && edgeRouteMatch && edgeRouteMatch[1]) {
+      let routeKey: string;
+      try {
+        routeKey = decodeURIComponent(edgeRouteMatch[1]);
+      } catch {
+        throw new ExecutorCodedError("Malformed percent-escape in routeKey", "VALIDATION_ERROR");
+      }
+      const parsedKey = EdgeRouteKeySchema.safeParse(routeKey);
+      if (!parsedKey.success) {
+        throw new ExecutorCodedError("Unsafe or invalid edge routeKey", "HOST_POLICY_DENIED");
+      }
+      if (!this.executor.removeEdgeRoute) {
+        throw new ExecutorCodedError(
+          "Edge route management is not supported by active executor backend",
+          "NOT_SUPPORTED",
+        );
+      }
+      return createJsonRpcResponse(200, { data: await this.executor.removeEdgeRoute(parsedKey.data) });
+    }
+
     // Tasks of applications (ADR-0042): an optional port of their own, answered before the application routes.
     const taskRoute = appStackTaskIpcRoute(method, pathname, parsedUrl, rawBody);
     if (taskRoute !== null) {
@@ -1115,6 +1166,8 @@ export class DockerExecutorIpcServer {
       exposeHttp: wireSpec.exposeHttp,
       siteMail: wireSpec.siteMail,
       phpIni: wireSpec.phpIni,
+      upstreamBind: wireSpec.upstreamBind,
+      skipLocalIngress: wireSpec.skipLocalIngress,
       internalPort: wireSpec.internalPort,
       pidsLimit: wireSpec.pidsLimit,
       volumeMounts: wireSpec.volumeMounts,

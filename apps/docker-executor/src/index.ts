@@ -200,9 +200,12 @@ export {
   bootstrapDockerExecutorDaemon,
   createOutboundExecutorTunnelFromEnv,
   loadExecutorVerificationKeyringFromEnv,
+  parseNodeRolesFromEnv,
   parsePanelIngressConfigFromEnv,
   parsePhpMyAdminPortFromEnv,
   parseSftpPortFromEnv,
+  resolveExecutorBootProfile,
+  type ExecutorBootProfile,
 } from "./main.js";
 
 export {

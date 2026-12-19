@@ -34,6 +34,7 @@ import {
   listAppStackDomains,
   listAppStackHostsByStackIds,
   listDeletedAppStacksWithArchive,
+  listEdgeNodes,
   operations,
   or,
   recordAppStackComponentHealthTransactional,
@@ -115,10 +116,24 @@ interface ManagedStack extends StackRef {
   readonly status: AppStackStatus;
   readonly appliedRoutesHash: string | null;
   readonly appliedAddressesHash: string | null;
-  readonly ipv4: string;
+  readonly targetIpv4s: readonly string[];
   readonly hasDomains: boolean;
   /** An operation runs: only failed orders are classified, nothing else moves. */
   readonly busy: boolean;
+}
+
+function evaluateDnsAgainstTargets(
+  observed: { a: readonly string[]; aaaa: readonly string[] },
+  targetIpv4s: readonly string[],
+): DnsStatus {
+  if (targetIpv4s.length <= 1) {
+    return evaluateDns(observed, targetIpv4s[0] ?? "");
+  }
+  if (observed.a.length === 0) return "not_found";
+  const allowed = new Set(targetIpv4s);
+  if (observed.a.some((ip) => !allowed.has(ip))) return "points_elsewhere";
+  if (observed.aaaa.length > 0) return "ipv6_conflict";
+  return "ok";
 }
 
 type DomainStateSet = Parameters<typeof updateAppStackDomainState>[1]["set"];
@@ -301,6 +316,10 @@ export class AppStackObserverService {
         appliedAddressesHash: appStacks.appliedAddressesHash,
         ipv4Address: hosts.ipv4Address,
         publicIpv4: hosts.publicIpv4,
+        clusterId: hosts.clusterId,
+        nodeRoles: hosts.nodeRoles,
+        transportMode: hosts.transportMode,
+        networkExposure: hosts.networkExposure,
         hasDomains: hasDomainRows,
       })
       .from(appStacks)
@@ -313,11 +332,45 @@ export class AppStackObserverService {
           or(isNotNull(appStacks.appliedRoutesHash), hasDomainRows),
         ),
       );
-    const managed: ManagedStack[] = rows.map(({ ipv4Address, publicIpv4, ...r }) => ({
-      ...r,
-      ipv4: publicIpv4?.trim() || ipv4Address,
-      busy: (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(r.status),
-    }));
+    const edgeIpsByCluster = new Map<string, readonly string[]>();
+    const loadEdgeIps = async (clusterId: string): Promise<readonly string[]> => {
+      const cached = edgeIpsByCluster.get(clusterId);
+      if (cached) return cached;
+      const edgeHosts = (await listEdgeNodes(db, clusterId)).filter(
+        (edge) => edge.networkExposure !== "nat-outbound",
+      );
+      const ips = [
+        ...new Set(
+          edgeHosts
+            .map((edge) => edge.publicIpv4?.trim() || edge.ipv4Address)
+            .filter((ip) => ip.length > 0),
+        ),
+      ];
+      edgeIpsByCluster.set(clusterId, ips);
+      return ips;
+    };
+    const managed: ManagedStack[] = [];
+    for (const { ipv4Address, publicIpv4, clusterId, nodeRoles, transportMode, networkExposure, ...r } of rows) {
+      let targetIpv4s: readonly string[] = [publicIpv4?.trim() || ipv4Address];
+      // Worker-only hosts, NAT-outbound workers, remote workers, and multi-Edge clusters resolve DNS against cluster public Edge nodes.
+      if (clusterId !== null) {
+        const edgeIps = await loadEdgeIps(clusterId);
+        if (
+          edgeIps.length > 0 &&
+          (!nodeRoles.includes("edge") ||
+            networkExposure === "nat-outbound" ||
+            transportMode === "remote-outbound" ||
+            edgeIps.length > 1)
+        ) {
+          targetIpv4s = edgeIps;
+        }
+      }
+      managed.push({
+        ...r,
+        targetIpv4s,
+        busy: (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(r.status),
+      });
+    }
 
     for (const stack of managed.filter((s) => !s.busy)) {
       if (only) await this.#checkDns(stack, now, forceDns);
@@ -374,13 +427,24 @@ export class AppStackObserverService {
         report = await executor.getCertificateStatus({ failuresSince: failuresSince.toISOString() }).catch(() => null);
       }
 
+      const isRemoteBucket = bucket !== LOCAL_CERT_BUCKET;
       for (const stack of bucketStacks) {
         const work = async () => {
           if (stack.hasDomains) {
             if (report === null) return;
-            await this.#updateCertificates(stack, now, report);
+            // On remote workers without local ACME (panel === null), keep centralized broker certs intact.
+            if (!isRemoteBucket || report.acmeEnabled) {
+              await this.#updateCertificates(stack, now, report);
+            }
           }
-          enqueued = (await this.#refreshRoutes(stack, now, report?.acmeEnabled ?? false, optionsChanged)) || enqueued;
+          let effectiveAcmeEnabled = report?.acmeEnabled ?? false;
+          if (isRemoteBucket && !effectiveAcmeEnabled && stack.hasDomains) {
+            const stackDomains = await listAppStackDomains(db, stack);
+            effectiveAcmeEnabled = stackDomains.some(
+              (d) => d.certStatus === "active" && d.certExpiresAt !== null && d.certExpiresAt > now,
+            );
+          }
+          enqueued = (await this.#refreshRoutes(stack, now, effectiveAcmeEnabled, optionsChanged)) || enqueued;
         };
         if (only) await work();
         else await work().catch(() => undefined);
@@ -591,7 +655,7 @@ export class AppStackObserverService {
       let status: DnsStatus;
       try {
         observed = await this.dns.lookup(row.hostname);
-        status = evaluateDns(observed, stack.ipv4);
+        status = evaluateDnsAgainstTargets(observed, stack.targetIpv4s);
       } catch {
         status = "lookup_failed";
       }

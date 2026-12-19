@@ -49,6 +49,8 @@ import { HOST_AGENT_VERSION } from "./linux-adapter.js";
 import {
   DEDICATED_NFTABLES_RULESET_SHA256,
   HostPolicyDeniedError,
+  buildEdgeWgAllowlistNftProgram,
+  normalizeEdgeWireguardIps,
   verifyStaticNftablesRuleset,
 } from "./nftables-baseline.js";
 import { DEFAULT_DOCKER_DATA_ROOT, buildSharedReadinessReport } from "./shared-readiness.js";
@@ -99,6 +101,7 @@ export interface InMemoryHostSimulatorOptions {
 
 export class InMemoryHostSimulatorAdapter implements HostAgentPort {
   public readonly isRuntimeAvailable = true;
+  public lastEdgeUpstreamAllowedIps: readonly string[] | null = null;
 
   private readonly defaultTelemetry: Partial<Omit<HostTelemetry, "hostId" | "collectedAt">>;
   private readonly nftablesRulesetPath?: string;
@@ -489,6 +492,10 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
     request: WireguardReconcileIpcRequest,
   ): Promise<WireguardReconcileIpcResult> {
     this.assertAvailable();
+    const hasEdgeAllowlist = request.edgeUpstreamAllowedIps !== undefined;
+    if (hasEdgeAllowlist) {
+      buildEdgeWgAllowlistNftProgram(request.edgeUpstreamAllowedIps!);
+    }
     const parsed = WireguardReconcileIpcRequestSchema.parse(request);
     // Validate WireGuard INI/CIDR/endpoint policy identically to the Linux adapter.
     buildWireguardInterfaceConfig({
@@ -509,6 +516,9 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
     const recorded = structuredClone(parsed);
     this.lastWireguardReconcileRequest = recorded;
     this.wireguardReconcileHistory.push(recorded);
+    if (parsed.edgeUpstreamAllowedIps !== undefined) {
+      this.lastEdgeUpstreamAllowedIps = normalizeEdgeWireguardIps(parsed.edgeUpstreamAllowedIps);
+    }
 
     return WireguardReconcileIpcResultSchema.parse({
       interfaceName: parsed.interfaceName,
@@ -517,6 +527,9 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
       activePeerCount: parsed.peers.length,
       status: "applied",
       message: null,
+      ...(parsed.edgeUpstreamAllowedIps !== undefined
+        ? { edgeFirewallStatus: "applied" as const }
+        : {}),
       ...this.wireguardReconcileOverride,
     });
   }

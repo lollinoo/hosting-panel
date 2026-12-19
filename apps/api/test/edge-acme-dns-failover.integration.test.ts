@@ -33,12 +33,19 @@ import {
   DEMO_IDS,
   acmeAccounts,
   acmeChallenges,
+  appStackComponents,
+  appStackDomains,
+  appStacks,
+  appTemplateVersions,
+  appTemplates,
   auditEvents,
   createDatabaseClient,
   decryptAcmeAccountKey,
   dnsFailoverRecords,
+  domains as domainsTable,
   edgeTlsPublishState,
   eq,
+  hostAllocations,
   hosts,
   not,
   putAcmeChallenge,
@@ -50,7 +57,7 @@ import {
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AcmeBrokerService,
   assertSafeAcmeUrl,
@@ -1665,5 +1672,145 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
     expect(status.convergedEdges).toBe(1);
     expect(status.edges.find((e) => e.hostId === DEMO_IDS.hosts.acme)?.converged).toBe(true);
     expect(status.edges.find((e) => e.hostId === slowEdgeId)?.lastError).toContain("Simulated slow edge timeout");
+  });
+
+  it("clears certProblem, certRetryAt, and certAttempts on domains and app_stack_domains and skips reconcileAllClusters when zero edges converge", async () => {
+    const db = dbClient.db;
+    const [siteRow] = await db
+      .select()
+      .from(sites)
+      .where(eq(sites.organizationId, "org_acme"))
+      .limit(1);
+    const [allocRow] = await db
+      .select()
+      .from(hostAllocations)
+      .where(eq(hostAllocations.organizationId, "org_acme"))
+      .limit(1);
+    expect(siteRow).toBeDefined();
+    expect(allocRow).toBeDefined();
+
+    const retryAt = new Date(Date.now() + 3_600_000);
+    await db.insert(domainsTable).values({
+      id: "dom_acme_clear",
+      siteId: siteRow!.id,
+      organizationId: "org_acme",
+      hostname: "clear-state.example.test",
+      isPrimary: false,
+      status: "active",
+      certMode: "acme",
+      certStatus: "failed",
+      certProblem: "rate_limited",
+      certRetryAt: retryAt,
+      certAttempts: 3,
+    });
+    await db.insert(appTemplates).values({
+      id: "tpl_acme_clear",
+      slug: "acme-clear-tpl",
+      name: "ACME Clear App",
+      category: "web",
+    });
+    await db.insert(appTemplateVersions).values({
+      id: "tpv_acme_clear",
+      templateId: "tpl_acme_clear",
+      versionNumber: 1,
+      source: "specVersion: 1",
+      specVersion: 1,
+      compiledSchema: {},
+      specHash: "0".repeat(64),
+    });
+    await db.insert(appStacks).values({
+      id: "stk_acme_clear",
+      organizationId: "org_acme",
+      hostAllocationId: allocRow!.id,
+      templateId: "tpl_acme_clear",
+      templateVersionId: "tpv_acme_clear",
+      name: "ACME Clear Stack",
+      status: "running",
+    });
+    await db.insert(appStackComponents).values({
+      stackId: "stk_acme_clear",
+      organizationId: "org_acme",
+      componentKey: "web",
+    });
+    await db.insert(appStackDomains).values({
+      id: "asd_acme_clear",
+      stackId: "stk_acme_clear",
+      organizationId: "org_acme",
+      componentKey: "web",
+      internalPort: 80,
+      hostname: "clear-app.example.test",
+      status: "active",
+      certStatus: "failed",
+      certProblem: "rate_limited",
+      certRetryAt: retryAt,
+      certAttempts: 4,
+    });
+
+    const validator = new TlsCertificateValidator({ trustAnchors: [pki.root.pem] });
+    const reconcileAllSpy = vi.fn(async () => []);
+    const publishStub = {
+      publishToEdgeFleet: vi.fn(async () => ({
+        desiredGeneration: 1,
+        totalEdges: 2,
+        convergedEdges: 0,
+        allConverged: false,
+        edges: [],
+      })),
+    } as unknown as TlsPublishService;
+    const broker = new AcmeBrokerService(
+      dbClient,
+      { secretsMasterKey: MASTER_KEY } as never,
+      validator,
+      publishStub,
+      {
+        directoryUrl: acmeServer.directoryUrl,
+        contactEmail: "tls@example.test",
+        pollIntervalMs: 25,
+        maxPollAttempts: 20,
+        allowLoopbackForTest: true,
+      },
+      { reconcileAllClusters: reconcileAllSpy } as never,
+    );
+
+    await broker.issueCertificate({
+      organizationId: "org_acme",
+      domains: ["clear-state.example.test", "clear-app.example.test"],
+      challengeKind: "http-01",
+    });
+
+    const [updatedDomain] = await db.select().from(domainsTable).where(eq(domainsTable.id, "dom_acme_clear"));
+    const [updatedAppDomain] = await db
+      .select()
+      .from(appStackDomains)
+      .where(eq(appStackDomains.id, "asd_acme_clear"));
+    expect(updatedDomain).toMatchObject({
+      certStatus: "active",
+      certProblem: null,
+      certRetryAt: null,
+      certAttempts: 0,
+    });
+    expect(updatedAppDomain).toMatchObject({
+      certStatus: "active",
+      certProblem: null,
+      certRetryAt: null,
+      certAttempts: 0,
+    });
+    // Zero edges converged with totalEdges > 0 -> do NOT enable forceHttps via reconcileAllClusters().
+    expect(reconcileAllSpy).not.toHaveBeenCalled();
+
+    // When at least one edge converges, reconcileAllClusters() runs.
+    (publishStub.publishToEdgeFleet as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      desiredGeneration: 2,
+      totalEdges: 2,
+      convergedEdges: 1,
+      allConverged: false,
+      edges: [],
+    });
+    await broker.issueCertificate({
+      organizationId: "org_acme",
+      domains: ["clear-state.example.test", "clear-app.example.test"],
+      challengeKind: "http-01",
+    });
+    expect(reconcileAllSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -10,6 +10,7 @@ import {
   hosts,
   inArray,
   latestSiteOperation,
+  listEdgeNodes,
   listSiteDomains,
   sites,
   upsertHostAgentHeartbeat,
@@ -32,7 +33,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import type { DnsLookup } from "./dns-check.js";
-import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap, routesPending } from "./domain-policy.js";
+import { CERT_REQUEST_TIMEOUT_MS, certificateUsable, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap, routesPending } from "./domain-policy.js";
 import { enqueueSiteDomainsOperation } from "./site-domains-applier.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
@@ -42,9 +43,23 @@ interface ManagedSite {
   readonly id: string;
   readonly organizationId: string;
   readonly hostId: string;
-  readonly ipv4: string;
+  readonly targetIpv4s: readonly string[];
   /** Deploying or in maintenance: only failed orders are classified, nothing else moves. */
   readonly busy: boolean;
+}
+
+function evaluateDnsAgainstTargets(
+  observed: { a: readonly string[]; aaaa: readonly string[] },
+  targetIpv4s: readonly string[],
+): DnsStatus {
+  if (targetIpv4s.length <= 1) {
+    return evaluateDns(observed, targetIpv4s[0] ?? "");
+  }
+  if (observed.a.length === 0) return "not_found";
+  const allowed = new Set(targetIpv4s);
+  if (observed.a.some((ip) => !allowed.has(ip))) return "points_elsewhere";
+  if (observed.aaaa.length > 0) return "ipv6_conflict";
+  return "ok";
 }
 
 /**
@@ -136,6 +151,10 @@ export class DomainReconcilerService {
         hostId: hosts.id,
         ipv4Address: hosts.ipv4Address,
         publicIpv4: hosts.publicIpv4,
+        clusterId: hosts.clusterId,
+        nodeRoles: hosts.nodeRoles,
+        transportMode: hosts.transportMode,
+        networkExposure: hosts.networkExposure,
         status: sites.status,
       })
       .from(sites)
@@ -147,11 +166,45 @@ export class DomainReconcilerService {
           ...(onlySiteId ? [eq(sites.id, onlySiteId)] : []),
         ),
       );
-    const managed: ManagedSite[] = rows.map(({ status, ipv4Address, publicIpv4, ...r }) => ({
-      ...r,
-      ipv4: publicIpv4?.trim() || ipv4Address,
-      busy: status === "deploying" || status === "maintenance",
-    }));
+    const edgeIpsByCluster = new Map<string, readonly string[]>();
+    const loadEdgeIps = async (clusterId: string): Promise<readonly string[]> => {
+      const cached = edgeIpsByCluster.get(clusterId);
+      if (cached) return cached;
+      const edgeHosts = (await listEdgeNodes(db, clusterId)).filter(
+        (edge) => edge.networkExposure !== "nat-outbound",
+      );
+      const ips = [
+        ...new Set(
+          edgeHosts
+            .map((edge) => edge.publicIpv4?.trim() || edge.ipv4Address)
+            .filter((ip) => ip.length > 0),
+        ),
+      ];
+      edgeIpsByCluster.set(clusterId, ips);
+      return ips;
+    };
+    const managed: ManagedSite[] = [];
+    for (const { status, ipv4Address, publicIpv4, clusterId, nodeRoles, transportMode, networkExposure, ...r } of rows) {
+      let targetIpv4s: readonly string[] = [publicIpv4?.trim() || ipv4Address];
+      // Worker-only hosts, NAT-outbound workers, remote workers, and multi-Edge clusters resolve DNS against cluster public Edge nodes.
+      if (clusterId !== null) {
+        const edgeIps = await loadEdgeIps(clusterId);
+        if (
+          edgeIps.length > 0 &&
+          (!nodeRoles.includes("edge") ||
+            networkExposure === "nat-outbound" ||
+            transportMode === "remote-outbound" ||
+            edgeIps.length > 1)
+        ) {
+          targetIpv4s = edgeIps;
+        }
+      }
+      managed.push({
+        ...r,
+        targetIpv4s,
+        busy: status === "deploying" || status === "maintenance",
+      });
+    }
 
     for (const site of managed.filter((s) => !s.busy)) {
       if (onlySiteId) await this.#checkDns(site, now, forceDns);
@@ -256,9 +309,17 @@ export class DomainReconcilerService {
 
       for (const site of hostSites) {
         const work = async () => {
-          await this.#updateCertificates(site, now, report);
+          // On remote workers without local ACME (panel === null), keep centralized broker certs intact.
+          if (!resolved.isRemote || report.acmeEnabled) {
+            await this.#updateCertificates(site, now, report);
+          }
           if (site.busy) return;
-          enqueued = (await this.#applyIfChanged(site, now, report.acmeEnabled)) || enqueued;
+          let effectiveAcmeEnabled = report.acmeEnabled;
+          if (resolved.isRemote && !effectiveAcmeEnabled) {
+            const siteRows = await listSiteDomains(db, site.id);
+            effectiveAcmeEnabled = siteRows.some((r) => r.certMode === "acme" && certificateUsable(r, now));
+          }
+          enqueued = (await this.#applyIfChanged(site, now, effectiveAcmeEnabled)) || enqueued;
         };
         if (onlySiteId) await work();
         else await work().catch(() => undefined);
@@ -292,7 +353,7 @@ export class DomainReconcilerService {
       let status: DnsStatus;
       try {
         observed = await this.dns.lookup(row.hostname);
-        status = evaluateDns(observed, site.ipv4);
+        status = evaluateDnsAgainstTargets(observed, site.targetIpv4s);
       } catch {
         status = "lookup_failed";
       }

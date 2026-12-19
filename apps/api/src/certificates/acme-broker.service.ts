@@ -17,6 +17,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  appStackDomains,
   bumpTlsDesiredGeneration,
   decryptAcmeAccountKey,
   deleteAcmeChallenge,
@@ -40,6 +41,7 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { ControlPlaneError, sanitizePublicErrorMessage } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -571,6 +573,7 @@ export class AcmeBrokerService {
     @Inject(TlsCertificateValidator) private readonly validator: TlsCertificateValidator,
     @Inject(TlsPublishService) private readonly tlsPublish: TlsPublishService,
     @Optional() @Inject(ACME_BROKER_OPTIONS) private readonly options: AcmeBrokerOptions = {},
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {
     this.#fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.#now = options.now ?? (() => new Date());
@@ -849,25 +852,49 @@ export class AcmeBrokerService {
       }
 
       if (validatedMaterial.sanDns.length > 0) {
+        const sanHostnames = [...validatedMaterial.sanDns];
         await tx
           .update(domainsTable)
           .set({
             certStatus: "active",
             certExpiresAt: validatedMaterial.notAfter,
+            certProblem: null,
+            certRetryAt: null,
+            certAttempts: 0,
             updatedAt: now,
           })
           .where(
             and(
               eq(domainsTable.organizationId, parsed.organizationId),
               eq(domainsTable.certMode, "acme"),
-              inArray(domainsTable.hostname, [...validatedMaterial.sanDns]),
+              inArray(domainsTable.hostname, sanHostnames),
+            ),
+          );
+        await tx
+          .update(appStackDomains)
+          .set({
+            certStatus: "active",
+            certExpiresAt: validatedMaterial.notAfter,
+            certProblem: null,
+            certRetryAt: null,
+            certAttempts: 0,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(appStackDomains.organizationId, parsed.organizationId),
+              inArray(appStackDomains.hostname, sanHostnames),
+              isNull(appStackDomains.removalRequestedAt),
             ),
           );
       }
       return inserted;
     });
 
-    await this.tlsPublish.publishToEdgeFleet();
+    const fleetStatus = await this.tlsPublish.publishToEdgeFleet();
+    if (fleetStatus.totalEdges === 0 || fleetStatus.convergedEdges > 0) {
+      await this.edgeRouteReconciler?.reconcileAllClusters().catch(() => undefined);
+    }
 
     return AcmeIssueResultDtoSchema.parse({
       certificateId: stored.certificateId,

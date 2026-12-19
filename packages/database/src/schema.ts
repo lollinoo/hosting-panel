@@ -2109,3 +2109,31 @@ export const tenantBackupKeys = pgTable(
   },
   (t) => [primaryKey({ columns: [t.organizationId, t.keyVersion] })],
 );
+
+export const hostUpstreamPorts = pgTable(
+  "host_upstream_ports",
+  {
+    id: text("id").primaryKey(),
+    hostId: text("host_id")
+      .notNull()
+      .references(() => hosts.id, { onDelete: "cascade" }),
+    workloadKind: text("workload_kind").$type<"site" | "app_stack">().notNull(),
+    workloadId: text("workload_id").notNull(),
+    componentKey: text("component_key").notNull().default("main"),
+    internalPort: integer("internal_port").notNull().default(80),
+    publishedPort: integer("published_port").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_host_upstream_ports_host_port").on(t.hostId, t.publishedPort),
+    unique("uq_host_upstream_ports_workload").on(
+      t.hostId,
+      t.workloadKind,
+      t.workloadId,
+      t.componentKey,
+      t.internalPort,
+    ),
+    index("idx_host_upstream_ports_workload").on(t.workloadKind, t.workloadId),
+    index("idx_host_upstream_ports_host").on(t.hostId),
+  ],
+);

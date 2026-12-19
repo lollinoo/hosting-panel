@@ -20,6 +20,10 @@ import {
   BACKUPS_RESULT_SCHEMAS,
   CertificateStatusReportWireSchema,
   DecommissionWorkerIpcResultSchema,
+  EdgeRouteKeySchema,
+  EdgeRouteListIpcResultSchema,
+  EdgeRouteRemoveIpcResultSchema,
+  EdgeRouteUpsertIpcResultSchema,
   EmptyDataEnvelopeSchema,
   ErrorCodeSchema,
   ExecutorHealthResponseSchema,
@@ -30,6 +34,7 @@ import {
   HostOsPackagesWireSchema,
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
+  IngressEnsureIpcResultSchema,
   MANUAL_TLS_RESULT_SCHEMAS,
   MailRelayStatusReportWireSchema,
   MailTestIpcResponseSchema,
@@ -83,9 +88,14 @@ import {
   type DecommissionWorkerIpcResult,
   type DeployServiceIpcRequest,
   type DnsProviderApplyRequest,
+  type EdgeRouteListIpcResult,
+  type EdgeRouteRemoveIpcResult,
+  type EdgeRouteUpsertIpcRequest,
+  type EdgeRouteUpsertIpcResult,
   type ErrorCode,
   type ExecutorHealthResponse,
   type HostAgentHealthResponse,
+  type IngressEnsureIpcResult,
   type NodeTunnelComponent,
   type ObservedServiceStateWire,
   type PanelContainer,
@@ -281,11 +291,7 @@ const ObservedStateDataEnvelopeSchema = z.object({
 });
 
 const IngressEnsureDataEnvelopeSchema = z.object({
-  data: z.object({
-    component: z.literal("ingress_proxy"),
-    status: z.literal("running"),
-    ensuredAt: z.string().datetime({ offset: true }),
-  }),
+  data: IngressEnsureIpcResultSchema,
 });
 
 const HostMaintenanceResultEnvelopeSchema = z.object({
@@ -377,13 +383,38 @@ export class TunnelDockerExecutorAdapter
     return Boolean(health.dockerEngineReachable);
   }
 
-  public async ensureIngressProxy(): Promise<{
-    readonly component: "ingress_proxy";
-    readonly status: "running";
-    readonly ensuredAt: string;
-  }> {
+  public async ensureIngressProxy(): Promise<IngressEnsureIpcResult> {
     const json = await this.#sendSignedJsonRequest("POST", "/v1/ingress/ensure", {});
     return IngressEnsureDataEnvelopeSchema.parse(json).data;
+  }
+
+  public async applyEdgeRoute(req: EdgeRouteUpsertIpcRequest): Promise<EdgeRouteUpsertIpcResult> {
+    const json = await this.#sendSignedJsonRequest("POST", "/v1/edge/routes", req, undefined, {
+      readOnly: false,
+    });
+    return z.object({ data: EdgeRouteUpsertIpcResultSchema }).parse(json).data;
+  }
+
+  public async removeEdgeRoute(routeKey: string): Promise<EdgeRouteRemoveIpcResult> {
+    const parsedKey = EdgeRouteKeySchema.safeParse(routeKey);
+    if (!parsedKey.success) {
+      throw new ControlPlaneError("VALIDATION_ERROR", "Invalid edge routeKey.");
+    }
+    const json = await this.#sendSignedJsonRequest(
+      "DELETE",
+      `/v1/edge/routes/${encodeURIComponent(parsedKey.data)}`,
+      undefined,
+      undefined,
+      { readOnly: false },
+    );
+    return z.object({ data: EdgeRouteRemoveIpcResultSchema }).parse(json).data;
+  }
+
+  public async listEdgeRoutes(): Promise<EdgeRouteListIpcResult> {
+    const json = await this.#sendSignedJsonRequest("GET", "/v1/edge/routes", undefined, undefined, {
+      readOnly: true,
+    });
+    return z.object({ data: EdgeRouteListIpcResultSchema }).parse(json).data;
   }
 
   public async deployService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
@@ -415,6 +446,8 @@ export class TunnelDockerExecutorAdapter
         ...(spec.volumeMounts !== undefined
           ? { volumeMounts: spec.volumeMounts.map((m) => ({ ...m })) }
           : {}),
+        ...(spec.upstreamBind !== undefined ? { upstreamBind: { ...spec.upstreamBind } } : {}),
+        ...(spec.skipLocalIngress !== undefined ? { skipLocalIngress: spec.skipLocalIngress } : {}),
         ...(spec.resolvedSecrets !== undefined
           ? { resolvedSecrets: { ...spec.resolvedSecrets } }
           : {}),
@@ -1069,7 +1102,7 @@ export class TunnelDockerExecutorAdapter
   }
 
   async #sendSignedJsonRequest(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     pathWithQuery: string,
     bodyObject?: unknown,
     perCallTimeoutMs?: number,

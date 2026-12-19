@@ -58,6 +58,8 @@ export const APP_STACK_LABELS = Object.freeze({
   volumeKey: "io.hostingpanel.app_volume_key",
   /** Which version of the container builder wrote the body (`APP_STACK_CONTAINER_BODY_VERSION`); none before #96. */
   bodyVersion: "io.hostingpanel.app_body_version",
+  /** Only on an ingress component bound to WireGuard upstream port(s): canonical sorted host:port->containerPort list. */
+  upstreamPorts: "io.hostingpanel.app_upstream_ports",
 } as const);
 export const APP_STACK_COMPONENT_ROLE = "app_component" as const;
 

@@ -67,6 +67,7 @@ import {
   HOST_AGENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import {
@@ -303,6 +304,7 @@ export class OutboxWorkerService {
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
     @Optional() @Inject(TenantBackupKeysService) private readonly tenantBackupKeys?: TenantBackupKeysService,
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
   ) {
     this.#backupsApplier =
       siteBackupsApplier ??
@@ -333,6 +335,7 @@ export class OutboxWorkerService {
         undefined,
         nodeRouter,
         tenantBackupKeys,
+        edgeRouteReconciler,
       );
     this.#appStackTasks =
       appStackTaskRuntime ??
@@ -907,6 +910,7 @@ export class OutboxWorkerService {
         },
       });
     });
+    await this.edgeRouteReconciler?.reconcileSite(spec.siteId).catch(() => undefined);
   }
 
   async #executeServiceLifecycleAction(
@@ -1033,6 +1037,7 @@ export class OutboxWorkerService {
       `Service state converged (${observedStatus})`,
     );
     await settleOperation(db, op.id, { status: "succeeded" });
+    await this.edgeRouteReconciler?.reconcileSite(svc.siteId).catch(() => undefined);
   }
 
   /** D8: a restart of a gone container creates it again from the stored revision, only after a set-up that succeeded. */
