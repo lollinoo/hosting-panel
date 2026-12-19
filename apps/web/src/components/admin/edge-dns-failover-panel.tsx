@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
   DNS_FAILOVER_MODES,
+  EdgeDnsFailoverStatusDtoSchema,
   STRICT_RFC_HOSTNAME_REGEX,
   UpsertDnsFailoverRecordRequestSchema,
   redactSensitiveString,
@@ -11,10 +12,14 @@ import {
   type DnsFailoverHealthStatus,
   type DnsFailoverMode,
   type DnsFailoverRecordDto,
+  type EdgeDnsAutoSyncOutcome,
+  type EdgeDnsFailoverStatusDto,
+  type EdgeDnsVerifyResultDto,
 } from "@hosting-panel/contracts";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { AdminApiErrorAlert, makeClientAdminError } from "@/components/admin/admin-api-error-alert";
 import { LoadError } from "@/components/shared/load-error";
+import { LocalTime } from "@/components/shared/local-time";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
@@ -44,7 +49,7 @@ import { StatusPill, type Tone } from "@/components/ui/status-pill";
 import { ChipToggle } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Messages } from "@/i18n";
-import { useMessages } from "@/i18n/provider";
+import { useLocale, useMessages } from "@/i18n/provider";
 import {
   hasFieldError,
   resolveAdminApiError,
@@ -58,6 +63,7 @@ const FROM_MD = "hidden md:table-cell";
 
 const AddIcon = ACTION_ICON.add;
 const SyncIcon = ACTION_ICON.refresh;
+const VerifyIcon = ACTION_ICON.check;
 const DeleteIcon = ACTION_ICON.delete;
 
 const HEALTH_TONE: Readonly<Record<DnsFailoverHealthStatus, Tone>> = {
@@ -66,6 +72,52 @@ const HEALTH_TONE: Readonly<Record<DnsFailoverHealthStatus, Tone>> = {
   down: "down",
   unknown: "warn",
 };
+
+const AUTO_SYNC_OUTCOME_TONE: Readonly<Record<EdgeDnsAutoSyncOutcome, Tone>> = {
+  synced: "ok",
+  "skipped-all-down": "warn",
+  error: "down",
+};
+
+function getAdapterPill(status: EdgeDnsFailoverStatusDto, m: Messages): { tone: Tone; label: string } {
+  const d = m.admin.certificates.dnsFailover;
+  if (status.adapterMode === "live" && status.liveSyncReady) {
+    const providerLabel = status.provider ? m.admin.certificates.providers[status.provider] : "";
+    return { tone: "ok", label: format(d.adapterConnected, { provider: providerLabel }) };
+  }
+  if (status.adapterMode === "custom") {
+    return { tone: "ok", label: d.adapterCustom };
+  }
+  if (status.adapterMode === "unsupported-provider") {
+    const providerLabel = status.provider ? m.admin.certificates.providers[status.provider] : "";
+    return {
+      tone: "warn",
+      label: providerLabel
+        ? format(d.adapterUnsupportedWithProvider, { provider: providerLabel })
+        : d.adapterUnsupported,
+    };
+  }
+  return { tone: "warn", label: d.adapterUnconfigured };
+}
+
+function getVerifyAlertVariant(result: EdgeDnsVerifyResultDto): "ok" | "warn" | "down" {
+  if (result.status === "error") return "down";
+  if (result.verified && result.inSync) return "ok";
+  return "warn";
+}
+
+function getVerifySummary(result: EdgeDnsVerifyResultDto, m: Messages): string {
+  const d = m.admin.certificates.dnsFailover;
+  if (result.status === "error") return d.verifyStatusError;
+  if (result.status === "unconfigured") return d.verifyStatusUnconfigured;
+  if (result.status === "unsupported-provider") {
+    const providerLabel = result.provider ? m.admin.certificates.providers[result.provider] : "";
+    return providerLabel
+      ? format(d.verifyStatusUnsupportedWithProvider, { provider: providerLabel })
+      : d.verifyStatusUnsupported;
+  }
+  return result.inSync ? d.verifyStatusInSync : d.verifyStatusDrift;
+}
 
 const FORBIDDEN_FIELD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -120,6 +172,7 @@ export interface EdgeDnsFailoverNodeOption {
 export interface EdgeDnsFailoverPanelProps {
   csrfToken: string;
   initialRecords: DnsFailoverRecordDto[];
+  initialStatus?: EdgeDnsFailoverStatusDto | null;
   initialClusters?: ClusterDto[];
   organizations?: EdgeDnsFailoverOrganizationOption[];
   edgeNodes?: EdgeDnsFailoverNodeOption[];
@@ -134,6 +187,7 @@ export interface EdgeDnsFailoverPanelProps {
 export function EdgeDnsFailoverPanel({
   csrfToken,
   initialRecords,
+  initialStatus = null,
   initialClusters = [],
   organizations = [],
   edgeNodes = [],
@@ -141,6 +195,7 @@ export function EdgeDnsFailoverPanel({
   readOnly = false,
 }: EdgeDnsFailoverPanelProps) {
   const m = useMessages();
+  const locale = useLocale();
   const router = useRouter();
   const d = m.admin.certificates.dnsFailover;
 
@@ -148,6 +203,11 @@ export function EdgeDnsFailoverPanel({
   React.useEffect(() => {
     setRecords(initialRecords);
   }, [initialRecords]);
+
+  const [status, setStatus] = React.useState<EdgeDnsFailoverStatusDto | null>(initialStatus);
+  React.useEffect(() => {
+    setStatus(initialStatus);
+  }, [initialStatus]);
 
   const defaultClusterId = initialClusters[0]?.id ?? initialRecords[0]?.clusterId ?? "cluster_default";
   const defaultOrganizationId = organizations[0]?.id ?? initialRecords[0]?.organizationId ?? "";
@@ -157,20 +217,35 @@ export function EdgeDnsFailoverPanel({
   const [organizationId, setOrganizationId] = React.useState(defaultOrganizationId);
   const [hostname, setHostname] = React.useState("");
   const [mode, setMode] = React.useState<DnsFailoverMode>("managed-multi-a");
-  const [ttlSeconds, setTtlSeconds] = React.useState("30");
+  const [ttlSeconds, setTtlSeconds] = React.useState("60");
   const [selectedEdgeIds, setSelectedEdgeIds] = React.useState<string[]>([]);
 
-  const [busy, setBusy] = React.useState<"save" | "sync" | "remove" | null>(null);
+  const [busy, setBusy] = React.useState<"save" | "sync" | "verify" | "remove" | null>(null);
   const [formError, setFormError] = React.useState<ResolvedAdminApiError | null>(null);
   const [listNotice, setListNotice] = React.useState<
     { tone: "ok"; text: string } | { tone: "down"; error: ResolvedAdminApiError } | null
   >(null);
+  const [verifyResult, setVerifyResult] = React.useState<EdgeDnsVerifyResultDto | null>(null);
   const [removingRecord, setRemovingRecord] = React.useState<DnsFailoverRecordDto | null>(null);
   const [removeError, setRemoveError] = React.useState<ResolvedAdminApiError | null>(null);
 
   const keys = React.useRef<KeptKeys>({});
+  // Mirrors busy synchronously so rapid double-clicks before re-render cannot fire duplicate requests.
+  const busyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  const verifySeqRef = React.useRef(0);
+  const statusSeqRef = React.useRef(0);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const hasRowActions = !readOnly && records.length > 0;
+  const adapterPill = status ? getAdapterPill(status, m) : null;
+  const recentEvents = status ? status.recentEvents.slice(0, 3) : [];
 
   function openDrawer() {
     setFormError(null);
@@ -178,7 +253,7 @@ export function EdgeDnsFailoverPanel({
     setOrganizationId((prev) => prev || defaultOrganizationId);
     setHostname("");
     setMode("managed-multi-a");
-    setTtlSeconds("30");
+    setTtlSeconds("60");
     setSelectedEdgeIds([]);
     setDrawerOpen(true);
   }
@@ -197,7 +272,7 @@ export function EdgeDnsFailoverPanel({
 
   async function handleSave(ev: React.FormEvent) {
     ev.preventDefault();
-    if (busy) return;
+    if (busyRef.current) return;
     setFormError(null);
     setListNotice(null);
 
@@ -241,6 +316,7 @@ export function EdgeDnsFailoverPanel({
     }
 
     const sentBody = JSON.stringify(parsed.data);
+    busyRef.current = true;
     setBusy("save");
     try {
       const res = await fetch(BASE, {
@@ -255,6 +331,7 @@ export function EdgeDnsFailoverPanel({
       settleKey(keys.current, "edge:dns-failover:upsert", res.status);
 
       const json = (await res.json().catch(() => null)) as { data?: DnsFailoverRecordDto } | null;
+      if (!mountedRef.current) return;
       if (!res.ok || !(json && "data" in json && json.data)) {
         setFormError(resolveFailoverError(m, json));
         return;
@@ -269,19 +346,49 @@ export function EdgeDnsFailoverPanel({
         );
         return [...next, saved].sort((a, b) => a.hostname.localeCompare(b.hostname));
       });
+      setVerifyResult((prev) => (prev?.recordId === saved.id ? null : prev));
       setDrawerOpen(false);
-      setListNotice({ tone: "ok", text: format(d.savedNotice, { hostname: saved.hostname }) });
+      if (saved.lastError) {
+        setListNotice({ tone: "down", error: makeClientAdminError(saved.lastError) });
+      } else {
+        setListNotice({ tone: "ok", text: format(d.savedNotice, { hostname: saved.hostname }) });
+      }
+      void refreshStatus();
       router.refresh();
     } catch {
-      setFormError(makeClientAdminError(m.errors.generic));
+      if (mountedRef.current) {
+        setFormError(makeClientAdminError(m.errors.generic));
+      }
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
+    }
+  }
+
+  async function refreshStatus() {
+    const seq = ++statusSeqRef.current;
+    try {
+      const statusRes = await fetch(`${BASE}/status`, { method: "GET", cache: "no-store" });
+      if (!mountedRef.current || seq !== statusSeqRef.current) return;
+      if (!statusRes.ok) return;
+      const statusJson = (await statusRes.json().catch(() => null)) as { data?: unknown } | null;
+      if (!mountedRef.current || seq !== statusSeqRef.current) return;
+      const parsed =
+        statusJson && typeof statusJson === "object" && "data" in statusJson
+          ? EdgeDnsFailoverStatusDtoSchema.safeParse(statusJson.data)
+          : null;
+      if (parsed?.success) {
+        setStatus(parsed.data);
+      }
+    } catch {
+      // Best-effort refresh: the mutation already succeeded.
     }
   }
 
   async function handleSyncRecord(record: DnsFailoverRecordDto) {
-    if (busy) return;
+    if (busyRef.current) return;
     setListNotice(null);
+    busyRef.current = true;
     setBusy("sync");
     const slot = `edge:dns-failover:sync:${record.id}`;
     const body = "{}";
@@ -299,28 +406,78 @@ export function EdgeDnsFailoverPanel({
       settleKey(keys.current, slot, res.status);
 
       const json = (await res.json().catch(() => null)) as { data?: DnsFailoverRecordDto } | null;
-      if (!res.ok) {
+      if (!mountedRef.current) return;
+      if (!res.ok || !(json && "data" in json && json.data)) {
         setListNotice({ tone: "down", error: resolveFailoverError(m, json) });
         return;
       }
 
-      if (json && "data" in json && json.data) {
-        const updated = json.data;
-        setRecords((prev) => prev.map((item) => (item.id === record.id ? updated : item)));
+      const updated = json.data;
+      setRecords((prev) => prev.map((item) => (item.id === record.id ? updated : item)));
+      setVerifyResult((prev) => (prev && prev.recordId === record.id ? null : prev));
+      if (updated.lastError) {
+        setListNotice({ tone: "down", error: makeClientAdminError(updated.lastError) });
+      } else {
+        setListNotice({ tone: "ok", text: format(d.syncedNotice, { hostname: record.hostname }) });
       }
-      setListNotice({ tone: "ok", text: format(d.syncedNotice, { hostname: record.hostname }) });
+      await refreshStatus();
+      if (!mountedRef.current) return;
       router.refresh();
     } catch {
+      if (mountedRef.current) {
+        setListNotice({ tone: "down", error: makeClientAdminError(m.errors.generic) });
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
+    }
+  }
+
+  async function handleVerifyRecord(record: DnsFailoverRecordDto) {
+    if (busyRef.current) return;
+    const seq = ++verifySeqRef.current;
+    setListNotice(null);
+    busyRef.current = true;
+    setBusy("verify");
+    const slot = `edge:dns-failover:verify:${record.id}`;
+    const body = "{}";
+
+    try {
+      const res = await fetch(`${BASE}/${encodeURIComponent(record.id)}/verify`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+          "Idempotency-Key": keyFor(keys.current, slot, body),
+        },
+        body,
+      });
+      settleKey(keys.current, slot, res.status);
+
+      const json = (await res.json().catch(() => null)) as { data?: EdgeDnsVerifyResultDto } | null;
+      if (!mountedRef.current || seq !== verifySeqRef.current) return;
+      if (!res.ok || !(json && "data" in json && json.data)) {
+        setVerifyResult(null);
+        setListNotice({ tone: "down", error: resolveFailoverError(m, json) });
+        return;
+      }
+
+      setVerifyResult(json.data);
+    } catch {
+      if (!mountedRef.current || seq !== verifySeqRef.current) return;
+      setVerifyResult(null);
       setListNotice({ tone: "down", error: makeClientAdminError(m.errors.generic) });
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   async function handleConfirmRemove() {
-    if (busy || !removingRecord) return;
+    if (busyRef.current || !removingRecord) return;
     setRemoveError(null);
     setListNotice(null);
+    busyRef.current = true;
     setBusy("remove");
     const slot = `edge:dns-failover:remove:${removingRecord.id}`;
 
@@ -335,6 +492,7 @@ export function EdgeDnsFailoverPanel({
       settleKey(keys.current, slot, res.status);
 
       const json: unknown = await res.json().catch(() => null);
+      if (!mountedRef.current) return;
       if (!res.ok) {
         setRemoveError(resolveFailoverError(m, json));
         return;
@@ -344,13 +502,18 @@ export function EdgeDnsFailoverPanel({
       const removedId = removingRecord.id;
       forgetRowActionsOpener();
       setRecords((prev) => prev.filter((item) => item.id !== removedId));
+      setVerifyResult((prev) => (prev && prev.recordId === removedId ? null : prev));
       setRemovingRecord(null);
       setListNotice({ tone: "ok", text: format(d.removedNotice, { hostname: removedHostname }) });
+      void refreshStatus();
       router.refresh();
     } catch {
-      setRemoveError(makeClientAdminError(m.errors.generic));
+      if (mountedRef.current) {
+        setRemoveError(makeClientAdminError(m.errors.generic));
+      }
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -368,6 +531,76 @@ export function EdgeDnsFailoverPanel({
           )
         }
       >
+        {status && adapterPill ? (
+          <div className="border-b px-5 py-3 space-y-3" data-testid="dns-failover-status-bar">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-caption font-medium text-muted">{d.adapterStatusLabel}</span>
+                <StatusPill tone={adapterPill.tone}>{adapterPill.label}</StatusPill>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted">
+                <span>
+                  {status.autoSyncEnabled && status.intervalMs !== null
+                    ? format(d.autoSyncActive, { seconds: Math.max(1, Math.round(status.intervalMs / 1000)) })
+                    : d.autoSyncPaused}
+                </span>
+                <span>
+                  {status.lastAutoSyncAt ? (
+                    <LocalTime
+                      iso={status.lastAutoSyncAt}
+                      locale={locale}
+                      sentence={d.lastAutoSyncAt}
+                      className="tabular-nums"
+                    />
+                  ) : (
+                    d.lastAutoSyncNever
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {status.lastAutoSyncError ? (
+              <p className="text-caption text-down">
+                {format(d.lastAutoSyncErrorLabel, { error: status.lastAutoSyncError })}
+              </p>
+            ) : null}
+
+            {recentEvents.length > 0 ? (
+              <div className="space-y-1.5 border-t border-border pt-2.5">
+                <p className="text-caption font-medium text-muted">{d.recentEventsTitle}</p>
+                <ul className="space-y-1.5">
+                  {recentEvents.map((event, index) => (
+                    <li
+                      key={`${event.recordId}-${event.timestamp}-${index}`}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption"
+                    >
+                      <span className="font-mono font-medium text-foreground">{event.hostname}</span>
+                      <StatusPill tone={AUTO_SYNC_OUTCOME_TONE[event.outcome]}>
+                        {d.autoSyncOutcomes[event.outcome]}
+                      </StatusPill>
+                      <LocalTime
+                        iso={event.timestamp}
+                        locale={locale}
+                        className="text-muted tabular-nums"
+                      />
+                      {event.activeIps.length > 0 ? (
+                        <span className="font-mono text-muted">
+                          {format(d.eventIps, { ips: event.activeIps.join(", ") })}
+                        </span>
+                      ) : null}
+                      {event.error ? (
+                        <span className="text-down">
+                          {event.error}
+                        </span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {listNotice ? (
           <div className="border-b px-5 py-3">
             {listNotice.tone === "down" ? (
@@ -377,6 +610,66 @@ export function EdgeDnsFailoverPanel({
                 <AlertDescription>{listNotice.text}</AlertDescription>
               </Alert>
             )}
+          </div>
+        ) : null}
+
+        {verifyResult ? (
+          <div className="border-b px-5 py-3" data-testid="dns-failover-verify-result">
+            <Alert
+              variant={getVerifyAlertVariant(verifyResult)}
+              role={verifyResult.status === "error" ? "alert" : "status"}
+            >
+              <AlertTitle className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {d.verifyResultTitle}{" "}
+                  <span className="font-mono">{verifyResult.hostname}</span>
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVerifyResult(null)}
+                >
+                  {d.verifyDismiss}
+                </Button>
+              </AlertTitle>
+              <AlertDescription className="space-y-1.5">
+                <p>{getVerifySummary(verifyResult, m)}</p>
+                {verifyResult.zoneName ? (
+                  <p className="text-caption">
+                    {d.verifyZoneLabel}{" "}
+                    <span className="font-mono">{verifyResult.zoneName}</span>
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption">
+                  <span>
+                    {d.verifyPlannedIpsLabel}{" "}
+                    <span className="font-mono">
+                      {verifyResult.plannedActiveIps.length > 0
+                        ? verifyResult.plannedActiveIps.join(", ")
+                        : d.noActiveIps}
+                    </span>
+                  </span>
+                  <span>
+                    {d.verifyRemoteIpsLabel}{" "}
+                    <span className="font-mono">
+                      {verifyResult.remoteIps.length > 0
+                        ? verifyResult.remoteIps.join(", ")
+                        : d.noActiveIps}
+                    </span>
+                  </span>
+                </div>
+                <p className="text-caption tabular-nums">
+                  {format(d.verifyDiffSummary, {
+                    create: verifyResult.diff.toCreate.length,
+                    update: verifyResult.diff.toUpdate.length,
+                    remove: verifyResult.diff.toDelete.length,
+                    unchanged: verifyResult.diff.unchanged.length,
+                  })}
+                </p>
+                {verifyResult.error ? <p className="text-caption">{verifyResult.error}</p> : null}
+              </AlertDescription>
+            </Alert>
           </div>
         ) : null}
 
@@ -409,7 +702,7 @@ export function EdgeDnsFailoverPanel({
                   <TableCell>
                     <div className="font-mono font-medium text-foreground whitespace-nowrap">{record.hostname}</div>
                     {record.lastError ? (
-                      <p className="mt-1 text-caption text-down" role="alert">
+                      <p className="mt-1 text-caption text-down">
                         {record.lastError}
                       </p>
                     ) : null}
@@ -444,6 +737,13 @@ export function EdgeDnsFailoverPanel({
                           onSelect={() => handleSyncRecord(record)}
                         >
                           {d.syncNow}
+                        </RowActionsItem>
+                        <RowActionsItem
+                          icon={VerifyIcon}
+                          disabled={busy !== null}
+                          onSelect={() => handleVerifyRecord(record)}
+                        >
+                          {d.verifyDryRun}
                         </RowActionsItem>
                         <RowActionsSeparator />
                         <RowActionsItem

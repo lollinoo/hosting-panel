@@ -9,7 +9,9 @@ export async function POST(req: Request, context: Ctx) {
   const segmentError = validatePathSegments({ recordId });
   if (segmentError) return segmentError;
 
+  // Live DNS provider calls wait up to ~30 s; leave room on top.
   return forwardToUpstream(req, `v1/edge/dns-failover/${recordId}/sync`, "POST", undefined, {
+    timeoutMs: 45_000,
     idempotencyKey: true,
     body: emptyBody,
   });
