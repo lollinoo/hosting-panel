@@ -52,6 +52,12 @@ import type { TlsValidatorOptions } from "./certificates/tls-certificate-validat
 import { AcmeBrokerService, type AcmeBrokerOptions } from "./certificates/acme-broker.service.js";
 import { EdgeDnsFailoverService, type DnsRecordSyncPort } from "./dns/edge-dns-failover.service.js";
 import {
+  DEFAULT_EDGE_DNS_RECONCILE_INTERVAL_MS,
+  EdgeDnsReconcilerService,
+  type EdgeDnsReconcilerOptions,
+} from "./dns/edge-dns-reconciler.service.js";
+import type { DnsProviderHttpOptions } from "./dns/providers/index.js";
+import {
   DEFAULT_EDGE_ROUTE_RECONCILE_INTERVAL_MS,
   EdgeRouteReconcilerService,
   type EdgeRouteReconcilerOptions,
@@ -82,6 +88,7 @@ import {
 import {
   ControlPlaneError,
   resolveRequestId,
+  sanitizePublicErrorMessage,
 } from "./common/control-plane.error.js";
 import { loadOrCreateControlPlaneIdentity } from "./nodes/control-plane-identity.js";
 import {
@@ -282,6 +289,9 @@ export interface CreateControlPlaneAppOptions {
   readonly acmeBrokerOptions?: AcmeBrokerOptions;
   /** Optional pluggable DNS record sync port for multi-A DNS failover. */
   readonly dnsRecordSyncPort?: DnsRecordSyncPort;
+  readonly liveDnsSyncOptions?: DnsProviderHttpOptions;
+  readonly edgeDnsReconcileIntervalMs?: number | null;
+  readonly edgeDnsReconcilerOptions?: EdgeDnsReconcilerOptions;
   /** Tests only: HCP-SPEC-005 feature switches; production passes nothing, so they are those of the runtime backend. No environment variable sets them. */
   readonly appFeatures?: Partial<AppFeatureFlags>;
   /** Tests only: image allowlist rows for HCP-STACK/v1 validation; production passes nothing. No environment variable sets it. */
@@ -347,6 +357,7 @@ export interface ControlPlaneAppHandle {
   readonly tlsPublish: TlsPublishService;
   readonly acmeBroker: AcmeBrokerService;
   readonly edgeDnsFailover: EdgeDnsFailoverService;
+  readonly edgeDnsReconciler: EdgeDnsReconcilerService;
   readonly edgeRouteReconciler: EdgeRouteReconcilerService;
   readonly notifications: NotificationDispatchService;
   readonly controlPlaneLeader: ControlPlaneLeaderService;
@@ -586,6 +597,18 @@ export async function createControlPlaneApp(
         ? (parsedEnvEdgeRouteInterval ?? DEFAULT_EDGE_ROUTE_RECONCILE_INTERVAL_MS)
         : null;
 
+  const envEdgeDnsIntervalRaw = process.env["HP_EDGE_DNS_RECONCILE_INTERVAL_MS"]?.trim();
+  const parsedEnvEdgeDnsInterval =
+    envEdgeDnsIntervalRaw && /^\d+$/.test(envEdgeDnsIntervalRaw)
+      ? Number.parseInt(envEdgeDnsIntervalRaw, 10)
+      : undefined;
+  const edgeDnsReconcileIntervalMs =
+    options?.edgeDnsReconcileIntervalMs !== undefined
+      ? options.edgeDnsReconcileIntervalMs
+      : shouldListen && runtimeBackend !== "disabled"
+        ? (parsedEnvEdgeDnsInterval ?? DEFAULT_EDGE_DNS_RECONCILE_INTERVAL_MS)
+        : null;
+
   const explicitWireguardAcmeBindHost = options?.wireguardAcmeBindHost !== undefined;
   const wireguardAcmeBindHost = (
     explicitWireguardAcmeBindHost
@@ -751,6 +774,12 @@ export async function createControlPlaneApp(
       ...(options?.tlsValidatorOptions ? { tlsValidatorOptions: options.tlsValidatorOptions } : {}),
       ...(options?.acmeBrokerOptions ? { acmeBrokerOptions: options.acmeBrokerOptions } : {}),
       ...(options?.dnsRecordSyncPort ? { dnsRecordSyncPort: options.dnsRecordSyncPort } : {}),
+      ...(options?.liveDnsSyncOptions !== undefined
+        ? { liveDnsSyncOptions: options.liveDnsSyncOptions }
+        : {}),
+      ...(options?.edgeDnsReconcilerOptions !== undefined
+        ? { edgeDnsReconcilerOptions: options.edgeDnsReconcilerOptions }
+        : {}),
       ...(options?.appFeatures ? { appFeatures: options.appFeatures } : {}),
       ...(options?.appTemplateValidation ? { appTemplateValidation: options.appTemplateValidation } : {}),
       ...(options?.notificationOutbound ? { notificationOutbound: options.notificationOutbound } : {}),
@@ -848,6 +877,7 @@ export async function createControlPlaneApp(
   const tlsPublish = nestApp.get(TlsPublishService);
   const acmeBroker = nestApp.get(AcmeBrokerService);
   const edgeDnsFailover = nestApp.get(EdgeDnsFailoverService);
+  const edgeDnsReconciler = nestApp.get(EdgeDnsReconcilerService);
   const edgeRouteReconciler = nestApp.get(EdgeRouteReconcilerService);
   const wireguardReconciler = nestApp.get(WireguardReconcilerService);
   const notifications = nestApp.get(NotificationDispatchService);
@@ -882,6 +912,18 @@ export async function createControlPlaneApp(
     }
     if (event.component === "docker-executor") {
       void edgeRouteReconciler.reconcileHost(event.hostId).catch(() => undefined);
+      void edgeDnsReconciler.reconcileHost(event.hostId).catch((err: unknown) => {
+        console.warn(
+          JSON.stringify({
+            component: "hp-api",
+            event: "edge_dns_reconcile_failed",
+            hostId: event.hostId,
+            error: sanitizePublicErrorMessage(
+              err instanceof Error ? err.message : "Edge DNS reconciliation failed.",
+            ).slice(0, 300),
+          }),
+        );
+      });
       if (event.state === "connected") {
         void dbClient.db
           .select({
@@ -912,6 +954,9 @@ export async function createControlPlaneApp(
 
   if (edgeRouteReconcileIntervalMs !== null && edgeRouteReconcileIntervalMs > 0) {
     edgeRouteReconciler.startBackgroundLoop(edgeRouteReconcileIntervalMs);
+  }
+  if (edgeDnsReconcileIntervalMs !== null && edgeDnsReconcileIntervalMs > 0) {
+    edgeDnsReconciler.startBackgroundLoop(edgeDnsReconcileIntervalMs);
   }
   outboxWorker.startBackgroundLoop();
   if (driftReconcileIntervalMs !== null && driftReconcileIntervalMs > 0) {
@@ -960,6 +1005,7 @@ export async function createControlPlaneApp(
     tlsPublish,
     acmeBroker,
     edgeDnsFailover,
+    edgeDnsReconciler,
     edgeRouteReconciler,
     notifications,
     controlPlaneLeader,
@@ -974,9 +1020,11 @@ export async function createControlPlaneApp(
       // Unsubscribe before closeAll so shutdown disconnects do not trigger reconciliations on a closing DB.
       unsubscribeTunnelEvents();
       edgeRouteReconciler.stopBackgroundLoop();
-      // Close tunnels first so in-flight remote edge RPCs unblock immediately before awaiting edgeRouteReconciler.stop().
+      edgeDnsReconciler.stopBackgroundLoop();
+      // Close tunnels first so in-flight remote edge RPCs unblock immediately before awaiting reconciler stops.
       nodeTunnelHub.closeAll();
       await edgeRouteReconciler.stop();
+      await edgeDnsReconciler.stop();
       await controlPlaneLeader.releaseAll();
       await terminal.stop();
       await notifications.stop();

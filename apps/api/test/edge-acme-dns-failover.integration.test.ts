@@ -13,6 +13,8 @@ import type { AddressInfo } from "node:net";
 import {
   AcmeIssueResultDtoSchema,
   DnsFailoverRecordDtoSchema,
+  EdgeDnsFailoverStatusDtoSchema,
+  EdgeDnsVerifyResultDtoSchema,
   EdgeTlsFleetStatusDtoSchema,
   IpcNonceReplayCache,
   ManualTlsIpcRequestSchema,
@@ -23,6 +25,8 @@ import {
   verifyIpcRequest,
   type AcmeIssueResultDto,
   type DnsFailoverRecordDto,
+  type EdgeDnsFailoverStatusDto,
+  type EdgeDnsVerifyResultDto,
   type EdgeTlsFleetStatusDto,
   type IpcSigningKey,
   type NodeEnrollmentCreatedDto,
@@ -1812,5 +1816,462 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
       challengeKind: "http-01",
     });
     expect(reconcileAllSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes GET /v1/edge/dns-failover/status and POST /v1/edge/dns-failover/:recordId/verify with RBAC, 404 handling, dry-run diff, and audit logging", async () => {
+    expect((await apiCall("GET", "/v1/edge/dns-failover/status")).status).toBe(401);
+    expect(
+      (await apiCall("GET", "/v1/edge/dns-failover/status", { token: customerToken })).status,
+    ).toBe(403);
+    expect(
+      (await apiCall("POST", "/v1/edge/dns-failover/rec_missing/verify", { token: customerToken }))
+        .status,
+    ).toBe(403);
+
+    const statusRes = await apiCall<{ data: EdgeDnsFailoverStatusDto }>(
+      "GET",
+      "/v1/edge/dns-failover/status",
+      { token: adminToken },
+    );
+    expect(statusRes.status, statusRes.raw).toBe(200);
+    const status = EdgeDnsFailoverStatusDtoSchema.parse(statusRes.body.data);
+    expect(status.adapterMode).toBe("custom");
+    expect(status.liveSyncReady).toBe(true);
+    expect(status.supportedProviders).toEqual(
+      expect.arrayContaining(["cloudflare", "hetzner", "ovh"]),
+    );
+
+    const missingVerify = await apiCall("POST", "/v1/edge/dns-failover/does_not_exist/verify", {
+      token: adminToken,
+    });
+    expect(missingVerify.status).toBe(404);
+
+    const upsertRes = await apiCall<{ data: DnsFailoverRecordDto }>(
+      "PUT",
+      "/v1/edge/dns-failover",
+      {
+        token: adminToken,
+        body: {
+          clusterId: "cluster_default",
+          organizationId: "org_acme",
+          hostname: "verify-custom.example.test",
+          mode: "managed-multi-a",
+          ttlSeconds: 30,
+        },
+      },
+    );
+    expect(upsertRes.status, upsertRes.raw).toBe(200);
+    const record = DnsFailoverRecordDtoSchema.parse(upsertRes.body.data);
+    const syncCountBefore = dnsSyncCalls.length;
+
+    const verifyRes = await apiCall<{ data: EdgeDnsVerifyResultDto }>(
+      "POST",
+      `/v1/edge/dns-failover/${record.id}/verify`,
+      { token: adminToken },
+    );
+    expect(verifyRes.status, verifyRes.raw).toBe(200);
+    const verified = EdgeDnsVerifyResultDtoSchema.parse(verifyRes.body.data);
+    expect(verified).toMatchObject({
+      recordId: record.id,
+      hostname: "verify-custom.example.test",
+      adapterMode: "custom",
+      status: "custom",
+      provider: null,
+      verified: true,
+      inSync: true,
+      remoteIps: ["198.51.100.10"],
+      diff: {
+        toCreate: [],
+        toUpdate: [],
+        toDelete: [],
+        unchanged: ["198.51.100.10"],
+      },
+    });
+    expect(dnsSyncCalls).toHaveLength(syncCountBefore);
+
+    const audits = await dbClient.db
+      .select()
+      .from(auditEvents)
+      .where(eq(auditEvents.action, "edge.dns_failover.verify"));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      organizationId: "org_acme",
+      action: "edge.dns_failover.verify",
+      targetType: "dns_failover_record",
+      targetId: record.id,
+    });
+    expect(audits[0]?.details).toMatchObject({
+      hostname: "verify-custom.example.test",
+      status: "custom",
+      verified: true,
+      inSync: true,
+      provider: null,
+    });
+  });
+});
+
+describe("M2-B Integration — Live Cloudflare Adapter, Verify, Status & Auto-Reconcile", () => {
+  it("wires default LiveDnsRecordSyncService with encrypted Cloudflare credentials, verifies without mutations, and auto-reconciles on Edge tunnel disconnect without leaking secrets", async () => {
+    const cfSecretToken = "cf_live_secret_token_do_not_leak_98765";
+    const cfZoneId = "zone_cf_example";
+    let nextCfRecordId = 1;
+    const cfRecords = new Map<
+      string,
+      { id: string; type: "A"; name: string; content: string; ttl: number; proxied: boolean }
+    >();
+    const cfRequests: Array<{ method: string; path: string; body: unknown }> = [];
+
+    const fetchImpl = async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe(`Bearer ${cfSecretToken}`);
+      const parsedBody =
+        typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : null;
+      cfRequests.push({ method, path: `${url.pathname}${url.search}`, body: parsedBody });
+
+      const jsonResponse = (payload: unknown, status = 200): Response =>
+        new Response(JSON.stringify(payload), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+
+      if (method === "GET" && url.pathname === "/client/v4/zones") {
+        const name = url.searchParams.get("name");
+        if (name === "example.test") {
+          return jsonResponse({
+            success: true,
+            result: [{ id: cfZoneId, name: "example.test", status: "active" }],
+          });
+        }
+        return jsonResponse({ success: true, result: [] });
+      }
+
+      const recordsBasePath = `/client/v4/zones/${cfZoneId}/dns_records`;
+      if (method === "GET" && url.pathname === recordsBasePath) {
+        const filterName = url.searchParams.get("name");
+        const matched = [...cfRecords.values()].filter(
+          (rec) => !filterName || rec.name === filterName,
+        );
+        return jsonResponse({
+          success: true,
+          result: matched,
+          result_info: { page: 1, total_pages: 1 },
+        });
+      }
+
+      if (method === "POST" && url.pathname === recordsBasePath) {
+        const body = parsedBody as {
+          type: "A";
+          name: string;
+          content: string;
+          ttl: number;
+          proxied: boolean;
+        };
+        const id = `cf_rec_${String(nextCfRecordId++)}`;
+        const created = { id, ...body };
+        cfRecords.set(id, created);
+        return jsonResponse({ success: true, result: created });
+      }
+
+      if (url.pathname.startsWith(`${recordsBasePath}/`)) {
+        const recordId = decodeURIComponent(url.pathname.slice(recordsBasePath.length + 1));
+        if (method === "PATCH") {
+          const existing = cfRecords.get(recordId);
+          if (!existing) {
+            return jsonResponse({ success: false, errors: [{ message: "Record not found" }] }, 404);
+          }
+          const body = parsedBody as {
+            type: "A";
+            name: string;
+            content: string;
+            ttl: number;
+            proxied: boolean;
+          };
+          const updated = { id: recordId, ...body };
+          cfRecords.set(recordId, updated);
+          return jsonResponse({ success: true, result: updated });
+        }
+        if (method === "DELETE") {
+          cfRecords.delete(recordId);
+          return jsonResponse({ success: true, result: { id: recordId } });
+        }
+      }
+
+      return jsonResponse({ success: false, errors: [{ message: `Unexpected request ${method} ${url.pathname}` }] }, 404);
+    };
+
+    const dbClient = createDatabaseClient({ mode: "pglite" });
+    await dbClient.migrate();
+    const app = await createControlPlaneApp({
+      listen: true,
+      host: "127.0.0.1",
+      port: 0,
+      databaseClient: dbClient,
+      secretsMasterKey: MASTER_KEY,
+      seedPhase1: true,
+      enableDevOidc: true,
+      runtimeBackend: "local-simulator",
+      dockerExecutor: new InMemoryDockerSimulatorAdapter(),
+      hostAgent: new InMemoryHostSimulatorAdapter(),
+      liveDnsSyncOptions: { fetchImpl },
+      edgeDnsReconcilerOptions: { minSyncIntervalMs: 0 },
+      edgeDnsReconcileIntervalMs: null,
+      autoProcessOutbox: false,
+      outboxPollIntervalMs: null,
+      driftReconcileIntervalMs: null,
+      domainReconcileIntervalMs: null,
+      mailRelayRetryIntervalMs: null,
+      tlsConvergeIntervalMs: null,
+      notificationsIntervalMs: null,
+      appTaskScheduleIntervalMs: null,
+      terminalSweepIntervalMs: null,
+      recoverUnknownOnStart: false,
+    });
+
+    const apiCall = async <T = Json>(
+      method: string,
+      urlPath: string,
+      options?: { readonly token?: string; readonly body?: unknown },
+    ): Promise<{ status: number; raw: string; body: T }> => {
+      const headers: Record<string, string> = {};
+      if (options?.token) headers["Authorization"] = `Bearer ${options.token}`;
+      if (options?.body !== undefined) headers["Content-Type"] = "application/json";
+      const res = await fetch(`${app.baseUrl!}${urlPath}`, {
+        method,
+        headers,
+        body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+      const raw = await res.text();
+      return {
+        status: res.status,
+        raw,
+        body: (raw ? JSON.parse(raw) : {}) as T,
+      };
+    };
+
+    let edge2Tunnel: Awaited<ReturnType<typeof connectEdgeDockerTunnel>> | null = null;
+    try {
+      const primaryEdgeId = DEMO_IDS.hosts.acme;
+      await dbClient.db
+        .update(hosts)
+        .set({ nodeRoles: ["worker"] })
+        .where(not(eq(hosts.id, primaryEdgeId)));
+      await dbClient.db
+        .update(hosts)
+        .set({
+          ipv4Address: "198.51.100.10",
+          status: "ready",
+          nodeRoles: ["control-plane", "edge", "worker", "data"],
+          clusterId: "cluster_default",
+          faultDomainId: "fd_default",
+        })
+        .where(eq(hosts.id, primaryEdgeId));
+
+      const tokenRes = await apiCall<{ data: { accessToken: string } }>(
+        "POST",
+        "/v1/dev/auth/token",
+        { body: { userId: "usr_infra" } },
+      );
+      expect(tokenRes.status).toBe(200);
+      const adminToken = tokenRes.body.data.accessToken;
+
+      const saveProviderRes = await apiCall("PATCH", "/v1/admin/dns-provider", {
+        token: adminToken,
+        body: {
+          provider: "cloudflare",
+          credentials: {
+            CLOUDFLARE_DNS_API_TOKEN: cfSecretToken,
+          },
+        },
+      });
+      expect(saveProviderRes.status, saveProviderRes.raw).toBe(200);
+      expect(saveProviderRes.raw).not.toContain(cfSecretToken);
+
+      const initialStatusRes = await apiCall<{ data: EdgeDnsFailoverStatusDto }>(
+        "GET",
+        "/v1/edge/dns-failover/status",
+        { token: adminToken },
+      );
+      expect(initialStatusRes.status, initialStatusRes.raw).toBe(200);
+      const initialStatus = EdgeDnsFailoverStatusDtoSchema.parse(initialStatusRes.body.data);
+      expect(initialStatus.adapterMode).toBe("live");
+      expect(initialStatus.provider).toBe("cloudflare");
+      expect(initialStatus.liveSyncReady).toBe(true);
+      expect(initialStatusRes.raw).not.toContain(cfSecretToken);
+
+      const fdRes = await apiCall<{ data: { id: string } }>("POST", "/v1/fault-domains", {
+        token: adminToken,
+        body: {
+          clusterId: "cluster_default",
+          name: "OVH GRA",
+          slug: "ovh-gra-live",
+          providerLabel: "ovh",
+        },
+      });
+      expect(fdRes.status, fdRes.raw).toBe(201);
+
+      const enrRes = await apiCall<{ data: NodeEnrollmentCreatedDto }>(
+        "POST",
+        "/v1/nodes/enrollments",
+        {
+          token: adminToken,
+          body: {
+            clusterId: "cluster_default",
+            faultDomainId: fdRes.body.data.id,
+            label: "edge-cf-2",
+            intendedRoles: ["edge"],
+          },
+        },
+      );
+      expect(enrRes.status, enrRes.raw).toBe(201);
+
+      const edge2Keys = generateEd25519IpcKeyPair("edge-cf-2");
+      const enrolled2 = await apiCall("POST", "/v1/nodes/enroll", {
+        body: {
+          token: enrRes.body.data.enrollmentToken,
+          hostname: "edge2-cf.example.test",
+          ipv4Address: "203.0.113.20",
+          wireguardPublicKey: SAMPLE_WG_PUB_EDGE_2,
+          ipcEd25519PublicKey: edge2Keys.publicKeyPem,
+          totalCpuMilli: 4000,
+          totalMemoryBytes: "8589934592",
+          totalStorageBytes: "53687091200",
+        },
+      });
+      expect(enrolled2.status, enrolled2.raw).toBe(201);
+      const edge2Id = enrolled2.body.data.nodeId as string;
+
+      edge2Tunnel = await connectEdgeDockerTunnel({
+        baseUrl: app.baseUrl!,
+        nodeId: edge2Id,
+        nodeSigningKey: edge2Keys.signingKey,
+        cpKeyId: enrolled2.body.data.controlPlaneKeyId as string,
+        cpPubPem: enrolled2.body.data.controlPlaneEd25519PublicKey as string,
+        executorSim: new InMemoryDockerSimulatorAdapter(),
+      });
+
+      const upsertRes = await apiCall<{ data: DnsFailoverRecordDto }>(
+        "PUT",
+        "/v1/edge/dns-failover",
+        {
+          token: adminToken,
+          body: {
+            clusterId: "cluster_default",
+            organizationId: "org_acme",
+            hostname: "app.example.test",
+            mode: "managed-multi-a",
+            ttlSeconds: 30,
+          },
+        },
+      );
+      expect(upsertRes.status, upsertRes.raw).toBe(200);
+      expect(upsertRes.raw).not.toContain(cfSecretToken);
+      const record = DnsFailoverRecordDtoSchema.parse(upsertRes.body.data);
+      expect(record.activeIps).toEqual(["198.51.100.10", "203.0.113.20"]);
+      expect(record.healthyEdgeCount).toBe(2);
+      expect(record.healthStatus).toBe("healthy");
+      expect([...cfRecords.values()].map((r) => r.content).sort()).toEqual([
+        "198.51.100.10",
+        "203.0.113.20",
+      ]);
+
+      const mutationsBeforeVerify = cfRequests.filter((r) => r.method !== "GET").length;
+      const verifyRes = await apiCall<{ data: EdgeDnsVerifyResultDto }>(
+        "POST",
+        `/v1/edge/dns-failover/${record.id}/verify`,
+        { token: adminToken },
+      );
+      expect(verifyRes.status, verifyRes.raw).toBe(200);
+      expect(verifyRes.raw).not.toContain(cfSecretToken);
+      const verify = EdgeDnsVerifyResultDtoSchema.parse(verifyRes.body.data);
+      expect(verify).toMatchObject({
+        recordId: record.id,
+        hostname: "app.example.test",
+        adapterMode: "live",
+        status: "connected",
+        provider: "cloudflare",
+        verified: true,
+        inSync: true,
+        zoneName: "example.test",
+        remoteIps: ["198.51.100.10", "203.0.113.20"],
+        diff: {
+          toCreate: [],
+          toUpdate: [],
+          toDelete: [],
+          unchanged: ["198.51.100.10", "203.0.113.20"],
+        },
+        error: null,
+      });
+      expect(cfRequests.filter((r) => r.method !== "GET")).toHaveLength(mutationsBeforeVerify);
+
+      edge2Tunnel.close();
+      edge2Tunnel = null;
+
+      let finalStatus: EdgeDnsFailoverStatusDto | null = null;
+      let finalStatusRaw = "";
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const res = await apiCall<{ data: EdgeDnsFailoverStatusDto }>(
+          "GET",
+          "/v1/edge/dns-failover/status",
+          { token: adminToken },
+        );
+        expect(res.status).toBe(200);
+        finalStatusRaw = res.raw;
+        finalStatus = EdgeDnsFailoverStatusDtoSchema.parse(res.body.data);
+        if (
+          finalStatus.recentEvents.some(
+            (evt) =>
+              evt.recordId === record.id &&
+              evt.outcome === "synced" &&
+              evt.activeIps.length === 1 &&
+              evt.activeIps[0] === "198.51.100.10",
+          )
+        ) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      expect(finalStatus?.recentEvents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            recordId: record.id,
+            hostname: "app.example.test",
+            outcome: "synced",
+            previousIps: ["198.51.100.10", "203.0.113.20"],
+            activeIps: ["198.51.100.10"],
+            error: null,
+          }),
+        ]),
+      );
+      expect([...cfRecords.values()].map((r) => r.content)).toEqual(["198.51.100.10"]);
+      expect(cfRequests.some((r) => r.method === "DELETE")).toBe(true);
+      expect(finalStatusRaw).not.toContain(cfSecretToken);
+
+      const recordsAfterRes = await apiCall<{ data: DnsFailoverRecordDto[] }>(
+        "GET",
+        "/v1/edge/dns-failover?clusterId=cluster_default",
+        { token: adminToken },
+      );
+      expect(recordsAfterRes.status).toBe(200);
+      expect(recordsAfterRes.body.data[0]?.activeIps).toEqual(["198.51.100.10"]);
+      expect(recordsAfterRes.body.data[0]?.healthStatus).toBe("degraded");
+      expect(recordsAfterRes.raw).not.toContain(cfSecretToken);
+
+      const verifyAudits = await dbClient.db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.action, "edge.dns_failover.verify"));
+      expect(verifyAudits).toHaveLength(1);
+      expect(verifyAudits[0]?.organizationId).toBe("org_acme");
+      const allAudits = await dbClient.db.select().from(auditEvents);
+      expect(JSON.stringify(allAudits)).not.toContain(cfSecretToken);
+    } finally {
+      edge2Tunnel?.close();
+      await app.close();
+      await dbClient.close();
+    }
   });
 });

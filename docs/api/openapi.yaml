@@ -13099,6 +13099,52 @@ paths:
         "409":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/edge/dns-failover/status:
+    get:
+      tags: [Edge DNS Failover]
+      summary: Get Edge DNS failover adapter readiness and auto-sync status (host.read)
+      operationId: getEdgeDnsFailoverStatus
+      responses:
+        "200":
+          description: Edge DNS failover adapter status and recent auto-sync events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EdgeDnsFailoverStatusDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/edge/dns-failover/{recordId}/verify:
+    post:
+      tags: [Edge DNS Failover]
+      summary: Run non-mutating dry-run verification of a DNS failover record against the configured provider (host.security.manage)
+      operationId: verifyEdgeDnsFailoverRecord
+      parameters:
+        - $ref: "#/components/parameters/DnsFailoverRecordIdParam"
+      responses:
+        "200":
+          description: Dry-run provider verification result and record diff
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EdgeDnsVerifyResultDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/edge/dns-failover/{recordId}/sync:
     post:
       tags: [Edge DNS Failover]
@@ -23084,6 +23130,167 @@ paths:
           type: string
         zoneText:
           type: string
+
+    EdgeDnsAutoSyncEventDto:
+      type: object
+      required:
+        - timestamp
+        - recordId
+        - hostname
+        - outcome
+        - previousIps
+        - activeIps
+        - error
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        recordId:
+          type: string
+        hostname:
+          type: string
+        outcome:
+          type: string
+          enum: [synced, skipped-all-down, error]
+        previousIps:
+          type: array
+          items:
+            type: string
+        activeIps:
+          type: array
+          items:
+            type: string
+        error:
+          type: string
+          nullable: true
+
+    EdgeDnsFailoverStatusDto:
+      type: object
+      required:
+        - adapterMode
+        - provider
+        - supportedProviders
+        - liveSyncReady
+        - autoSyncEnabled
+        - intervalMs
+        - lastReconcileAt
+        - lastAutoSyncAt
+        - lastAutoSyncError
+        - recentEvents
+      properties:
+        adapterMode:
+          type: string
+          enum: [live, custom, unconfigured, unsupported-provider]
+        provider:
+          type: string
+          enum: [cloudflare, digitalocean, gandiv5, hetzner, httpreq, ionos, ovh]
+          nullable: true
+        supportedProviders:
+          type: array
+          items:
+            type: string
+            enum: [cloudflare, hetzner, ovh]
+        liveSyncReady:
+          type: boolean
+        autoSyncEnabled:
+          type: boolean
+        intervalMs:
+          type: integer
+          minimum: 1
+          nullable: true
+        lastReconcileAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastAutoSyncAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastAutoSyncError:
+          type: string
+          nullable: true
+        recentEvents:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/EdgeDnsAutoSyncEventDto"
+
+    EdgeDnsVerifyDiffDto:
+      type: object
+      required: [toCreate, toUpdate, toDelete, unchanged]
+      properties:
+        toCreate:
+          type: array
+          items:
+            type: string
+        toUpdate:
+          type: array
+          items:
+            type: string
+        toDelete:
+          type: array
+          items:
+            type: string
+        unchanged:
+          type: array
+          items:
+            type: string
+
+    EdgeDnsVerifyResultDto:
+      type: object
+      required:
+        - recordId
+        - hostname
+        - adapterMode
+        - status
+        - provider
+        - verified
+        - inSync
+        - zoneName
+        - ttlSeconds
+        - plannedActiveIps
+        - remoteIps
+        - diff
+        - error
+      properties:
+        recordId:
+          type: string
+        hostname:
+          type: string
+        adapterMode:
+          type: string
+          enum: [live, custom, unconfigured, unsupported-provider]
+        status:
+          type: string
+          enum: [connected, custom, unconfigured, unsupported-provider, error]
+        provider:
+          type: string
+          enum: [cloudflare, digitalocean, gandiv5, hetzner, httpreq, ionos, ovh]
+          nullable: true
+        verified:
+          type: boolean
+        inSync:
+          type: boolean
+        zoneName:
+          type: string
+          nullable: true
+        ttlSeconds:
+          type: integer
+          minimum: 10
+          maximum: 3600
+        plannedActiveIps:
+          type: array
+          items:
+            type: string
+        remoteIps:
+          type: array
+          items:
+            type: string
+        diff:
+          $ref: "#/components/schemas/EdgeDnsVerifyDiffDto"
+        error:
+          type: string
+          nullable: true
 
     ManagedServiceDto:
       type: object

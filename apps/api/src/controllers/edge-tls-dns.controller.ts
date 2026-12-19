@@ -17,6 +17,8 @@ import {
   UpsertDnsFailoverRecordRequestSchema,
   type AcmeIssueResultDto,
   type DnsFailoverRecordDto,
+  type EdgeDnsFailoverStatusDto,
+  type EdgeDnsVerifyResultDto,
   type EdgeTlsFleetStatusDto,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
@@ -25,6 +27,7 @@ import { AuthzContextService } from "../auth/authz-context.service.js";
 import { AcmeBrokerService } from "../certificates/acme-broker.service.js";
 import { TlsPublishService } from "../certificates/tls-publish.service.js";
 import { EdgeDnsFailoverService } from "../dns/edge-dns-failover.service.js";
+import { EdgeDnsReconcilerService } from "../dns/edge-dns-reconciler.service.js";
 
 const EdgeTlsSyncBodySchema = z
   .object({
@@ -51,6 +54,7 @@ export class EdgeTlsDnsController {
     @Inject(TlsPublishService) private readonly tlsPublish: TlsPublishService,
     @Inject(AcmeBrokerService) private readonly acmeBroker: AcmeBrokerService,
     @Inject(EdgeDnsFailoverService) private readonly edgeDnsFailover: EdgeDnsFailoverService,
+    @Inject(EdgeDnsReconcilerService) private readonly edgeDnsReconciler: EdgeDnsReconcilerService,
   ) {}
 
   @Get("edge/tls-status")
@@ -186,6 +190,50 @@ export class EdgeTlsDnsController {
     });
 
     return { data: record };
+  }
+
+  @Get("edge/dns-failover/status")
+  public async getDnsFailoverStatus(
+    @Req() req: FastifyRequest,
+  ): Promise<{ data: EdgeDnsFailoverStatusDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(auth, req, "host.read", "dns_failover");
+
+    return { data: await this.edgeDnsReconciler.getStatus() };
+  }
+
+  @Post("edge/dns-failover/:recordId/verify")
+  @HttpCode(HttpStatus.OK)
+  public async verifyDnsFailoverRecord(
+    @Req() req: FastifyRequest,
+    @Param("recordId") recordId: string,
+  ): Promise<{ data: EdgeDnsVerifyResultDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.security.manage",
+      "dns_failover_record",
+      recordId,
+    );
+
+    const { result, organizationId } = await this.edgeDnsFailover.verifyRecordWithContext(recordId);
+
+    await this.authzService.recordAudit(auth, req, {
+      organizationId,
+      action: "edge.dns_failover.verify",
+      targetType: "dns_failover_record",
+      targetId: recordId,
+      details: {
+        hostname: result.hostname,
+        status: result.status,
+        verified: result.verified,
+        inSync: result.inSync,
+        provider: result.provider,
+      },
+    });
+
+    return { data: result };
   }
 
   @Post("edge/dns-failover/:recordId/sync")

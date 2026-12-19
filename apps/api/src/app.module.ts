@@ -165,6 +165,16 @@ import {
   type DnsRecordSyncPort,
 } from "./dns/edge-dns-failover.service.js";
 import {
+  EDGE_DNS_RECONCILER_OPTIONS_TOKEN,
+  EdgeDnsReconcilerService,
+  type EdgeDnsReconcilerOptions,
+} from "./dns/edge-dns-reconciler.service.js";
+import {
+  LIVE_DNS_SYNC_OPTIONS_TOKEN,
+  LiveDnsRecordSyncService,
+} from "./dns/live-dns-record-sync.service.js";
+import type { DnsProviderHttpOptions } from "./dns/providers/index.js";
+import {
   EDGE_ROUTE_RECONCILER_OPTIONS_TOKEN,
   EdgeRouteReconcilerService,
   type EdgeRouteReconcilerOptions,
@@ -195,6 +205,8 @@ export interface AppModuleOptions {
   readonly acmeBrokerOptions?: AcmeBrokerOptions;
   /** Optional external DNS record sync port for edge DNS failover. */
   readonly dnsRecordSyncPort?: DnsRecordSyncPort;
+  readonly liveDnsSyncOptions?: DnsProviderHttpOptions;
+  readonly edgeDnsReconcilerOptions?: EdgeDnsReconcilerOptions;
   /** Tests only: HCP-SPEC-005 feature switches over those of the runtime backend; production registers the backend's own. */
   readonly appFeatures?: Partial<AppFeatureFlags>;
   /** Tests only: image allowlist rows for HCP-STACK/v1 validation; production registers `{}` (the code allowlist). */
@@ -307,14 +319,33 @@ export class AppModule {
           provide: ACME_BROKER_OPTIONS,
           useValue: options.acmeBrokerOptions ?? {},
         },
-        ...(options.dnsRecordSyncPort !== undefined
+        ...(options.liveDnsSyncOptions !== undefined
           ? [
               {
-                provide: DNS_RECORD_SYNC_PORT_TOKEN,
-                useValue: options.dnsRecordSyncPort,
+                provide: LIVE_DNS_SYNC_OPTIONS_TOKEN,
+                useValue: options.liveDnsSyncOptions,
               },
             ]
           : []),
+        LiveDnsRecordSyncService,
+        options.dnsRecordSyncPort !== undefined
+          ? {
+              provide: DNS_RECORD_SYNC_PORT_TOKEN,
+              useValue: options.dnsRecordSyncPort,
+            }
+          : {
+              provide: DNS_RECORD_SYNC_PORT_TOKEN,
+              useExisting: LiveDnsRecordSyncService,
+            },
+        ...(options.edgeDnsReconcilerOptions !== undefined
+          ? [
+              {
+                provide: EDGE_DNS_RECONCILER_OPTIONS_TOKEN,
+                useValue: options.edgeDnsReconcilerOptions,
+              },
+            ]
+          : []),
+        EdgeDnsReconcilerService,
         {
           provide: APP_FEATURE_GATE_TOKEN,
           useValue: resolveAppFeatureGate(options.config.runtimeBackend, options.appFeatures),
@@ -357,6 +388,7 @@ export class AppModule {
                   wireguardReconciler: WireguardReconcilerService,
                   edgeRouteReconciler: EdgeRouteReconcilerService,
                   tlsPublish: TlsPublishService,
+                  edgeDnsReconciler: EdgeDnsReconcilerService,
                 ): NodeProvisioningService =>
                   new NodeProvisioningService(
                     dbClient,
@@ -368,6 +400,7 @@ export class AppModule {
                     wireguardReconciler,
                     edgeRouteReconciler,
                     tlsPublish,
+                    edgeDnsReconciler,
                   ),
                 inject: [
                   DATABASE_CLIENT_TOKEN,
@@ -377,6 +410,7 @@ export class AppModule {
                   WireguardReconcilerService,
                   EdgeRouteReconcilerService,
                   TlsPublishService,
+                  EdgeDnsReconcilerService,
                 ],
               },
             ]
@@ -495,6 +529,7 @@ export class AppModule {
                   wireguardReconciler: WireguardReconcilerService,
                   edgeRouteReconciler: EdgeRouteReconcilerService,
                   tlsPublish: TlsPublishService,
+                  edgeDnsReconciler: EdgeDnsReconcilerService,
                 ): NodeProvisioningService =>
                   new NodeProvisioningService(
                     dbClient,
@@ -506,6 +541,7 @@ export class AppModule {
                     wireguardReconciler,
                     edgeRouteReconciler,
                     tlsPublish,
+                    edgeDnsReconciler,
                   ),
                 inject: [
                   DATABASE_CLIENT_TOKEN,
@@ -515,6 +551,7 @@ export class AppModule {
                   WireguardReconcilerService,
                   EdgeRouteReconcilerService,
                   TlsPublishService,
+                  EdgeDnsReconcilerService,
                 ],
               },
             ]
@@ -548,6 +585,8 @@ export class AppModule {
         TlsPublishService,
         AcmeBrokerService,
         EdgeDnsFailoverService,
+        LiveDnsRecordSyncService,
+        EdgeDnsReconcilerService,
         AppStackRuntime,
         AppStackObserverService,
         AppStackTaskRuntime,
