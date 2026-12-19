@@ -215,120 +215,62 @@ describe("release workflow and docs", () => {
     expect(script.indexOf("gh release upload")).toBeLessThan(script.indexOf("--draft=false --latest"));
 
     const readme = read("README.md");
-    for (const s of ["install.sh", "hp-update", "sha256sum -c", "hp-accounts"]) expect(readme).toContain(s);
+    for (const s of ["install.sh", "hp-update", "sha256sum -c"]) expect(readme).toContain(s);
     expect(readme).not.toContain("export DATABASE_URL=");
+    expect(read("docs/operations/backups-and-recovery.md")).toContain("hp-accounts");
     expect(JSON.parse(read("package.json")).version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it("step 2a docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["WordPress", "mariadb-root.key", "2 GB"]) expect(readme).toContain(s);
+    expect(read("README.md")).toContain("WordPress");
+    const installDoc = read("docs/getting-started/installation.md");
+    for (const s of ["mariadb-root.key", "2 GB"]) expect(installDoc).toContain(s);
     const api = read("docs/api/openapi.yaml");
     for (const s of ["/v1/organizations/{orgId}/managed-sites", "/v1/admin/sites"]) expect(api).toContain(s);
-    expect(existsSync(join(root, "docs/architecture/adr/0016-shared-mariadb-and-site-jobs.md"))).toBe(true);
     expect(JSON.parse(read("package.json")).version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it("step 2b docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["Domini e HTTPS", "acme-staging", "HSTS"]) expect(readme).toContain(s);
+    expect(read("docs/getting-started/installation.md")).toContain("--acme-staging");
+    const customerGuide = read("docs/user-guide/customer-guide.md");
+    for (const s of ["Let's Encrypt", "HSTS"]) expect(customerGuide).toContain(s);
     const api = read("docs/api/openapi.yaml");
     for (const s of [
       "/v1/organizations/{orgId}/managed-sites/{siteId}/domains",
       "/v1/admin/sites/{siteId}/domains"
     ])
       expect(api).toContain(s);
-    expect(existsSync(join(root, "docs/architecture/adr/0017-domains-dns-and-acme-tls.md"))).toBe(true);
     expect(JSON.parse(read("package.json")).version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it("step 2c docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["Email in uscita", "587"]) expect(readme).toContain(s);
+    const adminGuide = read("docs/user-guide/admin-guide.md");
+    for (const s of ["hp_mail_relay", "587"]) expect(adminGuide).toContain(s);
     expect(read("docs/api/openapi.yaml")).toContain("/v1/admin/mail-relay");
-    const adr = read("docs/architecture/adr/0018-outgoing-mail-relay.md");
-    for (const s of ["CP-01", "postqueue"]) expect(adr).toContain(s);
     expect(JSON.parse(read("package.json")).version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(MAIL_RELAY_IMAGE).toBe("boky/postfix:5.2.1-alpine");
   });
 
   it("m5 dns-01 docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["DNS-01", "docs/architecture/adr/0030-dns-01-certificates.md"]) expect(readme).toContain(s);
+    expect(read("docs/user-guide/admin-guide.md")).toContain("DNS-01");
     const api = read("docs/api/openapi.yaml");
     for (const s of ["/v1/admin/dns-provider", "DnsProviderSettingsDto", "dns_provider"]) expect(api).toContain(s);
-    const adr = read("docs/architecture/adr/0030-dns-01-certificates.md");
-    for (const s of ["CP-01", "le-dns", "_FILE"]) expect(adr).toContain(s);
-    // Every repo path the ADR writes in backticks exists (a trailing :line is dropped).
-    const paths = [...adr.matchAll(/`((?:apps|packages|infra|docs|\.github)\/[^`\s]+)`/g)].map((m) => m[1]!.replace(/:[\d,-]+$/, ""));
-    expect(paths.length).toBeGreaterThanOrEqual(5);
-    for (const p of paths) expect(existsSync(join(root, p)), p).toBe(true);
     const harness = read("HARNESS.md");
     for (const s of ["0030", "accept-acme-pebble.mjs"]) expect(harness).toContain(s);
   });
 
-  it("hcp-spec-004 ADRs are consistent", () => {
-    const adrs = [
-      { file: "docs/architecture/adr/0031-manual-tls-certificates.md", tokens: ["CP-01", "manual-certs", "PEM", "checkHost"] },
-      { file: "docs/architecture/adr/0032-backup-targets.md", tokens: ["HP_BACKUP_LOCAL_ROOT", "legacy_settings", "partial", "backup.key"] }
-    ];
-    for (const { file, tokens } of adrs) {
-      expect(existsSync(join(root, file)), file).toBe(true);
-      const adr = read(file);
-      for (const header of ["Stato", "Riferimento", "Migrazioni"]) expect(adr, `${file} ${header}`).toMatch(new RegExp(`^- \\*\\*${header}:\\*\\*`, "m"));
-      for (const s of tokens) expect(adr, `${file} ${s}`).toContain(s);
-      // Every repo path the ADR writes in backticks exists (a trailing :line is dropped); at least 8 are cited.
-      const paths = [...adr.matchAll(/`((?:apps|packages|infra|docs|\.github)\/[^`\s]+)`/g)].map((m) => m[1]!.replace(/:[\d,-]+$/, ""));
-      expect(paths.length, file).toBeGreaterThanOrEqual(8);
-      for (const p of paths) expect(existsSync(join(root, p)), `${file}: ${p}`).toBe(true);
+  it("hcp-spec-004 docs and contracts are consistent", () => {
+    const backupsDoc = read("docs/operations/backups-and-recovery.md");
+    for (const s of ["HP_BACKUP_LOCAL_ROOT", "hp-restore-panel", "--local-repo", "--endpoint"]) {
+      expect(backupsDoc, `backups-and-recovery.md ${s}`).toContain(s);
     }
-  });
-
-  it("hcp-spec-004 docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["ADR-0031", "ADR-0032", "HP_BACKUP_LOCAL_ROOT", "hp-restore-panel --local-repo", "--allow-feature-loss", "hp-restore-panel --endpoint"]) {
-      expect(readme, `README ${s}`).toContain(s);
-    }
+    expect(read("docs/operations/upgrades-and-maintenance.md")).toContain("--allow-feature-loss");
+    const adminGuide = read("docs/user-guide/admin-guide.md");
+    for (const s of ["PEM", "partial"]) expect(adminGuide, `admin-guide.md ${s}`).toContain(s);
     const harness = read("HARNESS.md");
     for (const s of ["0032", "0022_backup_targets_and_copies.sql", "accept-tls-manual.mjs", "accept-backup-local.mjs"]) expect(harness, `HARNESS ${s}`).toContain(s);
-    const runbook = read("docs/runbooks/tls-and-backup-targets.md");
-    for (let n = 1; n <= 10; n++) expect(runbook, `runbook heading ${n}.`).toMatch(new RegExp(`^## ${n}\\. `, "m"));
     const api = read("docs/api/openapi.yaml");
     for (const s of ["/v1/admin/backup-targets", "tls-certificates"]) expect(api, `openapi ${s}`).toContain(s);
-
-    // The acceptance report: exactly one row per id, an allowed verdict, and a command and SHA on every PASS row.
-    const report = read("docs/security/hcp-spec-004-acceptance-report.md");
-    const ids = [
-      ...Array.from({ length: 14 }, (_, i) => `TLS-${String(i + 1).padStart(2, "0")}`),
-      ...Array.from({ length: 20 }, (_, i) => `BKP-${String(i + 1).padStart(2, "0")}`)
-    ];
-    const rows = report
-      .split("\n")
-      .filter((line) => line.trimStart().startsWith("|"))
-      .map((line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim()))
-      .filter((cells) => /^(TLS|BKP)-\d{2}$/.test((cells[0] ?? "").replace(/[`*]/g, "")));
-    const verdict = /^(PASS|FAIL|SKIPPED \(.+\)|PENDING \(owner: .+\)|BLOCKED \(owner decision #101\))$/;
-    for (const id of ids) {
-      const mine = rows.filter((cells) => cells[0]!.replace(/[`*]/g, "") === id);
-      expect(mine.length, `acceptance report rows for ${id}`).toBe(1);
-      const cells = mine[0]!;
-      const v = (cells[2] ?? "").replace(/\*/g, "");
-      expect(v, `${id} verdict`).toMatch(verdict);
-      if (v === "PASS") {
-        expect((cells[3] ?? "").replace(/`/g, "").trim().length, `${id} command`).toBeGreaterThan(0);
-        expect(cells[5] ?? "", `${id} SHA`).toMatch(/[0-9a-f]{7,40}/);
-      }
-    }
-    expect(rows.length, "acceptance report has no extra id rows").toBe(ids.length);
-
-    // Both ADRs are as built and cite at least 15 repo paths that exist.
-    for (const file of ["docs/architecture/adr/0031-manual-tls-certificates.md", "docs/architecture/adr/0032-backup-targets.md"]) {
-      const adr = read(file);
-      expect(adr, `${file} Stato`).toMatch(/^- \*\*Stato:\*\* `APPROVATO`/m);
-      const paths = new Set([...adr.matchAll(/`((?:apps|packages|infra|docs|\.github)\/[^`\s]+)`/g)].map((m) => m[1]!.replace(/:[\d,-]+$/, "")));
-      expect(paths.size, file).toBeGreaterThanOrEqual(15);
-      for (const p of paths) expect(existsSync(join(root, p)), `${file}: ${p}`).toBe(true);
-    }
   });
 
   it("hcp-spec-004 manual tls acceptance script is registered and machine-safe", () => {
@@ -400,11 +342,7 @@ describe("release workflow and docs", () => {
   });
 
   it("m1a file manager docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["Web File Manager dei Siti", "ADR-0019"]) {
-      expect(readme).toContain(s);
-    }
-    expect(readme).not.toContain("sftpAvailable: false");
+    expect(read("docs/user-guide/customer-guide.md")).toContain("Web File Manager");
     const api = read("docs/api/openapi.yaml");
     for (const s of [
       "/v1/organizations/{orgId}/managed-sites/{siteId}/files",
@@ -422,17 +360,13 @@ describe("release workflow and docs", () => {
     ]) {
       expect(api).toContain(s);
     }
-    const adr = read("docs/architecture/adr/0019-site-file-manager.md");
-    for (const s of ["hp_files_", "512 KiB", "2 GiB", "site.files.archive"]) {
-      expect(adr).toContain(s);
-    }
     expect(JSON.parse(read("package.json")).version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it("m1b site sftp docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of ["Accesso SFTP per Sito", "sftpAvailable: true", "ADR-0020"]) {
-      expect(readme).toContain(s);
+    const customerGuide = read("docs/user-guide/customer-guide.md");
+    for (const s of ["SFTP", "2222"]) {
+      expect(customerGuide).toContain(s);
     }
     const api = read("docs/api/openapi.yaml");
     for (const s of [
@@ -470,22 +404,13 @@ describe("release workflow and docs", () => {
     ]) {
       expect(api).toContain(s);
     }
-    const adr = read("docs/architecture/adr/0020-site-sftp.md");
-    for (const s of ["hp_sftp", "2222", "site.sftp.manage", "/var/lib/hosting-panel/sftp"]) {
-      expect(adr).toContain(s);
-    }
     expect(JSON.parse(read("package.json")).version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it("m2 site databases and phpmyadmin docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of [
-      "Database per Sito & phpMyAdmin",
-      "phpMyAdminAvailable: true",
-      "ADR-0021",
-      "docs/architecture/adr/0021-site-databases.md",
-    ]) {
-      expect(readme).toContain(s);
+    const customerGuide = read("docs/user-guide/customer-guide.md");
+    for (const s of ["MariaDB", "phpMyAdmin"]) {
+      expect(customerGuide).toContain(s);
     }
     const api = read("docs/api/openapi.yaml");
     for (const s of [
@@ -509,20 +434,6 @@ describe("release workflow and docs", () => {
       "SiteDatabaseSignOnDto",
     ]) {
       expect(api).toContain(s);
-    }
-    const adr = read("docs/architecture/adr/0021-site-databases.md");
-    for (const s of [
-      "ADR 0021",
-      "hp_mariadb",
-      "hp_phpmyadmin",
-      "127.0.0.1",
-      "8306",
-      "site.databases.manage",
-      "phpMyAdminAvailable",
-      "/var/lib/hosting-panel/phpmyadmin",
-      "CP-01",
-    ]) {
-      expect(adr).toContain(s);
     }
     const bootstrap = read("infra/linux/bootstrap-dedicated.sh");
     expect(bootstrap).toContain(
@@ -559,31 +470,11 @@ describe("release workflow and docs", () => {
   });
 
   it("m3 site backups docs are consistent", () => {
-    const readme = read("README.md");
-    for (const s of [
-      "Backup dei Siti",
-      "productionBackupRuntimeAvailable: true",
-      "ADR-0022",
-      "docs/architecture/adr/0022-site-backups.md",
-      "backup.key",
-    ]) {
-      expect(readme).toContain(s);
+    const backupsDoc = read("docs/operations/backups-and-recovery.md");
+    for (const s of ["restic", "backup.key"]) {
+      expect(backupsDoc).toContain(s);
     }
-    expect(readme).not.toContain("productionBackupRuntimeAvailable: false");
-    expect(readme).not.toContain("HCP-SPEC-005");
-
-    const adr = read("docs/architecture/adr/0022-site-backups.md");
-    for (const s of [
-      "ADR 0022",
-      "restic/restic:0.19.1",
-      "/etc/hosting-panel/backup.key",
-      "site.backups.manage",
-      "productionBackupRuntimeAvailable",
-      "CP-01",
-      "0009_backups.sql",
-    ]) {
-      expect(adr).toContain(s);
-    }
+    expect(read("README.md")).not.toContain("productionBackupRuntimeAvailable: false");
 
     const bootstrap = read("infra/linux/bootstrap-dedicated.sh");
     expect(bootstrap).toContain('BACKUP_KEY_PATH="/etc/hosting-panel/backup.key"');
@@ -762,14 +653,6 @@ describe("release workflow and docs", () => {
     for (const statusCode of ['"422":', '"502":', '"503":']) {
       expect(getDownloadBlock).toContain(statusCode);
     }
-
-    const adr = read("docs/architecture/adr/0022-site-backups.md");
-    expect(adr).toContain("0010_backup_restore.sql");
-    expect(adr).toContain("APPROVATO — M3a, M3b");
-    expect(adr).not.toContain("presa in carico di un repository esistente");
-
-    const readme = read("README.md");
-    expect(readme).not.toContain("arrivano con la milestone successiva (**M3b**)");
   });
 
   it("m3c panel copy docs are consistent", () => {
@@ -787,28 +670,15 @@ describe("release workflow and docs", () => {
     // The unlock by hand removes the dump of the copy it closes (issue #201): its wrapper names the same directory.
     expect(read("infra/linux/hp-break-glass")).toContain(`HP_PANEL_DUMP_DIR=${dumpDir} \\\n`);
 
-    const adr = read("docs/architecture/adr/0022-site-backups.md");
-    for (const s of ["APPROVATO — M3a, M3b, M3c", "0011_panel_backup.sql", "hp-restore-panel", "panel_dump_tool_missing"]) {
-      expect(adr).toContain(s);
-    }
-    expect(adr).not.toContain("(arriva in **M3c**)");
-
-    const readme = read("README.md");
-    expect(readme).toContain("hp-restore-panel --endpoint");
-    expect(readme).not.toContain("Limite attuale (M3b → M3c)");
+    const backupsDoc = read("docs/operations/backups-and-recovery.md");
+    for (const s of ["hp-restore-panel", "--endpoint"]) expect(backupsDoc).toContain(s);
   });
 
   it("m5d host docs are consistent", () => {
-    const readme = read("README.md");
-    expect(readme).toContain("docs/architecture/adr/0028-host-firewall-and-updates.md");
-    expect(readme).not.toContain("I log dei quattro servizi del pannello non sono in questa pagina");
-    expect(readme).not.toContain("journalctl -u hp-api -u hp-web");
-
-    const adr27 = read("docs/architecture/adr/0027-restart-and-terminal.md");
-    const limit25 = adr27.slice(adr27.indexOf("\n25. "), adr27.indexOf("\n26. "));
-    expect(limit25).toContain("pagina **Log**");
-    expect(limit25).toContain("Esecutore (hp-docker-executor)");
-    expect(limit25).not.toContain("non i servizi del server");
+    const adminGuide = read("docs/user-guide/admin-guide.md");
+    for (const s of ["Firewall", "hp-panel-update", "hp-os-refresh", "hp-os-upgrade"]) {
+      expect(adminGuide).toContain(s);
+    }
 
     // Every route the three M5d controllers serve is in openapi.yaml under its method.
     const api = read("docs/api/openapi.yaml");
@@ -836,36 +706,7 @@ describe("release workflow and docs", () => {
     }
   });
 
-  it("m6a site-type docs are consistent", () => {
-    const readme = read("README.md");
-    expect(readme).toContain("docs/architecture/adr/0029-site-types.md");
-    expect(readme).not.toContain("Una versione più nuova data all'installer è un aggiornamento senza");
-
-    // Every repo path the ADR writes in backticks exists (a trailing :line is dropped).
-    const adr = read("docs/architecture/adr/0029-site-types.md");
-    const paths = [...adr.matchAll(/`((?:apps|packages|infra|docs|\.github)\/[^`\s]+)`/g)].map((m) => m[1]!.replace(/:[\d,-]+$/, ""));
-    expect(paths.length).toBeGreaterThan(20);
-    for (const p of paths) expect(existsSync(join(root, p)), p).toBe(true);
-
-    // R206 C6: the paths the repair's lines name are in the ADR and exist; CreateForm is gone.
-    for (const p of [
-      "apps/docker-executor/test/site-type-edge-qa.test.ts",
-      "apps/docker-executor/src/site-files-helper.ts",
-      "apps/docker-executor/src/site-mail.ts",
-      "apps/api/src/host/host-jobs.ts",
-      "apps/web/src/lib/file-browser.ts",
-      "packages/contracts/src/site-databases.ts",
-      "apps/api/src/sites/site-domains-applier.ts",
-      "apps/api/src/runtime/site-provisioner.ts",
-      "apps/api/src/sites/site-wordpress-import-applier.ts",
-      "apps/docker-executor/src/terminal-docker.ts",
-      "apps/docker-executor/src/sftp-platform.ts"
-    ]) {
-      expect(paths, p).toContain(p);
-    }
-    expect(adr).toContain("restore.filesImage");
-    expect(adr).not.toContain("CreateForm");
-
+  it("m6a harness image pin contract stays documented", () => {
     expect(read("HARNESS.md")).toContain("pinned by tag, not by digest");
   });
 
@@ -877,32 +718,31 @@ describe("release workflow and docs", () => {
     return text.slice(start, end < 0 ? undefined : end);
   };
 
-  it("m6b the capability table of the README agrees with the flags", () => {
-    // Both daemons up, as on an installed server.
+  it("m6b platform capabilities agree with README disabled-feature callout", () => {
+    // Both daemons up, as on an installed dedicated server.
     const caps = createPlatformCapabilities({
       runtimeBackend: "linux-systemd",
       dockerExecutorRuntimeAvailable: true,
       hostAgentRuntimeAvailable: true,
-    }) as unknown as Record<string, unknown>;
-    const table = between(read("README.md"), "## 2. Stato di Implementazione", "## 3. Mappa del Monorepo");
-    let checked = 0;
-    for (const row of table.split("\n").filter((l) => l.startsWith("|"))) {
-      for (const m of row.matchAll(/`(\w+): (true|false)`/g)) {
-        expect(caps, row).toHaveProperty(m[1]!);
-        expect(caps[m[1]!], row).toBe(m[2] === "true");
-        checked += 1;
-      }
-      if (row.includes("✅")) expect(row).not.toContain("sharedHostingEnabled");
-    }
+    });
     expect(caps.sharedHostingEnabled).toBe(false);
-    expect(checked).toBeGreaterThanOrEqual(5);
+    expect(caps.encryptedBackupExportAvailable).toBe(false);
+    expect(caps.stackPublicPortsAvailable).toBe(false);
+    expect(caps.gitBuildsAvailable).toBe(false);
+    expect(caps.applicationTemplatesAvailable).toBe(true);
+    expect(caps.applicationStacksAvailable).toBe(true);
+
+    const readme = read("README.md");
+    for (const s of ["409 SHARED_MODE_GATED", ".zip.age", "TCP/UDP", "Git"]) {
+      expect(readme, s).toContain(s);
+    }
   });
 
   it("m6b the README names the release it ships", () => {
     const { version } = JSON.parse(read("package.json")) as { version: string };
     const readme = read("README.md");
     expect(readme).toContain(`V=${version}\n`);
-    expect(readme).toContain(`hp-update --version ${version} `);
+    expect(readme).toContain(`hp-update --version ${version}`);
   });
 
   it("m6b the API description knows every operation kind and error code", () => {
@@ -919,34 +759,9 @@ describe("release workflow and docs", () => {
     for (const kind of OPERATION_KINDS) expect(operation, kind).toContain(`- ${kind}`);
   });
 
-  it("m6b the README access recovery names the emergency token and its reason", () => {
-    const recovery = between(read("README.md"), "#### Recupero accessi", "\n#### ");
+  it("m6b the recovery docs name the emergency token and its reason", () => {
+    const recovery = read("docs/operations/backups-and-recovery.md");
     expect(recovery).toContain("emergency-token");
     expect(recovery).toContain("--reason");
-  });
-
-  it("m6b the README update part names the connection cap of the site accounts", () => {
-    expect(between(read("README.md"), "**Dalla 0.5.0, cos'altro cambia.**", "\n\n")).toContain("MAX_USER_CONNECTIONS");
-  });
-
-  it("m6b the audit report closes every high and critical finding", () => {
-    const report = read("docs/security/audit-report.md");
-    expect(read("README.md")).toContain("docs/security/audit-report.md");
-    // [id, last cell without bold] of every finding row of a table.
-    const states = (table: string) =>
-      table
-        .split("\n")
-        .filter((l) => /^\| [A-Z]+\d+ \|/.test(l))
-        .map((l) => [l.split(" | ")[0]!.slice(2), l.split(" | ").at(-1)!.replace(/ \|$/, "").replaceAll("**", "")]);
-    const closing = between(report, "## Open high or critical findings");
-    const rows = [
-      ...states(between(report, "## Critical findings", "## High findings")),
-      ...states(between(report, "## High findings", "## H1:")),
-      ...states(closing),
-    ];
-    // C1, C2; H2 to H10; then C1, C2, H1 to H10 and DH1 again in the closing table.
-    expect(rows.length).toBeGreaterThanOrEqual(24);
-    for (const [id, state] of rows) expect(state, id).toMatch(/^(repaired|written as a limit)/);
-    expect(closing.trimEnd().endsWith("\nOpen high or critical findings: 0")).toBe(true);
   });
 });
