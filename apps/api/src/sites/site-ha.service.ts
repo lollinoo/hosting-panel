@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   ConfigureSiteAvailabilityInputSchema,
+  ManagedServiceDtoSchema,
   MoveSiteInputSchema,
   PLATFORM_OPS_ORG_ID,
   SiteAvailabilityDtoSchema,
+  isPrivateWireguardIpv4,
   type ErrorCode,
   type ServiceDesiredStatus,
   type SiteAvailabilityDto,
@@ -14,6 +16,7 @@ import {
   type SiteStatus,
 } from "@hosting-panel/contracts";
 import {
+  allocateHostUpstreamPort,
   and,
   appendAuditEvent,
   asc,
@@ -22,32 +25,55 @@ import {
   eq,
   faultDomains,
   hostAllocations,
+  hostUpstreamPorts,
   hosts,
   isNull,
   isSnapshotSharedReady,
+  listManagedServices,
+  listSiteManagedServiceBindings,
+  listSiteReplicas,
   nodePools,
   operations,
   organizations,
   outboxEvents,
+  releaseHostUpstreamPortsForWorkload,
+  replaceSiteReplicas,
   serviceInstances,
   sites,
   sql,
+  toManagedServiceDto,
   updateSiteAvailabilityTransactional,
   type DatabaseClient,
   type DatabaseExecutor,
   type HostingPanelDatabase,
   type HostingPanelTransaction,
 } from "@hosting-panel/database";
+import type {
+  ApprovedServiceSpec,
+  DockerExecutionResult,
+  DockerExecutorPort,
+} from "@hosting-panel/executor-contracts";
 import {
   evaluateHostAllocationAdmission,
   evaluateSiteWarmFailoverPolicy,
+  selectDrainTargetHost,
+  type DrainTargetHostCandidate,
   type SiteWarmFailoverPolicyReason,
 } from "@hosting-panel/policy-engine";
 import { BACKUP_LEASE_MS } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
+import { siteFencingWorkloadId } from "../ha/ha-helpers.js";
+import { ManagedServicesService } from "../ha/managed-services.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
+import { buildApprovedServiceSpec, recordDeployedState } from "../runtime/service-spec.js";
 import { findApiSiteType } from "../site-types/index.js";
-import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
+import {
+  CONTROL_PLANE_CONFIG_TOKEN,
+  DATABASE_CLIENT_TOKEN,
+  DOCKER_EXECUTOR_TOKEN,
+  type ControlPlaneRuntimeConfig,
+} from "../tokens.js";
 import { assertNoDeleteAsked } from "./delete-requested.js";
 
 export const SITE_MOVE_STEPS = [
@@ -108,6 +134,8 @@ function fieldForPolicyReason(reason: SiteWarmFailoverPolicyReason): string {
     case "warm_failover_same_fault_domain":
       return "warmFailoverTargetId";
     case "active_active_requires_external_services":
+    case "active_active_insufficient_healthy_nodes":
+    case "active_active_insufficient_fault_domains":
     case "warm_failover_insufficient_healthy_nodes":
       return "haTier";
   }
@@ -141,6 +169,10 @@ export class SiteHaService {
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(ManagedServicesService) private readonly managedServices?: ManagedServicesService,
+    @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional() @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor?: DockerExecutorPort,
+    @Optional() @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config?: ControlPlaneRuntimeConfig,
   ) {}
 
   /** Returns a site's current HA tier, placement metadata, healthy worker count, and eligible move/S3 targets. */
@@ -174,28 +206,32 @@ export class SiteHaService {
           .limit(1)
       : [undefined];
 
-    const [allHosts, allPools, allFaultDomains, allAllocations, s3TargetRows] = await Promise.all([
-      db.select().from(hosts).orderBy(asc(hosts.name), asc(hosts.id)),
-      db.select().from(nodePools),
-      db.select({ id: faultDomains.id, name: faultDomains.name }).from(faultDomains),
-      db.select().from(hostAllocations),
-      db
-        .select({
-          id: backupTargets.id,
-          name: backupTargets.name,
-          enabled: backupTargets.enabled,
-          faultDomainId: backupTargets.faultDomainId,
-        })
-        .from(backupTargets)
-        .where(
-          and(
-            eq(backupTargets.kind, "s3"),
-            eq(backupTargets.enabled, true),
-            isNull(backupTargets.archivedAt),
-          ),
-        )
-        .orderBy(asc(backupTargets.createdAt), asc(backupTargets.id)),
-    ]);
+    const [allHosts, allPools, allFaultDomains, allAllocations, s3TargetRows, bindings, replicas, orgServices] =
+      await Promise.all([
+        db.select().from(hosts).orderBy(asc(hosts.name), asc(hosts.id)),
+        db.select().from(nodePools),
+        db.select({ id: faultDomains.id, name: faultDomains.name }).from(faultDomains),
+        db.select().from(hostAllocations),
+        db
+          .select({
+            id: backupTargets.id,
+            name: backupTargets.name,
+            enabled: backupTargets.enabled,
+            faultDomainId: backupTargets.faultDomainId,
+          })
+          .from(backupTargets)
+          .where(
+            and(
+              eq(backupTargets.kind, "s3"),
+              eq(backupTargets.enabled, true),
+              isNull(backupTargets.archivedAt),
+            ),
+          )
+          .orderBy(asc(backupTargets.createdAt), asc(backupTargets.id)),
+        listSiteManagedServiceBindings(db, siteId),
+        listSiteReplicas(db, siteId),
+        listManagedServices(db, { organizationId: site.organizationId }),
+      ]);
 
     const poolById = new Map(allPools.map((pool) => [pool.id, pool]));
     const faultDomainNameById = new Map(allFaultDomains.map((fd) => [fd.id, fd.name]));
@@ -276,8 +312,14 @@ export class SiteHaService {
       ),
     }));
 
+    const eligibleExternalServices = orgServices
+      .filter((service) => service.mode === "external")
+      .map((service) => ManagedServiceDtoSchema.parse(toManagedServiceDto(service)));
+
     return SiteAvailabilityDtoSchema.parse({
       siteId: site.id,
+      organizationId: site.organizationId,
+      clusterId: currentHost?.clusterId ?? null,
       haTier: site.haTier,
       fencingEpoch: Number(site.fencingEpoch),
       nodePoolId: site.nodePoolId ?? null,
@@ -293,6 +335,9 @@ export class SiteHaService {
       healthyWorkerCount,
       eligibleTargetHosts,
       eligibleS3Targets,
+      bindings,
+      replicas,
+      eligibleExternalServices,
     });
   }
 
@@ -357,10 +402,320 @@ export class SiteHaService {
     const nextNodePoolId =
       input.nodePoolId !== undefined ? input.nodePoolId : (site.nodePoolId ?? null);
 
+    const previousHaTier = site.haTier;
     let nextWarmFailoverTargetId: string | null = null;
     let nextWarmFailoverIntervalMinutes: typeof site.warmFailoverIntervalMinutes = null;
+    let activeActivePeerHost: typeof hosts.$inferSelect | null = null;
+    let activeActivePrimaryPort: number | null = null;
+    let activeActivePeerPort: number | null = null;
+    let activeActiveHealthyWorkerCount = 0;
+    let activeActiveDistinctFdCount = 0;
+    let deployedPeerExecutor: DockerExecutorPort | null = null;
+    let deployedPeerServiceId: string | null = null;
+    let peerWasExistingReplica = false;
+    let primaryExecutorForRecord: DockerExecutorPort | null = null;
+    let primarySpecForRecord: ApprovedServiceSpec | null = null;
+    let primaryDeployResult: DockerExecutionResult | null = null;
+    const existingReplicas =
+      previousHaTier === "active-active" || input.haTier === "active-active"
+        ? await listSiteReplicas(db, siteId)
+        : [];
 
-    if (input.haTier === "warm-failover") {
+    if (input.haTier === "active-active") {
+      const [siteBindings, allHosts, allPools, allAllocations] = await Promise.all([
+        listSiteManagedServiceBindings(db, siteId),
+        db.select().from(hosts).orderBy(asc(hosts.name), asc(hosts.id)),
+        db.select().from(nodePools),
+        db.select().from(hostAllocations),
+      ]);
+      const boundExternalServiceKinds = siteBindings
+        .filter((binding) => binding.managedServiceMode === "external")
+        .map((binding) => binding.managedServiceKind);
+
+      const scopePoolId = nextNodePoolId ?? currentHost?.nodePoolId ?? null;
+      const poolById = new Map(allPools.map((pool) => [pool.id, pool]));
+      const scopePool = scopePoolId ? (poolById.get(scopePoolId) ?? null) : null;
+      const scopeHosts = scopePoolId
+        ? allHosts.filter((h) => h.nodePoolId === scopePoolId)
+        : currentHost?.clusterId
+          ? allHosts.filter((h) => h.clusterId === currentHost.clusterId)
+          : allHosts;
+
+      const healthyWorkers = scopeHosts.filter((h) => {
+        if (h.enrollmentStatus !== "enrolled" || h.status !== "ready") return false;
+        if (!h.nodeRoles.includes("worker")) return false;
+        if (scopePool?.isolationPolicy === "shared" && !isSnapshotSharedReady(h.sharedReadinessSnapshot)) {
+          return false;
+        }
+        return true;
+      });
+      const distinctWorkerFaultDomainCount = new Set(
+        healthyWorkers
+          .map((h) => h.faultDomainId)
+          .filter((fd): fd is string => typeof fd === "string" && fd.length > 0),
+      ).size;
+      activeActiveHealthyWorkerCount = healthyWorkers.length;
+      activeActiveDistinctFdCount = distinctWorkerFaultDomainCount;
+
+      const policyResult = evaluateSiteWarmFailoverPolicy({
+        haTier: "active-active",
+        warmFailoverIntervalMinutes: null,
+        backupTargetKind: null,
+        backupTargetEnabled: false,
+        backupTargetFaultDomainId: null,
+        primaryHostFaultDomainId: currentHost?.faultDomainId ?? null,
+        healthyWorkerNodeCount: healthyWorkers.length,
+        distinctWorkerFaultDomainCount,
+        boundExternalServiceKinds,
+      });
+
+      if (!policyResult.allowed) {
+        throw new ControlPlaneError(policyResult.errorCode, policyResult.message, {
+          details: [
+            {
+              field: fieldForPolicyReason(policyResult.reason),
+              reason: policyResult.reason,
+              message: policyResult.message,
+            },
+          ],
+        });
+      }
+
+      if (!currentHost) {
+        throw hostError(
+          "HOST_POLICY_DENIED",
+          "haTier",
+          "active_active_insufficient_healthy_nodes",
+          "Active-active sites require at least 2 healthy worker nodes.",
+        );
+      }
+
+      const allocsByHostId = new Map<string, (typeof allAllocations)[number][]>();
+      const activeOrgIdsByHostId = new Map<string, string[]>();
+      for (const alloc of allAllocations) {
+        const list = allocsByHostId.get(alloc.hostId);
+        if (list) {
+          list.push(alloc);
+        } else {
+          allocsByHostId.set(alloc.hostId, [alloc]);
+        }
+        if (alloc.status === "active") {
+          const orgList = activeOrgIdsByHostId.get(alloc.hostId);
+          if (orgList) {
+            orgList.push(alloc.organizationId);
+          } else {
+            activeOrgIdsByHostId.set(alloc.hostId, [alloc.organizationId]);
+          }
+        }
+      }
+
+      const poolIsolationPolicy = scopePool ? scopePool.isolationPolicy : "dedicated";
+      const drainCandidates: DrainTargetHostCandidate[] = [];
+      for (const candidate of scopeHosts) {
+        if (candidate.id === currentHost.id) continue;
+        if (candidate.enrollmentStatus !== "enrolled" || candidate.status !== "ready") continue;
+        if (!candidate.nodeRoles.includes("worker")) continue;
+        const hostAllocs = allocsByHostId.get(candidate.id) ?? [];
+        if (!this.#isCandidateHostAdmitted(candidate, site.organizationId, hostAllocs, poolById)) {
+          continue;
+        }
+        const hostPool = candidate.nodePoolId ? (poolById.get(candidate.nodePoolId) ?? null) : null;
+        const tunnelConnected =
+          candidate.transportMode === "local-uds"
+            ? true
+            : (this.nodeRouter?.isTunnelConnected(candidate.id, "docker-executor") ??
+                Boolean(this.dockerExecutor));
+        drainCandidates.push({
+          hostId: candidate.id,
+          faultDomainId: candidate.faultDomainId ?? null,
+          status: candidate.status,
+          enrollmentStatus: candidate.enrollmentStatus,
+          nodeRoles: [...candidate.nodeRoles],
+          sharedReadinessReady: hostPool
+            ? hostPool.isolationPolicy === "shared"
+              ? isSnapshotSharedReady(candidate.sharedReadinessSnapshot)
+              : true
+            : candidate.sharedApproved,
+          freeCpuMilli: Math.max(0, candidate.totalCpuMilli),
+          freeMemoryBytes: Math.max(0, Number(candidate.totalMemoryBytes) || 0),
+          freeStorageBytes: Math.max(0, Number(candidate.totalStorageBytes) || 0),
+          tunnelConnected,
+          hostingMode: hostPool ? hostPool.isolationPolicy : candidate.hostingMode,
+          dedicatedOrganizationId: hostPool?.dedicatedOrganizationId ?? null,
+          activeOrganizationIds: activeOrgIdsByHostId.get(candidate.id) ?? [],
+        });
+      }
+
+      const selection = selectDrainTargetHost({
+        drainingHostId: currentHost.id,
+        sourceFaultDomainId: currentHost.faultDomainId ?? null,
+        organizationId: site.organizationId,
+        poolIsolationPolicy,
+        nodes: drainCandidates,
+      });
+
+      if (!selection.selected) {
+        throw hostError(
+          "HOST_POLICY_DENIED",
+          "haTier",
+          "active_active_insufficient_healthy_nodes",
+          selection.reason,
+        );
+      }
+
+      if (
+        !currentHost.faultDomainId ||
+        !selection.faultDomainId ||
+        selection.faultDomainId === currentHost.faultDomainId
+      ) {
+        throw hostError(
+          "HOST_POLICY_DENIED",
+          "haTier",
+          "active_active_insufficient_fault_domains",
+          "Active-active sites require healthy worker servers in at least 2 distinct fault domains.",
+        );
+      }
+
+      activeActivePeerHost = allHosts.find((h) => h.id === selection.hostId) ?? null;
+      if (!activeActivePeerHost) {
+        throw hostError(
+          "HOST_POLICY_DENIED",
+          "haTier",
+          "active_active_insufficient_healthy_nodes",
+          "No eligible secondary worker server found for active-active placement.",
+        );
+      }
+      peerWasExistingReplica = existingReplicas.some((r) => r.hostId === activeActivePeerHost!.id);
+
+      const [primarySvc] = await db
+        .select()
+        .from(serviceInstances)
+        .where(eq(serviceInstances.siteId, siteId))
+        .orderBy(asc(serviceInstances.createdAt), asc(serviceInstances.id))
+        .limit(1);
+
+      if (primarySvc && this.config) {
+        const boundEnv = await this.managedServices?.resolveSiteBoundServiceEnv(siteId);
+        // Inject external credentials strictly in memory for the deploy IPC calls; never persist or log them.
+        const mergeBoundSecrets = <
+          T extends { readonly resolvedSecrets?: Readonly<Record<string, string>> },
+        >(
+          baseSpec: T,
+        ): T => {
+          if (!boundEnv || Object.keys(boundEnv.envSecrets).length === 0) {
+            return baseSpec;
+          }
+          const mergedSecrets = Object.freeze({
+            ...(baseSpec.resolvedSecrets ?? {}),
+            ...boundEnv.envSecrets,
+          });
+          return Object.freeze({ ...baseSpec, resolvedSecrets: mergedSecrets });
+        };
+
+        const primarySpec = mergeBoundSecrets(
+          await buildApprovedServiceSpec(db, this.config, {
+            organizationId: site.organizationId,
+            serviceInstanceId: primarySvc.id,
+            targetHostId: currentHost.id,
+          }),
+        );
+        activeActivePrimaryPort = primarySpec.upstreamBind?.publishedPort ?? null;
+
+        const peerSpec = mergeBoundSecrets(
+          await buildApprovedServiceSpec(db, this.config, {
+            organizationId: site.organizationId,
+            serviceInstanceId: primarySvc.id,
+            targetHostId: activeActivePeerHost.id,
+          }),
+        );
+        activeActivePeerPort = peerSpec.upstreamBind?.publishedPort ?? null;
+
+        // Deploy peer first while primary stays untouched; roll back only newly created peer replicas on failure.
+        try {
+          const peerExecutor = this.nodeRouter
+            ? (await this.nodeRouter.resolveHostExecutor(activeActivePeerHost.id)).executor
+            : this.dockerExecutor;
+          if (peerExecutor) {
+            await peerExecutor.deployService(peerSpec);
+            deployedPeerExecutor = peerExecutor;
+            deployedPeerServiceId = primarySvc.id;
+          }
+        } catch (err) {
+          if (!peerWasExistingReplica) {
+            await releaseHostUpstreamPortsForWorkload(
+              db,
+              "site",
+              siteId,
+              activeActivePeerHost.id,
+            ).catch(() => undefined);
+          }
+          throw err;
+        }
+
+        try {
+          const primaryExecutor = this.nodeRouter
+            ? (await this.nodeRouter.resolveHostExecutor(currentHost.id)).executor
+            : this.dockerExecutor;
+          if (primaryExecutor) {
+            primaryDeployResult = await primaryExecutor.deployService(primarySpec);
+            primaryExecutorForRecord = primaryExecutor;
+            primarySpecForRecord = primarySpec;
+          }
+        } catch (err) {
+          if (!peerWasExistingReplica) {
+            if (deployedPeerExecutor && deployedPeerServiceId) {
+              try {
+                await deployedPeerExecutor.deleteService(deployedPeerServiceId);
+              } catch {
+                // Best-effort compensating rollback; preserve the primary deploy error.
+              }
+            }
+            await releaseHostUpstreamPortsForWorkload(
+              db,
+              "site",
+              siteId,
+              activeActivePeerHost.id,
+            ).catch(() => undefined);
+          }
+          throw err;
+        }
+      } else {
+        if (currentHost.wireguardIp && isPrivateWireguardIpv4(currentHost.wireguardIp)) {
+          const [existingPrimaryPort] = await db
+            .select({ publishedPort: hostUpstreamPorts.publishedPort })
+            .from(hostUpstreamPorts)
+            .where(
+              and(
+                eq(hostUpstreamPorts.hostId, currentHost.id),
+                eq(hostUpstreamPorts.workloadKind, "site"),
+                eq(hostUpstreamPorts.workloadId, siteId),
+              ),
+            )
+            .limit(1);
+          activeActivePrimaryPort =
+            existingPrimaryPort?.publishedPort ??
+            (
+              await allocateHostUpstreamPort(db, {
+                hostId: currentHost.id,
+                workloadKind: "site",
+                workloadId: siteId,
+              })
+            ).publishedPort;
+        }
+        if (
+          activeActivePeerHost.wireguardIp &&
+          isPrivateWireguardIpv4(activeActivePeerHost.wireguardIp)
+        ) {
+          activeActivePeerPort = (
+            await allocateHostUpstreamPort(db, {
+              hostId: activeActivePeerHost.id,
+              workloadKind: "site",
+              workloadId: siteId,
+            })
+          ).publishedPort;
+        }
+      }
+    } else if (input.haTier === "warm-failover") {
       const selectedTargetId =
         input.warmFailoverTargetId !== undefined
           ? input.warmFailoverTargetId
@@ -417,56 +772,191 @@ export class SiteHaService {
       nextWarmFailoverIntervalMinutes = selectedInterval;
     }
 
-    await db.transaction(async (tx) => {
-      if (input.haTier === "warm-failover" && nextWarmFailoverTargetId !== null) {
-        const [lockedTarget] = await tx
-          .select({
-            id: backupTargets.id,
-            kind: backupTargets.kind,
-            enabled: backupTargets.enabled,
-            archivedAt: backupTargets.archivedAt,
-          })
-          .from(backupTargets)
-          .where(eq(backupTargets.id, nextWarmFailoverTargetId))
-          .for("update");
-        if (
-          !lockedTarget ||
-          lockedTarget.kind !== "s3" ||
-          !lockedTarget.enabled ||
-          lockedTarget.archivedAt !== null
-        ) {
-          throw hostError(
-            "VALIDATION_ERROR",
-            "warmFailoverTargetId",
-            "warm_failover_s3_target_required",
-            "Warm failover requires an enabled off-node S3 backup target.",
-          );
+    try {
+      await db.transaction(async (tx) => {
+        let currentFencingEpoch = Number(site.fencingEpoch);
+        if (input.haTier === "active-active") {
+          // Serialize with unbindFromSite (which locks the same sites row FOR UPDATE).
+          const [lockedSite] = await tx
+            .select({ id: sites.id, fencingEpoch: sites.fencingEpoch })
+            .from(sites)
+            .where(eq(sites.id, siteId))
+            .for("update");
+          if (!lockedSite) {
+            throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
+          }
+          currentFencingEpoch = Number(lockedSite.fencingEpoch);
+          const lockedBindings = await listSiteManagedServiceBindings(tx, siteId);
+          const lockedExternalKinds = lockedBindings
+            .filter((binding) => binding.managedServiceMode === "external")
+            .map((binding) => binding.managedServiceKind);
+          const lockedPolicy = evaluateSiteWarmFailoverPolicy({
+            haTier: "active-active",
+            warmFailoverIntervalMinutes: null,
+            backupTargetKind: null,
+            backupTargetEnabled: false,
+            backupTargetFaultDomainId: null,
+            primaryHostFaultDomainId: currentHost?.faultDomainId ?? null,
+            healthyWorkerNodeCount: activeActiveHealthyWorkerCount,
+            distinctWorkerFaultDomainCount: activeActiveDistinctFdCount,
+            boundExternalServiceKinds: lockedExternalKinds,
+          });
+          if (!lockedPolicy.allowed) {
+            throw new ControlPlaneError(lockedPolicy.errorCode, lockedPolicy.message, {
+              details: [
+                {
+                  field: fieldForPolicyReason(lockedPolicy.reason),
+                  reason: lockedPolicy.reason,
+                  message: lockedPolicy.message,
+                },
+              ],
+            });
+          }
         }
-      }
 
-      await updateSiteAvailabilityTransactional(tx, {
-        siteId,
-        haTier: input.haTier,
-        nodePoolId: nextNodePoolId,
-        warmFailoverTargetId: nextWarmFailoverTargetId,
-        warmFailoverIntervalMinutes: nextWarmFailoverIntervalMinutes,
-      });
+        if (input.haTier === "warm-failover" && nextWarmFailoverTargetId !== null) {
+          const [lockedTarget] = await tx
+            .select({
+              id: backupTargets.id,
+              kind: backupTargets.kind,
+              enabled: backupTargets.enabled,
+              archivedAt: backupTargets.archivedAt,
+            })
+            .from(backupTargets)
+            .where(eq(backupTargets.id, nextWarmFailoverTargetId))
+            .for("update");
+          if (
+            !lockedTarget ||
+            lockedTarget.kind !== "s3" ||
+            !lockedTarget.enabled ||
+            lockedTarget.archivedAt !== null
+          ) {
+            throw hostError(
+              "VALIDATION_ERROR",
+              "warmFailoverTargetId",
+              "warm_failover_s3_target_required",
+              "Warm failover requires an enabled off-node S3 backup target.",
+            );
+          }
+        }
 
-      await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
-        actorId,
-        actorType: actorId ? "user" : "system",
-        organizationId: site.organizationId,
-        action: "admin.site.availability.updated",
-        targetType: "site",
-        targetId: siteId,
-        details: {
+        await updateSiteAvailabilityTransactional(tx, {
+          siteId,
           haTier: input.haTier,
           nodePoolId: nextNodePoolId,
           warmFailoverTargetId: nextWarmFailoverTargetId,
           warmFailoverIntervalMinutes: nextWarmFailoverIntervalMinutes,
-        },
+        });
+
+        if (input.haTier === "active-active" && currentHost && activeActivePeerHost) {
+          await replaceSiteReplicas(tx, {
+            siteId,
+            organizationId: site.organizationId,
+            replicas: [
+              {
+                hostId: currentHost.id,
+                replicaIndex: 0,
+                role: "active",
+                status: "running",
+                fencingEpoch: currentFencingEpoch,
+                wireguardIp: currentHost.wireguardIp ?? null,
+                publishedPort: activeActivePrimaryPort,
+              },
+              {
+                hostId: activeActivePeerHost.id,
+                replicaIndex: 1,
+                role: "active",
+                status: "running",
+                fencingEpoch: currentFencingEpoch,
+                wireguardIp: activeActivePeerHost.wireguardIp ?? null,
+                publishedPort: activeActivePeerPort,
+              },
+            ],
+          });
+        } else if (previousHaTier === "active-active") {
+          await replaceSiteReplicas(tx, {
+            siteId,
+            organizationId: site.organizationId,
+            replicas: [],
+          });
+        }
+
+        await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
+          actorId,
+          actorType: actorId ? "user" : "system",
+          organizationId: site.organizationId,
+          action: "admin.site.availability.updated",
+          targetType: "site",
+          targetId: siteId,
+          details: {
+            haTier: input.haTier,
+            nodePoolId: nextNodePoolId,
+            warmFailoverTargetId: nextWarmFailoverTargetId,
+            warmFailoverIntervalMinutes: nextWarmFailoverIntervalMinutes,
+          },
+        });
       });
-    });
+    } catch (err) {
+      if (input.haTier === "active-active" && activeActivePeerHost && !peerWasExistingReplica) {
+        if (deployedPeerExecutor && deployedPeerServiceId) {
+          try {
+            await deployedPeerExecutor.deleteService(deployedPeerServiceId);
+          } catch {
+            // Best-effort compensating rollback; preserve the original transaction error.
+          }
+        }
+        try {
+          await releaseHostUpstreamPortsForWorkload(db, "site", siteId, activeActivePeerHost.id);
+        } catch {
+          // Best-effort compensating rollback; preserve the original transaction error.
+        }
+      }
+      throw err;
+    }
+
+    if (input.haTier === "active-active" && activeActivePeerHost) {
+      if (primaryExecutorForRecord && primarySpecForRecord && primaryDeployResult) {
+        await recordDeployedState(
+          db,
+          primaryExecutorForRecord,
+          primarySpecForRecord,
+          primaryDeployResult,
+        );
+      }
+      const staleReplicaHosts = existingReplicas
+        .map((replica) => replica.hostId)
+        .filter((hostId) => hostId !== currentHost?.id && hostId !== activeActivePeerHost!.id);
+      if (staleReplicaHosts.length > 0) {
+        await this.#cleanupSecondaryReplicaHosts(db, siteId, staleReplicaHosts);
+      }
+      await this.edgeRouteReconciler?.reconcileSite(siteId).catch(() => undefined);
+    } else if (previousHaTier === "active-active") {
+      const secondaryHostIds = existingReplicas
+        .map((replica) => replica.hostId)
+        .filter((hostId) => hostId !== currentHost?.id);
+      await this.#cleanupSecondaryReplicaHosts(db, siteId, secondaryHostIds);
+      await this.edgeRouteReconciler?.reconcileSite(siteId).catch(() => undefined);
+    }
+
+    if (previousHaTier === "warm-failover" && input.haTier !== "warm-failover") {
+      const primaryExecutor =
+        this.nodeRouter && typeof this.nodeRouter.getExecutorForSite === "function"
+          ? (
+              await this.nodeRouter
+                .getExecutorForSite(siteId, { requireAvailable: false })
+                .catch(() => null)
+            )?.executor
+          : this.nodeRouter &&
+              currentHost &&
+              typeof this.nodeRouter.resolveHostExecutor === "function"
+            ? (
+                await this.nodeRouter
+                  .resolveHostExecutor(currentHost.id, { requireAvailable: false })
+                  .catch(() => null)
+              )?.executor
+            : this.dockerExecutor;
+      await primaryExecutor?.releaseFencingLease?.(siteFencingWorkloadId(siteId)).catch(() => undefined);
+    }
 
     return this.getSiteAvailability(siteId);
   }
@@ -524,6 +1014,15 @@ export class SiteHaService {
     );
     if (replay) {
       return replay;
+    }
+
+    if (site.haTier === "active-active") {
+      throw hostError(
+        "HOST_POLICY_DENIED",
+        "haTier",
+        "active_active_site_cannot_move",
+        "Active-active sites cannot be moved directly; switch to single or warm-failover first.",
+      );
     }
 
     if (!MOVABLE_SITE_STATUSES.has(site.status)) {
@@ -639,6 +1138,7 @@ export class SiteHaService {
         .select({
           id: sites.id,
           status: sites.status,
+          haTier: sites.haTier,
           organizationId: sites.organizationId,
           hostAllocationId: sites.hostAllocationId,
           nodePoolId: sites.nodePoolId,
@@ -660,6 +1160,15 @@ export class SiteHaService {
       );
       if (txReplay) {
         return txReplay;
+      }
+
+      if (lockedSite.haTier === "active-active") {
+        throw hostError(
+          "HOST_POLICY_DENIED",
+          "haTier",
+          "active_active_site_cannot_move",
+          "Active-active sites cannot be moved directly; switch to single or warm-failover first.",
+        );
       }
 
       if (!MOVABLE_SITE_STATUSES.has(lockedSite.status)) {
@@ -787,6 +1296,34 @@ export class SiteHaService {
         backupTargetId: resolvedBackupTargetId,
       };
     });
+  }
+
+  async #cleanupSecondaryReplicaHosts(
+    db: DatabaseExecutor,
+    siteId: string,
+    hostIds: readonly string[],
+  ): Promise<void> {
+    if (hostIds.length === 0) return;
+    const uniqueHostIds = [...new Set(hostIds)];
+    const services = await db
+      .select({ id: serviceInstances.id })
+      .from(serviceInstances)
+      .where(eq(serviceInstances.siteId, siteId));
+
+    for (const hostId of uniqueHostIds) {
+      const peerExecutor = this.nodeRouter
+        ? (await this.nodeRouter.resolveHostExecutor(hostId, { requireAvailable: false }).catch(() => null))
+            ?.executor
+        : this.dockerExecutor;
+      if (peerExecutor) {
+        await peerExecutor.releaseFencingLease?.(siteFencingWorkloadId(siteId)).catch(() => undefined);
+        for (const svc of services) {
+          await peerExecutor.deleteService(svc.id).catch(() => undefined);
+        }
+        await peerExecutor.purgeSite(siteId).catch(() => undefined);
+      }
+      await releaseHostUpstreamPortsForWorkload(db, "site", siteId, hostId).catch(() => undefined);
+    }
   }
 
   async #countHealthyWorkers(

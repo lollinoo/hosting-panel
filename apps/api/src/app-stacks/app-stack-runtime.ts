@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_IMAGE_ALLOWLIST,
+  APP_STACK_SECRET_CONTENT_MAX_CHARS,
   AppStackOperationPayloadSchema,
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
@@ -9,6 +10,7 @@ import {
   appStackPlanImageProblems,
   appStackPlanSecretRefs,
   isPrivateWireguardIpv4,
+  type AppStackSecretFileContent,
   type AppStackStatus,
   type AppStackStepKey,
   type AppStackUpstreamBind,
@@ -28,6 +30,7 @@ import {
   listAppStackComponents,
   listAppStackDomains,
   listAppStackVolumes,
+  listWorkloadReplicas,
   readAppStackSecretFiles,
   recordAppStackComponentHealthTransactional,
   releaseHostUpstreamPortsForWorkload,
@@ -37,6 +40,7 @@ import {
   updateAppStackDeploymentTransactional,
   updateAppStackDomainState,
   updateOperationStepTransactional,
+  workloadReplicas,
   type AppStackRow,
   type DatabaseClient,
   type HostingPanelDatabase,
@@ -48,6 +52,8 @@ import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine"
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
+import { stackFencingWorkloadId } from "../ha/ha-helpers.js";
+import { ManagedServicesService } from "../ha/managed-services.service.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
@@ -121,6 +127,7 @@ export interface AppStackRuntimeDeps {
   readonly nodeRouter?: NodeRouterService;
   readonly tenantBackupKeys?: TenantBackupKeysService;
   readonly edgeRouteReconciler?: EdgeRouteReconcilerService;
+  readonly managedServices?: ManagedServicesService;
 }
 
 const REMOTE_HOST_UNAVAILABLE_MESSAGE =
@@ -238,6 +245,28 @@ interface RolloutState {
   createRefusedBeforeChange: boolean;
 }
 
+function overlayManagedServiceSecrets(
+  entries: readonly AppStackSecretFileContent[],
+  managedServiceSecrets: Readonly<Record<string, string>>,
+): AppStackSecretFileContent[] {
+  if (Object.keys(managedServiceSecrets).length === 0) {
+    return [...entries];
+  }
+  return entries.map((entry) => {
+    const override =
+      managedServiceSecrets[entry.parameterKey] ??
+      managedServiceSecrets[entry.parameterKey.toUpperCase()];
+    if (
+      override !== undefined &&
+      override.length > 0 &&
+      override.length <= APP_STACK_SECRET_CONTENT_MAX_CHARS
+    ) {
+      return { ...entry, content: override };
+    }
+    return entry;
+  });
+}
+
 const healthMap = (rows: HealthRows) => new Map(rows.map((h) => [h.componentKey, h.health]));
 
 @Injectable()
@@ -256,6 +285,7 @@ export class AppStackRuntime {
     @Optional() @Inject(NodeRouterService) nodeRouter?: NodeRouterService,
     @Optional() @Inject(TenantBackupKeysService) tenantBackupKeys?: TenantBackupKeysService,
     @Optional() @Inject(EdgeRouteReconcilerService) edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional() @Inject(ManagedServicesService) managedServices?: ManagedServicesService,
   ) {
     this.#deps = {
       db: dbClient.db,
@@ -266,6 +296,7 @@ export class AppStackRuntime {
       ...(nodeRouter ? { nodeRouter } : {}),
       ...(tenantBackupKeys ? { tenantBackupKeys } : {}),
       ...(edgeRouteReconciler ? { edgeRouteReconciler } : {}),
+      ...(managedServices ? { managedServices } : {}),
     };
     this.#links = links ?? new AppStackLinksApplier(dbClient, executor, config, nodeRouter);
     this.#backups = new AppStackBackupRuntime(this.#deps);
@@ -577,6 +608,9 @@ export class AppStackRuntime {
       const stack = st.stack!;
       const plan = st.plan!;
       const port = ctx.port!;
+      // Resolve bound service credentials strictly in memory for container IPC; never persist in plan/outbox/audit/logs.
+      const managedServiceSecrets =
+        (await this.#deps.managedServices?.resolveAppStackBoundServiceEnv(stack.id)) ?? {};
       if (deploy) {
         await this.#step(ctx, "reserve", async () => undefined);
         await this.#step(ctx, "pull", async () => {
@@ -602,7 +636,12 @@ export class AppStackRuntime {
           const secretContents =
             wanted.length === 0
               ? []
-              : (await this.#secretFiles(ctx, plan)).filter((f) => wanted.some((w) => w.parameterKey === f.parameterKey && w.version === f.version));
+              : overlayManagedServiceSecrets(
+                  (await this.#secretFiles(ctx, plan)).filter((f) =>
+                    wanted.some((w) => w.parameterKey === f.parameterKey && w.version === f.version),
+                  ),
+                  managedServiceSecrets,
+                );
           let upstreamBindings: AppStackUpstreamBind[] | undefined;
           if (plan.ingress.length > 0 && ctx.hostId) {
             const [host] = await db
@@ -671,7 +710,7 @@ export class AppStackRuntime {
           // Private links to databases (ADR-0039) are in place before anything starts; none of them can fail this step.
           await this.#renew(ctx);
           await this.#links.rollout(stack, plan.components);
-          const files = await this.#secretFiles(ctx, plan);
+          const files = overlayManagedServiceSecrets(await this.#secretFiles(ctx, plan), managedServiceSecrets);
           const mine = (component: ApprovedStackPlan["components"][number]) => {
             const refs = appStackComponentSecretRefs(component);
             return files.filter((f) => refs.some((r) => r.parameterKey === f.parameterKey && r.version === f.version));
@@ -731,6 +770,14 @@ export class AppStackRuntime {
       // A component that had to be restarted and was passed over may still run its old process and read healthy: the
       // operation did not do what was asked, so the application is not shown as running (issue #300).
       const status = aggregate === "running" && skipped.some((key) => again.includes(key)) ? "degraded" : aggregate;
+      if (stack.haTier === "active-active" && this.#deps.nodeRouter) {
+        await this.#rolloutSecondaryReplicas(ctx, stack, plan, {
+          deploy,
+          recreate,
+          again,
+          managedServiceSecrets,
+        });
+      }
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
         outcome: "succeeded",
         problem: status === "degraded" ? "STACK_HEALTH_TIMEOUT" : null,
@@ -836,6 +883,208 @@ export class AppStackRuntime {
     });
   }
 
+  async #rolloutSecondaryReplicas(
+    ctx: StackContext,
+    stack: AppStackRow,
+    plan: ApprovedStackPlan,
+    options: {
+      readonly deploy: boolean;
+      readonly recreate: string | undefined;
+      readonly again: readonly string[];
+      readonly managedServiceSecrets: Readonly<Record<string, string>>;
+    },
+  ): Promise<void> {
+    const { db, nodeRouter, config } = this.#deps;
+    if (!nodeRouter) return;
+
+    const replicas = await listWorkloadReplicas(db, {
+      stackId: stack.id,
+      organizationId: ctx.ref.organizationId,
+    }).catch(() => []);
+    const secondaryReplicas = replicas.filter(
+      (replica) => replica.status === "running" && replica.hostId !== ctx.hostId,
+    );
+    if (secondaryReplicas.length === 0) return;
+
+    const markReplicaDegraded = async (replicaId: string, hostId: string): Promise<void> => {
+      await db
+        .update(workloadReplicas)
+        .set({ status: "degraded", updatedAt: this.#now() })
+        .where(eq(workloadReplicas.id, replicaId))
+        .catch(() => undefined);
+      await releaseHostUpstreamPortsForWorkload(db, "app_stack", ctx.ref.stackId, hostId).catch(
+        () => undefined,
+      );
+    };
+
+    const wanted = appStackPlanEnvironmentSecretRefs(plan);
+    let allFiles: AppStackSecretFileContent[];
+    try {
+      allFiles = overlayManagedServiceSecrets(
+        await this.#secretFiles(ctx, plan),
+        options.managedServiceSecrets,
+      );
+    } catch {
+      for (const replica of secondaryReplicas) {
+        await markReplicaDegraded(replica.id, replica.hostId);
+      }
+      return;
+    }
+    const secretContents =
+      wanted.length === 0
+        ? []
+        : allFiles.filter((f) => wanted.some((w) => w.parameterKey === f.parameterKey && w.version === f.version));
+    const mine = (component: ApprovedStackPlan["components"][number]) => {
+      const refs = appStackComponentSecretRefs(component);
+      return allFiles.filter((f) => refs.some((r) => r.parameterKey === f.parameterKey && r.version === f.version));
+    };
+
+    for (const replica of secondaryReplicas) {
+      try {
+        const [peerHost] = await db
+          .select({
+            id: hosts.id,
+            enrollmentStatus: hosts.enrollmentStatus,
+            status: hosts.status,
+            wireguardIp: hosts.wireguardIp,
+          })
+          .from(hosts)
+          .where(eq(hosts.id, replica.hostId))
+          .limit(1);
+        if (!peerHost || peerHost.enrollmentStatus !== "enrolled" || peerHost.status !== "ready") {
+          await markReplicaDegraded(replica.id, replica.hostId);
+          continue;
+        }
+
+        const peerResolved = await nodeRouter.resolveHostExecutor(peerHost.id, {
+          requireAvailable: false,
+        });
+        const peerPort = stackPortForExecutor(peerResolved.executor, config);
+        if (!peerPort) {
+          await markReplicaDegraded(replica.id, replica.hostId);
+          continue;
+        }
+
+        if (options.deploy) {
+          for (const image of new Set(plan.components.map((c) => c.image))) {
+            const login = await findRegistryLoginForImage(db, config.secretsMasterKey, image);
+            await peerPort.pullAppStackImage(login === null ? { plan, image } : { plan, image, registryAuth: login });
+          }
+          await peerPort.prepareAppStack({ plan });
+        }
+
+        const peerUpstreamBindings: AppStackUpstreamBind[] = [];
+        if (options.deploy || options.recreate !== undefined) {
+          if (plan.ingress.length > 0 && peerHost.wireguardIp && isPrivateWireguardIpv4(peerHost.wireguardIp)) {
+            for (const entry of plan.ingress) {
+              const portRow = await allocateHostUpstreamPort(db, {
+                hostId: peerHost.id,
+                workloadKind: "app_stack",
+                workloadId: ctx.ref.stackId,
+                componentKey: entry.componentKey,
+                internalPort: entry.port,
+              });
+              peerUpstreamBindings.push({
+                componentKey: entry.componentKey,
+                containerPort: entry.port,
+                wireguardIp: peerHost.wireguardIp,
+                publishedPort: portRow.publishedPort,
+              });
+            }
+          }
+          await peerPort.createAppStackComponents({
+            plan,
+            ...(wanted.length === 0 ? {} : { secretContents }),
+            ...(options.recreate === undefined ? {} : { recreate: options.recreate }),
+            ...(peerUpstreamBindings.length > 0 ? { upstreamBindings: peerUpstreamBindings } : {}),
+          });
+        }
+
+        const targets = plan.components.filter(
+          (c) => options.recreate === undefined || c.key === options.recreate || options.again.includes(c.key),
+        );
+        for (const component of targets) {
+          const req = { plan, componentKey: component.key, secretFileContents: mine(component) };
+          await (options.again.includes(component.key)
+            ? peerPort.restartAppStackComponent(req)
+            : peerPort.startAppStackComponent(req));
+        }
+
+        const primaryBinding = peerUpstreamBindings[0] ?? null;
+        if (primaryBinding || peerHost.wireguardIp) {
+          await db
+            .update(workloadReplicas)
+            .set({
+              ...(primaryBinding
+                ? {
+                    wireguardIp: primaryBinding.wireguardIp,
+                    publishedPort: primaryBinding.publishedPort,
+                  }
+                : { wireguardIp: peerHost.wireguardIp }),
+              updatedAt: this.#now(),
+            })
+            .where(eq(workloadReplicas.id, replica.id));
+        }
+      } catch {
+        // Best-effort secondary replica rollout never fails the primary deployment,
+        // but mark it degraded and release its upstream ports so Edge stops routing to it.
+        await markReplicaDegraded(replica.id, replica.hostId);
+      }
+    }
+  }
+
+  /** Best-effort fencing lease release and stop/remove across primary and secondary replica hosts. */
+  async #cleanupSecondaryReplicas(
+    ctx: StackContext,
+    mode: "stop" | "delete",
+    options: { readonly removeVolumes?: boolean; readonly order?: readonly string[] },
+  ): Promise<void> {
+    const { db, nodeRouter, config } = this.#deps;
+    const workloadId = stackFencingWorkloadId(ctx.ref.stackId);
+    await ctx.executor.releaseFencingLease?.(workloadId).catch(() => undefined);
+
+    if (!nodeRouter) return;
+    const replicas = await listWorkloadReplicas(db, {
+      stackId: ctx.ref.stackId,
+      organizationId: ctx.ref.organizationId,
+    }).catch(() => []);
+    const secondaryHostIds = [
+      ...new Set(replicas.filter((replica) => replica.hostId !== ctx.hostId).map((r) => r.hostId)),
+    ];
+    const orderArg = options.order ? { order: [...options.order] } : {};
+
+    for (const replicaHostId of secondaryHostIds) {
+      const peerResolved = await nodeRouter
+        .resolveHostExecutor(replicaHostId, { requireAvailable: false })
+        .catch(() => null);
+      const peerExecutor = peerResolved?.executor;
+      if (peerExecutor) {
+        await peerExecutor.releaseFencingLease?.(workloadId).catch(() => undefined);
+        const peerPort = stackPortForExecutor(peerExecutor, config);
+        if (peerPort) {
+          await peerPort.stopAppStack({ ...ctx.ref, ...orderArg }).catch(() => undefined);
+          if (mode === "delete") {
+            await peerPort
+              .removeAppStack({
+                ...ctx.ref,
+                removeVolumes: Boolean(options.removeVolumes),
+                ...orderArg,
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
+      if (mode === "delete") {
+        await releaseHostUpstreamPortsForWorkload(
+          db,
+          "app_stack",
+          ctx.ref.stackId,
+          replicaHostId,
+        ).catch(() => undefined);
+      }
+    }
+  }
+
   /**
    * Routes of the addresses whose ingress target is ready in `observed`, written when they changed; returns their hash. A
    * target running with a command check that has not finished its first run keeps the route it has, and is never newly
@@ -935,6 +1184,7 @@ export class AppStackRuntime {
       });
       if (!planned) {
         ctx.current = "settle";
+        await this.#cleanupSecondaryReplicas(ctx, "stop", order.order ? { order: order.order } : {});
         await settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "succeeded", problem: null, stackStatus: "stopped" });
         await this.#deps.edgeRouteReconciler?.reconcileAppStack(ctx.ref.stackId).catch(() => undefined);
         return;
@@ -947,6 +1197,7 @@ export class AppStackRuntime {
         st.unpublished = true;
       });
       await this.#step(ctx, "stop", () => port.stopAppStack({ ...ctx.ref, ...order }));
+      await this.#cleanupSecondaryReplicas(ctx, "stop", order.order ? { order: order.order } : {});
       ctx.current = "settle";
       const stopped = plan?.components.map((c) => ({ componentKey: c.key, health: "stopped" as const }));
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
@@ -1022,6 +1273,11 @@ export class AppStackRuntime {
           if (destroy && removed.retainedVolumes.length > 0) throw new AppStackStepRefusal("STACK_VOLUME_IN_USE");
         });
       }
+      await this.#cleanupSecondaryReplicas(
+        ctx,
+        "delete",
+        order.order ? { removeVolumes: destroy, order: order.order } : { removeVolumes: destroy },
+      );
       ctx.current = "settle";
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "succeeded", problem: null, stackStatus: "deleted" });
       await releaseHostUpstreamPortsForWorkload(db, "app_stack", ctx.ref.stackId).catch(() => undefined);

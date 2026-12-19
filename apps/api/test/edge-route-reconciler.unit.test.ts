@@ -21,6 +21,7 @@ import {
   eq,
   hostAllocations,
   hosts,
+  replaceSiteReplicas,
   seedPhase1Dataset,
   serviceInstances,
   sites,
@@ -1207,5 +1208,82 @@ describe("EdgeRouteReconcilerService", () => {
     const failed = await reconciler.pruneHostEdgeRoutes(REMOTE_EDGE_ID);
     expect(failed.status).toBe("failed");
     expect(failed.message).not.toContain("secret-token-value");
+  });
+
+  it("routes active-active sites across all healthy replica upstreams and keeps routing when the primary goes offline", async () => {
+    await seedClusterHosts({ includeRemoteWorker: true, includeRemoteEdge: true });
+    const secondaryPort = await seedSite({
+      siteId: SITE_REMOTE_ID,
+      allocationId: ALLOC_WORKER_ID,
+      hostId: WORKER_NAT_ID,
+      hostname: "ha.example.test",
+      certStatus: "active",
+    });
+    const cpPort = (
+      await allocateHostUpstreamPort(dbClient.db, {
+        hostId: CP_HOST_ID,
+        workloadKind: "site",
+        workloadId: SITE_REMOTE_ID,
+      })
+    ).publishedPort;
+
+    await dbClient.db
+      .update(sites)
+      .set({ haTier: "active-active" })
+      .where(eq(sites.id, SITE_REMOTE_ID));
+    await replaceSiteReplicas(dbClient.db, {
+      siteId: SITE_REMOTE_ID,
+      organizationId: DEMO_IDS.organizations.acme,
+      replicas: [
+        {
+          hostId: WORKER_NAT_ID,
+          replicaIndex: 0,
+          role: "active",
+          status: "running",
+          fencingEpoch: 1,
+          wireguardIp: "10.100.0.2",
+          publishedPort: secondaryPort,
+        },
+        {
+          hostId: CP_HOST_ID,
+          replicaIndex: 1,
+          role: "active",
+          status: "running",
+          fencingEpoch: 1,
+          wireguardIp: "10.100.0.1",
+          publishedPort: cpPort,
+        },
+      ],
+    });
+
+    const routeKey = buildSiteEdgeRouteKey(SITE_REMOTE_ID);
+    await reconciler.reconcileCluster(CLUSTER_ID);
+    const expectedBoth = [
+      { hostId: CP_HOST_ID, wireguardIp: "10.100.0.1", port: cpPort },
+      { hostId: WORKER_NAT_ID, wireguardIp: "10.100.0.2", port: secondaryPort },
+    ];
+    expect(localSim.edgeRoutes.get(routeKey)?.upstreams).toEqual(expectedBoth);
+    expect(remoteEdgeSim.edgeRoutes.get(routeKey)?.upstreams).toEqual(expectedBoth);
+
+    // Primary host goes offline: active-active site MUST stay routed to surviving replica VPS-B alone.
+    await dbClient.db
+      .update(hosts)
+      .set({ status: "offline" })
+      .where(eq(hosts.id, WORKER_NAT_ID));
+    await reconciler.reconcileHost(WORKER_NAT_ID);
+    expect(remoteEdgeSim.edgeRoutes.get(routeKey)?.upstreams).toEqual([
+      { hostId: CP_HOST_ID, wireguardIp: "10.100.0.1", port: cpPort },
+    ]);
+    // Local CP Edge omits a single local-only upstream because local Traefik serves it directly.
+    expect(localSim.edgeRoutes.has(routeKey)).toBe(false);
+
+    // When both hosts go offline, the route is removed cleanly.
+    await dbClient.db
+      .update(hosts)
+      .set({ status: "offline" })
+      .where(eq(hosts.id, CP_HOST_ID));
+    await reconciler.reconcileHost(CP_HOST_ID);
+    expect(remoteEdgeSim.edgeRoutes.has(routeKey)).toBe(false);
+    expect(localSim.edgeRoutes.has(routeKey)).toBe(false);
   });
 });

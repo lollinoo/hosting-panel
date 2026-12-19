@@ -266,8 +266,14 @@ function buildDesiredClusterEdgeRoutes(
     if (hostnames.length === 0) {
       continue;
     }
-    const wireguardIp = eligibleUpstreamsByHostId.get(site.hostId);
-    if (!wireguardIp || site.upstreamPorts.length === 0) {
+    if (site.upstreamPorts.length === 0) {
+      continue;
+    }
+    const matchingPorts =
+      site.haTier === "active-active" || eligibleUpstreamsByHostId.has(site.hostId)
+        ? site.upstreamPorts.filter((portRow) => eligibleUpstreamsByHostId.has(portRow.hostId))
+        : [];
+    if (matchingPorts.length === 0) {
       continue;
     }
 
@@ -284,11 +290,8 @@ function buildDesiredClusterEdgeRoutes(
     }
 
     mergeNormalizedHostnames(entry.hostnames, hostnames);
-    for (const portRow of site.upstreamPorts) {
-      const portHostIp = eligibleUpstreamsByHostId.get(portRow.hostId);
-      if (!portHostIp) {
-        continue;
-      }
+    for (const portRow of matchingPorts) {
+      const portHostIp = eligibleUpstreamsByHostId.get(portRow.hostId)!;
       const endpointKey = `${portHostIp}:${String(portRow.publishedPort)}`;
       if (!entry.upstreams.has(endpointKey)) {
         entry.upstreams.set(endpointKey, {

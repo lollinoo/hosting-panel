@@ -76,6 +76,20 @@ export function assertNodePoolTenantAccess(
   }
 }
 
+export const DEFAULT_FENCING_LEASE_TTL_MS = 45_000;
+
+export function siteFencingWorkloadId(siteId: string): string {
+  return `site:${siteId}`;
+}
+
+export function siteFencingReplicaId(siteId: string, hostId: string): string {
+  return `site:${siteId}:${hostId}`;
+}
+
+export function stackFencingWorkloadId(stackId: string): string {
+  return `stack:${stackId}`;
+}
+
 export async function recordHaAuditEvent(
   db: DatabaseExecutor,
   input: {

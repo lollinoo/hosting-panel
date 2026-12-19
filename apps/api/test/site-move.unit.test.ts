@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   WORDPRESS_SITE_TYPE,
   type BackupsIpcRequest,
+  type FencingLeaseRegisterIpcRequest,
 } from "@hosting-panel/contracts";
 import {
   DEFAULT_CLUSTER_ID,
@@ -45,6 +46,8 @@ import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import { buildApprovedServiceSpec } from "../src/runtime/service-spec.js";
 import type { EdgeRouteReconcilerService } from "../src/edge/edge-route-reconciler.service.js";
+import { DEFAULT_FENCING_LEASE_TTL_MS } from "../src/ha/ha-helpers.js";
+import type { ManagedServicesService } from "../src/ha/managed-services.service.js";
 import { TenantBackupKeysService } from "../src/ha/tenant-backup-keys.service.js";
 import type { NodeRouterService } from "../src/nodes/node-router.service.js";
 import { SiteHaService, type SiteMoveOutboxPayload } from "../src/sites/site-ha.service.js";
@@ -66,12 +69,16 @@ function makeConfig(): ControlPlaneRuntimeConfig {
 interface CallLog {
   stopService: string[];
   restartService: string[];
+  restartSecrets: Array<Readonly<Record<string, string>> | undefined>;
   deployService: string[];
+  deployedSpecs: Parameters<DockerExecutorPort["deployService"]>[0][];
   deleteService: string[];
   purgeSite: string[];
   siteDatabases: string[];
   runSiteJob: SiteJobRequest[];
   backups: BackupsIpcRequest[];
+  registerFencingLease: FencingLeaseRegisterIpcRequest[];
+  releaseFencingLease: string[];
 }
 
 function createRecordingExecutor(
@@ -89,12 +96,16 @@ function createRecordingExecutor(
   const calls: CallLog = {
     stopService: [],
     restartService: [],
+    restartSecrets: [],
     deployService: [],
+    deployedSpecs: [],
     deleteService: [],
     purgeSite: [],
     siteDatabases: [],
     runSiteJob: [],
     backups: [],
+    registerFencingLease: [],
+    releaseFencingLease: [],
   };
 
   const executor = new Proxy<DockerExecutorPort>(sim, {
@@ -109,6 +120,7 @@ function createRecordingExecutor(
       if (prop === "restartService") {
         return async (serviceInstanceId: string, secrets?: Readonly<Record<string, string>>) => {
           calls.restartService.push(serviceInstanceId);
+          calls.restartSecrets.push(secrets);
           await overrides?.onRestartService?.();
           return target.restartService(serviceInstanceId, secrets);
         };
@@ -116,8 +128,21 @@ function createRecordingExecutor(
       if (prop === "deployService") {
         return async (spec: Parameters<DockerExecutorPort["deployService"]>[0]) => {
           calls.deployService.push(spec.serviceInstanceId);
+          calls.deployedSpecs.push(spec);
           await overrides?.onDeployService?.();
           return target.deployService(spec);
+        };
+      }
+      if (prop === "registerFencingLease") {
+        return async (req: FencingLeaseRegisterIpcRequest) => {
+          calls.registerFencingLease.push(req);
+          return target.registerFencingLease!(req);
+        };
+      }
+      if (prop === "releaseFencingLease") {
+        return async (workloadId: string) => {
+          calls.releaseFencingLease.push(workloadId);
+          return target.releaseFencingLease!(workloadId);
         };
       }
       if (prop === "deleteService") {
@@ -471,7 +496,7 @@ describe("SiteHaService & SiteMoveApplier", () => {
     await dbClient.close();
   });
 
-  function makeApplier(): SiteMoveApplier {
+  function makeApplier(managedServices?: ManagedServicesService): SiteMoveApplier {
     const applier = new SiteMoveApplier(
       dbClient,
       sourceSim,
@@ -480,6 +505,7 @@ describe("SiteHaService & SiteMoveApplier", () => {
       tenantBackupKeys,
       sftpMock,
       edgeReconcilerMock,
+      managedServices,
     );
     applier.pollMs = 0;
     return applier;
@@ -824,6 +850,18 @@ describe("SiteHaService & SiteMoveApplier", () => {
   });
 
   it("SiteMoveApplier.apply rolls back cleanly when deployService fails before cutover", async () => {
+    const externalPassword = "rollback-ext-db-canary-DO-NOT-PERSIST";
+    const managedServicesMock = {
+      resolveSiteBoundServiceEnv: vi.fn(async () => ({
+        hasExternalDatabase: true,
+        externalDbHost: "ext-rollback-db.example.test:3306",
+        envSecrets: {
+          WORDPRESS_DB_HOST: "ext-rollback-db.example.test:3306",
+          WORDPRESS_DB_PASSWORD: externalPassword,
+        },
+      })),
+    } as unknown as ManagedServicesService;
+
     const sourceRec = createRecordingExecutor(sourceSim);
     const targetRec = createRecordingExecutor(targetSim, {
       onDeployService: () => {
@@ -856,14 +894,18 @@ describe("SiteHaService & SiteMoveApplier", () => {
       actorId,
     };
 
-    const applier = makeApplier();
+    const applier = makeApplier(managedServicesMock);
     await expect(applier.apply(op, payload)).rejects.toThrow("Target disk full");
 
-    // Partial target cleaned up, source restarted
+    // Partial target cleaned up, source restarted with transient bound external secrets
     expect(targetRec.calls.deleteService).toContain(serviceInstanceId);
     expect(targetRec.calls.purgeSite).toContain(siteId);
     expect(sourceRec.calls.stopService).toEqual([serviceInstanceId]);
     expect(sourceRec.calls.restartService).toEqual([serviceInstanceId]);
+    expect(sourceRec.calls.restartSecrets[0]).toMatchObject({
+      WORDPRESS_DB_HOST: "ext-rollback-db.example.test:3306",
+      WORDPRESS_DB_PASSWORD: externalPassword,
+    });
 
     // Site stays on source host, status restored to ready, fencingEpoch unchanged
     const [siteRow] = await dbClient.db.select().from(sites).where(eq(sites.id, siteId));
@@ -1320,5 +1362,68 @@ describe("SiteHaService & SiteMoveApplier", () => {
 
     const pinned = await haService.getSiteAvailability(siteId);
     expect(pinned.eligibleTargetHosts.map((h) => h.hostId)).toEqual([targetHostId]);
+  });
+
+  it("releases source fencing lease before stop, registers target lease for warm-failover post-cutover, and skips local DB ops for external DB sites", async () => {
+    await dbClient.db.update(sites).set({ haTier: "warm-failover" }).where(eq(sites.id, siteId));
+    const externalPassword = "move-ext-db-canary-DO-NOT-PERSIST";
+    const managedServicesMock = {
+      resolveSiteBoundServiceEnv: vi.fn(async () => ({
+        hasExternalDatabase: true,
+        externalDbHost: "ext-move-db.example.test:3306",
+        envSecrets: {
+          WORDPRESS_DB_HOST: "ext-move-db.example.test:3306",
+          WORDPRESS_DB_PASSWORD: externalPassword,
+        },
+      })),
+    } as unknown as ManagedServicesService;
+
+    const sourceRec = createRecordingExecutor(sourceSim);
+    const targetRec = createRecordingExecutor(targetSim);
+    executorsByHost.set(sourceHostId, sourceRec.executor);
+    executorsByHost.set(targetHostId, targetRec.executor);
+
+    const accepted = await haService.enqueueMoveSite(
+      siteId,
+      { targetHostId, backupTargetId: s3DistinctTargetId },
+      actorId,
+      "idem-wf-external-move",
+    );
+    const op = await transitionOperation(dbClient.db, accepted.operationId, "processing");
+    const payload: SiteMoveOutboxPayload = {
+      siteId,
+      organizationId: orgId,
+      sourceHostId,
+      targetHostId,
+      backupTargetId: s3DistinctTargetId,
+      previousSiteStatus: "ready",
+      previousDesiredStatus: "running",
+      actorId,
+    };
+
+    await makeApplier(managedServicesMock).apply(op, payload);
+
+    // Source fencing lease released (before stop and in cleanup safety net)
+    expect(sourceRec.calls.releaseFencingLease).toContain(`site:${siteId}`);
+    // Target registered fresh fencing lease with bumped epoch and 45s TTL
+    expect(targetRec.calls.registerFencingLease).toHaveLength(1);
+    expect(targetRec.calls.registerFencingLease[0]).toMatchObject({
+      workloadId: `site:${siteId}`,
+      replicaId: `site:${siteId}:${targetHostId}`,
+      fencingEpoch: 2,
+      leaseTtlMs: DEFAULT_FENCING_LEASE_TTL_MS,
+    });
+    // Local DB provision/password/drop skipped for external database sites
+    expect(targetRec.calls.runSiteJob.some((j) => j.kind === "db.provision")).toBe(false);
+    expect(targetRec.calls.runSiteJob.some((j) => j.kind === "wordpress.settle")).toBe(false);
+    expect(sourceRec.calls.runSiteJob.some((j) => j.kind === "db.drop")).toBe(false);
+    expect(sourceRec.calls.siteDatabases).not.toContain(`${siteId}:dropAll`);
+    // External credentials injected transiently into deployService only
+    expect(targetRec.calls.deployedSpecs[0]?.resolvedSecrets?.WORDPRESS_DB_PASSWORD).toBe(externalPassword);
+    const audits = await dbClient.db
+      .select()
+      .from(auditEvents)
+      .where(eq(auditEvents.targetId, siteId));
+    expect(JSON.stringify(audits)).not.toContain(externalPassword);
   });
 });

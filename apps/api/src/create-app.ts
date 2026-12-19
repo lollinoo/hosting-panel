@@ -116,6 +116,14 @@ import {
 import { DriftReconcilerService } from "./runtime/drift-reconciler.service.js";
 import { AdminTerminalService, TERMINAL_SWEEP_INTERVAL_MS } from "./terminal/admin-terminal.service.js";
 import { FirewallService } from "./firewall/firewall.service.js";
+import {
+  DEFAULT_FENCING_LEASE_RENEW_INTERVAL_MS,
+  FencingLeaseReconcilerService,
+} from "./ha/fencing-lease-reconciler.service.js";
+import {
+  DEFAULT_QUORUM_OBSERVER_INTERVAL_MS,
+  QuorumObserverLoopService,
+} from "./ha/quorum-observer-loop.service.js";
 import { OutboxWorkerService } from "./runtime/outbox-worker.service.js";
 import type { ControlPlaneRuntimeConfig } from "./tokens.js";
 
@@ -313,6 +321,8 @@ export interface CreateControlPlaneAppOptions {
   readonly sftpRetryIntervalMs?: number | null;
   readonly backupScheduleIntervalMs?: number | null;
   readonly warmFailoverSyncIntervalMs?: number | null;
+  readonly fencingLeaseIntervalMs?: number | null;
+  readonly quorumObserverIntervalMs?: number | null;
   /** Manual TLS converge tick (also the hourly expiry audit); null turns the loop off. */
   readonly tlsConvergeIntervalMs?: number | null;
   /** The pass of the notifications; null turns the loop off. No environment variable sets it. */
@@ -360,6 +370,8 @@ export interface ControlPlaneAppHandle {
   readonly siteSftp: SiteSftpService;
   readonly backupScheduler: BackupSchedulerService;
   readonly warmFailoverSyncScheduler: WarmFailoverSyncSchedulerService;
+  readonly fencingLeaseReconciler: FencingLeaseReconcilerService;
+  readonly quorumObserverLoop: QuorumObserverLoopService;
   readonly tlsPublish: TlsPublishService;
   readonly acmeBroker: AcmeBrokerService;
   readonly edgeDnsFailover: EdgeDnsFailoverService;
@@ -593,6 +605,30 @@ export async function createControlPlaneApp(
       ? options.warmFailoverSyncIntervalMs
       : shouldListen && runtimeBackend === "linux-systemd"
         ? (parsedEnvWarmFailoverSyncInterval ?? DEFAULT_WARM_FAILOVER_SYNC_TICK_MS)
+        : null;
+
+  const envFencingLeaseIntervalRaw = process.env["HP_FENCING_LEASE_INTERVAL_MS"]?.trim();
+  const parsedEnvFencingLeaseInterval =
+    envFencingLeaseIntervalRaw && /^\d+$/.test(envFencingLeaseIntervalRaw)
+      ? Number.parseInt(envFencingLeaseIntervalRaw, 10)
+      : undefined;
+  const fencingLeaseIntervalMs =
+    options?.fencingLeaseIntervalMs !== undefined
+      ? options.fencingLeaseIntervalMs
+      : shouldListen && runtimeBackend === "linux-systemd"
+        ? (parsedEnvFencingLeaseInterval ?? DEFAULT_FENCING_LEASE_RENEW_INTERVAL_MS)
+        : null;
+
+  const envQuorumObserverIntervalRaw = process.env["HP_QUORUM_OBSERVER_INTERVAL_MS"]?.trim();
+  const parsedEnvQuorumObserverInterval =
+    envQuorumObserverIntervalRaw && /^\d+$/.test(envQuorumObserverIntervalRaw)
+      ? Number.parseInt(envQuorumObserverIntervalRaw, 10)
+      : undefined;
+  const quorumObserverIntervalMs =
+    options?.quorumObserverIntervalMs !== undefined
+      ? options.quorumObserverIntervalMs
+      : shouldListen && runtimeBackend === "linux-systemd"
+        ? (parsedEnvQuorumObserverInterval ?? DEFAULT_QUORUM_OBSERVER_INTERVAL_MS)
         : null;
 
   const envTlsIntervalRaw = process.env["HP_TLS_CONVERGE_INTERVAL_MS"]?.trim();
@@ -892,6 +928,8 @@ export async function createControlPlaneApp(
   const siteSftp = nestApp.get(SiteSftpService);
   const backupScheduler = nestApp.get(BackupSchedulerService);
   const warmFailoverSyncScheduler = nestApp.get(WarmFailoverSyncSchedulerService);
+  const fencingLeaseReconciler = nestApp.get(FencingLeaseReconcilerService);
+  const quorumObserverLoop = nestApp.get(QuorumObserverLoopService);
   const terminal = nestApp.get(AdminTerminalService);
   const tlsPublish = nestApp.get(TlsPublishService);
   const acmeBroker = nestApp.get(AcmeBrokerService);
@@ -998,6 +1036,12 @@ export async function createControlPlaneApp(
   if (warmFailoverSyncIntervalMs !== null && warmFailoverSyncIntervalMs > 0) {
     warmFailoverSyncScheduler.startBackgroundLoop(warmFailoverSyncIntervalMs);
   }
+  if (fencingLeaseIntervalMs !== null && fencingLeaseIntervalMs > 0) {
+    fencingLeaseReconciler.startBackgroundLoop(fencingLeaseIntervalMs);
+  }
+  if (quorumObserverIntervalMs !== null && quorumObserverIntervalMs > 0) {
+    quorumObserverLoop.startBackgroundLoop(quorumObserverIntervalMs);
+  }
   tlsPublish.startBackgroundLoop(tlsConvergeIntervalMs);
   notifications.startBackgroundLoop(notificationsIntervalMs);
   terminal.startBackgroundLoop(options?.terminalSweepIntervalMs !== undefined ? options.terminalSweepIntervalMs : TERMINAL_SWEEP_INTERVAL_MS);
@@ -1025,6 +1069,8 @@ export async function createControlPlaneApp(
     siteSftp,
     backupScheduler,
     warmFailoverSyncScheduler,
+    fencingLeaseReconciler,
+    quorumObserverLoop,
     tlsPublish,
     acmeBroker,
     edgeDnsFailover,
@@ -1044,6 +1090,8 @@ export async function createControlPlaneApp(
       unsubscribeTunnelEvents();
       edgeRouteReconciler.stopBackgroundLoop();
       edgeDnsReconciler.stopBackgroundLoop();
+      await fencingLeaseReconciler.stop();
+      await quorumObserverLoop.stop();
       // Close tunnels first so in-flight remote edge RPCs unblock immediately before awaiting reconciler stops.
       nodeTunnelHub.closeAll();
       await edgeRouteReconciler.stop();

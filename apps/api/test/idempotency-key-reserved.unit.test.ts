@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
+  FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX,
   HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
   RESERVED_IDEMPOTENCY_KEY_PREFIXES,
   WARM_SYNC_IDEMPOTENCY_KEY_PREFIX,
@@ -30,6 +31,7 @@ describe("requireIdempotencyKey: the prefixes the server keeps for its own work 
     expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toEqual([
       "app-backup:",
       "app-prune:",
+      "failover-restore:",
       "host-drain:",
       "panel-backup:",
       "resume:",
@@ -91,6 +93,7 @@ interface BuiltKey {
 
 const KNOWN_CONSTANTS: Readonly<Record<string, string>> = {
   APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
+  FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX,
   HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
   WARM_SYNC_IDEMPOTENCY_KEY_PREFIX,
 };

@@ -23,6 +23,8 @@ import {
   hosts,
   latestSiteOperation,
   listSiteDatabases,
+  listSiteManagedServiceBindings,
+  listSiteReplicas,
   moveSiteToOrganizationTransactional,
   operationSteps,
   operations,
@@ -43,6 +45,8 @@ import { isUnreadableChangeAnswer } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
+import { siteFencingWorkloadId } from "../ha/ha-helpers.js";
+import { ManagedServicesService } from "../ha/managed-services.service.js";
 import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -171,6 +175,7 @@ export class SiteProvisioner {
     @Optional() private readonly resolveSiteType: (value: string | null | undefined) => ApiSiteType | null = findApiSiteType,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
     @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional() @Inject(ManagedServicesService) private readonly managedServices?: ManagedServicesService,
   ) {}
 
   async #resolveExecutor(
@@ -228,28 +233,41 @@ export class SiteProvisioner {
         .where(and(eq(domains.siteId, siteId), eq(domains.isPrimary, true)))
         .limit(1);
       const type = site ? this.resolveSiteType(site.siteType) : null;
-      if (!site || !type || !svc || (type.definition.database && !siteDb) || !primary) {
+      const boundEnv = site
+        ? await this.managedServices?.resolveSiteBoundServiceEnv(site.id)
+        : undefined;
+      const hasExternalDb = boundEnv?.hasExternalDatabase === true;
+      if (!site || !type || !svc || (type.definition.database && !siteDb && !hasExternalDb) || !primary) {
         throw new ControlPlaneError("NOT_FOUND", `Managed site '${siteId}' is incomplete`);
       }
 
       const jobId = (suffix: string) => `job_${op.id.replace(/^op_/, "")}_${suffix}`;
       const dbParams = siteDb ? { dbName: siteDb.dbName, dbUser: siteDb.dbUser } : null;
-      current = dbParams ? "create_database" : "deploy_site";
+      const shouldProvisionLocalDb = dbParams !== null && !hasExternalDb;
+      current = shouldProvisionLocalDb ? "create_database" : "deploy_site";
       const { executor } = await this.#resolveExecutor(siteId, undefined, op.targetHostId);
       const install = type.install;
       const deploy = async () => {
-        const spec = await buildApprovedServiceSpec(db, this.config, {
+        const baseSpec = await buildApprovedServiceSpec(db, this.config, {
           organizationId,
           serviceInstanceId: svc.id,
           ...(op.targetHostId ? { targetHostId: op.targetHostId } : {}),
         });
+        // Merge external service credentials strictly in memory before IPC; never persist or log them.
+        const mergedSecrets =
+          boundEnv && Object.keys(boundEnv.envSecrets).length > 0
+            ? Object.freeze({ ...(baseSpec.resolvedSecrets ?? {}), ...boundEnv.envSecrets })
+            : baseSpec.resolvedSecrets;
+        const spec = mergedSecrets
+          ? Object.freeze({ ...baseSpec, resolvedSecrets: mergedSecrets })
+          : baseSpec;
         // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
         await holdRoutesBeforePublish(db, siteId, spec.hostRoutes ?? []);
         await recordDeployedState(db, executor, spec, await executor.deployService(spec));
         return spec;
       };
 
-      if (dbParams) {
+      if (shouldProvisionLocalDb) {
         await step("create_database", async () => {
           await this.#runJob(
             {
@@ -263,6 +281,14 @@ export class SiteProvisioner {
             executor,
           );
         });
+      } else if (hasExternalDb) {
+        await updateOperationStepTransactional(
+          db,
+          op.id,
+          "create_database",
+          "skipped",
+          "External database configured",
+        ).catch(() => undefined);
       }
 
       await step("deploy_site", async () => {
@@ -286,6 +312,29 @@ export class SiteProvisioner {
             hasAdminSecret: adminSecret !== undefined,
             field: (key) => stringField(payload, key),
           });
+          const externalDbName = hasExternalDb ? boundEnv?.envSecrets["WORDPRESS_DB_NAME"] : undefined;
+          const externalDbUser = hasExternalDb ? boundEnv?.envSecrets["WORDPRESS_DB_USER"] : undefined;
+          const externalDbPassword = hasExternalDb ? boundEnv?.envSecrets["WORDPRESS_DB_PASSWORD"] : undefined;
+          const jobParams: Record<string, string> = {
+            ...job.params,
+            ...(hasExternalDb && boundEnv?.externalDbHost ? { dbHost: boundEnv.externalDbHost } : {}),
+            ...(externalDbName ? { dbName: externalDbName } : {}),
+            ...(externalDbUser ? { dbUser: externalDbUser } : {}),
+          };
+          const secretRefsToResolve = job.secrets
+            ? Object.fromEntries(
+                Object.entries(job.secrets).filter(
+                  ([envName]) => !(externalDbPassword && envName === "HP_DB_PASSWORD"),
+                ),
+              )
+            : undefined;
+          const resolvedJobSecrets: Record<string, string> =
+            secretRefsToResolve && Object.keys(secretRefsToResolve).length > 0
+              ? { ...(await this.#secrets(op, secretRefsToResolve)) }
+              : {};
+          if (externalDbPassword) {
+            resolvedJobSecrets["HP_DB_PASSWORD"] = externalDbPassword;
+          }
           // The suffix is part of the job id the executor has always seen: kept for every type.
           await this.#runJob(
             {
@@ -294,8 +343,8 @@ export class SiteProvisioner {
               siteId,
               organizationId,
               serviceInstanceId: svc.id,
-              params: job.params,
-              ...(job.secrets ? { resolvedSecrets: await this.#secrets(op, job.secrets) } : {}),
+              params: jobParams,
+              ...(Object.keys(resolvedJobSecrets).length > 0 ? { resolvedSecrets: resolvedJobSecrets } : {}),
             },
             executor,
           );
@@ -385,12 +434,24 @@ export class SiteProvisioner {
         : [undefined];
       const clusterId = hostCluster?.clusterId ?? null;
       const siteDbs = await listSiteDatabases(db, { organizationId, siteId });
+      const [bindings, existingReplicas] = await Promise.all([
+        listSiteManagedServiceBindings(db, siteId),
+        listSiteReplicas(db, siteId),
+      ]);
+      const hasExternalDatabase = bindings.some(
+        (binding) =>
+          binding.managedServiceMode === "external" &&
+          (binding.managedServiceKind === "mariadb-ha" || binding.managedServiceKind === "postgres-ha"),
+      );
       const services = await db
         .select()
         .from(serviceInstances)
         .where(and(eq(serviceInstances.siteId, siteId), eq(serviceInstances.organizationId, organizationId)));
 
       await step("drop_database", async () => {
+        if (hasExternalDatabase) {
+          return;
+        }
         for (const [i, siteDb] of siteDbs.entries()) {
           await this.#runJob(
             {
@@ -413,9 +474,34 @@ export class SiteProvisioner {
       });
 
       await step("remove_site", async () => {
+        await executor.releaseFencingLease?.(siteFencingWorkloadId(siteId)).catch(() => undefined);
         await this.sftp.removeSite(op.organizationId, siteId);
         for (const svc of services) await executor.deleteService(svc.id);
         await executor.purgeSite(siteId);
+
+        const primaryHostId = siteHost?.hostId ?? null;
+        const secondaryHostIds = [
+          ...new Set(
+            existingReplicas
+              .map((replica) => replica.hostId)
+              .filter((hostId) => hostId !== primaryHostId),
+          ),
+        ];
+        for (const secondaryHostId of secondaryHostIds) {
+          const peerExecutor = this.nodeRouter
+            ? (
+                await this.nodeRouter
+                  .resolveHostExecutor(secondaryHostId, { requireAvailable: false })
+                  .catch(() => null)
+              )?.executor
+            : null;
+          if (!peerExecutor) continue;
+          await peerExecutor.releaseFencingLease?.(siteFencingWorkloadId(siteId)).catch(() => undefined);
+          for (const svc of services) {
+            await peerExecutor.deleteService(svc.id).catch(() => undefined);
+          }
+          await peerExecutor.purgeSite(siteId).catch(() => undefined);
+        }
       });
 
       // Every executor step is done; the bookkeeping commits with the operation's end.

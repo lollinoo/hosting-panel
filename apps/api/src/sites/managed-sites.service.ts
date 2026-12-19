@@ -74,6 +74,7 @@ import {
   readSiteTemplateSpec,
   serviceInstances,
   SiteHostAllocationError,
+  siteManagedServiceBindings,
   sites,
   SiteLimitReachedError,
   sql,
@@ -1313,7 +1314,33 @@ export class ManagedSitesService {
         await assertSiteLimitAvailable(t, toOrganizationId).catch((err: unknown) => {
           throw siteLimitError(err);
         });
-        await tx.select({ id: sites.id }).from(sites).where(eq(sites.id, siteId)).for("update");
+        const [lockedSite] = await tx
+          .select({ id: sites.id, haTier: sites.haTier })
+          .from(sites)
+          .where(eq(sites.id, siteId))
+          .for("update");
+        if (lockedSite?.haTier === "active-active") {
+          const msg = "Active-active sites must be downgraded to single before changing organization.";
+          throw new ControlPlaneError("RESOURCE_LOCKED", msg, {
+            details: [{ field: "haTier", reason: "active_active_site_cannot_reassign", message: msg }],
+          });
+        }
+        const [bindingCountRow] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(siteManagedServiceBindings)
+          .where(eq(siteManagedServiceBindings.siteId, siteId));
+        if (Number(bindingCountRow?.count ?? 0) > 0) {
+          const msg = "Site has bound managed services and must be unbound before changing organization.";
+          throw new ControlPlaneError("RESOURCE_LOCKED", msg, {
+            details: [
+              {
+                field: "managedServiceBindings",
+                reason: "site_has_managed_service_bindings",
+                message: msg,
+              },
+            ],
+          });
+        }
         await assertSiteMovable(t, { siteId, toOrganizationId }).catch((err: unknown) => {
           throw coverageError(err);
         });

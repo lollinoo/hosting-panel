@@ -129,6 +129,7 @@ import { SiteTemplatesService } from "./site-templates/site-templates.service.js
 import { ManagedSitesService } from "./sites/managed-sites.service.js";
 import { SiteHaService } from "./sites/site-ha.service.js";
 import { SiteMoveApplier } from "./sites/site-move-applier.js";
+import { SiteFailoverRestoreApplier } from "./sites/site-failover-restore-applier.js";
 import { LogReadGate } from "./sites/log-read-gate.js";
 import { SiteDomainsApplier } from "./sites/site-domains-applier.js";
 import { SiteFilesApplier } from "./sites/site-files-applier.js";
@@ -189,6 +190,8 @@ import { EdgeTlsDnsController } from "./controllers/edge-tls-dns.controller.js";
 import { HaWorkloadsController } from "./controllers/ha-workloads.controller.js";
 import { ManagedServicesService } from "./ha/managed-services.service.js";
 import { QuorumFailoverService } from "./ha/quorum-failover.service.js";
+import { FencingLeaseReconcilerService } from "./ha/fencing-lease-reconciler.service.js";
+import { QuorumObserverLoopService } from "./ha/quorum-observer-loop.service.js";
 import { TenantBackupKeysService } from "./ha/tenant-backup-keys.service.js";
 import { WorkloadHaService } from "./ha/workload-ha.service.js";
 import {
@@ -436,6 +439,7 @@ export class AppModule {
         NodePoolsService,
         SiteHaService,
         SiteMoveApplier,
+        SiteFailoverRestoreApplier,
         HostDrainService,
         HostDrainApplier,
         OidcService,
@@ -504,6 +508,8 @@ export class AppModule {
         TenantBackupKeysService,
         WorkloadHaService,
         QuorumFailoverService,
+        FencingLeaseReconcilerService,
+        QuorumObserverLoopService,
         // One per app: site and stack log reads share the panel-wide caps (ADR 0026 limit 27).
         { provide: LogReadGate, useValue: new LogReadGate() },
         {
@@ -582,6 +588,7 @@ export class AppModule {
         NodePoolsService,
         SiteHaService,
         SiteMoveApplier,
+        SiteFailoverRestoreApplier,
         HostDrainService,
         HostDrainApplier,
         OidcService,
@@ -610,6 +617,8 @@ export class AppModule {
         TenantBackupKeysService,
         WorkloadHaService,
         QuorumFailoverService,
+        FencingLeaseReconcilerService,
+        QuorumObserverLoopService,
         LogReadGate,
       ],
     };

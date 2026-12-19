@@ -27,6 +27,10 @@ import {
   EmptyDataEnvelopeSchema,
   ErrorCodeSchema,
   ExecutorHealthResponseSchema,
+  FencingLeaseListIpcResultSchema,
+  FencingLeaseRecordIpcDtoSchema,
+  FencingLeaseReleaseIpcResultSchema,
+  FencingLeaseRenewIpcResultSchema,
   HostAgentHealthResponseSchema,
   HostFirewallStateWireSchema,
   HostJobStateWireSchema,
@@ -52,6 +56,7 @@ import {
   TerminalOpenWireSchema,
   TerminalReadWireSchema,
   TerminalSessionsEnvelopeSchema,
+  WireguardPeersProbeResultSchema,
   WireguardReconcileIpcResultSchema,
   type AppStackComponentActionIpcResult,
   type AppStackComponentIpcRequest,
@@ -94,6 +99,12 @@ import {
   type EdgeRouteUpsertIpcResult,
   type ErrorCode,
   type ExecutorHealthResponse,
+  type FencingLeaseListIpcResult,
+  type FencingLeaseRecordIpcDto,
+  type FencingLeaseRegisterIpcRequest,
+  type FencingLeaseReleaseIpcResult,
+  type FencingLeaseRenewIpcRequest,
+  type FencingLeaseRenewIpcResult,
   type HostAgentHealthResponse,
   type IngressEnsureIpcResult,
   type NodeTunnelComponent,
@@ -105,6 +116,7 @@ import {
   type SiteJobIpcRequest,
   type SitePurgeIpcRequest,
   type SiteRoutesIpcRequest,
+  type WireguardPeersProbeResult,
   type WireguardReconcileIpcRequest,
   type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
@@ -239,6 +251,8 @@ const TERMINAL_CLOSE_TIMEOUT_MS = 20_000;
 const TERMINAL_LIST_TIMEOUT_MS = 10_000;
 const PANEL_RESTART_TIMEOUT_MS = 35_000;
 const PANEL_APPLY_TIMEOUT_MS = 900_000;
+const FENCING_LEASE_TIMEOUT_MS = 10_000;
+const WIREGUARD_PEERS_PROBE_TIMEOUT_MS = 8_000;
 const DEFAULT_HOST_AGENT_TIMEOUT_MS = 20_000;
 const REMOTE_HOST_UNAVAILABLE_MESSAGE =
   "The server hosting this resource is temporarily unavailable. Try again in a moment.";
@@ -356,6 +370,28 @@ function unreadableChangeAnswer(what: string): ExecutorIpcClientError {
   );
 }
 
+function assertValidFencingWorkloadId(workloadId: string): void {
+  let hasControlChar = false;
+  for (let i = 0; i < workloadId.length; i += 1) {
+    const code = workloadId.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      hasControlChar = true;
+      break;
+    }
+  }
+  const trimmed = workloadId.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 256 ||
+    trimmed !== workloadId ||
+    workloadId.includes("/") ||
+    workloadId.includes("\\") ||
+    hasControlChar
+  ) {
+    throw new ControlPlaneError("VALIDATION_ERROR", "Invalid fencing workloadId.");
+  }
+}
+
 export class TunnelDockerExecutorAdapter
   implements
     DockerExecutorPort,
@@ -415,6 +451,55 @@ export class TunnelDockerExecutorAdapter
       readOnly: true,
     });
     return z.object({ data: EdgeRouteListIpcResultSchema }).parse(json).data;
+  }
+
+  public async registerFencingLease(
+    req: FencingLeaseRegisterIpcRequest,
+  ): Promise<FencingLeaseRecordIpcDto> {
+    const json = await this.#sendSignedJsonRequest(
+      "POST",
+      "/v1/fencing/leases",
+      req,
+      FENCING_LEASE_TIMEOUT_MS,
+    );
+    return z.object({ data: FencingLeaseRecordIpcDtoSchema }).parse(json).data;
+  }
+
+  public async renewFencingLease(
+    req: FencingLeaseRenewIpcRequest,
+  ): Promise<FencingLeaseRenewIpcResult> {
+    assertValidFencingWorkloadId(req.workloadId);
+    const json = await this.#sendSignedJsonRequest(
+      "POST",
+      `/v1/fencing/leases/${encodeURIComponent(req.workloadId)}/renew`,
+      req,
+      FENCING_LEASE_TIMEOUT_MS,
+    );
+    return z.object({ data: FencingLeaseRenewIpcResultSchema }).parse(json).data;
+  }
+
+  public async releaseFencingLease(
+    workloadId: string,
+  ): Promise<FencingLeaseReleaseIpcResult> {
+    assertValidFencingWorkloadId(workloadId);
+    const json = await this.#sendSignedJsonRequest(
+      "DELETE",
+      `/v1/fencing/leases/${encodeURIComponent(workloadId)}`,
+      undefined,
+      FENCING_LEASE_TIMEOUT_MS,
+    );
+    return z.object({ data: FencingLeaseReleaseIpcResultSchema }).parse(json).data;
+  }
+
+  public async listFencingLeases(): Promise<FencingLeaseListIpcResult> {
+    const json = await this.#sendSignedJsonRequest(
+      "GET",
+      "/v1/fencing/leases",
+      undefined,
+      FENCING_LEASE_TIMEOUT_MS,
+      { readOnly: true },
+    );
+    return z.object({ data: FencingLeaseListIpcResultSchema }).parse(json).data;
   }
 
   public async deployService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
@@ -1319,6 +1404,13 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
     return this.#call(SharedReadinessReportWireSchema, "GET", "/v1/shared-readiness");
   }
 
+  public async probeWireguardPeers(): Promise<WireguardPeersProbeResult> {
+    return this.#call(WireguardPeersProbeResultSchema, "GET", "/v1/wireguard/peers", undefined, {
+      timeoutMs: WIREGUARD_PEERS_PROBE_TIMEOUT_MS,
+      readOnly: true,
+    });
+  }
+
   public async reconcileWireguardMesh(
     request: WireguardReconcileIpcRequest,
   ): Promise<WireguardReconcileIpcResult> {
@@ -1346,8 +1438,9 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
     method: "GET" | "POST",
     pathWithQuery: string,
     body?: unknown,
+    options?: { readonly timeoutMs?: number; readonly readOnly?: boolean },
   ): Promise<T> {
-    const { statusCode, bodyText } = await this.#requestJson(method, pathWithQuery, body);
+    const { statusCode, bodyText } = await this.#requestJson(method, pathWithQuery, body, options);
     if (statusCode !== 200) {
       this.#parseOrThrowError(statusCode, bodyText);
     }
@@ -1358,6 +1451,7 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
     method: "GET" | "POST",
     pathWithQuery: string,
     bodyObject?: unknown,
+    options?: { readonly timeoutMs?: number; readonly readOnly?: boolean },
   ): Promise<{ readonly statusCode: number; readonly bodyText: string }> {
     try {
       const reply = await this.hub.invokeRpc({
@@ -1366,7 +1460,8 @@ export class TunnelHostAgentAdapter implements HostAgentPort {
         method,
         pathWithQuery,
         body: bodyObject,
-        timeoutMs: DEFAULT_HOST_AGENT_TIMEOUT_MS,
+        timeoutMs: options?.timeoutMs ?? DEFAULT_HOST_AGENT_TIMEOUT_MS,
+        ...(options?.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
       });
       return {
         statusCode: reply.statusCode,
