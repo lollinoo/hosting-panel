@@ -1427,11 +1427,26 @@ export const mailRelaySettings = pgTable("mail_relay_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** The panel's name and accent (ADR-0047): at most one row, id 1. No row means the defaults. */
+/** The panel's branding configuration (ADR-0047, FEAT-80): at most one row, id 1. No row means the defaults. */
 export const panelBranding = pgTable("panel_branding", {
   id: smallint("id").primaryKey().default(1),
   name: text("name").notNull().default("Hosting Panel"),
   accent: text("accent").notNull().default("blue"),
+  hideNameWithLogo: boolean("hide_name_with_logo").notNull().default(false),
+  settings: jsonb("settings").$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+});
+
+/** Validated raster branding assets (light/dark logos and favicon) stored in PostgreSQL for HA and pg_dump backup coverage. */
+export const panelBrandingAssets = pgTable("panel_branding_assets", {
+  slot: text("slot").primaryKey(),
+  mimeType: text("mime_type").notNull(),
+  sha256: text("sha256").notNull(),
+  byteSize: integer("byte_size").notNull(),
+  width: integer("width").notNull(),
+  height: integer("height").notNull(),
+  dataBase64: text("data_base64").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
 });
