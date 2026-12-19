@@ -69,6 +69,10 @@ import { NotificationDispatchService } from "./notifications/notification-dispat
 import type { OutboundHttpPort } from "./notifications/outbound-http.js";
 import { DnsProviderService } from "./certificates/dns-provider.service.js";
 import { BackupSchedulerService } from "./backups/backup-scheduler.service.js";
+import {
+  DEFAULT_WARM_FAILOVER_SYNC_TICK_MS,
+  WarmFailoverSyncSchedulerService,
+} from "./backups/warm-failover-sync-scheduler.service.js";
 import { TlsPublishService } from "./certificates/tls-publish.service.js";
 import { SiteBackupsApplier } from "./backups/site-backups-applier.js";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
@@ -308,6 +312,7 @@ export interface CreateControlPlaneAppOptions {
   readonly mailRelayRetryIntervalMs?: number | null;
   readonly sftpRetryIntervalMs?: number | null;
   readonly backupScheduleIntervalMs?: number | null;
+  readonly warmFailoverSyncIntervalMs?: number | null;
   /** Manual TLS converge tick (also the hourly expiry audit); null turns the loop off. */
   readonly tlsConvergeIntervalMs?: number | null;
   /** The pass of the notifications; null turns the loop off. No environment variable sets it. */
@@ -354,6 +359,7 @@ export interface ControlPlaneAppHandle {
   readonly dnsProvider: DnsProviderService;
   readonly siteSftp: SiteSftpService;
   readonly backupScheduler: BackupSchedulerService;
+  readonly warmFailoverSyncScheduler: WarmFailoverSyncSchedulerService;
   readonly tlsPublish: TlsPublishService;
   readonly acmeBroker: AcmeBrokerService;
   readonly edgeDnsFailover: EdgeDnsFailoverService;
@@ -575,6 +581,18 @@ export async function createControlPlaneApp(
         ? (envBackupScheduleRaw && /^\d+$/.test(envBackupScheduleRaw)
             ? Number.parseInt(envBackupScheduleRaw, 10)
             : 5_000)
+        : null;
+
+  const envWarmFailoverSyncRaw = process.env["HP_WARM_FAILOVER_SYNC_INTERVAL_MS"]?.trim();
+  const parsedEnvWarmFailoverSyncInterval =
+    envWarmFailoverSyncRaw && /^\d+$/.test(envWarmFailoverSyncRaw)
+      ? Number.parseInt(envWarmFailoverSyncRaw, 10)
+      : undefined;
+  const warmFailoverSyncIntervalMs =
+    options?.warmFailoverSyncIntervalMs !== undefined
+      ? options.warmFailoverSyncIntervalMs
+      : shouldListen && runtimeBackend === "linux-systemd"
+        ? (parsedEnvWarmFailoverSyncInterval ?? DEFAULT_WARM_FAILOVER_SYNC_TICK_MS)
         : null;
 
   const envTlsIntervalRaw = process.env["HP_TLS_CONVERGE_INTERVAL_MS"]?.trim();
@@ -873,6 +891,7 @@ export async function createControlPlaneApp(
   const dnsProvider = nestApp.get(DnsProviderService);
   const siteSftp = nestApp.get(SiteSftpService);
   const backupScheduler = nestApp.get(BackupSchedulerService);
+  const warmFailoverSyncScheduler = nestApp.get(WarmFailoverSyncSchedulerService);
   const terminal = nestApp.get(AdminTerminalService);
   const tlsPublish = nestApp.get(TlsPublishService);
   const acmeBroker = nestApp.get(AcmeBrokerService);
@@ -976,6 +995,9 @@ export async function createControlPlaneApp(
   if (runtimeBackend !== "disabled") void firewall.syncAtStart();
   siteSftp.startBackgroundLoop();
   backupScheduler.startBackgroundLoop(backupScheduleIntervalMs);
+  if (warmFailoverSyncIntervalMs !== null && warmFailoverSyncIntervalMs > 0) {
+    warmFailoverSyncScheduler.startBackgroundLoop(warmFailoverSyncIntervalMs);
+  }
   tlsPublish.startBackgroundLoop(tlsConvergeIntervalMs);
   notifications.startBackgroundLoop(notificationsIntervalMs);
   terminal.startBackgroundLoop(options?.terminalSweepIntervalMs !== undefined ? options.terminalSweepIntervalMs : TERMINAL_SWEEP_INTERVAL_MS);
@@ -1002,6 +1024,7 @@ export async function createControlPlaneApp(
     dnsProvider,
     siteSftp,
     backupScheduler,
+    warmFailoverSyncScheduler,
     tlsPublish,
     acmeBroker,
     edgeDnsFailover,
@@ -1029,6 +1052,7 @@ export async function createControlPlaneApp(
       await terminal.stop();
       await notifications.stop();
       await firewall.stop();
+      await warmFailoverSyncScheduler.stop();
       await backupScheduler.stop();
       await tlsPublish.stop();
       await outboxWorker.stop();

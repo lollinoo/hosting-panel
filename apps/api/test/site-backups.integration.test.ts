@@ -590,6 +590,7 @@ describe("site backups API and outbox execution", () => {
       "site.backups.restore",
       "site.backups.download",
       "panel.backups.create",
+      "site.move",
     ]);
 
     const [siteRow] = await dbClient.db.select().from(sites).where(eq(sites.id, siteA1Id)).limit(1);

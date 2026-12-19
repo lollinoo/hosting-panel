@@ -5,6 +5,7 @@ import {
   and,
   anyUsableTarget,
   appendAuditEvent,
+  asc,
   countNightlyRunResults,
   desc,
   enqueueOperationTransactional,
@@ -16,11 +17,14 @@ import {
   isNotNull,
   listOrphanSiteIdsWithBackupsBefore,
   lockNightlyRunState,
+  lt,
+  not,
   operations,
   organizations,
   platformInstallations,
   resolvePanelTargets,
   siteBackups,
+  sites,
   sql,
   startNightlyRun,
   type DatabaseClient,
@@ -40,6 +44,7 @@ import {
   DATABASE_CLIENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { WARM_SYNC_RETENTION_MS } from "./backup-retention.js";
 import { PANEL_BACKUP_STEPS } from "./panel-backup-applier.js";
 import { BACKUP_LEASE_MS } from "./site-backups-applier.js";
 import { SITE_BACKUP_PRUNE_STEPS, SiteBackupsService } from "./site-backups.service.js";
@@ -226,11 +231,17 @@ export class BackupSchedulerService {
         }
 
         const cutoff = new Date(now.getTime() - runState.retentionDays * MS_PER_DAY);
+        const warmCutoff = new Date(now.getTime() - WARM_SYNC_RETENTION_MS);
         const orphanSiteIds = await listOrphanSiteIdsWithBackupsBefore(tx, cutoff);
+        const warmSyncOrphanSiteIds = await listOrphanSiteIdsWithWarmSyncBackups(tx);
+        const expiredWarmSyncLiveSiteIds = await listLiveSiteIdsWithExpiredWarmSync(tx, warmCutoff);
+        const siteIdsToPrune = [
+          ...new Set([...orphanSiteIds, ...warmSyncOrphanSiteIds, ...expiredWarmSyncLiveSiteIds]),
+        ].sort();
         let pruned = 0;
-        if (orphanSiteIds.length > 0) {
+        if (siteIdsToPrune.length > 0) {
           await ensurePlatformOpsOrg(tx);
-          for (const orphanSiteId of orphanSiteIds) {
+          for (const siteIdToPrune of siteIdsToPrune) {
             try {
               await tx.transaction(async (sp) => {
                 const [lastHostOp] = await sp
@@ -238,7 +249,7 @@ export class BackupSchedulerService {
                   .from(operations)
                   .where(
                     and(
-                      eq(operations.resourceId, orphanSiteId),
+                      eq(operations.resourceId, siteIdToPrune),
                       isNotNull(operations.targetHostId),
                     ),
                   )
@@ -249,12 +260,12 @@ export class BackupSchedulerService {
                   organizationId: PLATFORM_OPS_ORG_ID,
                   kind: "site.backups.prune",
                   resourceType: "site",
-                  resourceId: orphanSiteId,
+                  resourceId: siteIdToPrune,
                   ...(lastTargetHostId ? { targetHostId: lastTargetHostId } : {}),
-                  lockKey: `site:${orphanSiteId}`,
+                  lockKey: `site:${siteIdToPrune}`,
                   leaseDurationMs: BACKUP_LEASE_MS,
                   steps: SITE_BACKUP_PRUNE_STEPS,
-                  outboxPayload: { siteId: orphanSiteId },
+                  outboxPayload: { siteId: siteIdToPrune },
                 });
               });
               pruned += 1;
@@ -383,6 +394,57 @@ export class BackupSchedulerService {
       throw err;
     }
   }
+}
+
+/**
+ * Lists distinct deleted site IDs that still have any non-running warm_sync backup row,
+ * so warm_sync cleanup does not wait for the standard nightly retentionDays window.
+ */
+async function listOrphanSiteIdsWithWarmSyncBackups(tx: DatabaseExecutor): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ siteId: siteBackups.siteId })
+    .from(siteBackups)
+    .where(
+      and(
+        eq(siteBackups.kind, "warm_sync"),
+        not(eq(siteBackups.status, "running")),
+        sql`not exists (select 1 from ${sites} where ${sites.id} = ${siteBackups.siteId})`,
+      ),
+    )
+    .orderBy(asc(siteBackups.siteId));
+  return rows.map((row) => row.siteId);
+}
+
+/**
+ * Lists distinct live site IDs that have at least one non-running warm_sync backup older than
+ * warmCutoff that is not that site's newest succeeded warm_sync row (matching selectExpired).
+ */
+async function listLiveSiteIdsWithExpiredWarmSync(
+  tx: DatabaseExecutor,
+  warmCutoff: Date,
+): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ siteId: siteBackups.siteId })
+    .from(siteBackups)
+    .innerJoin(sites, eq(sites.id, siteBackups.siteId))
+    .where(
+      and(
+        eq(siteBackups.kind, "warm_sync"),
+        not(eq(siteBackups.status, "running")),
+        lt(siteBackups.startedAt, warmCutoff),
+        sql`${siteBackups.id} IS DISTINCT FROM (
+          SELECT sb_latest.id
+          FROM site_backups AS sb_latest
+          WHERE sb_latest.site_id = ${siteBackups.siteId}
+            AND sb_latest.kind = 'warm_sync'
+            AND sb_latest.status = 'succeeded'
+          ORDER BY sb_latest.started_at DESC, sb_latest.id DESC
+          LIMIT 1
+        )`,
+      ),
+    )
+    .orderBy(asc(siteBackups.siteId));
+  return rows.map((row) => row.siteId);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Put, Req } from "@nestjs/common";
 import {
   AddSiteDomainInputSchema,
   AdminCreateSiteInputSchema,
@@ -10,7 +10,9 @@ import {
   SiteActionInputSchema,
   type AdminSiteDto,
   type AdminSitesListDto,
+  type SiteAvailabilityDto,
   type SiteDomainsDto,
+  type SiteMoveAcceptedDto,
 } from "@hosting-panel/contracts";
 import { appendAuditEvent, type DatabaseExecutor } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
@@ -26,6 +28,7 @@ import {
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { ManagedSitesService, type ManagedSiteAccepted } from "../sites/managed-sites.service.js";
 import { SiteDomainsService, type DomainAudit } from "../sites/site-domains.service.js";
+import { SiteHaService } from "../sites/site-ha.service.js";
 
 type AuditEvent = { readonly action: string; readonly targetType: string; readonly targetId: string; readonly details: Record<string, unknown> };
 
@@ -38,6 +41,7 @@ export class AdminSitesController {
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Inject(SiteDomainsService) private readonly domainsService: SiteDomainsService,
+    @Inject(SiteHaService) private readonly siteHa: SiteHaService,
   ) {}
 
   @Get()
@@ -53,6 +57,39 @@ export class AdminSitesController {
   ): Promise<{ data: AdminSiteDto }> {
     await requireServerAdmin(this.authz, req, siteId, "site");
     return { data: await this.sitesService.getAdminSite(siteId) };
+  }
+
+  @Get(":siteId/availability")
+  public async getAvailability(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+  ): Promise<{ data: SiteAvailabilityDto }> {
+    await requireServerAdmin(this.authz, req, siteId, "site");
+    return { data: await this.siteHa.getSiteAvailability(siteId) };
+  }
+
+  @Put(":siteId/availability")
+  public async configureAvailability(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+    @Body() body: unknown,
+  ): Promise<{ data: SiteAvailabilityDto }> {
+    const auth = await requireServerAdmin(this.authz, req, siteId, "site");
+    return { data: await this.siteHa.configureSiteAvailability(siteId, body, auth.user.id) };
+  }
+
+  @Post(":siteId/move")
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async moveSite(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+    @Body() body: unknown,
+  ): Promise<{ data: SiteMoveAcceptedDto }> {
+    const auth = await requireServerAdmin(this.authz, req, siteId, "site");
+    const idempotencyKey = requireIdempotencyKey(headersOf(req));
+    const accepted = await this.siteHa.enqueueMoveSite(siteId, body, auth.user.id, idempotencyKey);
+    this.outboxWorker.triggerAsync();
+    return { data: accepted };
   }
 
   @Post()

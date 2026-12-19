@@ -1,7 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX, RESERVED_IDEMPOTENCY_KEY_PREFIXES } from "@hosting-panel/contracts";
+import {
+  APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
+  HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
+  RESERVED_IDEMPOTENCY_KEY_PREFIXES,
+  WARM_SYNC_IDEMPOTENCY_KEY_PREFIX,
+} from "@hosting-panel/contracts";
 import { describe, expect, it } from "vitest";
 import { ControlPlaneError, requireIdempotencyKey, resolveOptionalIdempotencyKey } from "../src/common/control-plane.error.js";
 
@@ -22,7 +27,14 @@ function refusal(headers: Record<string, string | string[] | undefined>): Contro
 
 describe("requireIdempotencyKey: the prefixes the server keeps for its own work (#354)", () => {
   it("each reserved prefix is refused as INVALID_IDEMPOTENCY_KEY on the header, and names the prefix", () => {
-    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toEqual(["app-backup:", "app-prune:", "panel-backup:", "resume:"]);
+    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toEqual([
+      "app-backup:",
+      "app-prune:",
+      "host-drain:",
+      "panel-backup:",
+      "resume:",
+      "warm-sync:",
+    ]);
     for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES) {
       for (const key of [prefix, `${prefix}2099-01-01`, `${prefix}sstack_0123456789abcdef01234567:2099-01-01`]) {
         const err = refusal(keyOf(key));
@@ -77,11 +89,16 @@ interface BuiltKey {
   readonly constant: string | null;
 }
 
-const KNOWN_CONSTANTS: Readonly<Record<string, string>> = { APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX };
+const KNOWN_CONSTANTS: Readonly<Record<string, string>> = {
+  APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
+  HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
+  WARM_SYNC_IDEMPOTENCY_KEY_PREFIX,
+};
 
 const SHAPES: readonly RegExp[] = [
   /\bidempotencyKey:\s*`([^`]*)`/g,
   /\bconst key = `([^`]*)`/g,
+  /\bconst \w*IdempotencyKey\s*=\s*`([^`]*)`/g,
   /\benqueueAppStackPrune\([^,()]+,[^,()]+,\s*`([^`]*)`/g,
   /\bfunction \w*(?:Idempotency|Backup|Resume|Prune)\w*Key\w*\([^)]*\)\s*:\s*string\s*\{\s*return `([^`]*)`/g,
 ];
@@ -126,7 +143,7 @@ describe("the keys the server builds for its own work are reserved (#354)", () =
     for (const key of guessable) {
       expect(reservedOf(key.prefix), `${key.where} builds a key '${key.prefix}...' that a request may take: reserve its prefix`).toBeDefined();
     }
-    // None of the four is dead: each one is what a builder starts with.
+    // None of the prefixes is dead: each one is what a builder starts with.
     expect([...new Set(guessable.map((key) => reservedOf(key.prefix)))].sort()).toEqual([...RESERVED_IDEMPOTENCY_KEY_PREFIXES].sort());
     // The keys with a random part, so the scan is known to have read the observer and the domains service.
     expect(keys.filter((key) => key.random).map((key) => key.constant).sort()).toEqual(["APP_STACK_ADDRESS_KEY_PREFIX", "APP_STACK_ROUTES_KEY_PREFIX"]);
@@ -138,13 +155,14 @@ describe("the keys the server builds for its own work are reserved (#354)", () =
       "const key = `third:${id}:${day}`;",
       "await enqueueAppStackPrune(tx, stackId, `fourth:${stackId}`);",
       "export function appStackResumeKey(id: string): string {\n  return `fifth:${id}`;\n}",
+      "const customIdempotencyKey = `sixth:${id}`;",
       "const r = { idempotencyKey: `${SOME_PREFIX}${randomUUID()}` };",
       "const lock = lockKeyOf(`stack:${id}`);",
     ].join("\n");
 
     const keys = builtKeys("x.ts", source);
 
-    expect(keys.filter((key) => !key.random).map((key) => key.prefix).sort()).toEqual(["fifth:", "fourth:", "other:", "third:"]);
+    expect(keys.filter((key) => !key.random).map((key) => key.prefix).sort()).toEqual(["fifth:", "fourth:", "other:", "sixth:", "third:"]);
     expect(keys.filter((key) => key.random).map((key) => key.constant)).toEqual(["SOME_PREFIX"]);
     for (const key of keys.filter((k) => !k.random)) expect(reservedOf(key.prefix)).toBeUndefined();
   });

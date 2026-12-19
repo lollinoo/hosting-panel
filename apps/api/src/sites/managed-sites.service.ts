@@ -1134,6 +1134,9 @@ export class ManagedSitesService {
             faultDomainName: hostInfo.faultDomainName,
           }
         : {}),
+      haTier: site.haTier,
+      warmFailoverIntervalMinutes: site.warmFailoverIntervalMinutes,
+      lastWarmSyncAt: site.lastWarmSyncAt ? site.lastWarmSyncAt.toISOString() : null,
       createdAt: site.createdAt.toISOString(),
       updatedAt: site.updatedAt.toISOString(),
     };
@@ -1205,6 +1208,9 @@ export class ManagedSitesService {
                 faultDomainName: hostInfo.faultDomainName,
               }
             : {}),
+          haTier: site.haTier,
+          warmFailoverIntervalMinutes: site.warmFailoverIntervalMinutes,
+          lastWarmSyncAt: site.lastWarmSyncAt ? site.lastWarmSyncAt.toISOString() : null,
           createdAt: site.createdAt.toISOString(),
           updatedAt: site.updatedAt.toISOString(),
         };

@@ -25,6 +25,7 @@ import {
   type DeleteHostResultDto,
   type HostAllocationDto,
   type HostDaemonHeartbeatDto,
+  type HostDrainAcceptedDto,
   type HostDto,
   type HostTelemetryDto,
   type OperationDto,
@@ -70,6 +71,7 @@ import {
   resolveRequestId,
 } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
+import { HostDrainService } from "../nodes/host-drain.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   NodesService,
@@ -124,10 +126,18 @@ function mapAllocationToDto(alloc: typeof hostAllocations.$inferSelect): HostAll
   };
 }
 
-const STEP_KEY_ORDER: Readonly<Record<string, number>> = {
+export const STEP_KEY_ORDER: Readonly<Record<string, number>> = {
   validate_spec: 0,
   dispatch_ipc: 1,
   reconcile_state: 2,
+  freeze_and_snapshot: 1,
+  restore_target: 2,
+  start_target: 3,
+  switch_routing: 4,
+  cleanup_source: 5,
+  exclude_from_routing: 1,
+  evacuate_sites: 2,
+  finalize_drain: 3,
 };
 
 function sortOperationSteps(
@@ -189,6 +199,7 @@ export class HostsController {
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
     @Optional() @Inject(NodesService) private readonly nodesService?: NodesService,
+    @Optional() @Inject(HostDrainService) private readonly hostDrainService?: HostDrainService,
   ) {}
 
   @Get("hosts")
@@ -525,6 +536,58 @@ export class HostsController {
     });
 
     return { data: result };
+  }
+
+  @Post("hosts/:hostId/drain")
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async drainHost(
+    @Req() req: FastifyRequest,
+    @Param("hostId") hostId: string,
+    @Body() body: unknown,
+  ): Promise<{ data: HostDrainAcceptedDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.maintenance.execute",
+      "host",
+      hostId,
+    );
+    if (!this.hostDrainService) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "Host drain service is not available.");
+    }
+    const idempotencyKey = requireIdempotencyKey(
+      req.headers as Record<string, string | string[] | undefined>,
+    );
+    const accepted = await this.hostDrainService.enqueueDrain(
+      hostId,
+      body,
+      auth.user.id,
+      idempotencyKey,
+    );
+    this.outboxWorker.triggerAsync();
+    return { data: accepted };
+  }
+
+  @Post("hosts/:hostId/resume")
+  @HttpCode(HttpStatus.OK)
+  public async resumeHost(
+    @Req() req: FastifyRequest,
+    @Param("hostId") hostId: string,
+    @Body() body: unknown,
+  ): Promise<{ data: HostDto }> {
+    const auth = await this.authzService.authenticateRequest(req);
+    await this.authzService.requirePlatformPermission(
+      auth,
+      req,
+      "host.maintenance.execute",
+      "host",
+      hostId,
+    );
+    if (!this.hostDrainService) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "Host drain service is not available.");
+    }
+    return { data: await this.hostDrainService.resumeHost(hostId, body, auth.user.id) };
   }
 
   @Post("hosts/:hostId/maintenance")

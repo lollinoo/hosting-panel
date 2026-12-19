@@ -68,6 +68,8 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
+import { HostDrainApplier } from "../nodes/host-drain-applier.js";
+import type { HostDrainOutboxPayload } from "../nodes/host-drain.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import {
@@ -86,6 +88,8 @@ import { SITE_FILES_INTERRUPTED, SiteFilesApplier } from "../sites/site-files-ap
 import { SITE_BACKUPS_INTERRUPTED, SiteBackupsApplier } from "../backups/site-backups-applier.js";
 import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-wordpress-applier.js";
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
+import { SiteMoveApplier } from "../sites/site-move-applier.js";
+import type { SiteMoveOutboxPayload } from "../sites/site-ha.service.js";
 import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
 import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
@@ -116,7 +120,8 @@ const FILE_ARCHIVE_OPERATION_KINDS: readonly OperationKind[] = [
 ];
 // The import runs in the WordPress lane: its copy step is the update's own.
 const WORDPRESS_LANE_KINDS = [...WORDPRESS_OPERATION_KINDS, WORDPRESS_IMPORT_KIND] as const satisfies readonly OperationKind[];
-const HOST_LANE_KINDS = [HOST_JOB_KIND, PANEL_CONTAINER_APPLY_KIND] as const satisfies readonly OperationKind[];
+// Include host.drain in #hostLane so it runs concurrently with its child site.move ops in #backupLane without deadlocking.
+const HOST_LANE_KINDS = [HOST_JOB_KIND, PANEL_CONTAINER_APPLY_KIND, "host.drain"] as const satisfies readonly OperationKind[];
 const STACK_LANE_KINDS: readonly OperationKind[] = APP_STACK_OPERATION_KINDS;
 // An application's backup or restore can run for hours: in the stack lane it would hold up every other application.
 // The preparation of a backup's tar archive (#61) reads a whole repository snapshot: it runs here, not in the stack lane.
@@ -136,6 +141,7 @@ export const BACKUP_OPERATION_KINDS = [
   "site.backups.restore",
   "site.backups.download",
   "panel.backups.create",
+  "site.move",
 ] as const satisfies readonly OperationKind[];
 
 interface OutboxLaneState {
@@ -305,6 +311,8 @@ export class OutboxWorkerService {
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
     @Optional() @Inject(TenantBackupKeysService) private readonly tenantBackupKeys?: TenantBackupKeysService,
     @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional() @Inject(SiteMoveApplier) private readonly siteMoveApplier?: SiteMoveApplier,
+    @Optional() @Inject(HostDrainApplier) private readonly hostDrainApplier?: HostDrainApplier,
   ) {
     this.#backupsApplier =
       siteBackupsApplier ??
@@ -624,6 +632,21 @@ export class OutboxWorkerService {
         await this.siteTlsApplier.apply(op, payload);
       } else if (op.kind === "site.files.archive" || op.kind === "site.files.extract") {
         await this.siteFilesApplier.apply(op, payload);
+      } else if (op.kind === "site.move") {
+        if (!this.siteMoveApplier) {
+          throw new ControlPlaneError("NOT_SUPPORTED", "Site move execution is not available");
+        }
+        await this.siteMoveApplier.apply(op, payload as unknown as SiteMoveOutboxPayload);
+      } else if (op.kind === "host.drain") {
+        if (!this.hostDrainApplier) {
+          throw new ControlPlaneError("NOT_SUPPORTED", "Host drain execution is not available");
+        }
+        await this.hostDrainApplier.apply(
+          op,
+          payload as unknown as HostDrainOutboxPayload,
+          () => this.triggerAsync(),
+          this.#stopping.signal,
+        );
       } else if ((BACKUP_OPERATION_KINDS as readonly string[]).includes(op.kind)) {
         await this.#backupsApplier.apply(op);
       } else if (op.kind === WORDPRESS_IMPORT_KIND) {
@@ -711,8 +734,36 @@ export class OutboxWorkerService {
         op.kind === "service.deploy" && !explicitAmbiguous && latestOp && !isTerminalOperationStatus(latestOp.status)
           ? await this.#deployToTakeBack(op, payload)
           : null;
+      const moveFailedBeforeCutover =
+        op.kind === "site.move" &&
+        !explicitAmbiguous &&
+        typeof payload["sourceHostId"] === "string" &&
+        payload["sourceHostId"].length > 0;
       const undoRequest = async (tx: typeof db): Promise<void> => {
         if (takeBack) await takeBackDeploy(tx, op.resourceId, takeBack);
+        if (moveFailedBeforeCutover) {
+          const sourceHostId = payload["sourceHostId"] as string;
+          const restoreStatus =
+            payload["previousSiteStatus"] === "degraded" || payload["previousSiteStatus"] === "stopped"
+              ? payload["previousSiteStatus"]
+              : "ready";
+          await tx
+            .update(sites)
+            .set({ status: restoreStatus, updatedAt: new Date() })
+            .where(
+              and(
+                eq(sites.id, op.resourceId),
+                eq(sites.status, "maintenance"),
+                inArray(
+                  sites.hostAllocationId,
+                  tx
+                    .select({ id: hostAllocations.id })
+                    .from(hostAllocations)
+                    .where(eq(hostAllocations.hostId, sourceHostId)),
+                ),
+              ),
+            );
+        }
         if (!stopNotDone) return;
         await tx
           .update(serviceInstances)
@@ -1321,6 +1372,43 @@ export class OutboxWorkerService {
           // A check changes nothing on the site: fail it and let the customer ask again.
           await this.#convergeUnknownToFailed(op, SITE_WORDPRESS_INTERRUPTED);
           convergedFailed += 1;
+        } else if (op.kind === "site.move" || op.kind === "host.drain") {
+          const outboxPayload = await this.#readOperationOutboxPayload(op.id);
+          const recovered: { result: "succeeded" | "failed" | null } = { result: null };
+          const finish = recoveryFinish(op.id, async (tx) => {
+            recovered.result = await this.#finishRecoveredOperation(tx, op);
+          });
+          const outcome = await runWithRecoveryFinish(finish, async () => {
+            if (op.kind === "site.move") {
+              if (!this.siteMoveApplier) {
+                throw new ControlPlaneError("NOT_SUPPORTED", "Site move recovery is not available");
+              }
+              return this.siteMoveApplier.recover(
+                op,
+                outboxPayload as unknown as SiteMoveOutboxPayload | undefined,
+                this.recoveryReads,
+              );
+            }
+            if (!this.hostDrainApplier) {
+              throw new ControlPlaneError("NOT_SUPPORTED", "Host drain recovery is not available");
+            }
+            return this.hostDrainApplier.recover(
+              op,
+              outboxPayload as unknown as HostDrainOutboxPayload | undefined,
+              this.recoveryReads,
+            );
+          });
+          // Leave pending and unconfirmed moves/drains in `unknown` (with lock held) for later recovery or break-glass unlock.
+          if (outcome === "pending" || outcome === "unconfirmed") {
+            continue;
+          }
+          this.recoveryReads.forget(op.id);
+          if (!finish.ran) recovered.result = await this.#finishRecoveredOperation(db, op);
+          if (recovered.result === "succeeded") {
+            convergedSucceeded += 1;
+          } else {
+            convergedFailed += 1;
+          }
         } else if (
           (BACKUP_OPERATION_KINDS as readonly string[]).includes(op.kind) ||
           op.kind === "site.wordpress.update" ||
@@ -1661,6 +1749,19 @@ export class OutboxWorkerService {
       },
     });
     return "failed";
+  }
+
+  async #readOperationOutboxPayload(
+    operationId: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const [evt] = await this.dbClient.db
+      .select({ payload: outboxEvents.payload })
+      .from(outboxEvents)
+      .where(sql`${outboxEvents.payload}->>'operationId' = ${operationId}`)
+      .limit(1);
+    return evt?.payload && typeof evt.payload === "object"
+      ? (evt.payload as Record<string, unknown>)
+      : undefined;
   }
 
   async #settleAssociatedOutboxEvents(

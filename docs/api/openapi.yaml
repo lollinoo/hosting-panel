@@ -1213,6 +1213,84 @@ paths:
         "422":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/hosts/{hostId}/drain:
+    post:
+      tags: [Hosts]
+      operationId: drainHost
+      summary: Transition a host into draining and enqueue site evacuation (host.maintenance.execute)
+      parameters:
+        - $ref: "#/components/parameters/HostIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DrainHostInput"
+      responses:
+        "202":
+          description: Host drain operation queued via transactional outbox
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/HostDrainAcceptedDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/hosts/{hostId}/resume:
+    post:
+      tags: [Hosts]
+      operationId: resumeHost
+      summary: Return a drained or idle draining host back to ready (host.maintenance.execute)
+      parameters:
+        - $ref: "#/components/parameters/HostIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeHostInput"
+      responses:
+        "200":
+          description: Host resumed to ready state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/HostDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/hosts/{hostId}/maintenance:
     post:
       tags: [Hosts]
@@ -4994,6 +5072,104 @@ paths:
         "503":
           description: >-
             The selected remote server is currently unreachable (`NODE_TUNNEL_OFFLINE`, retryable)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/sites/{siteId}/availability:
+    get:
+      tags: [Admin Sites]
+      operationId: getAdminSiteAvailability
+      summary: Retrieve a site availability tier, placement metadata, and eligible move and S3 targets
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+      responses:
+        "200":
+          description: Current site availability configuration and eligible targets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteAvailabilityDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [Admin Sites]
+      operationId: configureAdminSiteAvailability
+      summary: Validate and update a site availability tier and warm-failover settings
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigureSiteAvailabilityInput"
+      responses:
+        "200":
+          description: Updated site availability configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteAvailabilityDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/sites/{siteId}/move:
+    post:
+      tags: [Admin Sites]
+      operationId: moveAdminSite
+      summary: Enqueue a site move to another healthy worker host via an S3 snapshot
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveSiteInput"
+      responses:
+        "202":
+          description: Site move operation queued via transactional outbox
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteMoveAcceptedDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}:
@@ -14298,7 +14474,7 @@ paths:
           nullable: true
         status:
           type: string
-          enum: [ready, maintenance, provisioning, drained, offline]
+          enum: [ready, maintenance, provisioning, draining, drained, offline]
         hostingMode:
           type: string
           enum: [dedicated, shared]
@@ -15003,6 +15179,20 @@ paths:
               minLength: 1
               nullable: true
               description: Fault domain name of the hosting server, or null when unset.
+            haTier:
+              type: string
+              enum: [single, warm-failover, active-active]
+              description: High-availability tier configured for the site.
+            warmFailoverIntervalMinutes:
+              type: integer
+              enum: [5, 15, 30, 60]
+              nullable: true
+              description: Interval in minutes between warm-failover S3 sync snapshots.
+            lastWarmSyncAt:
+              type: string
+              format: date-time
+              nullable: true
+              description: Timestamp of the most recent completed warm-failover sync snapshot.
 
     AdminSitesListDto:
       type: object
@@ -16468,7 +16658,7 @@ paths:
           type: string
         kind:
           type: string
-          enum: [nightly, manual, pre_update]
+          enum: [nightly, manual, pre_update, warm_sync]
         status:
           type: string
           enum: [running, succeeded, failed, partial]
@@ -21292,7 +21482,7 @@ paths:
               required: [operationId, kind, siteId, siteName]
               properties:
                 operationId: { type: string }
-                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
+                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.move, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, host.drain, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
                 siteId: { type: string, nullable: true }
                 siteName: { type: string, nullable: true }
             - title: app_backup_failed
@@ -22018,6 +22208,8 @@ paths:
             - host.maintenance
             - host.security
             - host.allocate
+            - host.drain
+            - site.move
             - site.tls.apply
             - stack.deploy
             - stack.start
@@ -23693,3 +23885,230 @@ paths:
             $ref: "#/components/schemas/WorkloadReplicaDto"
         reason:
           type: string
+
+    SiteAvailabilityTargetHostDto:
+      type: object
+      required:
+        - hostId
+        - name
+        - hostname
+        - faultDomainId
+        - faultDomainName
+        - nodePoolId
+        - hostingMode
+        - tunnelConnected
+      properties:
+        hostId:
+          type: string
+        name:
+          type: string
+        hostname:
+          type: string
+        faultDomainId:
+          type: string
+          nullable: true
+        faultDomainName:
+          type: string
+          nullable: true
+        nodePoolId:
+          type: string
+          nullable: true
+        hostingMode:
+          type: string
+          enum: [dedicated, shared]
+        tunnelConnected:
+          type: boolean
+
+    SiteAvailabilityS3TargetDto:
+      type: object
+      required:
+        - id
+        - name
+        - faultDomainId
+        - faultDomainName
+        - enabled
+        - distinctFaultDomain
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        faultDomainId:
+          type: string
+          nullable: true
+        faultDomainName:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+        distinctFaultDomain:
+          type: boolean
+
+    SiteAvailabilityDto:
+      type: object
+      required:
+        - siteId
+        - haTier
+        - fencingEpoch
+        - nodePoolId
+        - warmFailoverTargetId
+        - warmFailoverTargetName
+        - warmFailoverIntervalMinutes
+        - lastWarmSyncAt
+        - hostId
+        - hostName
+        - hostHostname
+        - faultDomainId
+        - faultDomainName
+        - healthyWorkerCount
+        - eligibleTargetHosts
+        - eligibleS3Targets
+      properties:
+        siteId:
+          type: string
+        haTier:
+          type: string
+          enum: [single, warm-failover, active-active]
+        fencingEpoch:
+          type: integer
+          minimum: 1
+        nodePoolId:
+          type: string
+          nullable: true
+        warmFailoverTargetId:
+          type: string
+          nullable: true
+        warmFailoverTargetName:
+          type: string
+          nullable: true
+        warmFailoverIntervalMinutes:
+          type: integer
+          enum: [5, 15, 30, 60]
+          nullable: true
+        lastWarmSyncAt:
+          type: string
+          format: date-time
+          nullable: true
+        hostId:
+          type: string
+          nullable: true
+        hostName:
+          type: string
+          nullable: true
+        hostHostname:
+          type: string
+          nullable: true
+        faultDomainId:
+          type: string
+          nullable: true
+        faultDomainName:
+          type: string
+          nullable: true
+        healthyWorkerCount:
+          type: integer
+          minimum: 0
+        eligibleTargetHosts:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteAvailabilityTargetHostDto"
+        eligibleS3Targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteAvailabilityS3TargetDto"
+
+    ConfigureSiteAvailabilityInput:
+      type: object
+      additionalProperties: false
+      required: [haTier]
+      properties:
+        haTier:
+          type: string
+          enum: [single, warm-failover]
+        warmFailoverTargetId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        warmFailoverIntervalMinutes:
+          type: integer
+          enum: [5, 15, 30, 60]
+          nullable: true
+        nodePoolId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+
+    MoveSiteInput:
+      type: object
+      additionalProperties: false
+      required: [targetHostId]
+      properties:
+        targetHostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        backupTargetId:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    SiteMoveAcceptedDto:
+      type: object
+      required:
+        - operationId
+        - status
+        - siteId
+        - sourceHostId
+        - targetHostId
+        - backupTargetId
+      properties:
+        operationId:
+          type: string
+        status:
+          type: string
+          enum: [queued, processing, accepted, reconciling, succeeded, failed, unknown, cancelled]
+        siteId:
+          type: string
+        sourceHostId:
+          type: string
+        targetHostId:
+          type: string
+        backupTargetId:
+          type: string
+
+    DrainHostInput:
+      type: object
+      additionalProperties: false
+      properties:
+        targetHostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        backupTargetId:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    HostDrainAcceptedDto:
+      type: object
+      required:
+        - operationId
+        - status
+        - hostId
+        - hostedSiteCount
+      properties:
+        operationId:
+          type: string
+        status:
+          type: string
+          enum: [queued, processing, accepted, reconciling, succeeded, failed, unknown, cancelled]
+        hostId:
+          type: string
+        hostedSiteCount:
+          type: integer
+          minimum: 0
+
+    ResumeHostInput:
+      type: object
+      additionalProperties: false
