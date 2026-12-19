@@ -38,8 +38,10 @@ export async function GET(req: Request) {
   return forwardToUpstream(req, resolved.path, "GET");
 }
 
+// Live DNS provider calls wait up to ~30 s; leave room on top.
 export const PUT = (req: Request) =>
   forwardToUpstream(req, UPSTREAM, "PUT", undefined, {
+    timeoutMs: 45_000,
     idempotencyKey: true,
     body: (b) => UpsertDnsFailoverRecordRequestSchema.safeParse(b),
   });

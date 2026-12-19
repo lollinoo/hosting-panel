@@ -3350,7 +3350,8 @@ export const it = {
         hostnamePlaceholder: "es. app.esempio.it",
         modeLabel: "Modalità failover",
         ttlLabel: "TTL DNS (secondi)",
-        ttlHint: "Consigliato 30\u201360 secondi per il failover Multi-A (consentito 10\u20133600 s).",
+        ttlHint:
+          "60 s è il TTL personalizzato minimo su Cloudflare Free/Pro/Business, Hetzner DNS e OVH; valori inferiori come 30 s si applicano a Cloudflare Enterprise o file di zona gestiti in proprio (consentito 10\u20133600 s).",
         ttlValue: "TTL {seconds} s",
         targetEdgesLabel: "Nodi Edge di destinazione (facoltativo)",
         targetEdgesHint: "Lascia deselezionato per includere tutti i nodi Edge sani del cluster.",
@@ -3403,6 +3404,42 @@ export const it = {
         orgRequired: "Seleziona o inserisci un ID organizzazione cliente.",
         clusterRequired: "Seleziona o inserisci un ID cluster.",
         domainConflict: "Questo nome host è già gestito da un'altra organizzazione nel cluster selezionato.",
+        adapterStatusLabel: "Adattatore DNS attivo",
+        adapterConnected: "{provider} connesso",
+        adapterCustom: "Adattatore personalizzato connesso",
+        adapterUnconfigured: "Nessun provider DNS attivo configurato",
+        adapterUnsupported:
+          "Il provider attuale supporta solo DNS-01 (il failover attivo supporta Cloudflare, Hetzner e OVH)",
+        adapterUnsupportedWithProvider:
+          "{provider} supporta solo DNS-01 (il failover attivo supporta Cloudflare, Hetzner e OVH)",
+        autoSyncActive: "Sincronizzazione automatica ogni {seconds} s",
+        autoSyncPaused: "Sincronizzazione automatica in pausa",
+        lastAutoSyncAt: "Ultima sincronizzazione automatica {time}",
+        lastAutoSyncNever: "Nessuna sincronizzazione automatica ancora eseguita",
+        lastAutoSyncErrorLabel: "Ultimo errore di sincronizzazione automatica: {error}",
+        recentEventsTitle: "Eventi recenti di sincronizzazione automatica",
+        autoSyncOutcomes: {
+          synced: "Sincronizzato",
+          "skipped-all-down": "Saltato (tutti non raggiungibili)",
+          error: "Errore",
+        },
+        eventIps: "IP attivi: {ips}",
+        verifyDryRun: "Verifica (simulazione)",
+        verifyResultTitle: "Verifica simulata per",
+        verifyDismiss: "Chiudi",
+        verifyStatusInSync: "Il DNS remoto corrisponde agli IP attivi pianificati.",
+        verifyStatusDrift: "Modifiche in sospeso: il DNS remoto differisce dagli IP attivi pianificati.",
+        verifyStatusUnconfigured:
+          "Nessun provider DNS attivo configurato; è stata calcolata solo la differenza pianificata.",
+        verifyStatusUnsupported:
+          "Il provider attuale supporta solo DNS-01 (il failover attivo supporta Cloudflare, Hetzner e OVH).",
+        verifyStatusUnsupportedWithProvider:
+          "{provider} supporta solo DNS-01 (il failover attivo supporta Cloudflare, Hetzner e OVH).",
+        verifyStatusError: "Verifica del DNS remoto non riuscita.",
+        verifyZoneLabel: "Zona:",
+        verifyPlannedIpsLabel: "IP pianificati:",
+        verifyRemoteIpsLabel: "IP remoti:",
+        verifyDiffSummary: "Da creare: {create} \u00b7 Da aggiornare: {update} \u00b7 Da rimuovere: {remove} \u00b7 Invariati: {unchanged}",
       },
     },
     mail: {

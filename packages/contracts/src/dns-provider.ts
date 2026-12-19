@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 export const DNS_PROVIDERS = ["cloudflare", "digitalocean", "gandiv5", "hetzner", "httpreq", "ionos", "ovh"] as const;
-export type DnsProvider = (typeof DNS_PROVIDERS)[number];
+export const DnsProviderSchema = z.enum(DNS_PROVIDERS);
+export type DnsProvider = z.infer<typeof DnsProviderSchema>;
 
 export interface DnsProviderField {
   name: string;
@@ -88,14 +89,14 @@ export function refineDnsCredentials(requireAll: boolean) {
 
 export const DnsProviderSettingsInputSchema = z
   .object({
-    provider: z.enum(DNS_PROVIDERS),
+    provider: DnsProviderSchema,
     credentials: z.record(z.string().max(64), z.string().max(2048)).default({}),
   })
   .superRefine(refineDnsCredentials(false));
 export type DnsProviderSettingsInput = z.infer<typeof DnsProviderSettingsInputSchema>;
 
 export const DnsProviderSettingsDtoSchema = z.object({
-  provider: z.enum(DNS_PROVIDERS).nullable(),
+  provider: DnsProviderSchema.nullable(),
   fieldsSet: z.array(z.string()),
   updatedAt: z.string().nullable(),
   applied: z.boolean(),

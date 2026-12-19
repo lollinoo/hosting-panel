@@ -10,6 +10,7 @@ export async function DELETE(req: Request, context: Ctx) {
   if (segmentError) return segmentError;
 
   return forwardToUpstream(req, `v1/edge/dns-failover/${recordId}`, "DELETE", undefined, {
+    timeoutMs: 45_000,
     idempotencyKey: true,
     body: emptyBody,
   });

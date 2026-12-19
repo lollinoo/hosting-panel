@@ -8,11 +8,23 @@ import {
   DnsFailoverHealthStatusSchema,
   DnsFailoverModeSchema,
   DnsFailoverRecordDtoSchema,
+  EDGE_DNS_ADAPTER_MODES,
+  EDGE_DNS_AUTO_SYNC_OUTCOMES,
+  EDGE_DNS_VERIFY_STATUSES,
   EDGE_SLA_LEVELS,
+  EdgeDnsAdapterModeSchema,
+  EdgeDnsAutoSyncEventDtoSchema,
+  EdgeDnsAutoSyncOutcomeSchema,
+  EdgeDnsFailoverStatusDtoSchema,
+  EdgeDnsVerifyDiffDtoSchema,
+  EdgeDnsVerifyResultDtoSchema,
+  EdgeDnsVerifyStatusSchema,
   EdgeSlaLevelSchema,
   EdgeTlsFleetStatusDtoSchema,
   EdgeTlsNodeStatusDtoSchema,
   EdgeUpstreamBackendSchema,
+  LIVE_DNS_FAILOVER_PROVIDERS,
+  LiveDnsFailoverProviderSchema,
   RequestAcmeCertificateInputSchema,
   TLS_CERTIFICATE_SOURCES,
   TlsCertificateSourceSchema,
@@ -278,5 +290,118 @@ describe("@hosting-panel/contracts — Edge TLS Fleet, Centralized ACME & Multi-
         EdgeUpstreamBackendSchema.safeParse({ ...valid, weight: badWeight }).success,
       ).toBe(false);
     }
+  });
+
+  it("exports live DNS failover enums and Zod schemas", () => {
+    expect(LIVE_DNS_FAILOVER_PROVIDERS).toEqual(["cloudflare", "hetzner", "ovh"]);
+    expect(EDGE_DNS_ADAPTER_MODES).toEqual(["live", "custom", "unconfigured", "unsupported-provider"]);
+    expect(EDGE_DNS_AUTO_SYNC_OUTCOMES).toEqual(["synced", "skipped-all-down", "error"]);
+    expect(EDGE_DNS_VERIFY_STATUSES).toEqual([
+      "connected",
+      "custom",
+      "unconfigured",
+      "unsupported-provider",
+      "error",
+    ]);
+
+    for (const v of LIVE_DNS_FAILOVER_PROVIDERS) expect(LiveDnsFailoverProviderSchema.parse(v)).toBe(v);
+    for (const v of EDGE_DNS_ADAPTER_MODES) expect(EdgeDnsAdapterModeSchema.parse(v)).toBe(v);
+    for (const v of EDGE_DNS_AUTO_SYNC_OUTCOMES) expect(EdgeDnsAutoSyncOutcomeSchema.parse(v)).toBe(v);
+    for (const v of EDGE_DNS_VERIFY_STATUSES) expect(EdgeDnsVerifyStatusSchema.parse(v)).toBe(v);
+
+    expect(LiveDnsFailoverProviderSchema.safeParse("digitalocean").success).toBe(false);
+    expect(EdgeDnsAdapterModeSchema.safeParse("manual").success).toBe(false);
+    expect(EdgeDnsAutoSyncOutcomeSchema.safeParse("pending").success).toBe(false);
+    expect(EdgeDnsVerifyStatusSchema.safeParse("ok").success).toBe(false);
+  });
+
+  it("validates EdgeDnsAutoSyncEventDtoSchema and EdgeDnsFailoverStatusDtoSchema", () => {
+    const event = {
+      timestamp: SAMPLE_TS,
+      recordId: "dfr_01",
+      hostname: "app.example.com",
+      outcome: "synced" as const,
+      previousIps: ["198.51.100.10"],
+      activeIps: ["198.51.100.10", "203.0.113.10"],
+      error: null,
+    };
+    expect(EdgeDnsAutoSyncEventDtoSchema.parse(event)).toEqual(event);
+
+    const status = {
+      adapterMode: "live" as const,
+      provider: "cloudflare" as const,
+      supportedProviders: ["cloudflare", "hetzner", "ovh"] as const,
+      liveSyncReady: true,
+      autoSyncEnabled: true,
+      intervalMs: 30000,
+      lastReconcileAt: SAMPLE_TS,
+      lastAutoSyncAt: SAMPLE_TS,
+      lastAutoSyncError: null,
+      recentEvents: [event],
+    };
+    expect(EdgeDnsFailoverStatusDtoSchema.parse(status)).toEqual(status);
+    expect(findForbiddenPublicDtoKeys(status)).toEqual([]);
+
+    const unconfigured = {
+      ...status,
+      adapterMode: "unconfigured" as const,
+      provider: null,
+      liveSyncReady: false,
+      autoSyncEnabled: false,
+      intervalMs: null,
+      lastReconcileAt: null,
+      lastAutoSyncAt: null,
+      lastAutoSyncError: "provider credentials missing",
+      recentEvents: [],
+    };
+    expect(EdgeDnsFailoverStatusDtoSchema.parse(unconfigured)).toEqual(unconfigured);
+
+    expect(EdgeDnsFailoverStatusDtoSchema.safeParse({ ...status, provider: "unknown" }).success).toBe(false);
+    expect(EdgeDnsFailoverStatusDtoSchema.safeParse({ ...status, intervalMs: 0 }).success).toBe(false);
+    expect(EdgeDnsFailoverStatusDtoSchema.safeParse({ ...status, intervalMs: -1 }).success).toBe(false);
+    expect(EdgeDnsFailoverStatusDtoSchema.safeParse({ ...status, intervalMs: 1.5 }).success).toBe(false);
+    expect(
+      EdgeDnsFailoverStatusDtoSchema.safeParse({
+        ...status,
+        recentEvents: Array.from({ length: 21 }, () => event),
+      }).success,
+    ).toBe(false);
+    expect(EdgeDnsAutoSyncEventDtoSchema.safeParse({ ...event, timestamp: "bad" }).success).toBe(false);
+  });
+
+  it("validates EdgeDnsVerifyDiffDtoSchema and EdgeDnsVerifyResultDtoSchema", () => {
+    const diff = {
+      toCreate: ["203.0.113.10"],
+      toUpdate: [],
+      toDelete: ["198.51.100.99"],
+      unchanged: ["198.51.100.10"],
+    };
+    expect(EdgeDnsVerifyDiffDtoSchema.parse(diff)).toEqual(diff);
+
+    const result = {
+      recordId: "dfr_01",
+      hostname: "app.example.com",
+      adapterMode: "live" as const,
+      status: "connected" as const,
+      provider: "hetzner" as const,
+      verified: true,
+      inSync: false,
+      zoneName: "example.com",
+      ttlSeconds: 30,
+      plannedActiveIps: ["198.51.100.10", "203.0.113.10"],
+      remoteIps: ["198.51.100.10", "198.51.100.99"],
+      diff,
+      error: null,
+    };
+    expect(EdgeDnsVerifyResultDtoSchema.parse(result)).toEqual(result);
+    expect(findForbiddenPublicDtoKeys(result)).toEqual([]);
+
+    expect(
+      EdgeDnsVerifyResultDtoSchema.safeParse({ ...result, provider: null, zoneName: null, status: "unconfigured" })
+        .success,
+    ).toBe(true);
+    expect(EdgeDnsVerifyResultDtoSchema.safeParse({ ...result, ttlSeconds: 9 }).success).toBe(false);
+    expect(EdgeDnsVerifyResultDtoSchema.safeParse({ ...result, ttlSeconds: 3601 }).success).toBe(false);
+    expect(EdgeDnsVerifyResultDtoSchema.safeParse({ ...result, provider: "route53" }).success).toBe(false);
   });
 });

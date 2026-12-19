@@ -1,5 +1,8 @@
 import { redirect } from "next/navigation";
-import { EdgeTlsFleetStatusDtoSchema } from "@hosting-panel/contracts";
+import {
+  EdgeDnsFailoverStatusDtoSchema,
+  EdgeTlsFleetStatusDtoSchema,
+} from "@hosting-panel/contracts";
 import { CertificateInventory } from "@/components/admin/certificate-inventory";
 import { CertificatesCatalog } from "@/components/admin/certificates-catalog";
 import { DnsProviderForm } from "@/components/admin/dns-provider-form";
@@ -20,6 +23,7 @@ import {
   fetchServerAdminTlsCertificates,
   fetchServerClustersResult,
   fetchServerDnsFailoverRecordsResult,
+  fetchServerDnsFailoverStatusResult,
   fetchServerEdgeTlsStatusResult,
   fetchServerMe,
 } from "@/lib/server-api";
@@ -77,9 +81,10 @@ async function InventorySection({ searchParams, csrfToken, m }: { searchParams: 
 
 /** Edge TLS fleet convergence and Two-Tier DNS failover panels; loads independently from the inventory. */
 async function EdgeSection({ csrfToken }: { csrfToken: string }) {
-  const [tlsRes, dnsRes, clustersRes, sitesList] = await Promise.all([
+  const [tlsRes, dnsRes, dnsStatusRes, clustersRes, sitesList] = await Promise.all([
     fetchServerEdgeTlsStatusResult(),
     fetchServerDnsFailoverRecordsResult(),
+    fetchServerDnsFailoverStatusResult(),
     fetchServerClustersResult(),
     fetchServerAdminSites(),
   ]);
@@ -90,6 +95,9 @@ async function EdgeSection({ csrfToken }: { csrfToken: string }) {
 
   const dnsRecords = dnsRes.ok && Array.isArray(dnsRes.data) ? dnsRes.data : [];
   const dnsReadFailed = !dnsRes.ok || !Array.isArray(dnsRes.data);
+
+  const parsedDnsStatus = dnsStatusRes.ok ? EdgeDnsFailoverStatusDtoSchema.safeParse(dnsStatusRes.data) : null;
+  const dnsStatus = parsedDnsStatus?.success ? parsedDnsStatus.data : null;
 
   const clusters = clustersRes.ok && Array.isArray(clustersRes.data) ? clustersRes.data : [];
 
@@ -118,6 +126,7 @@ async function EdgeSection({ csrfToken }: { csrfToken: string }) {
       <EdgeDnsFailoverPanel
         csrfToken={csrfToken}
         initialRecords={dnsRecords}
+        initialStatus={dnsStatus}
         initialClusters={clusters}
         organizations={organizations}
         edgeNodes={edgeNodes}

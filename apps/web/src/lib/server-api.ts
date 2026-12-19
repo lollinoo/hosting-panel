@@ -72,6 +72,7 @@ import type {
   NodePoolDto,
   EdgeTlsFleetStatusDto,
   DnsFailoverRecordDto,
+  EdgeDnsFailoverStatusDto,
   HaTier,
   ManagedServiceDto,
   WorkloadManagedServiceBindingDto,
@@ -385,6 +386,11 @@ export async function fetchServerEdgeTlsStatusResult(): Promise<ServerResult<Edg
 /** Two-Tier Edge DNS failover records configured in the control plane. */
 export async function fetchServerDnsFailoverRecordsResult(): Promise<ServerResult<DnsFailoverRecordDto[]>> {
   return serverGet<DnsFailoverRecordDto[]>("v1/edge/dns-failover");
+}
+
+/** Live DNS failover adapter mode, reconciler schedule, and recent auto-sync events. */
+export async function fetchServerDnsFailoverStatusResult(): Promise<ServerResult<EdgeDnsFailoverStatusDto>> {
+  return serverGet<EdgeDnsFailoverStatusDto>("v1/edge/dns-failover/status");
 }
 
 /** The administrator's backup destinations; null = could not be loaded. */

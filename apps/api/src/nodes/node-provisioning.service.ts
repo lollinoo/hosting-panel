@@ -27,6 +27,7 @@ import {
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import { TlsPublishService } from "../certificates/tls-publish.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { EdgeDnsReconcilerService } from "../dns/edge-dns-reconciler.service.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { ControlPlaneBootstrapService } from "./control-plane-bootstrap.service.js";
@@ -490,6 +491,9 @@ export class NodeProvisioningService implements OnModuleDestroy {
     @Optional()
     @Inject(TlsPublishService)
     private readonly tlsPublish?: TlsPublishService,
+    @Optional()
+    @Inject(EdgeDnsReconcilerService)
+    private readonly edgeDnsReconciler?: EdgeDnsReconcilerService,
   ) {
     this.transport = transportAdapter ?? createRealSsh2TransportAdapter();
     this.dnsLookup = options?.dnsLookup;
@@ -1262,6 +1266,9 @@ export class NodeProvisioningService implements OnModuleDestroy {
           ) {
             await this.tlsPublish?.publishToEdgeFleet(effectiveClusterId).catch(() => undefined);
             await this.edgeRouteReconciler
+              ?.reconcileCluster(effectiveClusterId)
+              .catch(() => undefined);
+            await this.edgeDnsReconciler
               ?.reconcileCluster(effectiveClusterId)
               .catch(() => undefined);
           }

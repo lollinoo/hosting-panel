@@ -60,6 +60,7 @@ import {
   sanitizePublicErrorMessage,
 } from "../common/control-plane.error.js";
 import { TlsPublishService } from "../certificates/tls-publish.service.js";
+import { EdgeDnsReconcilerService } from "../dns/edge-dns-reconciler.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import { NodeRouterService } from "./node-router.service.js";
@@ -209,6 +210,9 @@ export class NodesService {
     @Optional()
     @Inject(TlsPublishService)
     private readonly tlsPublish?: TlsPublishService,
+    @Optional()
+    @Inject(EdgeDnsReconcilerService)
+    private readonly edgeDnsReconciler?: EdgeDnsReconcilerService,
   ) {}
 
   public async listClusters(): Promise<ClusterDto[]> {
@@ -489,6 +493,7 @@ export class NodesService {
     }
     for (const clusterId of affectedClusterIds) {
       await this.#reconcileEdgeRoutesBestEffort(clusterId, "host.topology.update");
+      await this.#reconcileEdgeDnsBestEffort(clusterId, "host.topology.update");
     }
 
     return mapHostToDto(
@@ -558,6 +563,7 @@ export class NodesService {
       const wgRes = await this.#reconcileWireguardBestEffort(deleted.clusterId, "host.delete");
       wireguardReconciled = Boolean(wgRes && wgRes.applied > 0);
       await this.#reconcileEdgeRoutesBestEffort(deleted.clusterId, "host.delete");
+      await this.#reconcileEdgeDnsBestEffort(deleted.clusterId, "host.delete");
     }
 
     return DeleteHostResultDtoSchema.parse({
@@ -647,6 +653,46 @@ export class NodesService {
           clusterId,
           error: sanitizePublicErrorMessage(
             err instanceof Error ? err.message : "Edge route reconciliation failed",
+          ),
+        }),
+      );
+    }
+  }
+
+  async #reconcileEdgeDnsBestEffort(
+    clusterId: string | null | undefined,
+    trigger: string,
+  ): Promise<void> {
+    if (!this.edgeDnsReconciler || !clusterId) {
+      return;
+    }
+    try {
+      const summary = await this.edgeDnsReconciler.reconcileCluster(clusterId);
+      if (summary.errors > 0) {
+        console.warn(
+          JSON.stringify({
+            component: "hp-api",
+            event: "edge_dns_reconcile_degraded",
+            trigger,
+            clusterId,
+            evaluated: summary.evaluated,
+            synced: summary.synced,
+            skippedUnchanged: summary.skippedUnchanged,
+            skippedCooldown: summary.skippedCooldown,
+            skippedAllDown: summary.skippedAllDown,
+            errors: summary.errors,
+          }),
+        );
+      }
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          component: "hp-api",
+          event: "edge_dns_reconcile_degraded",
+          trigger,
+          clusterId,
+          error: sanitizePublicErrorMessage(
+            err instanceof Error ? err.message : "Edge DNS reconciliation failed",
           ),
         }),
       );

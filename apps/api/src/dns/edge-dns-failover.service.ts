@@ -2,12 +2,18 @@ import { isIPv4 } from "node:net";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   DnsFailoverRecordDtoSchema,
+  EdgeDnsVerifyResultDtoSchema,
   STRICT_RFC_HOSTNAME_REGEX,
   UpsertDnsFailoverRecordRequestSchema,
   isPublicRoutableIpv4,
   type DnsFailoverHealthStatus,
   type DnsFailoverMode,
   type DnsFailoverRecordDto,
+  type DnsProvider,
+  type EdgeDnsAdapterMode,
+  type EdgeDnsVerifyDiffDto,
+  type EdgeDnsVerifyResultDto,
+  type EdgeDnsVerifyStatus,
   type EdgeSlaLevel,
   type HostStatus,
   type NodeNetworkExposure,
@@ -38,6 +44,25 @@ export const DNS_RECORD_SYNC_PORT_TOKEN = Symbol.for("hosting-panel.api.dnsRecor
 
 export interface DnsRecordSyncResult {
   readonly providerRecordIds?: Record<string, string>;
+  readonly skipped?: boolean;
+}
+
+export interface DnsSyncPortAdapterStatus {
+  readonly adapterMode: EdgeDnsAdapterMode;
+  readonly provider: DnsProvider | null;
+  readonly liveSyncReady: boolean;
+}
+
+export interface DnsRecordVerifyPortResult {
+  readonly adapterMode: EdgeDnsAdapterMode;
+  readonly status: EdgeDnsVerifyStatus;
+  readonly provider: DnsProvider | null;
+  readonly verified: boolean;
+  readonly inSync: boolean;
+  readonly zoneName: string | null;
+  readonly remoteIps: readonly string[];
+  readonly diff: EdgeDnsVerifyDiffDto;
+  readonly error: string | null;
 }
 
 export interface DnsRecordSyncPort {
@@ -46,6 +71,12 @@ export interface DnsRecordSyncPort {
     ips: readonly string[],
     ttlSeconds: number,
   ): Promise<DnsRecordSyncResult | void>;
+  getAdapterStatus?(): Promise<DnsSyncPortAdapterStatus>;
+  verifyARecords?(
+    hostname: string,
+    desiredIps: readonly string[],
+    ttlSeconds: number,
+  ): Promise<DnsRecordVerifyPortResult>;
 }
 
 export interface EdgeFailoverCandidateNode {
@@ -495,7 +526,10 @@ export class EdgeDnsFailoverService {
           plan.activeIps,
           record.ttlSeconds,
         );
-        if (syncResult && syncResult.providerRecordIds) {
+        if (syncResult?.skipped === true) {
+          // Keep existing providerRecordIds when the sync port intentionally skipped provider writes.
+          providerRecordIds = { ...record.providerRecordIds };
+        } else if (syncResult?.providerRecordIds) {
           providerRecordIds = { ...syncResult.providerRecordIds };
         }
       } catch (err) {
@@ -519,6 +553,138 @@ export class EdgeDnsFailoverService {
     });
 
     return this.#toDto(updated, clusterEdges, plan);
+  }
+
+  public async getAdapterStatus(): Promise<DnsSyncPortAdapterStatus> {
+    if (!this.dnsSyncPort) {
+      return {
+        adapterMode: "unconfigured",
+        provider: null,
+        liveSyncReady: false,
+      };
+    }
+    if (this.dnsSyncPort.getAdapterStatus) {
+      return this.dnsSyncPort.getAdapterStatus();
+    }
+    return {
+      adapterMode: "custom",
+      provider: null,
+      liveSyncReady: true,
+    };
+  }
+
+  public async verifyRecordWithContext(recordId: string): Promise<{
+    readonly result: EdgeDnsVerifyResultDto;
+    readonly organizationId: string;
+  }> {
+    const record = await findDnsFailoverRecordById(this.dbClient.db, recordId);
+    if (!record) {
+      throw new ControlPlaneError("NOT_FOUND", `DNS failover record '${recordId}' not found.`);
+    }
+
+    const clusterEdges = this.#attachLiveConnectivity(
+      await listEdgeNodes(this.dbClient.db, record.clusterId),
+    );
+    const candidates = this.#selectTargets(record, clusterEdges);
+    const plan = evaluateEdgeFailoverPlan({
+      mode: record.mode,
+      ttlSeconds: record.ttlSeconds,
+      edgeNodes: candidates,
+    });
+
+    if (!this.dnsSyncPort) {
+      const result = EdgeDnsVerifyResultDtoSchema.parse({
+        recordId: record.id,
+        hostname: record.hostname,
+        adapterMode: "unconfigured",
+        status: "unconfigured",
+        provider: null,
+        verified: false,
+        inSync: false,
+        zoneName: null,
+        ttlSeconds: record.ttlSeconds,
+        plannedActiveIps: plan.activeIps,
+        remoteIps: [],
+        diff: {
+          toCreate: [...plan.activeIps],
+          toUpdate: [],
+          toDelete: [],
+          unchanged: [],
+        },
+        error: null,
+      });
+      return { result, organizationId: record.organizationId };
+    }
+
+    if (this.dnsSyncPort.verifyARecords) {
+      const portResult = await this.dnsSyncPort.verifyARecords(
+        record.hostname,
+        plan.activeIps,
+        record.ttlSeconds,
+      );
+      const result = EdgeDnsVerifyResultDtoSchema.parse({
+        recordId: record.id,
+        hostname: record.hostname,
+        ttlSeconds: record.ttlSeconds,
+        plannedActiveIps: plan.activeIps,
+        ...portResult,
+      });
+      return { result, organizationId: record.organizationId };
+    }
+
+    const plannedSet = new Set(plan.activeIps);
+    const remoteIps = [...new Set(record.activeIps)].sort();
+    const remoteSet = new Set(remoteIps);
+    const toCreate = plan.activeIps.filter((ip) => !remoteSet.has(ip));
+    const toDelete = remoteIps.filter((ip) => !plannedSet.has(ip));
+    const unchanged = plan.activeIps.filter((ip) => remoteSet.has(ip));
+    const inSync = toCreate.length === 0 && toDelete.length === 0;
+
+    const result = EdgeDnsVerifyResultDtoSchema.parse({
+      recordId: record.id,
+      hostname: record.hostname,
+      adapterMode: "custom",
+      status: "custom",
+      provider: null,
+      verified: true,
+      inSync,
+      zoneName: null,
+      ttlSeconds: record.ttlSeconds,
+      plannedActiveIps: plan.activeIps,
+      remoteIps,
+      diff: {
+        toCreate,
+        toUpdate: [],
+        toDelete,
+        unchanged,
+      },
+      error: null,
+    });
+    return { result, organizationId: record.organizationId };
+  }
+
+  public async verifyRecord(recordId: string): Promise<EdgeDnsVerifyResultDto> {
+    return (await this.verifyRecordWithContext(recordId)).result;
+  }
+
+  public async evaluateClusterRecords(
+    clusterId: string,
+  ): Promise<Array<{ readonly record: DnsFailoverRecord; readonly plan: EdgeFailoverPlan }>> {
+    const records = await listDnsFailoverRecords(this.dbClient.db, { clusterId });
+    if (records.length === 0) {
+      return [];
+    }
+    const clusterEdges = this.#attachLiveConnectivity(
+      await listEdgeNodes(this.dbClient.db, clusterId),
+    );
+    return records.map((record) => ({
+      record,
+      plan: evaluateEdgeFailoverPlan({
+        mode: record.mode,
+        ttlSeconds: record.ttlSeconds,
+        edgeNodes: this.#selectTargets(record, clusterEdges),
+      }),
+    }));
   }
 
   public async deleteRecord(recordId: string): Promise<DnsFailoverRecord> {
@@ -613,7 +779,7 @@ export class EdgeDnsFailoverService {
       faultDomainId: node.faultDomainId,
       tunnelConnected:
         node.transportMode === "remote-outbound"
-          ? (this.nodeRouter?.isTunnelConnected(node.id) ?? false)
+          ? (this.nodeRouter?.isTunnelConnected(node.id, "docker-executor") ?? false)
           : true,
     }));
   }
