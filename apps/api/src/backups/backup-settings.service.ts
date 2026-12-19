@@ -15,6 +15,7 @@ import {
   archiveBackupTarget,
   backupPolicies,
   backupTargets,
+  countSitesUsingWarmFailoverTarget,
   currentS3Target,
   decryptS3Secret,
   eq,
@@ -34,6 +35,7 @@ import {
   type BackupSettingsRow,
   type BackupTargetRow,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -268,6 +270,7 @@ export class BackupSettingsService {
           }
         } else {
           // Location change: a repository is a target, so the old one is kept (archived) with all its history.
+          await this.#assertNotWarmFailoverTarget(tx, live.id);
           const secret = secretAccessKey ?? (await decryptS3Secret(tx, key, live.id));
           if (secret === null) {
             throw secretRequired();
@@ -340,6 +343,7 @@ export class BackupSettingsService {
       const archivedTargetIds: string[] = [];
       const shown = await currentS3Target(tx);
       if (shown !== null) {
+        await this.#assertNotWarmFailoverTarget(tx, shown.id);
         await archiveBackupTarget(tx, shown.id);
         archivedTargetIds.push(shown.id);
       }
@@ -383,6 +387,29 @@ export class BackupSettingsService {
   /** Lists per-site backup status for the existing sites of a type that can be backed up. */
   public async listSites(): Promise<AdminSiteBackupStatusDto[]> {
     return listAdminBackupStatus(this.dbClient.db);
+  }
+
+  async #assertNotWarmFailoverTarget(tx: DatabaseExecutor, targetId: string): Promise<void> {
+    await tx
+      .select({ id: backupTargets.id })
+      .from(backupTargets)
+      .where(eq(backupTargets.id, targetId))
+      .for("update");
+    if ((await countSitesUsingWarmFailoverTarget(tx, targetId)) > 0) {
+      throw new ControlPlaneError(
+        "BACKUP_TARGET_IN_USE",
+        "Cannot archive or clear a backup target currently bound to a warm-failover site.",
+        {
+          details: [
+            {
+              field: "targetId",
+              reason: "warm_failover_target_in_use",
+              message: "Cannot archive or clear a backup target currently bound to a warm-failover site.",
+            },
+          ],
+        },
+      );
+    }
   }
 
   #assertAvailable(): void {

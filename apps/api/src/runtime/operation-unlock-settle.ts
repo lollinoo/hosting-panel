@@ -1,11 +1,13 @@
 import { APP_STACK_TERMINAL_DEPLOYMENT_STATUSES, type OperationKind } from "@hosting-panel/contracts";
 import {
+  and,
   appStackTaskRuns,
   bumpTlsDesiredGeneration,
   eq,
   getAppStackBackupByOperation,
   settleSiteBackup,
   siteBackups,
+  sites,
   unlockOperationBreakGlassTransactional,
   type HostingPanelDatabase,
   type UnlockedOperationRow,
@@ -23,6 +25,7 @@ import { writePanelBackupUnconfirmed } from "../backups/panel-backup-applier.js"
 import { writeSiteBackupUnconfirmed } from "../backups/site-backups-applier.js";
 import { writeSiteDownloadUnconfirmed, writeSiteRestoreUnconfirmed } from "../backups/site-restore-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { settleOpenMoveBackups } from "../sites/site-move-applier.js";
 import { writeWordpressImportUnconfirmed } from "../sites/site-wordpress-import-applier.js";
 import { writeWordpressUpdateUnconfirmed } from "../sites/site-wordpress-applier.js";
 import { markSiteDegraded } from "./site-provisioner.js";
@@ -77,6 +80,16 @@ const siteBackupCopies: UnlockSettler = async (tx, op) => {
 
 const siteDegraded: UnlockSettler = (tx, op) => markSiteDegraded(tx, op.resourceId);
 
+// Only downgrade a site still parked in maintenance so a committed cutover (ready/degraded) is never overwritten.
+const siteMoveUnconfirmed: UnlockSettler = async (tx, op) => {
+  const now = new Date();
+  await tx
+    .update(sites)
+    .set({ status: "degraded", updatedAt: now })
+    .where(and(eq(sites.id, op.resourceId), eq(sites.status, "maintenance")));
+  await settleOpenMoveBackups(tx, op.id, now);
+};
+
 /**
  * Every operation kind has its closing; the table is exhaustive over the kind type, so a kind added without one fails
  * the typecheck. A closing that throws undoes the whole unlock, the operation included.
@@ -98,6 +111,7 @@ export const UNLOCK_SETTLERS: Readonly<Record<OperationKind, UnlockSettler>> = {
   "site.provision": siteDegraded,
   "site.delete": siteDegraded,
   "site.reassign": siteDegraded,
+  "site.move": siteMoveUnconfirmed,
   "site.tls.apply": async (tx) => void (await bumpTlsDesiredGeneration(tx)),
   "site.wordpress.update": writeWordpressUpdateUnconfirmed,
   "site.wordpress.import": writeWordpressImportUnconfirmed,
@@ -115,6 +129,8 @@ export const UNLOCK_SETTLERS: Readonly<Record<OperationKind, UnlockSettler>> = {
   "host.maintenance": operationOnly,
   "host.security": operationOnly,
   "host.allocate": operationOnly,
+  // Leave host in draining until operator explicitly verifies or resumes it.
+  "host.drain": operationOnly,
   "panel.container.restart": operationOnly,
   "panel.container.apply": operationOnly,
   "site.deploy": operationOnly,

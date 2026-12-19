@@ -72,6 +72,8 @@ export interface EnqueueBackupTxInput {
   readonly idempotencyKey?: string;
   /** One chosen destination instead of the site's effective ones (D-create); an administrator may pick any enabled one. */
   readonly targetId?: string;
+  /** Explicit enabled, non-archived target IDs to pin instead of resolving effective targets (e.g., warm_sync). */
+  readonly explicitTargetIds?: readonly string[];
   readonly adminSelection?: boolean;
   readonly targetHostId?: string | null;
 }
@@ -173,6 +175,42 @@ async function resolveRequestedTarget(
   return [{ targetId, kind: own?.kind ?? row!.kind, priority: 1, required: true }];
 }
 
+/** Resolves an explicit ordered list of enabled, non-archived target IDs (S3-only for warm_sync). */
+async function resolveExplicitTargets(
+  tx: DatabaseExecutor,
+  targetIds: readonly string[],
+  requireS3: boolean,
+): Promise<EffectiveTarget[]> {
+  const seen = new Set<string>();
+  const resolved: EffectiveTarget[] = [];
+  for (const targetId of targetIds) {
+    if (seen.has(targetId)) {
+      continue;
+    }
+    seen.add(targetId);
+    const row = await getBackupTargetRow(tx, targetId);
+    const usable =
+      row !== null &&
+      row.enabled &&
+      row.archivedAt === null &&
+      (!row.legacySettings || Object.keys(row.config).length > 0) &&
+      (!requireS3 || row.kind === "s3");
+    if (!row || !usable) {
+      throw notConfigured();
+    }
+    resolved.push({
+      targetId: row.id,
+      kind: row.kind,
+      priority: resolved.length + 1,
+      required: true,
+    });
+  }
+  if (resolved.length === 0) {
+    throw notConfigured();
+  }
+  return resolved;
+}
+
 /**
  * Inserts the logical backup row and one running copy per destination, pinned now: the executor later dispatches from
  * each copy's own target, never from the current settings (an in-flight job finishes on the repository it started on).
@@ -260,9 +298,11 @@ async function enqueueSiteBackupTx(
   }
 
   const targets =
-    input.targetId === undefined
-      ? undefined
-      : await resolveRequestedTarget(tx, site.id, input.targetId, input.adminSelection === true);
+    input.explicitTargetIds !== undefined
+      ? await resolveExplicitTargets(tx, input.explicitTargetIds, input.kind === "warm_sync")
+      : input.targetId === undefined
+        ? undefined
+        : await resolveRequestedTarget(tx, site.id, input.targetId, input.adminSelection === true);
   const { id: backupId } = await createBackupWithCopies(tx, site, {
     kind: input.kind,
     operationId: enqueued.operation.id,

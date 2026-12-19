@@ -234,7 +234,8 @@ function buildDesiredClusterEdgeRoutes(
   for (const host of workloads.hosts) {
     if (
       host.enrollmentStatus === "enrolled" &&
-      host.status === "ready" &&
+      // Keep draining workers eligible until each site enters maintenance during its own site.move.
+      (host.status === "ready" || host.status === "draining") &&
       host.wireguardIp !== null &&
       isPrivateWireguardIpv4(host.wireguardIp) &&
       (host.transportMode === "local-uds" || isTunnelConnected(host.id))

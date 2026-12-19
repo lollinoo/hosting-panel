@@ -388,6 +388,11 @@ describe("every administrator route refuses a customer before it does anything",
       ["GET", "/v1/edge/dns-failover/zone/:clusterId"],
       ["POST", "/v1/ha/observer-reports"],
       ["POST", "/v1/ha/nodes/:hostId/evaluate-failover"],
+      ["GET", "/v1/admin/sites/:siteId/availability"],
+      ["PUT", "/v1/admin/sites/:siteId/availability"],
+      ["POST", "/v1/admin/sites/:siteId/move"],
+      ["POST", "/v1/hosts/:hostId/drain"],
+      ["POST", "/v1/hosts/:hostId/resume"],
     ]) {
       expect(guarded()).toContainEqual({ method, path });
     }
@@ -452,22 +457,39 @@ describe("every administrator route refuses a customer before it does anything",
       const raw = await res.text();
       return `${res.status}:${(((raw ? JSON.parse(raw) : {}) as Json).error?.code as string | undefined) ?? ""}`;
     };
-    // Fresh users: each writes its own denied rows, which an actor is capped at 120 a minute.
-    // Signed in, but in no organisation and with no platform role.
-    const stranger = await freshUser("stranger", null);
-    const callers = {
-      anonymous: null,
-      stranger: stranger.token,
-      member: (await freshUser("member", "role_customer_collaborator")).token,
-      owner: (await freshUser("owner", "role_customer_owner")).token,
-      admin: adminToken,
-    } as const;
+    // GET and HEAD bodies are never parsed; every other method is. Revoking the session last: it ends a token.
+    const lastly = (r: Route) => (r.path === "/v1/auth/revoke" ? 1 : 0);
+    const withBody = routes.filter((r) => r.method !== "GET").sort((a, b) => lastly(a) - lastly(b));
+    expect(withBody.length).toBeGreaterThanOrEqual(100);
+    // Fresh users per ROUTES_PER_USER chunk: each writes its own denied rows, which an actor is capped at 120 a minute.
+    const chunks: Array<{
+      routes: Route[];
+      stranger: { id: string; token: string };
+      callers: Record<"anonymous" | "stranger" | "member" | "owner" | "admin", string | null>;
+    }> = [];
+    for (let from = 0; from < withBody.length; from += ROUTES_PER_USER) {
+      // Signed in, but in no organisation and with no platform role.
+      const stranger = await freshUser("stranger", null);
+      const member = await freshUser("member", "role_customer_collaborator");
+      const owner = await freshUser("owner", "role_customer_owner");
+      chunks.push({
+        routes: withBody.slice(from, from + ROUTES_PER_USER),
+        stranger,
+        callers: {
+          anonymous: null,
+          stranger: stranger.token,
+          member: member.token,
+          owner: owner.token,
+          admin: adminToken,
+        },
+      });
+    }
     const BAD = "400:VALIDATION_ERROR";
     const NOT_FOUND = "404:NOT_FOUND";
     const DENIED = "403:PERMISSION_DENIED";
     // Not found before the body: the walk's service id does not exist, and the lookup comes before the permission.
     const UNKNOWN_SERVICE = /\/services\/:serviceId\//;
-    const expected = (r: Route, who: keyof typeof callers): readonly string[] => {
+    const expected = (r: Route, who: keyof (typeof chunks)[number]["callers"]): readonly string[] => {
       const key = `${r.method} ${r.path}`;
       if (key === "POST /v1/dev/auth/token") return [NOT_FOUND]; // dev OIDC is off
       if (INTERNAL_IPC_ROUTES.includes(key)) return ["401:UNAUTHENTICATED"];
@@ -483,27 +505,30 @@ describe("every administrator route refuses a customer before it does anything",
       return [BAD]; // the caller's own account and session
     };
 
-    // GET and HEAD bodies are never parsed; every other method is. Revoking the session last: it ends a token.
-    const lastly = (r: Route) => (r.path === "/v1/auth/revoke" ? 1 : 0);
-    const withBody = routes.filter((r) => r.method !== "GET").sort((a, b) => lastly(a) - lastly(b));
-    expect(withBody.length).toBeGreaterThanOrEqual(100);
     const before = await snapshot();
     const seen = await auditIds();
     const failures: string[] = [];
-    let strangerDenied = 0;
-    for (const r of withBody) {
-      const path = fill(r.path);
-      if (expected(r, "stranger").includes(DENIED)) strangerDenied += 1;
-      for (const who of Object.keys(callers) as Array<keyof typeof callers>) {
-        const got = await send(r.method, path, callers[who]);
-        if (!expected(r, who).includes(got)) failures.push(`${r.method} ${r.path} as ${who}: ${got}, expected ${expected(r, who).join(" or ")}`);
+    const expectedStrangerDenied = new Map<string, number>();
+    for (const chunk of chunks) {
+      let strangerDenied = 0;
+      for (const r of chunk.routes) {
+        const path = fill(r.path);
+        if (expected(r, "stranger").includes(DENIED)) strangerDenied += 1;
+        for (const who of Object.keys(chunk.callers) as Array<keyof typeof chunk.callers>) {
+          const got = await send(r.method, path, chunk.callers[who]);
+          if (!expected(r, who).includes(got)) failures.push(`${r.method} ${r.path} as ${who}: ${got}, expected ${expected(r, who).join(" or ")}`);
+        }
       }
+      expectedStrangerDenied.set(chunk.stranger.id, strangerDenied);
     }
     expect(failures).toEqual([]);
     expect(await snapshot()).toEqual(before);
     // Each 403 is the route's own refusal, with its denied row.
-    const denied = (await auditSince(seen)).filter((e) => e.actorId === stranger.id && (e.details as Json).outcome === "denied");
-    expect(denied).toHaveLength(strangerDenied);
+    const added = await auditSince(seen);
+    for (const [strangerId, count] of expectedStrangerDenied) {
+      const denied = added.filter((e) => e.actorId === strangerId && (e.details as Json).outcome === "denied");
+      expect(denied).toHaveLength(count);
+    }
   }, SWEEP_TIMEOUT_MS);
 
   it("without credentials every route answers 401 except the pinned open ones", async () => {

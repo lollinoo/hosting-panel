@@ -10,6 +10,15 @@ export const HA_TIERS = ["single", "warm-failover", "active-active"] as const;
 export const HaTierSchema = z.enum(HA_TIERS);
 export type HaTier = z.infer<typeof HaTierSchema>;
 
+export const WARM_FAILOVER_INTERVAL_MINUTES = [5, 15, 30, 60] as const;
+export const WarmFailoverIntervalMinutesSchema = z.union([
+  z.literal(5),
+  z.literal(15),
+  z.literal(30),
+  z.literal(60),
+]);
+export type WarmFailoverIntervalMinutes = z.infer<typeof WarmFailoverIntervalMinutesSchema>;
+
 export const MANAGED_SERVICE_KINDS = ["postgres-ha", "mariadb-ha", "s3-ha", "valkey-ha"] as const;
 export const ManagedServiceKindSchema = z.enum(MANAGED_SERVICE_KINDS);
 export type ManagedServiceKind = z.infer<typeof ManagedServiceKindSchema>;

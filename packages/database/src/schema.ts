@@ -98,6 +98,7 @@ import type {
   TlsKeyType,
   TlsVersionProblem,
   TlsVersionStatus,
+  WarmFailoverIntervalMinutes,
   WorkloadReplicaRole,
   WorkloadReplicaStatus,
 } from "@hosting-panel/contracts";
@@ -880,6 +881,14 @@ export const sites = pgTable(
     // NULL = the built-in WordPress template, version 1 (sites that predate site templates); no .references(): the SQL FK is the source of truth.
     templateVersionId: text("template_version_id"),
     templateParameters: jsonb("template_parameters").$type<SiteTemplateParameterEntry[] | null>(),
+    haTier: text("ha_tier").$type<HaTier>().notNull().default("single"),
+    fencingEpoch: bigint("fencing_epoch", { mode: "number" }).notNull().default(1),
+    nodePoolId: text("node_pool_id").references(() => nodePools.id, { onDelete: "set null" }),
+    warmFailoverTargetId: text("warm_failover_target_id").references(() => backupTargets.id, {
+      onDelete: "set null",
+    }),
+    warmFailoverIntervalMinutes: integer("warm_failover_interval_minutes").$type<WarmFailoverIntervalMinutes | null>(),
+    lastWarmSyncAt: timestamp("last_warm_sync_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -887,6 +896,13 @@ export const sites = pgTable(
     unique("uq_sites_id_org").on(t.id, t.organizationId),
     unique("uq_sites_org_slug").on(t.organizationId, t.slug),
     index("idx_sites_template_version").on(t.templateVersionId).where(sql`${t.templateVersionId} IS NOT NULL`),
+    index("idx_sites_warm_failover_sync")
+      .on(t.haTier, t.lastWarmSyncAt)
+      .where(sql`${t.haTier} = 'warm-failover'`),
+    index("idx_sites_node_pool_id").on(t.nodePoolId).where(sql`${t.nodePoolId} IS NOT NULL`),
+    index("idx_sites_warm_failover_target_id")
+      .on(t.warmFailoverTargetId)
+      .where(sql`${t.warmFailoverTargetId} IS NOT NULL`),
     foreignKey({
       columns: [t.hostAllocationId, t.organizationId],
       foreignColumns: [hostAllocations.id, hostAllocations.organizationId],

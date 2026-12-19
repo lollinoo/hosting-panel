@@ -643,6 +643,34 @@ describe("EdgeRouteReconcilerService", () => {
     expect(localSim.edgeRoutes.has(routeKey)).toBe(true);
     expect(remoteEdgeSim.edgeRoutes.has(routeKey)).toBe(true);
 
+    // Draining keeps ready sites routable until each site enters maintenance during its own site.move.
+    await dbClient.db
+      .update(hosts)
+      .set({ status: "draining" })
+      .where(eq(hosts.id, WORKER_NAT_ID));
+    const afterDraining = await reconciler.reconcileHost(WORKER_NAT_ID);
+    expect(afterDraining?.removed).toBe(0);
+    expect(localSim.edgeRoutes.has(routeKey)).toBe(true);
+    expect(remoteEdgeSim.edgeRoutes.has(routeKey)).toBe(true);
+
+    // Maintenance removes the individual site route while the worker is still draining.
+    await dbClient.db
+      .update(sites)
+      .set({ status: "maintenance" })
+      .where(eq(sites.id, SITE_REMOTE_ID));
+    const afterMaintenance = await reconciler.reconcileSite(SITE_REMOTE_ID);
+    expect(afterMaintenance?.removed).toBe(2);
+    expect(localSim.edgeRoutes.size).toBe(0);
+    expect(remoteEdgeSim.edgeRoutes.size).toBe(0);
+
+    // Restore site status to ready, then mark worker drained: drained excludes the host completely.
+    await dbClient.db
+      .update(sites)
+      .set({ status: "ready" })
+      .where(eq(sites.id, SITE_REMOTE_ID));
+    await reconciler.reconcileSite(SITE_REMOTE_ID);
+    expect(localSim.edgeRoutes.has(routeKey)).toBe(true);
+
     // Drained
     await dbClient.db
       .update(hosts)

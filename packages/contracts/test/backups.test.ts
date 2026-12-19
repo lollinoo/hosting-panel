@@ -536,8 +536,9 @@ describe("backups public contracts (R55, R56)", () => {
       "site.backups.download",
       "site.wordpress.update",
       "site.wordpress.import",
+      "site.move",
     ]);
-    expect(BACKUP_KINDS).toEqual(["nightly", "manual", "pre_update"]);
+    expect(BACKUP_KINDS).toEqual(["nightly", "manual", "pre_update", "warm_sync"]);
     expect(BACKUP_STATUSES).toEqual(["running", "succeeded", "failed", "partial"]);
   });
 

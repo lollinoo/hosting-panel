@@ -13,6 +13,9 @@ const mockApi = vi.hoisted(() => ({
   fetchServerHostTelemetry: vi.fn(),
   fetchServerClusters: vi.fn(async () => []),
   fetchServerFaultDomains: vi.fn(async () => []),
+  fetchServerAdminSites: vi.fn(async () => null),
+  fetchServerHosts: vi.fn(async () => null),
+  fetchServerAdminBackupTargets: vi.fn(async () => null),
 }));
 
 vi.mock("@/lib/server-session", () => ({ getServerSession: vi.fn(async () => null) }));

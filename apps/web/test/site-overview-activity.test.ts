@@ -13,6 +13,7 @@ const mockApi = vi.hoisted(() => ({
   fetchServerSiteDomains: vi.fn(),
   fetchServerOrgOperations: vi.fn(),
   fetchServerAdminSite: vi.fn(),
+  fetchServerAdminSiteAvailability: vi.fn(),
   fetchServerAdminSites: vi.fn(),
 }));
 
@@ -105,6 +106,7 @@ describe("the site overview reads its own operations (issue #337)", () => {
     mockData.getSite.mockResolvedValue({ ok: true, data: SITE });
     mockApi.fetchServerSiteDomains.mockResolvedValue(null);
     mockApi.fetchServerAdminSite.mockResolvedValue(null);
+    mockApi.fetchServerAdminSiteAvailability.mockResolvedValue({ ok: false, outcome: "notFound" });
     mockApi.fetchServerAdminSites.mockResolvedValue(null);
     mockApi.serverGet.mockResolvedValue({ ok: false });
   });

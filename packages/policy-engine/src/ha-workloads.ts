@@ -1,10 +1,14 @@
-import type {
-  BackupTargetKind,
-  HaTier,
-  ManagedServiceKind,
-  ObserverHostStatus,
-  PoolIsolationPolicy,
+import {
+  PLATFORM_OPS_ORG_ID,
+  WARM_FAILOVER_INTERVAL_MINUTES,
+  type BackupTargetKind,
+  type HaTier,
+  type HostingMode,
+  type ManagedServiceKind,
+  type ObserverHostStatus,
+  type PoolIsolationPolicy,
 } from "@hosting-panel/contracts";
+import { scheduleWorkloadReplicas, type SchedulerCandidateNode } from "./scheduler.js";
 
 export const DEFAULT_QUORUM_GRACE_WINDOW_MS = 35_000;
 export const DEFAULT_QUORUM_MIN_FAULT_DOMAINS = 2;
@@ -299,5 +303,247 @@ export function evaluateTenantComposeImportPolicy(
     allowed: false,
     errorCode: "HOST_POLICY_DENIED",
     reason: "Custom Docker Compose import is not enabled on this dedicated node pool (ADR-0052 §1.3)",
+  };
+}
+
+export interface EvaluateSiteWarmFailoverPolicyInput {
+  readonly haTier: HaTier;
+  readonly warmFailoverIntervalMinutes: number | null | undefined;
+  readonly backupTargetKind: "s3" | "local" | null | undefined;
+  readonly backupTargetEnabled: boolean | null | undefined;
+  readonly backupTargetFaultDomainId: string | null | undefined;
+  readonly primaryHostFaultDomainId: string | null | undefined;
+  readonly healthyWorkerNodeCount: number;
+}
+
+export type SiteWarmFailoverPolicyReason =
+  | "active_active_requires_external_services"
+  | "invalid_warm_failover_interval"
+  | "warm_failover_s3_target_required"
+  | "warm_failover_same_fault_domain"
+  | "warm_failover_insufficient_healthy_nodes";
+
+export type SiteWarmFailoverPolicyResult =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly errorCode: "VALIDATION_ERROR" | "HOST_POLICY_DENIED";
+      readonly reason: SiteWarmFailoverPolicyReason;
+      readonly message: string;
+    };
+
+const ALLOWED_WARM_FAILOVER_INTERVALS: ReadonlySet<number> = new Set(
+  WARM_FAILOVER_INTERVAL_MINUTES,
+);
+
+export function evaluateSiteWarmFailoverPolicy(
+  input: EvaluateSiteWarmFailoverPolicyInput,
+): SiteWarmFailoverPolicyResult {
+  if (input.haTier === "single") {
+    return { allowed: true };
+  }
+
+  if (input.haTier === "active-active") {
+    return {
+      allowed: false,
+      errorCode: "VALIDATION_ERROR",
+      reason: "active_active_requires_external_services",
+      message:
+        "HA tier 'active-active' is not supported for stateful sites without externalized database, object storage, and session services",
+    };
+  }
+
+  if (
+    typeof input.warmFailoverIntervalMinutes !== "number" ||
+    !ALLOWED_WARM_FAILOVER_INTERVALS.has(input.warmFailoverIntervalMinutes)
+  ) {
+    return {
+      allowed: false,
+      errorCode: "VALIDATION_ERROR",
+      reason: "invalid_warm_failover_interval",
+      message: `Warm-failover sync interval must be one of ${WARM_FAILOVER_INTERVAL_MINUTES.join(", ")} minutes`,
+    };
+  }
+
+  if (input.backupTargetEnabled !== true) {
+    return {
+      allowed: false,
+      errorCode: "HOST_POLICY_DENIED",
+      reason: "warm_failover_s3_target_required",
+      message: "Warm-failover requires an enabled off-node S3 backup target (ADR-0052)",
+    };
+  }
+
+  const targetCheck = checkCrossFaultDomainS3BackupTarget(
+    "warm-failover",
+    input.backupTargetKind,
+    input.backupTargetFaultDomainId,
+    input.primaryHostFaultDomainId,
+  );
+  if (!targetCheck.allowed) {
+    const missingOrNonS3 =
+      input.backupTargetKind !== "s3" ||
+      input.backupTargetFaultDomainId === null ||
+      input.backupTargetFaultDomainId === undefined ||
+      input.backupTargetFaultDomainId.trim() === "";
+    return {
+      allowed: false,
+      errorCode: targetCheck.errorCode,
+      reason: missingOrNonS3
+        ? "warm_failover_s3_target_required"
+        : "warm_failover_same_fault_domain",
+      message: targetCheck.reason,
+    };
+  }
+
+  if (!Number.isInteger(input.healthyWorkerNodeCount) || input.healthyWorkerNodeCount < 2) {
+    return {
+      allowed: false,
+      errorCode: "HOST_POLICY_DENIED",
+      reason: "warm_failover_insufficient_healthy_nodes",
+      message: "Warm-failover requires at least 2 healthy worker nodes",
+    };
+  }
+
+  return { allowed: true };
+}
+
+export interface DrainTargetHostCandidate extends SchedulerCandidateNode {
+  readonly tunnelConnected: boolean;
+  readonly hostingMode?: HostingMode;
+  readonly dedicatedOrganizationId?: string | null;
+  readonly activeOrganizationIds?: readonly string[];
+}
+
+export interface SelectDrainTargetHostInput {
+  readonly drainingHostId: string;
+  readonly sourceFaultDomainId?: string | null;
+  readonly organizationId: string;
+  readonly poolIsolationPolicy: PoolIsolationPolicy;
+  readonly requiredCpuMilli?: number;
+  readonly requiredMemoryBytes?: number;
+  readonly requiredStorageBytes?: number;
+  readonly nodes: readonly DrainTargetHostCandidate[];
+}
+
+export type SelectDrainTargetHostResult =
+  | {
+      readonly selected: true;
+      readonly hostId: string;
+      readonly faultDomainId: string | null;
+    }
+  | {
+      readonly selected: false;
+      readonly reason: string;
+    };
+
+function isHostCompatibleWithOrganization(
+  node: DrainTargetHostCandidate,
+  organizationId: string,
+  poolIsolationPolicy: PoolIsolationPolicy,
+): boolean {
+  if (organizationId === PLATFORM_OPS_ORG_ID) {
+    return true;
+  }
+
+  const isDedicatedScope =
+    node.hostingMode === "dedicated" ||
+    (node.hostingMode === undefined && poolIsolationPolicy === "dedicated") ||
+    (node.dedicatedOrganizationId !== null && node.dedicatedOrganizationId !== undefined);
+
+  if (!isDedicatedScope) {
+    return true;
+  }
+
+  if (
+    node.dedicatedOrganizationId !== null &&
+    node.dedicatedOrganizationId !== undefined &&
+    node.dedicatedOrganizationId !== PLATFORM_OPS_ORG_ID &&
+    node.dedicatedOrganizationId !== organizationId
+  ) {
+    return false;
+  }
+
+  const activeOrgs = node.activeOrganizationIds ?? [];
+  return !activeOrgs.some(
+    (activeOrgId) => activeOrgId !== PLATFORM_OPS_ORG_ID && activeOrgId !== organizationId,
+  );
+}
+
+export function selectDrainTargetHost(
+  input: SelectDrainTargetHostInput,
+): SelectDrainTargetHostResult {
+  const {
+    drainingHostId,
+    sourceFaultDomainId = null,
+    organizationId,
+    poolIsolationPolicy,
+    requiredCpuMilli = 1,
+    requiredMemoryBytes = 1,
+    requiredStorageBytes = 0,
+    nodes,
+  } = input;
+
+  const request = {
+    replicas: 1,
+    perReplicaCpuMilli: requiredCpuMilli,
+    perReplicaMemoryBytes: requiredMemoryBytes,
+    perReplicaStorageBytes: requiredStorageBytes,
+    requireDistinctFaultDomains: false,
+    requireDistinctNodes: false,
+  };
+
+  const candidates = nodes.filter(
+    (node) =>
+      node.hostId !== drainingHostId &&
+      node.tunnelConnected === true &&
+      isHostCompatibleWithOrganization(node, organizationId, poolIsolationPolicy),
+  );
+
+  if (candidates.length === 0) {
+    return {
+      selected: false,
+      reason: "No eligible connected target host satisfies isolation policy for drain",
+    };
+  }
+
+  const hasSourceFd =
+    typeof sourceFaultDomainId === "string" && sourceFaultDomainId.trim().length > 0;
+  if (hasSourceFd) {
+    const distinctFdCandidates = candidates.filter(
+      (node) => node.faultDomainId !== null && node.faultDomainId !== sourceFaultDomainId,
+    );
+    if (distinctFdCandidates.length > 0) {
+      const distinctResult = scheduleWorkloadReplicas({
+        poolIsolationPolicy,
+        nodes: distinctFdCandidates,
+        request,
+      });
+      if (distinctResult.scheduled && distinctResult.placements[0]) {
+        return {
+          selected: true,
+          hostId: distinctResult.placements[0].hostId,
+          faultDomainId: distinctResult.placements[0].faultDomainId,
+        };
+      }
+    }
+  }
+
+  const fallbackResult = scheduleWorkloadReplicas({
+    poolIsolationPolicy,
+    nodes: candidates,
+    request,
+  });
+  if (fallbackResult.scheduled && fallbackResult.placements[0]) {
+    return {
+      selected: true,
+      hostId: fallbackResult.placements[0].hostId,
+      faultDomainId: fallbackResult.placements[0].faultDomainId,
+    };
+  }
+
+  return {
+    selected: false,
+    reason: fallbackResult.reason ?? "No eligible target host available for drain",
   };
 }

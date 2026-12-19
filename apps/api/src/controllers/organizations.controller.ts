@@ -125,6 +125,7 @@ import {
   HOST_AGENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { STEP_KEY_ORDER } from "./hosts.controller.js";
 
 const SERVICE_OPERATION_STEPS = [
   { key: "validate_spec", label: "Validate declarative specification" },
@@ -245,12 +246,6 @@ function mapDomainToDto(dom: typeof domains.$inferSelect): DomainDto {
     updatedAt: toIsoString(dom.updatedAt),
   };
 }
-
-const STEP_KEY_ORDER: Readonly<Record<string, number>> = {
-  validate_spec: 0,
-  dispatch_ipc: 1,
-  reconcile_state: 2,
-};
 
 function sortOperationSteps(
   steps: readonly (typeof operationSteps.$inferSelect)[],

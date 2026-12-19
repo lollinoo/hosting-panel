@@ -111,12 +111,15 @@ import { NodeRouterService } from "./nodes/node-router.service.js";
 import { NodeTunnelHubService } from "./nodes/node-tunnel-hub.service.js";
 import { NodePoolsService } from "./nodes/node-pools.service.js";
 import { NodesService } from "./nodes/nodes.service.js";
+import { HostDrainService } from "./nodes/host-drain.service.js";
+import { HostDrainApplier } from "./nodes/host-drain-applier.js";
 import { WireguardReconcilerService } from "./nodes/wireguard-reconciler.service.js";
 import { AdminTerminalService } from "./terminal/admin-terminal.service.js";
 import { OutboxWorkerService } from "./runtime/outbox-worker.service.js";
 import { SiteProvisioner } from "./runtime/site-provisioner.js";
 import { BackupPoliciesService } from "./backups/backup-policies.service.js";
 import { BackupSchedulerService } from "./backups/backup-scheduler.service.js";
+import { WarmFailoverSyncSchedulerService } from "./backups/warm-failover-sync-scheduler.service.js";
 import { BackupSettingsService } from "./backups/backup-settings.service.js";
 import { BackupTargetsService } from "./backups/backup-targets.service.js";
 import { SiteBackupsApplier } from "./backups/site-backups-applier.js";
@@ -124,6 +127,8 @@ import { SiteBackupsService } from "./backups/site-backups.service.js";
 import { SiteRestoreService } from "./backups/site-restore.service.js";
 import { SiteTemplatesService } from "./site-templates/site-templates.service.js";
 import { ManagedSitesService } from "./sites/managed-sites.service.js";
+import { SiteHaService } from "./sites/site-ha.service.js";
+import { SiteMoveApplier } from "./sites/site-move-applier.js";
 import { LogReadGate } from "./sites/log-read-gate.js";
 import { SiteDomainsApplier } from "./sites/site-domains-applier.js";
 import { SiteFilesApplier } from "./sites/site-files-applier.js";
@@ -429,6 +434,10 @@ export class AppModule {
         WireguardReconcilerService,
         NodesService,
         NodePoolsService,
+        SiteHaService,
+        SiteMoveApplier,
+        HostDrainService,
+        HostDrainApplier,
         OidcService,
         AuthzContextService,
         LoginService,
@@ -452,6 +461,7 @@ export class AppModule {
         BackupTargetsService,
         BackupPoliciesService,
         BackupSchedulerService,
+        WarmFailoverSyncSchedulerService,
         DriftReconcilerService,
         DomainReconcilerService,
         MailRelayService,
@@ -570,6 +580,10 @@ export class AppModule {
         WireguardReconcilerService,
         NodesService,
         NodePoolsService,
+        SiteHaService,
+        SiteMoveApplier,
+        HostDrainService,
+        HostDrainApplier,
         OidcService,
         AuthzContextService,
         OutboxWorkerService,
@@ -582,6 +596,7 @@ export class AppModule {
         SiteRestoreService,
         SiteWordpressService,
         BackupSchedulerService,
+        WarmFailoverSyncSchedulerService,
         TlsPublishService,
         AcmeBrokerService,
         EdgeDnsFailoverService,

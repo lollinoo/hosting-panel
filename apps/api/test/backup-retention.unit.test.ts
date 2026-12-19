@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { selectExpired, type RetentionRow } from "../src/backups/backup-retention.js";
+import {
+  selectExpired,
+  WARM_SYNC_RETENTION_HOURS,
+  WARM_SYNC_RETENTION_MS,
+  type RetentionRow,
+} from "../src/backups/backup-retention.js";
 
 const NOW = new Date("2026-11-15T03:00:00Z");
+const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
 const RETENTION_DAYS = 14;
+
+function hoursAgo(hours: number, offsetMs = 0): Date {
+  return new Date(NOW.getTime() - hours * HOUR_MS + offsetMs);
+}
 
 function daysAgo(days: number, offsetMs = 0): Date {
   return new Date(NOW.getTime() - days * DAY_MS + offsetMs);
@@ -183,5 +193,155 @@ describe("backup retention selectExpired", () => {
 
     expect(result.forget.map((row) => row.id)).toEqual(["bak_n14", "bak_n15"]);
     expect(result.drop.map((row) => row.id)).toEqual(["bak_failed"]);
+  });
+
+  it("W1: exports a 24-hour warm_sync retention window", () => {
+    expect(WARM_SYNC_RETENTION_HOURS).toBe(24);
+    expect(WARM_SYNC_RETENTION_MS).toBe(24 * HOUR_MS);
+  });
+
+  it("W2: keeps all 96 good warm_sync copies at 15-minute intervals inside the 24h window", () => {
+    const warmCopies = Array.from({ length: 96 }, (_, n) =>
+      makeRow({
+        id: `bak_w${String(n).padStart(2, "0")}`,
+        kind: "warm_sync",
+        startedAt: hoursAgo(0, -n * 15 * 60_000),
+      }),
+    );
+
+    const result = selectExpired(warmCopies, NOW, RETENTION_DAYS, true);
+
+    expect(result.forget).toEqual([]);
+    expect(result.drop).toEqual([]);
+  });
+
+  it("W3: keeps warm_sync copies at the exact 24h boundary and expires older copies", () => {
+    const newer = makeRow({ id: "bak_w_new", kind: "warm_sync", startedAt: hoursAgo(1) });
+    const atBoundary = makeRow({
+      id: "bak_w_exact",
+      kind: "warm_sync",
+      startedAt: hoursAgo(WARM_SYNC_RETENTION_HOURS),
+    });
+    const justExpired = makeRow({
+      id: "bak_w_just_past",
+      kind: "warm_sync",
+      startedAt: hoursAgo(WARM_SYNC_RETENTION_HOURS, -1),
+    });
+    const olderNoSnap = makeRow({
+      id: "bak_w_old_nosnap",
+      kind: "warm_sync",
+      snapshotId: null,
+      startedAt: hoursAgo(30),
+    });
+
+    const result = selectExpired([olderNoSnap, justExpired, atBoundary, newer], NOW, RETENTION_DAYS, true);
+
+    expect(result.forget.map((row) => row.id)).toEqual(["bak_w_just_past"]);
+    expect(result.drop.map((row) => row.id)).toEqual(["bak_w_old_nosnap"]);
+  });
+
+  it("W4: preserves the single newest good warm_sync copy when all warm_sync copies are older than 24h", () => {
+    const newestOld = makeRow({ id: "bak_w_25h", kind: "warm_sync", startedAt: hoursAgo(25) });
+    const older = makeRow({ id: "bak_w_30h", kind: "warm_sync", startedAt: hoursAgo(30) });
+    const oldest = makeRow({ id: "bak_w_48h", kind: "warm_sync", startedAt: hoursAgo(48) });
+
+    const result = selectExpired([oldest, newestOld, older], NOW, RETENTION_DAYS, true);
+
+    expect(result.forget.map((row) => row.id)).toEqual(["bak_w_30h", "bak_w_48h"]);
+    expect(result.drop).toEqual([]);
+  });
+
+  it("W5: does not displace nightly, manual, or pre_update copies from the retentionDays window", () => {
+    const warmCopies = Array.from({ length: 96 }, (_, n) =>
+      makeRow({
+        id: `bak_w${String(n).padStart(2, "0")}`,
+        kind: "warm_sync",
+        startedAt: hoursAgo(0, -n * 15 * 60_000),
+      }),
+    );
+    const nightlies = Array.from({ length: RETENTION_DAYS - 2 }, (_, n) =>
+      makeRow({ id: `bak_n${String(n).padStart(2, "0")}`, kind: "nightly", startedAt: daysAgo(15 + n) }),
+    );
+    const manual = makeRow({ id: "bak_m_old", kind: "manual", startedAt: daysAgo(30) });
+    const preUpdate = makeRow({ id: "bak_p_old", kind: "pre_update", startedAt: daysAgo(31) });
+    const overflowNightly = makeRow({ id: "bak_n_overflow", kind: "nightly", startedAt: daysAgo(32) });
+
+    const result = selectExpired(
+      [...warmCopies, ...nightlies, manual, preUpdate, overflowNightly],
+      NOW,
+      RETENTION_DAYS,
+      true,
+    );
+
+    expect(result.forget.map((row) => row.id)).toEqual(["bak_n_overflow"]);
+    expect(result.drop).toEqual([]);
+  });
+
+  it("W6: expires all non-running warm_sync copies including the newest when the site no longer exists", () => {
+    const recent = makeRow({ id: "bak_w_1h", kind: "warm_sync", startedAt: hoursAgo(1) });
+    const olderWithSnap = makeRow({ id: "bak_w_30h", kind: "warm_sync", startedAt: hoursAgo(30) });
+    const recentNoSnap = makeRow({
+      id: "bak_w_2h_nosnap",
+      kind: "warm_sync",
+      status: "failed",
+      snapshotId: null,
+      startedAt: hoursAgo(2),
+    });
+    const staleRunning = makeRow({
+      id: "bak_w_running",
+      kind: "warm_sync",
+      status: "running",
+      snapshotId: null,
+      startedAt: daysAgo(40),
+    });
+
+    const result = selectExpired(
+      [recent, recentNoSnap, olderWithSnap, staleRunning],
+      NOW,
+      RETENTION_DAYS,
+      false,
+    );
+
+    expect(result.forget.map((row) => row.id)).toEqual(["bak_w_1h", "bak_w_30h"]);
+    expect(result.drop.map((row) => row.id)).toEqual(["bak_w_2h_nosnap"]);
+  });
+
+  it("W7: keeps recent failed/partial warm_sync rows inside 24h and expires older ones even without a good copy", () => {
+    const recentFailed = makeRow({
+      id: "bak_w_fail_recent",
+      kind: "warm_sync",
+      status: "failed",
+      snapshotId: null,
+      startedAt: hoursAgo(12),
+    });
+    const oldFailed = makeRow({
+      id: "bak_w_fail_old",
+      kind: "warm_sync",
+      status: "failed",
+      snapshotId: null,
+      startedAt: hoursAgo(25),
+    });
+    const recentPartial = makeRow({
+      id: "bak_w_partial_recent",
+      kind: "warm_sync",
+      status: "partial",
+      startedAt: hoursAgo(24),
+    });
+    const oldPartial = makeRow({
+      id: "bak_w_partial_old",
+      kind: "warm_sync",
+      status: "partial",
+      startedAt: hoursAgo(24, -1),
+    });
+
+    const result = selectExpired(
+      [recentFailed, oldFailed, recentPartial, oldPartial],
+      NOW,
+      RETENTION_DAYS,
+      true,
+    );
+
+    expect(result.forget.map((row) => row.id)).toEqual(["bak_w_partial_old"]);
+    expect(result.drop.map((row) => row.id)).toEqual(["bak_w_fail_old"]);
   });
 });

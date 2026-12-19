@@ -600,8 +600,13 @@ describe("@hosting-panel/contracts — Core DTOs & Validation", () => {
     expect(OPERATION_KINDS).toContain("site.wordpress.inspect");
     expect(OPERATION_KINDS).toContain("site.wordpress.update");
     expect(OPERATION_KINDS).toContain("host.job");
+    expect(OPERATION_KINDS).toContain("host.drain");
     expect(OPERATION_KINDS).toContain("panel.container.apply");
     expect(OPERATION_KINDS).toContain("site.tls.apply");
+    expect(OPERATION_KINDS).toContain("site.move");
+    expect(OPERATION_KINDS.indexOf("host.drain")).toBe(OPERATION_KINDS.indexOf("host.job") + 1);
+    expect(OPERATION_KINDS.indexOf("site.move")).toBe(OPERATION_KINDS.indexOf("site.tls.apply") + 1);
+    expect(OPERATION_KINDS.indexOf("site.move")).toBeLessThan(OPERATION_KINDS.indexOf("stack.deploy"));
     expect(new Set(OPERATION_KINDS).size).toBe(OPERATION_KINDS.length);
 
     expect(PlatformCapabilitiesDtoSchema.parse(DEFAULT_PLATFORM_CAPABILITIES)).toEqual(
@@ -1385,13 +1390,14 @@ describe("@hosting-panel/contracts — values read from the site-type definition
     expect(siteDatabasePrefix("site_1")).toBe(`wp_${createHash("sha256").update("site_1").digest("hex").slice(0, 12)}`);
   });
 
-  it("the heavy kinds keep their five values in order", () => {
+  it("the heavy kinds keep their six values in order", () => {
     expect(HEAVY_BACKUP_OPERATION_KINDS).toEqual([
       "site.backups.create",
       "site.backups.restore",
       "site.backups.download",
       "site.wordpress.update",
       "site.wordpress.import",
+      "site.move",
     ]);
   });
 

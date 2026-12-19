@@ -12,6 +12,7 @@ export const HOST_STATUS_TONE: Readonly<Record<HostStatus, Tone>> = {
   ready: "ok",
   provisioning: "busy",
   maintenance: "warn",
+  draining: "warn",
   drained: "idle",
   offline: "down",
 };

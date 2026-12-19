@@ -9,8 +9,10 @@ import {
   APP_STACK_STATUSES,
   AppStackBackupDtoSchema,
   AppStackBackupScheduleDtoSchema,
+  HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
   RESERVED_IDEMPOTENCY_KEY_PREFIXES,
   UpdateAppStackBackupScheduleInputSchema,
+  WARM_SYNC_IDEMPOTENCY_KEY_PREFIX,
   appStackScheduledBackupSkip,
   findForbiddenPublicDtoKeys,
   findPemValues,
@@ -73,8 +75,19 @@ describe("application backups every night (#59): kinds and skips", () => {
   });
 
   it("the keys the server builds for its own work are one reserved list, and the night's prefix is in it (#354)", () => {
-    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toEqual(["app-backup:", "app-prune:", "panel-backup:", "resume:"]);
+    expect(HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX).toBe("host-drain:");
+    expect(WARM_SYNC_IDEMPOTENCY_KEY_PREFIX).toBe("warm-sync:");
+    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toEqual([
+      "app-backup:",
+      "app-prune:",
+      "host-drain:",
+      "panel-backup:",
+      "resume:",
+      "warm-sync:",
+    ]);
     expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toContain(APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX);
+    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toContain(HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX);
+    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toContain(WARM_SYNC_IDEMPOTENCY_KEY_PREFIX);
     // Every prefix ends with the separator and no prefix starts another, so a key matches one prefix at most.
     for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES) {
       expect(prefix).toMatch(/^[a-z][a-z-]*:$/);

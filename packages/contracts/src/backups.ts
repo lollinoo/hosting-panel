@@ -21,6 +21,7 @@ export const HEAVY_BACKUP_OPERATION_KINDS: readonly OperationKind[] = [
   "site.backups.restore",
   "site.backups.download",
   ...Object.values(SITE_TYPES).flatMap((t) => t.heavyOperationKinds),
+  "site.move",
 ];
 
 export const BACKUP_PROBLEMS = [
@@ -47,7 +48,7 @@ export const RESTORE_EARLIER_UNSETTLED_REASON = "RESTORE_EARLIER_UNSETTLED" as c
 export const BackupProblemSchema = z.enum(BACKUP_PROBLEMS);
 export type BackupProblem = z.infer<typeof BackupProblemSchema>;
 
-export const BACKUP_KINDS = ["nightly", "manual", "pre_update"] as const;
+export const BACKUP_KINDS = ["nightly", "manual", "pre_update", "warm_sync"] as const;
 export type BackupKind = (typeof BACKUP_KINDS)[number];
 
 export const BACKUP_STATUSES = ["running", "succeeded", "failed", "partial"] as const;

@@ -21,6 +21,7 @@ import type {
   AdminUserDto,
   AdminSiteDto,
   AdminSitesListDto,
+  SiteAvailabilityDto,
   EncryptedSecretMetadataDto,
   HostTelemetryDto,
   HostDaemonHeartbeatDto,
@@ -169,8 +170,12 @@ export const fetchServerMe = cache(async (): Promise<MeDto | null> => {
 });
 
 /** null = the read failed: an empty list is a list that was read and has no server. */
-export async function fetchServerHosts(): Promise<HostDto[] | null> {
-  return orNull(await serverGet<HostDto[]>("v1/hosts"));
+export async function fetchServerHosts(opts?: { fetchAll?: boolean }): Promise<HostDto[] | null> {
+  return orNull(
+    opts?.fetchAll
+      ? await serverGetAllPages<HostDto>("v1/hosts")
+      : await serverGet<HostDto[]>("v1/hosts"),
+  );
 }
 
 /** The result, not null: the host page tells a missing host (404) from a read that failed. */
@@ -305,6 +310,14 @@ export async function fetchServerAdminSites(): Promise<AdminSitesListDto | null>
 export async function fetchServerAdminSite(siteId: string): Promise<AdminSiteDto | null> {
   if (!isValidPathSegment(siteId)) return null;
   return orNull(await serverGet<AdminSiteDto>(`v1/admin/sites/${encodeURIComponent(siteId)}`));
+}
+
+/** Site HA tier, warm-failover settings, and eligible move targets for the administrator. */
+export async function fetchServerAdminSiteAvailability(siteId: string): Promise<ServerResult<SiteAvailabilityDto>> {
+  if (!isValidPathSegment(siteId)) return { ok: false, outcome: "notFound" };
+  return serverGet<SiteAvailabilityDto>(`v1/admin/sites/${encodeURIComponent(siteId)}/availability`, {
+    timeoutMs: 20_000,
+  });
 }
 
 /** The result, not null: the site's domains page tells a missing site (404) from a read that failed. */

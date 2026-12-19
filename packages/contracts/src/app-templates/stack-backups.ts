@@ -100,6 +100,8 @@ export const APP_STACK_BACKUP_ACTION_WINDOW_MS = 3_600_000;
  * first by a request that is not the night's (ADR-0038 K12).
  */
 export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
+export const HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX = "host-drain:";
+export const WARM_SYNC_IDEMPOTENCY_KEY_PREFIX = "warm-sync:";
 
 /**
  * Every prefix of an idempotency key the server builds for its own work from a value anyone can guess (an application's
@@ -110,8 +112,10 @@ export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
  *
  * - `app-backup:<application>:<day>`: the night's backup of an application.
  * - `app-prune:<application>:<day>`: the night's clean-up of an application's old backups.
+ * - `host-drain:<operation>:<site>`: a site move started while draining a host.
  * - `panel-backup:<day>`: the night's copy of the panel itself.
  * - `resume:<operation>`: the start of an application after the backup or restore that stopped it.
+ * - `warm-sync:<site>:<bucket>`: a scheduled warm-failover sync of a site.
  *
  * A key with a random part the server alone knows (the routes the observer writes, the deploy a change of the primary
  * address queues) is not guessable and is not listed.
@@ -120,8 +124,10 @@ export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
 export const RESERVED_IDEMPOTENCY_KEY_PREFIXES: readonly string[] = [
   APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
   "app-prune:",
+  HOST_DRAIN_IDEMPOTENCY_KEY_PREFIX,
   "panel-backup:",
   "resume:",
+  WARM_SYNC_IDEMPOTENCY_KEY_PREFIX,
 ];
 
 /**

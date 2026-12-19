@@ -38,6 +38,7 @@ import {
   settleSiteBackupCopy,
   siteBackups,
   sites,
+  touchSiteLastWarmSyncAt,
   updateOperationStepTransactional,
   type CopyRow,
   type CopySettlement,
@@ -384,6 +385,9 @@ export class SiteBackupsApplier {
           "Will retry next night",
         );
       }
+      if (op.kind === "site.backups.create") {
+        await this.#touchWarmSyncIfSucceeded({ operationId: op.id });
+      }
       await this.succeedOperation(op.id);
       return "settled";
     }
@@ -488,6 +492,9 @@ export class SiteBackupsApplier {
     }
     const settled = (await listSiteBackupCopies(db, [backup.id])).get(backup.id) ?? [];
     if (aggregate === "succeeded" || (aggregate === "partial" && op.kind === "site.backups.create")) {
+      if (aggregate === "succeeded" && op.kind === "site.backups.create") {
+        await this.#touchWarmSyncIfSucceeded({ backupId: backup.id });
+      }
       await this.safeUpdateStep(opId, "backup", "succeeded", "Backup uploaded");
       await this.safeUpdateStep(opId, "retention", "skipped", "Skipped after recovery; will run next night");
       return "succeeded";
@@ -684,6 +691,9 @@ export class SiteBackupsApplier {
 
       const aggregate = await settleSiteBackupAggregate(db, backupId);
       if (aggregate === "succeeded") {
+        if (op.kind === "site.backups.create" && kind === "warm_sync") {
+          await this.#touchWarmSyncIfSucceeded({ backupId });
+        }
         await this.safeUpdateStep(op.id, "backup", "succeeded", "Backup uploaded");
       } else if (aggregate === "partial") {
         await this.#audit(op, "site.backups.partial", { backupId });
@@ -830,6 +840,29 @@ export class SiteBackupsApplier {
       targetId: op.resourceId,
       details,
     });
+  }
+
+  /** Monotonically advances sites.last_warm_sync_at only for succeeded warm_sync backups. */
+  async #touchWarmSyncIfSucceeded(
+    lookup: { readonly backupId: string } | { readonly operationId: string },
+  ): Promise<void> {
+    const predicate =
+      "backupId" in lookup
+        ? eq(siteBackups.id, lookup.backupId)
+        : eq(siteBackups.operationId, lookup.operationId);
+    const [row] = await this.dbClient.db
+      .select({
+        siteId: siteBackups.siteId,
+        kind: siteBackups.kind,
+        status: siteBackups.status,
+        finishedAt: siteBackups.finishedAt,
+      })
+      .from(siteBackups)
+      .where(predicate)
+      .limit(1);
+    if (row && row.kind === "warm_sync" && row.status === "succeeded") {
+      await touchSiteLastWarmSyncAt(this.dbClient.db, row.siteId, row.finishedAt ?? new Date());
+    }
   }
 
   /** Fails the operation as interrupted when its backup row is gone or no longer running; returns the row's id and kind. */

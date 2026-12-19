@@ -17,6 +17,7 @@ import {
   appendAuditEvent,
   archiveBackupTarget,
   backupTargets,
+  countSitesUsingWarmFailoverTarget,
   deleteBackupTargetIfUnreferenced,
   eq,
   getBackupTargetRow,
@@ -267,6 +268,9 @@ export class BackupTargetsService {
         if (current.legacySettings && credentials) {
           throw invalid("legacy_target_locked");
         }
+        if (fields.enabled === false || archived === true) {
+          await this.#assertNotWarmFailoverTarget(tx, id);
+        }
         const editsFields = Object.keys(fields).length > 0;
         if (editsFields) {
           await updateBackupTarget(tx, id, { ...fields, actorId }, this.config.secretsMasterKey);
@@ -466,6 +470,7 @@ export class BackupTargetsService {
     const id = this.#parseId(targetId);
     await this.dbClient.db.transaction(async (tx) => {
       const current = await this.#lock(tx, id);
+      await this.#assertNotWarmFailoverTarget(tx, id);
       const outcome = await deleteBackupTargetIfUnreferenced(tx, id);
       if (outcome === "not_found") throw notFound();
       if (outcome === "in_use") {
@@ -481,6 +486,26 @@ export class BackupTargetsService {
     const parsed = BackupTargetIdSchema.safeParse(raw);
     if (!parsed.success) throw notFound();
     return parsed.data;
+  }
+
+  /** Refuses disabling, archiving, or deleting a target actively bound to a warm-failover site. */
+  async #assertNotWarmFailoverTarget(tx: Tx, targetId: string): Promise<void> {
+    const siteCount = await countSitesUsingWarmFailoverTarget(tx, targetId);
+    if (siteCount > 0) {
+      throw new ControlPlaneError(
+        "BACKUP_TARGET_IN_USE",
+        "This backup target is actively used for warm-failover sync by one or more sites.",
+        {
+          details: [
+            {
+              field: "targetId",
+              reason: "warm_failover_target_in_use",
+              message: `Cannot modify or delete backup target while ${String(siteCount)} site(s) use it for warm-failover sync.`,
+            },
+          ],
+        },
+      );
+    }
   }
 
   /** Locks the target row for the rest of the transaction. */
