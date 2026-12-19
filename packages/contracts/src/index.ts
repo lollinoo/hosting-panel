@@ -9,6 +9,8 @@ export * from "./site-domains.js";
 export * from "./dns-provider.js";
 export * from "./mail-relay.js";
 export * from "./branding.js";
+export * from "./branding-assets.js";
+export * from "./branding-email.js";
 export * from "./site-files.js";
 export * from "./site-files-ipc.js";
 export * from "./site-wordpress-files.js";

@@ -2,6 +2,7 @@ export type {
   MailFailureDto,
   MailRelayApplyRequest,
   MailRelayStatusReport,
+  MailTestRequest,
   MailTestResult,
   NotificationMailRequest,
   PanelMailRequest,
