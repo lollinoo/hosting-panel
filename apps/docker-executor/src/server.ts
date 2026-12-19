@@ -28,6 +28,12 @@ import {
   ERROR_CODE_HTTP_STATUS,
   ErrorCodeSchema,
   ExecutorHealthResponseSchema,
+  FencingLeaseListIpcResultSchema,
+  FencingLeaseRecordIpcDtoSchema,
+  FencingLeaseRegisterIpcRequestSchema,
+  FencingLeaseReleaseIpcResultSchema,
+  FencingLeaseRenewIpcRequestSchema,
+  FencingLeaseRenewIpcResultSchema,
   IpcNonceReplayCache,
   MailRelayApplyIpcRequestSchema,
   MailRelayStatusIpcRequestSchema,
@@ -91,6 +97,37 @@ export const DEFAULT_EXECUTOR_VERSION = "0.2.0" as const;
 const MAX_IPC_BODY_BYTES = 1_048_576;
 const WINDOWS_NAMED_PIPE_PATTERN = /^\\\\\.\\pipe\\[a-zA-Z0-9._-]+$/;
 const EmptyObjectIpcRequestSchema = z.object({}).strict();
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function decodeFencingWorkloadId(rawSegment: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    throw new ExecutorCodedError("Malformed percent-escape in workloadId", "VALIDATION_ERROR");
+  }
+  const trimmed = decoded.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 256 ||
+    trimmed !== decoded ||
+    decoded.includes("/") ||
+    decoded.includes("\\") ||
+    hasControlCharacter(decoded)
+  ) {
+    throw new ExecutorCodedError("Invalid workloadId", "VALIDATION_ERROR");
+  }
+  return decoded;
+}
 // Only the closed name: no image, tag or option comes from a request.
 const PanelContainerApplyIpcRequestSchema = z.object({ component: z.enum(PINNED_PANEL_CONTAINERS) }).strict();
 
@@ -883,6 +920,76 @@ export class DockerExecutorIpcServer {
         );
       }
       return createJsonRpcResponse(200, { data: await this.executor.removeEdgeRoute(parsedKey.data) });
+    }
+
+    if (method === "GET" && pathname === "/v1/fencing/leases") {
+      if (!this.executor.listFencingLeases) {
+        throw new ExecutorCodedError(
+          "Self-fencing leases are not supported by this executor",
+          "NOT_SUPPORTED",
+        );
+      }
+      const data = FencingLeaseListIpcResultSchema.parse(await this.executor.listFencingLeases());
+      return createJsonRpcResponse(200, { data });
+    }
+
+    if (method === "POST" && pathname === "/v1/fencing/leases") {
+      if (!this.executor.registerFencingLease) {
+        throw new ExecutorCodedError(
+          "Self-fencing leases are not supported by this executor",
+          "NOT_SUPPORTED",
+        );
+      }
+      const parsed = this.parseBody(
+        FencingLeaseRegisterIpcRequestSchema,
+        rawBody,
+        "fencing lease register",
+      );
+      const data = FencingLeaseRecordIpcDtoSchema.parse(
+        await this.executor.registerFencingLease(parsed),
+      );
+      return createJsonRpcResponse(200, { data });
+    }
+
+    const fencingRenewMatch = /^\/v1\/fencing\/leases\/([^/]+)\/renew$/.exec(pathname);
+    if (method === "POST" && fencingRenewMatch && fencingRenewMatch[1]) {
+      if (!this.executor.renewFencingLease) {
+        throw new ExecutorCodedError(
+          "Self-fencing leases are not supported by this executor",
+          "NOT_SUPPORTED",
+        );
+      }
+      const decodedWorkloadId = decodeFencingWorkloadId(fencingRenewMatch[1]);
+      const parsed = this.parseBody(
+        FencingLeaseRenewIpcRequestSchema,
+        rawBody,
+        "fencing lease renew",
+      );
+      if (parsed.workloadId !== decodedWorkloadId) {
+        throw new ExecutorCodedError(
+          "Fencing lease workloadId does not match path",
+          "VALIDATION_ERROR",
+        );
+      }
+      const data = FencingLeaseRenewIpcResultSchema.parse(
+        await this.executor.renewFencingLease(parsed),
+      );
+      return createJsonRpcResponse(200, { data });
+    }
+
+    const fencingReleaseMatch = /^\/v1\/fencing\/leases\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && fencingReleaseMatch && fencingReleaseMatch[1]) {
+      if (!this.executor.releaseFencingLease) {
+        throw new ExecutorCodedError(
+          "Self-fencing leases are not supported by this executor",
+          "NOT_SUPPORTED",
+        );
+      }
+      const decodedWorkloadId = decodeFencingWorkloadId(fencingReleaseMatch[1]);
+      const data = FencingLeaseReleaseIpcResultSchema.parse(
+        await this.executor.releaseFencingLease(decodedWorkloadId),
+      );
+      return createJsonRpcResponse(200, { data });
     }
 
     // Tasks of applications (ADR-0042): an optional port of their own, answered before the application routes.

@@ -14,6 +14,12 @@ import {
   type EdgeRouteRemoveIpcResult,
   type EdgeRouteUpsertIpcRequest,
   type EdgeRouteUpsertIpcResult,
+  type FencingLeaseListIpcResult,
+  type FencingLeaseRecordIpcDto,
+  type FencingLeaseRegisterIpcRequest,
+  type FencingLeaseReleaseIpcResult,
+  type FencingLeaseRenewIpcRequest,
+  type FencingLeaseRenewIpcResult,
   PHPMYADMIN_IMAGE,
   RESTIC_IMAGE,
   SECRET_KEY_PATTERN,
@@ -138,6 +144,8 @@ import { PANEL_RESTART_STOP_SECONDS, restartContainerByName } from "./panel-rest
 import { reapAppStackTerminalShells, reapTerminalShells, startAppStackTerminal, startDockerTerminal } from "./terminal-docker.js";
 import { type TerminalLimits, TerminalSessions } from "./terminal-sessions.js";
 import { SiteDatabasesRunner, mariadbRootExec } from "./site-databases.js";
+import { SelfFencingWatchdog, StaleFencingEpochError } from "./self-fencing.js";
+import type { DockerExecutorLifecycleHook } from "./server.js";
 import { SITE_FILES_ROLE, SiteFilesHelpers } from "./site-files-helper.js";
 import { AppStackFileOps } from "./app-stack-file-ops.js";
 import { AppStackFilesHelpers } from "./app-stack-files-helper.js";
@@ -230,6 +238,7 @@ import {
   assertValidSiteJobRequest,
   buildSiteJobContainerPayload,
   formatSiteJobOutputTail,
+  hasExternalDbHost,
   parseWordpressJobResult,
   siteJobTimeoutMs,
   siteJobWaitMs,
@@ -1412,6 +1421,8 @@ const ACME_PLAN_READ_RETRY_MS = 50;
 
 export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable = true;
+  public readonly selfFencingLifecycleHook: DockerExecutorLifecycleHook;
+  readonly #selfFencing: SelfFencingWatchdog;
   private readonly dockerClient: DockerSocketHttpClient;
   private readonly secretsRootDir: string;
   private readonly siteMailDir: string;
@@ -1598,6 +1609,13 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       runSql: mariadbRootExec(execTarget, this.sharedDbContainerName),
       ensurePhpMyAdmin: () => this.ensurePhpMyAdmin(),
     });
+    this.#selfFencing = new SelfFencingWatchdog({
+      stopContainer: (containerName) => this.#stopContainerByNameForFencing(containerName),
+    });
+    this.selfFencingLifecycleHook = {
+      start: () => this.#selfFencing.start(),
+      stop: () => this.#selfFencing.stop(),
+    };
     this.sftpStateDir = path.resolve(options?.sftpStateDir ?? DEFAULT_SFTP_STATE_DIR);
     this.sftpPort = options?.sftpPort ?? DEFAULT_SFTP_PORT;
     if (!Number.isInteger(this.sftpPort) || this.sftpPort < 1 || this.sftpPort > 65535) {
@@ -2776,20 +2794,29 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       const id = (JSON.parse(createRes.body.toString("utf8")) as { Id: string }).Id;
       containerId = id;
       const spec = SITE_JOB_SPECS[req.kind];
-      if (spec.edgeNetwork) {
-        // A missing edge network is not an error: the job runs offline and reports updates as unknown.
+      const externalDbInstall = hasExternalDbHost(req);
+      if (spec.edgeNetwork || externalDbInstall) {
+        // A missing edge network is not an error for inspect/update (they run offline and report updates as unknown),
+        // but an external DB install needs egress to reach its database endpoint.
         // Look first: the engine accepts a connect of a created container to a missing network, then fails the start.
         const edge = getSiteEdgeNetworkName(req.siteId);
         const edgeRes = await this.dockerClient.request("GET", `/networks/${encodeURIComponent(edge)}`);
         const edgeFailed = new ExecutorCodedError(
-          "Could not connect the site tools to the internet",
+          externalDbInstall
+            ? "Could not connect the site tools to the external database network"
+            : "Could not connect the site tools to the internet",
           "DOCKER_ENGINE_UNAVAILABLE",
         );
         if (edgeRes.statusCode === 200) {
-          await this.connectContainerToNetwork(edge, id, undefined, { skipMissingNetwork: true }).catch(() => {
+          await this.connectContainerToNetwork(
+            edge,
+            id,
+            undefined,
+            externalDbInstall ? undefined : { skipMissingNetwork: true },
+          ).catch(() => {
             throw edgeFailed;
           });
-        } else if (edgeRes.statusCode !== 404) {
+        } else if (edgeRes.statusCode !== 404 || externalDbInstall) {
           throw edgeFailed;
         }
       }
@@ -4348,6 +4375,80 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       );
     }
     return JSON.parse(res.body.toString("utf8")) as DockerContainerInspectPayload;
+  }
+
+  public async registerFencingLease(
+    req: FencingLeaseRegisterIpcRequest,
+  ): Promise<FencingLeaseRecordIpcDto> {
+    try {
+      const record = this.#selfFencing.registerLease(req);
+      return { ...record, containerNames: [...record.containerNames] };
+    } catch (err) {
+      if (err instanceof StaleFencingEpochError) {
+        throw new ExecutorCodedError(err.message, "STALE_FENCING_EPOCH");
+      }
+      throw err;
+    }
+  }
+
+  public async renewFencingLease(
+    req: FencingLeaseRenewIpcRequest,
+  ): Promise<FencingLeaseRenewIpcResult> {
+    try {
+      return await this.#selfFencing.renewLease(req);
+    } catch (err) {
+      if (err instanceof StaleFencingEpochError) {
+        throw new ExecutorCodedError(err.message, "STALE_FENCING_EPOCH");
+      }
+      throw err;
+    }
+  }
+
+  public async releaseFencingLease(
+    workloadId: string,
+  ): Promise<FencingLeaseReleaseIpcResult> {
+    return { released: this.#selfFencing.releaseLease(workloadId) };
+  }
+
+  public async listFencingLeases(): Promise<FencingLeaseListIpcResult> {
+    return {
+      leases: this.#selfFencing.listLeases().map((record) => ({
+        ...record,
+        containerNames: [...record.containerNames],
+      })),
+    };
+  }
+
+  async #stopContainerByNameForFencing(containerName: string): Promise<void> {
+    let hasControlChar = false;
+    for (let i = 0; i < containerName.length; i += 1) {
+      const code = containerName.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        hasControlChar = true;
+        break;
+      }
+    }
+    if (
+      typeof containerName !== "string" ||
+      containerName.length === 0 ||
+      containerName.length > 256 ||
+      /\s/.test(containerName) ||
+      hasControlChar
+    ) {
+      throw new ExecutorCodedError("Invalid container name for self-fencing", "VALIDATION_ERROR");
+    }
+    // Stop only (no tmpfs/volume purge) so stale writes halt cleanly without destroying recoverable state.
+    const res = await this.dockerClient.request(
+      "POST",
+      `/containers/${encodeURIComponent(containerName)}/stop?t=10`,
+    );
+    if (res.statusCode === 204 || res.statusCode === 304 || res.statusCode === 404) {
+      return;
+    }
+    throw new ExecutorCodedError(
+      `Failed to stop container for self-fencing (HTTP ${String(res.statusCode)})`,
+      "DOCKER_ENGINE_UNAVAILABLE",
+    );
   }
 
   private async stopAndRemoveContainer(containerId: string): Promise<void> {
