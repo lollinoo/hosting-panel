@@ -1,6 +1,7 @@
 "use client";
 
 import { AccountMenu } from "@/components/layout/account-menu";
+import { BrandFooter } from "@/components/shared/brand-footer";
 import { LanguageMenu, useLanguageChoice } from "@/components/shared/language-switch";
 import { ThemeMenu } from "@/components/shared/theme-menu";
 import { useMessages } from "@/i18n/provider";
@@ -38,6 +39,7 @@ export function SidebarFooter({
         <ThemeMenu side="top" />
         <LanguageMenu choice={choice} />
       </div>
+      <BrandFooter variant="sidebar" />
     </div>
   );
 }

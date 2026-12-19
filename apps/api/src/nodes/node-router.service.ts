@@ -180,6 +180,7 @@ import type {
   DockerExecutorPort,
   MailRelayApplyRequest,
   MailRelayStatusReport,
+  MailTestRequest,
   MailTestResult,
   ManualTlsRequest,
   ManualTlsResult,
@@ -676,10 +677,10 @@ export class TunnelDockerExecutorAdapter
     );
   }
 
-  public async sendTestMail(req: { to: string; from: string }): Promise<MailTestResult> {
+  public async sendTestMail(req: MailTestRequest): Promise<MailTestResult> {
     return this.#sendChange(
       "/v1/mail-relay/test",
-      { to: req.to, from: req.from },
+      req,
       undefined,
       MailTestIpcResponseSchema,
     );

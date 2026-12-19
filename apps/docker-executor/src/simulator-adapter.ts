@@ -71,6 +71,7 @@ import type {
   DockerExecutionResult,
   DockerExecutorPort,
   MailRelayStatusReport,
+  MailTestRequest,
   MailTestResult,
   PanelContainerStatus,
   PinnedPanelContainer,
@@ -163,6 +164,9 @@ export type SimulatedMailRelayState = MailRelayApplyRequest;
 export interface SimulatedMailDelivery {
   readonly to: string;
   readonly from: string;
+  readonly kind?: MailTestRequest["kind"];
+  readonly locale?: MailTestRequest["locale"];
+  readonly branding?: MailTestRequest["branding"];
   readonly result: MailTestResult;
 }
 
@@ -634,12 +638,12 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     return { present, running: present, sentCount: this.mailDeliveries.length, failures: [] };
   }
 
-  public async sendTestMail(req: { to: string; from: string }): Promise<MailTestResult> {
+  public async sendTestMail(req: MailTestRequest): Promise<MailTestResult> {
     if (this.mailRelay === null) {
       throw new ExecutorCodedError("Mail relay is not running", "MAIL_RELAY_UNAVAILABLE");
     }
     const result = { ...this.nextTestMailResult };
-    this.mailDeliveries.push({ to: req.to, from: req.from, result });
+    this.mailDeliveries.push({ to: req.to, from: req.from, kind: req.kind, locale: req.locale, branding: req.branding, result });
     return result;
   }
 

@@ -51,6 +51,7 @@ import {
   type MailFailureDto,
   type DnsProviderApplyRequest,
   type MailRelayApplyRequest,
+  type MailTestRequest,
   type MailTestResult,
   type PanelContainer,
   type PanelMailRequest,
@@ -193,7 +194,7 @@ import {
   type MailDelivery,
 } from "./mail-relay-status.js";
 import { submitLocalMail } from "./smtp-submit.js";
-import { deliverPanelMail } from "./panel-mail.js";
+import { composeTestMail, deliverPanelMail } from "./panel-mail.js";
 import type { ObservedServiceState } from "@hosting-panel/hosting-domain";
 import {
   DEFAULT_INGRESS_HTTP_PORT,
@@ -2206,22 +2207,25 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     );
   }
 
-  public async sendTestMail(req: { to: string; from: string }): Promise<MailTestResult> {
+  public async sendTestMail(req: MailTestRequest): Promise<MailTestResult> {
     const ip = await this.#mailRelayIp();
     if (!ip) {
       throw new ExecutorCodedError("Mail relay is not running", "MAIL_RELAY_UNAVAILABLE");
     }
     const startedMs = Date.now();
+    const composed = composeTestMail(req);
     const { queueId } = await submitLocalMail({
       host: ip,
       port: this.mailSubmitPort,
       heloName: this.panel?.hostname ?? "hp-mail.localdomain",
       from: req.from,
+      fromName: composed.fromName,
+      replyTo: composed.replyTo,
       to: req.to,
-      subject: "Email di prova dal pannello / Test email from the hosting panel",
-      text:
-        "Questa è un'email di prova inviata dal pannello di hosting.\n" +
-        "This is a test email sent by the hosting panel.\n",
+      subject: composed.subject,
+      text: composed.text,
+      html: composed.html,
+      inlineAttachment: composed.inlineAttachment,
       timeoutMs: 5_000,
     });
     const deadline = Date.now() + this.mailTestWaitMs;

@@ -261,6 +261,8 @@ export interface NotificationTextInput {
   readonly test: boolean;
   /** Where to read more; an https address written by the panel, or null. */
   readonly link: string | null;
+  /** Optional admin-configured panel name (ADR-0047); defaults to the translated product name when omitted. */
+  readonly productName?: string;
 }
 
 export interface NotificationText {
@@ -274,15 +276,23 @@ const plural = (forms: readonly [string, string], n: number): string => fill(n =
 /** The subject and the text of one message. */
 export function renderNotification(input: NotificationTextInput): NotificationText {
   const w = WORDS[input.locale];
+  const product = input.productName?.trim() || w.product;
   const tail = input.link === null ? "" : `\n\n${w.open} ${input.link}`;
-  if (input.test) return { subject: `${w.product}: ${w.testSubject}`, text: `${w.testText}${tail}` };
+  if (input.test) {
+    const testText = input.productName?.trim()
+      ? input.locale === "it"
+        ? `Questo è un messaggio di prova inviato da ${product}. Se lo leggi, le notifiche su questo canale funzionano.`
+        : `This is a test message from ${product}. If you can read it, notifications on this channel work.`
+      : w.testText;
+    return { subject: `${product}: ${w.testSubject}`, text: `${testText}${tail}` };
+  }
 
   const opened = input.events.filter((e) => e.state === "opened");
   const closed = input.events.filter((e) => e.state === "closed");
   const counts: string[] = [];
   if (opened.length > 0) counts.push(plural(w.subjectOpened, opened.length));
   if (closed.length > 0) counts.push(plural(opened.length > 0 ? w.subjectClosedAfterOpened : w.subjectClosed, closed.length));
-  const subject = `${w.product}: ${counts.join(", ")}`;
+  const subject = `${product}: ${counts.join(", ")}`;
 
   // Lines are added while the text stays under the limit; what is left out is counted with `omitted`.
   const budget = NOTIFICATION_TEXT_MAX - tail.length - fill(w.more, { n: 99999 }).length - 2;

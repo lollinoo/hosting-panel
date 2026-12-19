@@ -113,6 +113,7 @@ import type {
   CertificateStatusReport,
   MailRelayApplyRequest,
   MailRelayStatusReport,
+  MailTestRequest,
   MailTestResult,
   PanelMailRequest,
   PanelMailResult,
@@ -716,8 +717,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: MailRelayStatusReportWireSchema }).parse(json).data;
   }
 
-  public async sendTestMail(req: { to: string; from: string }): Promise<MailTestResult> {
-    return this.sendChange("/v1/mail-relay/test", { to: req.to, from: req.from }, undefined, MailTestIpcResponseSchema);
+  public async sendTestMail(req: MailTestRequest): Promise<MailTestResult> {
+    return this.sendChange("/v1/mail-relay/test", req, undefined, MailTestIpcResponseSchema);
   }
 
   /** Kept as it is (#182): every failure is "failed" to its callers. */

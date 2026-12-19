@@ -39,6 +39,7 @@ import type { CertificateStatusReport } from "./acme-status.js";
 import type {
   MailRelayApplyRequest,
   MailRelayStatusReport,
+  MailTestRequest,
   MailTestResult,
   PanelMailRequest,
   PanelMailResult,
@@ -95,7 +96,7 @@ export interface DockerExecutorPort {
   getMailRelayStatus(req: { since: string }): Promise<MailRelayStatusReport>;
   /** null removes the DNS provider. Credentials are never logged or echoed. */
   applyDnsProvider(req: DnsProviderApplyRequest | null): Promise<void>;
-  sendTestMail(req: { to: string; from: string }): Promise<MailTestResult>;
+  sendTestMail(req: MailTestRequest): Promise<MailTestResult>;
   /** Fixed panel texts; the link is the only variable part and is never logged. */
   sendPanelMail(req: PanelMailRequest): Promise<PanelMailResult>;
   /** Confined to the site's files; never touches the running site container. */

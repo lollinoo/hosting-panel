@@ -31,6 +31,7 @@ import type { CertificateStatusReport } from "./acme-status.js";
 import type {
   MailRelayApplyRequest,
   MailRelayStatusReport,
+  MailTestRequest,
   MailTestResult,
   PanelMailRequest,
   PanelMailResult,
@@ -133,7 +134,7 @@ export class Phase1DisabledDockerExecutor implements DockerExecutorPort {
     return this.refuse();
   }
 
-  async sendTestMail(_req: { to: string; from: string }): Promise<MailTestResult> {
+  async sendTestMail(_req: MailTestRequest): Promise<MailTestResult> {
     return this.refuse();
   }
 

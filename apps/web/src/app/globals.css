@@ -52,6 +52,32 @@
   --radius: 0.5rem;
 }
 
+/* Theme-aware logo swap via inherited CSS variables: works on <html> and inside nested [data-theme] preview boxes. */
+:root, [data-theme="light"] {
+  --hp-logo-light-display: block;
+  --hp-logo-dark-display: none;
+}
+
+[data-theme="dark"] {
+  --hp-logo-light-display: none;
+  --hp-logo-dark-display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    --hp-logo-light-display: none;
+    --hp-logo-dark-display: block;
+  }
+}
+
+.hp-logo-light {
+  display: var(--hp-logo-light-display);
+}
+
+.hp-logo-dark {
+  display: var(--hp-logo-dark-display);
+}
+
 body {
   background-color: var(--hp-bg);
   color: var(--hp-text);

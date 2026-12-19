@@ -4,6 +4,17 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Enrich panel branding with logos, login details, and email templates (2026-12-19)
+*hosting-panel v0.27.0*
+
+**New Features**
+- **branding**: Enrich panel branding with logos, login details, and email templates
+
+**Maintenance, CI & Documentation**
+- **hosting-panel**: Recreate clear and concise repository documentation
+
+---
+
 ### Enable multi-node site placement and remote execution (2026-12-19)
 *hosting-panel v0.26.0*
 

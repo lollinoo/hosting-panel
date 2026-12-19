@@ -9455,16 +9455,15 @@ paths:
     get:
       tags: [Branding]
       operationId: getBranding
-      summary: The panel's name and accent colour
+      summary: Public panel branding (name, accent, logos, favicon, sign-in copy and public links)
       description: >-
         Needs no session and never reads one, so it answers the same with no credentials, with an ended session
-        and while a password change is pending. The sign-in pages need the name and the accent before anyone has
-        signed in. It answers these two choices and nothing else. Before an administrator saves a choice it
-        answers the defaults, name `Hosting Panel` and accent `blue`.
+        and while a password change is pending. Never exposes email template internals or Reply-To addresses.
+        Before an administrator saves a choice it answers the defaults (name `Hosting Panel`, accent `blue`).
       security: []
       responses:
         "200":
-          description: The name and the accent colour
+          description: Public branding configuration
           content:
             application/json:
               schema:
@@ -9474,14 +9473,43 @@ paths:
                   data:
                     $ref: "#/components/schemas/BrandingDto"
 
+  /v1/branding/assets/{slot}:
+    get:
+      tags: [Branding]
+      operationId: getBrandingAsset
+      summary: Serve an uploaded public branding raster asset (logo_light, logo_dark, or favicon)
+      description: >-
+        Open without a session so sign-in pages and browser favicons load before authentication.
+        Returns raw image bytes with ETag conditional 304 support, nosniff, and sandbox CSP headers.
+      security: []
+      parameters:
+        - name: slot
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [logo_light, logo_dark, favicon]
+        - name: v
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Raw image bytes
+        "304":
+          description: Not modified
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/branding:
     get:
       tags: [Admin Branding]
       operationId: adminGetBranding
-      summary: The stored name and accent colour, or the defaults (server administrator only)
+      summary: Complete panel branding configuration including email templates (server administrator only)
       responses:
         "200":
-          description: The name and the accent colour
+          description: Complete branding configuration
           content:
             application/json:
               schema:
@@ -9489,7 +9517,7 @@ paths:
                 required: [data]
                 properties:
                   data:
-                    $ref: "#/components/schemas/BrandingDto"
+                    $ref: "#/components/schemas/AdminBrandingDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
@@ -9497,10 +9525,11 @@ paths:
     patch:
       tags: [Admin Branding]
       operationId: adminSaveBranding
-      summary: Save the name and the accent colour (server administrator only)
+      summary: Save panel branding identity, login/footer details, and email templates (server administrator only)
       description: >-
-        Both fields are required and nothing else is accepted. The name is stored trimmed. The save and its
-        admin.branding.update audit row, which holds the new and the previous name and accent, are one transaction.
+        Name and accent are required; optional enriched sections are merged with stored values when omitted.
+        Validates URLs, email addresses, and email template placeholders against the merged configuration
+        inside one transaction with an admin.branding.update audit row.
       requestBody:
         required: true
         content:
@@ -9509,7 +9538,7 @@ paths:
               $ref: "#/components/schemas/BrandingInput"
       responses:
         "200":
-          description: The name and the accent colour as stored
+          description: Complete branding configuration as stored
           content:
             application/json:
               schema:
@@ -9517,12 +9546,112 @@ paths:
                 required: [data]
                 properties:
                   data:
-                    $ref: "#/components/schemas/BrandingDto"
+                    $ref: "#/components/schemas/AdminBrandingDto"
         "400":
           $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/assets/{slot}:
+    put:
+      tags: [Admin Branding]
+      operationId: adminUploadBrandingAsset
+      summary: Upload or replace a branding logo or favicon (server administrator only)
+      description: >-
+        Accepts strict base64 raster payloads validated by magic bytes and header dimensions
+        (PNG/WebP/JPEG up to 256 KiB for logos; PNG/ICO/WebP up to 64 KiB for favicon). SVG is refused.
+      parameters:
+        - name: slot
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [logo_light, logo_dark, favicon]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadBrandingAssetInput"
+      responses:
+        "200":
+          description: Updated admin branding configuration including asset metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminBrandingDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Admin Branding]
+      operationId: adminDeleteBrandingAsset
+      summary: Remove a branding logo or favicon and restore default fallback (server administrator only)
+      parameters:
+        - name: slot
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [logo_light, logo_dark, favicon]
+      responses:
+        "200":
+          description: Updated admin branding configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminBrandingDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/test-email:
+    post:
+      tags: [Admin Branding]
+      operationId: adminSendBrandingTestEmail
+      summary: Send a real branded test email using the saved branding and active mail relay (server administrator only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrandingTestEmailInput"
+      responses:
+        "200":
+          description: Delivery outcome reported by the outgoing mail relay
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/MailTestResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/dns-provider:
@@ -15885,9 +16014,125 @@ paths:
         daysLeft:
           type: integer
 
+    LocalizedBrandingText:
+      type: object
+      additionalProperties: false
+      required: [it, en]
+      properties:
+        it:
+          type: string
+          nullable: true
+        en:
+          type: string
+          nullable: true
+
+    BrandingAssetMeta:
+      type: object
+      additionalProperties: false
+      required: [slot, mimeType, sha256, byteSize, width, height, updatedAt]
+      properties:
+        slot:
+          type: string
+          enum: [logo_light, logo_dark, favicon]
+        mimeType:
+          type: string
+          enum: [image/png, image/webp, image/jpeg, image/x-icon]
+        sha256:
+          type: string
+        byteSize:
+          type: integer
+        width:
+          type: integer
+        height:
+          type: integer
+        updatedAt:
+          type: string
+          format: date-time
+
+    BrandingLinks:
+      type: object
+      additionalProperties: false
+      required: [supportEmail, supportUrl, websiteUrl, privacyUrl, termsUrl]
+      properties:
+        supportEmail:
+          type: string
+          format: email
+          nullable: true
+        supportUrl:
+          type: string
+          format: uri
+          nullable: true
+        websiteUrl:
+          type: string
+          format: uri
+          nullable: true
+        privacyUrl:
+          type: string
+          format: uri
+          nullable: true
+        termsUrl:
+          type: string
+          format: uri
+          nullable: true
+
+    BrandingEmailConfig:
+      type: object
+      additionalProperties: false
+      required: [fromName, replyTo, subjectPrefix, headerStyle, showLogo, headerTitle, headerSubtitle, footerText, templates]
+      properties:
+        fromName:
+          type: string
+          maxLength: 60
+          nullable: true
+        replyTo:
+          type: string
+          format: email
+          nullable: true
+        subjectPrefix:
+          type: string
+          maxLength: 40
+          nullable: true
+        headerStyle:
+          type: string
+          enum: [accent, surface, minimal]
+        showLogo:
+          type: boolean
+        headerTitle:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        headerSubtitle:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        footerText:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        templates:
+          type: object
+          required: [passwordReset, notification]
+          properties:
+            passwordReset:
+              type: object
+              required: [subject, intro, ctaLabel, outro]
+              properties:
+                subject:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+                intro:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+                ctaLabel:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+                outro:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+            notification:
+              type: object
+              required: [intro, ctaLabel, outro]
+              properties:
+                intro:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+                ctaLabel:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+                outro:
+                  $ref: "#/components/schemas/LocalizedBrandingText"
+
     BrandingDto:
       type: object
-      required: [name, accent]
+      required: [name, accent, hideNameWithLogo, assets, loginTagline, metaDescription, footerText, links]
       properties:
         name:
           type: string
@@ -15896,6 +16141,41 @@ paths:
         accent:
           type: string
           enum: [blue, teal, violet, rose]
+        hideNameWithLogo:
+          type: boolean
+        assets:
+          type: object
+          required: [logoLight, logoDark, favicon]
+          properties:
+            logoLight:
+              allOf:
+                - $ref: "#/components/schemas/BrandingAssetMeta"
+              nullable: true
+            logoDark:
+              allOf:
+                - $ref: "#/components/schemas/BrandingAssetMeta"
+              nullable: true
+            favicon:
+              allOf:
+                - $ref: "#/components/schemas/BrandingAssetMeta"
+              nullable: true
+        loginTagline:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        metaDescription:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        footerText:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        links:
+          $ref: "#/components/schemas/BrandingLinks"
+
+    AdminBrandingDto:
+      allOf:
+        - $ref: "#/components/schemas/BrandingDto"
+        - type: object
+          required: [email]
+          properties:
+            email:
+              $ref: "#/components/schemas/BrandingEmailConfig"
 
     BrandingInput:
       type: object
@@ -15912,6 +16192,43 @@ paths:
         accent:
           type: string
           enum: [blue, teal, violet, rose]
+        hideNameWithLogo:
+          type: boolean
+        loginTagline:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        metaDescription:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        footerText:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        links:
+          $ref: "#/components/schemas/BrandingLinks"
+        email:
+          $ref: "#/components/schemas/BrandingEmailConfig"
+
+    UploadBrandingAssetInput:
+      type: object
+      additionalProperties: false
+      required: [dataBase64]
+      properties:
+        dataBase64:
+          type: string
+          maxLength: 360000
+
+    BrandingTestEmailInput:
+      type: object
+      additionalProperties: false
+      required: [to, kind, locale]
+      properties:
+        to:
+          type: string
+          format: email
+          maxLength: 254
+        kind:
+          type: string
+          enum: [password_reset, notification, test]
+        locale:
+          type: string
+          enum: [it, en]
 
     MailRelaySettingsInput:
       type: object

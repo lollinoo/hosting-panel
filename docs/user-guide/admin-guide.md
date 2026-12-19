@@ -135,4 +135,7 @@ Inspect live service logs (`hp-web`, `hp-api`, `hp-docker-executor`, `hp-host-ag
 
 ### Branding (`/admin/branding`)
 
-Customize the **panel name** (up to 40 characters—shown in browser tabs, sign-in pages, and sidebar initials) and **accent colour** (`Blue`, `Teal`, `Violet`, or `Rose`) with live light/dark preview.
+Customize the global white-label identity across three tabs:
+- **Identity & Look:** panel name (up to 40 characters), accent colour (`Blue`, `Teal`, `Violet`, or `Rose`), optional light/dark logos (`PNG`/`WebP`/`JPEG`, max 256 KB) and browser favicon (`PNG`/`ICO`/`WebP`, max 64 KB), optional `Hide text name next to the logo` toggle, and live light/dark UI preview.
+- **Sign-in & Footer:** localized (`IT`/`EN`) sign-in subtitle, browser `<meta name="description">`, footer/copyright text, institutional links (`supportEmail`, `supportUrl`, `websiteUrl`, `privacyUrl`, `termsUrl`), and live sign-in preview.
+- **Email & Templates:** sender display name, optional `Reply-To`, subject prefix, structured header style (`accent`, `surface`, `minimal`) with inline CID logo toggle, localized custom header/footer copy, per-template copy overrides for password reset and alert notifications with safe placeholder validation, live HTML/plain-text preview, and real test-email delivery using the saved configuration.

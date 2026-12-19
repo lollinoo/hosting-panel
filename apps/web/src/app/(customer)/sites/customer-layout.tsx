@@ -9,6 +9,7 @@ import { SupportBanner } from "@/components/customer/support-banner";
 import { AppShell, Sidebar } from "@/components/layout/app-shell";
 import { SearchTrigger } from "@/components/layout/search";
 import { SidebarFooter } from "@/components/layout/sidebar-footer";
+import { CustomerBrandHeader } from "@/components/shared/brand-mark";
 import { PageLoadError } from "@/components/shared/page-notice";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -38,7 +39,12 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
       <AppShell
         sidebar={
           <Sidebar
-            switcher={<CustomerSwitcher customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />}
+            switcher={
+              <>
+                <CustomerBrandHeader />
+                <CustomerSwitcher customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />
+              </>
+            }
             footer={
               <SidebarFooter
                 who={ctx.support ? "admin" : "customer"}

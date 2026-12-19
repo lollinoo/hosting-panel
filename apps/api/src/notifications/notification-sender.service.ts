@@ -9,6 +9,7 @@ import {
   type NotificationWebhookBody,
 } from "@hosting-panel/contracts";
 import { hosts, readNotificationChannelConfig, type DatabaseClient, type NotificationChannelRecord } from "@hosting-panel/database";
+import { BrandingService } from "../branding/branding.service.js";
 import { MailRelayService } from "../mail/mail-relay.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -68,6 +69,7 @@ export class NotificationSenderService {
     @Inject(MailRelayService) private readonly mailRelay: MailRelayService,
     @Inject(NOTIFICATION_OUTBOUND_TOKEN) private readonly outbound: OutboundHttpPort,
     @Optional() @Inject(NOTIFICATION_SENDER_CLOCK) clock?: NotificationSenderClock,
+    @Optional() @Inject(BrandingService) private readonly branding?: BrandingService,
   ) {
     this.#clock = clock ?? SYSTEM_NOTIFICATION_SENDER_CLOCK;
   }
@@ -91,7 +93,16 @@ export class NotificationSenderService {
       }
       const config = await readNotificationChannelConfig(this.dbClient.db, this.config.secretsMasterKey.toString("hex"), channel.id);
       if (config === null) return failed("channel_changed");
-      const { subject, text } = renderNotification(content);
+      let productName: string | undefined;
+      if (this.branding) {
+        try {
+          const b = await this.branding.get();
+          if (b.name !== "Hosting Panel") productName = b.name;
+        } catch {
+          // Fall back to translated default product name when branding cannot be read.
+        }
+      }
+      const { subject, text } = renderNotification({ ...content, ...(productName ? { productName } : {}) });
       if (config.kind === "webhook") {
         // The time of this send: the sends before it in a pass may take a minute and more, and a receiver refuses a
         // signature whose time is old.

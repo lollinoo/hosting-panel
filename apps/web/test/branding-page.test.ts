@@ -6,11 +6,12 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { Check } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BRANDING_ACCENT_KEYS, BRANDING_NAME_MAX } from "@hosting-panel/contracts";
+import { BRANDING_ACCENT_KEYS, BRANDING_NAME_MAX, DEFAULT_ADMIN_BRANDING } from "@hosting-panel/contracts";
 
 const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const stored = vi.hoisted(() => ({ current: null as unknown }));
+const mailRelay = vi.hoisted(() => ({ current: { configured: true, applied: true } as unknown }));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 const panelName = vi.hoisted(() => ({ current: "Studio Rossi" }));
 vi.mock("@/lib/upstream", () => ({
@@ -18,7 +19,10 @@ vi.mock("@/lib/upstream", () => ({
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session.current }));
-vi.mock("@/lib/server-api", () => ({ fetchServerAdminBranding: async () => stored.current }));
+vi.mock("@/lib/server-api", () => ({
+  fetchServerAdminBranding: async () => stored.current,
+  fetchServerAdminMailRelay: async () => mailRelay.current,
+}));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
@@ -29,7 +33,9 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AdminBrandingPage, { generateMetadata } from "@/app/admin/branding/page";
+import { BrandingEmailPanel } from "@/components/admin/branding-email-panel";
 import { BrandingForm, accentIndexAfterKey, nameProblem } from "@/components/admin/branding-form";
+import { BrandingLoginPreview } from "@/components/admin/branding-login-preview";
 import { BrandingPreview } from "@/components/admin/branding-preview";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -153,10 +159,10 @@ afterEach(() => {
 });
 
 describe("the page", () => {
-  it("renders the catalog overview and preview for an administrator, and the form words in BrandingForm", async () => {
+  it("renders the 3-tab Branding workspace and preview for an administrator", async () => {
     const words = {
-      en: ["Branding", "Panel name", "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.", "Accent colour", "Blue (default)", "Teal", "Violet", "Rose", "Light", "Dark", "Save"],
-      it: ["Marchio", "Nome del pannello", "Compare nella scheda del browser e nelle pagine di accesso; nella barra laterale compaiono le sue iniziali. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
+      en: ["Branding", "Identity & Look", "Sign-in & Footer", "Email & Templates", "Panel name", "Shown in the browser tab and on the sign-in pages; its initials mark the sidebar. Up to 40 characters.", "Accent colour", "Blue (default)", "Teal", "Violet", "Rose", "Light", "Dark", "Save"],
+      it: ["Marchio", "Identità e Aspetto", "Accesso e Footer", "Email e Template", "Nome del pannello", "Compare nella scheda del browser e nelle pagine di accesso; nella barra laterale compaiono le sue iniziali. Fino a 40 caratteri.", "Colore d'accento", "Blu (predefinito)", "Verde acqua", "Viola", "Rosa", "Chiaro", "Scuro", "Salva"],
     };
     for (const [code, m] of locales) {
       locale.current = code;
@@ -166,21 +172,19 @@ describe("the page", () => {
       expect(h).toContain("Studio Rossi");
       expect(h).toContain(m.admin.branding.accents.teal);
       expect(h).toContain(m.admin.branding.previewTitle);
-      const formHtml = markup(m, createElement(BrandingForm, { csrfToken: "csrf", initial: stored.current as { name: string; accent: "blue" | "teal" | "violet" | "rose" } }));
-      for (const w of words[code]) expect(formHtml + h, `${code}: ${w}`).toContain(w);
-      expect(formHtml).toContain(`maxLength="${BRANDING_NAME_MAX}"`);
-      expect(formHtml).toContain('role="radiogroup"');
-      expect(formHtml).toContain('value="Studio Rossi"');
+      for (const w of words[code]) expect(h, `${code}: ${w}`).toContain(w);
+      expect(h).toContain(`maxLength="${BRANDING_NAME_MAX}"`);
+      expect(h).toContain('role="radiogroup"');
+      expect(h).toContain('value="Studio Rossi"');
     }
   });
 
-  it("shows the stored choice: the stored accent in the catalog and form, and the stored name in both preview boxes", async () => {
+  it("shows the stored choice: the stored accent in the form, and the stored name in both preview boxes", async () => {
     const h = markup(en, await AdminBrandingPage());
     expect(h.match(/data-theme="light" data-accent="teal"[^>]*role="group"|role="group"[^>]*data-theme="light"[^>]*data-accent="teal"/g)).toHaveLength(1);
     expect(h.match(/>Studio Rossi<\/span>/g)!.length).toBeGreaterThanOrEqual(2);
-    const formHtml = markup(en, createElement(BrandingForm, { csrfToken: "csrf", initial: stored.current as { name: string; accent: "blue" | "teal" | "violet" | "rose" } }));
-    expect(formHtml).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>(?:(?!<\/button>)[\s\S])*Teal/);
-    expect(formHtml.match(/aria-checked="true"/g)).toHaveLength(1);
+    expect(h).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>(?:(?!<\/button>)[\s\S])*Teal/);
+    expect(h.match(/aria-checked="true"/g)).toHaveLength(1);
   });
 
   it("sends a visitor with no session to the sign-in page", async () => {
@@ -436,12 +440,12 @@ describe("the preview", () => {
 
   it("shows in each box the mark and the name, an active sidebar row, a primary button and a link", () => {
     for (const [, m] of locales) {
+      const h = markup(m, createElement(BrandingPreview, { name: "Studio Rossi", accent: "teal" }));
+      expect(h).toContain(`>${brandMark("Studio Rossi")}</span>`);
       for (const box of boxes("Studio Rossi", "teal", m)) {
         const all = els(box);
         const text = textOf(box);
         expect(text).toContain("Studio Rossi");
-        const mark = all.find((e) => e.props["aria-hidden"] === true && textOf(e) === brandMark("Studio Rossi"));
-        expect(String(mark!.props.className)).toContain("bg-accent");
         const row = all.find((e) => textOf(e) === m.admin.nav.branding && String(e.props.className).includes("bg-accent-soft"));
         expect(String(row!.props.className)).toContain("text-accent");
         const button = all.find((e) => textOf(e) === m.admin.branding.previewButton)!;
@@ -516,8 +520,13 @@ describe("saving", () => {
       expect(url).toBe("/api/admin/branding");
       expect(init.method).toBe("PATCH");
       expect(init.headers).toEqual({ "Content-Type": "application/json", "X-CSRF-Token": "csrf" });
-      expect(JSON.parse(init.body)).toEqual({ name: "Studio Rossi", accent: "teal" });
-      expect(Object.keys(JSON.parse(init.body))).toEqual(["name", "accent"]);
+      expect(JSON.parse(init.body)).toMatchObject({
+        name: "Studio Rossi",
+        accent: "teal",
+        hideNameWithLogo: false,
+        links: DEFAULT_ADMIN_BRANDING.links,
+        email: DEFAULT_ADMIN_BRANDING.email,
+      });
 
       expect(textOf(f.status())).toBe(m.admin.branding.saved);
       expect(f.problem()).toBeUndefined();
@@ -637,5 +646,57 @@ describe("the copy", () => {
   it("names the page in the navigation in both languages", () => {
     expect(en.admin.nav.branding).toBe("Branding");
     expect(itMsgs.admin.nav.branding).toBe("Marchio");
+  });
+});
+
+describe("enriched branding previews", () => {
+  it("renders BrandingLoginPreview with tagline and institutional links without interactive controls", () => {
+    const h = markup(
+      en,
+      createElement(BrandingLoginPreview, {
+        name: "Studio Rossi",
+        accent: "teal",
+        assets: DEFAULT_ADMIN_BRANDING.assets,
+        hideNameWithLogo: false,
+        loginTagline: { it: "Portale IT", en: "Managed Hosting" },
+        footerText: { it: "© Studio Rossi", en: null },
+        links: {
+          supportEmail: "help@rossi.test",
+          supportUrl: "https://support.rossi.test",
+          websiteUrl: "https://rossi.test",
+          privacyUrl: null,
+          termsUrl: null,
+        },
+        locale: "en",
+      }),
+    );
+    expect(h).toContain("Managed Hosting");
+    expect(h).toContain("© Studio Rossi");
+    expect(h).toContain("help@rossi.test");
+    expect(h).not.toMatch(/<(a|button|input)\b/);
+  });
+
+  it("renders BrandingEmailPanel with sandboxed HTML iframe preview, placeholders, and mail relay link when unconfigured", () => {
+    const h = markup(
+      itMsgs,
+      createElement(BrandingEmailPanel, {
+        csrfToken: "csrf",
+        name: "Studio Rossi",
+        accent: "teal",
+        assets: DEFAULT_ADMIN_BRANDING.assets,
+        footerText: { it: "© Studio Rossi", en: null },
+        links: DEFAULT_ADMIN_BRANDING.links,
+        email: DEFAULT_ADMIN_BRANDING.email,
+        onEmailChange: () => {},
+        hasUnsavedChanges: true,
+        mailConfigured: false,
+        adminEmail: "admin@rossi.test",
+      }),
+    );
+    expect(h).toContain('sandbox=""');
+    expect(h).toContain("{{panel_name}}");
+    expect(h).toContain("{{expiry_minutes}}");
+    expect(h).toContain("/admin/mail");
+    expect(h).toContain(itMsgs.admin.branding.testEmailUnsavedWarning);
   });
 });

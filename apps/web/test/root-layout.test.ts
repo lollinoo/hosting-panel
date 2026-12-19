@@ -98,7 +98,37 @@ describe("the accent and the name", () => {
     expect((await generateMetadata()).title).toBe("Studio %s");
   });
 
-  it("keeps the description", async () => {
+  it("keeps the description when unset and uses custom metaDescription and favicon when set", async () => {
     expect((await generateMetadata()).description).toBe("Gestisci i tuoi siti e il tuo hosting in un unico posto.");
+
+    fetchUpstream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        data: {
+          name: "Studio Rossi",
+          accent: "teal",
+          metaDescription: { it: "Descrizione IT", en: "Custom EN description" },
+          assets: {
+            logoLight: null,
+            logoDark: null,
+            favicon: {
+              slot: "favicon",
+              mimeType: "image/png",
+              sha256: "f".repeat(64),
+              byteSize: 256,
+              width: 64,
+              height: 64,
+              updatedAt: "2026-12-19T12:00:00.000Z",
+            },
+          },
+        },
+      },
+    });
+    const meta = await generateMetadata();
+    expect(meta.description).toBe("Custom EN description");
+    expect(meta.icons).toEqual({
+      icon: [{ url: `/api/branding/assets/favicon?v=${"f".repeat(16)}`, type: "image/png" }],
+    });
   });
 });

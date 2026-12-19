@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { brandingAssetUrl, resolveLocalizedText } from "@hosting-panel/contracts";
 import "./globals.css";
 import { BrandingProvider } from "@/branding/provider";
 import { getMessages } from "@/i18n";
@@ -10,14 +11,22 @@ import { ThemeProvider } from "@/theme/provider";
 import { getRequestTheme } from "@/theme/server";
 import { mono, sans } from "./fonts";
 
+const DEFAULT_META_DESCRIPTION = "Gestisci i tuoi siti e il tuo hosting in un unico posto.";
+
 // The tab shows the panel's name; a page that has its own title writes "<title> - <name>" itself (`pageTitle`). The layout
 // gives no title template: Next fills every %s of a template, so a name that held one would change the title of every page.
 // `getBranding` is cached for the request, so the title and the page below read the route once.
 export async function generateMetadata(): Promise<Metadata> {
-  const { name } = await getBranding();
+  const [branding, locale] = await Promise.all([getBranding(), getRequestLocale()]);
+  const description =
+    resolveLocalizedText(branding.metaDescription, locale, { crossLocaleFallback: true }) ?? DEFAULT_META_DESCRIPTION;
+  const faviconUrl = brandingAssetUrl(branding.assets.favicon);
   return {
-    title: name,
-    description: "Gestisci i tuoi siti e il tuo hosting in un unico posto.",
+    title: branding.name,
+    description,
+    ...(faviconUrl && branding.assets.favicon
+      ? { icons: { icon: [{ url: faviconUrl, type: branding.assets.favicon.mimeType }] } }
+      : {}),
   };
 }
 

@@ -2,9 +2,9 @@
 
 import { usePathname } from "next/navigation";
 import { useBranding } from "@/branding/provider";
+import { BrandLogo } from "@/components/shared/brand-mark";
 import type { Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { brandMark } from "@/lib/initials";
 import { Breadcrumb, type Crumb } from "./breadcrumb";
 import { isCurrentPath } from "./nav-row";
 import { adminNavGroups, pathOfNavRow, type AdminNavGroup, type AdminNavItem } from "./sidebar-nav";
@@ -49,15 +49,16 @@ export function AdminBreadcrumb({ applicationTemplatesAvailable }: { application
  */
 export function AdminSwitcher({ serverAddress }: { serverAddress: string | null }) {
   const m = useMessages();
-  const { name } = useBranding();
+  const { name, assets, hideNameWithLogo } = useBranding();
+  const hasLogo = Boolean(assets.logoLight || assets.logoDark);
   return (
     <div className="flex min-w-0 items-center gap-2.5 p-1.5">
-      <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent text-on-accent text-label font-semibold">
-        {brandMark(name)}
-      </span>
+      <BrandLogo name={name} assets={assets} size="sm" decorative />
       <span className="sr-only">{name}</span>
       <div className="min-w-0">
-        <p className="truncate text-body font-semibold">{m.admin.nav.label}</p>
+        {!(hasLogo && hideNameWithLogo) ? (
+          <p className="truncate text-body font-semibold">{m.admin.nav.label}</p>
+        ) : null}
         {serverAddress ? (
           <p className="truncate text-caption text-muted-2" title={`${m.shell.switcher.server} ${serverAddress}`}>
             {m.shell.switcher.server} <span className="font-mono">{serverAddress}</span>

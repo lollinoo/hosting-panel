@@ -1,5 +1,7 @@
 import net from "node:net";
 import {
+  DEFAULT_BRANDING_EMAIL_CONFIG,
+  EMPTY_BRANDING_LINKS,
   PanelMailIpcRequestSchema,
   notificationEventFromAlert,
   renderNotification,
@@ -8,7 +10,7 @@ import {
   type PanelMailRequest,
 } from "@hosting-panel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { composePanelMail, deliverPanelMail, PANEL_MAIL_TEXTS } from "../src/panel-mail.js";
+import { composePanelMail, composeTestMail, deliverPanelMail, PANEL_MAIL_TEXTS } from "../src/panel-mail.js";
 
 const closers: Array<() => void> = [];
 afterEach(() => {
@@ -230,5 +232,49 @@ describe("notification mail", () => {
       code: expect.any(String),
     });
     for (const hidden of ["owner@example.test", "Shop", "panel.example.test"]) expect(JSON.stringify(warn.mock.calls)).not.toContain(hidden);
+  });
+});
+
+describe("branded panel mail delivery", () => {
+  it("sends multipart HTML + plain text + CID inline logo when branding is attached", async () => {
+    const l = await listener();
+    const branding = {
+      name: "Studio Rossi",
+      accent: "teal" as const,
+      footerText: { it: "© Studio Rossi", en: null },
+      links: { ...EMPTY_BRANDING_LINKS, supportEmail: "help@rossi.test" },
+      email: {
+        ...DEFAULT_BRANDING_EMAIL_CONFIG,
+        fromName: "Studio Rossi Support",
+        replyTo: "help@rossi.test",
+        subjectPrefix: "[Rossi]",
+        headerSubtitle: { it: "Hosting gestito", en: null },
+      },
+      inlineLogo: { mimeType: "image/png" as const, dataBase64: "iVBORw0KGgo=" },
+    };
+
+    await expect(
+      deliverPanelMail("127.0.0.1", l.port, "panel", { ...req("it"), branding }),
+    ).resolves.toEqual({ outcome: "queued" });
+    expect(l.messages).toHaveLength(1);
+    const raw = l.messages[0]!;
+    expect(raw).toContain('From: "Studio Rossi Support" <noreply@mail.example.test>');
+    expect(raw).toContain("Reply-To: help@rossi.test");
+    expect(raw).toContain("Content-Type: multipart/related;");
+    expect(raw).toContain("Content-ID: <brand-logo@panel>");
+    expect(raw).toContain(LINK);
+
+    const testComposed = composeTestMail({
+      to: "admin@rossi.test",
+      from: "noreply@mail.example.test",
+      kind: "test",
+      locale: "it",
+      panelUrl: "https://panel.rossi.test",
+      branding,
+    });
+    expect(testComposed.subject).toContain("[Rossi]");
+    expect(testComposed.html).toContain("cid:brand-logo@panel");
+    expect(testComposed.fromName).toBe("Studio Rossi Support");
+    expect(testComposed.replyTo).toBe("help@rossi.test");
   });
 });

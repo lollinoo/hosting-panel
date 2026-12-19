@@ -30,6 +30,11 @@ import { PhpSettingsSchema } from "./php-settings.js";
 import { SiteTypeKeySchema } from "./site-types/keys.js";
 import { APP_FOREIGN_ID_PATTERN, APP_STACK_ID_PATTERN, APP_TEMPLATE_LIMITS, AppStackKeySchema } from "./app-templates/limits.js";
 import {
+  BrandingEmailKindSchema,
+  BRANDING_LOCALES,
+  PanelMailBrandingSchema,
+} from "./branding.js";
+import {
   MailFailureDtoSchema,
   MailRelayHostSchema,
   MailSenderDomainSchema,
@@ -842,9 +847,6 @@ export const MailRelayStatusReportWireSchema = z.object({
 });
 export type MailRelayStatusReport = z.infer<typeof MailRelayStatusReportWireSchema>;
 
-export const MailTestIpcRequestSchema = z.object({ to: z.string().email(), from: z.string().email() });
-export const MailTestIpcResponseSchema = MailTestResultDtoSchema;
-
 export const PANEL_MAIL_KINDS = ["password_reset", "notification"] as const;
 // Printable ASCII only: no space, CR or LF can reach the mail body.
 const PanelMailLinkSchema = z
@@ -852,10 +854,25 @@ const PanelMailLinkSchema = z
   .max(512)
   .regex(/^https:\/\/[\x21-\x7e]+$/)
   .refine((u) => URL.canParse(u) && new URL(u).protocol === "https:");
+
+export const MailTestIpcRequestSchema = z
+  .object({
+    to: z.string().email().max(254),
+    from: z.string().email().max(254),
+    kind: BrandingEmailKindSchema.optional(),
+    locale: z.enum(BRANDING_LOCALES).optional(),
+    panelUrl: PanelMailLinkSchema.nullable().optional(),
+    branding: PanelMailBrandingSchema.optional(),
+  })
+  .strict();
+export const MailTestIpcResponseSchema = MailTestResultDtoSchema;
+export type MailTestRequest = z.infer<typeof MailTestIpcRequestSchema>;
+
 const panelMailEnvelope = {
   to: z.string().email().max(254),
   from: z.string().email().max(254),
   locale: z.enum(["it", "en"]),
+  branding: PanelMailBrandingSchema.optional(),
 };
 export const PasswordResetMailIpcRequestSchema = z
   .object({ kind: z.literal("password_reset"), ...panelMailEnvelope, link: PanelMailLinkSchema })
