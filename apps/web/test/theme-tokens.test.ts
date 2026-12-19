@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { BRANDING_ACCENT_KEYS, DEFAULT_BRANDING } from "@hosting-panel/contracts";
+import { BRANDING_ACCENT_KEYS, BRANDING_EMAIL_ACCENTS, DEFAULT_BRANDING } from "@hosting-panel/contracts";
 import { describe, expect, it } from "vitest";
 import { mix, toHex } from "@/theme/contrast";
 import { tokenCss, tokenRules } from "@/theme/token-css";
@@ -349,5 +349,12 @@ describe("the accents an administrator can store", () => {
 
   it("start from the accent the theme treats as its default", () => {
     expect(DEFAULT_BRANDING.accent).toBe(DEFAULT_ACCENT);
+  });
+
+  it("keep email accent hex values in sync with light theme accent tokens", () => {
+    for (const key of ACCENT_KEYS) {
+      expect(BRANDING_EMAIL_ACCENTS[key].accent, key).toBe(accents[key].light.accent);
+      expect(BRANDING_EMAIL_ACCENTS[key].onAccent, key).toBe(accents[key].light.onAccent);
+    }
   });
 });

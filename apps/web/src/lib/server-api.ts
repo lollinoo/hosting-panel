@@ -27,7 +27,6 @@ import type {
   HostDaemonHeartbeatDto,
   RuntimeBackend,
   MailRelaySettingsDto,
-  BrandingDto,
   NotificationSettingsDto,
   DnsProviderSettingsDto,
   BackupSettingsDto,
@@ -56,6 +55,7 @@ import type {
   AdminAppStackDto,
   AdminAppStackBackupsDto,
   AppStackBackupTargetsDto,
+  AdminBrandingDto,
   AdminAppStacksDto,
   CustomerAppTemplatesDto,
   CustomerAppTemplateDto,
@@ -338,8 +338,8 @@ export async function fetchServerAdminMailRelay(): Promise<MailRelaySettingsDto 
 }
 
 /** The administrator's view of the stored branding, for the Branding page: null when it cannot be read. */
-export async function fetchServerAdminBranding(): Promise<BrandingDto | null> {
-  return orNull(await serverGet<BrandingDto>("v1/admin/branding"));
+export async function fetchServerAdminBranding(): Promise<AdminBrandingDto | null> {
+  return orNull(await serverGet<AdminBrandingDto>("v1/admin/branding"));
 }
 
 export async function fetchServerAdminNotifications(): Promise<NotificationSettingsDto | null> {

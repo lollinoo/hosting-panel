@@ -80,6 +80,38 @@ describe("the sign-in frame", () => {
     expect(h).toContain(">HP</span>");
     expect(h).toContain(">Hosting Panel</p>");
   });
+
+  it("renders uploaded light/dark logos, hides name when hideNameWithLogo is enabled, and shows loginTagline and footer links", () => {
+    const rich = {
+      name: "Studio Rossi",
+      accent: "teal" as const,
+      hideNameWithLogo: true,
+      assets: {
+        logoLight: { slot: "logo_light" as const, mimeType: "image/png" as const, sha256: "a".repeat(64), byteSize: 100, width: 200, height: 50, updatedAt: "2026-12-19T12:00:00.000Z" },
+        logoDark: { slot: "logo_dark" as const, mimeType: "image/png" as const, sha256: "b".repeat(64), byteSize: 100, width: 200, height: 50, updatedAt: "2026-12-19T12:00:00.000Z" },
+        favicon: null,
+      },
+      loginTagline: { it: "Portale gestito", en: "Managed portal" },
+      footerText: { it: "© Studio Rossi", en: null },
+      links: {
+        supportEmail: "help@rossi.test",
+        supportUrl: "https://support.rossi.test",
+        websiteUrl: "https://rossi.test",
+        privacyUrl: "https://rossi.test/privacy",
+        termsUrl: null,
+      },
+    };
+    const h = inFrame(createElement(AuthFrame, null, createElement("section", null, "card")), rich, en);
+    expect(h).toContain("/api/branding/assets/logo_light?v=aaaaaaaaaaaaaaaa");
+    expect(h).toContain("/api/branding/assets/logo_dark?v=bbbbbbbbbbbbbbbb");
+    expect(h).toContain("hp-logo-light");
+    expect(h).toContain("hp-logo-dark");
+    expect(h).toContain('<span class="sr-only">Studio Rossi</span>');
+    expect(h).toContain("Managed portal");
+    expect(h).toContain("https://support.rossi.test");
+    expect(h).toContain("mailto:help@rossi.test");
+    expect(h).toContain("© Studio Rossi");
+  });
 });
 
 describe.each([

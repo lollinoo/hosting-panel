@@ -1,4 +1,4 @@
-// What the panel's frame reads of its own name and accent: the public route, with no session, and the defaults when
+// What the panel's frame reads of its own public branding: the public route, with no session, and the defaults when
 // anything goes wrong. Only the API hop is replaced.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_BRANDING } from "@hosting-panel/contracts";
@@ -19,9 +19,14 @@ beforeEach(() => {
 });
 
 describe("getBranding", () => {
-  it("returns the name and the accent the API sends", async () => {
-    answers({ data: { name: "Studio Rossi", accent: "teal" } });
-    expect(await getBranding()).toEqual({ name: "Studio Rossi", accent: "teal" });
+  it("returns the branding the API sends, filling missing optional fields with defaults", async () => {
+    answers({ data: { name: "Studio Rossi", accent: "teal", hideNameWithLogo: true } });
+    expect(await getBranding()).toEqual({
+      ...DEFAULT_BRANDING,
+      name: "Studio Rossi",
+      accent: "teal",
+      hideNameWithLogo: true,
+    });
   });
 
   it("asks the public route with a 1.5 second budget, and sends no session", async () => {
@@ -32,9 +37,20 @@ describe("getBranding", () => {
     expect(getServerSession).not.toHaveBeenCalled();
   });
 
-  it("keeps only the two fields, so nothing else the API adds reaches the markup", async () => {
-    answers({ data: { name: "Rossi", accent: "rose", updatedAt: "2026-12-07", secret: "x" } });
-    expect(await getBranding()).toEqual({ name: "Rossi", accent: "rose" });
+  it("strips unknown or admin-only fields so nothing extra reaches the markup", async () => {
+    answers({
+      data: {
+        name: "Rossi",
+        accent: "rose",
+        updatedAt: "2026-12-07",
+        secret: "x",
+        email: { replyTo: "private@rossi.test" },
+      },
+    });
+    const out = await getBranding();
+    expect(out).toEqual({ ...DEFAULT_BRANDING, name: "Rossi", accent: "rose" });
+    expect("email" in out).toBe(false);
+    expect("secret" in out).toBe(false);
   });
 
   it.each([
@@ -52,7 +68,7 @@ describe("getBranding", () => {
     expect(await getBranding()).toEqual(DEFAULT_BRANDING);
   });
 
-  // The two fields are read on their own: one that cannot be shown costs only itself.
+  // Fields are validated independently: one bad field falls back without dropping valid ones.
   it.each([
     ["an accent that is not one of the four", { name: "Rossi", accent: "pink" }],
     ["an accent that would break out of the attribute", { name: "Rossi", accent: '"><b>x</b>' }],
@@ -60,7 +76,7 @@ describe("getBranding", () => {
     ["a missing accent", { name: "Rossi" }],
   ])("keeps the name and falls back to blue on %s", async (_label, data) => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data } });
-    expect(await getBranding()).toEqual({ name: "Rossi", accent: "blue" });
+    expect(await getBranding()).toEqual({ ...DEFAULT_BRANDING, name: "Rossi", accent: "blue" });
   });
 
   it.each([
@@ -72,7 +88,16 @@ describe("getBranding", () => {
     ["a missing name", { accent: "teal" }],
   ])("keeps the accent and falls back to the default name on %s", async (_label, data) => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data } });
-    expect(await getBranding()).toEqual({ name: "Hosting Panel", accent: "teal" });
+    expect(await getBranding()).toEqual({ ...DEFAULT_BRANDING, name: "Hosting Panel", accent: "teal" });
+  });
+
+  it("drops malformed links independently while keeping valid branding", async () => {
+    fetchUpstream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { data: { name: "Rossi", accent: "teal", links: { websiteUrl: "javascript:alert(1)" } } },
+    });
+    expect(await getBranding()).toEqual({ ...DEFAULT_BRANDING, name: "Rossi", accent: "teal" });
   });
 
   it("falls back on both when neither can be shown", async () => {
@@ -82,7 +107,7 @@ describe("getBranding", () => {
 
   it("falls back to the defaults when the read throws", async () => {
     fetchUpstream.mockRejectedValue(new Error("connection refused"));
-    expect(await getBranding()).toEqual({ name: "Hosting Panel", accent: "blue" });
+    expect(await getBranding()).toEqual(DEFAULT_BRANDING);
   });
 
   it("hands out a copy of the defaults, so one request cannot change them for the next", async () => {
