@@ -85,7 +85,7 @@ class Refusal extends Error {
 
 const refuse = (problem: LocalTargetProblem, detail?: string): Refusal => new Refusal(problem, detail);
 const NEEDS_SETGID_ROOT =
-  "local backup directories must be setgid and owned by the executor group: run `chown hp-executor:hp-executor <dir> && chmod 2770 <dir>` as root (docs/runbooks/tls-and-backup-targets.md)";
+  "local backup directories must be setgid and owned by the executor group: run `chown hp-executor:hp-executor <dir> && chmod 2770 <dir>` as root (docs/operations/backups-and-recovery.md)";
 const errno = (e: unknown): string => (e as NodeJS.ErrnoException | undefined)?.code ?? "";
 const noop = (): undefined => undefined;
 const fdPath = (fh: FileHandle, ...rest: string[]): string => path.posix.join("/proc/self/fd", String(fh.fd), ...rest);

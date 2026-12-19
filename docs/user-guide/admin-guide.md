@@ -1,0 +1,138 @@
+# Admin Guide
+
+This guide walks through the **Admin Console** (`/admin/*`) in the exact order of its sidebar navigation.
+
+---
+
+## Health (`/admin/health`)
+
+Your landing page and daily status board.
+
+- Shows the live status of **Node**s, daemons (`hp-docker-executor`, `hp-host-agent`), Traefik ingress, shared MariaDB, mail relay, backup destinations, certificates, and unhealthy **Workload** components.
+- Flags active alerts (disk pressure, failed backups, expiring TLS certificates, unreachable **Node**s, WireGuard mesh issues) with direct links to the affected resource.
+
+---
+
+## Hosting
+
+### Server (`/admin/hosts`)
+
+Manage single-node or multi-node infrastructure across four tabs:
+
+1. **Servers:** View every registered **Node**, its roles (`control-plane`, `edge`, `worker`, `data`), CPU/RAM/disk telemetry, WireGuard status, and daemon heartbeats. Open a **Node** (`/admin/hosts/<hostId>`) to drain it, inspect its **Workload**s, move sites to another **Node**, or delete an empty **Node**.
+2. **Clusters & fault domains:** Create and manage **Cluster**s and **Fault Domain**s, configure WireGuard mesh parameters, and inspect **Edge Node** routing and live DNS failover status.
+3. **Node pools:** Manage `dedicated` and `shared` **Node Pool**s, review each **Node**'s automated 5-gate `shared-readiness` check, and manage **Tenant** **Pool Allocation**s.
+4. **Onboarding:** Add remote Worker, Edge, or Data **Node**s via the automated SSH wizard or the outbound 1-liner fallback (see [Multi-Node Setup](../getting-started/multi-node-setup.md)).
+
+### Applications (`/admin/sites`)
+
+Platform-wide view of all WordPress sites and multi-service application stacks across **Tenant**s.
+
+- **Create applications** for any **Tenant** or unassigned to the platform (`/admin/sites/new`).
+- **Reassign ownership** between **Tenant**s, retry failed operations, or inspect detailed stack status (`/admin/apps/<stackId>`).
+- **Admin-only diagnostics:**
+  - **Container terminal** (`/admin/sites/<siteId>/terminal`, `/admin/apps/<stackId>/terminal/<componentKey>`): Open a shell inside an existing site or stack component container (requires a fresh 2FA code; session input/output is never stored, and session access is audited).
+  - **Application volume file manager:** Inspect or manage files inside an application stack's volumes while the application is stopped.
+  - **Recreate a component** and inspect secret-masked container logs.
+  - **HA & placement:** Configure **HA Tier** (`single`, `warm-failover`, `active-active`), warm-failover sync interval (`5`, `15`, `30`, or `60` minutes), and move sites between **Node**s.
+
+### Templates (`/admin/templates`)
+
+Curate the approved catalog of site and application templates available to **Tenant**s. Customers can only deploy from templates you publish—they can never pick arbitrary Docker images or raw Compose files on their own.
+
+- **WordPress / Site templates:** Customize PHP settings, modules, and parameters on versioned site templates, and upgrade existing sites to newer versions.
+- **Multi-service application templates (`HCP-STACK/v1` and `v2`):**
+  - **Built-in templates:** `wordpress-mariadb`, `http-cache`, `worker-storage`, `mariadb`, `postgresql`, and `valkey`.
+  - **Create from editor:** Write or edit versioned template YAML with built-in policy validation (every image must be pinned by `@sha256:` digest; `privileged`, host binds, host ports, and `docker.sock` are rejected).
+  - **Create from a single image** (`/admin/templates/apps/new/image`): Guided form that generates a validated single-component `HCP-STACK/v1` template.
+  - **Import from Docker Compose** (`/admin/templates/apps/import`): Convert an existing `docker-compose.yml` into a policy-checked draft template, resolving tags to immutable digests.
+
+### Registry logins (`/admin/registry-logins`)
+
+Store credentials (one login per registry host, such as `ghcr.io` or `docker.io`) so `hp-docker-executor` can pull private template images.
+
+- Tokens are encrypted at rest with `AES-256-GCM` and are never returned to the browser, API responses, or logs.
+- Use **Test** to verify a login against an image on that registry host.
+
+---
+
+## Traffic and security
+
+### Certificates (`/admin/certificates`)
+
+Manage HTTPS across the entire platform:
+
+- **Automatic Let's Encrypt (HTTP-01):** Enabled by default on public domains once DNS points to the server or **Edge Node**s.
+- **Automatic Let's Encrypt (DNS-01):** Configure a DNS provider so Traefik can issue wildcard (`*.example.com`) and non-HTTP-01 certificates.
+- **Manual PEM certificates:** Import custom PEM certificate chains and private keys (PKCS#12/PFX is not supported), assign them to domains, and rotate them without downtime.
+- **Edge TLS & DNS failover:** On multi-node clusters, inspect centralized ACME broker certificates pushed to **Edge Node**s and configure live DNS failover adapters (Cloudflare, Hetzner, OVH).
+
+### Firewall (`/admin/firewall`)
+
+Manage the server's `nftables` baseline ruleset (`hp_dedicated_filter`) safely through `hp-host-agent`:
+
+- View default open ports (`22`, `80`, `443`, plus `2222` when SFTP is active).
+- Open or close additional TCP ports and manage IPv4/IPv6 blocklists (with built-in protection against locking out SSH or loopback traffic).
+- Cloud metadata endpoints (`169.254.0.0/16` except DNS port 53, and `fd00:ec2::254`) are always blocked for container traffic.
+
+---
+
+## Services
+
+### Email (`/admin/mail`)
+
+Configure an external SMTP relay (`hp_mail_relay` Postfix container, e.g. port `587` with STARTTLS) for outgoing mail.
+
+- Enables password-reset emails, alert notifications, and WordPress outgoing mail (via an automatic read-only `mu-plugin` injected into every WordPress site).
+- Send a test message and inspect the relay queue status directly from the page.
+
+### Backups (`/admin/backups`)
+
+Configure **Backup Target**s, schedules, and disaster recovery copies:
+
+- **Backup Targets:** Add S3-compatible object storage buckets and/or local server directories under `/var/lib/hosting-panel/local-repos` (see [Backups & Recovery](../operations/backups-and-recovery.md#configuring-backup-targets)).
+- **Multi-target policies:** Assign up to **2 targets** per backup for redundancy. If one target fails while the other succeeds, the backup records status `partial`.
+- **Per-Tenant keys:** Multi-node deployments store encrypted per-**Tenant** restic keys in the **Control Plane** so any **Node** can restore a **Workload**.
+- **Panel backups:** Schedule and run full **Control Plane** database backups for disaster recovery with `hp-restore-panel`.
+- **Site & application backups:** Inspect backup history across all **Tenant**s, trigger manual runs, or select per-application target overrides.
+
+### Notifications (`/admin/notifications`)
+
+Receive platform alerts (unhealthy services, failed backups, expiring certificates, unreachable **Node**s) through:
+
+- **Email** (via the configured SMTP relay)
+- **Webhook** (HTTPS-only to public DNS hosts, signed with `X-Hosting-Panel-Signature`, no redirects)
+- **Telegram** (bot token + chat ID)
+
+All webhook URLs, signing keys, and Telegram tokens are encrypted at rest and never shown back in full.
+
+---
+
+## People and records
+
+### Users (`/admin/users`)
+
+- Create and manage **Tenant**s (organizations), invite users, assign roles, reset passwords/2FA, and suspend or remove **Tenant**s.
+- Set per-**Tenant** **site limits** and **application stack limits** (leave blank for unlimited).
+- Start a **Support Visit** to inspect a **Tenant**'s view directly.
+
+### Activity log (`/admin/audit`)
+
+Immutable audit trail of security-relevant actions across administrators, **Tenant** users, support visits, break-glass CLI commands, and background jobs. Filter by actor, action, resource, or date.
+
+### Logs (`/admin/logs`)
+
+Inspect live service logs (`hp-web`, `hp-api`, `hp-docker-executor`, `hp-host-agent`, Traefik, MariaDB, mail relay) via `hp-host-agent` without needing SSH access.
+
+---
+
+## Panel
+
+### Updates (`/admin/updates`)
+
+- Check for new Hosting Panel releases and trigger safe in-place upgrades (`hp-panel-update` systemd unit—runs `hp-update` with health verification and automatic rollback).
+- Refresh OS package lists (`hp-os-refresh`) and apply OS security upgrades (`hp-os-upgrade`) via fixed root systemd path units.
+
+### Branding (`/admin/branding`)
+
+Customize the **panel name** (up to 40 characters—shown in browser tabs, sign-in pages, and sidebar initials) and **accent colour** (`Blue`, `Teal`, `Violet`, or `Rose`) with live light/dark preview.

@@ -1,0 +1,112 @@
+# Backups & Recovery
+
+Hosting Panel encrypts all backups with **restic** and supports S3-compatible storage, local disk directories, or both together (up to 2 **Backup Target**s per backup).
+
+---
+
+## Key Files to Protect Off-Server
+
+Back up `/etc/hosting-panel` immediately after installation and whenever keys change. Store the copy outside the server:
+
+| File | What breaks if lost |
+| :--- | :--- |
+| `/etc/hosting-panel/backup.key` | Existing restic backups encrypted with the host backup key cannot be decrypted. |
+| `/etc/hosting-panel/secrets-master.key` | Encrypted **Tenant** secrets, TOTP secrets, S3/registry/notification credentials, and per-**Tenant** backup keys cannot be decrypted. |
+| `/etc/hosting-panel/{ipc.key,jwt-signing.pem,mariadb-root.key,breakglass-jwt.key}` | Local IPC auth, JWT signing, shared MariaDB root access, and break-glass signing. |
+| `/etc/hosting-panel/{api.env,web.env,executor.env}` | Database connection string, BFF session secret, and runtime configuration. |
+| `/var/lib/hosting-panel/ingress/acme/acme*.json` | Let's Encrypt account keys and cached certificates (back up, never hand-edit). |
+
+---
+
+## Configuring Backup Targets
+
+Open **Admin Console → Backups** (`/admin/backups`) to register up to two **Backup Target**s per policy:
+
+- **S3-compatible object storage:** Provide endpoint URL, region, bucket, optional prefix, and access credentials. Required for `warm-failover` and `active-active` **HA Tier** **Workload**s (placed in a separate **Fault Domain**).
+- **Local directory (`local`):** Must live under the executor's local root (`/var/lib/hosting-panel/local-repos`, set by `HP_BACKUP_LOCAL_ROOT`). No API caller can pick arbitrary host paths.
+
+### Preparing a Local Backup Directory
+
+`hp-docker-executor` runs with `RestrictSUIDSGID=yes` and verifies ownership, setgid bits, symlinks (`O_NOFOLLOW`), and free space before every backup job. If you mount an external disk or create a subfolder under `/var/lib/hosting-panel/local-repos`, ensure it has `hp-executor` ownership and the `2770` setgid mode:
+
+```bash
+sudo chown hp-executor:hp-executor /var/lib/hosting-panel/local-repos/<subdir>
+sudo chmod 2770 /var/lib/hosting-panel/local-repos/<subdir>
+```
+
+---
+
+## Site vs. Application Stack vs. Panel Backups
+
+| Scope | What is backed up | Important rules |
+| :--- | :--- | :--- |
+| **WordPress site** | Site files + MariaDB database dump | Live site backups, restore, and `.zip` download available to **Tenant**s and admins. |
+| **Application stack** | All persistent data volumes of that application in one consistent snapshot | Application containers must be **stopped** during backup and restore. Restore always takes a verified safety backup first. Linked databases are backed up separately on their own page. |
+| **Control Plane (Panel)** | PostgreSQL 18 panel database (`pg_dump`) | Scheduled or triggered from **Admin Console → Backups**. Used by `hp-restore-panel` for disaster recovery. |
+
+---
+
+## Disaster Recovery: Restoring the Panel on a New Server
+
+If the **Control Plane** server is permanently lost:
+
+1. **Power off the old server** (if still reachable) to prevent split-brain writes.
+2. **Install the same or newer panel version** on the new server with [`install.sh`](../getting-started/installation.md#1-download-verify-and-install). Do not create any sites or applications yet.
+3. **Restore `/etc/hosting-panel/backup.key`** (`0440 root:hp-executor`) and `/etc/hosting-panel/secrets-master.key` from your offline vault.
+4. **Run `hp-restore-panel`:**
+
+From an **S3 bucket** (provide S3 credentials via `HP_S3_ACCESS_KEY_ID` / `HP_S3_SECRET_ACCESS_KEY` or the interactive prompt—never as CLI flags):
+
+```bash
+sudo hp-restore-panel \
+  --endpoint https://s3.example.com \
+  --region eu-central-1 \
+  --bucket my-panel-backups \
+  --prefix panel
+```
+
+Or from a **mounted old disk's local repository** (read-only against the mounted disk; folder path is `<root>/<targetId>/panel`):
+
+```bash
+sudo hp-restore-panel \
+  --local-repo /mnt/old/local-repos/bkt_0123456789abcdef0123456789abcdef/panel
+```
+
+`hp-restore-panel` shows the snapshot timestamp and asks for confirmation (`--yes` for non-interactive runs). Re-running after fixing an error is safe.
+
+---
+
+## Account and Break-Glass Recovery
+
+Both local recovery CLIs must be run as `root` on the **Control Plane** server. Every invocation is written to the audit log.
+
+### Account Recovery (`hp-accounts`)
+
+```bash
+# Reset a user's password (prints a temporary password)
+sudo hp-accounts reset-password --email admin@example.com
+
+# Reset a user's 2FA / TOTP secret (prints the new secret and otpauth URI once)
+sudo hp-accounts reset-totp --email admin@example.com
+
+# Unlock a locked-out account
+sudo hp-accounts unlock --email admin@example.com
+
+# Create an additional Platform Operator
+sudo hp-accounts create-admin --email ops@example.com --name "Ops Admin"
+```
+
+### Emergency Operations (`hp-break-glass`)
+
+Use `hp-break-glass` only when normal UI recovery is unavailable:
+
+```bash
+# Settle and unlock an operation stuck in an active lock (also cleans up leftover panel dumps)
+sudo hp-break-glass unlock --operation-id <operation-id> --reason "Executor crashed during backup"
+
+# Issue a short-lived emergency Bearer JWT (max TTL 300s) for an administrator
+sudo hp-break-glass emergency-token \
+  --email admin@example.com \
+  --reason "Emergency API recovery" \
+  --ttl 300
+```
