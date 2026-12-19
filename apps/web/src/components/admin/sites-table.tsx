@@ -14,6 +14,7 @@ import { StatusPill as Pill } from "@/components/ui/status-pill";
 import { EmptyState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ChangeOwnerDialog, type Customers } from "@/components/admin/change-owner-dialog";
+import { MoveSiteDialog } from "@/components/admin/site-availability-panel";
 import { DeleteSiteDialog, type ConfirmDelete } from "@/components/customer/delete-site-dialog";
 import { UpgradeSiteTemplateDialog, upgradeTarget } from "@/components/admin/upgrade-site-template-dialog";
 import { StatusPill } from "@/components/customer/status-pill";
@@ -85,11 +86,12 @@ export function SitesTable({
   const t = m.admin.sites;
   const router = useRouter();
   const keys = React.useRef<Record<string, string>>({});
-  const [moving, setMoving] = React.useState<AdminSiteDto | null>(null);
+  const [relocating, setRelocating] = React.useState<AdminSiteDto | null>(null);
   const [deleting, setDeleting] = React.useState<AdminSiteDto | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<{ error: boolean; text: string } | null>(null);
   const [upgrading, setUpgrading] = React.useState<AdminSiteDto | null>(null);
+  const [moving, setMoving] = React.useState<AdminSiteDto | null>(null);
   // Only a WordPress site has a PHP version: a column of dashes for the applications alone says nothing.
   const showPhp = sites.length > 0;
   // Only show the hosting server column when at least one site or application stack carries host placement metadata.
@@ -209,6 +211,11 @@ export function SitesTable({
                   <RowActionsItem icon={ACTION_ICON.owner} onSelect={() => setMoving(s)}>
                     {t.changeOwner}
                   </RowActionsItem>
+                  {s.hostId && (s.status === "ready" || s.status === "degraded" || s.status === "stopped") && (
+                    <RowActionsItem icon={ACTION_ICON.move} onSelect={() => setRelocating(s)}>
+                      {t.move.button}
+                    </RowActionsItem>
+                  )}
                   {canUpgradeTemplate(s) && (
                     <RowActionsItem icon={ACTION_ICON.update} onSelect={() => setUpgrading(s)}>
                       {t.upgrade}
@@ -264,6 +271,18 @@ export function SitesTable({
         </TableBody>
       </Table>
       <ChangeOwnerDialog site={moving} customers={customers} csrfToken={csrfToken} onClose={() => setMoving(null)} />
+      <MoveSiteDialog
+        open={relocating !== null}
+        onOpenChange={(next) => {
+          if (!next) setRelocating(null);
+        }}
+        siteId={relocating?.id ?? ""}
+        siteName={relocating?.name ?? ""}
+        currentHostId={relocating?.hostId ?? null}
+        csrfToken={csrfToken}
+        m={m}
+        onMoved={() => router.refresh()}
+      />
       <UpgradeSiteTemplateDialog
         site={upgrading}
         csrfToken={csrfToken}

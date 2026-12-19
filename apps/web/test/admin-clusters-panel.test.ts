@@ -1257,7 +1257,9 @@ describe("HostTopologyDrawer, AssignHostToPoolDialog, DeleteHostDialog, ManualCl
     expect(cpControlsHtml).toContain(en.admin.host.editTopologyButton);
     expect(cpControlsHtml).toContain(en.admin.host.dangerControlPlaneNote);
     expect(cpControlsHtml).toContain("border-down/30");
-    expect(cpControlsHtml).not.toContain("<dl");
+    // HostDrainPanel renders the Hosted sites fact; topology and danger panels omit duplicate configuration Facts.
+    expect(cpControlsHtml.split(en.admin.hosts.drain.title)[0]).not.toContain("<dl");
+    expect(cpControlsHtml.split(en.admin.host.dangerTitle)[1]).not.toContain("<dl");
 
     const mounted = mountWithHooks(
       HostDetailManagementControls,

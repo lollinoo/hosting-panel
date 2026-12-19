@@ -20,6 +20,7 @@ import {
   AdminApiErrorAlert,
   makeClientAdminError,
 } from "@/components/admin/admin-api-error-alert";
+import { HostDrainPanel } from "@/components/admin/host-drain-panel";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -1073,17 +1074,24 @@ export interface HostDetailManagementControlsProps {
   csrfToken: string;
   clusters: readonly ClusterDto[];
   faultDomains: readonly FaultDomainDto[];
+  hostedSites?: readonly { id: string; name: string; status: string }[];
+  peerHosts?: readonly HostDto[];
+  s3Targets?: readonly { id: string; name: string; enabled: boolean }[];
 }
 
 /**
- * Host detail page management panels: topology/network editing trigger + server lifecycle
- * danger zone with local Control Plane protection and post-deletion cleanup notice.
+ * Host detail page management panels: topology/network editing trigger, drain & evacuation
+ * controls, and server lifecycle danger zone with local Control Plane protection and
+ * post-deletion cleanup notice.
  */
 export function HostDetailManagementControls({
   host,
   csrfToken,
   clusters,
   faultDomains,
+  hostedSites = [],
+  peerHosts = [],
+  s3Targets = [],
 }: HostDetailManagementControlsProps) {
   const m = useMessages();
   const t = m.admin.hosts;
@@ -1154,6 +1162,15 @@ export function HostDetailManagementControls({
           </div>
         ) : null}
       </Panel>
+
+      <HostDrainPanel
+        host={currentHost}
+        hostedSites={hostedSites}
+        peerHosts={peerHosts}
+        s3Targets={s3Targets}
+        csrfToken={csrfToken}
+        m={m}
+      />
 
       <Panel
         title={d.dangerTitle}

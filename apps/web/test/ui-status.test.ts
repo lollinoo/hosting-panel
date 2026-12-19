@@ -336,8 +336,8 @@ describe("every status map names a tone", () => {
       });
     });
 
-    it("a server: provisioning is busy, maintenance a warning, drained is at rest, offline is down", () => {
-      groups(HOST_STATUS_TONE, { ok: ["ready"], warn: ["maintenance"], down: ["offline"], idle: ["drained"], busy: ["provisioning"] });
+    it("a server: provisioning is busy, maintenance and draining are warnings, drained is at rest, offline is down", () => {
+      groups(HOST_STATUS_TONE, { ok: ["ready"], warn: ["maintenance", "draining"], down: ["offline"], idle: ["drained"], busy: ["provisioning"] });
       groups(ALLOCATION_STATUS_TONE, { ok: ["active"], warn: ["suspended"], down: [], idle: ["released"], busy: ["pending"] });
       expect(daemonTone("online")).toBe("ok");
       expect(daemonTone("degraded")).toBe("warn");

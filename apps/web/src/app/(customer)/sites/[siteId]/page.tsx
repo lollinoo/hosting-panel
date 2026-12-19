@@ -2,12 +2,13 @@ import Link from "next/link";
 import type { OperationDto, OperationKind, OperationStatus } from "@hosting-panel/contracts";
 import { format, getMessages, type Messages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
-import { fetchServerAdminSite, fetchServerOrgOperations } from "@/lib/server-api";
+import { fetchServerAdminSite, fetchServerAdminSiteAvailability, fetchServerOrgOperations } from "@/lib/server-api";
 import { Facts, type Fact } from "@/components/ui/facts";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { Panel } from "@/components/ui/panel";
 import { cn } from "@/lib/utils";
 import { pageTitle } from "@/lib/page-title";
+import { SiteAvailabilityPanel } from "@/components/admin/site-availability-panel";
 import { SiteProgress } from "@/components/customer/site-progress";
 import { toSiteStatusView } from "@/components/customer/status-pill";
 import { SiteActions } from "@/components/customer/site-actions";
@@ -53,11 +54,22 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   // failed setup keeps its progress card and its retry button however many backups ran after it. The filtering below stays,
   // so an answer that did not apply the filters still shows only what belongs here.
   // Hosting server metadata is admin-only and is read exclusively during an active administrator support visit.
-  const [operations, setup, adminSite] = await Promise.all([
+  const [operations, setup, adminSite, adminSiteAvailability] = await Promise.all([
     fetchServerOrgOperations(orgId, { resourceIds: [...ids], kinds: ACTIVITY_KINDS, limit: RECENT_ACTIVITY }),
     fetchServerOrgOperations(orgId, { resourceIds: [site.id], kinds: ["site.provision"], limit: 1 }),
     support ? fetchServerAdminSite(site.id).catch(() => null) : Promise.resolve(null),
+    support ? fetchServerAdminSiteAvailability(site.id).catch(() => null) : Promise.resolve(null),
   ]);
+  const availabilityPanel =
+    support && adminSiteAvailability?.ok ? (
+      <SiteAvailabilityPanel
+        siteId={site.id}
+        siteName={site.name}
+        initialAvailability={adminSiteAvailability.data}
+        csrfToken={session.csrfToken}
+        m={m}
+      />
+    ) : null;
   const serverFact: Fact | null = adminSite?.hostHostname
     ? {
         label: m.site.overview.serverLabel,
@@ -147,11 +159,12 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
           {domainsPanel}
           {card}
         </div>
+        {availabilityPanel}
         {activity}
       </div>
     );
   }
-  return (
+  const siteActions = (
     <SiteActions
       orgId={orgId}
       siteId={site.id}
@@ -168,5 +181,12 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
       {domainsPanel}
       {card}
     </SiteActions>
+  );
+  if (!availabilityPanel) return siteActions;
+  return (
+    <div className="space-y-6">
+      {siteActions}
+      {availabilityPanel}
+    </div>
   );
 }

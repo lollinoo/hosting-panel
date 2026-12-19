@@ -19,8 +19,11 @@ import {
 } from "@/lib/host-status";
 import { pageTitle } from "@/lib/page-title";
 import {
+  fetchServerAdminBackupTargets,
+  fetchServerAdminSites,
   fetchServerClusters,
   fetchServerFaultDomains,
+  fetchServerHosts,
   fetchServerMe,
   fetchServerHost,
   fetchServerHostAllocations,
@@ -99,13 +102,23 @@ export default async function AdminHostDetailPage({
   }
   const host = hostRead.data;
 
-  const [me, allocations, telemetryOverview, clusters, faultDomains] = await Promise.all([
+  const [me, allocations, telemetryOverview, clusters, faultDomains, adminSites, allHosts, backupTargets] = await Promise.all([
     fetchServerMe(),
     fetchServerHostAllocations(hostId),
     fetchServerHostTelemetry(hostId),
     fetchServerClusters(),
     fetchServerFaultDomains(),
+    fetchServerAdminSites().catch(() => null),
+    fetchServerHosts({ fetchAll: true }).catch(() => null),
+    fetchServerAdminBackupTargets().catch(() => null),
   ]);
+  const hostedSites = (adminSites?.sites ?? [])
+    .filter((site) => site.hostId === host.id)
+    .map((site) => ({ id: site.id, name: site.name, status: site.status }));
+  const peerHosts = (allHosts ?? []).filter((peer) => peer.id !== host.id);
+  const s3Targets = (backupTargets?.targets ?? [])
+    .filter((target) => target.kind === "s3" && target.enabled && !target.archivedAt)
+    .map((target) => ({ id: target.id, name: target.name, enabled: target.enabled }));
 
   // Both reads failing leaves the backend unknown: that is a failed read, not a disabled runtime.
   const runtimeReadFailed = telemetryOverview === null && me === null;
@@ -398,6 +411,9 @@ export default async function AdminHostDetailPage({
             csrfToken={session?.csrfToken ?? ""}
             clusters={clusters ?? []}
             faultDomains={faultDomains ?? []}
+            hostedSites={hostedSites}
+            peerHosts={peerHosts}
+            s3Targets={s3Targets}
           />
         </TabsContent>
 

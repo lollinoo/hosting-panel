@@ -39,11 +39,15 @@ const EXCEPTIONS: Record<string, string> = {
     "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
   "components/admin/edge-tls-fleet-panel.tsx":
     "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/host-drain-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
   "components/admin/host-management-dialogs.tsx":
     "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
   "components/admin/node-enrollment-panel.tsx":
     "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
   "components/admin/node-pools-panel.tsx":
+    "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
+  "components/admin/site-availability-panel.tsx":
     "maps every fetch error through `resolveAdminApiError` in lib/admin-api-error.ts",
 };
 

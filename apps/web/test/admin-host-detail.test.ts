@@ -329,21 +329,23 @@ describe("the page's tabs", () => {
 });
 
 describe("the overview panels", () => {
-  it("renders telemetry, configuration, topology management, and lifecycle panels in order, and no card", async () => {
+  it("renders telemetry, configuration, topology management, drain, and lifecycle panels in order, and no card", async () => {
     serve({ daemons: [heartbeat("docker_executor", "online"), heartbeat("host_agent", "online")] });
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
       const out = await page(m);
       const found = sections(out);
-      expect(found).toHaveLength(4);
+      expect(found).toHaveLength(5);
       expect(found[0]).toContain(`>${t.telemetryTitle}</h2>`);
       expect(found[0]).toContain(t.telemetryHint);
       expect(found[1]).toContain(`>${t.configTitle}</h2>`);
       expect(found[1]).toContain(t.configHint);
       expect(found[2]).toContain(`>${t.networkTitle}</h2>`);
       expect(found[2]).toContain(t.editTopologyButton);
-      expect(found[3]).toContain(`>${t.dangerTitle}</h2>`);
-      expect(found[3]).toContain(t.removeNodeButton);
+      expect(found[3]).toContain(`>${m.admin.hosts.drain.title}</h2>`);
+      expect(found[3]).toContain(m.admin.hosts.drain.drainButton);
+      expect(found[4]).toContain(`>${t.dangerTitle}</h2>`);
+      expect(found[4]).toContain(t.removeNodeButton);
       expect(out).not.toContain("text-card-foreground");
       expect(found[0]).not.toContain("<svg");
       expect(found[1]).not.toContain("<svg");
@@ -545,8 +547,10 @@ describe("the overview panels", () => {
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
       const out = await page(m);
-      const [, , topologyPanel, dangerPanel] = sections(out);
+      const [, , topologyPanel, drainPanel, dangerPanel] = sections(out);
       expect(topologyPanel).toContain(t.editTopologyButton);
+      expect(drainPanel).toContain(m.admin.hosts.drain.title);
+      expect(drainPanel).toContain(m.admin.hosts.drain.drainButton);
       expect(dangerPanel).toContain(t.dangerTitle);
       expect(dangerPanel).toContain(t.dangerHint);
       expect(dangerPanel).toContain(t.removeNodeButton);
@@ -569,7 +573,9 @@ describe("the overview panels", () => {
     });
     for (const [, m] of LOCALES) {
       const t = m.admin.host;
-      const [, , , dangerPanel] = sections(await page(m));
+      const [, , , drainPanel, dangerPanel] = sections(await page(m));
+      expect(drainPanel).toContain(m.admin.hosts.drain.title);
+      expect(drainPanel).toContain(m.admin.hosts.drain.drainButton);
       expect(dangerPanel).toContain(t.dangerControlPlaneNote);
       const removeButtonTag = new RegExp(`<button[^>]*>[\\s\\S]*?${t.removeNodeButton}[\\s\\S]*?</button>`).exec(
         dangerPanel!,
