@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostDto,
+  ManagedServiceDto,
   OperationDto,
   SiteAvailabilityDto,
 } from "@hosting-panel/contracts";
@@ -65,6 +66,10 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 import * as availabilityRoute from "@/app/api/admin/sites/[siteId]/availability/route";
+import * as siteExternalManagedServicesRoute from "@/app/api/admin/sites/[siteId]/external-managed-services/route";
+import * as siteManagedServicesRoute from "@/app/api/admin/sites/[siteId]/managed-services/route";
+import * as siteManagedServiceItemRoute from "@/app/api/admin/sites/[siteId]/managed-services/[managedServiceId]/route";
+import * as rotateManagedCredsRoute from "@/app/api/bff/orgs/[orgId]/managed-services/[serviceId]/rotate-credentials/route";
 import * as moveRoute from "@/app/api/admin/sites/[siteId]/move/route";
 import * as drainRoute from "@/app/api/admin/hosts/[hostId]/drain/route";
 import * as resumeRoute from "@/app/api/admin/hosts/[hostId]/resume/route";
@@ -74,11 +79,16 @@ import {
   MoveSiteDialog,
   SiteAvailabilityPanel,
 } from "@/components/admin/site-availability-panel";
+import { ManagedServicesPanel } from "@/components/app-stacks/managed-services-panel";
 import { OperationTimeline } from "@/components/shared/operation-timeline";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
+import { RowActionsItem } from "@/components/ui/row-actions";
 import { en } from "@/i18n/en";
+import { it as itMsgs } from "@/i18n/it";
+import { resolveAdminApiError } from "@/lib/admin-api-error";
 import { I18nProvider } from "@/i18n/provider";
 import { els, mountWithHooks, textOf } from "./hook-runtime";
 import { unescape } from "./markup-helpers";
@@ -264,11 +274,25 @@ describe("site availability, move, drain, and resume BFF routes", () => {
     const badPut = await availabilityRoute.PUT(
       makeRequest("http://localhost:3000/api/admin/sites/site_1/availability", "PUT", {
         headers: { "Idempotency-Key": "idem-1" },
-        body: { haTier: "active-active" },
+        body: { haTier: "invalid-tier" },
       }),
       { params: Promise.resolve({ siteId: "site_1" }) },
     );
     expect(badPut.status).toBe(400);
+
+    fetchUpstream.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: { data: { ...AVAILABILITY_SINGLE, haTier: "active-active" } },
+    });
+    const activePut = await availabilityRoute.PUT(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/availability", "PUT", {
+        headers: { "Idempotency-Key": "idem-aa" },
+        body: { haTier: "active-active", warmFailoverTargetId: null, warmFailoverIntervalMinutes: null },
+      }),
+      { params: Promise.resolve({ siteId: "site_1" }) },
+    );
+    expect(activePut.status).toBe(200);
 
     fetchUpstream.mockResolvedValueOnce({
       ok: true,
@@ -1057,5 +1081,856 @@ describe("HostDrainPanel", () => {
       ),
     ).toBe(true);
     mounted.unmount();
+  });
+});
+
+describe("M3-B site managed-services BFF routes, external rotate credentials, active-active UI, and external managed services UI", () => {
+  const EXTERNAL_DB: ManagedServiceDto = {
+    id: "msvc_ext_db",
+    organizationId: "org_1",
+    clusterId: "cluster_default",
+    nodePoolId: null,
+    kind: "mariadb-ha",
+    mode: "external",
+    externalConfig: { databaseName: "appdb", tlsRequired: true },
+    name: "ext-mariadb",
+    haTier: "active-active",
+    status: "ready",
+    endpointHost: "db.provider.example",
+    endpointPort: 3306,
+    fencingEpoch: 1,
+    credentialVersion: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+
+  const EXTERNAL_S3: ManagedServiceDto = {
+    id: "msvc_ext_s3",
+    organizationId: "org_1",
+    clusterId: "cluster_default",
+    nodePoolId: null,
+    kind: "s3-ha",
+    mode: "external",
+    externalConfig: { bucket: "site-media", region: "eu-central-1", forcePathStyle: true },
+    name: "ext-s3",
+    haTier: "active-active",
+    status: "ready",
+    endpointHost: "s3.provider.example",
+    endpointPort: 443,
+    fencingEpoch: 1,
+    credentialVersion: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+
+  const AVAILABILITY_ACTIVE: SiteAvailabilityDto = {
+    ...AVAILABILITY_SINGLE,
+    haTier: "active-active",
+    bindings: [
+      {
+        id: "sbind_1",
+        siteId: "site_1",
+        managedServiceId: EXTERNAL_DB.id,
+        managedServiceName: EXTERNAL_DB.name,
+        managedServiceKind: EXTERNAL_DB.kind,
+        managedServiceMode: "external",
+        organizationId: "org_1",
+        envPrefix: "EXT_MARIADB",
+        credentialVersion: 1,
+        createdAt: NOW,
+      },
+    ],
+    eligibleExternalServices: [EXTERNAL_DB, EXTERNAL_S3],
+    replicas: [
+      {
+        id: "srep_0",
+        siteId: "site_1",
+        organizationId: "org_1",
+        hostId: "host_1",
+        hostname: "worker-1.example.test",
+        faultDomainId: "fd_milan",
+        faultDomainName: "EU Milan",
+        replicaIndex: 0,
+        role: "primary",
+        status: "running",
+        fencingEpoch: 3,
+        wireguardIp: "10.200.0.11",
+        publishedPort: 8081,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: "srep_1",
+        siteId: "site_1",
+        organizationId: "org_1",
+        hostId: "host_2",
+        hostname: "worker-2.example.test",
+        faultDomainId: "fd_frankfurt",
+        faultDomainName: "EU Frankfurt",
+        replicaIndex: 1,
+        role: "active",
+        status: "fenced",
+        fencingEpoch: 2,
+        wireguardIp: "10.200.0.12",
+        publishedPort: 8082,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    ],
+  };
+
+  it("GET/POST /api/admin/sites/[siteId]/managed-services and DELETE .../[managedServiceId] validate and forward upstream", async () => {
+    const badGet = await siteManagedServicesRoute.GET(
+      makeRequest("http://localhost:3000/api/admin/sites/bad%2Fid/managed-services", "GET"),
+      { params: Promise.resolve({ siteId: "bad/id" }) },
+    );
+    expect(badGet.status).toBe(400);
+
+    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 200, data: { data: AVAILABILITY_ACTIVE.bindings } });
+    const okGet = await siteManagedServicesRoute.GET(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/managed-services", "GET"),
+      { params: Promise.resolve({ siteId: "site_1" }) },
+    );
+    expect(okGet.status).toBe(200);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/admin/sites/site_1/managed-services",
+      expect.objectContaining({ method: "GET", timeoutMs: 20_000 }),
+    );
+
+    const badPost = await siteManagedServicesRoute.POST(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/managed-services", "POST", {
+        headers: { "Idempotency-Key": "idem-bind-bad" },
+        body: { managedServiceId: "" },
+      }),
+      { params: Promise.resolve({ siteId: "site_1" }) },
+    );
+    expect(badPost.status).toBe(400);
+
+    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 201, data: { data: AVAILABILITY_ACTIVE.bindings![0] } });
+    const okPost = await siteManagedServicesRoute.POST(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/managed-services", "POST", {
+        headers: { "Idempotency-Key": "idem-bind-ok" },
+        body: { managedServiceId: "msvc_ext_s3", envPrefix: "EXT_S3" },
+      }),
+      { params: Promise.resolve({ siteId: "site_1" }) },
+    );
+    expect(okPost.status).toBe(201);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/admin/sites/site_1/managed-services",
+      expect.objectContaining({ method: "POST", timeoutMs: 20_000, idempotencyKey: "idem-bind-ok" }),
+    );
+
+    const badDel = await siteManagedServiceItemRoute.DELETE(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/managed-services/..", "DELETE", {
+        headers: { "Idempotency-Key": "idem-del-bad" },
+      }),
+      { params: Promise.resolve({ siteId: "site_1", managedServiceId: ".." }) },
+    );
+    expect(badDel.status).toBe(400);
+
+    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 204, data: undefined });
+    const okDel = await siteManagedServiceItemRoute.DELETE(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/managed-services/msvc_ext_db", "DELETE", {
+        headers: { "Idempotency-Key": "idem-del-ok" },
+      }),
+      { params: Promise.resolve({ siteId: "site_1", managedServiceId: "msvc_ext_db" }) },
+    );
+    expect(okDel.status).toBe(204);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/admin/sites/site_1/managed-services/msvc_ext_db",
+      expect.objectContaining({ method: "DELETE", timeoutMs: 20_000, idempotencyKey: "idem-del-ok" }),
+    );
+  });
+
+  it("POST /api/admin/sites/[siteId]/external-managed-services validates path segment and body and forwards upstream", async () => {
+    const badSeg = await siteExternalManagedServicesRoute.POST(
+      makeRequest("http://localhost:3000/api/admin/sites/bad%2Fid/external-managed-services", "POST", {
+        headers: { "Idempotency-Key": "idem-ext-bad-seg" },
+        body: {},
+      }),
+      { params: Promise.resolve({ siteId: "bad/id" }) },
+    );
+    expect(badSeg.status).toBe(400);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+
+    const badBody = await siteExternalManagedServicesRoute.POST(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/external-managed-services", "POST", {
+        headers: { "Idempotency-Key": "idem-ext-bad-body" },
+        body: { kind: "mariadb-ha", mode: "external", name: "" },
+      }),
+      { params: Promise.resolve({ siteId: "site_1" }) },
+    );
+    expect(badBody.status).toBe(400);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+
+    const validBody = {
+      clusterId: "cluster_default",
+      kind: "mariadb-ha" as const,
+      mode: "external" as const,
+      name: "ext-wp-db",
+      external: {
+        endpointHost: "db.wp.example",
+        endpointPort: 3306,
+        databaseName: "wordpress",
+        username: "wp_user",
+        password: "top-secret-db-pass",
+        tlsRequired: true,
+      },
+    };
+    fetchUpstream.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      data: { data: EXTERNAL_DB },
+    });
+    const okPost = await siteExternalManagedServicesRoute.POST(
+      makeRequest("http://localhost:3000/api/admin/sites/site_1/external-managed-services", "POST", {
+        headers: { "Idempotency-Key": "idem-ext-ok" },
+        body: validBody,
+      }),
+      { params: Promise.resolve({ siteId: "site_1" }) },
+    );
+    expect(okPost.status).toBe(201);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/admin/sites/site_1/external-managed-services",
+      expect.objectContaining({
+        method: "POST",
+        timeoutMs: 20_000,
+        idempotencyKey: "idem-ext-ok",
+        body: validBody,
+      }),
+    );
+  });
+
+  it("POST /api/bff/orgs/[orgId]/managed-services/[serviceId]/rotate-credentials accepts empty, {}, and external credential payloads", async () => {
+    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 200, data: { data: { ...EXTERNAL_DB, credentialVersion: 2 } } });
+    const emptyRes = await rotateManagedCredsRoute.POST(
+      makeRequest("http://localhost:3000/api/bff/orgs/org_1/managed-services/msvc_ext_db/rotate-credentials", "POST", {
+        headers: { "Idempotency-Key": "idem-rot-empty" },
+      }),
+      { params: Promise.resolve({ orgId: "org_1", serviceId: "msvc_ext_db" }) },
+    );
+    expect(emptyRes.status).toBe(200);
+
+    fetchUpstream.mockResolvedValueOnce({ ok: true, status: 200, data: { data: { ...EXTERNAL_DB, credentialVersion: 3 } } });
+    const extRes = await rotateManagedCredsRoute.POST(
+      makeRequest("http://localhost:3000/api/bff/orgs/org_1/managed-services/msvc_ext_db/rotate-credentials", "POST", {
+        headers: { "Idempotency-Key": "idem-rot-ext" },
+        body: { username: "app_v2", password: "rotated-secret-value" },
+      }),
+      { params: Promise.resolve({ orgId: "org_1", serviceId: "msvc_ext_db" }) },
+    );
+    expect(extRes.status).toBe(200);
+    expect(fetchUpstream).toHaveBeenLastCalledWith(
+      "v1/organizations/org_1/managed-services/msvc_ext_db/rotate-credentials",
+      expect.objectContaining({
+        method: "POST",
+        idempotencyKey: "idem-rot-ext",
+        body: { username: "app_v2", password: "rotated-secret-value" },
+      }),
+    );
+
+    const badExt = await rotateManagedCredsRoute.POST(
+      makeRequest("http://localhost:3000/api/bff/orgs/org_1/managed-services/msvc_ext_db/rotate-credentials", "POST", {
+        headers: { "Idempotency-Key": "idem-rot-bad" },
+        body: { extraField: "nope" },
+      }),
+      { params: Promise.resolve({ orgId: "org_1", serviceId: "msvc_ext_db" }) },
+    );
+    expect(badExt.status).toBe(400);
+  });
+
+  it("SiteAvailabilityPanel renders active-active tier, replicas table, and handles external bind/unbind with refusal mapping", async () => {
+    const html = renderHtml(
+      createElement(SiteAvailabilityPanel, {
+        siteId: "site_1",
+        siteName: "Main Site",
+        initialAvailability: AVAILABILITY_ACTIVE,
+        csrfToken: "csrf-aa",
+        m: en,
+      }),
+    );
+    expect(html).toContain(en.admin.sites.availability.tiers["active-active"]);
+    expect(html).toContain(en.admin.sites.availability.moveDisabledActiveActive);
+    expect(html).toMatch(
+      new RegExp(`<button[^>]*disabled=""[^>]*>[\\s\\S]*?${en.admin.sites.move.button}`),
+    );
+    expect(html).toContain(en.admin.sites.availability.externalServicesTitle);
+    expect(html).toContain("ext-mariadb");
+    expect(html).toContain("EXT_MARIADB");
+    expect(html).toContain(en.admin.sites.availability.replicasTitle);
+    expect(html).toContain('href="/admin/hosts/host_2"');
+    expect(html).toContain("EU Frankfurt");
+    expect(html).toContain(en.admin.sites.availability.replicaStatuses.fenced);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      SiteAvailabilityPanel,
+      {
+        siteId: "site_1",
+        siteName: "Main Site",
+        initialAvailability: AVAILABILITY_ACTIVE,
+        csrfToken: "csrf-aa",
+        m: en,
+      },
+      en,
+    );
+
+    // Open Configure drawer and verify active-active requirements alert renders.
+    const configureBtn = els(mounted.tree).find(
+      (el) => el.type === Button && textOf(el) === en.admin.sites.availability.configure,
+    );
+    (configureBtn!.props.onClick as () => void)();
+    mounted.render();
+    expect(
+      els(mounted.tree).some(
+        (el) =>
+          el.type === Alert &&
+          el.props.variant === "warn" &&
+          textOf(el).includes(en.admin.sites.availability.activeActiveHintTitle),
+      ),
+    ).toBe(true);
+
+    // Bind unbound external S3 service.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          data: {
+            id: "sbind_2",
+            siteId: "site_1",
+            managedServiceId: EXTERNAL_S3.id,
+            managedServiceName: EXTERNAL_S3.name,
+            managedServiceKind: EXTERNAL_S3.kind,
+            managedServiceMode: "external",
+            organizationId: "org_1",
+            envPrefix: "EXT_S3",
+            credentialVersion: 1,
+            createdAt: NOW,
+          },
+        },
+        201,
+      ),
+    );
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: AVAILABILITY_ACTIVE }, 200));
+
+    const bindBtn = els(mounted.tree).find(
+      (el) => el.type === Button && textOf(el) === en.admin.sites.availability.bind,
+    );
+    expect(bindBtn).toBeDefined();
+    await (bindBtn!.props.onClick as () => void)();
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    mounted.render();
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/admin/sites/site_1/managed-services",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "X-CSRF-Token": "csrf-aa",
+          "Idempotency-Key": expect.any(String),
+        }),
+        body: JSON.stringify({ managedServiceId: EXTERNAL_S3.id }),
+      }),
+    );
+
+    // Unbind blocked by active_active_requires_external_services.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Request validation failed",
+            details: [{ reason: "active_active_requires_external_services" }],
+          },
+        },
+        422,
+      ),
+    );
+
+    const unbindBtn = els(mounted.tree).find(
+      (el) => el.type === Button && textOf(el) === en.admin.sites.availability.unbind,
+    );
+    expect(unbindBtn).toBeDefined();
+    await (unbindBtn!.props.onClick as () => void)();
+    await flush();
+    mounted.render();
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/admin/sites/site_1/managed-services/msvc_ext_db",
+      expect.objectContaining({
+        method: "DELETE",
+        headers: expect.objectContaining({
+          "X-CSRF-Token": "csrf-aa",
+          "Idempotency-Key": expect.any(String),
+        }),
+      }),
+    );
+    const errorAlert = els(mounted.tree).find((el) => el.type === AdminApiErrorAlert && el.props.error);
+    expect((errorAlert!.props.error as { message: string }).message).toBe(
+      en.admin.hosts.errors.active_active_requires_external_services,
+    );
+    mounted.unmount();
+  });
+
+  it("ManagedServicesPanel renders External mode fields, clears write-only secrets on submit, and opens external rotate dialog", async () => {
+    const html = renderHtml(
+      createElement(ManagedServicesPanel, {
+        orgId: "org_1",
+        csrfToken: "csrf-ext",
+        initialServices: [EXTERNAL_DB, EXTERNAL_S3],
+      }),
+    );
+    expect(html).toContain(en.apps.managedServices.modes.external);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      ManagedServicesPanel,
+      {
+        orgId: "org_1",
+        csrfToken: "csrf-ext",
+        initialServices: [EXTERNAL_DB],
+      },
+      en,
+    );
+
+    // 1. Open Provision Drawer, switch to external mode, verify guided DB fields, submit & confirm password clears.
+    const provisionBtn = els(mounted.tree).find(
+      (el) => el.type === Button && textOf(el).includes(en.apps.managedServices.provision),
+    );
+    (provisionBtn!.props.onClick as () => void)();
+    mounted.render();
+
+    const modeSelect = els(mounted.tree).find(
+      (el) => el.type === NativeSelect && typeof el.props.id === "string" && el.props.id.endsWith("-mode"),
+    );
+    expect(modeSelect).toBeDefined();
+    (modeSelect!.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "external" },
+    });
+    mounted.render();
+
+    const kindSelect = els(mounted.tree).find(
+      (el) => el.type === NativeSelect && typeof el.props.id === "string" && el.props.id.endsWith("-kind"),
+    );
+    expect(kindSelect).toBeDefined();
+    (kindSelect!.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "s3-ha" },
+    });
+    mounted.render();
+    expect(
+      els(mounted.tree).some(
+        (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-ext-bucket"),
+      ),
+    ).toBe(true);
+    expect(
+      els(mounted.tree).some(
+        (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-ext-secret-key") && el.props.type === "password",
+      ),
+    ).toBe(true);
+    (kindSelect!.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "postgres-ha" },
+    });
+    mounted.render();
+
+    const setInput = (suffix: string, value: string) => {
+      const input = els(mounted.tree).find(
+        (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith(suffix),
+      );
+      expect(input, suffix).toBeDefined();
+      (input!.props.onChange as (ev: { target: { value: string } }) => void)({ target: { value } });
+    };
+
+    setInput("-name", "ext-pg-main");
+    setInput("-ext-host", "pg.provider.example");
+    setInput("-ext-db", "main_db");
+    setInput("-ext-user", "db_user");
+    setInput("-ext-pass", "super-secret-pw");
+    mounted.render();
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          data: {
+            ...EXTERNAL_DB,
+            id: "msvc_ext_pg",
+            kind: "postgres-ha",
+            name: "ext-pg-main",
+            endpointHost: "pg.provider.example",
+            endpointPort: 5432,
+          },
+        },
+        201,
+      ),
+    );
+
+    const form = els(mounted.tree).find((el) => el.type === "form");
+    await (form!.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    await flush();
+    mounted.render();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sentPayload = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    expect(sentPayload).toMatchObject({
+      kind: "postgres-ha",
+      mode: "external",
+      name: "ext-pg-main",
+      external: {
+        endpointHost: "pg.provider.example",
+        endpointPort: 5432,
+        databaseName: "main_db",
+        username: "db_user",
+        password: "super-secret-pw",
+        tlsRequired: true,
+      },
+    });
+
+    // 2. Open Rotate credentials dialog on external DB -> enter new credentials -> submit.
+    const rotateItem = els(mounted.tree).find(
+      (el) => el.type === RowActionsItem && textOf(el).includes(en.apps.managedServices.rotateCredentials),
+    );
+    expect(rotateItem).toBeDefined();
+    (rotateItem!.props.onSelect as () => void)();
+    mounted.render();
+
+    const rotatePass = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-rotate-pass"),
+    );
+    expect(rotatePass).toBeDefined();
+    expect(rotatePass!.props.type).toBe("password");
+    setInput("-rotate-user", "db_user_v2");
+    setInput("-rotate-pass", "new-secret-pw");
+    mounted.render();
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: { ...EXTERNAL_DB, credentialVersion: 2 } }, 200));
+
+    // Provision Drawer cleared its password immediately on submit.
+    const clearedExtPass = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-ext-pass"),
+    );
+    expect(clearedExtPass?.props.value).toBe("");
+
+    const rotateForm = els(mounted.tree).find(
+      (el) =>
+        el.type === "form" &&
+        els(el).some(
+          (child) => child.type === Input && typeof child.props.id === "string" && child.props.id.endsWith("-rotate-pass"),
+        ),
+    );
+    expect(rotateForm).toBeDefined();
+    await (rotateForm!.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    mounted.render();
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/bff/orgs/org_1/managed-services/msvc_ext_db/rotate-credentials",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ username: "db_user_v2", password: "new-secret-pw" }),
+      }),
+    );
+    expect(renderHtml(mounted.tree)).toContain("v2");
+
+    // Reopen rotate dialog and verify previous password was cleared.
+    const rotateAgain = els(mounted.tree).find(
+      (el) => el.type === RowActionsItem && textOf(el).includes(en.apps.managedServices.rotateCredentials),
+    );
+    (rotateAgain!.props.onSelect as () => void)();
+    mounted.render();
+    const clearedRotatePass = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-rotate-pass"),
+    );
+    expect(clearedRotatePass?.props.value).toBe("");
+    mounted.unmount();
+  });
+
+  it("SiteAvailabilityPanel disables Move for active-active, registers an external service via Drawer, clears secrets, and refreshes availability", async () => {
+    const withCluster: SiteAvailabilityDto = {
+      ...AVAILABILITY_ACTIVE,
+      clusterId: "cluster_default",
+    };
+
+    const htmlWithoutCluster = renderHtml(
+      createElement(SiteAvailabilityPanel, {
+        siteId: "site_1",
+        siteName: "Main Site",
+        initialAvailability: { ...AVAILABILITY_ACTIVE, organizationId: "org_1" },
+        csrfToken: "csrf-aa",
+        m: en,
+      }),
+    );
+    expect(htmlWithoutCluster).not.toContain(en.admin.sites.availability.registerExternalButton);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      SiteAvailabilityPanel,
+      {
+        siteId: "site_1",
+        siteName: "Main Site",
+        initialAvailability: withCluster,
+        csrfToken: "csrf-reg",
+        m: en,
+      },
+      en,
+    );
+
+    const moveBtn = els(mounted.tree).find(
+      (el) => el.type === Button && textOf(el) === en.admin.sites.move.button,
+    );
+    expect(moveBtn?.props.disabled).toBe(true);
+
+    const registerBtn = els(mounted.tree).find(
+      (el) => el.type === Button && textOf(el) === en.admin.sites.availability.registerExternalButton,
+    );
+    expect(registerBtn).toBeDefined();
+    (registerBtn!.props.onClick as () => void)();
+    mounted.render();
+
+    const setField = (suffix: string, value: string) => {
+      const input = els(mounted.tree).find(
+        (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith(suffix),
+      );
+      expect(input, suffix).toBeDefined();
+      (input!.props.onChange as (ev: { target: { value: string } }) => void)({ target: { value } });
+    };
+
+    setField("-reg-ext-name", "ext-wp-db");
+    setField("-reg-ext-host", "db.wp.example");
+    setField("-reg-ext-db", "wordpress");
+    setField("-reg-ext-user", "wp_user");
+    setField("-reg-ext-pass", "top-secret-db-pass");
+    mounted.render();
+
+    // First submit returns 422 so the drawer stays open and we can verify secrets cleared immediately.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Duplicate name",
+          },
+        },
+        422,
+      ),
+    );
+    const firstForm = els(mounted.tree).find(
+      (el) =>
+        el.type === "form" &&
+        els(el).some(
+          (child) => child.type === Input && typeof child.props.id === "string" && child.props.id.endsWith("-reg-ext-pass"),
+        ),
+    );
+    expect(firstForm).toBeDefined();
+    await (firstForm!.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    await flush();
+    mounted.render();
+
+    const passAfterSubmit = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-reg-ext-pass"),
+    );
+    expect(passAfterSubmit?.props.value).toBe("");
+
+    // Re-enter secret and submit successfully -> refreshes availability.
+    const createdService: ManagedServiceDto = {
+      ...EXTERNAL_DB,
+      id: "msvc_wp_new",
+      name: "ext-wp-db",
+      endpointHost: "db.wp.example",
+    };
+    setField("-reg-ext-pass", "top-secret-db-pass-2");
+    mounted.render();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: createdService }, 201));
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          data: {
+            ...withCluster,
+            eligibleExternalServices: [...(withCluster.eligibleExternalServices ?? []), createdService],
+          },
+        },
+        200,
+      ),
+    );
+
+    const secondForm = els(mounted.tree).find(
+      (el) =>
+        el.type === "form" &&
+        els(el).some(
+          (child) => child.type === Input && typeof child.props.id === "string" && child.props.id.endsWith("-reg-ext-pass"),
+        ),
+    );
+    await (secondForm!.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    mounted.render();
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/admin/sites/site_1/external-managed-services",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "csrf-reg",
+          "Idempotency-Key": expect.any(String),
+        }),
+      }),
+    );
+    const postedBody = JSON.parse(String((fetchMock.mock.calls[1]![1] as RequestInit).body));
+    expect(postedBody).toMatchObject({
+      clusterId: "cluster_default",
+      kind: "mariadb-ha",
+      name: "ext-wp-db",
+      mode: "external",
+      external: {
+        endpointHost: "db.wp.example",
+        endpointPort: 3306,
+        databaseName: "wordpress",
+        username: "wp_user",
+        password: "top-secret-db-pass-2",
+        tlsRequired: true,
+      },
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "/api/admin/sites/site_1/availability",
+      expect.objectContaining({ method: "GET", cache: "no-store" }),
+    );
+    expect(
+      els(mounted.tree).some(
+        (el) =>
+          el.type === Alert &&
+          textOf(el).includes(
+            en.admin.sites.availability.registerExternalSuccess.replace("{name}", "ext-wp-db"),
+          ),
+      ),
+    ).toBe(true);
+    mounted.unmount();
+  });
+
+  it("ManagedServicesPanel blocks incomplete external rotation pairs without clearing inputs or calling fetch", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mounted = mountWithHooks(
+      ManagedServicesPanel,
+      {
+        orgId: "org_1",
+        csrfToken: "csrf-rot",
+        initialServices: [EXTERNAL_S3, EXTERNAL_DB],
+      },
+      en,
+    );
+
+    const rotateItems = els(mounted.tree).filter(
+      (el) => el.type === RowActionsItem && textOf(el).includes(en.apps.managedServices.rotateCredentials),
+    );
+    expect(rotateItems.length).toBeGreaterThanOrEqual(2);
+
+    // S3 external rotation: accessKeyId without secretKey must fail validation and retain typed accessKeyId.
+    (rotateItems[0]!.props.onSelect as () => void)();
+    mounted.render();
+
+    const accessInput = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-rotate-access-key"),
+    );
+    expect(accessInput).toBeDefined();
+    (accessInput!.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "AKIA_PARTIAL" },
+    });
+    mounted.render();
+
+    const s3Form = els(mounted.tree).find(
+      (el) =>
+        el.type === "form" &&
+        els(el).some(
+          (child) =>
+            child.type === Input &&
+            typeof child.props.id === "string" &&
+            child.props.id.endsWith("-rotate-access-key"),
+        ),
+    );
+    expect(s3Form).toBeDefined();
+    await (s3Form!.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    await flush();
+    mounted.render();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const retainedAccess = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-rotate-access-key"),
+    );
+    expect(retainedAccess?.props.value).toBe("AKIA_PARTIAL");
+    expect(
+      els(mounted.tree).some(
+        (el) =>
+          el.type === Alert &&
+          textOf(el).includes(en.apps.managedServices.externalSecretKeyRequired),
+      ),
+    ).toBe(true);
+
+    // DB external rotation: username without password must fail validation and retain typed username.
+    (rotateItems[1]!.props.onSelect as () => void)();
+    mounted.render();
+    const userInput = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-rotate-user"),
+    );
+    expect(userInput).toBeDefined();
+    (userInput!.props.onChange as (ev: { target: { value: string } }) => void)({
+      target: { value: "partial_user" },
+    });
+    mounted.render();
+
+    const dbForm = els(mounted.tree).find(
+      (el) =>
+        el.type === "form" &&
+        els(el).some(
+          (child) =>
+            child.type === Input &&
+            typeof child.props.id === "string" &&
+            child.props.id.endsWith("-rotate-pass"),
+        ),
+    );
+    expect(dbForm).toBeDefined();
+    await (dbForm!.props.onSubmit as (ev: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    await flush();
+    mounted.render();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const retainedUser = els(mounted.tree).find(
+      (el) => el.type === Input && typeof el.props.id === "string" && el.props.id.endsWith("-rotate-user"),
+    );
+    expect(retainedUser?.props.value).toBe("partial_user");
+    expect(
+      els(mounted.tree).some(
+        (el) =>
+          el.type === Alert &&
+          textOf(el).includes(en.apps.managedServices.externalPasswordRequired),
+      ),
+    ).toBe(true);
+
+    mounted.unmount();
+  });
+
+  it("resolveAdminApiError maps top-level STALE_FENCING_EPOCH cleanly in EN and IT", () => {
+    const payload = { error: { code: "STALE_FENCING_EPOCH", message: "Stale epoch" } };
+    expect(resolveAdminApiError(en, payload).message).toBe(en.errors.STALE_FENCING_EPOCH);
+    expect(resolveAdminApiError(itMsgs, payload).message).toBe(itMsgs.errors.STALE_FENCING_EPOCH);
   });
 });

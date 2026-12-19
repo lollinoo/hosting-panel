@@ -13,12 +13,15 @@ import {
   HostTelemetryWireSchema,
   Phase1DisabledHostAgent,
   SharedReadinessReportWireSchema,
+  WireguardPeerStatusSchema,
+  WireguardPeersProbeResultSchema,
   createApprovedHostMaintenanceCommand,
   createApprovedHostSecurityCommand,
   isAllowlistedHostMaintenanceAction,
   isAllowlistedHostSecurityPolicy,
   type HostAgentPort,
   type SharedReadinessReport,
+  type WireguardPeersProbeResult,
 } from "../src/index.js";
 
 describe("@hosting-panel/host-agent-contracts — Maintenance & Security Allowlists (AC-F2-04)", () => {
@@ -222,5 +225,48 @@ describe("@hosting-panel/host-agent-contracts — M5d host jobs", () => {
       getSharedReadiness: async () => sampleReport,
     };
     await expect(mockWithReadiness.getSharedReadiness?.()).resolves.toEqual(sampleReport);
+  });
+
+  it("re-exports WireguardPeersProbeResultSchema and exposes optional probeWireguardPeers on HostAgentPort", async () => {
+    const publicKey = "A".repeat(43) + "=";
+    const peer = WireguardPeerStatusSchema.parse({
+      publicKey,
+      endpoint: "198.51.100.10:51820",
+      allowedIps: ["10.200.0.2/32"],
+      latestHandshakeEpoch: 1_700_000_000,
+      rxBytes: 1024,
+      txBytes: 2048,
+    });
+    const probe: WireguardPeersProbeResult = WireguardPeersProbeResultSchema.parse({
+      available: true,
+      interfaceName: "hp-wg0",
+      sampledAt: "2026-12-19T10:00:00.000Z",
+      peers: [peer],
+    });
+    expect(probe.peers).toHaveLength(1);
+    expect(
+      WireguardPeerStatusSchema.safeParse({
+        ...peer,
+        latestHandshakeEpoch: -1,
+      }).success,
+    ).toBe(false);
+    expect(
+      WireguardPeerStatusSchema.safeParse({
+        ...peer,
+        rxBytes: 1.5,
+      }).success,
+    ).toBe(false);
+    expect(
+      WireguardPeerStatusSchema.safeParse({
+        ...peer,
+        endpoint: null,
+      }).success,
+    ).toBe(true);
+
+    const mockWithProbe: Partial<HostAgentPort> = {
+      isRuntimeAvailable: true,
+      probeWireguardPeers: async () => probe,
+    };
+    await expect(mockWithProbe.probeWireguardPeers?.()).resolves.toEqual(probe);
   });
 });

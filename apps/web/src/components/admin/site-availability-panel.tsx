@@ -4,10 +4,16 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  BindSiteManagedServiceRequestSchema,
   ConfigureSiteAvailabilityInputSchema,
+  CreateManagedServiceRequestSchema,
+  MANAGED_SERVICE_NAME_PATTERN,
   MoveSiteInputSchema,
   WARM_FAILOVER_INTERVAL_MINUTES,
   isTerminalOperationStatus,
+  type HaTier,
+  type ManagedServiceDto,
+  type ManagedServiceKind,
   type OperationDto,
   type OperationStatus,
   type SiteAvailabilityDto,
@@ -21,6 +27,7 @@ import {
   AdminApiErrorAlert,
   makeClientAdminError,
 } from "@/components/admin/admin-api-error-alert";
+import { REPLICA_STATUS_TONE } from "@/components/app-stacks/workload-ha-panel";
 import { LocalTime } from "@/components/shared/local-time";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -37,10 +44,21 @@ import {
 import { Drawer } from "@/components/ui/drawer";
 import { Facts, type Fact } from "@/components/ui/facts";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Panel } from "@/components/ui/panel";
 import { returnFocusToRowActions } from "@/components/ui/row-actions";
+import { StatusPill } from "@/components/ui/status-pill";
+import { ToggleSwitch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { format, type Messages } from "@/i18n";
 import { useLocale } from "@/i18n/provider";
 import {
@@ -50,12 +68,17 @@ import {
 } from "@/lib/admin-api-error";
 import { followOperation, OPERATION_FOLLOW_LIMIT_MS } from "@/lib/follow-operation";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { randomUuid } from "@/lib/random-uuid";
 import { cn } from "@/lib/utils";
 
 const ConfigureIcon = ACTION_ICON.settings;
 const MoveIcon = ACTION_ICON.move;
 const RetryIcon = ACTION_ICON.retry;
+const BindIcon = ACTION_ICON.add;
+const UnlinkIcon = ACTION_ICON.unlink;
 
+const FROM_SM = "hidden sm:table-cell";
+const FROM_MD = "hidden md:table-cell";
 const CODE_FACT = "font-mono text-body font-medium";
 
 function firstSelectableHostId(
@@ -625,6 +648,143 @@ export function MoveSiteDialog({
   );
 }
 
+const SITE_EXTERNAL_KINDS = ["mariadb-ha", "s3-ha", "valkey-ha"] as const;
+type SiteExternalKind = (typeof SITE_EXTERNAL_KINDS)[number];
+
+const SITE_EXTERNAL_DEFAULT_PORT: Readonly<Record<SiteExternalKind, string>> = {
+  "mariadb-ha": "3306",
+  "s3-ha": "443",
+  "valkey-ha": "6379",
+};
+
+interface ExternalDraftFields {
+  kind: SiteExternalKind;
+  name: string;
+  endpointHost: string;
+  endpointPort: string;
+  databaseName: string;
+  username: string;
+  password: string;
+  tlsRequired: boolean;
+  bucket: string;
+  region: string;
+  endpointUrl: string;
+  forcePathStyle: boolean;
+  accessKeyId: string;
+  secretKey: string;
+}
+
+type BuildExternalResult =
+  | { ok: true; candidate: Record<string, unknown> }
+  | { ok: false; error: ResolvedAdminApiError };
+
+function buildSiteExternalCandidate(
+  clusterId: string,
+  draft: ExternalDraftFields,
+  m: Messages,
+): BuildExternalResult {
+  const ms = m.apps.managedServices;
+  const cleanName = draft.name.trim().toLowerCase();
+  if (!MANAGED_SERVICE_NAME_PATTERN.test(cleanName)) {
+    return { ok: false, error: makeClientAdminError(ms.nameInvalid, "name") };
+  }
+
+  const cleanHost = draft.endpointHost.trim();
+  if (!cleanHost) {
+    return { ok: false, error: makeClientAdminError(ms.externalHostRequired, "endpointHost") };
+  }
+
+  const parsedPort = Number(draft.endpointPort.trim());
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    return { ok: false, error: makeClientAdminError(ms.externalPortInvalid, "endpointPort") };
+  }
+
+  if (draft.kind === "mariadb-ha") {
+    const cleanDb = draft.databaseName.trim();
+    const cleanUser = draft.username.trim();
+    if (!cleanDb) {
+      return { ok: false, error: makeClientAdminError(ms.externalDatabaseRequired, "databaseName") };
+    }
+    if (!cleanUser) {
+      return { ok: false, error: makeClientAdminError(ms.externalUsernameRequired, "username") };
+    }
+    if (!draft.password) {
+      return { ok: false, error: makeClientAdminError(ms.externalPasswordRequired, "password") };
+    }
+    return {
+      ok: true,
+      candidate: {
+        clusterId,
+        kind: draft.kind,
+        name: cleanName,
+        mode: "external",
+        external: {
+          endpointHost: cleanHost,
+          endpointPort: parsedPort,
+          databaseName: cleanDb,
+          username: cleanUser,
+          password: draft.password,
+          tlsRequired: draft.tlsRequired,
+        },
+      },
+    };
+  }
+
+  if (draft.kind === "s3-ha") {
+    const cleanBucket = draft.bucket.trim();
+    const cleanRegion = draft.region.trim();
+    const cleanEndpointUrl = draft.endpointUrl.trim();
+    const cleanAccessKey = draft.accessKeyId.trim();
+    if (!cleanBucket) {
+      return { ok: false, error: makeClientAdminError(ms.externalBucketRequired, "bucket") };
+    }
+    if (!cleanAccessKey) {
+      return { ok: false, error: makeClientAdminError(ms.externalAccessKeyRequired, "accessKeyId") };
+    }
+    if (!draft.secretKey) {
+      return { ok: false, error: makeClientAdminError(ms.externalSecretKeyRequired, "secretKey") };
+    }
+    return {
+      ok: true,
+      candidate: {
+        clusterId,
+        kind: draft.kind,
+        name: cleanName,
+        mode: "external",
+        external: {
+          endpointHost: cleanHost,
+          endpointPort: parsedPort,
+          bucket: cleanBucket,
+          ...(cleanRegion ? { region: cleanRegion } : {}),
+          ...(cleanEndpointUrl ? { endpointUrl: cleanEndpointUrl } : {}),
+          forcePathStyle: draft.forcePathStyle,
+          accessKeyId: cleanAccessKey,
+          secretKey: draft.secretKey,
+        },
+      },
+    };
+  }
+
+  if (!draft.password) {
+    return { ok: false, error: makeClientAdminError(ms.externalPasswordRequired, "password") };
+  }
+  return {
+    ok: true,
+    candidate: {
+      clusterId,
+      kind: draft.kind,
+      name: cleanName,
+      mode: "external",
+      external: {
+        endpointHost: cleanHost,
+        endpointPort: parsedPort,
+        password: draft.password,
+        tlsRequired: draft.tlsRequired,
+      },
+    },
+  };
+}
+
 export interface SiteAvailabilityPanelProps {
   siteId: string;
   siteName: string;
@@ -662,24 +822,61 @@ export function SiteAvailabilityPanel({
     () => availability.eligibleS3Targets.filter((target) => target.enabled),
     [availability.eligibleS3Targets],
   );
+  const currentBindings = React.useMemo(
+    () => availability.bindings ?? [],
+    [availability.bindings],
+  );
+  const unboundExternalServices = React.useMemo(() => {
+    const boundIds = new Set(currentBindings.map((item) => item.managedServiceId));
+    return (availability.eligibleExternalServices ?? []).filter(
+      (item) => !boundIds.has(item.id),
+    );
+  }, [availability.eligibleExternalServices, currentBindings]);
+  const replicas = availability.replicas ?? [];
 
   const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const [registerOpen, setRegisterOpen] = React.useState(false);
   const [moveOpen, setMoveOpen] = React.useState(false);
-  const [draftTier, setDraftTier] = React.useState<"single" | "warm-failover">(() =>
-    initialAvailability.haTier === "warm-failover" ? "warm-failover" : "single",
-  );
+  const [regKind, setRegKind] = React.useState<SiteExternalKind>("mariadb-ha");
+  const [regName, setRegName] = React.useState("");
+  const [regHost, setRegHost] = React.useState("");
+  const [regPort, setRegPort] = React.useState(SITE_EXTERNAL_DEFAULT_PORT["mariadb-ha"]);
+  const [regDatabaseName, setRegDatabaseName] = React.useState("");
+  const [regUsername, setRegUsername] = React.useState("");
+  const [regPassword, setRegPassword] = React.useState("");
+  const [regTlsRequired, setRegTlsRequired] = React.useState(true);
+  const [regBucket, setRegBucket] = React.useState("");
+  const [regRegion, setRegRegion] = React.useState("");
+  const [regEndpointUrl, setRegEndpointUrl] = React.useState("");
+  const [regForcePathStyle, setRegForcePathStyle] = React.useState(false);
+  const [regAccessKeyId, setRegAccessKeyId] = React.useState("");
+  const [regSecretKey, setRegSecretKey] = React.useState("");
+  const [regError, setRegError] = React.useState<ResolvedAdminApiError | null>(null);
+  const [draftTier, setDraftTier] = React.useState<HaTier>(initialAvailability.haTier);
   const [draftTargetId, setDraftTargetId] = React.useState<string>(() =>
     initialAvailability.warmFailoverTargetId ?? "",
   );
   const [draftInterval, setDraftInterval] = React.useState<WarmFailoverIntervalMinutes>(
     () => initialAvailability.warmFailoverIntervalMinutes ?? 15,
   );
-  const [busy, setBusy] = React.useState(false);
+  const [selectedExternalId, setSelectedExternalId] = React.useState<string>("");
+  const [busyAction, setBusyAction] = React.useState<
+    "save" | "bind" | "unbind" | "register" | null
+  >(null);
+  const [unbindingId, setUnbindingId] = React.useState<string | null>(null);
   const [formError, setFormError] = React.useState<ResolvedAdminApiError | null>(null);
+  const [bindingError, setBindingError] = React.useState<ResolvedAdminApiError | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const busy = busyAction !== null;
+
+  const effectiveSelectedExternalId = unboundExternalServices.some(
+    (item) => item.id === selectedExternalId,
+  )
+    ? selectedExternalId
+    : (unboundExternalServices[0]?.id ?? "");
 
   const keys = React.useRef<KeptKeys>({});
-  // Synchronous mirror prevents duplicate PUT requests on rapid double-clicks.
+  // Synchronous mirror prevents duplicate mutations on rapid double-clicks.
   const busyRef = React.useRef(false);
   const mountedRef = React.useRef(true);
 
@@ -690,9 +887,27 @@ export function SiteAvailabilityPanel({
     };
   }, []);
 
+  async function refreshAvailability() {
+    try {
+      const res = await fetch(
+        `/api/admin/sites/${encodeURIComponent(siteId)}/availability`,
+        { method: "GET", cache: "no-store" },
+      );
+      if (!res.ok) return;
+      const json = (await res.json().catch(() => null)) as
+        | { data?: SiteAvailabilityDto }
+        | null;
+      if (mountedRef.current && json?.data) {
+        setAvailability(json.data);
+      }
+    } catch {
+      // Leave current snapshot visible; router.refresh() below reloads server props.
+    }
+  }
+
   function openDrawer() {
     setFormError(null);
-    setDraftTier(availability.haTier === "warm-failover" ? "warm-failover" : "single");
+    setDraftTier(availability.haTier);
     const preferredTarget =
       availability.warmFailoverTargetId ??
       enabledS3Targets.find((target) => target.distinctFaultDomain)?.id ??
@@ -707,6 +922,127 @@ export function SiteAvailabilityPanel({
     if (busyRef.current) return;
     setDrawerOpen(false);
     setFormError(null);
+  }
+
+  function clearRegisterSecrets() {
+    setRegPassword("");
+    setRegSecretKey("");
+  }
+
+  function resetRegisterForm() {
+    setRegKind("mariadb-ha");
+    setRegName("");
+    setRegHost("");
+    setRegPort(SITE_EXTERNAL_DEFAULT_PORT["mariadb-ha"]);
+    setRegDatabaseName("");
+    setRegUsername("");
+    setRegPassword("");
+    setRegTlsRequired(true);
+    setRegBucket("");
+    setRegRegion("");
+    setRegEndpointUrl("");
+    setRegForcePathStyle(false);
+    setRegAccessKeyId("");
+    setRegSecretKey("");
+    setRegError(null);
+  }
+
+  function closeRegisterDrawer() {
+    if (busyRef.current) return;
+    clearRegisterSecrets();
+    setRegError(null);
+    setRegisterOpen(false);
+  }
+
+  async function handleRegisterExternal(ev: React.FormEvent) {
+    ev.preventDefault();
+    const clusterId = availability.clusterId;
+    if (busyRef.current || !clusterId) return;
+    setRegError(null);
+    setNotice(null);
+
+    const built = buildSiteExternalCandidate(
+      clusterId,
+      {
+        kind: regKind,
+        name: regName,
+        endpointHost: regHost,
+        endpointPort: regPort,
+        databaseName: regDatabaseName,
+        username: regUsername,
+        password: regPassword,
+        tlsRequired: regTlsRequired,
+        bucket: regBucket,
+        region: regRegion,
+        endpointUrl: regEndpointUrl,
+        forcePathStyle: regForcePathStyle,
+        accessKeyId: regAccessKeyId,
+        secretKey: regSecretKey,
+      },
+      m,
+    );
+    if (!built.ok) {
+      setRegError(built.error);
+      return;
+    }
+
+    const parsed = CreateManagedServiceRequestSchema.safeParse(built.candidate);
+    if (!parsed.success) {
+      const badUrl = parsed.error.issues.some((issue) => issue.path.includes("endpointUrl"));
+      setRegError(
+        makeClientAdminError(
+          badUrl ? m.apps.managedServices.externalEndpointUrlInvalid : m.errors.VALIDATION_ERROR,
+        ),
+      );
+      return;
+    }
+
+    const sentBody = JSON.stringify(parsed.data);
+    // Avoid retaining plaintext external credentials in idempotency ref state or component state.
+    const idempotencyKey = randomUuid();
+    clearRegisterSecrets();
+
+    busyRef.current = true;
+    setBusyAction("register");
+    try {
+      const res = await fetch(
+        `/api/admin/sites/${encodeURIComponent(siteId)}/external-managed-services`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+            "Idempotency-Key": idempotencyKey,
+          },
+          body: sentBody,
+        },
+      );
+      const json = (await res.json().catch(() => null)) as
+        | { data?: ManagedServiceDto }
+        | null;
+      if (!mountedRef.current) return;
+      if (!res.ok || !json?.data) {
+        setRegError(resolveAdminApiError(m, json));
+        return;
+      }
+
+      const created = json.data;
+      setRegisterOpen(false);
+      resetRegisterForm();
+      setSelectedExternalId(created.id);
+      setBindingError(null);
+      await refreshAvailability();
+      if (!mountedRef.current) return;
+      setNotice(format(av.registerExternalSuccess, { name: created.name }));
+      router.refresh();
+    } catch {
+      if (mountedRef.current) {
+        setRegError(makeClientAdminError(m.errors.generic));
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusyAction(null);
+    }
   }
 
   async function handleSave(ev: React.FormEvent) {
@@ -727,11 +1063,17 @@ export function SiteAvailabilityPanel({
             warmFailoverTargetId: draftTargetId.trim(),
             warmFailoverIntervalMinutes: draftInterval,
           }
-        : {
-            haTier: "single" as const,
-            warmFailoverTargetId: null,
-            warmFailoverIntervalMinutes: null,
-          };
+        : draftTier === "active-active"
+          ? {
+              haTier: "active-active" as const,
+              warmFailoverTargetId: null,
+              warmFailoverIntervalMinutes: null,
+            }
+          : {
+              haTier: "single" as const,
+              warmFailoverTargetId: null,
+              warmFailoverIntervalMinutes: null,
+            };
 
     const parsed = ConfigureSiteAvailabilityInputSchema.safeParse(candidate);
     if (!parsed.success) {
@@ -742,7 +1084,7 @@ export function SiteAvailabilityPanel({
     const sentBody = JSON.stringify(parsed.data);
     const slot = `site:availability:${siteId}`;
     busyRef.current = true;
-    setBusy(true);
+    setBusyAction("save");
     try {
       const res = await fetch(
         `/api/admin/sites/${encodeURIComponent(siteId)}/availability`,
@@ -777,7 +1119,106 @@ export function SiteAvailabilityPanel({
       }
     } finally {
       busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current) setBusyAction(null);
+    }
+  }
+
+  async function handleBind() {
+    if (busyRef.current || !effectiveSelectedExternalId) return;
+    setBindingError(null);
+    setNotice(null);
+
+    const parsed = BindSiteManagedServiceRequestSchema.safeParse({
+      managedServiceId: effectiveSelectedExternalId,
+    });
+    if (!parsed.success) {
+      setBindingError(makeClientAdminError(m.errors.VALIDATION_ERROR));
+      return;
+    }
+
+    const sentBody = JSON.stringify(parsed.data);
+    const slot = `site:managed:bind:${siteId}:${effectiveSelectedExternalId}`;
+    busyRef.current = true;
+    setBusyAction("bind");
+    try {
+      const res = await fetch(
+        `/api/admin/sites/${encodeURIComponent(siteId)}/managed-services`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+            "Idempotency-Key": keyFor(keys.current, slot, sentBody),
+          },
+          body: sentBody,
+        },
+      );
+      settleKey(keys.current, slot, res.status);
+
+      const json = (await res.json().catch(() => null)) as unknown;
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setBindingError(resolveAdminApiError(m, json));
+        return;
+      }
+
+      await refreshAvailability();
+      if (!mountedRef.current) return;
+      setNotice(av.boundNotice);
+      router.refresh();
+    } catch {
+      if (mountedRef.current) {
+        setBindingError(makeClientAdminError(m.errors.generic));
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusyAction(null);
+    }
+  }
+
+  async function handleUnbind(managedServiceId: string) {
+    if (busyRef.current) return;
+    setBindingError(null);
+    setNotice(null);
+
+    const slot = `site:managed:unbind:${siteId}:${managedServiceId}`;
+    busyRef.current = true;
+    setBusyAction("unbind");
+    setUnbindingId(managedServiceId);
+    try {
+      const res = await fetch(
+        `/api/admin/sites/${encodeURIComponent(siteId)}/managed-services/${encodeURIComponent(managedServiceId)}`,
+        {
+          method: "DELETE",
+          headers: {
+            "X-CSRF-Token": csrfToken,
+            "Idempotency-Key": keyFor(keys.current, slot, managedServiceId),
+          },
+        },
+      );
+      settleKey(keys.current, slot, res.status);
+
+      const json = (await res.json().catch(() => null)) as unknown;
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setBindingError(resolveAdminApiError(m, json));
+        return;
+      }
+
+      await refreshAvailability();
+      if (!mountedRef.current) return;
+      setNotice(av.unboundNotice);
+      router.refresh();
+    } catch {
+      if (mountedRef.current) {
+        setBindingError(makeClientAdminError(m.errors.generic));
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusyAction(null);
+        setUnbindingId(null);
+      }
     }
   }
 
@@ -861,6 +1302,10 @@ export function SiteAvailabilityPanel({
   const tierSelectId = `${baseId}-tier`;
   const targetSelectId = `${baseId}-target`;
   const intervalSelectId = `${baseId}-interval`;
+  const bindSelectId = `${baseId}-bind-external`;
+  const moveHintId = `${baseId}-move-active-active-hint`;
+  const isActiveActive = availability.haTier === "active-active";
+  const canRegisterExternal = Boolean(availability.clusterId);
 
   return (
     <>
@@ -881,7 +1326,8 @@ export function SiteAvailabilityPanel({
             <Button
               type="button"
               variant="outline"
-              disabled={busy}
+              disabled={busy || isActiveActive}
+              aria-describedby={isActiveActive ? moveHintId : undefined}
               onClick={() => setMoveOpen(true)}
             >
               <MoveIcon aria-hidden="true" />
@@ -897,7 +1343,162 @@ export function SiteAvailabilityPanel({
             </Alert>
           </div>
         ) : null}
+        {isActiveActive ? (
+          <p
+            id={moveHintId}
+            className="border-b border-border-soft px-5 py-2.5 text-caption text-muted"
+          >
+            {av.moveDisabledActiveActive}
+          </p>
+        ) : null}
         <Facts items={facts} />
+
+        <div className="space-y-3 border-t border-border-soft px-5 py-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <h3 className="text-section font-semibold text-foreground">
+                {av.externalServicesTitle}
+              </h3>
+              <p className="text-caption text-muted">
+                {av.externalServicesDescription}
+              </p>
+            </div>
+            {canRegisterExternal ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setBindingError(null);
+                  resetRegisterForm();
+                  setRegisterOpen(true);
+                }}
+              >
+                <BindIcon aria-hidden="true" />
+                {av.registerExternalButton}
+              </Button>
+            ) : null}
+          </div>
+
+          <AdminApiErrorAlert error={bindingError} />
+
+          {currentBindings.length === 0 ? (
+            <p className="text-body text-muted">{av.noExternalBindings}</p>
+          ) : (
+            <ul className="divide-y divide-border-soft rounded-md border border-border-soft">
+              {currentBindings.map((binding) => (
+                <li
+                  key={binding.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="font-medium text-body text-foreground">
+                      {binding.managedServiceName}
+                    </span>
+                    <Tag>{m.apps.managedServices.kinds[binding.managedServiceKind]}</Tag>
+                    <Tag>{av.modes[binding.managedServiceMode]}</Tag>
+                    <Tag className="font-mono">{binding.envPrefix}</Tag>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleUnbind(binding.managedServiceId)}
+                  >
+                    <UnlinkIcon aria-hidden="true" />
+                    {unbindingId === binding.managedServiceId ? av.unbinding : av.unbind}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {unboundExternalServices.length > 0 ? (
+            <div className="flex flex-wrap items-end gap-2 pt-1">
+              <div className="min-w-56 flex-1 space-y-1.5">
+                <Label htmlFor={bindSelectId}>{av.bindLabel}</Label>
+                <NativeSelect
+                  id={bindSelectId}
+                  value={effectiveSelectedExternalId}
+                  disabled={busy}
+                  onChange={(ev) => {
+                    setSelectedExternalId(ev.target.value);
+                    setBindingError(null);
+                  }}
+                >
+                  {unboundExternalServices.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {`${item.name} (${m.apps.managedServices.kinds[item.kind]})`}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !effectiveSelectedExternalId}
+                onClick={() => void handleBind()}
+              >
+                <BindIcon aria-hidden="true" />
+                {busyAction === "bind" ? av.binding : av.bind}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+
+        {replicas.length > 0 ? (
+          <div className="border-t border-border-soft">
+            <div className="px-5 pt-4 pb-2">
+              <h3 className="text-section font-semibold text-foreground">
+                {av.replicasTitle}
+              </h3>
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{av.replicaColIndex}</TableHead>
+                  <TableHead>{av.replicaColServer}</TableHead>
+                  <TableHead className={FROM_MD}>{av.replicaColFaultDomain}</TableHead>
+                  <TableHead className={FROM_SM}>{av.replicaColRole}</TableHead>
+                  <TableHead>{av.replicaColStatus}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {replicas.map((replica) => (
+                  <TableRow key={replica.id}>
+                    <TableCell className="font-mono tabular-nums">
+                      {`#${replica.replicaIndex}`}
+                    </TableCell>
+                    <TableCell>
+                      <Link
+                        href={`/admin/hosts/${encodeURIComponent(replica.hostId)}`}
+                        className={cn(
+                          "font-mono text-caption text-foreground hover:underline",
+                          FOCUS_RING,
+                        )}
+                      >
+                        {replica.hostname ?? replica.hostId}
+                      </Link>
+                    </TableCell>
+                    <TableCell className={FROM_MD}>
+                      {replica.faultDomainName ?? replica.faultDomainId ?? av.facts.none}
+                    </TableCell>
+                    <TableCell className={FROM_SM}>
+                      <Tag>{av.replicaRoles[replica.role]}</Tag>
+                    </TableCell>
+                    <TableCell>
+                      <StatusPill tone={REPLICA_STATUS_TONE[replica.status]}>
+                        {av.replicaStatuses[replica.status]}
+                      </StatusPill>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        ) : null}
       </Panel>
 
       <Drawer
@@ -917,14 +1518,23 @@ export function SiteAvailabilityPanel({
               value={draftTier}
               disabled={busy}
               onChange={(ev) => {
-                setDraftTier(ev.target.value as "single" | "warm-failover");
+                setDraftTier(ev.target.value as HaTier);
                 setFormError(null);
               }}
             >
               <option value="single">{av.tiers.single}</option>
               <option value="warm-failover">{av.tiers["warm-failover"]}</option>
+              <option value="active-active">{av.tiers["active-active"]}</option>
             </NativeSelect>
           </div>
+
+          {draftTier === "active-active" ? (
+            <Alert variant="warn" role="status">
+              <AlertTriangle aria-hidden="true" className="size-4" />
+              <AlertTitle>{av.activeActiveHintTitle}</AlertTitle>
+              <AlertDescription>{av.activeActiveHintBody}</AlertDescription>
+            </Alert>
+          ) : null}
 
           {draftTier === "warm-failover" ? (
             <>
@@ -998,6 +1608,283 @@ export function SiteAvailabilityPanel({
           </div>
         </form>
       </Drawer>
+
+      {canRegisterExternal ? (
+        <Drawer
+          open={registerOpen}
+          onOpenChange={(next) => {
+            if (!next) closeRegisterDrawer();
+            else setRegisterOpen(true);
+          }}
+          title={av.registerExternalTitle}
+          description={av.registerExternalDescription}
+        >
+          <form onSubmit={handleRegisterExternal} className="space-y-4" noValidate>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${baseId}-reg-ext-kind`}>
+                {m.apps.managedServices.kindLabel}
+              </Label>
+              <NativeSelect
+                id={`${baseId}-reg-ext-kind`}
+                value={regKind}
+                disabled={busy}
+                onChange={(ev) => {
+                  const nextKind = ev.target.value as ManagedServiceKind;
+                  if ((SITE_EXTERNAL_KINDS as readonly string[]).includes(nextKind)) {
+                    const typedKind = nextKind as SiteExternalKind;
+                    setRegKind(typedKind);
+                    setRegPort(SITE_EXTERNAL_DEFAULT_PORT[typedKind]);
+                    clearRegisterSecrets();
+                    setRegError(null);
+                  }
+                }}
+              >
+                {SITE_EXTERNAL_KINDS.map((optionKind) => (
+                  <option key={optionKind} value={optionKind}>
+                    {m.apps.managedServices.kinds[optionKind]}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`${baseId}-reg-ext-name`}>
+                {m.apps.managedServices.nameLabel}
+              </Label>
+              <Input
+                id={`${baseId}-reg-ext-name`}
+                type="text"
+                value={regName}
+                onChange={(ev) => setRegName(ev.target.value)}
+                className="font-mono"
+                maxLength={63}
+                disabled={busy}
+              />
+              <p className="text-caption text-muted">
+                {m.apps.managedServices.nameHint}
+              </p>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor={`${baseId}-reg-ext-host`}>
+                  {m.apps.managedServices.externalHostLabel}
+                </Label>
+                <Input
+                  id={`${baseId}-reg-ext-host`}
+                  type="text"
+                  value={regHost}
+                  onChange={(ev) => setRegHost(ev.target.value)}
+                  className="font-mono"
+                  maxLength={253}
+                  disabled={busy}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${baseId}-reg-ext-port`}>
+                  {m.apps.managedServices.externalPortLabel}
+                </Label>
+                <Input
+                  id={`${baseId}-reg-ext-port`}
+                  type="number"
+                  min={1}
+                  max={65535}
+                  inputMode="numeric"
+                  value={regPort}
+                  onChange={(ev) => setRegPort(ev.target.value)}
+                  className="font-mono tabular-nums"
+                  disabled={busy}
+                />
+              </div>
+            </div>
+
+            {regKind === "mariadb-ha" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-db`}>
+                    {m.apps.managedServices.externalDatabaseLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-db`}
+                    type="text"
+                    value={regDatabaseName}
+                    onChange={(ev) => setRegDatabaseName(ev.target.value)}
+                    className="font-mono"
+                    maxLength={128}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-user`}>
+                    {m.apps.managedServices.externalUsernameLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-user`}
+                    type="text"
+                    autoComplete="off"
+                    value={regUsername}
+                    onChange={(ev) => setRegUsername(ev.target.value)}
+                    className="font-mono"
+                    maxLength={128}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-pass`}>
+                    {m.apps.managedServices.externalPasswordLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-pass`}
+                    type="password"
+                    autoComplete="new-password"
+                    value={regPassword}
+                    onChange={(ev) => setRegPassword(ev.target.value)}
+                    maxLength={512}
+                    disabled={busy}
+                  />
+                </div>
+                <ToggleSwitch
+                  id={`${baseId}-reg-ext-tls`}
+                  checked={regTlsRequired}
+                  onChange={setRegTlsRequired}
+                  disabled={busy}
+                  label={m.apps.managedServices.externalTlsLabel}
+                  description={m.apps.managedServices.externalTlsDescription}
+                />
+              </>
+            ) : null}
+
+            {regKind === "s3-ha" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-bucket`}>
+                    {m.apps.managedServices.externalBucketLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-bucket`}
+                    type="text"
+                    value={regBucket}
+                    onChange={(ev) => setRegBucket(ev.target.value)}
+                    className="font-mono"
+                    maxLength={255}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-region`}>
+                    {m.apps.managedServices.externalRegionLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-region`}
+                    type="text"
+                    value={regRegion}
+                    onChange={(ev) => setRegRegion(ev.target.value)}
+                    className="font-mono"
+                    maxLength={64}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-endpoint-url`}>
+                    {m.apps.managedServices.externalEndpointUrlLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-endpoint-url`}
+                    type="url"
+                    value={regEndpointUrl}
+                    onChange={(ev) => setRegEndpointUrl(ev.target.value)}
+                    className="font-mono"
+                    maxLength={512}
+                    disabled={busy}
+                  />
+                </div>
+                <ToggleSwitch
+                  id={`${baseId}-reg-ext-path-style`}
+                  checked={regForcePathStyle}
+                  onChange={setRegForcePathStyle}
+                  disabled={busy}
+                  label={m.apps.managedServices.externalForcePathStyleLabel}
+                  description={m.apps.managedServices.externalForcePathStyleDescription}
+                />
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-access-key`}>
+                    {m.apps.managedServices.externalAccessKeyLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-access-key`}
+                    type="text"
+                    autoComplete="off"
+                    value={regAccessKeyId}
+                    onChange={(ev) => setRegAccessKeyId(ev.target.value)}
+                    className="font-mono"
+                    maxLength={256}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-secret-key`}>
+                    {m.apps.managedServices.externalSecretKeyLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-secret-key`}
+                    type="password"
+                    autoComplete="new-password"
+                    value={regSecretKey}
+                    onChange={(ev) => setRegSecretKey(ev.target.value)}
+                    maxLength={512}
+                    disabled={busy}
+                  />
+                </div>
+              </>
+            ) : null}
+
+            {regKind === "valkey-ha" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${baseId}-reg-ext-pass`}>
+                    {m.apps.managedServices.externalPasswordLabel}
+                  </Label>
+                  <Input
+                    id={`${baseId}-reg-ext-pass`}
+                    type="password"
+                    autoComplete="new-password"
+                    value={regPassword}
+                    onChange={(ev) => setRegPassword(ev.target.value)}
+                    maxLength={512}
+                    disabled={busy}
+                  />
+                </div>
+                <ToggleSwitch
+                  id={`${baseId}-reg-ext-tls`}
+                  checked={regTlsRequired}
+                  onChange={setRegTlsRequired}
+                  disabled={busy}
+                  label={m.apps.managedServices.externalTlsLabel}
+                  description={m.apps.managedServices.externalTlsDescription}
+                />
+              </>
+            ) : null}
+
+            <AdminApiErrorAlert error={regError} />
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={closeRegisterDrawer}
+              >
+                {av.cancel}
+              </Button>
+              <Button type="submit" disabled={busy}>
+                {busyAction === "register"
+                  ? av.registerExternalSubmitting
+                  : av.registerExternalSubmit}
+              </Button>
+            </div>
+          </form>
+        </Drawer>
+      ) : null}
 
       <MoveSiteDialog
         open={moveOpen}

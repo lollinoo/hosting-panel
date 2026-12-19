@@ -52,6 +52,10 @@ import {
   EdgeRouteListIpcResultSchema,
   EdgeRouteRemoveIpcResultSchema,
   EdgeRouteUpsertIpcResultSchema,
+  FencingLeaseListIpcResultSchema,
+  FencingLeaseRecordIpcDtoSchema,
+  FencingLeaseReleaseIpcResultSchema,
+  FencingLeaseRenewIpcResultSchema,
   ErrorCodeSchema,
   CertificateStatusReportWireSchema,
   EmptyDataEnvelopeSchema,
@@ -75,6 +79,12 @@ import {
   type EdgeRouteRemoveIpcResult,
   type EdgeRouteUpsertIpcRequest,
   type EdgeRouteUpsertIpcResult,
+  type FencingLeaseListIpcResult,
+  type FencingLeaseRecordIpcDto,
+  type FencingLeaseRegisterIpcRequest,
+  type FencingLeaseReleaseIpcResult,
+  type FencingLeaseRenewIpcRequest,
+  type FencingLeaseRenewIpcResult,
   type ErrorCode,
   type ExecutorHealthResponse,
   type IngressEnsureIpcResult,
@@ -233,6 +243,7 @@ export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // POST that reads (#45); pro
 export const APP_STACK_SIZES_TIMEOUT_MS = 60_000; // GET; one list with sizes (the Engine measures each layer)
 export const APP_STACK_LOGS_TIMEOUT_MS = 35_000; // GET
 export const APP_STACK_RESOLVE_TIMEOUT_MS = 40_000; // GET; engine registry lookup budget 30 s
+export const FENCING_LEASE_TIMEOUT_MS = 30_000;
 
 const ObservedStateDataEnvelopeSchema = z.object({
   data: ObservedServiceStateWireSchema.nullable(),
@@ -399,6 +410,29 @@ export interface SignedDockerExecutorIpcClientOptions {
 
 const handledIpcSockets = new WeakSet<object>();
 
+function assertValidFencingWorkloadId(workloadId: string): void {
+  let hasControlChar = false;
+  for (let i = 0; i < workloadId.length; i += 1) {
+    const code = workloadId.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      hasControlChar = true;
+      break;
+    }
+  }
+  const trimmed = typeof workloadId === "string" ? workloadId.trim() : "";
+  if (
+    typeof workloadId !== "string" ||
+    trimmed.length === 0 ||
+    trimmed.length > 256 ||
+    trimmed !== workloadId ||
+    workloadId.includes("/") ||
+    workloadId.includes("\\") ||
+    hasControlChar
+  ) {
+    throw new ExecutorCodedError("Invalid workloadId", "VALIDATION_ERROR");
+  }
+}
+
 export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable: boolean;
   private readonly signingKey: IpcSigningKey;
@@ -502,6 +536,55 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
   public async listEdgeRoutes(): Promise<EdgeRouteListIpcResult> {
     const json = await this.sendSignedJsonRequest("GET", "/v1/edge/routes");
     return z.object({ data: EdgeRouteListIpcResultSchema }).parse(json).data;
+  }
+
+  public async registerFencingLease(
+    req: FencingLeaseRegisterIpcRequest,
+  ): Promise<FencingLeaseRecordIpcDto> {
+    const json = await this.sendSignedJsonRequest(
+      "POST",
+      "/v1/fencing/leases",
+      req,
+      FENCING_LEASE_TIMEOUT_MS,
+    );
+    return z.object({ data: FencingLeaseRecordIpcDtoSchema }).parse(json).data;
+  }
+
+  public async renewFencingLease(
+    req: FencingLeaseRenewIpcRequest,
+  ): Promise<FencingLeaseRenewIpcResult> {
+    assertValidFencingWorkloadId(req.workloadId);
+    const json = await this.sendSignedJsonRequest(
+      "POST",
+      `/v1/fencing/leases/${encodeURIComponent(req.workloadId)}/renew`,
+      req,
+      FENCING_LEASE_TIMEOUT_MS,
+    );
+    return z.object({ data: FencingLeaseRenewIpcResultSchema }).parse(json).data;
+  }
+
+  public async releaseFencingLease(
+    workloadId: string,
+  ): Promise<FencingLeaseReleaseIpcResult> {
+    assertValidFencingWorkloadId(workloadId);
+    const json = await this.sendSignedJsonRequest(
+      "DELETE",
+      `/v1/fencing/leases/${encodeURIComponent(workloadId)}`,
+      undefined,
+      FENCING_LEASE_TIMEOUT_MS,
+    );
+    return z.object({ data: FencingLeaseReleaseIpcResultSchema }).parse(json).data;
+  }
+
+  public async listFencingLeases(): Promise<FencingLeaseListIpcResult> {
+    const json = await this.sendSignedJsonRequest(
+      "GET",
+      "/v1/fencing/leases",
+      undefined,
+      FENCING_LEASE_TIMEOUT_MS,
+      { readOnly: true },
+    );
+    return z.object({ data: FencingLeaseListIpcResultSchema }).parse(json).data;
   }
 
   public async deployService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult> {

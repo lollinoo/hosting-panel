@@ -131,6 +131,7 @@ const FULL: Record<AlertKind, unknown> = {
   app_stack_down: { severity: "critical", subject: "stk_1", since: T, kind: "app_stack_down", details: { stackId: "stk_1", stackName: "Blog", organizationName: "Acme", status: "stopped" } },
   app_certificate_expiring: { severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_expiring", details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", expiresAt: T, problem: "not_pointing" } },
   app_certificate_not_issued: { severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_not_issued", details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", problem: "caa_blocked" } },
+  node_failover_triggered: { severity: "critical", subject: "host_2", since: T, kind: "node_failover_triggered", details: { host: "worker-2.example.test", name: "Worker Two", queuedFailovers: 3, degradedSites: 1 } },
 };
 const EMPTY: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: null, kind: "disk_high", details: { paths: ["root"], usedPercent: 0 } },
@@ -156,6 +157,7 @@ const EMPTY: Record<AlertKind, unknown> = {
   app_stack_down: { severity: "warning", subject: "stk_1", since: null, kind: "app_stack_down", details: { stackId: "stk_1", stackName: "A", organizationName: null, status: "degraded" } },
   app_certificate_expiring: { severity: "warning", subject: "stk_1:a.example.test", since: null, kind: "app_certificate_expiring", details: { stackId: "stk_1", stackName: "A", hostname: "a.example.test", expiresAt: null, problem: null } },
   app_certificate_not_issued: { severity: "warning", subject: "stk_1:a.example.test", since: null, kind: "app_certificate_not_issued", details: { stackId: "stk_1", stackName: "A", hostname: "a.example.test", problem: null } },
+  node_failover_triggered: { severity: "critical", subject: "host_1", since: null, kind: "node_failover_triggered", details: { host: "h1", name: "H1", queuedFailovers: 0, degradedSites: 0 } },
 };
 const parse = (r: Record<AlertKind, unknown>) =>
   Object.fromEntries(Object.entries(r).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;

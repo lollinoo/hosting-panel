@@ -19,6 +19,12 @@ import {
   type EdgeRouteRemoveIpcResult,
   type EdgeRouteUpsertIpcRequest,
   type EdgeRouteUpsertIpcResult,
+  type FencingLeaseListIpcResult,
+  type FencingLeaseRecordIpcDto,
+  type FencingLeaseRegisterIpcRequest,
+  type FencingLeaseReleaseIpcResult,
+  type FencingLeaseRenewIpcRequest,
+  type FencingLeaseRenewIpcResult,
   type UpstreamWireguardBind,
   type BackupsResultByAction,
   type CertProblem,
@@ -103,6 +109,13 @@ import { SimulatedSiteFiles } from "./simulator-files.js";
 import { SimulatedAppStacks } from "./simulator-app-stacks.js";
 import { SimulatedAppStackTasks } from "./simulator-app-stack-tasks.js";
 import { resolveSimulatorSiteType, type SimulatorSiteType } from "./simulator-site-types.js";
+import {
+  SelfFencingWatchdog,
+  StaleFencingEpochError,
+  type FencedLeaseRecord,
+  type SelfFencingWatchdogOptions,
+} from "./self-fencing.js";
+import type { DockerExecutorLifecycleHook } from "./server.js";
 import { assertValidSiteJobRequest, parseWordpressJobResult } from "./site-jobs.js";
 import { renderPhpIni } from "./site-php.js";
 import { maskPhpMyAdminQuery } from "./docker-logs.js";
@@ -181,6 +194,10 @@ export interface InMemoryDockerSimulatorAdapterOptions {
   readonly sharedS3Store?: SimulatedSharedS3Store;
   /** Simulated host-local backup key (hashed immediately; defaults to a unique per-instance key). */
   readonly hostBackupKey?: string;
+  /** Optional clock override for deterministic self-fencing lease tests. */
+  readonly nowMs?: () => number;
+  /** Optional self-fencing watchdog hooks/clock overrides for deterministic tests. */
+  readonly selfFencing?: Omit<SelfFencingWatchdogOptions, "stopContainer">;
 }
 
 interface MutableSimulatedContainer {
@@ -256,6 +273,8 @@ function simulatedLeafNames(cert: X509Certificate): string[] {
 
 export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable = true;
+  public readonly selfFencingLifecycleHook: DockerExecutorLifecycleHook;
+  readonly #selfFencing: SelfFencingWatchdog;
   private readonly secretsRootDir: string | null;
   private readonly virtualSecretsRoot: string;
   private readonly ingressFileManager: TraefikIngressFileManager | null;
@@ -384,6 +403,74 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       holdBackupLane: (stackId) => this.backupState.holdAppStackLane(stackId),
       taskRunning: (stackId) => this.appStackTasks.isRunning(stackId),
     });
+    this.#selfFencing = new SelfFencingWatchdog({
+      stopContainer: (containerName) => {
+        for (const [serviceId, container] of this.containersByServiceId) {
+          if (
+            container.name === containerName ||
+            container.name === `/${containerName}` ||
+            container.id === containerName ||
+            serviceId === containerName
+          ) {
+            container.running = false;
+            container.status = "exited";
+          }
+        }
+        this.appStacks.stopContainerByName(containerName);
+      },
+      ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+      ...(options?.selfFencing ?? {}),
+    });
+    this.selfFencingLifecycleHook = {
+      start: () => this.#selfFencing.start(),
+      stop: () => this.#selfFencing.stop(),
+    };
+  }
+
+  public async registerFencingLease(
+    req: FencingLeaseRegisterIpcRequest,
+  ): Promise<FencingLeaseRecordIpcDto> {
+    try {
+      const record = this.#selfFencing.registerLease(req);
+      return { ...record, containerNames: [...record.containerNames] };
+    } catch (err) {
+      if (err instanceof StaleFencingEpochError) {
+        throw new ExecutorCodedError(err.message, "STALE_FENCING_EPOCH");
+      }
+      throw err;
+    }
+  }
+
+  public async renewFencingLease(
+    req: FencingLeaseRenewIpcRequest,
+  ): Promise<FencingLeaseRenewIpcResult> {
+    try {
+      return await this.#selfFencing.renewLease(req);
+    } catch (err) {
+      if (err instanceof StaleFencingEpochError) {
+        throw new ExecutorCodedError(err.message, "STALE_FENCING_EPOCH");
+      }
+      throw err;
+    }
+  }
+
+  public async releaseFencingLease(
+    workloadId: string,
+  ): Promise<FencingLeaseReleaseIpcResult> {
+    return { released: this.#selfFencing.releaseLease(workloadId) };
+  }
+
+  public async listFencingLeases(): Promise<FencingLeaseListIpcResult> {
+    return {
+      leases: this.#selfFencing.listLeases().map((record) => ({
+        ...record,
+        containerNames: [...record.containerNames],
+      })),
+    };
+  }
+
+  public async sweepExpiredFencingLeases(): Promise<readonly FencedLeaseRecord[]> {
+    return this.#selfFencing.sweepExpiredLeases();
   }
 
   public setEngineReachable(reachable: boolean): void {

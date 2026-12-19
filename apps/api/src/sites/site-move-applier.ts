@@ -55,6 +55,12 @@ import {
 } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
+import {
+  DEFAULT_FENCING_LEASE_TTL_MS,
+  siteFencingReplicaId,
+  siteFencingWorkloadId,
+} from "../ha/ha-helpers.js";
+import { ManagedServicesService } from "../ha/managed-services.service.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
@@ -62,6 +68,7 @@ import {
   buildApprovedServiceSpec,
   recordDeployedState,
   resolveRevisionSecrets,
+  sanitizeContainerIdentifier,
 } from "../runtime/service-spec.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { findApiSiteType } from "../site-types/index.js";
@@ -134,6 +141,7 @@ export class SiteMoveApplier {
     @Optional() @Inject(TenantBackupKeysService) private readonly tenantBackupKeys?: TenantBackupKeysService,
     @Optional() @Inject(SiteSftpService) private readonly sftp?: SiteSftpService,
     @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional() @Inject(ManagedServicesService) private readonly managedServices?: ManagedServicesService,
   ) {}
 
   /** Executes a queued `site.move` operation with atomic cutover and automatic pre-cutover rollback. */
@@ -155,6 +163,7 @@ export class SiteMoveApplier {
     let backupCopySettled = false;
     let deployedSpec: Awaited<ReturnType<typeof buildApprovedServiceSpec>> | null = null;
     let deployedResult: Awaited<ReturnType<DockerExecutorPort["deployService"]>> | null = null;
+    let hasExternalDb = false;
 
     try {
       // Step 1: validate_spec
@@ -259,6 +268,10 @@ export class SiteMoveApplier {
       );
 
       if (payload.previousDesiredStatus !== "stopped" && primarySvcId) {
+        // Release the source fencing lease before stopping the container so the watchdog never self-fences during move or rollback.
+        await sourceExecutor
+          .releaseFencingLease?.(siteFencingWorkloadId(payload.siteId))
+          .catch(() => undefined);
         await sourceExecutor.stopService(primarySvcId);
         sourceStopped = true;
       }
@@ -372,7 +385,10 @@ export class SiteMoveApplier {
       });
       const createVolume = !targetState.filesVolume;
 
-      if (siteType.definition.database) {
+      const boundEnv = await this.managedServices?.resolveSiteBoundServiceEnv(site.id);
+      hasExternalDb = boundEnv?.hasExternalDatabase === true;
+
+      if (siteType.definition.database && !hasExternalDb) {
         const [siteDb] = await listSiteDatabases(db, {
           organizationId: payload.organizationId,
           siteId: site.id,
@@ -429,7 +445,7 @@ export class SiteMoveApplier {
       }
 
       const passwordWriter = siteType.databasePasswordJob;
-      if (passwordWriter) {
+      if (passwordWriter && !hasExternalDb) {
         await this.#renewLeaseOrAmbiguous(op.id);
         const pwJob = passwordWriter.job(site);
         const pwRes = await targetExecutor.runSiteJob({
@@ -472,11 +488,19 @@ export class SiteMoveApplier {
       );
 
       if (payload.previousDesiredStatus !== "stopped" && primarySvcId) {
-        deployedSpec = await buildApprovedServiceSpec(db, this.config, {
+        const baseSpec = await buildApprovedServiceSpec(db, this.config, {
           organizationId: payload.organizationId,
           serviceInstanceId: primarySvcId,
           targetHostId: payload.targetHostId,
         });
+        // Merge external service credentials strictly in memory before IPC; never persist or log them.
+        const mergedSecrets =
+          boundEnv && Object.keys(boundEnv.envSecrets).length > 0
+            ? Object.freeze({ ...(baseSpec.resolvedSecrets ?? {}), ...boundEnv.envSecrets })
+            : baseSpec.resolvedSecrets;
+        deployedSpec = mergedSecrets
+          ? Object.freeze({ ...baseSpec, resolvedSecrets: mergedSecrets })
+          : baseSpec;
         if (deployedSpec.upstreamBind) {
           targetUpstreamPortAllocated = true;
         }
@@ -503,14 +527,14 @@ export class SiteMoveApplier {
         "Switching routing to target server",
       );
 
-      await db.transaction(async (tx) => {
+      const bumpedEpoch = await db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
         const ensured = await ensureSiteHostAllocationTransactional(t, {
           hostId: payload.targetHostId,
           organizationId: payload.organizationId,
           requireWorkerRole: true,
         });
-        await tx
+        const [updatedSite] = await tx
           .update(sites)
           .set({
             hostAllocationId: ensured.allocation.id,
@@ -518,7 +542,8 @@ export class SiteMoveApplier {
             fencingEpoch: sql`${sites.fencingEpoch} + 1`,
             updatedAt: new Date(),
           })
-          .where(eq(sites.id, payload.siteId));
+          .where(eq(sites.id, payload.siteId))
+          .returning({ fencingEpoch: sites.fencingEpoch });
         const [manualDomain] = await tx
           .select({ id: domains.id })
           .from(domains)
@@ -527,11 +552,31 @@ export class SiteMoveApplier {
         if (manualDomain) {
           await bumpTlsDesiredGeneration(t);
         }
+        return updatedSite ? Number(updatedSite.fencingEpoch) : null;
       });
       cutoverCommitted = true;
 
       if (deployedSpec && deployedResult) {
         await recordDeployedState(db, targetExecutor, deployedSpec, deployedResult);
+      }
+
+      if (
+        site.haTier === "warm-failover" &&
+        targetExecutor.registerFencingLease &&
+        bumpedEpoch !== null &&
+        deployedSpec &&
+        deployedResult !== null &&
+        payload.previousDesiredStatus !== "stopped"
+      ) {
+        await targetExecutor
+          .registerFencingLease({
+            workloadId: siteFencingWorkloadId(payload.siteId),
+            replicaId: siteFencingReplicaId(payload.siteId, payload.targetHostId),
+            containerNames: [deployedSpec.containerName || sanitizeContainerIdentifier(serviceInstanceId)],
+            fencingEpoch: bumpedEpoch,
+            leaseTtlMs: DEFAULT_FENCING_LEASE_TTL_MS,
+          })
+          .catch(() => undefined);
       }
 
       await this.sftp?.ensureApplied(true, payload.targetHostId).catch(() => undefined);
@@ -562,7 +607,7 @@ export class SiteMoveApplier {
           payload.siteId,
           payload.sourceHostId,
           sourceExecutor,
-          { reconcileSftp: true, suffix: "mdrop" },
+          { reconcileSftp: true, skipLocalDatabaseDrop: hasExternalDb, suffix: "mdrop" },
         );
       }
 
@@ -630,6 +675,7 @@ export class SiteMoveApplier {
           {
             reconcileSftp: false,
             releaseUpstreamPort: targetUpstreamPortAllocated,
+            skipLocalDatabaseDrop: hasExternalDb,
             suffix: "mrb",
           },
         );
@@ -814,12 +860,15 @@ export class SiteMoveApplier {
     opts: {
       readonly reconcileSftp: boolean;
       readonly releaseUpstreamPort?: boolean;
+      readonly skipLocalDatabaseDrop?: boolean;
       readonly suffix: string;
     },
   ): Promise<boolean> {
     const db = this.dbClient.db;
     let remotePurged: boolean;
     try {
+      await executor.releaseFencingLease?.(siteFencingWorkloadId(siteId)).catch(() => undefined);
+
       if (opts.reconcileSftp && this.sftp) {
         await this.sftp.ensureApplied(true, hostId);
       }
@@ -832,22 +881,24 @@ export class SiteMoveApplier {
         await executor.deleteService(svc.id);
       }
 
-      const siteDbs = await listSiteDatabases(db, { organizationId, siteId });
-      for (const [i, siteDb] of siteDbs.entries()) {
-        await executor.runSiteJob({
-          jobId: `job_${operationId.replace(/^op_/, "")}_${opts.suffix}${String(i)}`,
-          kind: "db.drop",
-          siteId,
-          organizationId,
-          params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
-        });
-      }
+      if (!opts.skipLocalDatabaseDrop) {
+        const siteDbs = await listSiteDatabases(db, { organizationId, siteId });
+        for (const [i, siteDb] of siteDbs.entries()) {
+          await executor.runSiteJob({
+            jobId: `job_${operationId.replace(/^op_/, "")}_${opts.suffix}${String(i)}`,
+            kind: "db.drop",
+            siteId,
+            organizationId,
+            params: { dbName: siteDb.dbName, dbUser: siteDb.dbUser },
+          });
+        }
 
-      try {
-        await executor.siteDatabases({ siteId, op: "dropAll" });
-      } catch (err) {
-        if ((err as { code?: unknown } | null)?.code !== "NOT_SUPPORTED") {
-          throw err;
+        try {
+          await executor.siteDatabases({ siteId, op: "dropAll" });
+        } catch (err) {
+          if ((err as { code?: unknown } | null)?.code !== "NOT_SUPPORTED") {
+            throw err;
+          }
         }
       }
 
@@ -888,13 +939,20 @@ export class SiteMoveApplier {
             .where(eq(stackRevisions.id, svc.currentRevisionId))
             .limit(1)
         : [undefined];
-      const secrets = rev
+      const revisionSecrets = rev
         ? await resolveRevisionSecrets(db, this.config, {
             organizationId,
             siteId,
             secretRefs: (rev.secretRefs ?? {}) as Record<string, string>,
           }).catch(() => undefined)
         : undefined;
+      const boundEnv = await this.managedServices
+        ?.resolveSiteBoundServiceEnv(siteId)
+        .catch(() => undefined);
+      const secrets =
+        boundEnv && Object.keys(boundEnv.envSecrets).length > 0
+          ? Object.freeze({ ...(revisionSecrets ?? {}), ...boundEnv.envSecrets })
+          : revisionSecrets;
       if (secrets && Object.keys(secrets).length > 0) {
         await sourceExecutor.restartService(serviceInstanceId, secrets);
       } else {

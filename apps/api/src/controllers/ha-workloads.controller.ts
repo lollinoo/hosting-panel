@@ -111,6 +111,8 @@ export class HaWorkloadsController {
         clusterId: body.clusterId,
         nodePoolId: body.nodePoolId,
         kind: body.kind,
+        mode: body.mode,
+        external: body.external,
         name: body.name,
         haTier: body.haTier,
         actorUserId: auth.user.id,
@@ -125,7 +127,7 @@ export class HaWorkloadsController {
     @Req() req: FastifyRequest,
     @Param("orgId") orgId: string,
     @Param("serviceId") serviceId: string,
-    @Body() rawBody: unknown,
+    @Body() body?: unknown,
   ): Promise<{ data: ManagedServiceDto }> {
     const auth = await this.authzService.authenticateRequest(req);
     await this.authzService.requireOrgPermission(auth, req, {
@@ -136,13 +138,13 @@ export class HaWorkloadsController {
       resource: { id: serviceId, organizationId: orgId },
     });
 
-    EmptyBodySchema.parse(rawBody ?? {});
     return {
       data: await this.managedServices.rotateCredentials({
         organizationId: orgId,
         serviceId,
         actorUserId: auth.user.id,
         requestContext: requestAuditContext(req),
+        rawBody: body,
       }),
     };
   }

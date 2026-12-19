@@ -90,6 +90,14 @@ const siteMoveUnconfirmed: UnlockSettler = async (tx, op) => {
   await settleOpenMoveBackups(tx, op.id, now);
 };
 
+// Only downgrade a site still parked in maintenance so a committed cutover (ready/degraded) is never overwritten.
+const siteFailoverRestoreUnconfirmed: UnlockSettler = async (tx, op) => {
+  await tx
+    .update(sites)
+    .set({ status: "degraded", updatedAt: new Date() })
+    .where(and(eq(sites.id, op.resourceId), eq(sites.status, "maintenance")));
+};
+
 /**
  * Every operation kind has its closing; the table is exhaustive over the kind type, so a kind added without one fails
  * the typecheck. A closing that throws undoes the whole unlock, the operation included.
@@ -112,6 +120,7 @@ export const UNLOCK_SETTLERS: Readonly<Record<OperationKind, UnlockSettler>> = {
   "site.delete": siteDegraded,
   "site.reassign": siteDegraded,
   "site.move": siteMoveUnconfirmed,
+  "site.failover_restore": siteFailoverRestoreUnconfirmed,
   "site.tls.apply": async (tx) => void (await bumpTlsDesiredGeneration(tx)),
   "site.wordpress.update": writeWordpressUpdateUnconfirmed,
   "site.wordpress.import": writeWordpressImportUnconfirmed,

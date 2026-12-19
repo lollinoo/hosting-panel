@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
   HaTierSchema,
+  ManagedServiceDtoSchema,
+  SiteManagedServiceBindingDtoSchema,
+  SiteReplicaDtoSchema,
   WARM_FAILOVER_INTERVAL_MINUTES,
   WarmFailoverIntervalMinutesSchema,
   type WarmFailoverIntervalMinutes,
@@ -40,6 +43,8 @@ export type SiteAvailabilityS3TargetDto = z.infer<typeof SiteAvailabilityS3Targe
 
 export const SiteAvailabilityDtoSchema = z.object({
   siteId: z.string().min(1),
+  organizationId: z.string().min(1).optional(),
+  clusterId: z.string().min(1).nullable().optional(),
   haTier: HaTierSchema,
   fencingEpoch: z.number().int().min(1),
   nodePoolId: z.string().min(1).nullable(),
@@ -55,12 +60,15 @@ export const SiteAvailabilityDtoSchema = z.object({
   healthyWorkerCount: z.number().int().min(0),
   eligibleTargetHosts: z.array(SiteAvailabilityTargetHostDtoSchema),
   eligibleS3Targets: z.array(SiteAvailabilityS3TargetDtoSchema),
+  bindings: z.array(SiteManagedServiceBindingDtoSchema).optional(),
+  replicas: z.array(SiteReplicaDtoSchema).optional(),
+  eligibleExternalServices: z.array(ManagedServiceDtoSchema).optional(),
 });
 export type SiteAvailabilityDto = z.infer<typeof SiteAvailabilityDtoSchema>;
 
 export const ConfigureSiteAvailabilityInputSchema = z
   .object({
-    haTier: z.enum(["single", "warm-failover"]),
+    haTier: HaTierSchema,
     warmFailoverTargetId: z.string().min(1).max(128).nullable().optional(),
     warmFailoverIntervalMinutes: WarmFailoverIntervalMinutesSchema.nullable().optional(),
     nodePoolId: z.string().min(1).max(128).nullable().optional(),

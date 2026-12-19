@@ -4,17 +4,23 @@ import {
   ENV_PREFIX_PATTERN,
   HaTierSchema,
   MANAGED_SERVICE_NAME_PATTERN,
+  ManagedServiceExternalConfigSchema,
   ManagedServiceKindSchema,
+  ManagedServiceModeSchema,
   ManagedServiceStatusSchema,
   ObserverHostStatusSchema,
+  SITE_BINDING_ENV_PREFIX_PATTERN,
   WorkloadReplicaRoleSchema,
   WorkloadReplicaStatusSchema,
   type ErrorCode,
   type HaTier,
   type ManagedServiceDto,
   type ManagedServiceKind,
+  type ManagedServiceMode,
   type ManagedServiceStatus,
   type ObserverHostStatus,
+  type SiteManagedServiceBindingDto,
+  type SiteReplicaDto,
   type TenantBackupKeyMetadataDto,
   type WorkloadManagedServiceBindingDto,
   type WorkloadReplicaDto,
@@ -25,10 +31,14 @@ import type { DatabaseExecutor } from "./client.js";
 import {
   appStacks,
   backupTargets,
+  faultDomains,
   hosts,
   managedServices,
   nodeObserverReports,
   organizations,
+  siteManagedServiceBindings,
+  siteReplicas,
+  sites,
   tenantBackupKeys,
   workloadManagedServiceBindings,
   workloadReplicas,
@@ -100,6 +110,7 @@ export interface ManagedServiceRecord {
   readonly clusterId: string;
   readonly nodePoolId: string | null;
   readonly kind: ManagedServiceKind;
+  readonly mode: ManagedServiceMode;
   readonly name: string;
   readonly haTier: HaTier;
   readonly status: ManagedServiceStatus;
@@ -130,6 +141,7 @@ export interface CreateManagedServiceInput {
   readonly clusterId: string;
   readonly nodePoolId?: string | null;
   readonly kind: ManagedServiceKind;
+  readonly mode?: ManagedServiceMode;
   readonly name: string;
   readonly haTier?: HaTier;
   readonly status?: ManagedServiceStatus;
@@ -169,6 +181,7 @@ const MANAGED_SERVICE_SAFE_COLUMNS = {
   clusterId: managedServices.clusterId,
   nodePoolId: managedServices.nodePoolId,
   kind: managedServices.kind,
+  mode: managedServices.mode,
   name: managedServices.name,
   haTier: managedServices.haTier,
   status: managedServices.status,
@@ -187,6 +200,7 @@ function mapManagedService(row: {
   clusterId: string;
   nodePoolId: string | null;
   kind: ManagedServiceKind;
+  mode: ManagedServiceMode;
   name: string;
   haTier: HaTier;
   status: ManagedServiceStatus;
@@ -204,6 +218,7 @@ function mapManagedService(row: {
     clusterId: row.clusterId,
     nodePoolId: row.nodePoolId,
     kind: row.kind,
+    mode: row.mode,
     name: row.name,
     haTier: row.haTier,
     status: row.status,
@@ -218,12 +233,17 @@ function mapManagedService(row: {
 }
 
 export function toManagedServiceDto(record: ManagedServiceRecord): ManagedServiceDto {
+  const parsedExternalConfig = ManagedServiceExternalConfigSchema.safeParse(
+    record.metadata.externalConfig,
+  );
   return {
     id: record.id,
     organizationId: record.organizationId,
     clusterId: record.clusterId,
     nodePoolId: record.nodePoolId,
     kind: record.kind,
+    mode: record.mode,
+    externalConfig: parsedExternalConfig.success ? parsedExternalConfig.data : null,
     name: record.name,
     haTier: record.haTier,
     status: record.status,
@@ -287,6 +307,10 @@ export async function createManagedService(
   if (!kindParsed.success) {
     throw createRepoError(`Unsupported managed service kind '${String(input.kind)}'`, "VALIDATION_ERROR");
   }
+  const mode = input.mode ?? "managed";
+  if (!ManagedServiceModeSchema.safeParse(mode).success) {
+    throw createRepoError(`Invalid managed service mode '${String(mode)}'`, "VALIDATION_ERROR");
+  }
   const haTier = input.haTier ?? "warm-failover";
   if (!HaTierSchema.safeParse(haTier).success) {
     throw createRepoError(`Invalid HA tier '${String(haTier)}'`, "VALIDATION_ERROR");
@@ -339,6 +363,7 @@ export async function createManagedService(
         clusterId: input.clusterId,
         nodePoolId: input.nodePoolId ?? null,
         kind: kindParsed.data,
+        mode,
         name: input.name,
         haTier,
         status,
@@ -570,6 +595,11 @@ export async function rotateManagedServiceCredentials(
       .set({ credentialVersion: nextCredentialVersion })
       .where(eq(workloadManagedServiceBindings.managedServiceId, current.id));
 
+    await tx
+      .update(siteManagedServiceBindings)
+      .set({ credentialVersion: nextCredentialVersion })
+      .where(eq(siteManagedServiceBindings.managedServiceId, current.id));
+
     return mapManagedService(updated!);
   });
 }
@@ -760,6 +790,168 @@ export async function unbindManagedServiceFromWorkload(
     )
     .returning({ id: workloadManagedServiceBindings.id });
   return deleted.length > 0;
+}
+
+export interface BindManagedServiceToSiteInput {
+  readonly id?: string;
+  readonly siteId: string;
+  readonly managedServiceId: string;
+  readonly organizationId: string;
+  readonly envPrefix: string;
+}
+
+export async function bindManagedServiceToSite(
+  dbOrTx: DatabaseExecutor,
+  input: BindManagedServiceToSiteInput,
+): Promise<SiteManagedServiceBindingDto> {
+  if (!SITE_BINDING_ENV_PREFIX_PATTERN.test(input.envPrefix)) {
+    throw createRepoError(
+      "envPrefix must match /^[A-Z][A-Z0-9_]{1,47}$/",
+      "VALIDATION_ERROR",
+    );
+  }
+
+  return dbOrTx.transaction(async (tx) => {
+    const [site] = await tx
+      .select({ id: sites.id, organizationId: sites.organizationId })
+      .from(sites)
+      .where(
+        and(
+          eq(sites.id, input.siteId),
+          eq(sites.organizationId, input.organizationId),
+        ),
+      )
+      .limit(1)
+      .for("no key update");
+
+    if (!site) {
+      throw createRepoError(`Site '${input.siteId}' not found`, "NOT_FOUND");
+    }
+
+    const [service] = await tx
+      .select({
+        id: managedServices.id,
+        organizationId: managedServices.organizationId,
+        name: managedServices.name,
+        kind: managedServices.kind,
+        mode: managedServices.mode,
+        credentialVersion: managedServices.credentialVersion,
+      })
+      .from(managedServices)
+      .where(
+        and(
+          eq(managedServices.id, input.managedServiceId),
+          eq(managedServices.organizationId, input.organizationId),
+        ),
+      )
+      .limit(1)
+      .for("share");
+
+    if (!service || service.organizationId !== site.organizationId) {
+      throw createRepoError(
+        `Managed service '${input.managedServiceId}' not found for organization '${input.organizationId}'`,
+        "NOT_FOUND",
+      );
+    }
+
+    const id = input.id ?? generatePrefixedId("smb");
+    try {
+      const [inserted] = await tx
+        .insert(siteManagedServiceBindings)
+        .values({
+          id,
+          siteId: site.id,
+          managedServiceId: service.id,
+          organizationId: site.organizationId,
+          envPrefix: input.envPrefix,
+          credentialVersion: Number(service.credentialVersion),
+        })
+        .returning();
+
+      return {
+        id: inserted!.id,
+        siteId: inserted!.siteId,
+        managedServiceId: inserted!.managedServiceId,
+        managedServiceName: service.name,
+        managedServiceKind: service.kind,
+        managedServiceMode: service.mode,
+        organizationId: inserted!.organizationId,
+        envPrefix: inserted!.envPrefix,
+        credentialVersion: Number(inserted!.credentialVersion),
+        createdAt: inserted!.createdAt.toISOString(),
+      };
+    } catch (err) {
+      const pgErr = extractPgSqlState(err);
+      if (pgErr?.code === "23505") {
+        throw createRepoError(
+          `Managed service '${service.id}' is already bound to site '${site.id}'`,
+          "ALREADY_EXISTS",
+        );
+      }
+      throw err;
+    }
+  });
+}
+
+export async function unbindManagedServiceFromSite(
+  dbOrTx: DatabaseExecutor,
+  input: { readonly siteId: string; readonly managedServiceId: string; readonly organizationId: string },
+): Promise<boolean> {
+  const deleted = await dbOrTx
+    .delete(siteManagedServiceBindings)
+    .where(
+      and(
+        eq(siteManagedServiceBindings.siteId, input.siteId),
+        eq(siteManagedServiceBindings.managedServiceId, input.managedServiceId),
+        eq(siteManagedServiceBindings.organizationId, input.organizationId),
+      ),
+    )
+    .returning({ id: siteManagedServiceBindings.id });
+  return deleted.length > 0;
+}
+
+export async function listSiteManagedServiceBindings(
+  dbOrTx: DatabaseExecutor,
+  siteId: string,
+): Promise<SiteManagedServiceBindingDto[]> {
+  const rows = await dbOrTx
+    .select({
+      id: siteManagedServiceBindings.id,
+      siteId: siteManagedServiceBindings.siteId,
+      managedServiceId: siteManagedServiceBindings.managedServiceId,
+      managedServiceName: managedServices.name,
+      managedServiceKind: managedServices.kind,
+      managedServiceMode: managedServices.mode,
+      organizationId: siteManagedServiceBindings.organizationId,
+      envPrefix: siteManagedServiceBindings.envPrefix,
+      credentialVersion: siteManagedServiceBindings.credentialVersion,
+      createdAt: siteManagedServiceBindings.createdAt,
+    })
+    .from(siteManagedServiceBindings)
+    .innerJoin(
+      managedServices,
+      eq(siteManagedServiceBindings.managedServiceId, managedServices.id),
+    )
+    .where(
+      and(
+        eq(siteManagedServiceBindings.siteId, siteId),
+        eq(managedServices.organizationId, siteManagedServiceBindings.organizationId),
+      ),
+    )
+    .orderBy(asc(siteManagedServiceBindings.createdAt), asc(siteManagedServiceBindings.id));
+
+  return rows.map((row) => ({
+    id: row.id,
+    siteId: row.siteId,
+    managedServiceId: row.managedServiceId,
+    managedServiceName: row.managedServiceName,
+    managedServiceKind: row.managedServiceKind,
+    managedServiceMode: row.managedServiceMode,
+    organizationId: row.organizationId,
+    envPrefix: row.envPrefix,
+    credentialVersion: Number(row.credentialVersion),
+    createdAt: row.createdAt.toISOString(),
+  }));
 }
 
 export interface WorkloadReplicaRecord {
@@ -1176,6 +1368,249 @@ export async function fenceHostReplicasAndBumpEpoch(
       affectedStackIds,
       updatedStacks,
       fencedReplicas,
+    };
+  });
+}
+
+export interface ReplaceSiteReplicaInput {
+  readonly id?: string;
+  readonly hostId: string;
+  readonly replicaIndex: number;
+  readonly role: WorkloadReplicaRole;
+  readonly status: WorkloadReplicaStatus;
+  readonly fencingEpoch: number;
+  readonly wireguardIp: string | null;
+  readonly publishedPort: number | null;
+}
+
+export interface ReplaceSiteReplicasInput {
+  readonly siteId: string;
+  readonly organizationId: string;
+  readonly replicas: readonly ReplaceSiteReplicaInput[];
+}
+
+export async function listSiteReplicas(
+  dbOrTx: DatabaseExecutor,
+  siteId: string,
+): Promise<SiteReplicaDto[]> {
+  const rows = await dbOrTx
+    .select({
+      id: siteReplicas.id,
+      siteId: siteReplicas.siteId,
+      organizationId: siteReplicas.organizationId,
+      hostId: siteReplicas.hostId,
+      hostname: hosts.hostname,
+      faultDomainId: hosts.faultDomainId,
+      faultDomainName: faultDomains.name,
+      replicaIndex: siteReplicas.replicaIndex,
+      role: siteReplicas.role,
+      status: siteReplicas.status,
+      fencingEpoch: siteReplicas.fencingEpoch,
+      wireguardIp: siteReplicas.wireguardIp,
+      publishedPort: siteReplicas.publishedPort,
+      createdAt: siteReplicas.createdAt,
+      updatedAt: siteReplicas.updatedAt,
+    })
+    .from(siteReplicas)
+    .leftJoin(hosts, eq(siteReplicas.hostId, hosts.id))
+    .leftJoin(faultDomains, eq(hosts.faultDomainId, faultDomains.id))
+    .where(eq(siteReplicas.siteId, siteId))
+    .orderBy(asc(siteReplicas.replicaIndex), asc(siteReplicas.id));
+
+  return rows.map((row) => ({
+    id: row.id,
+    siteId: row.siteId,
+    organizationId: row.organizationId,
+    hostId: row.hostId,
+    ...(row.hostname !== null ? { hostname: row.hostname } : {}),
+    faultDomainId: row.faultDomainId ?? null,
+    faultDomainName: row.faultDomainName ?? null,
+    replicaIndex: Number(row.replicaIndex),
+    role: row.role,
+    status: row.status,
+    fencingEpoch: Number(row.fencingEpoch),
+    wireguardIp: row.wireguardIp,
+    publishedPort: row.publishedPort === null ? null : Number(row.publishedPort),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }));
+}
+
+export async function replaceSiteReplicas(
+  dbOrTx: DatabaseExecutor,
+  input: ReplaceSiteReplicasInput,
+): Promise<SiteReplicaDto[]> {
+  const seenIndices = new Set<number>();
+  const seenHosts = new Set<string>();
+  for (const replica of input.replicas) {
+    if (!replica.hostId.trim()) {
+      throw createRepoError("hostId must be non-empty", "VALIDATION_ERROR");
+    }
+    if (seenHosts.has(replica.hostId)) {
+      throw createRepoError(
+        `Duplicate hostId '${replica.hostId}' for site '${input.siteId}'`,
+        "VALIDATION_ERROR",
+      );
+    }
+    seenHosts.add(replica.hostId);
+
+    if (!Number.isInteger(replica.replicaIndex) || replica.replicaIndex < 0) {
+      throw createRepoError("replicaIndex must be a non-negative integer", "VALIDATION_ERROR");
+    }
+    if (seenIndices.has(replica.replicaIndex)) {
+      throw createRepoError(
+        `Duplicate replicaIndex '${replica.replicaIndex}' for site '${input.siteId}'`,
+        "VALIDATION_ERROR",
+      );
+    }
+    seenIndices.add(replica.replicaIndex);
+
+    if (!WorkloadReplicaRoleSchema.safeParse(replica.role).success) {
+      throw createRepoError(`Invalid replica role '${String(replica.role)}'`, "VALIDATION_ERROR");
+    }
+    if (!WorkloadReplicaStatusSchema.safeParse(replica.status).success) {
+      throw createRepoError(`Invalid replica status '${String(replica.status)}'`, "VALIDATION_ERROR");
+    }
+    if (!Number.isInteger(replica.fencingEpoch) || replica.fencingEpoch < 1) {
+      throw createRepoError("fencingEpoch must be a positive integer", "VALIDATION_ERROR");
+    }
+    if (
+      replica.publishedPort !== null &&
+      (!Number.isInteger(replica.publishedPort) || replica.publishedPort < 1 || replica.publishedPort > 65535)
+    ) {
+      throw createRepoError("publishedPort must be an integer between 1 and 65535", "VALIDATION_ERROR");
+    }
+  }
+
+  return dbOrTx.transaction(async (tx) => {
+    const [site] = await tx
+      .select({
+        id: sites.id,
+        organizationId: sites.organizationId,
+      })
+      .from(sites)
+      .where(
+        and(
+          eq(sites.id, input.siteId),
+          eq(sites.organizationId, input.organizationId),
+        ),
+      )
+      .limit(1)
+      .for("update");
+
+    if (!site) {
+      throw createRepoError(`Site '${input.siteId}' not found`, "NOT_FOUND");
+    }
+
+    await tx.delete(siteReplicas).where(eq(siteReplicas.siteId, site.id));
+
+    if (input.replicas.length > 0) {
+      const now = new Date();
+      try {
+        await tx.insert(siteReplicas).values(
+          input.replicas.map((replica) => ({
+            id: replica.id ?? generatePrefixedId("srep"),
+            siteId: site.id,
+            organizationId: site.organizationId,
+            hostId: replica.hostId,
+            replicaIndex: replica.replicaIndex,
+            role: replica.role,
+            status: replica.status,
+            fencingEpoch: replica.fencingEpoch,
+            wireguardIp: replica.wireguardIp,
+            publishedPort: replica.publishedPort,
+            createdAt: now,
+            updatedAt: now,
+          })),
+        );
+      } catch (err) {
+        const pgErr = extractPgSqlState(err);
+        if (pgErr?.code === "23503") {
+          throw createRepoError("Referenced host for site replica was not found", "NOT_FOUND");
+        }
+        if (pgErr?.code === "23505") {
+          throw createRepoError("Duplicate replica index or host for site", "ALREADY_EXISTS");
+        }
+        throw err;
+      }
+    }
+
+    return listSiteReplicas(tx, site.id);
+  });
+}
+
+export async function fenceHostSiteReplicasAndBumpEpoch(
+  dbOrTx: DatabaseExecutor,
+  input: { readonly hostId: string; readonly now?: Date },
+): Promise<{ fencedSiteIds: string[]; fencedReplicaCount: number }> {
+  const now = input.now ?? new Date();
+  if (!input.hostId.trim()) {
+    throw createRepoError("hostId must be non-empty", "VALIDATION_ERROR");
+  }
+
+  return dbOrTx.transaction(async (tx) => {
+    const [host] = await tx
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(eq(hosts.id, input.hostId))
+      .limit(1)
+      .for("update");
+
+    if (!host) {
+      throw createRepoError(`Host '${input.hostId}' not found`, "NOT_FOUND");
+    }
+
+    const activeReplicas = await tx
+      .select({
+        id: siteReplicas.id,
+        siteId: siteReplicas.siteId,
+      })
+      .from(siteReplicas)
+      .where(
+        and(
+          eq(siteReplicas.hostId, input.hostId),
+          inArray(siteReplicas.status, [...ACTIVE_REPLICA_STATUSES]),
+        ),
+      )
+      .orderBy(asc(siteReplicas.siteId), asc(siteReplicas.replicaIndex))
+      .for("update");
+
+    if (activeReplicas.length === 0) {
+      return { fencedSiteIds: [], fencedReplicaCount: 0 };
+    }
+
+    const fencedSiteIds = [...new Set(activeReplicas.map((r) => r.siteId))].sort();
+
+    for (const siteId of fencedSiteIds) {
+      const [site] = await tx
+        .select({ id: sites.id, fencingEpoch: sites.fencingEpoch })
+        .from(sites)
+        .where(eq(sites.id, siteId))
+        .limit(1)
+        .for("update");
+
+      if (!site) {
+        continue;
+      }
+
+      await tx
+        .update(sites)
+        .set({ fencingEpoch: Number(site.fencingEpoch) + 1, updatedAt: now })
+        .where(eq(sites.id, site.id));
+    }
+
+    const activeReplicaIds = activeReplicas.map((r) => r.id);
+    await tx
+      .update(siteReplicas)
+      .set({
+        status: "fenced",
+        updatedAt: now,
+      })
+      .where(inArray(siteReplicas.id, activeReplicaIds));
+
+    return {
+      fencedSiteIds,
+      fencedReplicaCount: activeReplicas.length,
     };
   });
 }

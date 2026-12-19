@@ -296,6 +296,7 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
       "NODE_ENROLLMENT_EXPIRED",
       "NODE_TUNNEL_OFFLINE",
       "HOST_UPSTREAM_PORTS_EXHAUSTED",
+      "STALE_FENCING_EPOCH",
     ]);
 
     for (const code of ERROR_CODES) {
@@ -316,7 +317,7 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
   });
 
   it("maps the manual TLS and backup target codes to their HTTP status and never retries them", () => {
-    const manualTlsAndBackupCodes = ERROR_CODES.slice(-16, -4);
+    const manualTlsAndBackupCodes = ERROR_CODES.slice(-17, -5);
     expect(
       Object.fromEntries(manualTlsAndBackupCodes.map((code) => [code, ERROR_CODE_HTTP_STATUS[code]])),
     ).toEqual({
@@ -346,6 +347,8 @@ describe("@hosting-panel/contracts — Errors & HTTP Status Mapping", () => {
     expect(isDefaultRetryableErrorCode("NODE_ENROLLMENT_INVALID")).toBe(false);
     expect(isDefaultRetryableErrorCode("NODE_ENROLLMENT_EXPIRED")).toBe(false);
     expect(isDefaultRetryableErrorCode("NODE_TUNNEL_OFFLINE")).toBe(false);
+    expect(ERROR_CODE_HTTP_STATUS.STALE_FENCING_EPOCH).toBe(409);
+    expect(isDefaultRetryableErrorCode("STALE_FENCING_EPOCH")).toBe(false);
   });
 
   it("maps status codes accurately", () => {
@@ -1218,6 +1221,7 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
       "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
       "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
       "app_writable_layer_large", "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
+      "node_failover_triggered",
     ]);
     expect(PANEL_COMPONENTS).toEqual([
       "api", "web", "database", "executor", "host_agent", "docker_engine",
@@ -1390,7 +1394,7 @@ describe("@hosting-panel/contracts — values read from the site-type definition
     expect(siteDatabasePrefix("site_1")).toBe(`wp_${createHash("sha256").update("site_1").digest("hex").slice(0, 12)}`);
   });
 
-  it("the heavy kinds keep their six values in order", () => {
+  it("the heavy kinds keep their seven values in order", () => {
     expect(HEAVY_BACKUP_OPERATION_KINDS).toEqual([
       "site.backups.create",
       "site.backups.restore",
@@ -1398,6 +1402,7 @@ describe("@hosting-panel/contracts — values read from the site-type definition
       "site.wordpress.update",
       "site.wordpress.import",
       "site.move",
+      "site.failover_restore",
     ]);
   });
 

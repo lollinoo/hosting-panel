@@ -62,6 +62,7 @@ export const OPERATION_KINDS = [
   "panel.container.apply",
   "site.tls.apply",
   "site.move",
+  "site.failover_restore",
   "stack.deploy",
   "stack.start",
   "stack.stop",

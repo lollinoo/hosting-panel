@@ -19,6 +19,7 @@ import {
   eq,
   findNodePoolById,
   findPoolAllocation,
+  hostAllocations,
   hosts,
   inArray,
   isNull,
@@ -43,6 +44,7 @@ import {
 import { RegistryLoginsService } from "../app-stacks/registry-logins.service.js";
 import { isRegistryRefusal, registryLookupFailed } from "../app-stacks/registry-lookup.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -53,6 +55,7 @@ import {
   assertNodePoolTenantAccess,
   recordHaAuditEvent,
   rethrowAsControlPlaneError,
+  stackFencingWorkloadId,
   type AuditRequestContext,
 } from "./ha-helpers.js";
 
@@ -116,6 +119,7 @@ export class WorkloadHaService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Optional() @Inject(RegistryLoginsService) private readonly logins?: RegistryLoginsService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
   ) {}
 
   public async configureWorkloadHa(
@@ -138,6 +142,8 @@ export class WorkloadHaService {
     if (!stack) {
       throw new ControlPlaneError("NOT_FOUND", `Workload '${params.stackId}' not found.`);
     }
+
+    const previousHaTier = stack.haTier;
 
     const pool = await findNodePoolById(this.dbClient.db, parsed.nodePoolId);
     if (!pool) {
@@ -312,6 +318,27 @@ export class WorkloadHaService {
         const replicaRole = parsed.haTier === "active-active" ? "active" : "primary";
         const now = new Date();
 
+        const releaseHostIds = new Set<string>();
+        if (previousHaTier === "warm-failover" && parsed.haTier !== "warm-failover") {
+          const existingReplicas = await listWorkloadReplicasRepo(tx, {
+            stackId: stack.id,
+            organizationId: params.organizationId,
+          });
+          for (const replica of existingReplicas) {
+            releaseHostIds.add(replica.hostId);
+          }
+          if (releaseHostIds.size === 0 && stack.hostAllocationId) {
+            const [alloc] = await tx
+              .select({ hostId: hostAllocations.hostId })
+              .from(hostAllocations)
+              .where(eq(hostAllocations.id, stack.hostAllocationId))
+              .limit(1);
+            if (alloc) {
+              releaseHostIds.add(alloc.hostId);
+            }
+          }
+        }
+
         const savedReplicas = await replaceWorkloadReplicas(tx, {
           stackId: stack.id,
           organizationId: params.organizationId,
@@ -345,16 +372,34 @@ export class WorkloadHaService {
         });
 
         return {
-          stackId: updatedStack.id,
-          haTier: updatedStack.haTier,
-          desiredReplicas: updatedStack.desiredReplicas,
-          fencingEpoch,
-          nodePoolId: updatedStack.nodePoolId ?? parsed.nodePoolId,
-          replicas: savedReplicas.map((r) => WorkloadReplicaDtoSchema.parse(toWorkloadReplicaDto(r))),
+          dto: {
+            stackId: updatedStack.id,
+            haTier: updatedStack.haTier,
+            desiredReplicas: updatedStack.desiredReplicas,
+            fencingEpoch,
+            nodePoolId: updatedStack.nodePoolId ?? parsed.nodePoolId,
+            replicas: savedReplicas.map((r) => WorkloadReplicaDtoSchema.parse(toWorkloadReplicaDto(r))),
+          },
+          releaseHostIds: [...releaseHostIds],
         };
       });
 
-      return result;
+      // Best-effort release post-commit so leaving warm-failover never triggers watchdog self-fencing 45s later.
+      if (previousHaTier === "warm-failover" && parsed.haTier !== "warm-failover") {
+        const workloadId = stackFencingWorkloadId(stack.id);
+        for (const hostId of result.releaseHostIds) {
+          try {
+            const executor = this.nodeRouter
+              ? (await this.nodeRouter.resolveHostExecutor(hostId)).executor
+              : this.dockerExecutor;
+            await executor.releaseFencingLease?.(workloadId).catch(() => undefined);
+          } catch {
+            // Never fail an already-committed HA tier change on best-effort lease cleanup.
+          }
+        }
+      }
+
+      return result.dto;
     } catch (err) {
       rethrowAsControlPlaneError(err);
     }

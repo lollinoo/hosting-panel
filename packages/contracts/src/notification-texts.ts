@@ -83,6 +83,7 @@ const IT: Words = {
     app_stack_down: "Applicazione non in funzione",
     app_certificate_expiring: "Certificato di un'applicazione in scadenza e non ancora rinnovato",
     app_certificate_not_issued: "Certificato di un'applicazione non emesso",
+    node_failover_triggered: "Failover automatico del nodo avviato",
   },
   customer: {
     site_container_down: "Sito non in funzione",
@@ -147,6 +148,7 @@ const EN: Words = {
     app_stack_down: "Application not working",
     app_certificate_expiring: "Certificate of an application about to expire and not renewed yet",
     app_certificate_not_issued: "Certificate of an application not issued",
+    node_failover_triggered: "Automatic node failover triggered",
   },
   customer: {
     site_container_down: "Site not running",
@@ -206,6 +208,8 @@ function about(w: Words, e: NotificationEvent): string | null {
       return e.name;
     case "component_down":
       return e.component ? w.components[e.component] : null;
+    case "node_failover_triggered":
+      return e.name !== null && e.host !== null ? `${e.name} (${e.host})` : (e.name ?? e.host);
     case "operation_unknown":
     case "operation_stuck":
       return e.operation !== null && e.site !== null ? fill(w.on, { what: e.operation, site: e.site }) : (e.operation ?? e.site);

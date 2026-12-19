@@ -77,6 +77,10 @@ const ALERTS: AdminAlertDto[] = [
     kind: "app_certificate_not_issued", severity: "warning", subject: "stk_1:blog.example.test", since: null,
     details: { stackId: "stk_1", stackName: "Shop", hostname: "blog.example.test", problem: null },
   },
+  {
+    kind: "node_failover_triggered", severity: "critical", subject: "hst_1", since: AT,
+    details: { host: "worker-1.example.test", name: "Worker 1", queuedFailovers: 2, degradedSites: 1 },
+  },
 ];
 
 const eventOf = (kind: AdminAlertDto["kind"], state: "opened" | "closed" = "opened"): NotificationEvent =>
@@ -107,7 +111,7 @@ describe("notification groups and audiences", () => {
     for (const kind of CUSTOMER_NOTIFICATION_KINDS) {
       expect(NOTIFICATION_GROUPS_OF_AUDIENCE.customer, kind).toContain(NOTIFICATION_GROUP_OF[kind]);
     }
-    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_backup_failed", "app_writable_layer_large"] as const) {
+    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_backup_failed", "app_writable_layer_large", "node_failover_triggered"] as const) {
       expect(audienceHearsKind("customer", kind), kind).toBe(false);
     }
   });
@@ -176,6 +180,10 @@ describe("notification events", () => {
     });
     expect(eventOf("app_certificate_expiring")).toMatchObject({ site: null, name: "Shop", host: "blog.example.test", date: EXPIRY });
     expect(eventOf("app_certificate_not_issued")).toMatchObject({ site: null, name: "Shop", host: "blog.example.test", date: null });
+    expect(eventOf("node_failover_triggered")).toEqual({
+      id: ID, kind: "node_failover_triggered", state: "opened", severity: "critical",
+      site: null, host: "worker-1.example.test", name: "Worker 1", component: null, disks: null, percent: null, date: null, operation: null,
+    });
     // Nothing of a backup destination or of an operation's id reaches an event.
     expect(JSON.stringify(ALERTS.map((a) => notificationEventFromAlert(a, ID, "opened")))).not.toMatch(/bkt_|bkp_|op_\d|crt_1|site_1/);
   });
@@ -284,6 +292,12 @@ describe("notification texts", () => {
     expect(notificationLine("it", "server", eventOf("panel_backup_failed"))).toBe("Backup del pannello non riuscito");
     expect(notificationLine("it", "server", eventOf("panel_backup_without_target"))).toBe("Copia del pannello senza una destinazione di backup utilizzabile");
     expect(notificationLine("en", "server", eventOf("panel_backup_without_target"))).toBe("Panel copy without a usable backup destination");
+    expect(notificationLine("en", "server", eventOf("node_failover_triggered"))).toBe(
+      "[critical] Automatic node failover triggered: Worker 1 (worker-1.example.test)",
+    );
+    expect(notificationLine("it", "server", eventOf("node_failover_triggered"))).toBe(
+      "[critico] Failover automatico del nodo avviato: Worker 1 (worker-1.example.test)",
+    );
   });
 
   it("speak to a customer in the customer's words", () => {

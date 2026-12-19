@@ -26,9 +26,11 @@ import {
   isSnapshotSharedReady,
   listHostedSitesForHost,
   nodePools,
+  not,
   operations,
   organizations,
   platformInstallations,
+  siteReplicas,
   type DatabaseClient,
   type DatabaseExecutor,
   type HostedSiteForHostRow,
@@ -377,6 +379,8 @@ export class HostDrainService {
       );
     }
 
+    await this.#assertNoActiveActiveSitesOnHost(db, hostId, hostedSites);
+
     if (hostedSites.length > 0) {
       this.#assertSupportedSiteTypes(hostedSites);
       if (
@@ -455,6 +459,7 @@ export class HostDrainService {
           "Sites were placed on this server while preparing the drain. Retry the drain.",
         );
       }
+      await this.#assertNoActiveActiveSitesOnHost(tx, hostId, lockedHostedSites);
       this.#assertSupportedSiteTypes(lockedHostedSites);
 
       const payload: HostDrainOutboxPayload = {
@@ -741,6 +746,29 @@ export class HostDrainService {
         "backupTargetId",
         "site_move_requires_s3",
         "Draining a server with hosted sites requires an enabled off-node S3 backup target.",
+      );
+    }
+  }
+
+  async #assertNoActiveActiveSitesOnHost(
+    db: DatabaseExecutor,
+    hostId: string,
+    hostedSites: readonly HostedSiteForHostRow[],
+  ): Promise<void> {
+    const hasActiveActiveHostedSite = hostedSites.some((site) => site.haTier === "active-active");
+    const [activeReplica] = hasActiveActiveHostedSite
+      ? [{ id: "hosted" }]
+      : await db
+          .select({ id: siteReplicas.id })
+          .from(siteReplicas)
+          .where(and(eq(siteReplicas.hostId, hostId), not(eq(siteReplicas.status, "fenced"))))
+          .limit(1);
+    if (hasActiveActiveHostedSite || activeReplica) {
+      throw hostError(
+        "HOST_POLICY_DENIED",
+        "hostId",
+        "active_active_site_on_host",
+        "Active-active sites on this server must be downgraded or have their replica removed before draining.",
       );
     }
   }

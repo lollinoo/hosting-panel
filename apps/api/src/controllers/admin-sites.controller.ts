@@ -1,17 +1,21 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Put, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Optional, Param, Patch, Post, Put, Req } from "@nestjs/common";
 import {
   AddSiteDomainInputSchema,
   AdminCreateSiteInputSchema,
+  BindSiteManagedServiceRequestSchema,
   ChangeSiteOwnerInputSchema,
   ChangeSiteTemplateVersionInputSchema,
+  CreateManagedServiceRequestSchema,
   DeleteSiteInputSchema,
   RestartInputSchema,
   SetDomainChallengeInputSchema,
   SiteActionInputSchema,
   type AdminSiteDto,
   type AdminSitesListDto,
+  type ManagedServiceDto,
   type SiteAvailabilityDto,
   type SiteDomainsDto,
+  type SiteManagedServiceBindingDto,
   type SiteMoveAcceptedDto,
 } from "@hosting-panel/contracts";
 import { appendAuditEvent, type DatabaseExecutor } from "@hosting-panel/database";
@@ -25,6 +29,7 @@ import {
   requireIdempotencyKey,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { ManagedServicesService } from "../ha/managed-services.service.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { ManagedSitesService, type ManagedSiteAccepted } from "../sites/managed-sites.service.js";
 import { SiteDomainsService, type DomainAudit } from "../sites/site-domains.service.js";
@@ -42,6 +47,7 @@ export class AdminSitesController {
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Inject(SiteDomainsService) private readonly domainsService: SiteDomainsService,
     @Inject(SiteHaService) private readonly siteHa: SiteHaService,
+    @Optional() @Inject(ManagedServicesService) private readonly managedServices?: ManagedServicesService,
   ) {}
 
   @Get()
@@ -90,6 +96,133 @@ export class AdminSitesController {
     const accepted = await this.siteHa.enqueueMoveSite(siteId, body, auth.user.id, idempotencyKey);
     this.outboxWorker.triggerAsync();
     return { data: accepted };
+  }
+
+  @Get(":siteId/managed-services")
+  public async listManagedServices(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+  ): Promise<{ data: SiteManagedServiceBindingDto[] }> {
+    await requireServerAdmin(this.authz, req, siteId, "site");
+    if (!this.managedServices) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "Managed service bindings are not available.");
+    }
+    await this.sitesService.ownerOf(siteId);
+    return { data: await this.managedServices.listSiteBindings(siteId) };
+  }
+
+  @Post(":siteId/managed-services")
+  @HttpCode(HttpStatus.CREATED)
+  public async bindManagedService(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+    @Body() raw: unknown,
+  ): Promise<{ data: SiteManagedServiceBindingDto }> {
+    const auth = await requireServerAdmin(this.authz, req, siteId, "site");
+    if (!this.managedServices) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "Managed service bindings are not available.");
+    }
+    const body = BindSiteManagedServiceRequestSchema.parse(raw ?? {});
+    const organizationId = await this.sitesService.ownerOf(siteId);
+    const binding = await this.managedServices.bindToSite({
+      organizationId,
+      siteId,
+      managedServiceId: body.managedServiceId,
+      ...(body.envPrefix !== undefined ? { envPrefix: body.envPrefix } : {}),
+      actorUserId: auth.user.id,
+      requestContext: {
+        ipAddress: extractClientIp(req),
+        userAgent: extractRawHeader(headersOf(req), "user-agent") ?? null,
+        requestId: resolveRequestId(req),
+      },
+    });
+    return { data: binding };
+  }
+
+  @Post(":siteId/external-managed-services")
+  @HttpCode(HttpStatus.CREATED)
+  public async createExternalManagedService(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+    @Body() body: unknown,
+  ): Promise<{ data: ManagedServiceDto }> {
+    const auth = await requireServerAdmin(this.authz, req, siteId, "site");
+    if (!this.managedServices) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "Managed services are not enabled.");
+    }
+    const organizationId = await this.sitesService.ownerOf(siteId);
+    const parsed = CreateManagedServiceRequestSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "The external managed service request is invalid.",
+        {
+          details: parsed.error.issues.map((issue) => ({
+            field: issue.path.join(".") || "body",
+            reason: issue.code,
+            message: issue.message,
+          })),
+        },
+      );
+    }
+    if (parsed.data.mode !== "external") {
+      throw new ControlPlaneError(
+        "VALIDATION_ERROR",
+        "Only external managed services can be created through this endpoint.",
+        {
+          details: [
+            {
+              field: "mode",
+              reason: "external_mode_required",
+              message: "mode must be 'external'.",
+            },
+          ],
+        },
+      );
+    }
+    const created = await this.managedServices.createManagedService({
+      organizationId,
+      actorUserId: auth.user.id,
+      clusterId: parsed.data.clusterId,
+      ...(parsed.data.nodePoolId !== undefined ? { nodePoolId: parsed.data.nodePoolId } : {}),
+      kind: parsed.data.kind,
+      name: parsed.data.name,
+      haTier: parsed.data.haTier,
+      mode: "external",
+      ...(parsed.data.external !== undefined ? { external: parsed.data.external } : {}),
+      requestContext: {
+        ipAddress: extractClientIp(req),
+        userAgent: extractRawHeader(headersOf(req), "user-agent") ?? null,
+        requestId: resolveRequestId(req),
+      },
+    });
+    return { data: created };
+  }
+
+  @Delete(":siteId/managed-services/:managedServiceId")
+  @HttpCode(HttpStatus.OK)
+  public async unbindManagedService(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+    @Param("managedServiceId") managedServiceId: string,
+  ): Promise<{ data: { unbound: true } }> {
+    const auth = await requireServerAdmin(this.authz, req, siteId, "site");
+    if (!this.managedServices) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "Managed service bindings are not available.");
+    }
+    const organizationId = await this.sitesService.ownerOf(siteId);
+    await this.managedServices.unbindFromSite({
+      organizationId,
+      siteId,
+      managedServiceId,
+      actorUserId: auth.user.id,
+      requestContext: {
+        ipAddress: extractClientIp(req),
+        userAgent: extractRawHeader(headersOf(req), "user-agent") ?? null,
+        requestId: resolveRequestId(req),
+      },
+    });
+    return { data: { unbound: true } };
   }
 
   @Post()

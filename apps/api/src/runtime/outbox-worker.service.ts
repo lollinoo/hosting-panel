@@ -50,7 +50,11 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
-import type { DockerExecutionResult, DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import type {
+  ApprovedServiceSpec,
+  DockerExecutionResult,
+  DockerExecutorPort,
+} from "@hosting-panel/executor-contracts";
 import {
   createApprovedHostMaintenanceCommand,
   createApprovedHostSecurityCommand,
@@ -71,6 +75,8 @@ import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.servic
 import { HostDrainApplier } from "../nodes/host-drain-applier.js";
 import type { HostDrainOutboxPayload } from "../nodes/host-drain.service.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
+import { siteFencingWorkloadId } from "../ha/ha-helpers.js";
+import { ManagedServicesService } from "../ha/managed-services.service.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import {
   ControlPlaneLeaderService,
@@ -89,6 +95,10 @@ import { SITE_BACKUPS_INTERRUPTED, SiteBackupsApplier } from "../backups/site-ba
 import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-wordpress-applier.js";
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
 import { SiteMoveApplier } from "../sites/site-move-applier.js";
+import {
+  SiteFailoverRestoreApplier,
+  type SiteFailoverRestoreOutboxPayload,
+} from "../sites/site-failover-restore-applier.js";
 import type { SiteMoveOutboxPayload } from "../sites/site-ha.service.js";
 import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
@@ -142,6 +152,7 @@ export const BACKUP_OPERATION_KINDS = [
   "site.backups.download",
   "panel.backups.create",
   "site.move",
+  "site.failover_restore",
 ] as const satisfies readonly OperationKind[];
 
 interface OutboxLaneState {
@@ -313,6 +324,8 @@ export class OutboxWorkerService {
     @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
     @Optional() @Inject(SiteMoveApplier) private readonly siteMoveApplier?: SiteMoveApplier,
     @Optional() @Inject(HostDrainApplier) private readonly hostDrainApplier?: HostDrainApplier,
+    @Optional() @Inject(SiteFailoverRestoreApplier) private readonly siteFailoverRestoreApplier?: SiteFailoverRestoreApplier,
+    @Optional() @Inject(ManagedServicesService) private readonly managedServices?: ManagedServicesService,
   ) {
     this.#backupsApplier =
       siteBackupsApplier ??
@@ -344,6 +357,7 @@ export class OutboxWorkerService {
         nodeRouter,
         tenantBackupKeys,
         edgeRouteReconciler,
+        managedServices,
       );
     this.#appStackTasks =
       appStackTaskRuntime ??
@@ -637,6 +651,17 @@ export class OutboxWorkerService {
           throw new ControlPlaneError("NOT_SUPPORTED", "Site move execution is not available");
         }
         await this.siteMoveApplier.apply(op, payload as unknown as SiteMoveOutboxPayload);
+      } else if (op.kind === "site.failover_restore") {
+        if (!this.siteFailoverRestoreApplier) {
+          throw new ControlPlaneError(
+            "NOT_SUPPORTED",
+            "Site failover restore execution is not available",
+          );
+        }
+        await this.siteFailoverRestoreApplier.apply(
+          op,
+          payload as unknown as SiteFailoverRestoreOutboxPayload,
+        );
       } else if (op.kind === "host.drain") {
         if (!this.hostDrainApplier) {
           throw new ControlPlaneError("NOT_SUPPORTED", "Host drain execution is not available");
@@ -739,6 +764,11 @@ export class OutboxWorkerService {
         !explicitAmbiguous &&
         typeof payload["sourceHostId"] === "string" &&
         payload["sourceHostId"].length > 0;
+      const failoverRestoreFailedBeforeCutover =
+        op.kind === "site.failover_restore" &&
+        !explicitAmbiguous &&
+        typeof payload["sourceHostId"] === "string" &&
+        payload["sourceHostId"].length > 0;
       const undoRequest = async (tx: typeof db): Promise<void> => {
         if (takeBack) await takeBackDeploy(tx, op.resourceId, takeBack);
         if (moveFailedBeforeCutover) {
@@ -750,6 +780,25 @@ export class OutboxWorkerService {
           await tx
             .update(sites)
             .set({ status: restoreStatus, updatedAt: new Date() })
+            .where(
+              and(
+                eq(sites.id, op.resourceId),
+                eq(sites.status, "maintenance"),
+                inArray(
+                  sites.hostAllocationId,
+                  tx
+                    .select({ id: hostAllocations.id })
+                    .from(hostAllocations)
+                    .where(eq(hostAllocations.hostId, sourceHostId)),
+                ),
+              ),
+            );
+        }
+        if (failoverRestoreFailedBeforeCutover) {
+          const sourceHostId = payload["sourceHostId"] as string;
+          await tx
+            .update(sites)
+            .set({ status: "degraded", updatedAt: new Date() })
             .where(
               and(
                 eq(sites.id, op.resourceId),
@@ -898,10 +947,11 @@ export class OutboxWorkerService {
     if (owner && (await latestSiteOperation(db, { siteId: owner.siteId, kind: "site.delete" }))) {
       throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
     }
-    const spec = await buildApprovedServiceSpec(db, this.config, {
+    const baseSpec = await buildApprovedServiceSpec(db, this.config, {
       organizationId: op.organizationId,
       serviceInstanceId: op.resourceId,
     });
+    const spec = await this.#withSiteBoundServiceEnv(baseSpec);
     const revisionNumber = spec.revisionNumber ?? 0;
 
     await this.#safeUpdateStep(
@@ -1031,15 +1081,18 @@ export class OutboxWorkerService {
     );
 
     let gone = false;
-    const execResult =
-      kind === "service.restart"
-        ? await this.#restartOrRecreate(op, svc, rev, executor)
-        : await executor.stopService(svc.id).catch((err: unknown): DockerExecutionResult => {
-            // D8: a container that is gone is already stopped; it is recorded missing and nothing is created.
-            if (extractErrorCode(err) !== "NOT_FOUND") throw err;
-            gone = true;
-            return { operationId: op.id, status: "succeeded" };
-          });
+    let execResult: DockerExecutionResult;
+    if (kind === "service.restart") {
+      execResult = await this.#restartOrRecreate(op, svc, rev, executor);
+    } else {
+      await executor.releaseFencingLease?.(siteFencingWorkloadId(svc.siteId)).catch(() => undefined);
+      execResult = await executor.stopService(svc.id).catch((err: unknown): DockerExecutionResult => {
+        // D8: a container that is gone is already stopped; it is recorded missing and nothing is created.
+        if (extractErrorCode(err) !== "NOT_FOUND") throw err;
+        gone = true;
+        return { operationId: op.id, status: "succeeded" };
+      });
+    }
 
     await transitionOperation(db, op.id, "accepted");
     await this.#safeUpdateStep(
@@ -1099,13 +1152,18 @@ export class OutboxWorkerService {
     executor: DockerExecutorPort,
   ): Promise<DockerExecutionResult> {
     // #7: the secret files are on tmpfs, gone after a reboot or a stop; the executor writes them again.
-    const secrets = rev
+    const revisionSecrets = rev
       ? await resolveRevisionSecrets(this.dbClient.db, this.config, {
           organizationId: op.organizationId,
           siteId: svc.siteId,
           secretRefs: (rev.secretRefs ?? {}) as Record<string, string>,
         })
       : undefined;
+    const boundEnv = await this.managedServices?.resolveSiteBoundServiceEnv(svc.siteId);
+    const secrets =
+      boundEnv && Object.keys(boundEnv.envSecrets).length > 0
+        ? Object.freeze({ ...(revisionSecrets ?? {}), ...boundEnv.envSecrets })
+        : revisionSecrets;
     try {
       return await (secrets && Object.keys(secrets).length > 0
         ? executor.restartService(svc.id, secrets)
@@ -1116,15 +1174,29 @@ export class OutboxWorkerService {
       const provision = await latestSiteOperation(db, { siteId: svc.siteId, kind: "site.provision" });
       // A site whose delete ever started is not rebuilt, even when the delete failed halfway (R195 1.2).
       if (provision?.status !== "succeeded" || (await latestSiteOperation(db, { siteId: svc.siteId, kind: "site.delete" }))) throw err;
-      const spec = await buildApprovedServiceSpec(db, this.config, {
+      const baseSpec = await buildApprovedServiceSpec(db, this.config, {
         organizationId: op.organizationId,
         serviceInstanceId: svc.id,
       });
+      const spec = await this.#withSiteBoundServiceEnv(baseSpec);
       await renewOperationLease(db, op.id, DEPLOY_LEASE_MS);
       const result = await executor.deployService(spec);
       await recordDeployedState(db, executor, spec, result);
       return result;
     }
+  }
+
+  /** Merges bound managed/external service credentials transiently in memory right before deployService IPC. */
+  async #withSiteBoundServiceEnv<T extends ApprovedServiceSpec>(baseSpec: T): Promise<T> {
+    if (!this.managedServices) return baseSpec;
+    const boundEnv = await this.managedServices.resolveSiteBoundServiceEnv(baseSpec.siteId);
+    if (Object.keys(boundEnv.envSecrets).length === 0) return baseSpec;
+    // Never persist merged credentials in DB, outbox payloads, audit rows, or logs.
+    const mergedSecrets = Object.freeze({
+      ...(baseSpec.resolvedSecrets ?? {}),
+      ...boundEnv.envSecrets,
+    });
+    return Object.freeze({ ...baseSpec, resolvedSecrets: mergedSecrets });
   }
 
   async #executeHostMaintenance(
@@ -1372,7 +1444,11 @@ export class OutboxWorkerService {
           // A check changes nothing on the site: fail it and let the customer ask again.
           await this.#convergeUnknownToFailed(op, SITE_WORDPRESS_INTERRUPTED);
           convergedFailed += 1;
-        } else if (op.kind === "site.move" || op.kind === "host.drain") {
+        } else if (
+          op.kind === "site.move" ||
+          op.kind === "host.drain" ||
+          op.kind === "site.failover_restore"
+        ) {
           const outboxPayload = await this.#readOperationOutboxPayload(op.id);
           const recovered: { result: "succeeded" | "failed" | null } = { result: null };
           const finish = recoveryFinish(op.id, async (tx) => {
@@ -1386,6 +1462,19 @@ export class OutboxWorkerService {
               return this.siteMoveApplier.recover(
                 op,
                 outboxPayload as unknown as SiteMoveOutboxPayload | undefined,
+                this.recoveryReads,
+              );
+            }
+            if (op.kind === "site.failover_restore") {
+              if (!this.siteFailoverRestoreApplier) {
+                throw new ControlPlaneError(
+                  "NOT_SUPPORTED",
+                  "Site failover restore recovery is not available",
+                );
+              }
+              return this.siteFailoverRestoreApplier.recover(
+                op,
+                outboxPayload as unknown as SiteFailoverRestoreOutboxPayload | undefined,
                 this.recoveryReads,
               );
             }

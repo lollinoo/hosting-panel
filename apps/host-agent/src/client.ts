@@ -11,6 +11,7 @@ import {
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
+  WireguardPeersProbeResultSchema,
   WireguardReconcileIpcResultSchema,
   signIpcRequest,
   type DecommissionWorkerIpcRequest,
@@ -20,6 +21,7 @@ import {
   type HostAgentHealthResponse,
   type IpcSigningKey,
   type SharedReadinessReport,
+  type WireguardPeersProbeResult,
   type WireguardReconcileIpcRequest,
   type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
@@ -483,6 +485,10 @@ export class SignedHostAgentIpcClient implements HostAgentPort {
 
   public async getSharedReadiness(): Promise<SharedReadinessReport> {
     return this.call(SharedReadinessReportWireSchema, "GET", "/v1/shared-readiness");
+  }
+
+  public async probeWireguardPeers(): Promise<WireguardPeersProbeResult> {
+    return this.call(WireguardPeersProbeResultSchema, "GET", "/v1/wireguard/peers");
   }
 
   public async reconcileWireguardMesh(

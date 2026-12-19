@@ -571,6 +571,23 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     return this.runComponent("restart", "restartAppStackComponent", req);
   }
 
+  /** Stops a running component container by Docker name (for self-fencing watchdog parity with Docker). */
+  public stopContainerByName(containerName: string): boolean {
+    const normalized = containerName.startsWith("/") ? containerName.slice(1) : containerName;
+    for (const [stackId, stack] of this.stacks) {
+      for (const [key, c] of stack.containers) {
+        if (c.name !== normalized && c.name !== `/${normalized}`) continue;
+        if (!isUp(c)) return false;
+        c.state = "exited";
+        c.exitCode = 0;
+        this.mutate("container_stop", c.name);
+        this.gone(stackId, key);
+        return true;
+      }
+    }
+    return false;
+  }
+
   public stopAppStack(req: AppStackStopIpcRequest): Promise<AppStackStopIpcResult> {
     return this.run("stop", { method: "stopAppStack", stackId: req.stackId }, true, async () => {
       const stack = this.own(req.stackId, req.organizationId);

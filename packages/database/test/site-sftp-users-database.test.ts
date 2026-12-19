@@ -144,6 +144,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0052_backup_copy_tenant_keys.sql",
       "0053_edge_upstream_ports.sql",
       "0054_site_warm_failover.sql",
+      "0055_external_managed_services_and_active_active.sql",
     ]);
 
     const after0008 = await db().execute(

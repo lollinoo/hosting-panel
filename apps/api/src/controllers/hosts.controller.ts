@@ -135,6 +135,7 @@ export const STEP_KEY_ORDER: Readonly<Record<string, number>> = {
   start_target: 3,
   switch_routing: 4,
   cleanup_source: 5,
+  cleanup_ports: 5,
   exclude_from_routing: 1,
   evacuate_sites: 2,
   finalize_drain: 3,

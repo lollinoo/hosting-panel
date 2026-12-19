@@ -22,6 +22,7 @@ import {
   operationSteps,
   organizations,
   platformInstallations,
+  replaceSiteReplicas,
   sites,
   transitionOperation,
   users,
@@ -1184,6 +1185,83 @@ describe("HostDrainService & HostDrainApplier", () => {
       );
       const [hostAfter] = await db.select().from(hosts).where(eq(hosts.id, sourceHostId));
       expect(hostAfter?.status).toBe("ready");
+    });
+
+    it("rejects draining a host with an active-active primary site or running secondary site_replica, but allows fenced replicas", async () => {
+      const db = dbClient.db;
+      const aaSiteId = await seedSite("aa-drain-guard");
+      await db.update(sites).set({ haTier: "active-active" }).where(eq(sites.id, aaSiteId));
+      await replaceSiteReplicas(db, {
+        siteId: aaSiteId,
+        organizationId: orgId,
+        replicas: [
+          {
+            hostId: sourceHostId,
+            replicaIndex: 0,
+            role: "active",
+            status: "running",
+            fencingEpoch: 1,
+            wireguardIp: null,
+            publishedPort: null,
+          },
+          {
+            hostId: peerDistinctFdHostId,
+            replicaIndex: 1,
+            role: "active",
+            status: "running",
+            fencingEpoch: 1,
+            wireguardIp: null,
+            publishedPort: null,
+          },
+        ],
+      });
+
+      // Primary host hosting an active-active site is rejected.
+      await expectControlPlaneError(
+        drainService.enqueueDrain(sourceHostId, {}, actorId, "idem-drain-aa-primary"),
+        "HOST_POLICY_DENIED",
+        "active_active_site_on_host",
+      );
+
+      // Secondary host with 0 hostedSites but a running site_replica is rejected.
+      await expectControlPlaneError(
+        drainService.enqueueDrain(peerDistinctFdHostId, {}, actorId, "idem-drain-aa-secondary"),
+        "HOST_POLICY_DENIED",
+        "active_active_site_on_host",
+      );
+
+      // Once the secondary replica is fenced, draining that secondary host is allowed.
+      await replaceSiteReplicas(db, {
+        siteId: aaSiteId,
+        organizationId: orgId,
+        replicas: [
+          {
+            hostId: sourceHostId,
+            replicaIndex: 0,
+            role: "active",
+            status: "running",
+            fencingEpoch: 1,
+            wireguardIp: null,
+            publishedPort: null,
+          },
+          {
+            hostId: peerDistinctFdHostId,
+            replicaIndex: 1,
+            role: "active",
+            status: "fenced",
+            fencingEpoch: 2,
+            wireguardIp: null,
+            publishedPort: null,
+          },
+        ],
+      });
+      const accepted = await drainService.enqueueDrain(
+        peerDistinctFdHostId,
+        {},
+        actorId,
+        "idem-drain-aa-fenced",
+      );
+      expect(accepted.status).toBe("queued");
     });
   });
 });

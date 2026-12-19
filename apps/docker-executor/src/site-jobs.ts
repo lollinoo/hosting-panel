@@ -91,9 +91,17 @@ i=0; until [ -f wp-includes/version.php ]; do i=$((i+1)); [ "$i" -ge 60 ] && exi
 if [ -f wp-config.php ]; then
   wp config has HP_MANAGED --type=constant || exit 20
 else
+  if [ -n "\${HP_DB_HOST:-}" ]; then
+    [ -f /run/secrets/HP_DB_PASSWORD ] && [ -r /run/secrets/HP_DB_PASSWORD ] || exit 64
+    sz=$(wc -c < /run/secrets/HP_DB_PASSWORD)
+    [ "$sz" -ge 1 ] && [ "$sz" -le 512 ] || exit 64
+    clean=$(tr -d '\\000\\015\\012' < /run/secrets/HP_DB_PASSWORD | wc -c)
+    [ "$clean" -eq "$sz" ] || exit 64
+  else
 ${DB_PASSWORD_CHECK}
-  wp config create --dbname="$HP_DB_NAME" --dbuser="$HP_DB_USER" --dbhost=hp-mariadb --skip-check --dbpass=hp-pending-db-password
-  php -r '$c = file_get_contents("wp-config.php"); $c = str_replace("hp-pending-db-password", file_get_contents("/run/secrets/HP_DB_PASSWORD"), $c, $n); if ($n !== 1 || file_put_contents("wp-config.php", $c) === false) exit(1);'
+  fi
+  wp config create --dbname="$HP_DB_NAME" --dbuser="$HP_DB_USER" --dbhost="\${HP_DB_HOST:-hp-mariadb}" --skip-check --dbpass=hp-pending-db-password
+  php -r '$c = file_get_contents("wp-config.php"); $p = file_get_contents("/run/secrets/HP_DB_PASSWORD"); if (!is_string($p) || $p === "") exit(1); $c = str_replace("hp-pending-db-password", addcslashes(rtrim($p, "\\r\\n"), "'\\''\\\\"), $c, $n); if ($n !== 1 || file_put_contents("wp-config.php", $c) === false) exit(1);'
   wp config set HP_MANAGED true --raw --type=constant
 fi
 if ! wp core is-installed; then
@@ -414,6 +422,34 @@ SetEnvIf X-Forwarded-Proto "^https$" HTTPS=on
 
 type Check = (value: string) => boolean;
 const dbIdentifier: Check = (v) => SITE_DB_IDENTIFIER_PATTERN.test(v);
+const EXTERNAL_DB_IDENTIFIER_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const externalDbIdentifier: Check = (v) =>
+  v.length >= 1 && v.length <= 128 && !v.startsWith("-") && EXTERNAL_DB_IDENTIFIER_PATTERN.test(v);
+const isExternalDbPassword: Check = (v) =>
+  v.length >= 1 && v.length <= 512 && Buffer.byteLength(v, "utf8") <= 512 && !/[\0\r\n]/.test(v);
+const DB_HOST_PATTERN = /^[a-zA-Z0-9._-]+(?::[0-9]{1,5})?$/;
+const isDbHost: Check = (v) => {
+  if (v.length === 0 || v.length > 255 || v.startsWith("-") || !DB_HOST_PATTERN.test(v)) {
+    return false;
+  }
+  const colonIdx = v.indexOf(":");
+  if (colonIdx !== -1) {
+    const port = Number(v.slice(colonIdx + 1));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** True when wordpress.install targets an external database endpoint via params.dbHost. */
+export function hasExternalDbHost(req: SiteJobRequest): boolean {
+  return (
+    req.kind === "wordpress.install" &&
+    typeof req.params?.dbHost === "string" &&
+    req.params.dbHost.length > 0
+  );
+}
 const matches =
   (schema: { safeParse(v: unknown): { success: boolean } }): Check =>
   (v) =>
@@ -433,6 +469,7 @@ const importId: Check = (v) => /^[0-9a-f]{32}$/.test(v);
 
 export interface SiteJobSpec {
   readonly params: Readonly<Record<string, Check>>;
+  readonly optionalParams?: Readonly<Record<string, Check>>;
   readonly requiredSecrets: readonly string[];
   readonly optionalSecrets: readonly string[];
   /** Own limit; the job also kills itself 5 s after it. Absent: DEFAULT_SITE_JOB_TIMEOUT_MS, no self-kill. */
@@ -463,6 +500,9 @@ export const SITE_JOB_SPECS: Readonly<Record<SiteJobKind, SiteJobSpec>> = {
       title: matches(siteInput.title),
       adminUser: matches(siteInput.adminUser),
       adminEmail: matches(siteInput.adminEmail),
+    },
+    optionalParams: {
+      dbHost: isDbHost,
     },
     requiredSecrets: ["HP_DB_PASSWORD"],
     // Deleted by the API once install succeeds; a retry finds WordPress installed and never reads it.
@@ -591,14 +631,28 @@ export function assertValidSiteJobRequest(req: SiteJobRequest): void {
   const spec = Object.hasOwn(SITE_JOB_SPECS, req.kind) ? SITE_JOB_SPECS[req.kind] : invalid("Unknown site job kind");
 
   const params = req.params ?? {};
+  const optionalParams = spec.optionalParams ?? {};
   for (const key of Object.keys(params)) {
-    if (!Object.hasOwn(spec.params, key)) {
+    if (!Object.hasOwn(spec.params, key) && !Object.hasOwn(optionalParams, key)) {
       invalid(`Unexpected site job parameter '${key.slice(0, 32)}'`);
     }
   }
-  for (const [key, check] of Object.entries(spec.params)) {
+  for (const [key, check] of Object.entries(optionalParams)) {
+    if (!Object.hasOwn(params, key)) {
+      continue;
+    }
     const value: unknown = params[key];
     if (typeof value !== "string" || !check(value)) {
+      invalid(`Invalid site job parameter '${key}'`);
+    }
+  }
+  // Only wordpress.install with a validated dbHost accepts external DB names/users/passwords.
+  const externalDb = hasExternalDbHost(req);
+  for (const [key, check] of Object.entries(spec.params)) {
+    const value: unknown = params[key];
+    const effectiveCheck =
+      externalDb && (key === "dbName" || key === "dbUser") ? externalDbIdentifier : check;
+    if (typeof value !== "string" || !effectiveCheck(value)) {
       invalid(`Invalid site job parameter '${key}'`);
     }
   }
@@ -609,7 +663,9 @@ export function assertValidSiteJobRequest(req: SiteJobRequest): void {
     if (!allowedSecrets.includes(name)) {
       invalid(`Unexpected site job secret '${name.slice(0, 32)}'`);
     }
-    if (typeof value !== "string" || !SECRET_CHECKS[name]!(value)) {
+    const secretCheck =
+      externalDb && name === "HP_DB_PASSWORD" ? isExternalDbPassword : SECRET_CHECKS[name]!;
+    if (typeof value !== "string" || !secretCheck(value)) {
       invalid(`Invalid site job secret '${name}'`);
     }
   }

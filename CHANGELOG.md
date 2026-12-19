@@ -4,6 +4,19 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Enable multi-node site placement and remote execution (2026-12-19)
+*hosting-panel v0.26.0*
+
+**New Features**
+- **sites**: Enable multi-node site placement and remote execution
+- **backups**: Enable remote app stacks and cross-host per-tenant backups
+- **edge**: Bootstrap edge workers, WireGuard upstreams, and edge route reconciliation
+- **dns**: Add live Cloudflare, Hetzner, and OVH DNS failover sync and reconciler
+- **ha**: Add site move, host drain, and warm-failover sync scheduler
+- **ha**: Add live self-fencing, automated quorum failover, and external active-active services
+
+---
+
 ### Add cluster lifecycle, NAT profiles, WireGuard sync, and safe host deletion (2026-12-18)
 *hosting-panel v0.25.0*
 

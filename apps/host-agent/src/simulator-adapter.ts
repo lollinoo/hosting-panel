@@ -11,6 +11,7 @@ import {
   HostServiceStateWireSchema,
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
+  WireguardPeersProbeResultSchema,
   WireguardReconcileIpcRequestSchema,
   WireguardReconcileIpcResultSchema,
   redactSensitiveValue,
@@ -18,6 +19,7 @@ import {
   type DecommissionWorkerIpcResult,
   type HostAgentHealthResponse,
   type SharedReadinessReport,
+  type WireguardPeersProbeResult,
   type WireguardReconcileIpcRequest,
   type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
@@ -54,7 +56,11 @@ import {
   verifyStaticNftablesRuleset,
 } from "./nftables-baseline.js";
 import { DEFAULT_DOCKER_DATA_ROOT, buildSharedReadinessReport } from "./shared-readiness.js";
-import { buildWireguardInterfaceConfig } from "./wireguard-mesh.js";
+import {
+  DEFAULT_WIREGUARD_INTERFACE_NAME,
+  assertSafeWireguardInterfaceName,
+  buildWireguardInterfaceConfig,
+} from "./wireguard-mesh.js";
 
 const DEFAULT_DISKS: readonly HostDisk[] = [
   { paths: ["panel_data", "docker_data", "database_data", "root"], usedBytes: "10737418240", totalBytes: "107374182400" },
@@ -95,6 +101,8 @@ export interface InMemoryHostSimulatorOptions {
   readonly nftablesRulesetPath?: string;
   readonly expectedRulesetSha256?: string;
   readonly nowProvider?: () => Date;
+  readonly wgInterfaceName?: string;
+  readonly wireguardPeersProbe?: WireguardPeersProbeResult;
   readonly wireguardReconcileResult?: Partial<WireguardReconcileIpcResult>;
   readonly decommissionBehavior?: SimulatedDecommissionBehavior;
 }
@@ -122,6 +130,8 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
   private osPackages: HostOsPackages = DEFAULT_OS_PACKAGES;
   private readonly jobs = new Map<HostJob, SimulatedJob>();
   private sharedReadinessOverride: SharedReadinessReport | null = null;
+  private readonly wgInterfaceName: string;
+  private wireguardPeersOverride: WireguardPeersProbeResult | null = null;
   private lastWireguardReconcileRequest: WireguardReconcileIpcRequest | null = null;
   private readonly wireguardReconcileHistory: WireguardReconcileIpcRequest[] = [];
   private wireguardReconcileOverride: Partial<WireguardReconcileIpcResult> | null = null;
@@ -139,6 +149,12 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
     this.expectedRulesetSha256 =
       options?.expectedRulesetSha256 ?? DEDICATED_NFTABLES_RULESET_SHA256;
     this.nowProvider = options?.nowProvider ?? (() => new Date());
+    this.wgInterfaceName = assertSafeWireguardInterfaceName(
+      options?.wgInterfaceName ?? DEFAULT_WIREGUARD_INTERFACE_NAME,
+    );
+    this.wireguardPeersOverride = options?.wireguardPeersProbe
+      ? WireguardPeersProbeResultSchema.parse(structuredClone(options.wireguardPeersProbe))
+      : null;
     this.wireguardReconcileOverride = options?.wireguardReconcileResult
       ? structuredClone(options.wireguardReconcileResult)
       : null;
@@ -205,6 +221,12 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
 
   public getExecutedSecurityHistory(): readonly HostSecurityResult[] {
     return [...this.securityHistory];
+  }
+
+  public setWireguardPeersProbe(probe: WireguardPeersProbeResult | null): void {
+    this.wireguardPeersOverride = probe
+      ? WireguardPeersProbeResultSchema.parse(structuredClone(probe))
+      : null;
   }
 
   public getLastWireguardReconcileRequest(): WireguardReconcileIpcRequest | null {
@@ -485,6 +507,19 @@ export class InMemoryHostSimulatorAdapter implements HostAgentPort {
       nftablesTablePresent: false,
       dockerSocketPresent: this.defaultTelemetry.dockerEngineReachable ?? true,
       checkedAt: this.nowProvider().toISOString(),
+    });
+  }
+
+  public async probeWireguardPeers(): Promise<WireguardPeersProbeResult> {
+    this.assertAvailable();
+    if (this.wireguardPeersOverride) {
+      return WireguardPeersProbeResultSchema.parse(structuredClone(this.wireguardPeersOverride));
+    }
+    return WireguardPeersProbeResultSchema.parse({
+      available: true,
+      interfaceName: this.wgInterfaceName,
+      sampledAt: this.nowProvider().toISOString(),
+      peers: [],
     });
   }
 

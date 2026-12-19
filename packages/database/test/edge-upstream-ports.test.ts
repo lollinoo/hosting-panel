@@ -593,6 +593,7 @@ describe("@hosting-panel/database — 0053 host_upstream_ports migration & repos
       {
         hostId: "hst_hup_2",
         siteId: "site_edge_a",
+        haTier: "single",
         status: "ready",
         serviceDesiredStatus: "running",
         appliedRoutes: [

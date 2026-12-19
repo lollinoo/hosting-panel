@@ -5129,6 +5129,8 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
         "422":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -5170,6 +5172,140 @@ paths:
         "422":
           $ref: "#/components/responses/ErrorResponse"
         "503":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/sites/{siteId}/managed-services:
+    get:
+      tags: [Admin Sites]
+      operationId: listAdminSiteManagedServices
+      summary: List managed and external services bound to a site
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+      responses:
+        "200":
+          description: Site managed service bindings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SiteManagedServiceBindingDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Admin Sites]
+      operationId: bindAdminSiteManagedService
+      summary: Bind a managed or external service in the same organization to a site
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindSiteManagedServiceRequest"
+      responses:
+        "201":
+          description: Created site managed service binding
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteManagedServiceBindingDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/sites/{siteId}/external-managed-services:
+    post:
+      tags: [Admin Sites]
+      operationId: createAdminSiteExternalManagedService
+      summary: Register an external managed service in the site's organization (server admin only)
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateManagedServiceRequest"
+      responses:
+        "201":
+          description: Created external managed service metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ManagedServiceDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/sites/{siteId}/managed-services/{managedServiceId}:
+    delete:
+      tags: [Admin Sites]
+      operationId: unbindAdminSiteManagedService
+      summary: Unbind a managed or external service from a site
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+        - name: managedServiceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Site managed service binding removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [unbound]
+                    properties:
+                      unbound:
+                        type: boolean
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}:
@@ -13155,7 +13291,6 @@ paths:
           application/json:
             schema:
               type: object
-              additionalProperties: false
               properties:
                 clusterId:
                   type: string
@@ -13461,8 +13596,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
+              $ref: "#/components/schemas/RotateManagedServiceCredentialsRequest"
       responses:
         "200":
           description: Rotated Managed Service metadata
@@ -14093,6 +14227,7 @@ paths:
             - NODE_ENROLLMENT_EXPIRED
             - NODE_TUNNEL_OFFLINE
             - HOST_UPSTREAM_PORTS_EXHAUSTED
+            - STALE_FENCING_EPOCH
         message:
           type: string
         requestId:
@@ -21258,7 +21393,7 @@ paths:
       required: [severity, subject, since, kind, details]
       description: >-
         `critical` kinds: `disk_high`, `component_down`, `site_container_down`,
-        `restore_undo_incomplete`; every other kind is `warning`, except `manual_certificate_expiring`,
+        `restore_undo_incomplete`, `node_failover_triggered`; every other kind is `warning`, except `manual_certificate_expiring`,
         which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`, and `app_writable_layer_large`,
         which is `warning` above 2 GiB and `critical` above 8 GiB, and `app_stack_down`, which is `critical` when the
         application is `failed` or `stopped` and `warning` when it is `degraded`. `details` has a fixed shape per
@@ -21276,7 +21411,7 @@ paths:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large, app_stack_down, app_certificate_expiring, app_certificate_not_issued]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large, app_stack_down, app_certificate_expiring, app_certificate_not_issued, node_failover_triggered]
         details:
           type: object
           description: >-
@@ -21301,7 +21436,8 @@ paths:
             app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`;
             app_stack_down `{stackId, stackName, organizationName|null, status: failed|degraded|stopped}`;
             app_certificate_expiring `{stackId, stackName, hostname, expiresAt|null, problem|null}`;
-            app_certificate_not_issued `{stackId, stackName, hostname, problem|null}`.
+            app_certificate_not_issued `{stackId, stackName, hostname, problem|null}`;
+            node_failover_triggered `{host, name, queuedFailovers, degradedSites}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
@@ -21482,7 +21618,7 @@ paths:
               required: [operationId, kind, siteId, siteName]
               properties:
                 operationId: { type: string }
-                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.move, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, host.drain, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
+                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.move, site.failover_restore, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, host.drain, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
                 siteId: { type: string, nullable: true }
                 siteName: { type: string, nullable: true }
             - title: app_backup_failed
@@ -21569,6 +21705,18 @@ paths:
                 stackName: { type: string }
                 hostname: { type: string }
                 problem: { type: string, nullable: true, enum: [rate_limited, port_80_blocked, not_pointing, caa_blocked, dns_provider, other] }
+            - title: node_failover_triggered
+              type: object
+              additionalProperties: false
+              required: [host, name, queuedFailovers, degradedSites]
+              description: >-
+                A host was marked offline by automated quorum failover. `subject` is the host id and `since` is when
+                the failover committed.
+              properties:
+                host: { type: string, minLength: 1 }
+                name: { type: string, minLength: 1 }
+                queuedFailovers: { type: integer, minimum: 0 }
+                degradedSites: { type: integer, minimum: 0 }
 
     EncryptedSecretMetadataDto:
       type: object
@@ -22210,6 +22358,7 @@ paths:
             - host.allocate
             - host.drain
             - site.move
+            - site.failover_restore
             - site.tls.apply
             - stack.deploy
             - stack.start
@@ -23484,6 +23633,83 @@ paths:
           type: string
           nullable: true
 
+    ManagedServiceExternalConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        databaseName:
+          type: string
+          minLength: 1
+          maxLength: 128
+        tlsRequired:
+          type: boolean
+        bucket:
+          type: string
+          minLength: 1
+          maxLength: 255
+        region:
+          type: string
+          minLength: 1
+          maxLength: 64
+        endpointUrl:
+          type: string
+          format: uri
+          pattern: "^https?://"
+          maxLength: 512
+        forcePathStyle:
+          type: boolean
+
+    ExternalManagedServiceInput:
+      type: object
+      additionalProperties: false
+      required: [endpointHost, endpointPort]
+      properties:
+        endpointHost:
+          type: string
+          minLength: 1
+          maxLength: 253
+        endpointPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        databaseName:
+          type: string
+          minLength: 1
+          maxLength: 128
+        tlsRequired:
+          type: boolean
+        bucket:
+          type: string
+          minLength: 1
+          maxLength: 255
+        region:
+          type: string
+          minLength: 1
+          maxLength: 64
+        endpointUrl:
+          type: string
+          format: uri
+          pattern: "^https?://"
+          maxLength: 512
+        forcePathStyle:
+          type: boolean
+        username:
+          type: string
+          minLength: 1
+          maxLength: 128
+        password:
+          type: string
+          minLength: 1
+          maxLength: 512
+        accessKeyId:
+          type: string
+          minLength: 1
+          maxLength: 256
+        secretKey:
+          type: string
+          minLength: 1
+          maxLength: 512
+
     ManagedServiceDto:
       type: object
       additionalProperties: false
@@ -23493,6 +23719,7 @@ paths:
         - clusterId
         - nodePoolId
         - kind
+        - mode
         - name
         - haTier
         - status
@@ -23515,6 +23742,14 @@ paths:
         kind:
           type: string
           enum: [postgres-ha, mariadb-ha, s3-ha, valkey-ha]
+        mode:
+          type: string
+          enum: [managed, external]
+          default: managed
+        externalConfig:
+          allOf:
+            - $ref: "#/components/schemas/ManagedServiceExternalConfig"
+          nullable: true
         name:
           type: string
         haTier:
@@ -23525,6 +23760,7 @@ paths:
           enum: [provisioning, ready, degraded, stopped]
         endpointHost:
           type: string
+          maxLength: 253
         endpointPort:
           type: integer
           minimum: 1
@@ -23553,6 +23789,12 @@ paths:
         kind:
           type: string
           enum: [postgres-ha, mariadb-ha, s3-ha, valkey-ha]
+        mode:
+          type: string
+          enum: [managed, external]
+          default: managed
+        external:
+          $ref: "#/components/schemas/ExternalManagedServiceInput"
         name:
           type: string
           minLength: 2
@@ -23561,6 +23803,140 @@ paths:
           type: string
           enum: [single, warm-failover, active-active]
           default: warm-failover
+
+    RotateManagedServiceCredentialsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 128
+        password:
+          type: string
+          minLength: 1
+          maxLength: 512
+        accessKeyId:
+          type: string
+          minLength: 1
+          maxLength: 256
+        secretKey:
+          type: string
+          minLength: 1
+          maxLength: 512
+
+    SiteManagedServiceBindingDto:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - siteId
+        - managedServiceId
+        - managedServiceName
+        - managedServiceKind
+        - managedServiceMode
+        - organizationId
+        - envPrefix
+        - credentialVersion
+        - createdAt
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        managedServiceId:
+          type: string
+        managedServiceName:
+          type: string
+        managedServiceKind:
+          type: string
+          enum: [postgres-ha, mariadb-ha, s3-ha, valkey-ha]
+        managedServiceMode:
+          type: string
+          enum: [managed, external]
+        organizationId:
+          type: string
+        envPrefix:
+          type: string
+        credentialVersion:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+
+    BindSiteManagedServiceRequest:
+      type: object
+      additionalProperties: false
+      required: [managedServiceId]
+      properties:
+        managedServiceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        envPrefix:
+          type: string
+          pattern: "^[A-Z][A-Z0-9_]{1,47}$"
+
+    SiteReplicaDto:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - siteId
+        - organizationId
+        - hostId
+        - replicaIndex
+        - role
+        - status
+        - fencingEpoch
+        - wireguardIp
+        - publishedPort
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        organizationId:
+          type: string
+        hostId:
+          type: string
+        hostname:
+          type: string
+        faultDomainId:
+          type: string
+          nullable: true
+        faultDomainName:
+          type: string
+          nullable: true
+        replicaIndex:
+          type: integer
+          minimum: 0
+        role:
+          type: string
+          enum: [primary, active, standby]
+        status:
+          type: string
+          enum: [provisioning, running, degraded, fenced, stopped]
+        fencingEpoch:
+          type: integer
+          minimum: 1
+        wireguardIp:
+          type: string
+          nullable: true
+        publishedPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     WorkloadManagedServiceBindingDto:
       type: object
@@ -23883,6 +24259,22 @@ paths:
           type: array
           items:
             $ref: "#/components/schemas/WorkloadReplicaDto"
+        queuedSiteFailovers:
+          type: array
+          items:
+            type: object
+            required: [siteId, targetHostId, operationId]
+            properties:
+              siteId:
+                type: string
+              targetHostId:
+                type: string
+              operationId:
+                type: string
+        degradedSiteIds:
+          type: array
+          items:
+            type: string
         reason:
           type: string
 
@@ -23966,6 +24358,11 @@ paths:
       properties:
         siteId:
           type: string
+        organizationId:
+          type: string
+        clusterId:
+          type: string
+          nullable: true
         haTier:
           type: string
           enum: [single, warm-failover, active-active]
@@ -24015,6 +24412,18 @@ paths:
           type: array
           items:
             $ref: "#/components/schemas/SiteAvailabilityS3TargetDto"
+        bindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteManagedServiceBindingDto"
+        replicas:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteReplicaDto"
+        eligibleExternalServices:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManagedServiceDto"
 
     ConfigureSiteAvailabilityInput:
       type: object
@@ -24023,7 +24432,7 @@ paths:
       properties:
         haTier:
           type: string
-          enum: [single, warm-failover]
+          enum: [single, warm-failover, active-active]
         warmFailoverTargetId:
           type: string
           minLength: 1

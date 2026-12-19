@@ -471,7 +471,7 @@ export async function bootstrapDockerExecutorDaemon(
           ? { sharedDbAdminSubnet: env.HP_MARIADB_ADMIN_SUBNET.trim() }
           : {}),
       });
-  const executor: IngressCapableDockerExecutor =
+  const adapter =
     dockerAdapter ??
     new InMemoryDockerSimulatorAdapter({
       secretsRootDir,
@@ -480,6 +480,7 @@ export async function bootstrapDockerExecutorDaemon(
       ingressHttpPort,
       panel,
     });
+  const executor: IngressCapableDockerExecutor = adapter;
 
   const transport = ((env.HP_IPC_TRANSPORT ?? "uds").trim() as IpcTransportMode);
   const socketPath =
@@ -498,6 +499,7 @@ export async function bootstrapDockerExecutorDaemon(
     runtimeBackend,
     version: DEFAULT_EXECUTOR_VERSION,
   });
+  server.attachLifecycleHook(adapter.selfFencingLifecycleHook);
 
   if (dockerAdapter) {
     // Never crashes the executor: sites then fail to start only if they ask for the mail binds.

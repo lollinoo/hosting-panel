@@ -20,6 +20,7 @@ import {
   HostSecurityIpcRequestSchema,
   HostTelemetryWireSchema,
   SharedReadinessReportWireSchema,
+  WireguardPeersProbeResultSchema,
   WireguardReconcileIpcRequestSchema,
   WireguardReconcileIpcResultSchema,
   IpcNonceReplayCache,
@@ -712,6 +713,22 @@ export class HostAgentIpcServer {
         const report = await this.adapter.getSharedReadiness();
         return createJsonRpcResponse(200, {
           data: SharedReadinessReportWireSchema.parse(report),
+        });
+      }
+
+      if (method === "GET" && pathname === "/v1/wireguard/peers") {
+        if (!this.adapter.isRuntimeAvailable || !this.adapter.probeWireguardPeers) {
+          return createErrorRpcResponse(
+            422,
+            "NOT_SUPPORTED",
+            "WireGuard peer probe is not available on this runtime",
+            requestId,
+          );
+        }
+
+        const probe = await this.adapter.probeWireguardPeers();
+        return createJsonRpcResponse(200, {
+          data: WireguardPeersProbeResultSchema.parse(probe),
         });
       }
 

@@ -8,6 +8,7 @@ import {
   AdminHealthDtoSchema,
   ALERT_SEVERITY,
   DISK_HIGH_PERCENT,
+  FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX,
   HEALTH_STALE_AFTER_MS,
   HOST_SERVICES,
   HOST_SERVICE_UNIT,
@@ -35,6 +36,8 @@ import {
   eq,
   gte,
   hostAgentHeartbeats,
+  hostAllocations,
+  hosts,
   inArray,
   latestPanelBackupOutcome,
   listAdminBackupStatus,
@@ -288,6 +291,49 @@ export class AdminHealthService {
     // A restore leaves these two kinds: past its deadline it is restore_stuck.
     for (const o of (await listUnsettledOperations(db, now)).filter((o) => o.kind !== "site.backups.restore")) {
       push({ kind: o.alert, subject: o.operationId, since: o.since.toISOString(), details: { operationId: o.operationId, kind: o.kind, siteId: o.siteId, siteName: o.siteName } });
+    }
+    const offlineHosts = await db
+      .select({ id: hosts.id, hostname: hosts.hostname, name: hosts.name, updatedAt: hosts.updatedAt })
+      .from(hosts)
+      .where(and(eq(hosts.enrollmentStatus, "enrolled"), eq(hosts.status, "offline")))
+      .orderBy(asc(hosts.hostname), asc(hosts.id));
+    if (offlineHosts.length > 0) {
+      const offlineHostIds = offlineHosts.map((h) => h.id);
+      const activeFailoverOps = await db
+        .select({ idempotencyKey: operations.idempotencyKey })
+        .from(operations)
+        .where(and(
+          eq(operations.kind, "site.failover_restore"),
+          not(inArray(operations.status, [...OPERATION_TERMINAL_STATUSES])),
+        ));
+      const degradedSiteRows = await db
+        .select({ hostId: hostAllocations.hostId })
+        .from(sites)
+        .innerJoin(hostAllocations, eq(sites.hostAllocationId, hostAllocations.id))
+        .where(and(
+          inArray(hostAllocations.hostId, offlineHostIds),
+          eq(sites.status, "degraded"),
+        ));
+      const degradedByHost = new Map<string, number>();
+      for (const row of degradedSiteRows) {
+        degradedByHost.set(row.hostId, (degradedByHost.get(row.hostId) ?? 0) + 1);
+      }
+      for (const host of offlineHosts) {
+        const keyPrefix = `${FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX}${host.id}:`;
+        const queuedFailovers = activeFailoverOps.filter((o) => o.idempotencyKey?.startsWith(keyPrefix)).length;
+        const degradedSites = degradedByHost.get(host.id) ?? 0;
+        push({
+          kind: "node_failover_triggered",
+          subject: host.id,
+          since: host.updatedAt.toISOString(),
+          details: {
+            host: host.hostname,
+            name: host.name,
+            queuedFailovers,
+            degradedSites,
+          },
+        });
+      }
     }
 
     const rank = (a: AdminAlertDto) => (a.severity === "critical" ? 0 : 1) * ALERT_KINDS.length + ALERT_KINDS.indexOf(a.kind);

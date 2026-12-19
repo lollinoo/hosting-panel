@@ -12,6 +12,7 @@ import {
   HOST_DISK_PATHS,
   HostAgentHealthResponseSchema,
   HostTelemetryWireSchema,
+  WireguardPeersProbeResultSchema,
   WireguardReconcileIpcRequestSchema,
   WireguardReconcileIpcResultSchema,
   redactSensitiveValue,
@@ -20,6 +21,7 @@ import {
   type HostAgentHealthResponse,
   type HostDiskPath,
   type SharedReadinessReport,
+  type WireguardPeersProbeResult,
   type WireguardReconcileIpcRequest,
   type WireguardReconcileIpcResult,
 } from "@hosting-panel/contracts";
@@ -78,6 +80,8 @@ import {
   buildSharedReadinessReport,
 } from "./shared-readiness.js";
 import {
+  DEFAULT_WIREGUARD_INTERFACE_NAME,
+  assertSafeWireguardInterfaceName,
   buildWireguardInterfaceConfig,
   probeWireguardInterface,
 } from "./wireguard-mesh.js";
@@ -438,6 +442,7 @@ export interface LinuxSystemHostAdapterOptions {
   readonly rebootRequiredPath?: string;
   readonly aptListsDir?: string;
   readonly unattendedUpgradePath?: string;
+  readonly wgInterfaceName?: string;
   readonly wgPrivateKeyPath?: string;
   readonly wgRuntimeDir?: string;
   readonly edgeWgTempRoot?: string;
@@ -472,6 +477,7 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
   private readonly rebootRequiredPath: string;
   private readonly aptListsDir: string;
   private readonly unattendedUpgradePath: string;
+  private readonly wgInterfaceName: string;
   private readonly wgPrivateKeyPath: string;
   private readonly wgRuntimeDir: string;
   private readonly edgeWgTempRoot: string | undefined;
@@ -517,6 +523,9 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
     this.rebootRequiredPath = options?.rebootRequiredPath ?? "/run/reboot-required";
     this.aptListsDir = options?.aptListsDir ?? "/var/lib/apt/lists";
     this.unattendedUpgradePath = options?.unattendedUpgradePath ?? "/usr/bin/unattended-upgrade";
+    this.wgInterfaceName = assertSafeWireguardInterfaceName(
+      options?.wgInterfaceName ?? DEFAULT_WIREGUARD_INTERFACE_NAME,
+    );
     this.wgPrivateKeyPath = options?.wgPrivateKeyPath ?? "/etc/hosting-panel/wg.key";
     this.wgRuntimeDir = options?.wgRuntimeDir ?? "/run/hosting-panel";
     this.edgeWgTempRoot = options?.edgeWgTempRoot;
@@ -1265,6 +1274,25 @@ export class LinuxSystemHostAdapter implements HostAgentPort {
         await rm(programDir, { recursive: true, force: true }).catch(() => undefined);
       }
     }
+  }
+
+  public async probeWireguardPeers(): Promise<WireguardPeersProbeResult> {
+    const interfaceName = this.wgInterfaceName;
+    const sampledAt = new Date().toISOString();
+    const probe = await probeWireguardInterface(interfaceName, this.execFileRunner);
+    return WireguardPeersProbeResultSchema.parse({
+      available: probe.available,
+      interfaceName,
+      sampledAt,
+      peers: probe.peers.map((peer) => ({
+        publicKey: peer.publicKey,
+        endpoint: peer.endpoint,
+        allowedIps: [...peer.allowedIps],
+        latestHandshakeEpoch: peer.latestHandshakeEpoch,
+        rxBytes: peer.rxBytes,
+        txBytes: peer.txBytes,
+      })),
+    });
   }
 
   public async reconcileWireguardMesh(

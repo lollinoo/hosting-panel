@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+  FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX,
   NodeFailoverDecisionDtoSchema,
   RecordObserverReportRequestSchema,
   WorkloadReplicaDtoSchema,
@@ -14,23 +15,38 @@ import {
   and,
   appStackRevisions,
   appStacks,
+  asc,
+  bumpSiteFencingEpochTransactional,
+  enqueueOperationTransactional,
   eq,
   fenceHostReplicasAndBumpEpoch,
+  fenceHostSiteReplicasAndBumpEpoch,
   findHostById,
+  findLatestSucceededS3BackupCopyForSite,
   findNodePoolById,
+  hostAllocations,
   hosts,
   inArray,
   isNull,
+  listHostedSitesForHost,
   listNodeObserverReportsForTarget,
   listPoolCandidateNodes,
   managedServices,
+  nodePools,
+  not,
+  releaseHostUpstreamPortsForWorkload,
   rotateManagedServiceCredentials,
+  serviceInstances,
+  siteReplicas,
+  sites,
+  sql,
   toWorkloadReplicaDto,
   upsertNodeObserverReport,
   workloadManagedServiceBindings,
   workloadReplicas,
   type DatabaseClient,
   type DatabaseExecutor,
+  type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import {
   DEFAULT_QUORUM_GRACE_WINDOW_MS,
@@ -39,9 +55,22 @@ import {
   type SchedulerCandidateNode,
   type ScheduleWorkloadReplicasResult,
 } from "@hosting-panel/policy-engine";
+import { BACKUP_LEASE_MS } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { EdgeDnsReconcilerService } from "../dns/edge-dns-reconciler.service.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
+import {
+  buildActiveOrgIdsByHostId,
+  selectBestDrainTargetHost,
+} from "../nodes/host-drain.service.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
+import { NotificationDispatchService } from "../notifications/notification-dispatch.service.js";
+import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
+import { findApiSiteType } from "../site-types/index.js";
+import {
+  SITE_FAILOVER_RESTORE_STEP_DEFS,
+  type SiteFailoverRestoreOutboxPayload,
+} from "../sites/site-failover-restore-applier.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -137,6 +166,9 @@ export class QuorumFailoverService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
     @Optional() @Inject(EdgeDnsReconcilerService) private readonly edgeDnsReconciler?: EdgeDnsReconcilerService,
+    @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(OutboxWorkerService) private readonly outboxWorker?: OutboxWorkerService,
+    @Optional() @Inject(NotificationDispatchService) private readonly notificationDispatch?: NotificationDispatchService,
   ) {}
 
   public async recordObserverReport(
@@ -266,7 +298,7 @@ export class QuorumFailoverService {
     }
 
     try {
-      const decision = await this.dbClient.db.transaction(async (tx) => {
+      const txResult = await this.dbClient.db.transaction(async (tx) => {
         const [lockedHost] = await tx
           .select()
           .from(hosts)
@@ -278,15 +310,49 @@ export class QuorumFailoverService {
           throw new ControlPlaneError("NOT_FOUND", `Host '${input.targetHostId}' not found.`);
         }
 
-        await tx
+        // Idempotent guard: never emit duplicate audit rows or failover restore operations for an already-offline host.
+        if (lockedHost.status === "offline") {
+          return {
+            alreadyOffline: true as const,
+            decision: NodeFailoverDecisionDtoSchema.parse({
+              targetHostId: lockedHost.id,
+              confirmedOffline: false,
+              distinctObserverFaultDomains: evaluation.distinctObserverFaultDomains,
+              graceWindowElapsed: evaluation.graceWindowElapsed,
+              fencedWorkloads: 0,
+              rotatedManagedServices: 0,
+              promotedReplicas: [],
+              queuedSiteFailovers: [],
+              degradedSiteIds: [],
+              reason: "already_offline",
+            }),
+          };
+        }
+
+        const [offlinedHost] = await tx
           .update(hosts)
-          .set({ status: "offline", updatedAt: nowDate })
-          .where(eq(hosts.id, lockedHost.id));
+          .set({
+            status: "offline",
+            fencingEpoch: sql`${hosts.fencingEpoch} + 1`,
+            updatedAt: nowDate,
+          })
+          .where(eq(hosts.id, lockedHost.id))
+          .returning({ fencingEpoch: hosts.fencingEpoch });
+        const newHostEpoch = Number(offlinedHost?.fencingEpoch ?? Number(lockedHost.fencingEpoch) + 1);
 
         const fenced = await fenceHostReplicasAndBumpEpoch(tx, {
           hostId: lockedHost.id,
           now: nowDate,
         });
+
+        const fencedSiteReplicas = await fenceHostSiteReplicasAndBumpEpoch(tx, {
+          hostId: lockedHost.id,
+          now: nowDate,
+        });
+        const bumpedSiteIds = new Set<string>(fencedSiteReplicas.fencedSiteIds);
+        for (const fencedSiteId of fencedSiteReplicas.fencedSiteIds) {
+          await releaseHostUpstreamPortsForWorkload(tx, "site", fencedSiteId, lockedHost.id);
+        }
 
         let rotatedManagedServices = 0;
         if (fenced.affectedStackIds.length > 0) {
@@ -306,6 +372,7 @@ export class QuorumFailoverService {
               .select({
                 id: managedServices.id,
                 kind: managedServices.kind,
+                mode: managedServices.mode,
                 name: managedServices.name,
               })
               .from(managedServices)
@@ -314,7 +381,8 @@ export class QuorumFailoverService {
             const serviceMetaById = new Map(serviceRows.map((row) => [row.id, row]));
             for (const serviceId of serviceIdsToRotate) {
               const meta = serviceMetaById.get(serviceId);
-              if (!meta) continue;
+              // Never overwrite BYO external service credentials with synthetic random passwords.
+              if (!meta || meta.mode === "external") continue;
               const newCredentials = generateManagedServiceCredentials(meta.kind, meta.name);
               await rotateManagedServiceCredentials(tx, {
                 id: meta.id,
@@ -493,6 +561,214 @@ export class QuorumFailoverService {
           }
         }
 
+        const queuedSiteFailovers: Array<{
+          siteId: string;
+          targetHostId: string;
+          operationId: string;
+        }> = [];
+        const degradedSiteIds: string[] = [];
+
+        const hostedSites = await listHostedSitesForHost(tx, lockedHost.id);
+        const hostedSiteIds = new Set(hostedSites.map((site) => site.siteId));
+        if (hostedSites.length > 0) {
+          const allHosts = await tx.select().from(hosts).orderBy(asc(hosts.name), asc(hosts.id));
+          const allPools = await tx.select().from(nodePools);
+          const allAllocations = await tx.select().from(hostAllocations);
+          const poolById = new Map(allPools.map((pool) => [pool.id, pool]));
+          const simulatedActiveOrgIdsByHostId = new Map<string, Set<string>>();
+          for (const [candidateHostId, orgIds] of buildActiveOrgIdsByHostId(allAllocations).entries()) {
+            simulatedActiveOrgIdsByHostId.set(candidateHostId, new Set(orgIds));
+          }
+          const snapshotActiveOrgIds = (): Map<string, readonly string[]> => {
+            const snapshot = new Map<string, readonly string[]>();
+            for (const [candidateHostId, orgSet] of simulatedActiveOrgIdsByHostId.entries()) {
+              snapshot.set(candidateHostId, [...orgSet]);
+            }
+            return snapshot;
+          };
+          const recordPlacement = (candidateHostId: string, organizationId: string): void => {
+            let orgSet = simulatedActiveOrgIdsByHostId.get(candidateHostId);
+            if (!orgSet) {
+              orgSet = new Set<string>();
+              simulatedActiveOrgIdsByHostId.set(candidateHostId, orgSet);
+            }
+            orgSet.add(organizationId);
+          };
+
+          for (const site of hostedSites) {
+            let newEpoch = site.fencingEpoch;
+            if (!bumpedSiteIds.has(site.siteId)) {
+              newEpoch = (await bumpSiteFencingEpochTransactional(tx, site.siteId)) ?? site.fencingEpoch + 1;
+              bumpedSiteIds.add(site.siteId);
+            }
+
+            if (site.haTier === "active-active") {
+              await releaseHostUpstreamPortsForWorkload(tx, "site", site.siteId, lockedHost.id);
+              const [survivingReplica] = await tx
+                .select({ id: siteReplicas.id })
+                .from(siteReplicas)
+                .where(
+                  and(
+                    eq(siteReplicas.siteId, site.siteId),
+                    not(eq(siteReplicas.hostId, lockedHost.id)),
+                    eq(siteReplicas.status, "running"),
+                  ),
+                )
+                .limit(1);
+              if (!survivingReplica) {
+                await tx
+                  .update(sites)
+                  .set({ status: "degraded", updatedAt: nowDate })
+                  .where(eq(sites.id, site.siteId));
+                degradedSiteIds.push(site.siteId);
+              }
+              continue;
+            }
+
+            if (site.haTier === "single") {
+              await tx
+                .update(sites)
+                .set({ status: "degraded", updatedAt: nowDate })
+                .where(eq(sites.id, site.siteId));
+              degradedSiteIds.push(site.siteId);
+              continue;
+            }
+
+            // warm-failover: restore onto a surviving healthy worker from the latest succeeded S3 copy.
+            const latestCopy = await findLatestSucceededS3BackupCopyForSite(tx, site.siteId);
+            const targetSelection = selectBestDrainTargetHost({
+              drainingHostId: lockedHost.id,
+              drainingHostClusterId: lockedHost.clusterId,
+              drainingHostFaultDomainId: lockedHost.faultDomainId,
+              site,
+              allHosts,
+              poolById,
+              activeOrgIdsByHostId: snapshotActiveOrgIds(),
+              nodeRouter: this.nodeRouter,
+            });
+            const supportedSiteType = findApiSiteType(site.siteType);
+
+            if (!latestCopy || !targetSelection.selected || !supportedSiteType) {
+              await tx
+                .update(sites)
+                .set({ status: "degraded", updatedAt: nowDate })
+                .where(eq(sites.id, site.siteId));
+              degradedSiteIds.push(site.siteId);
+              continue;
+            }
+
+            const [primaryService] = await tx
+              .select({ desiredStatus: serviceInstances.desiredStatus })
+              .from(serviceInstances)
+              .where(
+                and(
+                  eq(serviceInstances.siteId, site.siteId),
+                  eq(serviceInstances.organizationId, site.organizationId),
+                ),
+              )
+              .orderBy(asc(serviceInstances.createdAt), asc(serviceInstances.id))
+              .limit(1);
+
+            const failoverRestoreIdempotencyKey = `${FAILOVER_RESTORE_IDEMPOTENCY_KEY_PREFIX}${lockedHost.id}:${String(newHostEpoch)}:${site.siteId}`;
+            const requestHash = createHash("sha256")
+              .update(
+                JSON.stringify({
+                  siteId: site.siteId,
+                  sourceHostId: lockedHost.id,
+                  targetHostId: targetSelection.hostId,
+                  copyId: latestCopy.copyId,
+                  hostEpoch: newHostEpoch,
+                }),
+              )
+              .digest("hex");
+
+            const restorePayload: SiteFailoverRestoreOutboxPayload = {
+              siteId: site.siteId,
+              organizationId: site.organizationId,
+              sourceHostId: lockedHost.id,
+              targetHostId: targetSelection.hostId,
+              backupId: latestCopy.backupId,
+              copyId: latestCopy.copyId,
+              backupTargetId: latestCopy.backupTargetId,
+              snapshotId: latestCopy.snapshotId,
+              backupKeyVersion: latestCopy.backupKeyVersion,
+              backupKeyOrganizationId: latestCopy.backupKeyOrganizationId,
+              previousDesiredStatus: primaryService?.desiredStatus ?? "running",
+              expectedFencingEpoch: newEpoch,
+            };
+
+            try {
+              const enqueued = await tx.transaction(async (sp) => {
+                await sp
+                  .update(sites)
+                  .set({ status: "maintenance", updatedAt: nowDate })
+                  .where(eq(sites.id, site.siteId));
+                return enqueueOperationTransactional(sp as unknown as HostingPanelDatabase, {
+                  organizationId: site.organizationId,
+                  kind: "site.failover_restore",
+                  resourceType: "site",
+                  resourceId: site.siteId,
+                  targetHostId: targetSelection.hostId,
+                  lockKey: `site:${site.siteId}`,
+                  idempotencyKey: failoverRestoreIdempotencyKey,
+                  requestHash,
+                  steps: SITE_FAILOVER_RESTORE_STEP_DEFS,
+                  leaseDurationMs: BACKUP_LEASE_MS,
+                  outboxPayload: restorePayload as unknown as Record<string, unknown>,
+                });
+              });
+              recordPlacement(targetSelection.hostId, site.organizationId);
+              queuedSiteFailovers.push({
+                siteId: site.siteId,
+                targetHostId: targetSelection.hostId,
+                operationId: enqueued.operation.id,
+              });
+            } catch {
+              // Isolate per-site lock/enqueue conflicts via savepoint rollback so remaining sites still fail over.
+              await tx
+                .update(sites)
+                .set({ status: "degraded", updatedAt: nowDate })
+                .where(eq(sites.id, site.siteId));
+              degradedSiteIds.push(site.siteId);
+            }
+          }
+        }
+
+        // Also handle active-active sites where the dead host held a secondary replica (not the primary hostAllocationId).
+        const degradedSiteIdSet = new Set(degradedSiteIds);
+        for (const fencedSiteId of fencedSiteReplicas.fencedSiteIds) {
+          if (hostedSiteIds.has(fencedSiteId)) {
+            continue;
+          }
+          const [siteRow] = await tx
+            .select({ id: sites.id, haTier: sites.haTier })
+            .from(sites)
+            .where(eq(sites.id, fencedSiteId))
+            .limit(1);
+          if (!siteRow || siteRow.haTier !== "active-active") {
+            continue;
+          }
+          const [survivingReplica] = await tx
+            .select({ id: siteReplicas.id })
+            .from(siteReplicas)
+            .where(
+              and(
+                eq(siteReplicas.siteId, fencedSiteId),
+                not(eq(siteReplicas.hostId, lockedHost.id)),
+                eq(siteReplicas.status, "running"),
+              ),
+            )
+            .limit(1);
+          if (!survivingReplica && !degradedSiteIdSet.has(fencedSiteId)) {
+            await tx
+              .update(sites)
+              .set({ status: "degraded", updatedAt: nowDate })
+              .where(eq(sites.id, fencedSiteId));
+            degradedSiteIds.push(fencedSiteId);
+            degradedSiteIdSet.add(fencedSiteId);
+          }
+        }
+
         await recordHaAuditEvent(tx, {
           actorUserId: input.actorUserId,
           organizationId: null,
@@ -505,28 +781,42 @@ export class QuorumFailoverService {
             graceWindowElapsed: evaluation.graceWindowElapsed,
             fencedWorkloads: fenced.affectedStackIds.length,
             fencedReplicaCount: fenced.fencedReplicaCount,
+            fencedSiteReplicaCount: fencedSiteReplicas.fencedReplicaCount,
             rotatedManagedServices,
             promotedReplicaIds: promotedReplicas.map((r) => r.id),
             affectedStackIds: [...fenced.affectedStackIds],
+            queuedSiteFailoversCount: queuedSiteFailovers.length,
+            degradedSiteCount: degradedSiteIds.length,
           },
         });
 
-        return NodeFailoverDecisionDtoSchema.parse({
-          targetHostId: lockedHost.id,
-          confirmedOffline: true,
-          distinctObserverFaultDomains: evaluation.distinctObserverFaultDomains,
-          graceWindowElapsed: evaluation.graceWindowElapsed,
-          fencedWorkloads: fenced.affectedStackIds.length,
-          rotatedManagedServices,
-          promotedReplicas,
-          reason: evaluation.reason,
-        });
+        return {
+          alreadyOffline: false as const,
+          decision: NodeFailoverDecisionDtoSchema.parse({
+            targetHostId: lockedHost.id,
+            confirmedOffline: true,
+            distinctObserverFaultDomains: evaluation.distinctObserverFaultDomains,
+            graceWindowElapsed: evaluation.graceWindowElapsed,
+            fencedWorkloads: fenced.affectedStackIds.length,
+            rotatedManagedServices,
+            promotedReplicas,
+            queuedSiteFailovers,
+            degradedSiteIds,
+            reason: evaluation.reason,
+          }),
+        };
       });
 
-      // Reconcile edge routes and DNS failover after the transaction commits so reconcilers observe the offline host and promoted replicas.
-      await this.edgeRouteReconciler?.reconcileHost(decision.targetHostId).catch(() => undefined);
-      await this.edgeDnsReconciler?.reconcileHost(decision.targetHostId).catch(() => undefined);
-      return decision;
+      if (!txResult.alreadyOffline) {
+        if ((txResult.decision.queuedSiteFailovers?.length ?? 0) > 0) {
+          this.outboxWorker?.triggerAsync();
+        }
+        // Reconcile edge routes and DNS failover after the transaction commits so reconcilers observe the offline host and promoted replicas.
+        await this.edgeRouteReconciler?.reconcileHost(txResult.decision.targetHostId).catch(() => undefined);
+        await this.edgeDnsReconciler?.reconcileHost(txResult.decision.targetHostId).catch(() => undefined);
+        void this.notificationDispatch?.tick().catch(() => undefined);
+      }
+      return txResult.decision;
     } catch (err) {
       rethrowAsControlPlaneError(err);
     }

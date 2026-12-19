@@ -11,6 +11,7 @@ const PORT_DIGITS_PATTERN = /^[1-9]\d{0,4}$/;
 const PREFIX_DIGITS_PATTERN = /^(?:0|[1-9]\d{0,2})$/;
 const INI_FORBIDDEN_PATTERN = /[\r\n\0=[\];#\s]/;
 
+export const DEFAULT_WIREGUARD_INTERFACE_NAME = "hp-wg0" as const;
 export const WIREGUARD_SYNCCONF_PATH = "/run/hosting-panel/hp-wg0.syncconf" as const;
 
 export type WireguardConfigMode = "wg-quick" | "syncconf";
