@@ -37,6 +37,8 @@ import type {
   AppStackVolumeStatus,
   AppTemplateParameterEntry,
   AuditActorType,
+  BrandingAssetMeta,
+  BrandingDomainDto,
   BackupCopyStatus,
   BackupKind,
   BackupPolicyScope,
@@ -1449,6 +1451,19 @@ export const mailRelaySettings = pgTable("mail_relay_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export type BrandingOverrides = Record<string, string | boolean | null | BrandingAssetMeta>;
+
+export const customerBranding = pgTable("customer_branding", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "cascade" }),
+  revision: integer("revision").notNull(),
+  identityDelegated: boolean("identity_delegated").notNull().default(false),
+  accessDelegated: boolean("access_delegated").notNull().default(false),
+  published: jsonb("published").$type<BrandingOverrides>().notNull().default({}),
+  approved: jsonb("approved").$type<BrandingOverrides>().notNull().default({}),
+  ownerFields: jsonb("owner_fields").$type<string[]>().notNull().default([]),
+  images: jsonb("images").$type<Record<string, string>>().notNull().default({}),
+});
+
 /** The panel's branding configuration (ADR-0047, FEAT-80): at most one row, id 1. No row means the defaults. */
 export const panelBranding = pgTable("panel_branding", {
   id: smallint("id").primaryKey().default(1),
@@ -2246,3 +2261,17 @@ export const hostUpstreamPorts = pgTable(
     index("idx_host_upstream_ports_host").on(t.hostId),
   ],
 );
+
+export const customerBrandingDomains = pgTable("customer_branding_domains", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "cascade" }),
+  hostname: text("hostname").notNull().unique(),
+  txtValue: text("txt_value").notNull().unique(),
+  status: text("status").$type<BrandingDomainDto["status"]>().notNull().default("pending"),
+  problem: text("problem").$type<BrandingDomainDto["problem"]>(),
+  checkedAt: timestamp("checked_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+});
+
+export const retiringBrandingDomains = pgTable("retiring_branding_domains", {
+  hostname: text("hostname").primaryKey(),
+});

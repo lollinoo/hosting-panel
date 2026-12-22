@@ -5,6 +5,7 @@ import { DEFAULT_BRANDING } from "@hosting-panel/contracts";
 
 const fetchUpstream = vi.hoisted(() => vi.fn());
 const getServerSession = vi.hoisted(() => vi.fn());
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: () => getServerSession() }));
 
@@ -15,7 +16,7 @@ const answers = (data: unknown, status = 200) => fetchUpstream.mockResolvedValue
 
 beforeEach(() => {
   fetchUpstream.mockReset();
-  getServerSession.mockReset();
+  getServerSession.mockReset().mockResolvedValue(null);
 });
 
 describe("getBranding", () => {
@@ -33,8 +34,23 @@ describe("getBranding", () => {
     answers({ data: DEFAULT_BRANDING });
     await getBranding();
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
-    expect(fetchUpstream).toHaveBeenCalledWith("v1/branding", { timeoutMs: 1500 });
-    expect(getServerSession).not.toHaveBeenCalled();
+    expect(fetchUpstream).toHaveBeenCalledWith("v1/branding", { timeoutMs: 1500, headers: { "x-hp-panel-host": "panel.test" } });
+  });
+
+  it.each([true, false])("reads the selected organization during impersonation = %s", async (visit) => {
+    getServerSession.mockResolvedValue({ activeOrgId: "org_b", user: {}, accessToken: "customer", impersonation: visit ? { id: "visit" } : undefined });
+    answers({ data: { name: "Beta" } });
+    expect((await getBranding()).name).toBe("Beta");
+    expect(fetchUpstream).toHaveBeenCalledWith("v1/organizations/org_b/branding", {
+      accessToken: "customer", timeoutMs: 1500, headers: { "x-hp-panel-host": "panel.test" },
+    });
+  });
+
+  it("uses only the host for an administrator and refuses unknown panel addresses", async () => {
+    getServerSession.mockResolvedValue({ activeOrgId: "org_b", user: { isServerAdmin: true }, accessToken: "admin" });
+    answers({}, 404);
+    await expect(getBranding()).rejects.toThrow();
+    expect(fetchUpstream).toHaveBeenCalledWith("v1/branding", { timeoutMs: 1500, headers: { "x-hp-panel-host": "panel.test" } });
   });
 
   it("strips unknown or admin-only fields so nothing extra reaches the markup", async () => {

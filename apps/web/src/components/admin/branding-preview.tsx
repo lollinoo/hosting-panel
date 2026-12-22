@@ -2,8 +2,8 @@
 
 import { useId } from "react";
 import { Palette } from "lucide-react";
-import { EMPTY_BRANDING_ASSETS, type BrandingAccent, type BrandingAssetsMap } from "@hosting-panel/contracts";
-import { BrandLogo } from "@/components/shared/brand-mark";
+import { EMPTY_BRANDING_ASSETS, type BrandingAccent } from "@hosting-panel/contracts";
+import { BrandLogo, type PreviewAssets } from "@/components/shared/brand-mark";
 import { buttonVariants } from "@/components/ui/button";
 import { useMessages } from "@/i18n/provider";
 
@@ -24,7 +24,7 @@ export function BrandingPreview({
 }: {
   name: string;
   accent: BrandingAccent;
-  assets?: BrandingAssetsMap;
+  assets?: PreviewAssets;
   hideNameWithLogo?: boolean;
 }) {
   const m = useMessages();

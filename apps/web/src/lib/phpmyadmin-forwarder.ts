@@ -901,7 +901,8 @@ export function createPhpMyAdminForwarder(
     const cacheKey = `${tokenHash}:${expectedSid}:${pmaPayload.orgId}:${siteId}`;
     const nowMs = nowFn();
     const cachedUntil = rightsCache.get(cacheKey);
-    const hasCachedAccess = !visit && cachedUntil !== undefined && nowMs < cachedUntil;
+    const cacheAccess = !visit && !session.dedicated;
+    const hasCachedAccess = cacheAccess && cachedUntil !== undefined && nowMs < cachedUntil;
 
     if (!hasCachedAccess) {
       if (cachedUntil !== undefined) {
@@ -933,13 +934,13 @@ export function createPhpMyAdminForwarder(
       }
 
       if (apiRes.status === 204) {
-        if (!visit && rightsCache.size >= RIGHTS_CACHE_MAX_ENTRIES) {
+        if (cacheAccess && rightsCache.size >= RIGHTS_CACHE_MAX_ENTRIES) {
           const oldestKey = rightsCache.keys().next().value;
           if (oldestKey !== undefined) {
             rightsCache.delete(oldestKey);
           }
         }
-        if (!visit) rightsCache.set(cacheKey, nowFn() + RIGHTS_CACHE_TTL_MS);
+        if (cacheAccess) rightsCache.set(cacheKey, nowFn() + RIGHTS_CACHE_TTL_MS);
       } else if (apiRes.status === 401) {
         return visit ? refusePmaCookie(req, siteId, true) : refuseSession(req);
       } else if (apiRes.status === 403 || apiRes.status === 404) {

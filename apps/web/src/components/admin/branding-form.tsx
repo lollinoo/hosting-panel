@@ -17,20 +17,24 @@ import {
   cloneDefaultAdminBranding,
   findBrandingPlaceholderIssues,
   mergeBrandingInput,
+  CustomerBrandingEditorDtoSchema,
+  CustomerBrandingPatchSchema,
+  OwnerBrandingEditorDtoSchema,
   type AdminBrandingDto,
-  type BrandingAccent,
   type BrandingAssetsMap,
-  type BrandingEmailConfig,
+  type BrandingDomainDto,
   type BrandingInput,
   type BrandingLinks,
   type BrandingLocale,
-  type LocalizedBrandingText,
 } from "@hosting-panel/contracts";
 import { BrandingAssetsPanel } from "@/components/admin/branding-assets-panel";
+import { BrandingDomainPanel } from "@/components/admin/branding-domain-panel";
+import { APPROVE, INHERIT, brandingDraft, emailEdits, fieldAt, type Edit, type Edits, type Editor } from "@/components/admin/branding-draft";
 import { BrandingEmailPanel } from "@/components/admin/branding-email-panel";
 import { BrandingLoginPreview } from "@/components/admin/branding-login-preview";
 import { BrandingPreview } from "@/components/admin/branding-preview";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FOCUS_RING } from "@/components/ui/focus";
@@ -44,6 +48,8 @@ import { refusalCode } from "@/lib/csrf-stale";
 import { cn } from "@/lib/utils";
 
 const ENDPOINT = "/api/admin/branding";
+
+type InitialBranding = Omit<BrandingInput, "assets"> & { readonly assets?: BrandingAssetsMap };
 
 export type NameProblem = "required" | "tooLong" | "notShown";
 
@@ -76,48 +82,29 @@ export function accentIndexAfterKey(key: string, index: number, count: number): 
   }
 }
 
-type InitialBranding = BrandingInput & { readonly assets?: BrandingAssetsMap };
-
-function hydrateInitial(raw: InitialBranding): AdminBrandingDto {
+function hydrateInitial({ assets, ...raw }: InitialBranding): AdminBrandingDto {
   const base = cloneDefaultAdminBranding();
-  return mergeBrandingInput({ ...base, assets: raw.assets ?? base.assets }, raw);
+  return mergeBrandingInput({ ...base, assets: assets ?? base.assets }, raw);
 }
 
-function toSavePayload(state: {
-  name: string;
-  accent: BrandingAccent;
-  hideNameWithLogo: boolean;
-  loginTagline: LocalizedBrandingText;
-  metaDescription: LocalizedBrandingText;
-  footerText: LocalizedBrandingText;
-  links: BrandingLinks;
-  email: BrandingEmailConfig;
-}): BrandingInput {
-  return {
-    name: state.name.trim(),
-    accent: state.accent,
-    hideNameWithLogo: state.hideNameWithLogo,
-    loginTagline: state.loginTagline,
-    metaDescription: state.metaDescription,
-    footerText: state.footerText,
-    links: state.links,
-    email: state.email,
-  };
-}
-
-/**
- * The 3-tab Branding workspace (`Identity & Look`, `Sign-in & Footer`, `Email & Templates`):
- * manages panel identity, accent colour, raster logos/favicon, login/footer metadata, and
- * structured email templates with live previews and test delivery.
- */
 export function BrandingForm({
   csrfToken,
   initial,
+  editor: initialEditor,
+  orgId,
+  customerName,
+  domain,
+  openDomain,
   mailConfigured = false,
   adminEmail = "",
 }: {
   csrfToken: string;
   initial: InitialBranding;
+  editor?: Editor;
+  orgId?: string;
+  customerName?: string;
+  domain?: BrandingDomainDto | null;
+  openDomain?: boolean;
   mailConfigured?: boolean;
   adminEmail?: string;
 }) {
@@ -132,20 +119,24 @@ export function BrandingForm({
   const swatches = useRef<(HTMLButtonElement | null)[]>([]);
   const nameInput = useRef<HTMLInputElement>(null);
 
-  const hydrated = hydrateInitial(initial);
-  const [saved, setSaved] = useState<AdminBrandingDto>(hydrated);
-  const [tab, setTab] = useState<"identity" | "login" | "email">("identity");
+  const [saved, setSaved] = useState(() => hydrateInitial(initial));
+  const [editor, setEditor] = useState(initialEditor);
+  const admin = !editor || "approved" in editor;
+  const identity = admin || editor?.delegation.identity;
+  const access = admin || editor?.delegation.access;
+  const endpoint = !editor ? ENDPOINT : admin
+    ? `${ENDPOINT}/customers/${encodeURIComponent(orgId!)}`
+    : `/api/bff/orgs/${encodeURIComponent(orgId!)}/branding/editor`;
+  const [tab, setTab] = useState(openDomain && editor && admin ? "domain" : identity ? "identity" : "login");
   const [loginLocale, setLoginLocale] = useState<BrandingLocale>("it");
-
-  const [name, setName] = useState(hydrated.name);
-  const [accent, setAccent] = useState<BrandingAccent>(hydrated.accent);
-  const [hideNameWithLogo, setHideNameWithLogo] = useState(hydrated.hideNameWithLogo);
-  const [assets, setAssets] = useState<BrandingAssetsMap>(hydrated.assets);
-  const [loginTagline, setLoginTagline] = useState<LocalizedBrandingText>(hydrated.loginTagline);
-  const [metaDescription, setMetaDescription] = useState<LocalizedBrandingText>(hydrated.metaDescription);
-  const [footerText, setFooterText] = useState<LocalizedBrandingText>(hydrated.footerText);
-  const [links, setLinks] = useState<BrandingLinks>(hydrated.links);
-  const [email, setEmail] = useState<BrandingEmailConfig>(hydrated.email);
+  const [edits, setEdits] = useState<Edits>({});
+  const [delegation, setDelegation] = useState<Editor["delegation"]>();
+  const [reading, setReading] = useState(false);
+  const [currentDomain, setCurrentDomain] = useState(domain);
+  const permissions = delegation ?? editor?.delegation;
+  const { panel, messages, customerPatch, globalPatch, changed } = brandingDraft(saved, editor, edits, delegation);
+  const { name, accent, hideNameWithLogo, assets, loginTagline, footerText, links, email } = panel;
+  const trimmed = name.trim();
 
   const [problem, setProblem] = useState<NameProblem | null>(null);
   const [linkProblems, setLinkProblems] = useState<Partial<Record<keyof BrandingLinks, string>>>({});
@@ -153,30 +144,66 @@ export function BrandingForm({
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const trimmed = name.trim();
-  const currentPayload = toSavePayload({
-    name,
-    accent,
-    hideNameWithLogo,
-    loginTagline,
-    metaDescription,
-    footerText,
-    links,
-    email,
-  });
-  const savedPayload = toSavePayload(saved);
-  const changed = JSON.stringify(currentPayload) !== JSON.stringify(savedPayload);
-
-  // Any edit takes the last outcome away: the notice would no longer be true, and the error is about the earlier choice.
-  const clearOutcome = () => {
+  function clearOutcome() {
     setError(null);
     setNotice(null);
-  };
+  }
 
-  const choose = (next: BrandingAccent) => {
-    setAccent(next);
+  function edit(path: string, value: Edit | undefined) {
     clearOutcome();
-  };
+    if (path === "name") setProblem(null);
+    if (path.startsWith("links.")) setLinkProblems((prev) => ({ ...prev, [path.slice(6)]: undefined }));
+    setEdits((prev) => {
+      const next = { ...prev };
+      const overridden = editor?.overrides.includes(path);
+      if (value === undefined || (value === INHERIT && !overridden) || (overridden && value === fieldAt(saved, path))) delete next[path];
+      else next[path] = value;
+      return next;
+    });
+  }
+
+  function fieldControls(path: string, label: string, fallback?: "default") {
+    if (!editor) return null;
+    const value = edits[path];
+    const pending = value !== undefined && value !== APPROVE;
+    const inherited = pending ? value === INHERIT : !editor.overrides.includes(path);
+    const current = pending ? value : fieldAt(saved, path);
+    const asset = path.startsWith("assets.");
+    const optional = !["name", "accent", "hideNameWithLogo", "email.headerStyle", "email.showLogo"].includes(path);
+    const cleared = !inherited && current === null;
+    const clearLabel = fallback ? t.useDefault : t.hide;
+    const clearedTag = fallback ? t.defaultValue : t.hidden;
+    const approve = value === APPROVE ? t.approved : t.approve;
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        <Tag>{inherited ? t.inherited : cleared ? clearedTag : t.customized}</Tag>
+        {!inherited && (
+          <Button type="button" size="sm" variant="link" aria-label={`${t.inherit} · ${label}`} onClick={() => edit(path, INHERIT)}>
+            {t.inherit}
+          </Button>
+        )}
+        {inherited && !asset && fieldAt(editor.global, path) !== null && (
+          <Button type="button" size="sm" variant="link" aria-label={`${t.customize} · ${label}`}
+            onClick={() => edit(path, fieldAt(editor.global, path) as string | boolean | null)}>
+            {t.customize}
+          </Button>
+        )}
+        {optional && !cleared && (!asset || current === null || value === INHERIT) && (
+          <Button type="button" size="sm" variant="ghost" aria-label={`${clearLabel} · ${label}`} onClick={() => edit(path, null)}>
+            {clearLabel}
+          </Button>
+        )}
+        {admin && !pending && editor.ownerFields.includes(path) && (
+          <Button type="button" size="sm" variant="outline" aria-label={`${approve} · ${label}`}
+            onClick={() => edit(path, value === APPROVE ? undefined : APPROVE)}>
+            {approve}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  const choose = (next: typeof accent) => edit("accent", next);
 
   function validateLinks(candidate: BrandingLinks): Partial<Record<keyof BrandingLinks, string>> {
     const out: Partial<Record<keyof BrandingLinks, string>> = {};
@@ -193,7 +220,7 @@ export function BrandingForm({
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || reading || !changed) return;
     setError(null);
     setNotice(null);
 
@@ -213,7 +240,7 @@ export function BrandingForm({
       return;
     }
 
-    const placeholderIssues = findBrandingPlaceholderIssues({ links, email });
+    const placeholderIssues = admin ? findBrandingPlaceholderIssues(messages) : [];
     if (placeholderIssues.length > 0) {
       setTab("email");
       const first = placeholderIssues[0]!;
@@ -221,7 +248,9 @@ export function BrandingForm({
       return;
     }
 
-    const parsed = BrandingInputSchema.safeParse(currentPayload);
+    const parsed = customerPatch
+      ? CustomerBrandingPatchSchema.safeParse(customerPatch)
+      : BrandingInputSchema.safeParse(globalPatch);
     if (!parsed.success) {
       setError(errorMessage(m, "VALIDATION_ERROR"));
       return;
@@ -229,7 +258,7 @@ export function BrandingForm({
 
     setBusy(true);
     try {
-      const res = await fetch(ENDPOINT, {
+      const res = await fetch(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
         body: JSON.stringify(parsed.data),
@@ -237,22 +266,22 @@ export function BrandingForm({
       const json = (await res.json().catch(() => null)) as
         | { data?: AdminBrandingDto; error?: { code?: string; details?: Array<{ reason?: string }> } }
         | null;
-      if (res.ok) {
-        const nextSaved = json?.data ? hydrateInitial(json.data) : hydrateInitial({ ...saved, ...parsed.data, assets });
-        setSaved(nextSaved);
-        setName(nextSaved.name);
-        setAccent(nextSaved.accent);
-        setHideNameWithLogo(nextSaved.hideNameWithLogo);
-        setAssets(nextSaved.assets);
-        setLoginTagline(nextSaved.loginTagline);
-        setMetaDescription(nextSaved.metaDescription);
-        setFooterText(nextSaved.footerText);
-        setLinks(nextSaved.links);
-        setEmail(nextSaved.email);
+      if (res.ok && json?.data) {
+        if (editor) {
+          const schema = admin ? CustomerBrandingEditorDtoSchema : OwnerBrandingEditorDtoSchema;
+          const next = schema.parse(json.data);
+          setEditor(next);
+          setSaved(hydrateInitial(next.branding));
+        } else {
+          setSaved(hydrateInitial(json.data));
+        }
+        setEdits({});
+        setDelegation(undefined);
         setNotice(t.saved);
         router.refresh();
         return;
       }
+      if (editor && res.status === 409) return setError(t.conflict);
       setError(errorMessage(m, refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason)));
     } catch {
       setError(m.errors.generic);
@@ -262,273 +291,260 @@ export function BrandingForm({
   }
 
   const describedBy = problem ? `${helpId} ${errorId}` : helpId;
+  const panelPreview = (
+    <Card>
+      <CardHeader><CardTitle>{t.previewTitle}</CardTitle></CardHeader>
+      <CardContent>
+        <BrandingPreview name={trimmed} accent={accent} assets={assets} hideNameWithLogo={hideNameWithLogo} />
+      </CardContent>
+    </Card>
+  );
+  const loginPreview = (
+    <Card>
+      <CardHeader><CardTitle>{t.loginPreviewTitle}</CardTitle></CardHeader>
+      <CardContent>
+        <BrandingLoginPreview name={trimmed || saved.name} accent={accent} assets={assets} hideNameWithLogo={hideNameWithLogo}
+          loginTagline={loginTagline} footerText={footerText} links={links} locale={loginLocale} />
+      </CardContent>
+    </Card>
+  );
 
   return (
     <form className="space-y-6" onSubmit={save} noValidate>
-      <Tabs value={tab} onValueChange={(v) => setTab(v as "identity" | "login" | "email")}>
-        <TabsList>
-          <TabsTrigger value="identity">{t.tabs.identity}</TabsTrigger>
-          <TabsTrigger value="login">{t.tabs.login}</TabsTrigger>
-          <TabsTrigger value="email">{t.tabs.email}</TabsTrigger>
-        </TabsList>
+      {customerName && <p className="text-body text-muted">{format(t.customerHelp, { name: customerName })}</p>}
+      <fieldset disabled={busy || reading} className="min-w-0">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="h-auto flex-wrap">
+            {identity && <TabsTrigger value="identity">{t.tabs.identity}</TabsTrigger>}
+            {access && <TabsTrigger value="login">{t.tabs.login}</TabsTrigger>}
+            {admin && <TabsTrigger value="email">{t.tabs.email}</TabsTrigger>}
+            {admin && editor && <TabsTrigger value="domain">{t.permissions}</TabsTrigger>}
+          </TabsList>
 
-        <TabsContent value="identity" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.settingsTitle}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="space-y-1.5">
-                <Label htmlFor={nameId}>{t.nameLabel}</Label>
-                <Input
-                  id={nameId}
-                  ref={nameInput}
-                  value={name}
-                  maxLength={BRANDING_NAME_MAX}
-                  autoComplete="off"
-                  aria-invalid={problem ? true : undefined}
-                  aria-describedby={describedBy}
-                  onChange={(e) => {
-                    setName(e.target.value);
-                    setProblem(null);
-                    clearOutcome();
-                  }}
-                />
-                <div>
-                  <p id={helpId} className="text-caption text-muted">
-                    {t.nameHelp}
-                  </p>
-                  {/* Rendered empty from the start so a live region announcement fires reliably (WCAG 4.1.3). */}
-                  <p id={errorId} role="status" aria-live="polite" className={cn("text-caption text-down", problem && "mt-1.5")}>
-                    {problem ? format(t.nameErrors[problem], { max: BRANDING_NAME_MAX }) : null}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <p id={accentLabelId} className="text-label font-medium text-text-2">
-                  {t.accentLabel}
-                </p>
-                <div role="radiogroup" aria-labelledby={accentLabelId} className="flex flex-wrap gap-2">
-                  {BRANDING_ACCENT_KEYS.map((key, i) => {
-                    const checked = key === accent;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        role="radio"
-                        aria-checked={checked}
-                        tabIndex={checked ? 0 : -1}
-                        ref={(el) => {
-                          swatches.current[i] = el;
-                        }}
-                        onClick={() => choose(key)}
-                        onKeyDown={(e) => {
-                          const next = accentIndexAfterKey(e.key, i, BRANDING_ACCENT_KEYS.length);
-                          if (next === null) return;
-                          e.preventDefault();
-                          choose(BRANDING_ACCENT_KEYS[next]!);
-                          swatches.current[next]?.focus();
-                        }}
-                        className={cn(
-                          "flex items-center gap-2.5 rounded-md border bg-surface px-3 py-2 text-body text-foreground transition-colors hover:bg-hover",
-                          FOCUS_RING,
-                          checked ? "border-foreground" : "border-border-strong",
-                        )}
-                      >
-                        <span aria-hidden className="flex h-5 w-10 shrink-0 overflow-hidden rounded-sm border border-border">
-                          <span data-theme="light" data-accent={key} className="h-full w-1/2 bg-accent" />
-                          <span data-theme="dark" data-accent={key} className="h-full w-1/2 bg-accent" />
-                        </span>
-                        {t.accents[key]}
-                        {checked ? <Check aria-hidden className="size-4 shrink-0" /> : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="border-t border-border-soft pt-4">
-                <ToggleSwitch
-                  id={`${idBase}-hideName`}
-                  checked={hideNameWithLogo}
-                  onChange={(next) => {
-                    setHideNameWithLogo(next);
-                    clearOutcome();
-                  }}
-                  label={t.hideNameLabel}
-                  description={t.hideNameHelp}
-                />
-              </div>
-            </CardContent>
-          </Card>
-
-          <BrandingAssetsPanel
-            csrfToken={csrfToken}
-            accent={accent}
-            assets={assets}
-            onAssetsChange={(nextAssets) => {
-              setAssets(nextAssets);
-              setSaved((prev) => ({ ...prev, assets: nextAssets }));
-            }}
-          />
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.previewTitle}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <BrandingPreview name={trimmed} accent={accent} assets={assets} hideNameWithLogo={hideNameWithLogo} />
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="login" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle>{t.loginCardTitle}</CardTitle>
-                  <CardDescription>{t.loginCardHelp}</CardDescription>
-                </div>
-                <div className="inline-flex rounded-md border border-border bg-surface-2 p-0.5">
-                  {(["it", "en"] as const).map((loc) => (
-                    <Button
-                      key={loc}
-                      type="button"
-                      size="sm"
-                      variant={loginLocale === loc ? "default" : "ghost"}
-                      onClick={() => setLoginLocale(loc)}
-                    >
-                      {loc === "it" ? t.localeIt : t.localeEn}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-tagline`}>{t.loginTaglineLabel}</Label>
-                <Input
-                  id={`${idBase}-tagline`}
-                  value={loginTagline[loginLocale] ?? ""}
-                  maxLength={BRANDING_TAGLINE_MAX}
-                  placeholder={t.loginTaglinePlaceholder}
-                  onChange={(e) => {
-                    const val = e.target.value.trim() === "" ? null : e.target.value;
-                    setLoginTagline((prev) => ({ ...prev, [loginLocale]: val }));
-                    clearOutcome();
-                  }}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-metaDesc`}>{t.metaDescriptionLabel}</Label>
-                <Input
-                  id={`${idBase}-metaDesc`}
-                  value={metaDescription[loginLocale] ?? ""}
-                  maxLength={BRANDING_META_DESCRIPTION_MAX}
-                  placeholder={t.metaDescriptionPlaceholder}
-                  onChange={(e) => {
-                    const val = e.target.value.trim() === "" ? null : e.target.value;
-                    setMetaDescription((prev) => ({ ...prev, [loginLocale]: val }));
-                    clearOutcome();
-                  }}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-footerText`}>{t.footerTextLabel}</Label>
-                <Input
-                  id={`${idBase}-footerText`}
-                  value={footerText[loginLocale] ?? ""}
-                  maxLength={BRANDING_FOOTER_TEXT_MAX}
-                  placeholder={t.footerTextPlaceholder}
-                  onChange={(e) => {
-                    const val = e.target.value.trim() === "" ? null : e.target.value;
-                    setFooterText((prev) => ({ ...prev, [loginLocale]: val }));
-                    clearOutcome();
-                  }}
-                />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.linksCardTitle}</CardTitle>
-              <CardDescription>{t.linksCardHelp}</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-4 md:grid-cols-2">
-              {(
-                [
-                  ["supportEmail", t.supportEmailLabel, "email", "support@example.com"],
-                  ["supportUrl", t.supportUrlLabel, "url", "https://support.example.com"],
-                  ["websiteUrl", t.websiteUrlLabel, "url", "https://example.com"],
-                  ["privacyUrl", t.privacyUrlLabel, "url", "https://example.com/privacy"],
-                  ["termsUrl", t.termsUrlLabel, "url", "https://example.com/terms"],
-                ] as const
-              ).map(([key, label, type, placeholder]) => (
-                <div key={key} className="space-y-1.5">
-                  <Label htmlFor={`${idBase}-${key}`}>{label}</Label>
+          {identity && <TabsContent value="identity" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{t.settingsTitle}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-6">
+                <div className="space-y-1.5">
+                  <Label htmlFor={nameId}>{t.nameLabel}</Label>
                   <Input
-                    id={`${idBase}-${key}`}
-                    type={type}
-                    value={links[key] ?? ""}
-                    maxLength={BRANDING_URL_MAX}
-                    placeholder={placeholder}
-                    aria-invalid={linkProblems[key] ? true : undefined}
-                    onChange={(e) => {
-                      const val = e.target.value.trim() === "" ? null : e.target.value;
-                      setLinks((prev) => ({ ...prev, [key]: val }));
-                      setLinkProblems((prev) => ({ ...prev, [key]: undefined }));
-                      clearOutcome();
-                    }}
+                    id={nameId}
+                    ref={nameInput}
+                    value={name}
+                    maxLength={BRANDING_NAME_MAX}
+                    autoComplete="off"
+                    aria-invalid={problem ? true : undefined}
+                    aria-describedby={describedBy}
+                    onChange={(e) => edit("name", e.target.value)}
                   />
-                  {linkProblems[key] ? <p className="text-caption text-down">{linkProblems[key]}</p> : null}
+                  <div>
+                    <p id={helpId} className="text-caption text-muted">
+                      {t.nameHelp}
+                    </p>
+                    {/* Rendered empty from the start so a live region announcement fires reliably (WCAG 4.1.3). */}
+                    <p id={errorId} role="status" aria-live="polite" className={cn("text-caption text-down", problem && "mt-1.5")}>
+                      {problem ? format(t.nameErrors[problem], { max: BRANDING_NAME_MAX }) : null}
+                    </p>
+                  </div>
+                  {fieldControls("name", t.nameLabel)}
                 </div>
-              ))}
-            </CardContent>
-          </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.loginPreviewTitle}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <BrandingLoginPreview
-                name={trimmed || saved.name}
-                accent={accent}
-                assets={assets}
-                hideNameWithLogo={hideNameWithLogo}
-                loginTagline={loginTagline}
-                footerText={footerText}
-                links={links}
-                locale={loginLocale}
-              />
-            </CardContent>
-          </Card>
-        </TabsContent>
+                <div className="space-y-1.5">
+                  <p id={accentLabelId} className="text-label font-medium text-text-2">
+                    {t.accentLabel}
+                  </p>
+                  <div role="radiogroup" aria-labelledby={accentLabelId} className="flex flex-wrap gap-2">
+                    {BRANDING_ACCENT_KEYS.map((key, i) => {
+                      const checked = key === accent;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="radio"
+                          aria-checked={checked}
+                          tabIndex={checked ? 0 : -1}
+                          ref={(el) => {
+                            swatches.current[i] = el;
+                          }}
+                          onClick={() => choose(key)}
+                          onKeyDown={(e) => {
+                            const next = accentIndexAfterKey(e.key, i, BRANDING_ACCENT_KEYS.length);
+                            if (next === null) return;
+                            e.preventDefault();
+                            choose(BRANDING_ACCENT_KEYS[next]!);
+                            swatches.current[next]?.focus();
+                          }}
+                          className={cn(
+                            "flex items-center gap-2.5 rounded-md border bg-surface px-3 py-2 text-body text-foreground transition-colors hover:bg-hover",
+                            FOCUS_RING,
+                            checked ? "border-foreground" : "border-border-strong",
+                          )}
+                        >
+                          <span aria-hidden className="flex h-5 w-10 shrink-0 overflow-hidden rounded-sm border border-border">
+                            <span data-theme="light" data-accent={key} className="h-full w-1/2 bg-accent" />
+                            <span data-theme="dark" data-accent={key} className="h-full w-1/2 bg-accent" />
+                          </span>
+                          {t.accents[key]}
+                          {checked ? <Check aria-hidden className="size-4 shrink-0" /> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {fieldControls("accent", t.accentLabel)}
+                </div>
 
-        <TabsContent value="email">
-          <BrandingEmailPanel
-            csrfToken={csrfToken}
-            name={trimmed || saved.name}
-            accent={accent}
-            assets={assets}
-            footerText={footerText}
-            links={links}
-            email={email}
-            onEmailChange={(next) => {
-              setEmail(next);
-              clearOutcome();
-            }}
-            hasUnsavedChanges={changed}
-            mailConfigured={mailConfigured}
-            adminEmail={adminEmail}
-          />
-        </TabsContent>
-      </Tabs>
+                <div className="border-t border-border-soft pt-4">
+                  <ToggleSwitch
+                    id={`${idBase}-hideName`}
+                    checked={hideNameWithLogo}
+                    onChange={(next) => edit("hideNameWithLogo", next)}
+                    label={t.hideNameLabel}
+                    description={t.hideNameHelp}
+                  />
+                  {fieldControls("hideNameWithLogo", t.hideNameLabel)}
+                </div>
+              </CardContent>
+            </Card>
+
+            <BrandingAssetsPanel customer={!!editor} accent={accent} assets={assets} onAssetChange={edit} onReading={setReading}
+              fieldControls={fieldControls} />
+            {panelPreview}
+            {!access && loginPreview}
+          </TabsContent>}
+
+          {access && <TabsContent value="login" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle>{t.loginCardTitle}</CardTitle>
+                    <CardDescription>{t.loginCardHelp}</CardDescription>
+                  </div>
+                  <div className="inline-flex rounded-md border border-border bg-surface-2 p-0.5">
+                    {(["it", "en"] as const).map((loc) => (
+                      <Button
+                        key={loc}
+                        type="button"
+                        size="sm"
+                        variant={loginLocale === loc ? "default" : "ghost"}
+                        onClick={() => setLoginLocale(loc)}
+                      >
+                        {loc === "it" ? t.localeIt : t.localeEn}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {([
+                  ["loginTagline", t.loginTaglineLabel, t.loginTaglinePlaceholder, BRANDING_TAGLINE_MAX],
+                  ["metaDescription", t.metaDescriptionLabel, t.metaDescriptionPlaceholder, BRANDING_META_DESCRIPTION_MAX],
+                  ["footerText", t.footerTextLabel, t.footerTextPlaceholder, BRANDING_FOOTER_TEXT_MAX],
+                ] as const).map(([field, label, placeholder, max]) => (
+                  <div key={field} className="space-y-1.5">
+                    <Label htmlFor={`${idBase}-${field}`}>{label}</Label>
+                    <Input
+                      id={`${idBase}-${field}`}
+                      value={panel[field][loginLocale] ?? ""}
+                      maxLength={max}
+                      placeholder={placeholder}
+                      onChange={(e) => edit(`${field}.${loginLocale}`, e.target.value.trim() ? e.target.value : null)}
+                    />
+                    {fieldControls(`${field}.${loginLocale}`, label)}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>{t.linksCardTitle}</CardTitle>
+                <CardDescription>{t.linksCardHelp}</CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-4 md:grid-cols-2">
+                {(
+                  [
+                    ["supportEmail", t.supportEmailLabel, "email", "support@example.com"],
+                    ["supportUrl", t.supportUrlLabel, "url", "https://support.example.com"],
+                    ["websiteUrl", t.websiteUrlLabel, "url", "https://example.com"],
+                    ["privacyUrl", t.privacyUrlLabel, "url", "https://example.com/privacy"],
+                    ["termsUrl", t.termsUrlLabel, "url", "https://example.com/terms"],
+                  ] as const
+                ).map(([key, label, type, placeholder]) => (
+                  <div key={key} className="space-y-1.5">
+                    <Label htmlFor={`${idBase}-${key}`}>{label}</Label>
+                    <Input
+                      id={`${idBase}-${key}`}
+                      type={type}
+                      value={links[key] ?? ""}
+                      maxLength={BRANDING_URL_MAX}
+                      placeholder={placeholder}
+                      aria-invalid={linkProblems[key] ? true : undefined}
+                      onChange={(e) => edit(`links.${key}`, e.target.value.trim() ? e.target.value : null)}
+                    />
+                    {fieldControls(`links.${key}`, label)}
+                    {linkProblems[key] ? <p className="text-caption text-down">{linkProblems[key]}</p> : null}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            {loginPreview}
+            {!identity && panelPreview}
+          </TabsContent>}
+
+          {admin && <TabsContent value="email">
+            <BrandingEmailPanel
+              audience={editor ? "customer" : "server"}
+              csrfToken={csrfToken}
+              endpoint={endpoint}
+              fieldControls={fieldControls}
+              name={messages.name.trim() || saved.name}
+              accent={messages.accent}
+              assets={messages.assets}
+              footerText={messages.footerText}
+              links={messages.links}
+              email={email}
+              onInheritTemplate={editor ? (key) => {
+                for (const path of new Set([...editor.overrides, ...Object.keys(edits)])) {
+                  if (path.startsWith(`email.templates.${key}.`)) edit(path, INHERIT);
+                }
+              } : undefined}
+              onEmailChange={(next) => {
+                setEdits((prev) => ({ ...prev, ...emailEdits(email, next) }));
+                clearOutcome();
+              }}
+              hasUnsavedChanges={changed}
+              mailConfigured={mailConfigured}
+              adminEmail={adminEmail}
+            />
+          </TabsContent>}
+
+          {admin && editor && permissions && <TabsContent value="domain" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{t.delegationTitle}</CardTitle>
+                <CardDescription>{t.delegationHelp}</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {(["identity", "access"] as const).map((section) => (
+                  <ToggleSwitch key={section} id={`${idBase}-delegate-${section}`} checked={permissions[section]}
+                    label={section === "identity" ? t.tabs.identity : t.tabs.login}
+                    onChange={(checked) => {
+                      const next = { ...permissions, [section]: checked };
+                      const original = editor.delegation;
+                      setDelegation(next.access === original.access && next.identity === original.identity ? undefined : next);
+                      clearOutcome();
+                    }} />
+                ))}
+              </CardContent>
+            </Card>
+            <BrandingDomainPanel initial={currentDomain} onChange={setCurrentDomain} endpoint={endpoint} csrfToken={csrfToken} />
+          </TabsContent>}
+        </Tabs>
+      </fieldset>
 
       {error ? (
         <Alert variant="destructive" role="alert">
@@ -541,7 +557,7 @@ export function BrandingForm({
         </Alert>
       ) : null}
 
-      <Button type="submit" disabled={busy || !changed}>
+      <Button type="submit" disabled={busy || reading || !changed}>
         {busy ? t.saving : t.save}
       </Button>
     </form>

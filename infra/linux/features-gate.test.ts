@@ -21,7 +21,9 @@ const M31 = "0031_app_stack_tasks.sql";
 const M37 = "0037_app_stack_backup_schedule.sql";
 const M40 = "0040_app_stack_backup_targets.sql";
 const M42 = "0042_app_stack_primary_address.sql";
-const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec", "app-address-values"];
+const M59 = "0059_customer_branding.sql";
+const M60 = "0060_customer_branding_domains.sql";
+const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec", "app-address-values", "customer-branding", "branding-domains"];
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -54,7 +56,7 @@ exit 0
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       D: d,
-      APPLIED: (opts.applied ?? [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37, M40, M42]).join("\n"),
+      APPLIED: (opts.applied ?? [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37, M40, M42, M59, M60]).join("\n"),
       IN_USE: (opts.inUse ?? []).join(" "),
       FAIL_ON: opts.failOn ?? ""
     }
@@ -67,8 +69,8 @@ describe("panel_features_in_use", () => {
   it("prints the in-use features; the password only in PGPASSWORD and ON_ERROR_STOP set", () => {
     const r = run({ inUse: ALL });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\napp-health-exec\napp-address-values\n");
-    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(15);
+    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\napp-health-exec\napp-address-values\ncustomer-branding\nbranding-domains\n");
+    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(17);
     for (const c of r.calls.split("\n").filter(Boolean)) {
       expect(c).toMatch(/^-X -qtA -v ON_ERROR_STOP=1 -h 127\.0\.0\.1 -U hosting_panel -d hosting_panel -c /);
     }
@@ -93,6 +95,11 @@ describe("panel_features_in_use", () => {
     expect(run({ inUse: ["app-backup-targets"] }).out).toBe("app-backup-targets\n");
     expect(run({ inUse: ["app-health-exec"] }).out).toBe("app-health-exec\n");
     expect(run({ inUse: ["app-address-values"] }).out).toBe("app-address-values\n");
+    expect(run({ applied: [M59], inUse: ALL }).out).toBe("customer-branding\n");
+    expect(run({ failOn: "public.customer_branding where" }).code).not.toBe(0);
+    expect(run({ applied: [M60], inUse: ALL }).out).toBe("branding-domains\n");
+    expect(run({ applied: [M42] }).calls).not.toContain("public.customer_branding_domains");
+    expect(run({ failOn: "public.customer_branding_domains" }).code).not.toBe(0);
     expect(run({ inUse: [] }).out).toBe("");
   });
 
@@ -285,7 +292,7 @@ describe("panel_features_in_use", () => {
 // The query that panel_features_in_use sends for 'backup-targets', run on the real schema: the PATH stub above only
 // answers by feature name, so it cannot tell which rows make the destination count. PGlite belongs to
 // packages/database, which is the only place that resolves it.
-describe("the backup-targets predicate on the real schema (#223)", () => {
+describe("backup and customer branding predicates on the real schema", () => {
   interface Pg {
     exec(sql: string): Promise<unknown>;
     query(sql: string): Promise<{ rows: object[] }>;
@@ -339,6 +346,27 @@ describe("the backup-targets predicate on the real schema (#223)", () => {
     }
   };
   afterEach(reset);
+
+  it("blocks downgrades for independent customer settings and names awaiting withdrawal", async () => {
+    const calls = run({ applied: [M59, M60] }).calls;
+    const predicate = (name: string) => calls.split("\n").find((line) => line.includes(`'${name}'`))!.split(" -c ")[1]!;
+    const branding = predicate("customer-branding");
+    const domains = predicate("branding-domains");
+    await pg.exec("INSERT INTO customer_branding (organization_id, revision) VALUES ('org_a', 1)");
+    expect(await holds(branding)).toBe(false);
+    for (const setting of ["identity_delegated = true", "access_delegated = true", `published = '{"name":"Alpha"}'`, `approved = '{"name":"Approved"}'`, `owner_fields = '["name"]'`]) {
+      await pg.exec(`BEGIN; UPDATE customer_branding SET ${setting}`);
+      expect(await holds(branding), setting).toBe(true);
+      await pg.exec("ROLLBACK");
+    }
+    expect(await holds(domains)).toBe(false);
+    await pg.exec("INSERT INTO customer_branding_domains (organization_id, hostname, txt_value) VALUES ('org_a', 'portal.test', 'proof')");
+    expect(await holds(domains)).toBe(true);
+    await pg.exec("DELETE FROM customer_branding_domains; INSERT INTO retiring_branding_domains VALUES ('portal.test')");
+    expect(await holds(domains)).toBe(true);
+    await pg.exec("DELETE FROM retiring_branding_domains");
+    expect(await holds(domains)).toBe(false);
+  });
 
   it("asks nothing of a panel that has no destination but the legacy one", async () => {
     expect(await holds()).toBe(false);
@@ -496,7 +524,7 @@ describe("release_features", () => {
   };
   it("reads the features line build-release.mjs writes", () => {
     const json = JSON.stringify({ version: "1.0.0", node: "26.13.1", features: RELEASE_FEATURES.join(" ") }, null, 2);
-    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets app-health-exec app-address-values");
+    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets app-health-exec app-address-values customer-branding branding-domains");
   });
   it("is empty when the key is absent or empty", () => {
     expect(parse(`${JSON.stringify({ version: "1.0.0" }, null, 2)}\n`)).toBe("");

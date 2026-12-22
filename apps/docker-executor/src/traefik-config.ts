@@ -40,6 +40,7 @@ export const INGRESS_READ_TIMEOUT_SECONDS = 300 as const;
 export const DEFAULT_INGRESS_ROOT_DIR = "/var/lib/hosting-panel/ingress" as const;
 export const DEFAULT_INGRESS_HTTP_PORT = 80 as const;
 export const DEFAULT_INGRESS_HTTPS_PORT = 443 as const;
+const BRANDING_DYNAMIC_FILE = "hp-panel-branding.yml";
 export const PANEL_DYNAMIC_FILE_NAME = "hp-panel.yml" as const;
 export const MANUAL_CERTS_DIR_NAME = "manual-certs" as const;
 export const MANUAL_CERTIFICATES_FILE_NAME = "hp-manual-certificates.yml" as const;
@@ -383,11 +384,14 @@ export function buildPanelDynamicYaml(panel: PanelIngressConfig, requestCertific
     "        scheme: https",
     "        permanent: true",
     "  services:",
-    "    hp-panel:",
-    "      loadBalancer:",
-    "        passHostHeader: true",
-    "        servers:",
-    `          - url: "http://host.docker.internal:${String(panel.upstreamPort)}"`,
+    // A rollback rewrites this file without the dedicated service, so stale routers cannot enter the global panel.
+    ...["hp-panel", "hp-panel-branding"].flatMap((name) => [
+      `    ${name}:`,
+      "      loadBalancer:",
+      "        passHostHeader: true",
+      "        servers:",
+      `          - url: "http://host.docker.internal:${String(panel.upstreamPort)}"`,
+    ]),
     "    hp-panel-api:",
     "      loadBalancer:",
     "        passHostHeader: true",
@@ -1402,6 +1406,40 @@ export class TraefikIngressFileManager {
     });
   }
 
+  /** Unverified TLS routers can order a certificate but cannot forward any traffic. */
+  public writeBrandingRoutes(hostnames: string[], served: ReadonlySet<string>): Promise<void> {
+    return this.inSiteFileLine(async () => {
+      const file = path.join(this.dynamicDirPath, BRANDING_DYNAMIC_FILE);
+      if (!hostnames.length) {
+        if (await this.removeDynamicFile(file)) await fsyncPath(this.dynamicDirPath);
+        return;
+      }
+      const lines = [EDGE_HOSTS_COMMENT_PREFIX + JSON.stringify(hostnames), "http:", "  routers:"];
+      for (const host of hostnames) {
+        if (normalizeSiteDomain(host) !== host || this.routeOptions.reservedHosts.includes(host)) hostPolicyDenied("hostname");
+        const ready = served.has(host);
+        // Retry failed orders hourly without reloading Traefik on every check.
+        const id = ready ? "hp-branding-https-" + host : "hp-branding-pending-" + String(Math.floor(Date.now() / 3600_000)) + "-" + host;
+        lines.push(
+          "    " + id + ":",
+          '      entryPoints: ["websecure"]',
+          '      rule: "Host(`' + host + '`)"',
+          '      service: "' + (ready ? "hp-panel-branding" : "noop@internal") + '"',
+          "      tls:",
+          "        certResolver: le",
+        );
+        if (ready) lines.push(
+          "    hp-branding-http-" + host + ":",
+          '      entryPoints: ["web"]',
+          '      rule: "Host(`' + host + '`)"',
+          '      service: "hp-panel-branding"',
+          '      middlewares: ["hp-panel-https-redirect"]',
+        );
+      }
+      await writeFileIfChanged(file, lines.join("\n") + "\n", 0o644);
+    });
+  }
+
   /** The panel host and every host of the persisted site routes, read under the file line. */
   public listRoutedHostnames(): Promise<string[]> {
     return this.inSiteFileLine(async () => {
@@ -1424,9 +1462,8 @@ export class TraefikIngressFileManager {
         }
       }
       for (const name of names) {
-        const edgeMatch = EDGE_DYNAMIC_FILE_PATTERN.exec(name);
-        if (!edgeMatch?.[1]) continue;
-        const content = await readFile(this.getEdgeDynamicFilePath(edgeMatch[1]), "utf8").catch(() => "");
+        if (name !== BRANDING_DYNAMIC_FILE && !EDGE_DYNAMIC_FILE_PATTERN.test(name)) continue;
+        const content = await readFile(path.join(this.dynamicDirPath, name), "utf8").catch(() => "");
         for (const hostname of parsePersistedEdgeHostnamesFromYaml(content)) {
           hostnames.add(hostname);
         }

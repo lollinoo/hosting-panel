@@ -64,6 +64,7 @@ const IT: Words = {
     certificate_expiring: "Certificato in scadenza e non ancora rinnovato",
     certificate_not_issued: "Certificato non emesso",
     panel_certificate_expiring: "Certificato dell'indirizzo del pannello in scadenza",
+    branding_domain_unavailable: "Dominio personalizzato del pannello non disponibile",
     manual_certificate_expiring: "Certificato importato in scadenza",
     backup_failed: "Backup non riuscito",
     panel_backup_failed: "Backup del pannello non riuscito",
@@ -129,6 +130,7 @@ const EN: Words = {
     certificate_expiring: "Certificate about to expire and not renewed yet",
     certificate_not_issued: "Certificate not issued",
     panel_certificate_expiring: "Certificate of the panel's address about to expire",
+    branding_domain_unavailable: "Custom panel domain unavailable",
     manual_certificate_expiring: "Imported certificate about to expire",
     backup_failed: "Backup failed",
     panel_backup_failed: "Backup of the panel failed",
@@ -197,6 +199,7 @@ function about(w: Words, e: NotificationEvent): string | null {
     case "certificate_not_issued":
       return e.host !== null && e.site !== null ? `${e.host}, ${fill(w.siteOf, { site: e.site })}` : (e.host ?? e.site);
     case "panel_certificate_expiring":
+    case "branding_domain_unavailable":
       return e.host;
     case "app_certificate_expiring":
     case "app_certificate_not_issued":

@@ -1,4 +1,6 @@
 import { generateCsrfToken, type SessionData } from "@/lib/session";
+import { availableOrganizations } from "@/lib/organization";
+import { panelHostHeaders } from "@/lib/server-address";
 import { setSessionCookie } from "@/lib/server-session";
 import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
 import { bffUpstreamResponse, readBoundedJsonBody } from "@/lib/bff-proxy";
@@ -16,8 +18,10 @@ export async function POST(req: Request) {
 
   // Forward only the credential fields; the API validates them.
   const { email, password, totpCode } = body;
+  const headers = panelHostHeaders(req.headers);
   const loginRes = await fetchUpstream<{ data: LoginResultDto }>("v1/auth/login", {
     method: "POST",
+    headers,
     body: { email, password, totpCode },
   });
 
@@ -34,7 +38,7 @@ export async function POST(req: Request) {
   }
 
   const accessToken = result.accessToken;
-  const meRes = await fetchUpstream<{ data: MeDto }>("v1/me", { accessToken });
+  const meRes = await fetchUpstream<{ data: MeDto }>("v1/me", { accessToken, headers });
   if (!meRes.ok || !meRes.data?.data) {
     return bffErrorResponse("UNAUTHENTICATED", "Impossibile recuperare il profilo utente", 401);
   }
@@ -42,11 +46,19 @@ export async function POST(req: Request) {
   const me = meRes.data.data;
   const isServerAdmin = me.user.isServerAdmin;
 
+  const organizations = isServerAdmin ? [] : availableOrganizations(me);
+  const selected = organizations.length === 1 ? organizations[0] : undefined;
+  if (result.panelOrganizationId && selected?.organizationId !== result.panelOrganizationId) {
+    return bffErrorResponse("UNAUTHENTICATED", "Access denied.", 401);
+  }
   const sessionData: SessionData = {
     accessToken,
     csrfToken: generateCsrfToken(),
     activeConsole: isServerAdmin ? "admin" : "customer",
-    activeOrgSlug: isServerAdmin ? null : (me.memberships[0]?.organizationSlug ?? null),
+    panelHost: headers["x-hp-panel-host"],
+    dedicated: !!result.panelOrganizationId,
+    activeOrgId: selected?.organizationId ?? null,
+    activeOrgSlug: selected?.organizationSlug ?? null,
     user: {
       id: me.user.id,
       email: me.user.email,

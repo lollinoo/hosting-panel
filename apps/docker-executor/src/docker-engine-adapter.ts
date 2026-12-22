@@ -4,6 +4,9 @@ import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, unlink 
 import http from "node:http";
 import path from "node:path";
 import {
+  BrandingRoutesIpcRequestSchema,
+  type BrandingCertificates,
+  type BrandingRoutesIpcRequest,
   DEFAULT_PHPMYADMIN_PORT,
   DEFAULT_PHP_VERSION,
   DEFAULT_SFTP_PORT,
@@ -173,7 +176,7 @@ import {
   buildMailRelaySaslLine,
 } from "./mail-relay.js";
 import { AcmeStoreError, evictAcmeEntries, parseAcmeFailures, readAcmeCertificates, readAcmeStoreEntries } from "./acme-status.js";
-import { probeServedFingerprint, waitForServed, type ServedExpectation } from "./manual-tls-probe.js";
+import { probeTrustedSerial, probeServedFingerprint, waitForServed, type ServedExpectation } from "./manual-tls-probe.js";
 import { ManualTlsStore, ManualTlsStoreError, normaliseEntries, type ManualTlsEntry } from "./manual-tls-store.js";
 import {
   DEFAULT_ACME_DNS_SECRET_DIR,
@@ -1452,6 +1455,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
    */
   private readonly panelApplyPull = new AsyncLocalStorage<{ readonly image: string; readonly deadlineMs: number }>();
   private readonly manualTlsStore: ManualTlsStore;
+  private brandingRoutesQueue: Promise<unknown> = Promise.resolve();
   /** Manual publishes run strictly one after the other (the cold path stops the proxy). */
   private manualTlsQueue: Promise<unknown> = Promise.resolve();
   private manualTlsRecovered = false;
@@ -3708,6 +3712,40 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   /** See TraefikIngressFileManager.gatePanelCertificate. */
   public async gatePanelCertificate(lookup: PanelDnsLookup): Promise<boolean> {
     return this.panel ? this.ingressManager.gatePanelCertificate(this.panel, lookup) : false;
+  }
+
+  /** A timed-out IPC call may still be probing TLS when its replacement arrives. */
+  public syncBrandingRoutes(req: BrandingRoutesIpcRequest): Promise<BrandingCertificates> {
+    const run = this.brandingRoutesQueue.then(() => this.syncBrandingRoutesNow(req));
+    this.brandingRoutesQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async syncBrandingRoutesNow(req: BrandingRoutesIpcRequest): Promise<BrandingCertificates> {
+    const { hostnames, target } = BrandingRoutesIpcRequestSchema.parse(req);
+    const panel = this.panel;
+    if (!hostnames.length || !panel?.acmeEmail || panel.acmeStaging || panel.acmeCaServer || target !== panel.ipv4) {
+      await this.ingressManager.writeBrandingRoutes([], new Set());
+      return [];
+    }
+    const names = new Set(hostnames);
+    names.delete(panel.hostname.trim().toLowerCase());
+    // le and le-dns may both cover the name. Use the actual SNI leaf, even when it expires first.
+    const store = await readAcmeStoreEntries(this.acmeStorePath());
+    const eligible = store.entries.filter((c) => Date.parse(c.notAfter) > Date.now());
+    const served: BrandingCertificates = [];
+    if (eligible.length) {
+      const endpoint = await this.manualTlsProbeEndpoint();
+      await Promise.all([...names].map(async (hostname) => {
+        const candidates = eligible.filter((c) => c.names.some((name) => traefikNameMatches(hostname, name)));
+        if (!candidates.length) return;
+        const serial = await probeTrustedSerial(endpoint, hostname);
+        const cert = candidates.find((c) => c.serialNumber === serial);
+        if (cert) served.push({ hostname, expiresAt: cert.notAfter });
+      }));
+    }
+    await this.ingressManager.writeBrandingRoutes([...names].sort(), new Set(served.map((cert) => cert.hostname)));
+    return served;
   }
 
   public async getCertificateStatus(req: { failuresSince: string }): Promise<CertificateStatusReport> {

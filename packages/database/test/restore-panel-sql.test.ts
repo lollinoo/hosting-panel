@@ -22,6 +22,8 @@ const SEED = `
   INSERT INTO hosts (id, platform_installation_id, name, hostname, ipv4_address, total_cpu_milli, total_memory_bytes, total_storage_bytes)
     VALUES ('h','pi','h','h.example','192.0.2.1',1000,'1','1');
   INSERT INTO organizations (id, platform_installation_id, name, slug) VALUES ('o','pi','o','o');
+  INSERT INTO customer_branding_domains (organization_id, hostname, txt_value, status, checked_at, expires_at)
+    VALUES ('o','login.example','proof','active',now(),now()+interval '20 days');
   INSERT INTO host_allocations (id, host_id, organization_id) VALUES ('a','h','o');
   INSERT INTO sites (id, organization_id, host_allocation_id, name, slug) VALUES ('s1','o','a','s1','s1');
 
@@ -233,6 +235,12 @@ describe.each([
   });
 
   const byId = (t: string, id: string) => first.find((r) => r.t === t && r.id === id);
+
+  it("requires a fresh domain check on the restored panel", async () => {
+    expect(await rows(pg, "SELECT hostname, status, checked_at, expires_at FROM customer_branding_domains")).toEqual([
+      { hostname: "login.example", status: "pending", checked_at: null, expires_at: null },
+    ]);
+  });
 
   it("resolves the copies of the open panel backup before the operations close (D7.1)", () => {
     expect(byId("pc", "pc_one")).toMatchObject({ status: "succeeded", problem: null });

@@ -1,27 +1,23 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Image as ImageIcon, Trash2, Upload } from "lucide-react";
 import {
   BRANDING_ASSET_SLOTS,
   BRANDING_SLOT_PROPERTY,
   brandingAssetMaxBytes,
-  brandingAssetUrl,
   validateBrandingAssetBytes,
-  type AdminBrandingDto,
   type BrandingAccent,
   type BrandingAssetProblem,
   type BrandingAssetSlot,
-  type BrandingAssetsMap,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { errorMessage, format } from "@/i18n";
+import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
-import { refusalCode } from "@/lib/csrf-stale";
+import { previewAssetUrl, type LocalAsset, type PreviewAssets } from "@/components/shared/brand-mark";
 
 const ACCEPT_BY_SLOT: Readonly<Record<BrandingAssetSlot, string>> = {
   logo_light: "image/png,image/webp,image/jpeg",
@@ -44,29 +40,28 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/**
- * Uploads and removes validated raster logos (`logo_light`, `logo_dark`) and `favicon`.
- * Validates magic bytes and dimensions client-side before sending base64 JSON to the BFF.
- */
+/** Validate locally and stage files until the whole form is published. */
 export function BrandingAssetsPanel({
-  csrfToken,
   accent,
   assets,
-  onAssetsChange,
+  onAssetChange,
+  onReading,
+  fieldControls,
+  customer,
 }: {
-  csrfToken: string;
   accent: BrandingAccent;
-  assets: BrandingAssetsMap;
-  onAssetsChange: (next: BrandingAssetsMap) => void;
+  assets: PreviewAssets;
+  onAssetChange: (path: string, value: LocalAsset | null) => void;
+  onReading: (reading: boolean) => void;
+  customer: boolean;
+  fieldControls: (path: string, label: string) => React.ReactNode;
 }) {
   const m = useMessages();
   const t = m.admin.branding;
-  const router = useRouter();
   const fileInputs = useRef<Partial<Record<BrandingAssetSlot, HTMLInputElement | null>>>({});
 
   const [busySlot, setBusySlot] = useState<BrandingAssetSlot | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   function problemText(slot: BrandingAssetSlot, problem: BrandingAssetProblem): string {
     const template = t.assetErrors[problem];
@@ -79,69 +74,21 @@ export function BrandingAssetsPanel({
   async function handleFile(slot: BrandingAssetSlot, file: File | undefined) {
     if (!file || busySlot !== null) return;
     setError(null);
-    setNotice(null);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const check = validateBrandingAssetBytes(slot, bytes);
-    if (!check.ok) {
-      setError(problemText(slot, check.problem));
-      return;
-    }
-
     setBusySlot(slot);
+    onReading(true);
     try {
-      const res = await fetch(`/api/admin/branding/assets/${slot}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify({ dataBase64: bytesToBase64(bytes) }),
-      });
-      const json = (await res.json().catch(() => null)) as
-        | { data?: AdminBrandingDto; error?: { code?: string; details?: Array<{ reason?: string }> } }
-        | null;
-      if (res.ok && json?.data) {
-        onAssetsChange(json.data.assets);
-        setNotice(t.assetUploaded);
-        router.refresh();
-        return;
-      }
-      const reason = json?.error?.details?.[0]?.reason as BrandingAssetProblem | undefined;
-      if (reason && reason in t.assetErrors) {
-        setError(problemText(slot, reason));
-      } else {
-        setError(errorMessage(m, refusalCode(json?.error?.code, reason)));
-      }
+      if (file.size > brandingAssetMaxBytes(slot)) return setError(problemText(slot, "file_too_large"));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const check = validateBrandingAssetBytes(slot, bytes);
+      if (!check.ok) return setError(problemText(slot, check.problem));
+      onAssetChange(`assets.${BRANDING_SLOT_PROPERTY[slot]}`, { ...check, dataBase64: bytesToBase64(bytes) });
     } catch {
-      setError(m.errors.generic);
+      setError(t.assetErrors.invalid_image);
     } finally {
       setBusySlot(null);
+      onReading(false);
       const input = fileInputs.current[slot];
       if (input) input.value = "";
-    }
-  }
-
-  async function handleDelete(slot: BrandingAssetSlot) {
-    if (busySlot !== null) return;
-    setError(null);
-    setNotice(null);
-    setBusySlot(slot);
-    try {
-      const res = await fetch(`/api/admin/branding/assets/${slot}`, {
-        method: "DELETE",
-        headers: { "X-CSRF-Token": csrfToken },
-      });
-      const json = (await res.json().catch(() => null)) as
-        | { data?: AdminBrandingDto; error?: { code?: string; details?: Array<{ reason?: string }> } }
-        | null;
-      if (res.ok && json?.data) {
-        onAssetsChange(json.data.assets);
-        setNotice(t.assetRemoved);
-        router.refresh();
-        return;
-      }
-      setError(errorMessage(m, refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason)));
-    } catch {
-      setError(m.errors.generic);
-    } finally {
-      setBusySlot(null);
     }
   }
 
@@ -155,7 +102,8 @@ export function BrandingAssetsPanel({
         <div className="grid gap-4 md:grid-cols-3">
           {BRANDING_ASSET_SLOTS.map((slot) => {
             const meta = assets[BRANDING_SLOT_PROPERTY[slot]];
-            const url = brandingAssetUrl(meta);
+            const url = previewAssetUrl(meta);
+            const path = `assets.${BRANDING_SLOT_PROPERTY[slot]}`;
             const slotCopy = t.assetSlots[slot];
             const isBusy = busySlot === slot;
             const boxTheme = slot === "logo_dark" ? "dark" : "light";
@@ -195,6 +143,7 @@ export function BrandingAssetsPanel({
                   ) : null}
                 </div>
 
+                {fieldControls(path, slotCopy.title)}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <input
                     ref={(el) => {
@@ -225,10 +174,10 @@ export function BrandingAssetsPanel({
                       variant="ghost"
                       size="sm"
                       disabled={busySlot !== null}
-                      onClick={() => void handleDelete(slot)}
+                      onClick={() => onAssetChange(path, null)}
                     >
                       <Trash2 aria-hidden className="size-3.5" />
-                      {t.assetRemove}
+                      {customer ? t.hide : t.assetRemove}
                     </Button>
                   ) : null}
                 </div>
@@ -240,11 +189,6 @@ export function BrandingAssetsPanel({
         {error ? (
           <Alert variant="destructive" role="alert">
             <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        {notice ? (
-          <Alert variant="ok" role="status">
-            <AlertDescription>{notice}</AlertDescription>
           </Alert>
         ) : null}
       </CardContent>

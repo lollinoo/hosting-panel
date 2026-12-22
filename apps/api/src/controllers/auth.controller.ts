@@ -14,6 +14,7 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { ImpersonationService } from "../auth/impersonation.service.js";
+import { panelHostOrganization } from "../auth/panel-host.js";
 import { LoginService } from "../auth/login.service.js";
 import { OidcService } from "../auth/oidc.service.js";
 import { ControlPlaneError, extractClientIp } from "../common/control-plane.error.js";
@@ -99,7 +100,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   public async login(@Req() req: FastifyRequest, @Body() rawBody: unknown): Promise<{ data: LoginResultDto }> {
     const input = LoginInputSchema.parse(rawBody ?? {});
-    return { data: await this.loginService.login(input, extractClientIp(req)) };
+    const hostname = req.headers["x-hp-panel-host"];
+    const organizationId = await panelHostOrganization(this.dbClient.db, hostname);
+    const domain = organizationId && typeof hostname === "string" ? { organizationId, hostname: hostname.toLowerCase() } : undefined;
+    return { data: await this.loginService.login(input, extractClientIp(req), domain) };
   }
 
   @Get("v1/dev/auth/personas")

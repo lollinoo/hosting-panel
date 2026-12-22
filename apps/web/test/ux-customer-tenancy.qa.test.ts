@@ -63,10 +63,12 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
   };
 });
 
+import { CompanyTabs } from "@/components/customer/company-tabs";
+import { els } from "./hook-runtime";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
 import { CustomerLayout } from "@/app/(customer)/sites/customer-layout";
-import { viewOrgName } from "@/app/(customer)/sites/data";
+import { getCustomerContext } from "@/app/(customer)/sites/data";
 import AppsPage from "@/app/(customer)/apps/page";
 import NewAppPage from "@/app/(customer)/apps/new/page";
 import NewSitePage from "@/app/(customer)/sites/new/page";
@@ -91,6 +93,7 @@ const ON = { applicationStacksAvailable: true, applicationTemplatesAvailable: tr
 const sessionOf = (over: { isServerAdmin?: boolean; activeConsole?: "customer" | "admin" } = {}) => ({
   accessToken: "tok",
   csrfToken: "csrf",
+  activeOrgId: ORG_A,
   activeConsole: over.activeConsole ?? "customer",
   user: { id: "u1", name: "Someone", email: "someone@example.test", mustChangePassword: false, isServerAdmin: over.isServerAdmin ?? false },
 });
@@ -100,7 +103,7 @@ const meOf = (over: Record<string, unknown> = {}) =>
     user: { id: "u1", email: "someone@example.test", name: "Someone", locale: "en", totpEnabled: false, mustChangePassword: false, isServerAdmin: false },
     globalRoles: [],
     hostingAdminOrgIds: [],
-    memberships: [{ organizationId: ORG_A }, { organizationId: ORG_B }],
+    memberships: [{ organizationId: ORG_B, organizationStatus: "active" }, { organizationId: ORG_A, organizationStatus: "active" }],
     platformCapabilities: ON,
     ...over,
   }) as unknown as MeDto;
@@ -237,8 +240,8 @@ const pagesWithHostileProps: Page[] = [
   ["NewSitePage", () => (NewSitePage as (p: unknown) => Promise<unknown>)(hostileProps)],
 ];
 
-describe("the organisation is the first membership, whatever the address, the query or the props say", () => {
-  it.each(pagesWithHostileProps)("%s reads only organisation A (memberships[0]), never B", async (_name, page) => {
+describe("the organisation is the session choice, whatever the address, the query or the props say", () => {
+  it.each(pagesWithHostileProps)("%s reads only selected organisation A, never B", async (_name, page) => {
     await page();
     const reads = nonMe();
     expect(reads.length).toBeGreaterThan(0);
@@ -253,10 +256,10 @@ describe("the organisation is the first membership, whatever the address, the qu
     expect(paths()).toEqual(expect.arrayContaining([STACKS, CATALOG, ADDRESSES, TYPES]));
   });
 
-  it("a customer whose /v1/me carries a support visit for another organisation still reads memberships[0], shows no banner and names its own customer in the switcher", async () => {
+  it("a customer whose /v1/me carries a support visit for another organisation still reads the selected organization, shows no banner and names its own customer in the switcher", async () => {
     customerSetup(
       meOf({
-        memberships: [{ organizationId: ORG_A, organizationName: "Own Customer" }, { organizationId: ORG_B }],
+        memberships: [{ organizationId: ORG_A, organizationStatus: "active", organizationName: "Own Customer" }, { organizationId: ORG_B }],
         supportAccess: { ...visit, organizationId: "org_visit", organizationName: "Visited Customer" },
       }),
     );
@@ -301,27 +304,51 @@ describe("the organisation is the first membership, whatever the address, the qu
   });
 });
 
-describe("viewOrgName names the customer the view is of, as viewOrgId picks its organisation", () => {
+describe("the customer context selects the authorized organization and its name together", () => {
   const named = (over: Record<string, unknown>) =>
     meOf({
-      memberships: [{ organizationId: ORG_A, organizationName: "Example Furniture" }],
+      memberships: [{ organizationId: ORG_A, organizationStatus: "active", organizationName: "Example Furniture" }],
       ...over,
     });
 
-  it("a customer: memberships[0], whatever a stray visit says", () => {
-    const me = named({ supportAccess: { ...visit, organizationName: "Visited Co" } });
-    expect(viewOrgName(me, false)).toBe("Example Furniture");
-    expect(viewOrgName(named({}), false)).toBe("Example Furniture");
-    expect(viewOrgName(meOf({ memberships: [] }), false)).toBeNull();
+  it("uses the chosen membership even when the response order changes", async () => {
+    customerSetup(named({ supportAccess: { ...visit, organizationName: "Visited Co" } }));
+    expect(await getCustomerContext()).toMatchObject({ orgId: ORG_A, orgName: "Example Furniture", support: null });
+    session.current = { ...sessionOf(), activeOrgId: ORG_B };
+    upstream(meOf());
+    expect(await getCustomerContext()).toMatchObject({ orgId: ORG_B, canSwitch: true });
   });
 
-  it("an administrator in a visit: the visited customer, not an own membership", () => {
-    const me = named({ memberships: [{ organizationId: ORG_B, organizationName: "Own Co" }], supportAccess: { ...visit, organizationName: "Visited Co" } });
-    expect(viewOrgName(me, true)).toBe("Visited Co");
+  it.each([null, "org_removed"])("requires a fresh choice for %s before reading customer data", async (activeOrgId) => {
+    session.current = { ...sessionOf(), activeOrgId };
+    await expect(AppsPage()).rejects.toThrow("REDIRECT /organizations");
+    expect(nonMe()).toEqual([]);
   });
 
-  it("an administrator with no visit: no name", () => {
-    expect(viewOrgName(named({ memberships: [{ organizationId: ORG_B, organizationName: "Own Co" }] }), true)).toBeNull();
+  it("does not silently switch to a sole remaining membership after revocation", async () => {
+    session.current = { ...sessionOf(), activeOrgId: ORG_B };
+    upstream(named({}));
+    await expect(AppsPage()).rejects.toThrow("REDIRECT /organizations");
+    expect(nonMe()).toEqual([]);
+  });
+
+  it("allows reading suspended companies in the customer console and during impersonation", async () => {
+    upstream(meOf({ memberships: [{ organizationId: ORG_A, organizationStatus: "suspended", organizationName: "Acme" }] }));
+    const followsTabs = async () => els(await CustomerLayout({ children: null })).some((element) => element.type === CompanyTabs);
+    expect(await followsTabs()).toBe(true);
+    session.current = { ...sessionOf(), impersonation: { id: "visit", organizationId: ORG_A } };
+    expect(await getCustomerContext()).toMatchObject({ orgId: ORG_A, orgName: "Acme", canSwitch: false });
+    expect(await followsTabs()).toBe(false);
+    expect(paths()).toContain(SITES);
+    visitSetup("admin");
+    expect(await followsTabs()).toBe(false);
+  });
+
+  it("keeps an administrator in the visited organization", async () => {
+    visitSetup("admin");
+    expect(await getCustomerContext()).toMatchObject({ orgId: ORG_A, orgName: "Customer A", canSwitch: false });
+    upstream(meOf({ memberships: [{ organizationId: ORG_B, organizationName: "Own Co" }] }));
+    await expect(getCustomerContext()).rejects.toThrow("REDIRECT /admin/sites?support=ended");
   });
 
   it("the customer context carries it: the switcher and the footer of the layout name the visited customer in a visit, the own one otherwise", async () => {

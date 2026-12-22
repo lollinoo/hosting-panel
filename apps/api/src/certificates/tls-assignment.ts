@@ -11,6 +11,8 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  customerBrandingDomains,
+  retiringBrandingDomains,
   domains,
   enqueueOperationTransactional,
   eq,
@@ -217,6 +219,8 @@ export async function checkAssignment(tx: DatabaseExecutor, input: AssignmentInp
 
   // Cross-tenant (D7): no name of an assigned version may match a panel host of another organization or the panel.
   const panelHosts = await tx.select({ hostname: hosts.hostname }).from(hosts);
+  panelHosts.push(...await tx.select({ hostname: customerBrandingDomains.hostname }).from(customerBrandingDomains));
+  panelHosts.push(...await tx.select().from(retiringBrandingDomains));
   // Application web addresses (ADR-0035): ACME-only, never assignable, but no manual certificate may cover them.
   const stackHosts = await listAppStackHostnames(tx);
   const assignedVersions = [...new Set(changed.flatMap((c) => (c.versionId === null ? [] : [c.versionId])))];

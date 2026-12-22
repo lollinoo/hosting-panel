@@ -23,3 +23,8 @@ export async function getServerAddress(): Promise<string | null> {
   const h = await headers();
   return serverAddress(h.get("x-forwarded-host"), h.get("host"));
 }
+
+/** Ingress preserves Host. Never relay browser-provided forwarding headers to the API. */
+export function panelHostHeaders(requestHeaders: Headers) {
+  return { "x-hp-panel-host": serverAddress(null, requestHeaders.get("host"))?.toLowerCase() ?? "!" };
+}

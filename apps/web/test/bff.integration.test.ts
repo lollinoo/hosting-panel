@@ -1751,7 +1751,7 @@ describe("Next.js 16 Encrypted JWE BFF Security Boundary & 3-Console Integration
     expect(badSegment.status).toBe(400);
   });
 
-  it("15. locale PATCH re-issues cookie with new locale", async () => {
+  it("15. locale PATCH updates the account without restoring a stale company or CSRF token", async () => {
     const cookiePair = extractCookiePair(await loginAs("owner@acme.it"));
     const sessionRes = await getSession(
       new Request("http://localhost:3000/api/session", {
@@ -1774,9 +1774,8 @@ describe("Next.js 16 Encrypted JWE BFF Security Boundary & 3-Console Integration
       })
     );
     expect(res.status).toBe(204);
-    const updated = await decryptSession(extractRawCookieValue(res));
-    expect(updated?.user.locale).toBe("en");
-    expect(updated?.accessToken).toBe("mock-customer-token-jwt-secret-val");
+    expect(upstreamRequests.at(-1)).toEqual({ method: "PATCH", path: "/v1/me/locale" });
+    expect(res.headers.has("set-cookie")).toBe(false);
   });
 
   it("16. forwardToUpstream and forwardIdempotent reject 2 MiB bodies with 413 without hitting upstream while normal bodies pass", async () => {

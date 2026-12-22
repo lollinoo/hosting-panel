@@ -23,6 +23,7 @@ vi.mock("@/lib/upstream", async () => ({
   ...(await vi.importActual<object>("@/lib/upstream")),
   fetchUpstream: (...args: unknown[]) => fetchUpstream(...args),
 }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf", user: { id: "usr_admin" } }),
 }));

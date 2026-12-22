@@ -757,7 +757,7 @@ describe("an administrator who is also a member, on /account", () => {
     user: { id: "u1", email: "maria@example.com", name: "Maria Rossi", locale: "en", totpEnabled: true, mustChangePassword: false, isServerAdmin: true },
     globalRoles: [],
     hostingAdminOrgIds: [],
-    memberships: [{ organizationId: "org_a1", organizationName: "Own Co", role: "owner" }],
+    memberships: [{ organizationId: "org_a1", organizationStatus: "active", organizationName: "Own Co", role: "owner" }],
     platformCapabilities: {},
   };
   const answer = (body: unknown) =>

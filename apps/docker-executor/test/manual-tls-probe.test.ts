@@ -2,7 +2,7 @@ import { X509Certificate } from "node:crypto";
 import net from "node:net";
 import { createServer, createSecureContext, type Server } from "node:tls";
 import { afterEach, describe, expect, it } from "vitest";
-import { probeServedFingerprint, waitForServed } from "../src/manual-tls-probe.js";
+import { probeServedFingerprint, probeTrustedSerial, waitForServed } from "../src/manual-tls-probe.js";
 
 // Throwaway self-signed P-256 certificates (CN probe-a.test / probe-b.test, 100 years).
 const CERT_A = "-----BEGIN CERTIFICATE-----\nMIIBhTCCASugAwIBAgIUF/P8rwauVbpoXj3zXyibutuptcMwCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMcHJvYmUtYS50ZXN0MCAXDTI2MTEyMTAxMzgwMloYDzIxMjYx\nMDI4MDEzODAyWjAXMRUwEwYDVQQDDAxwcm9iZS1hLnRlc3QwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAATsS7z3pIAzpz7TnfVVJZAw5AWakyt9Tt3syDYcOVqlGlVi\nAsK6Sv4Jkl47QY4x5L5Gd8+06Pd0ZHpI906N0u3Go1MwUTAdBgNVHQ4EFgQUuW4i\npvOSGDuYKMnvAst7cfXh/4QwHwYDVR0jBBgwFoAUuW4ipvOSGDuYKMnvAst7cfXh\n/4QwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiBTxTw4aMM1RbYQ\n3mrvqPRTezi2LHUHe+vrFXjtzh1cBQIhAIwiIcrGNDvIeuLliNt9665kqtLZSKDr\nOlooHAr+phEr\n-----END CERTIFICATE-----\n";
@@ -55,6 +55,14 @@ describe("probeServedFingerprint", () => {
     const port = await freePort();
     await expect(probeServedFingerprint("127.0.0.1", port, "x.test")).rejects.toMatchObject({ code: "ECONNREFUSED" });
   });
+});
+
+it("rejects untrusted branding certificates without masking TLS errors through the fallback", async () => {
+  let triedFallback = false;
+  const port = await serve(() => "a");
+  const fallback = { host: fast.host, port: await serve(() => { triedFallback = true; return "a"; }) };
+  expect(await probeTrustedSerial({ host: fast.host, port, fallback }, "probe-a.test")).toBeNull();
+  expect(triedFallback).toBe(false);
 });
 
 describe("waitForServed", () => {

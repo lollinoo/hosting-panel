@@ -116,3 +116,28 @@ export async function waitForServed(
     await sleep(intervalMs);
   }
 }
+
+/** Require trusted TLS, the correct SNI name and the leaf from the production ACME store. */
+export async function probeTrustedSerial(
+  endpoint: ProbeEndpoint & { fallback?: ProbeEndpoint },
+  servername: string,
+): Promise<string | null> {
+  const probe = ({ host, port }: ProbeEndpoint): Promise<string | null> => new Promise((resolve, reject) => {
+    const socket = connect({ host, port, servername, rejectUnauthorized: true, timeout: PROBE_CONNECT_TIMEOUT_MS });
+    const finish = (serial: string | null): void => {
+      socket.destroy();
+      resolve(serial);
+    };
+    socket.once("secureConnect", () => finish(socket.getPeerX509Certificate()?.serialNumber ?? null));
+    socket.once("timeout", () => finish(null));
+    socket.once("error", reject);
+  });
+  try {
+    return await probe(endpoint);
+  } catch (error) {
+    if (endpoint.fallback && (error as NodeJS.ErrnoException).code === "ECONNREFUSED") {
+      return probe(endpoint.fallback).catch(() => null);
+    }
+    return null;
+  }
+}

@@ -58,6 +58,9 @@ import {
   FencingLeaseReleaseIpcResultSchema,
   FencingLeaseRenewIpcResultSchema,
   ErrorCodeSchema,
+  BrandingCertificatesSchema,
+  type BrandingCertificates,
+  type BrandingRoutesIpcRequest,
   CertificateStatusReportWireSchema,
   EmptyDataEnvelopeSchema,
   IngressEnsureIpcResultSchema,
@@ -693,6 +696,11 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
       hosts: req.hosts.map((h) => ({ ...h })),
     };
     await this.sendSignedJsonRequest("POST", "/v1/sites/routes", payload);
+  }
+
+  public async syncBrandingRoutes(req: BrandingRoutesIpcRequest): Promise<BrandingCertificates> {
+    const json = await this.sendSignedJsonRequest("POST", "/v1/ingress/branding", req, 15_000);
+    return z.object({ data: BrandingCertificatesSchema }).parse(json).data;
   }
 
   public async getCertificateStatus(req: { failuresSince: string }): Promise<CertificateStatusReport> {

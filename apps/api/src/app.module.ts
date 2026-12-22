@@ -58,6 +58,7 @@ import { AdminBackupTargetsController } from "./controllers/admin-backup-targets
 import { AdminBackupsController } from "./controllers/admin-backups.controller.js";
 import { AdminBrandingController } from "./controllers/admin-branding.controller.js";
 import { AdminMailRelayController } from "./controllers/admin-mail-relay.controller.js";
+import { CustomerBrandingController } from "./controllers/customer-branding.controller.js";
 import { BrandingController } from "./controllers/branding.controller.js";
 import { AdminNotificationsController } from "./controllers/admin-notifications.controller.js";
 import { NotificationsController } from "./controllers/notifications.controller.js";
@@ -154,6 +155,8 @@ import {
 import { createNodeDnsLookup, parseDnsResolvers, type DnsLookup } from "./sites/dns-check.js";
 import { DomainReconcilerService } from "./sites/domain-reconciler.service.js";
 import { SiteDomainsService } from "./sites/site-domains.service.js";
+import { BrandingDomainsService } from "./branding/branding-domains.js";
+import { BrandingDomainsController } from "./controllers/branding-domains.controller.js";
 import { BrandingService } from "./branding/branding.service.js";
 import { MailRelayService } from "./mail/mail-relay.service.js";
 import { NotificationDispatchService } from "./notifications/notification-dispatch.service.js";
@@ -269,6 +272,8 @@ export class AppModule {
         AdminMailRelayController,
         AdminBrandingController,
         BrandingController,
+        BrandingDomainsController,
+        CustomerBrandingController,
         AdminDnsProviderController,
         AdminBackupsController,
         AdminBackupTargetsController,
@@ -477,6 +482,7 @@ export class AppModule {
         DomainReconcilerService,
         MailRelayService,
         BrandingService,
+        BrandingDomainsService,
         DnsProviderService,
         TlsCertificateValidator,
         TlsValidationGate,

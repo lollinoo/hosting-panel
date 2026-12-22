@@ -148,6 +148,9 @@ export function CustomerSiteLimits({
                   <RowActionsItem icon={ACTION_ICON.rename} onSelect={() => setRenaming(c)}>
                     {m.admin.users.details.rename}
                   </RowActionsItem>
+                  <RowActionsItem icon={ACTION_ICON.open} href={`/admin/branding?orgId=${encodeURIComponent(c.organizationId)}`}>
+                    {m.admin.nav.branding}
+                  </RowActionsItem>
                   <RowActionsSeparator />
                   <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" onSelect={() => setRemoving(c)}>
                     {m.admin.customerRemoval.action}

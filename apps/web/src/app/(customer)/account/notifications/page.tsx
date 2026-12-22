@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { activeMembership, availableOrganizations } from "@/lib/organization";
 import { pageTitle } from "@/lib/page-title";
 import { fetchServerMe, fetchServerOrgNotifications } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
@@ -20,7 +21,7 @@ export default async function AccountNotificationsPage() {
   if (session.user.mustChangePassword) redirect("/account/change-password");
 
   const [m, me] = await Promise.all([getRequestLocale().then(getMessages), fetchServerMe()]);
-  const orgId = me?.memberships[0]?.organizationId;
+  const orgId = me && activeMembership(availableOrganizations(me), session.activeOrgId)?.organizationId;
   const result = orgId ? await fetchServerOrgNotifications(orgId) : null;
 
   return (

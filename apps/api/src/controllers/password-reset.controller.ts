@@ -1,4 +1,5 @@
-import { Body, Controller, HttpCode, HttpStatus, Inject, Post } from "@nestjs/common";
+import { Body, Controller, HttpCode, HttpStatus, Inject, Post, Req } from "@nestjs/common";
+import type { FastifyRequest } from "fastify";
 import { PasswordResetConfirmInputSchema, PasswordResetRequestInputSchema } from "@hosting-panel/contracts";
 import { PasswordResetService } from "../auth/password-reset.service.js";
 
@@ -10,9 +11,9 @@ export class PasswordResetController {
   /** Always 202 with an empty body, so the answer never tells whether the account exists. */
   @Post("v1/auth/password-reset/request")
   @HttpCode(HttpStatus.ACCEPTED)
-  public request(@Body() rawBody: unknown): void {
+  public request(@Body() rawBody: unknown, @Req() req: FastifyRequest): void {
     const { email } = PasswordResetRequestInputSchema.parse(rawBody ?? {});
-    this.reset.request(email);
+    this.reset.request(email, req.headers["x-hp-panel-host"]);
   }
 
   @Post("v1/auth/password-reset/confirm")

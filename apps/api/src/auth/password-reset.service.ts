@@ -6,7 +6,6 @@ import {
   createPasswordResetToken,
   eq,
   gt,
-  hosts,
   isNull,
   passwordResetTokens,
   sql,
@@ -18,6 +17,7 @@ import {
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { MailRelayService } from "../mail/mail-relay.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
+import { panelHostOrganization } from "./panel-host.js";
 import { passwordResetLockFields } from "./attempt-limits.js";
 import { assertPasswordPolicy, hashPassword } from "./password.js";
 
@@ -38,10 +38,10 @@ export class PasswordResetService implements OnModuleDestroy {
   ) {}
 
   /** Schedules the delivery after the response and returns at once; over the bound it drops the request silently. */
-  public request(email: string): void {
+  public request(email: string, host?: string | string[]): void {
     if (this.#pending.size >= MAX_PENDING) return;
     const work: Promise<void> = new Promise<void>((resolve) => setImmediate(resolve))
-      .then(() => this.deliver(email))
+      .then(() => this.deliver(email, host))
       .catch((err: unknown) => {
         const code = (err as { code?: unknown } | null)?.code ?? "INTERNAL_ERROR";
         console.warn(JSON.stringify({ event: "password_reset_failed", code }));
@@ -51,7 +51,7 @@ export class PasswordResetService implements OnModuleDestroy {
   }
 
   /** Makes a token and mails the link when the address is an active customer's; otherwise does nothing. */
-  public async deliver(email: string): Promise<void> {
+  public async deliver(email: string, host?: string | string[]): Promise<void> {
     const db = this.dbClient.db;
     const [user] = await db
       .select({ id: users.id, email: users.email, locale: users.locale, status: users.userStatus, role: users.platformRole })
@@ -59,17 +59,20 @@ export class PasswordResetService implements OnModuleDestroy {
       .where(eq(users.email, email))
       .limit(1);
     if (!user || user.status !== "active" || user.role !== null) return;
+    const required = await panelHostOrganization(db, host);
+    const orgId = await this.mailRelay.accountOrganization(user.id, required);
+    if (required && !orgId) return;
     const token = randomBytes(32).toString("base64url");
     if (!(await createPasswordResetToken(db, { userId: user.id, email: user.email, tokenHash: sha256(token) }))) return;
     // The link's host comes only from the installation's saved host name, never from the request.
-    const [host] = await db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
-    const delivery = host
+    const central = await this.mailRelay.panelUrl();
+    const delivery = central
       ? await this.mailRelay.sendPanelMail({
           kind: "password_reset",
           to: user.email,
           locale: user.locale,
-          link: `https://${host.hostname}/reset-password#${token}`,
-        })
+          link: `${central}/reset-password#${token}`,
+        }, orgId)
       : "not_sent";
     await appendAuditEvent(db, {
       actorId: null,

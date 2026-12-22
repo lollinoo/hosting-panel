@@ -46,6 +46,7 @@ import { generateTemporaryPassword, hashPassword } from "../auth/password.js";
 import { insertServerAdmin, resetUserPassword, resetUserTotp } from "../cli/accounts.js";
 import { ControlPlaneError, requireIdempotencyKey } from "../common/control-plane.error.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
+import { BrandingDomainsService } from "../branding/branding-domains.js";
 import { removeCustomerTransactional } from "./customer-removal.js";
 import { renameOrganization, updateUserProfile } from "./user-profile.js";
 
@@ -136,6 +137,7 @@ export class AdminUsersController {
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Inject(OidcService) private readonly oidc: OidcService,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Inject(BrandingDomainsService) private readonly brandingDomains: BrandingDomainsService,
     @Inject(APP_FEATURE_GATE_TOKEN) private readonly gate: AppFeatureGate,
   ) {}
 
@@ -263,7 +265,7 @@ export class AdminUsersController {
   /**
    * Removes a customer: its way in, its quota and its server slot go, in one transaction with the audit row; the row of the
    * organization stays, marked, with the audit log. Refused while it owns a site, an application, a certificate or has an
-   * open operation. Nothing is sent to the executor.
+   * open operation. A dedicated route is withdrawn after commit.
    */
   @Delete("customer-account/:organizationId")
   public async removeCustomerAccount(
@@ -274,7 +276,7 @@ export class AdminUsersController {
     const auth = await requireServerAdmin(this.authz, req, organizationId, "organization");
     requireIdempotencyKey(headersOf(req));
     const { confirmName } = DeleteCustomerInputSchema.parse(raw ?? {});
-    await this.dbClient.db.transaction(async (tx) => {
+    const removedDomain = await this.dbClient.db.transaction(async (tx) => {
       const removed = await removeCustomerTransactional(tx as unknown as HostingPanelDatabase, { organizationId, confirmName });
       await this.authz.recordAudit(
         auth,
@@ -292,7 +294,9 @@ export class AdminUsersController {
         },
         tx,
       );
+      return removed.removedDomain;
     });
+    if (removedDomain) this.brandingDomains.withdraw();
     return { data: { organizationId } };
   }
 

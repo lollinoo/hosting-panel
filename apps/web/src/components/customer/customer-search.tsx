@@ -17,11 +17,13 @@ const BLANK: readonly SearchGroup[] = ["pages", "applications"];
  */
 export function CustomerSearchProvider({
   apps,
+  branding = false,
   notifications = true,
   visit = false,
   children,
 }: {
   apps: readonly AppLink[];
+  branding?: boolean;
   notifications?: boolean;
   visit?: boolean;
   children: ReactNode;
@@ -29,9 +31,9 @@ export function CustomerSearchProvider({
   const visitPath = useVisitPath();
   const m = useMessages();
   const items = useMemo(() => {
-    const rows = customerSearchItems(m, apps, { notifications, visit });
+    const rows = customerSearchItems(m, apps, { branding, notifications, visit });
     return visitPath ? rows.filter((item) => !item.href.startsWith("/account")).map((item) => ({ ...item, href: visitPath + item.href })) : rows;
-  }, [m, apps, notifications, visit, visitPath]);
+  }, [m, apps, branding, notifications, visit, visitPath]);
   return (
     <SearchProvider items={items} blankGroups={BLANK}>
       {children}

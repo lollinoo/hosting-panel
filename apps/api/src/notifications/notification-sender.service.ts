@@ -8,7 +8,7 @@ import {
   type NotificationProblem,
   type NotificationWebhookBody,
 } from "@hosting-panel/contracts";
-import { hosts, readNotificationChannelConfig, type DatabaseClient, type NotificationChannelRecord } from "@hosting-panel/database";
+import { readNotificationChannelConfig, type DatabaseClient, type NotificationChannelRecord } from "@hosting-panel/database";
 import { BrandingService } from "../branding/branding.service.js";
 import { MailRelayService } from "../mail/mail-relay.service.js";
 import {
@@ -84,11 +84,11 @@ export class NotificationSenderService {
         events: [...message.events],
         omitted: message.omitted,
         test: message.test,
-        link: await this.#link(audience, message.events),
+        link: await this.#link(channel.organizationId, message.events),
       };
       if (channel.kind === "email") {
         if (message.recipient === null) return failed("channel_changed");
-        const outcome = await this.mailRelay.sendPanelMail({ kind: "notification", to: message.recipient, ...content });
+        const outcome = await this.mailRelay.sendPanelMail({ kind: "notification", to: message.recipient, ...content }, channel.organizationId);
         return outcome === "queued" ? { problem: null, httpStatus: null } : failed(outcome === "failed" ? "mail_refused" : "mail_not_configured");
       }
       const config = await readNotificationChannelConfig(this.dbClient.db, this.config.secretsMasterKey.toString("hex"), channel.id);
@@ -96,7 +96,7 @@ export class NotificationSenderService {
       let productName: string | undefined;
       if (this.branding) {
         try {
-          const b = await this.branding.get();
+          const b = channel.organizationId ? (await this.branding.editor(channel.organizationId)).approved : await this.branding.get();
           if (b.name !== "Hosting Panel") productName = b.name;
         } catch {
           // Fall back to translated default product name when branding cannot be read.
@@ -139,10 +139,10 @@ export class NotificationSenderService {
    * Where a message sends its reader: the panel's saved host name, never a name from a request. A customer is sent to the
    * applications when every event of the message is about one, and to the sites otherwise.
    */
-  async #link(audience: NotificationAudience, events: readonly NotificationEvent[]): Promise<string | null> {
-    const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
-    if (!host) return null;
+  async #link(orgId: string | null, events: readonly NotificationEvent[]): Promise<string | null> {
+    const base = await this.mailRelay.panelUrl(orgId);
+    if (!base) return null;
     const aboutApplications = events.length > 0 && events.every((event) => event.kind.startsWith("app_"));
-    return `https://${host.hostname}${audience === "server" ? "/admin/health" : aboutApplications ? "/apps" : "/sites"}`;
+    return `${base}${!orgId ? "/admin/health" : aboutApplications ? "/apps" : "/sites"}`;
   }
 }

@@ -12,7 +12,8 @@ const fetchServerAudit = vi.fn();
 const fetchServerAdminSites = vi.fn();
 const customer = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSite: vi.fn() }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
-vi.mock("@/lib/server-session", () => ({ getSessionFromRequest: async () => session.value }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
+vi.mock("@/lib/server-session", () => ({ getServerSession: async () => null, getSessionFromRequest: async () => session.value }));
 vi.mock("@/lib/server-api", () => ({
   fetchServerAudit: (...a: unknown[]) => fetchServerAudit(...a),
   fetchServerAdminSites: () => fetchServerAdminSites(),

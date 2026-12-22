@@ -1138,6 +1138,7 @@ export type LoginInput = z.infer<typeof LoginInputSchema>;
 export const LoginResultDtoSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("ok"),
+    panelOrganizationId: EntityIdSchema.optional(),
     accessToken: z.string().min(1),
     expiresAt: IsoDateTimeSchema,
     mustChangePassword: z.boolean(),

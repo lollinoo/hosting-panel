@@ -42,6 +42,8 @@ UPDATE site_backups SET archive_operation_id = NULL, archive_target_id = NULL, a
  WHERE archive_status IS NOT NULL;
 UPDATE backup_settings SET nightly_run_started_at = NULL WHERE nightly_run_started_at IS NOT NULL;
 UPDATE backup_policies SET nightly_run_started_at = NULL WHERE nightly_run_started_at IS NOT NULL;
+-- Recheck ownership, destination and TLS on the restored installation before using any dedicated domain.
+UPDATE customer_branding_domains SET status = 'pending', checked_at = NULL, expires_at = NULL, problem = NULL;
 -- Manual certificates: the files do not exist on the new host. An interrupted apply is failed (active stays active);
 -- generation 0 makes the API/executor re-materialise every active version at start.
 UPDATE tls_certificate_versions SET status = 'failed', last_error_code = 'interrupted' WHERE status = 'applying';

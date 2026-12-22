@@ -19,13 +19,11 @@ import {
   DEFAULT_BRANDING_EMAIL_CONFIG,
   DEFAULT_EMAIL_COPY,
   accountEmailPreviewLink,
-  brandingAssetUrl,
   brandingTemplatePlaceholders,
   findBrandingPlaceholderIssues,
   renderBrandedEmail,
   resolveEmailLogoSlot,
   type BrandingAccent,
-  type BrandingAssetsMap,
   type BrandingEmailConfig,
   type BrandingEmailHeaderStyle,
   type BrandingEmailKind,
@@ -36,6 +34,7 @@ import {
   type MailTestResult,
   type NotificationEvent,
 } from "@hosting-panel/contracts";
+import { previewAssetUrl, type PreviewAssets } from "@/components/shared/brand-mark";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -96,24 +95,32 @@ function isPlaceholderConfigured(placeholder: string, links: BrandingLinks): boo
  */
 export function BrandingEmailPanel({
   csrfToken,
+  endpoint = "/api/admin/branding",
+  audience = "server",
+  fieldControls,
   name,
   accent,
   assets,
   footerText,
   links,
   email,
+  onInheritTemplate,
   onEmailChange,
   hasUnsavedChanges,
   mailConfigured,
   adminEmail,
 }: {
   csrfToken: string;
+  endpoint?: string;
+  audience?: "customer" | "server";
+  fieldControls?: (path: string, label: string, fallback?: "default") => React.ReactNode;
   name: string;
   accent: BrandingAccent;
-  assets: BrandingAssetsMap;
+  assets: PreviewAssets;
   footerText: LocalizedBrandingText;
   links: BrandingLinks;
   email: BrandingEmailConfig;
+  onInheritTemplate?: (key: keyof BrandingEmailConfig["templates"]) => void;
   onEmailChange: (next: BrandingEmailConfig) => void;
   hasUnsavedChanges: boolean;
   mailConfigured: boolean;
@@ -142,7 +149,7 @@ export function BrandingEmailPanel({
     const preferred = resolveEmailLogoSlot(email.headerStyle);
     const chosen =
       preferred === "logo_dark" ? (assets.logoDark ?? assets.logoLight) : assets.logoLight;
-    return brandingAssetUrl(chosen);
+    return previewAssetUrl(chosen);
   }, [assets.logoDark, assets.logoLight, email.headerStyle, email.showLogo]);
 
   const renderedPreview = useMemo(() => {
@@ -165,11 +172,11 @@ export function BrandingEmailPanel({
       return renderBrandedEmail(context, {
         kind: "notification",
         locale: previewLocale,
-        audience: "customer",
+        audience,
         events: SAMPLE_EVENTS,
         omitted: 0,
         test: false,
-        link: "https://panel.example.test/sites",
+        link: audience === "customer" ? "https://panel.example.test/sites" : "https://panel.example.test/admin/health",
       });
     }
     return renderBrandedEmail(context, {
@@ -177,7 +184,7 @@ export function BrandingEmailPanel({
       locale: previewLocale,
       link: "https://panel.example.test",
     });
-  }, [accent, email, footerText, links, name, previewKind, previewLocale, previewLogoUrl]);
+  }, [accent, audience, email, footerText, links, name, previewKind, previewLocale, previewLogoUrl]);
 
   const updateEmail = (patch: Partial<BrandingEmailConfig>) => onEmailChange({ ...email, ...patch });
 
@@ -212,6 +219,7 @@ export function BrandingEmailPanel({
   }
 
   function resetCurrentTemplate() {
+    if (onInheritTemplate) return onInheritTemplate(templateKey);
     updateEmail({
       templates: {
         ...email.templates,
@@ -231,7 +239,7 @@ export function BrandingEmailPanel({
     }
     setTestBusy(true);
     try {
-      const res = await fetch("/api/admin/branding/test-email", {
+      const res = await fetch(`${endpoint}/test-email`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
         body: JSON.stringify({ to: recipient, kind: previewKind, locale: previewLocale }),
@@ -274,6 +282,7 @@ export function BrandingEmailPanel({
                 placeholder={t.fromNamePlaceholder}
                 onChange={(e) => updateEmail({ fromName: e.target.value.trim() === "" ? null : e.target.value })}
               />
+              {fieldControls?.(`email.fromName`, t.fromNameLabel, "default")}
             </div>
 
             <div className="space-y-1.5">
@@ -285,6 +294,7 @@ export function BrandingEmailPanel({
                 placeholder={t.replyToPlaceholder}
                 onChange={(e) => updateEmail({ replyTo: e.target.value.trim() === "" ? null : e.target.value })}
               />
+              {fieldControls?.(`email.replyTo`, t.replyToLabel)}
             </div>
 
             <div className="space-y-1.5">
@@ -296,6 +306,7 @@ export function BrandingEmailPanel({
                 placeholder={t.subjectPrefixPlaceholder}
                 onChange={(e) => updateEmail({ subjectPrefix: e.target.value.trim() === "" ? null : e.target.value })}
               />
+              {fieldControls?.(`email.subjectPrefix`, t.subjectPrefixLabel)}
             </div>
           </div>
 
@@ -313,6 +324,7 @@ export function BrandingEmailPanel({
                   </option>
                 ))}
               </NativeSelect>
+              {fieldControls?.(`email.headerStyle`, t.headerStyleLabel)}
             </div>
 
             <div className="flex items-end">
@@ -324,6 +336,7 @@ export function BrandingEmailPanel({
                   label={t.showLogoInEmailLabel}
                   description={t.showLogoInEmailHelp}
                 />
+                {fieldControls?.(`email.showLogo`, t.showLogoInEmailLabel)}
               </div>
             </div>
           </div>
@@ -356,6 +369,7 @@ export function BrandingEmailPanel({
                   placeholder={t.headerTitlePlaceholder}
                   onChange={(e) => updateLocalized("headerTitle", e.target.value)}
                 />
+                {fieldControls?.(`email.headerTitle.${editLocale}`, t.headerTitleLabel)}
               </div>
 
               <div className="space-y-1.5">
@@ -367,6 +381,7 @@ export function BrandingEmailPanel({
                   placeholder={t.headerSubtitlePlaceholder}
                   onChange={(e) => updateLocalized("headerSubtitle", e.target.value)}
                 />
+                {fieldControls?.(`email.headerSubtitle.${editLocale}`, t.headerSubtitleLabel)}
               </div>
             </div>
 
@@ -380,6 +395,7 @@ export function BrandingEmailPanel({
                 placeholder={t.emailFooterPlaceholder}
                 onChange={(e) => updateLocalized("footerText", e.target.value)}
               />
+              {fieldControls?.(`email.footerText.${editLocale}`, t.emailFooterLabel)}
             </div>
           </div>
         </CardContent>
@@ -390,11 +406,11 @@ export function BrandingEmailPanel({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <CardTitle>{t.templatesTitle}</CardTitle>
-              <CardDescription>{t.templatesHelp}</CardDescription>
+              <CardDescription>{onInheritTemplate ? t.customerTemplatesHelp : t.templatesHelp}</CardDescription>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={resetCurrentTemplate}>
               <RotateCcw aria-hidden className="size-3.5" />
-              {t.resetTemplateDefaults}
+              {onInheritTemplate ? t.inheritTemplate : t.resetTemplateDefaults}
             </Button>
           </div>
         </CardHeader>
@@ -474,6 +490,7 @@ export function BrandingEmailPanel({
                   onFocus={() => setActiveField("subject")}
                   onChange={(e) => updateTemplateField("subject", e.target.value)}
                 />
+                {fieldControls?.(`email.templates.${templateKey}.subject.${editLocale}`, t.templateSubjectLabel, "default")}
               </div>
             )}
 
@@ -488,6 +505,7 @@ export function BrandingEmailPanel({
                 onFocus={() => setActiveField("intro")}
                 onChange={(e) => updateTemplateField("intro", e.target.value)}
               />
+              {fieldControls?.(`email.templates.${templateKey}.intro.${editLocale}`, t.templateIntroLabel)}
             </div>
 
             <div className="space-y-1.5">
@@ -500,6 +518,7 @@ export function BrandingEmailPanel({
                 onFocus={() => setActiveField("ctaLabel")}
                 onChange={(e) => updateTemplateField("ctaLabel", e.target.value)}
               />
+              {fieldControls?.(`email.templates.${templateKey}.ctaLabel.${editLocale}`, t.templateCtaLabel, "default")}
             </div>
 
             <div className="space-y-1.5">
@@ -513,6 +532,7 @@ export function BrandingEmailPanel({
                 onFocus={() => setActiveField("outro")}
                 onChange={(e) => updateTemplateField("outro", e.target.value)}
               />
+              {fieldControls?.(`email.templates.${templateKey}.outro.${editLocale}`, t.templateOutroLabel)}
             </div>
           </div>
 

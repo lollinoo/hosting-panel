@@ -345,6 +345,9 @@ paths:
                             format: date-time
                           mustChangePassword:
                             type: boolean
+                          panelOrganizationId:
+                            type: string
+                            description: Present on sessions bound to a dedicated customer hostname.
                       - type: object
                         required: [status]
                         properties:
@@ -9845,6 +9848,8 @@ paths:
       description: >-
         Needs no session and never reads one, so it answers the same with no credentials, with an ended session
         and while a password change is pending. Never exposes email template internals or Reply-To addresses.
+        A verified and active panel hostname supplied by the BFF selects the organization before login.
+        Unknown and inactive hostnames return 404. The central hostname serves the global brand.
         Before an administrator saves a choice it answers the defaults (name `Hosting Panel`, accent `blue`).
       security: []
       responses:
@@ -9875,6 +9880,10 @@ paths:
           schema:
             type: string
             enum: [logo_light, logo_dark, favicon]
+        - name: org
+          in: query
+          description: Organization owning the image. Customer images require the complete SHA-256 in v.
+          schema: { type: string }
         - name: v
           in: query
           required: false
@@ -10038,6 +10047,312 @@ paths:
         "502":
           $ref: "#/components/responses/ErrorResponse"
         "503":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/branding:
+    parameters:
+      - $ref: "#/components/parameters/OrgIdParam"
+    get:
+      tags: [Branding]
+      operationId: getOrganizationBranding
+      summary: Read the current public identity of a customer as a member
+      responses:
+        "200":
+          description: Read the current public identity of a customer as a member
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/BrandingDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/branding/editor:
+    parameters:
+      - $ref: "#/components/parameters/OrgIdParam"
+    get:
+      tags: [Branding]
+      operationId: ownerGetBrandingEditor
+      summary: Read the branding editor for delegated sections as the customer owner
+      responses:
+        "200":
+          description: Read the branding editor for delegated sections as the customer owner
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/OwnerBrandingEditorDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      tags: [Branding]
+      operationId: ownerPublishCustomerBranding
+      summary: Publish changes for delegated sections as the customer owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomerBrandingPatch"
+      responses:
+        "200":
+          description: Publish changes for delegated sections as the customer owner
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/OwnerBrandingEditorDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/customers:
+    get:
+      tags: [Admin Branding]
+      operationId: adminListBrandingCustomers
+      summary: List customers including those without an allocation or owner
+      responses:
+        "200":
+          description: Customers in name order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/customers/{orgId}:
+    parameters:
+      - $ref: "#/components/parameters/OrgIdParam"
+    get:
+      tags: [Admin Branding]
+      operationId: adminGetBrandingEditor
+      summary: Read the branding editor for any customer as the server administrator
+      responses:
+        "200":
+          description: Read the branding editor for any customer as the server administrator
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CustomerBrandingEditorDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      tags: [Admin Branding]
+      operationId: adminPublishCustomerBranding
+      summary: Publish changes for any customer as the server administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomerBrandingPatch"
+      responses:
+        "200":
+          description: Publish changes for any customer as the server administrator
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CustomerBrandingEditorDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/customers/{orgId}/test-email:
+    parameters:
+      - $ref: "#/components/parameters/OrgIdParam"
+    post:
+      tags: [Admin Branding]
+      operationId: adminTestCustomerBranding
+      summary: Send a test using only approved customer branding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrandingTestEmailInput"
+      responses:
+        "200":
+          description: Send a test using only approved customer branding
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/MailTestResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/customers/{orgId}/domain:
+    parameters:
+      - $ref: "#/components/parameters/OrgIdParam"
+    get:
+      tags: [Admin Branding]
+      operationId: adminGetBrandingDomain
+      summary: Read the customer's panel domain and DNS instructions
+      responses:
+        "200":
+          description: The association, or null when no domain is configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrandingDomainResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [Admin Branding]
+      operationId: adminConfigureBrandingDomain
+      summary: Reserve a panel domain after disabling any different assignment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostname]
+              properties:
+                hostname: { type: string, format: hostname, maxLength: 242 }
+      responses:
+        "200":
+          description: Configured domain with verification instructions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrandingDomainResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Admin Branding]
+      operationId: adminDisableBrandingDomain
+      summary: Disable the address if its current ownership proof matches the reviewed assignment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [txtValue]
+              properties:
+                txtValue: { type: string }
+      responses:
+        "200":
+          description: The association has been removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: "null" }
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/branding/customers/{orgId}/domain/verify:
+    post:
+      tags: [Admin Branding]
+      operationId: adminVerifyBrandingDomain
+      summary: Recheck ownership, destination and HTTPS readiness
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      responses:
+        "200":
+          description: Current domain status, including pending certificate issuance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrandingDomainResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/dns-provider:
@@ -16443,6 +16758,11 @@ components:
       additionalProperties: false
       required: [it, en]
       properties:
+        hidden:
+          type: array
+          description: Locales explicitly hidden by the organization even if a translation exists.
+          maxItems: 2
+          items: { type: string, enum: [it, en] }
         it:
           type: string
           nullable: true
@@ -16450,11 +16770,93 @@ components:
           type: string
           nullable: true
 
+    BrandingDelegation:
+      type: object
+      additionalProperties: false
+      required: [identity, access]
+      properties:
+        identity: { type: boolean }
+        access: { type: boolean }
+
+    BrandingAssetEdit:
+      oneOf:
+        - $ref: "#/components/schemas/UploadBrandingAssetInput"
+        - type: "null"
+
+    BrandingAssetEdits:
+      type: object
+      additionalProperties: false
+      properties:
+        logo_light: { $ref: "#/components/schemas/BrandingAssetEdit" }
+        logo_dark: { $ref: "#/components/schemas/BrandingAssetEdit" }
+        favicon: { $ref: "#/components/schemas/BrandingAssetEdit" }
+
+    CustomerBrandingPatch:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      description: >-
+        Publish only the changed fields. Each path names one leaf, including its locale where applicable.
+        Null hides an optional field. Inherit removes an override. The same path cannot be changed twice.
+        Delegation and approval are reserved for the server administrator. A stale revision returns 409.
+      properties:
+        revision: { type: integer, minimum: 0 }
+        fields:
+          type: object
+          additionalProperties: { type: [string, boolean, "null"] }
+          examples: [{ "name": "Alfa", "links.websiteUrl": null, "loginTagline.it": "Benvenuto" }]
+        assets: { $ref: "#/components/schemas/BrandingAssetEdits" }
+        inherit: { type: array, items: { type: string } }
+        approve: { type: array, items: { type: string } }
+        delegation: { $ref: "#/components/schemas/BrandingDelegation" }
+
+    OwnerBrandingEditorDto:
+      type: object
+      required: [revision, overrides, ownerFields, delegation, branding, global]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        overrides: { type: array, items: { type: string } }
+        ownerFields: { type: array, items: { type: string } }
+        delegation: { $ref: "#/components/schemas/BrandingDelegation" }
+        branding: { $ref: "#/components/schemas/BrandingDto" }
+        global: { $ref: "#/components/schemas/BrandingDto" }
+
+    CustomerBrandingEditorDto:
+      allOf:
+        - $ref: "#/components/schemas/OwnerBrandingEditorDto"
+        - type: object
+          required: [approved]
+          properties:
+            branding: { $ref: "#/components/schemas/AdminBrandingDto" }
+            global: { $ref: "#/components/schemas/AdminBrandingDto" }
+            approved: { $ref: "#/components/schemas/AdminBrandingDto" }
+
+    BrandingDomainResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [hostname, txtName, txtValue, target, status, problem, checkedAt, expiresAt]
+          properties:
+            hostname: { type: string, format: hostname }
+            txtName: { type: string }
+            txtValue: { type: string }
+            target:
+              type: string
+              description: Required A address. Other addresses and AAAA records prevent activation.
+            status: { type: string, enum: [pending, active, suspended] }
+            problem: { enum: [ownership, destination, certificate, unavailable, null] }
+            checkedAt: { type: [string, "null"], format: date-time }
+            expiresAt: { type: [string, "null"], format: date-time }
+
     BrandingAssetMeta:
       type: object
       additionalProperties: false
       required: [slot, mimeType, sha256, byteSize, width, height, updatedAt]
       properties:
+        organizationId: { type: string }
         slot:
           type: string
           enum: [logo_light, logo_dark, favicon]
@@ -16625,6 +17027,8 @@ components:
         accent:
           type: string
           enum: [blue, teal, violet, rose]
+        assets:
+          $ref: "#/components/schemas/BrandingAssetEdits"
         hideNameWithLogo:
           type: boolean
         loginTagline:
@@ -22161,7 +22565,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large, app_stack_down, app_certificate_expiring, app_certificate_not_issued, node_failover_triggered]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large, app_stack_down, app_certificate_expiring, app_certificate_not_issued, node_failover_triggered, branding_domain_unavailable]
         details:
           type: object
           description: >-
@@ -22187,10 +22591,18 @@ components:
             app_stack_down `{stackId, stackName, organizationName|null, status: failed|degraded|stopped}`;
             app_certificate_expiring `{stackId, stackName, hostname, expiresAt|null, problem|null}`;
             app_certificate_not_issued `{stackId, stackName, hostname, problem|null}`;
+            branding_domain_unavailable `{hostname, organizationId}`
             node_failover_triggered `{host, name, queuedFailovers, degradedSites}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
+            - title: branding_domain_unavailable
+              type: object
+              additionalProperties: false
+              required: [hostname, organizationId]
+              properties:
+                hostname: { type: string }
+                organizationId: { type: string }
             - title: disk_high
               type: object
               additionalProperties: false

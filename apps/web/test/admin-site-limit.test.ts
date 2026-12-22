@@ -131,6 +131,9 @@ describe("CustomerSiteLimits", () => {
       expect(menus.map((x) => x.label)).toEqual([format(t.actionsFor, { name: "Acme" }), format(t.actionsFor, { name: "Fullco" })]);
       for (const menu of menus) {
         expect(menu.items[0]!.label).toBe(t.editSites);
+        expect(menu.items.find((item) => item.label === m.admin.nav.branding)?.href).toBe(
+          `/admin/branding?orgId=${menu === menus[0] ? ACME.organizationId : FULL.organizationId}`,
+        );
         expect(menu.items.map((item) => item.label)).toContain(m.admin.users.details.rename);
       }
     }

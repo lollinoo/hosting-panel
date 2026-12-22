@@ -72,6 +72,7 @@ export interface AcmeStoreEntry {
   readonly main: string;
   /** Traefik's names of the leaf (CN once, then DNS SANs, then IPs), lower-cased. */
   readonly names: readonly string[];
+  readonly serialNumber: string;
   readonly notAfter: string;
 }
 
@@ -152,6 +153,7 @@ async function loadStore(storePath: string, resolvers: readonly string[]): Promi
           resolver,
           main,
           names,
+          serialNumber: cert.serialNumber,
           notAfter: cert.validToDate.toISOString(),
         });
       } catch {

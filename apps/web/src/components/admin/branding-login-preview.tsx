@@ -4,12 +4,11 @@ import { useId } from "react";
 import {
   resolveLocalizedText,
   type BrandingAccent,
-  type BrandingAssetsMap,
   type BrandingLinks,
   type BrandingLocale,
   type LocalizedBrandingText,
 } from "@hosting-panel/contracts";
-import { BrandLogo } from "@/components/shared/brand-mark";
+import { BrandLogo, type PreviewAssets } from "@/components/shared/brand-mark";
 import { buttonVariants } from "@/components/ui/button";
 import { useMessages } from "@/i18n/provider";
 
@@ -28,7 +27,7 @@ export function BrandingLoginPreview({
 }: {
   name: string;
   accent: BrandingAccent;
-  assets: BrandingAssetsMap;
+  assets: PreviewAssets;
   hideNameWithLogo: boolean;
   loginTagline: LocalizedBrandingText;
   footerText: LocalizedBrandingText;

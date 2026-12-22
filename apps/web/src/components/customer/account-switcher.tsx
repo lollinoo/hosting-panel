@@ -2,7 +2,7 @@
 
 import Link from "@/components/customer/visit-path";
 import { useParams } from "next/navigation";
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Building2, Check, ChevronsUpDown } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { PLATFORM_OPS_ORG_ID, type SupportAccessDto } from "@hosting-panel/contracts";
 import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
@@ -72,11 +72,13 @@ export function AppMenuItems({ apps, current, visit = false }: { apps: readonly 
  */
 export function CustomerSwitcher({
   customerName,
+  canSwitch = false,
   apps,
   support,
   csrfToken,
 }: {
   customerName: string | null;
+  canSwitch?: boolean;
   apps: readonly AppLink[];
   support: SupportAccessDto | null;
   csrfToken: string;
@@ -116,6 +118,14 @@ export function CustomerSwitcher({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
+          {canSwitch && (
+            <>
+              <DropdownMenuItem asChild>
+                <Link href="/organizations"><Building2 aria-hidden />{t.switchOrganization}</Link>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <AppMenuItems apps={apps} current={current} visit={support !== null} />
           {support ? (
             <>

@@ -93,6 +93,7 @@ export const ALERT_KINDS = [
   "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
   "app_writable_layer_large", "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
   "node_failover_triggered",
+  "branding_domain_unavailable",
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_SEVERITIES = ["warning", "critical"] as const;
@@ -109,6 +110,7 @@ export const ALERT_SEVERITY: Readonly<Record<AlertKind, AlertSeverity>> = {
   app_writable_layer_large: "warning",
   app_stack_down: "critical", app_certificate_expiring: "warning", app_certificate_not_issued: "warning",
   node_failover_triggered: "critical",
+  branding_domain_unavailable: "warning",
 };
 
 const base = { severity: z.enum(ALERT_SEVERITIES), subject: z.string().min(1), since: IsoDateTimeSchema.nullable() };
@@ -123,6 +125,7 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   alert("certificate_expiring", { ...site, hostname: z.string(), expiresAt: IsoDateTimeSchema.nullable(), problem: z.enum(CERT_PROBLEMS).nullable() }),
   alert("certificate_not_issued", { ...site, hostname: z.string(), problem: z.enum(CERT_PROBLEMS).nullable() }),
   alert("panel_certificate_expiring", { hostname: z.string(), expiresAt: IsoDateTimeSchema }),
+  alert("branding_domain_unavailable", { hostname: z.string(), organizationId: z.string() }),
   alert("manual_certificate_expiring", {
     siteId: z.string().nullable(),
     siteName: z.string().nullable(),

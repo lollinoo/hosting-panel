@@ -45,7 +45,9 @@ import {
 import { raiseDeferredBodyError } from "../common/deferred-body-error.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { readImpersonation } from "./impersonation.service.js";
-import { OidcService, type VerifiedJwtClaims } from "./oidc.service.js";
+import { brandingDomainOrganization } from "../branding/branding-domains.js";
+import { panelHostOrganization } from "./panel-host.js";
+import { OidcService, type PanelDomain, type VerifiedJwtClaims } from "./oidc.service.js";
 
 export interface UserRow {
   readonly id: string;
@@ -126,6 +128,25 @@ export class AuthzContextService {
     );
     const claims = await this.oidcService.verifyAuthorizationHeader(authHeader);
 
+    const domain = claims.rawPayload.panelDomain as PanelDomain | undefined;
+    const host = req.headers["x-hp-panel-host"];
+    if (domain) {
+      if ((host !== undefined && host !== domain.hostname) ||
+          await brandingDomainOrganization(this.dbClient.db, domain.hostname) !== domain.organizationId) {
+        throw new ControlPlaneError("UNAUTHENTICATED", "Panel address no longer available.");
+      }
+      const route = req.routeOptions.url;
+      if (route?.startsWith("/v1/organizations/:orgId")) {
+        if ((req.params as { orgId: string }).orgId !== domain.organizationId) {
+          throw new ControlPlaneError("NOT_FOUND", "Organization not found.");
+        }
+      } else if (route !== "/v1/me" && !route?.startsWith("/v1/me/") && route !== "/v1/auth/revoke") {
+        throw new ControlPlaneError("PERMISSION_DENIED", "Unavailable on this panel address.");
+      }
+    } else if (host !== undefined && await panelHostOrganization(this.dbClient.db, host)) {
+      throw new ControlPlaneError("UNAUTHENTICATED", "Session for another panel address.");
+    }
+
     const visit = claims.rawPayload.impersonationId !== undefined
       ? await readImpersonation(this.dbClient.db, claims)
       : undefined;
@@ -136,7 +157,7 @@ export class AuthzContextService {
       });
       // Only the customer console, its organization and ending this grant are reachable.
       const route = req.routeOptions.url;
-      if (route?.startsWith("/v1/organizations/:orgId") && !route.startsWith("/v1/organizations/:orgId/notifications")) {
+      if (route?.startsWith("/v1/organizations/:orgId") && !route.startsWith("/v1/organizations/:orgId/notifications") && route !== "/v1/organizations/:orgId/branding/editor") {
         if ((req.params as { orgId: string }).orgId !== visit.organizationId) {
           throw new ControlPlaneError("NOT_FOUND", "Organization not found.");
         }
@@ -152,7 +173,7 @@ export class AuthzContextService {
       .limit(1);
 
     let user = userById;
-    if (!user && !visit && claims.email) {
+    if (!user && !domain && !visit && claims.email) {
       const [userByEmail] = await this.dbClient.db
         .select()
         .from(users)
@@ -177,7 +198,10 @@ export class AuthzContextService {
       throw new ControlPlaneError("PASSWORD_CHANGE_REQUIRED", "Change the temporary password first.");
     }
 
-    const loaded = await this.loadPrincipalContextForUser(user, visit?.membershipId);
+    const loaded = await this.loadPrincipalContextForUser(user, visit?.membershipId, domain?.organizationId);
+    if (domain && (user.platformRole || loaded.activeMembershipSummaries[0]?.organization.status !== "active")) {
+      throw new ControlPlaneError("UNAUTHENTICATED", "Panel membership no longer available.");
+    }
     if (visit && (user.platformRole || loaded.principal.globalRoles?.length || loaded.activeMembershipSummaries[0]?.organization.id !== visit.organizationId)) {
       throw new ControlPlaneError("UNAUTHENTICATED", "Impersonation is no longer available.");
     }
@@ -201,7 +225,7 @@ export class AuthzContextService {
     readonly name: string;
     readonly userStatus: string;
     readonly platformRole: "infrastructure_admin" | null;
-  }, membershipId?: string): Promise<{
+  }, membershipId?: string, panelOrgId?: string): Promise<{
     readonly principal: PrincipalContext;
     readonly activeMembershipSummaries: readonly AuthenticatedMembershipSummary[];
   }> {
@@ -213,7 +237,7 @@ export class AuthzContextService {
       globalRoles.push("infrastructure_admin");
     }
 
-    const adminScopes = await db
+    const adminScopes = panelOrgId ? [] : await db
       .select()
       .from(hostingAdminScopes)
       .where(eq(hostingAdminScopes.userId, user.id));
@@ -236,7 +260,8 @@ export class AuthzContextService {
       })
       .from(memberships)
       .innerJoin(organizations, eq(memberships.organizationId, organizations.id))
-      .where(and(eq(memberships.userId, user.id), membershipId ? eq(memberships.id, membershipId) : undefined));
+      .where(and(eq(memberships.userId, user.id), membershipId ? eq(memberships.id, membershipId) : undefined,
+        panelOrgId ? eq(memberships.organizationId, panelOrgId) : undefined));
 
     const membershipIds = userMemberships.map((row) => row.membership.id);
 
@@ -293,7 +318,7 @@ export class AuthzContextService {
     }
 
     // Load support access grants
-    const supportGrantRows = membershipId ? [] : await db
+    const supportGrantRows = membershipId || panelOrgId ? [] : await db
       .select()
       .from(supportAccessGrants)
       .where(eq(supportAccessGrants.operatorUserId, user.id));

@@ -121,7 +121,7 @@ describe("users table rows", () => {
     it(`${locale}: a customer row offers details before existing actions and keeps destructive actions last`, () => {
       const [cust] = rows;
       const menu = menus(users, m).find((x) => x.who === who("Customer One"))!;
-      expect(menu.entries).toEqual([m.account.details.edit, t.resetPassword, t.resetTotp, "--", `${t.disable}!`]);
+      expect(menu.entries).toEqual([m.account.details.edit, m.admin.nav.branding, t.resetPassword, t.resetTotp, "--", `${t.disable}!`]);
       // The row shows the three dots and nothing else to click: the menu's items are not in the markup until it opens.
       expect(cust!.match(/<button/g)).toHaveLength(1);
       expect(cust).toContain(`aria-label="${who("Customer One")}"`);
@@ -133,8 +133,8 @@ describe("users table rows", () => {
         [user({ id: "usr_a", name: "A", totpEnabled: false }), user({ id: "usr_b", name: "B", status: "disabled" })],
         m,
       );
-      expect(off!.entries).toEqual([m.account.details.edit, t.resetPassword, "--", `${t.disable}!`]);
-      expect(disabled!.entries).toEqual([m.account.details.edit, t.resetPassword, t.resetTotp, "--", t.enable]);
+      expect(off!.entries).toEqual([m.account.details.edit, m.admin.nav.branding, t.resetPassword, "--", `${t.disable}!`]);
+      expect(disabled!.entries).toEqual([m.account.details.edit, m.admin.nav.branding, t.resetPassword, t.resetTotp, "--", t.enable]);
     });
 
     it(`${locale}: another administrator's row has edit details and status, and the command-line note is said once under the table`, () => {

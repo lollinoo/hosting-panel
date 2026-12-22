@@ -76,6 +76,7 @@ const BAIT_TEMPLATE = "Leaked Notes Template";
 const sessionOf = (over: { isServerAdmin?: boolean; activeConsole?: "customer" | "admin" } = {}) => ({
   accessToken: "tok",
   csrfToken: "csrf",
+  activeOrgId: ORG_A,
   activeConsole: over.activeConsole ?? "customer",
   user: { id: "u1", name: "Someone", email: "someone@example.test", mustChangePassword: false, isServerAdmin: over.isServerAdmin ?? false },
 });
@@ -85,7 +86,7 @@ const meOf = (over: Record<string, unknown> = {}) =>
     user: { id: "u1", email: "someone@example.test", name: "Someone", locale: "en", totpEnabled: false, mustChangePassword: false, isServerAdmin: false },
     globalRoles: [],
     hostingAdminOrgIds: [],
-    memberships: [{ organizationId: ORG_A }, { organizationId: ORG_B }],
+    memberships: [{ organizationId: ORG_B, organizationStatus: "active" }, { organizationId: ORG_A, organizationStatus: "active" }],
     platformCapabilities: { applicationStacksAvailable: true, applicationTemplatesAvailable: true },
     ...over,
   }) as unknown as MeDto;
@@ -237,8 +238,8 @@ describe.each([
     expect(entry(h, en, inVisit)).toBe(true);
     // the breadcrumb's last crumb is current too: the row is checked on its own opening tag
     expect(firstApps(h)!.match(/^<a[^>]*>/)![0]).toContain('aria-current="page"');
-    // the switcher: the one WordPress site, then «New application»; no stack link, no other address
-    expect(content(h), visitWithFlag ? "a visit never lists stacks, even with the flag on" : "").toEqual(["/sites/s1", "/apps/new"]);
+    // the switcher: the company choice on the central panel, then the site and «New application»
+    expect(content(h), visitWithFlag ? "a visit never lists stacks, even with the flag on" : "").toEqual([...(inVisit ? [] : ["/organizations"]), "/sites/s1", "/apps/new"]);
     expect(h).toContain(`aria-label="${en.shell.switchSite}: ${nameIn(cell)}"`);
     expect(h).toContain(en.shell.newSite);
     if (inVisit) expect(h).toContain("Customer A"); // the support banner still names the visited organisation
@@ -275,7 +276,7 @@ describe.each([
     const h = html(await layout(null));
     expect(entry(h)).toBe(true);
     expect(h).toContain(en.shell.switcher.countNone);
-    expect(switcherLinks(h)).toEqual(["/apps/new"]);
+    expect(switcherLinks(h)).toEqual(["/organizations", "/apps/new"]);
     expect(appReads()).toEqual([]);
   });
 });

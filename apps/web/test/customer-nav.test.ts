@@ -550,7 +550,7 @@ describe("the apps, the sites and the account pages share one layout", () => {
   });
 
   it("an account page alone renders no sidebar, no top bar and no main: the shared layout holds them", async () => {
-    answer({ "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {} }) });
+    answer({ "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG, organizationStatus: "active" }], platformCapabilities: {} }) });
     for (const page of [AccountPage, AccountNotificationsPage]) {
       const h = html(await page());
       expect(h).not.toContain("<aside");
@@ -563,7 +563,7 @@ describe("the apps, the sites and the account pages share one layout", () => {
 
 describe("the account page, for a customer", () => {
   const me = (over: Record<string, unknown> = {}) =>
-    ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {}, ...over });
+    ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG, organizationStatus: "active" }], platformCapabilities: {}, ...over });
 
   it("is in the customer's frame, with the Account row current, and reads the person and the list of applications", async () => {
     nav.pathname = "/account";
@@ -600,7 +600,7 @@ describe("the notifications page, for a customer", () => {
   it("is in the customer's frame, with Notifications current and one main", async () => {
     nav.pathname = "/account/notifications";
     answer({
-      "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG }], platformCapabilities: {} }),
+      "v1/me": ok({ user: { name: "Someone", totpEnabled: false }, memberships: [{ organizationId: ORG, organizationStatus: "active" }], platformCapabilities: {} }),
       [STACKS]: ok([stack("k1", "Notes board")]),
     });
     const h = html(await inGroup(AccountNotificationsPage()));

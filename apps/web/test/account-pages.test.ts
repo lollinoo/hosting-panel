@@ -4,10 +4,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
-const session = vi.hoisted(() => ({ csrfToken: "csrf", user: { isServerAdmin: false, mustChangePassword: false } }));
+const session = vi.hoisted(() => ({ csrfToken: "csrf", activeOrgId: "org_1", user: { isServerAdmin: false, mustChangePassword: false } }));
 const me = vi.hoisted(() => ({ current: { user: { totpEnabled: false } } as unknown }));
 const request = vi.hoisted(() => ({ current: null as unknown }));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/upstream", () => ({
   fetchUpstream: async () => ({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } }),
 }));
@@ -88,6 +89,7 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
       user: { totpEnabled: true },
       memberships: [
         owner,
+        { ...owner, organizationId: "org_2", organizationName: "Not selected" },
         { ...owner, role: "customer_collaborator", organizationName: "Other owner" },
         { ...owner, organizationId: "org_platform_ops", organizationName: "Internal Co" },
         { ...owner, organizationStatus: "suspended", organizationName: "Inactive Co" },
@@ -99,6 +101,7 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     expect(h).toContain(m.account.details.rename);
     expect(h).toContain("Active Co");
     expect(h).not.toContain("Other owner");
+    expect(h).not.toContain("Not selected");
     expect(h).not.toContain("Internal Co");
     expect(h).not.toContain("Inactive Co");
   });

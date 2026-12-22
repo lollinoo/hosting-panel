@@ -198,6 +198,16 @@ export function UsersTable({
                           </RowActionsItem>
                         )}
                         {editItem(u)}
+                        {u.memberships?.length ? u.memberships.map((org) => (
+                          <RowActionsItem key={org.organizationId} icon={ACTION_ICON.open}
+                            href={`/admin/branding?orgId=${encodeURIComponent(org.organizationId)}`}>
+                            {m.admin.nav.branding} · {org.organizationName}
+                          </RowActionsItem>
+                        )) : u.organizationId && (
+                          <RowActionsItem icon={ACTION_ICON.open} href={`/admin/branding?orgId=${encodeURIComponent(u.organizationId)}`}>
+                            {m.admin.nav.branding}
+                          </RowActionsItem>
+                        )}
                         <RowActionsItem icon={ACTION_ICON.password} disabled={busy} onSelect={() => setPending({ user: u, kind: "resetPassword" })}>
                           {t.resetPassword}
                         </RowActionsItem>

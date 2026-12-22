@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { BRANDING_ASSET_MIME_TYPES, BrandingAssetSlotSchema } from "@hosting-panel/contracts";
+import { panelHostHeaders } from "@/lib/server-address";
 import { getApiInternalUrl } from "@/lib/upstream";
 
 const ALLOWED_MIME = new Set<string>(BRANDING_ASSET_MIME_TYPES);
@@ -19,11 +20,15 @@ export async function GET(
     return new NextResponse(null, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  const version = new URL(req.url).searchParams.get("v");
+  const params = new URL(req.url).searchParams;
+  const version = params.get("v");
+  const orgId = params.get("org");
   const query = version && /^[0-9a-f]{1,64}$/i.test(version) ? `?v=${encodeURIComponent(version)}` : "";
-  const upstreamUrl = `${getApiInternalUrl().replace(/\/+$/, "")}/v1/branding/assets/${parsed.data}${query}`;
+  if (orgId !== null && (!orgId || orgId.length > 128 || !query)) return new NextResponse(null, { status: 404 });
+  const scope = orgId ? `&org=${encodeURIComponent(orgId)}` : "";
+  const upstreamUrl = `${getApiInternalUrl().replace(/\/+$/, "")}/v1/branding/assets/${parsed.data}${query}${scope}`;
 
-  const reqHeaders: Record<string, string> = {};
+  const reqHeaders: Record<string, string> = panelHostHeaders(req.headers);
   const ifNoneMatch = req.headers.get("if-none-match");
   if (ifNoneMatch) reqHeaders["If-None-Match"] = ifNoneMatch;
 

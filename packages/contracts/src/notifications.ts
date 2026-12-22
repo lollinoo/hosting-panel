@@ -29,6 +29,7 @@ export const NOTIFICATION_GROUP_OF: Readonly<Record<AlertKind, NotificationGroup
   backup_target_space_low: "backups", backup_site_without_target: "backups", panel_backup_without_target: "backups",
   restore_undo_incomplete: "backups", restore_stuck: "backups", app_backup_failed: "backups",
   certificate_expiring: "certificates", certificate_not_issued: "certificates", panel_certificate_expiring: "certificates",
+  branding_domain_unavailable: "certificates",
   manual_certificate_expiring: "certificates", app_certificate_expiring: "certificates", app_certificate_not_issued: "certificates",
   disk_high: "server", operation_unknown: "server", operation_stuck: "server", app_writable_layer_large: "server",
 };
@@ -124,6 +125,8 @@ export function notificationEventFromAlert(alert: AdminAlertDto, id: string, sta
       return { ...head, site: site(alert.details.siteName), host: host(alert.details.hostname) };
     case "panel_certificate_expiring":
       return { ...head, host: host(alert.details.hostname), date: alert.details.expiresAt };
+    case "branding_domain_unavailable":
+      return { ...head, host: host(alert.details.hostname) };
     case "manual_certificate_expiring":
       return { ...head, site: site(alert.details.siteName), name: cleanNotificationText(alert.details.certificateName), date: alert.details.notAfter };
     case "app_writable_layer_large": {

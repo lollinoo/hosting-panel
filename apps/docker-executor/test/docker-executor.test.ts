@@ -47,6 +47,9 @@ import {
   validateCertifiedCapabilities,
   type PanelIngressConfig,
 } from "../src/index.js";
+import { issueCert } from "../../api/test/fixtures/tls-certgen.js";
+import * as probes from "../src/manual-tls-probe.js";
+import { TraefikIngressFileManager } from "../src/traefik-config.js";
 import { writeRestoreNote } from "../src/restore-jobs.js";
 import {
   DockerSocketHttpClient,
@@ -931,6 +934,7 @@ describe("panel ingress", () => {
     expect(yaml).toContain("Host(`203.0.113.10`)");
     expect(yaml).toContain("certResolver: le");
     expect(yaml).toContain("http://host.docker.internal:3000");
+    expect(yaml).toContain("hp-panel-branding:");
     expect(yaml).toContain("hp-panel-nodes:");
     expect(yaml).toContain("Path(`/v1/nodes/enroll`)");
     expect(yaml).toContain("Path(`/v1/nodes/bootstrap-script`)");
@@ -1858,7 +1862,7 @@ describe("site routes and certificates", () => {
     await expect(stat(routeFile(ingressRootDir))).rejects.toThrow();
   });
 
-  async function certClient(adapter: DockerEngineSocketAdapter) {
+  async function certClient(adapter: DockerEngineSocketAdapter, timeoutMs?: number) {
     const server = new DockerExecutorIpcServer({
       executor: adapter,
       keyring: { "hmac-v1": HMAC_VERIFICATION_KEY },
@@ -1870,8 +1874,75 @@ describe("site routes and certificates", () => {
       signingKey: HMAC_SIGNING_KEY,
       transport: "loopback-test",
       port: bound.port,
+      timeoutMs,
     });
   }
+
+  it("accepts only canonical panel hosts over signed IPC and withdraws stale customer routes", async () => {
+    const { adapter, ingressRootDir } = await setup();
+    const client = await certClient(adapter);
+    const file = path.join(ingressRootDir, "dynamic", "hp-panel-branding.yml");
+    const target = PANEL.ipv4;
+    await expect(client.syncBrandingRoutes({ target, hostnames: ["https://bad.test"] })).rejects.toThrow();
+    expect(await client.syncBrandingRoutes({ target, hostnames: [PANEL.hostname, "customer.test"] })).toEqual([]);
+    expect(await readFile(file, "utf8")).toContain("customer.test");
+    expect(await readFile(file, "utf8")).not.toContain(PANEL.hostname);
+    expect(await client.syncBrandingRoutes({ target: "192.0.2.22", hostnames: ["customer.test"] })).toEqual([]);
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("selects the served serial across le and le-dns, including a shorter-lived wildcard", async () => {
+    const { adapter, ingressRootDir } = await setup();
+    const hostname = "portal.brand.test";
+    const http = issueCert({ dns: [hostname] });
+    const dns = issueCert({ dns: ["*.brand.test"], notAfter: new Date(Date.now() + 86_400_000) });
+    const resolver = (main: string, pem: string) => ({
+      Certificates: [{ domain: { main }, certificate: Buffer.from(pem).toString("base64") }],
+    });
+    await mkdir(path.join(ingressRootDir, "acme"), { recursive: true });
+    await writeFile(path.join(ingressRootDir, "acme/acme.json"), JSON.stringify({
+      le: resolver(hostname, http.pem), "le-dns": resolver("*.brand.test", dns.pem),
+    }));
+    const probe = vi.spyOn(probes, "probeTrustedSerial");
+    try {
+      const client = await certClient(adapter);
+      const sync = () => client.syncBrandingRoutes({ target: PANEL.ipv4, hostnames: [hostname] });
+      for (const leaf of [dns.x509, http.x509]) {
+        probe.mockResolvedValue(leaf.serialNumber);
+        expect(await sync()).toEqual([{ hostname, expiresAt: leaf.validToDate.toISOString() }]);
+      }
+      probe.mockResolvedValue("NOT-IN-STORE");
+      expect(await sync()).toEqual([]);
+      expect(await readFile(path.join(ingressRootDir, "dynamic/hp-panel-branding.yml"), "utf8")).toContain("noop@internal");
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it("withdraws after a timed-out TLS probe finishes even if the caller has disconnected", async () => {
+    const { adapter, ingressRootDir } = await setup();
+    await mkdir(path.join(ingressRootDir, "acme"), { recursive: true });
+    await copyFile(path.join(import.meta.dirname, "fixtures/acme.json"), path.join(ingressRootDir, "acme/acme.json"));
+    const target = PANEL.ipv4;
+    const client = await certClient(adapter, 250);
+    let release!: () => void;
+    const pending = new Promise<null>((resolve) => { release = () => resolve(null); });
+    const probe = vi.spyOn(probes, "probeTrustedSerial").mockReturnValue(pending);
+    const write = vi.spyOn(TraefikIngressFileManager.prototype, "writeBrandingRoutes");
+    try {
+      await expect(client.syncBrandingRoutes({ target, hostnames: ["hotel.it"] })).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+      await vi.waitFor(() => expect(probe).toHaveBeenCalled());
+      const withdrawal = adapter.syncBrandingRoutes({ target, hostnames: [] });
+      release();
+      await withdrawal;
+      expect(write.mock.calls.map(([hosts]) => hosts)).toEqual([["hotel.it"], []]);
+      await expect(stat(path.join(ingressRootDir, "dynamic/hp-panel-branding.yml"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      release();
+      probe.mockRestore();
+      write.mockRestore();
+    }
+  });
 
   it("certificate IPC returns hostnames and expiry but never a private key", async () => {
     const { adapter, ingressRootDir } = await setup();

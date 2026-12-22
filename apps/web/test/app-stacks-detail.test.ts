@@ -29,6 +29,7 @@ const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 
 vi.mock("react", async (importOriginal) => (await import("./request-cache")).requestScopedReact(importOriginal));
 vi.mock("@/app/(customer)/sites/data", () => mockData);
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => ({ accessToken: "tok", csrfToken: "csrf" }) }));
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/lib/keyed-send", () => ({ keyedSend: (...a: unknown[]) => keyedSend(...a) }));
@@ -4279,6 +4280,7 @@ describe("an application's pages", () => {
   });
 
   it("each page's tab is titled with the page's own name, in the language in force", async () => {
+    answer({ "v1/branding": ok({}) });
     const titles = [overviewTitle, logsTitle, domainsTitle, dataTitle, tasksTitle, settingsTitle];
     const keys = ["overview", "logs", "domains", "data", "tasks", "settings"] as const;
     for (const [l, m] of [["en", en], ["it", itMsgs]] as const) {
