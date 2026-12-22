@@ -83,7 +83,7 @@ Manage the server's `nftables` baseline ruleset (`hp_dedicated_filter`) safely t
 
 Configure an external SMTP relay (`hp_mail_relay` Postfix container, e.g. port `587` with STARTTLS) for outgoing mail.
 
-- Enables password-reset emails, alert notifications, and WordPress outgoing mail (via an automatic read-only `mu-plugin` injected into every WordPress site).
+- Enables address verification, password-reset emails, alert notifications, and WordPress outgoing mail (via an automatic read-only `mu-plugin` injected into every WordPress site).
 - Send a test message and inspect the relay queue status directly from the page.
 
 ### Backups (`/admin/backups`)
@@ -112,7 +112,11 @@ All webhook URLs, signing keys, and Telegram tokens are encrypted at rest and ne
 
 ### Users (`/admin/users`)
 
-- Create and manage **Tenant**s (organizations), invite users, assign roles, reset passwords/2FA, and suspend or remove **Tenant**s.
+- Choose **⋮ → Edit details** on another user to update their name and language. You can edit disabled accounts without enabling them. Accounts belonging only to removed customers have no edit action. For your own details use [My account](customer-guide.md#account-account).
+- **Customer email correction** takes effect immediately, even without outgoing mail. Verify the customer’s identity and the new mailbox first. Enter the address twice and a fresh code from your authenticator. The customer will use this address for sign-in and password recovery.
+- **Another administrator** must be active. Enter your own fresh code. The recipient reviews the proposed address in **My account**, approves it with their own code and follows the link in the new mailbox. This requires outgoing mail.
+- **Rename organization** in the Customers menu changes the displayed company name. The owner, identifiers, sites, domains, backups and limits stay the same.
+- The activity log records the actor, affected account or organization, time and changed fields. Confirmation links and previous personal values stay out of these events.
 - Set per-**Tenant** **site limits** and **application stack limits** (leave blank for unlimited).
 - Open a user's **⋮** menu and choose [**Enter as customer**](roles-and-consoles.md#enter-as-customer) to work with that user's permissions in a separate tab. Use **Revoke access** here to end an active visit.
 
@@ -138,4 +142,4 @@ Inspect live service logs (`hp-web`, `hp-api`, `hp-docker-executor`, `hp-host-ag
 Customize the global white-label identity across three tabs:
 - **Identity & Look:** panel name (up to 40 characters), accent colour (`Blue`, `Teal`, `Violet`, or `Rose`), optional light/dark logos (`PNG`/`WebP`/`JPEG`, max 256 KB) and browser favicon (`PNG`/`ICO`/`WebP`, max 64 KB), optional `Hide text name next to the logo` toggle, and live light/dark UI preview.
 - **Sign-in & Footer:** localized (`IT`/`EN`) sign-in subtitle, browser `<meta name="description">`, footer/copyright text, institutional links (`supportEmail`, `supportUrl`, `websiteUrl`, `privacyUrl`, `termsUrl`), and live sign-in preview.
-- **Email & Templates:** sender display name, optional `Reply-To`, subject prefix, structured header style (`accent`, `surface`, `minimal`) with inline CID logo toggle, localized custom header/footer copy, per-template copy overrides for password reset and alert notifications with safe placeholder validation, live HTML/plain-text preview, and real test-email delivery using the saved configuration.
+- **Email & Templates:** sender display name, optional `Reply-To`, subject prefix, structured header style (`accent`, `surface`, `minimal`) with inline CID logo toggle, localized custom header/footer copy, per-template copy overrides for password reset, alert notifications, address confirmation, administrator approval and change notification with safe placeholder validation, live HTML/plain-text preview, and real test-email delivery using the saved configuration.

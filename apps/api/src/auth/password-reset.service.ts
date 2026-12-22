@@ -60,7 +60,7 @@ export class PasswordResetService implements OnModuleDestroy {
       .limit(1);
     if (!user || user.status !== "active" || user.role !== null) return;
     const token = randomBytes(32).toString("base64url");
-    if (!(await createPasswordResetToken(db, { userId: user.id, tokenHash: sha256(token) }))) return;
+    if (!(await createPasswordResetToken(db, { userId: user.id, email: user.email, tokenHash: sha256(token) }))) return;
     // The link's host comes only from the installation's saved host name, never from the request.
     const [host] = await db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
     const delivery = host

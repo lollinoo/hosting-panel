@@ -567,7 +567,7 @@ describe("the account page, for a customer", () => {
 
   it("is in the customer's frame, with the Account row current, and reads the person and the list of applications", async () => {
     nav.pathname = "/account";
-    answer({ "v1/me": me(), [STACKS]: ok([stack("k1", "Notes board")]) });
+    answer({ "v1/me": me(), "v1/me/email-change": ok(null), [STACKS]: ok([stack("k1", "Notes board")]) });
     const h = html(await inGroup(AccountPage()));
     expect(h).toContain("<aside");
     expect(h).toContain(`<nav aria-label="${en.shell.breadcrumb}"`);
@@ -578,7 +578,7 @@ describe("the account page, for a customer", () => {
     expect(h).toContain(en.account.passwordTitle);
     expect(h.match(/<main/g)).toHaveLength(1);
     // The layout reads the context and the lists, the page reads the person: Vitest does not cache, so the paths are a set.
-    expect(new Set(reads())).toEqual(new Set(["v1/me", STACKS]));
+    expect(new Set(reads())).toEqual(new Set(["v1/me", "v1/me/email-change", STACKS]));
     expect(mockData.getSites).toHaveBeenCalledWith(ORG);
   });
 

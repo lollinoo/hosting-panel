@@ -48,6 +48,7 @@ import {
   type AppStackTaskRunIpcResult,
   type ErrorDetail,
   BACKUPS_RESULT_SCHEMAS,
+  EMAIL_CHANGE_MAIL_KINDS,
   EdgeRouteKeySchema,
   EdgeRouteListIpcResultSchema,
   EdgeRouteRemoveIpcResultSchema,
@@ -157,6 +158,14 @@ import {
 } from "./server.js";
 import { SITE_JOB_SPECS, SITE_JOB_TIMEOUT_MS, siteJobWaitMs } from "./site-jobs.js";
 import { ExecutorCodedError, assertSafeIdentifier } from "./traefik-config.js";
+
+/** Older executors reject extra template keys during a rolling update. */
+function mailWireRequest(req: PanelMailRequest | MailTestRequest) {
+  if (!req.branding || EMAIL_CHANGE_MAIL_KINDS.some((kind) => kind === req.kind)) return req;
+  const { email } = req.branding;
+  const { passwordReset, notification } = email.templates;
+  return { ...req, branding: { ...req.branding, email: { ...email, templates: { passwordReset, notification } } } };
+}
 
 const ExecutionResultDataEnvelopeSchema = z.object({
   data: z.object({
@@ -718,12 +727,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
   }
 
   public async sendTestMail(req: MailTestRequest): Promise<MailTestResult> {
-    return this.sendChange("/v1/mail-relay/test", req, undefined, MailTestIpcResponseSchema);
+    return this.sendChange("/v1/mail-relay/test", mailWireRequest(req), undefined, MailTestIpcResponseSchema);
   }
 
   /** Kept as it is (#182): every failure is "failed" to its callers. */
   public async sendPanelMail(req: PanelMailRequest): Promise<PanelMailResult> {
-    const json = await this.sendSignedJsonRequest("POST", "/v1/mail-relay/panel", req);
+    const json = await this.sendSignedJsonRequest("POST", "/v1/mail-relay/panel", mailWireRequest(req));
     return z.object({ data: PanelMailIpcResponseSchema }).parse(json).data;
   }
 

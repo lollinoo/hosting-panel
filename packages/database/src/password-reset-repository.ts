@@ -5,11 +5,11 @@ import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 /** Stores a reset token hash unless a rate limit is hit; false when refused. */
 export async function createPasswordResetToken(
   db: HostingPanelDatabase,
-  input: { userId: string; tokenHash: string },
+  input: { userId: string; email: string; tokenHash: string },
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     // The user row lock serialises two requests for one account, so its limit of 3 holds.
-    const user = await tx.execute(sql`SELECT id FROM users WHERE id = ${input.userId} FOR UPDATE`);
+    const user = await tx.execute(sql`SELECT id FROM users WHERE id = ${input.userId} AND email = ${input.email} FOR UPDATE`);
     if (user.rows.length === 0) return false;
     const id = `prt_${randomUUID().replace(/-/g, "")}`;
     // The retire is limited to the last hour so it never touches a row the purge deletes.

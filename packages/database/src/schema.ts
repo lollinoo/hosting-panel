@@ -319,6 +319,16 @@ export const customerImpersonations = pgTable("customer_impersonations", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+export const emailChanges = pgTable("email_changes", {
+  userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  id: text("id").notNull().unique(),
+  email: text("email").notNull(),
+  needsApproval: boolean("needs_approval").notNull(),
+  currentHash: text("current_hash").unique(),
+  newHash: text("new_hash").unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
 export const passwordResetTokens = pgTable("password_reset_tokens", {
   id: text("id").primaryKey(),
   userId: text("user_id")

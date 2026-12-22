@@ -146,6 +146,7 @@ describe("useTargetId", () => {
 const user = (id: string): AdminUserDto => ({
   id,
   email: `${id}@example.test`,
+  locale: "en",
   name: id,
   role: "customer",
   status: "active",

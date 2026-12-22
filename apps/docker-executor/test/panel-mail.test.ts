@@ -3,6 +3,7 @@ import {
   DEFAULT_BRANDING_EMAIL_CONFIG,
   EMPTY_BRANDING_LINKS,
   PanelMailIpcRequestSchema,
+  cloneDefaultAdminBranding,
   notificationEventFromAlert,
   renderNotification,
   type AdminAlertDto,
@@ -236,6 +237,31 @@ describe("notification mail", () => {
 });
 
 describe("branded panel mail delivery", () => {
+  it.each([
+    ["email_confirmation", "emailConfirmation", "/confirm-email#test-preview"],
+    ["email_approval", "emailApproval", "/account"],
+    ["email_changed", "emailChanged", "/login"],
+  ] as const)("uses the %s template for delivery and test mail", async (kind, key, path) => {
+    const { name, accent, email, links, footerText } = cloneDefaultAdminBranding();
+    const branding = { name, accent, email, links, footerText };
+    const link = "https://panel.example.test/confirm-email#sentinel-token";
+    const mail = { ...req("it"), kind, link };
+    const fallback = composePanelMail(mail);
+    expect(fallback.subject).toContain("Hosting Panel");
+    expect(fallback.text).toContain(link);
+    email.templates[key].subject.it = "Test {{panel_name}}";
+    const l = await listener();
+    await expect(deliverPanelMail("127.0.0.1", l.port, "panel", { ...mail, branding })).resolves.toEqual({ outcome: "queued" });
+    expect(l.messages[0]).toContain("Subject: Test Hosting Panel");
+    expect(l.messages[0]).toContain(link);
+    const panelUrl = "https://panel.example.test";
+    const preview = composeTestMail({ from: mail.from, to: mail.to, locale: mail.locale, kind, panelUrl, branding });
+    expect(preview.subject).toBe("Test Hosting Panel");
+    expect(preview.html).toContain(panelUrl + path);
+    expect(preview.text).toContain(panelUrl + path);
+    expect(preview.text).not.toContain("sentinel-token");
+  });
+
   it("sends multipart HTML + plain text + CID inline logo when branding is attached", async () => {
     const l = await listener();
     const branding = {

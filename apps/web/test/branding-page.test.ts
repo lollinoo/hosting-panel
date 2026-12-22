@@ -94,6 +94,7 @@ function mount<P>(C: (p: P) => unknown, props: P, m: Messages = en) {
           return [slot.v, (x: unknown) => void (slot.v = typeof x === "function" ? (x as (p: unknown) => unknown)(slot.v) : x)];
         },
         useRef: (v: unknown) => (refs[r++] ??= { current: v }),
+        useMemo: (compute: () => unknown) => compute(),
         useId: () => `id${id++}`,
         useEffect: () => {},
         useContext: () => ctx,
@@ -650,6 +651,45 @@ describe("the copy", () => {
 });
 
 describe("enriched branding previews", () => {
+  it.each([
+    ["email_confirmation", "emailConfirmation", "/confirm-email#test-preview"],
+    ["email_approval", "emailApproval", "/account"],
+    ["email_changed", "emailChanged", "/login"],
+  ] as const)("edits, previews, tests and resets %s", (kind, key, path) => {
+    const props: React.ComponentProps<typeof BrandingEmailPanel> = {
+      ...DEFAULT_ADMIN_BRANDING,
+      csrfToken: "csrf",
+      onEmailChange: (email) => { props.email = email; },
+      hasUnsavedChanges: false,
+      mailConfigured: true,
+      adminEmail: "admin@rossi.test",
+    };
+    const panel = mount(BrandingEmailPanel, props);
+    const find = (pick: (e: El) => boolean) => els(panel.render()).find(pick)!;
+    const change = (suffix: string, value: string) => {
+      const control = find((e) => String(e.props.id).endsWith(suffix));
+      (control.props.onChange as (e: unknown) => void)({ target: { value } });
+    };
+    const click = (label: string) => {
+      const button = find((e) => e.type === Button && textOf(e).trim() === label);
+      (button.props.onClick as () => void)();
+    };
+    expect(find((e) => e.type === "option" && e.props.value === kind).props.children).toBe(en.admin.branding.templateKinds[kind]);
+    change("-templateKind", kind);
+    change("-templateLocale", "en");
+    change("-template-subject", "Subject {{panel_name}}");
+    expect(props.email.templates[key].subject).toEqual({ en: "Subject {{panel_name}}", it: null });
+    const html = find((e) => e.type === "iframe").props.srcDoc;
+    expect(html).toContain("Subject Hosting Panel");
+    expect(html).toContain("https://panel.example.test" + path);
+    expect(textOf(panel.render()).includes("{{expiry_minutes}}")).toBe(kind !== "email_changed");
+    fetchMock.mockResolvedValue(respond(200, { data: { outcome: "sent" } }));
+    click(en.admin.branding.testEmailSend);
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ to: props.adminEmail, kind, locale: "en" });
+    click(en.admin.branding.resetTemplateDefaults);
+    expect(props.email).toEqual(DEFAULT_ADMIN_BRANDING.email);
+  });
+
   it("renders BrandingLoginPreview with tagline and institutional links without interactive controls", () => {
     const h = markup(
       en,

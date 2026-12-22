@@ -18,9 +18,17 @@ export const BRANDING_EMAIL_HEADER_STYLES = ["accent", "surface", "minimal"] as 
 export const BrandingEmailHeaderStyleSchema = z.enum(BRANDING_EMAIL_HEADER_STYLES);
 export type BrandingEmailHeaderStyle = z.infer<typeof BrandingEmailHeaderStyleSchema>;
 
-export const BRANDING_EMAIL_KINDS = ["password_reset", "notification", "test"] as const;
+export const EMAIL_CHANGE_MAIL_KINDS = ["email_confirmation", "email_approval", "email_changed"] as const;
+export const BRANDING_EMAIL_KINDS = ["password_reset", "notification", ...EMAIL_CHANGE_MAIL_KINDS, "test"] as const;
 export const BrandingEmailKindSchema = z.enum(BRANDING_EMAIL_KINDS);
 export type BrandingEmailKind = z.infer<typeof BrandingEmailKindSchema>;
+export const BRANDING_TEMPLATE_KEYS = {
+  password_reset: "passwordReset",
+  notification: "notification",
+  email_confirmation: "emailConfirmation",
+  email_approval: "emailApproval",
+  email_changed: "emailChanged",
+} as const;
 
 // Counted in UTF-16 units, the unit of the input's maxLength, so the field and the API refuse the same text.
 export const BRANDING_NAME_MAX = 40;
@@ -214,10 +222,24 @@ export const BrandingNotificationTemplateSchema = z
   .strict();
 export type BrandingNotificationTemplate = z.infer<typeof BrandingNotificationTemplateSchema>;
 
+function emptyAccountTemplate(): BrandingPasswordResetTemplate {
+  return {
+    subject: { it: null, en: null },
+    intro: { it: null, en: null },
+    ctaLabel: { it: null, en: null },
+    outro: { it: null, en: null },
+  };
+}
+
+// Older saved configurations and IPC snapshots only have passwordReset and notification.
+const emailChangeTemplate = BrandingPasswordResetTemplateSchema.default(emptyAccountTemplate);
 export const BrandingEmailTemplatesSchema = z
   .object({
     passwordReset: BrandingPasswordResetTemplateSchema,
     notification: BrandingNotificationTemplateSchema,
+    emailConfirmation: emailChangeTemplate,
+    emailApproval: emailChangeTemplate,
+    emailChanged: emailChangeTemplate,
   })
   .strict();
 export type BrandingEmailTemplates = z.infer<typeof BrandingEmailTemplatesSchema>;
@@ -237,6 +259,15 @@ export const BrandingEmailConfigSchema = z
   .strict();
 export type BrandingEmailConfig = z.infer<typeof BrandingEmailConfigSchema>;
 
+// Omitted templates in a PATCH from an older client must leave saved overrides intact.
+const BrandingEmailInputSchema = BrandingEmailConfigSchema.extend({
+  templates: BrandingEmailTemplatesSchema.extend({
+    emailConfirmation: BrandingPasswordResetTemplateSchema.optional(),
+    emailApproval: BrandingPasswordResetTemplateSchema.optional(),
+    emailChanged: BrandingPasswordResetTemplateSchema.optional(),
+  }),
+});
+
 export const DEFAULT_BRANDING_EMAIL_CONFIG: BrandingEmailConfig = {
   fromName: null,
   replyTo: null,
@@ -247,12 +278,10 @@ export const DEFAULT_BRANDING_EMAIL_CONFIG: BrandingEmailConfig = {
   headerSubtitle: { it: null, en: null },
   footerText: { it: null, en: null },
   templates: {
-    passwordReset: {
-      subject: { it: null, en: null },
-      intro: { it: null, en: null },
-      ctaLabel: { it: null, en: null },
-      outro: { it: null, en: null },
-    },
+    passwordReset: emptyAccountTemplate(),
+    emailConfirmation: emptyAccountTemplate(),
+    emailApproval: emptyAccountTemplate(),
+    emailChanged: emptyAccountTemplate(),
     notification: {
       intro: { it: null, en: null },
       ctaLabel: { it: null, en: null },
@@ -314,32 +343,7 @@ export function cloneDefaultBranding(): BrandingDto {
 }
 
 export function cloneDefaultAdminBranding(): AdminBrandingDto {
-  return {
-    ...cloneDefaultBranding(),
-    email: {
-      fromName: null,
-      replyTo: null,
-      subjectPrefix: null,
-      headerStyle: "accent",
-      showLogo: true,
-      headerTitle: { it: null, en: null },
-      headerSubtitle: { it: null, en: null },
-      footerText: { it: null, en: null },
-      templates: {
-        passwordReset: {
-          subject: { it: null, en: null },
-          intro: { it: null, en: null },
-          ctaLabel: { it: null, en: null },
-          outro: { it: null, en: null },
-        },
-        notification: {
-          intro: { it: null, en: null },
-          ctaLabel: { it: null, en: null },
-          outro: { it: null, en: null },
-        },
-      },
-    },
-  };
+  return structuredClone(DEFAULT_ADMIN_BRANDING);
 }
 
 /**
@@ -460,30 +464,32 @@ function scanLocalizedPlaceholders(
  */
 export function findBrandingPlaceholderIssues(config: {
   readonly links: BrandingLinks;
-  readonly email: BrandingEmailConfig;
+  readonly email: z.infer<typeof BrandingEmailInputSchema>;
 }): BrandingPlaceholderIssue[] {
   const issues: BrandingPlaceholderIssue[] = [];
   const configured = configuredPlaceholderSet(config.links);
   const commonAllowed = new Set<string>(BRANDING_COMMON_PLACEHOLDERS);
-  const resetAllowed = new Set<string>(BRANDING_PASSWORD_RESET_PLACEHOLDERS);
-  const notifAllowed = new Set<string>(BRANDING_NOTIFICATION_PLACEHOLDERS);
 
   scanLocalizedPlaceholders(config.email.headerTitle, ["email", "headerTitle"], commonAllowed, configured, issues);
   scanLocalizedPlaceholders(config.email.headerSubtitle, ["email", "headerSubtitle"], commonAllowed, configured, issues);
   scanLocalizedPlaceholders(config.email.footerText, ["email", "footerText"], commonAllowed, configured, issues);
 
-  const pr = config.email.templates.passwordReset;
-  scanLocalizedPlaceholders(pr.subject, ["email", "templates", "passwordReset", "subject"], resetAllowed, configured, issues);
-  scanLocalizedPlaceholders(pr.intro, ["email", "templates", "passwordReset", "intro"], resetAllowed, configured, issues);
-  scanLocalizedPlaceholders(pr.ctaLabel, ["email", "templates", "passwordReset", "ctaLabel"], resetAllowed, configured, issues);
-  scanLocalizedPlaceholders(pr.outro, ["email", "templates", "passwordReset", "outro"], resetAllowed, configured, issues);
-
-  const notif = config.email.templates.notification;
-  scanLocalizedPlaceholders(notif.intro, ["email", "templates", "notification", "intro"], notifAllowed, configured, issues);
-  scanLocalizedPlaceholders(notif.ctaLabel, ["email", "templates", "notification", "ctaLabel"], notifAllowed, configured, issues);
-  scanLocalizedPlaceholders(notif.outro, ["email", "templates", "notification", "outro"], notifAllowed, configured, issues);
+  for (const key of Object.values(BRANDING_TEMPLATE_KEYS)) {
+    const template = config.email.templates[key];
+    if (!template) continue;
+    const allowed = new Set<string>(brandingTemplatePlaceholders(key));
+    for (const [field, value] of Object.entries(template)) {
+      scanLocalizedPlaceholders(value, ["email", "templates", key, field], allowed, configured, issues);
+    }
+  }
 
   return issues;
+}
+
+export function brandingTemplatePlaceholders(key: keyof BrandingEmailTemplates) {
+  return key === "notification" || key === "emailChanged"
+    ? BRANDING_COMMON_PLACEHOLDERS
+    : BRANDING_PASSWORD_RESET_PLACEHOLDERS;
 }
 
 /**
@@ -500,7 +506,7 @@ export const BrandingInputSchema = z
     metaDescription: localizedSingleLineSchema(BRANDING_META_DESCRIPTION_MAX).optional(),
     footerText: localizedSingleLineSchema(BRANDING_FOOTER_TEXT_MAX).optional(),
     links: BrandingLinksSchema.optional(),
-    email: BrandingEmailConfigSchema.optional(),
+    email: BrandingEmailInputSchema.optional(),
   })
   .strict()
   .superRefine((input, ctx) => {
@@ -531,7 +537,9 @@ export function mergeBrandingInput(current: AdminBrandingDto, input: BrandingInp
     metaDescription: input.metaDescription ?? current.metaDescription,
     footerText: input.footerText ?? current.footerText,
     links: input.links ?? current.links,
-    email: input.email ?? current.email,
+    email: input.email
+      ? { ...input.email, templates: { ...current.email.templates, ...input.email.templates } }
+      : current.email,
   };
 }
 

@@ -1,7 +1,10 @@
 import {
   BRANDING_EMAIL_CID,
+  DEFAULT_ADMIN_BRANDING,
+  accountEmailPreviewLink,
   renderBrandedEmail,
   renderNotification,
+  type BrandedEmailPayload,
   type MailTestRequest,
   type PanelMailBranding,
   type PanelMailRequest,
@@ -51,58 +54,29 @@ function buildInlineLogoAttachment(branding: PanelMailBranding): InlineMailAttac
   };
 }
 
-/**
- * Composes the subject, plain-text body, and (when branding is provided) HTML body + CID logo for a panel mail.
- * Preserves the legacy plain-text output when `req.branding` is absent.
- */
-export function composePanelMail(req: PanelMailRequest): ComposedPanelMail {
-  if (req.branding) {
-    const inlineAttachment = buildInlineLogoAttachment(req.branding);
-    const context = {
-      name: req.branding.name,
-      accent: req.branding.accent,
-      footerText: req.branding.footerText,
-      links: req.branding.links,
-      email: req.branding.email,
-      logoSrc: inlineAttachment ? `cid:${BRANDING_EMAIL_CID}` : null,
-    };
-    const rendered =
-      req.kind === "notification"
-        ? renderBrandedEmail(context, {
-            kind: "notification",
-            locale: req.locale,
-            audience: req.audience,
-            events: req.events,
-            omitted: req.omitted,
-            test: req.test,
-            link: req.link,
-          })
-        : renderBrandedEmail(context, {
-            kind: "password_reset",
-            locale: req.locale,
-            link: req.link,
-          });
-    return {
-      subject: rendered.subject,
-      text: rendered.text,
-      html: rendered.html,
-      fromName: rendered.fromName,
-      replyTo: rendered.replyTo,
-      inlineAttachment,
-    };
-  }
+function composeBrandedMail(branding: PanelMailBranding, payload: BrandedEmailPayload): ComposedPanelMail {
+  const inlineAttachment = buildInlineLogoAttachment(branding);
+  const logoSrc = inlineAttachment ? `cid:${BRANDING_EMAIL_CID}` : null;
+  return { ...renderBrandedEmail({ ...branding, logoSrc }, payload), inlineAttachment };
+}
 
-  if (req.kind === "notification") {
+/** Keep the original text-only formats for legacy requests without branding. */
+export function composePanelMail(req: PanelMailRequest): ComposedPanelMail {
+  if (!req.branding && req.kind === "notification") {
     const { subject, text } = renderNotification(req);
     return { subject, text: `${text}\n` };
   }
-  const texts = PANEL_MAIL_TEXTS[req.kind][req.locale];
-  return { subject: texts.subject, text: texts.body(req.link) };
+  if (!req.branding && req.kind === "password_reset") {
+    const texts = PANEL_MAIL_TEXTS[req.kind][req.locale];
+    return { subject: texts.subject, text: texts.body(req.link) };
+  }
+  return composeBrandedMail(req.branding ?? DEFAULT_ADMIN_BRANDING, req);
 }
 
-/** Composes a relay or branding test email (HTML + text when branding is provided, bilingual plain text otherwise). */
+/** Composes a relay test or a preview of a saved template. */
 export function composeTestMail(req: MailTestRequest): ComposedPanelMail {
-  if (!req.branding) {
+  const kind = req.kind ?? "test";
+  if (!req.branding && (kind === "test" || kind === "notification" || kind === "password_reset")) {
     return {
       subject: "Email di prova dal pannello / Test email from the hosting panel",
       text:
@@ -110,49 +84,22 @@ export function composeTestMail(req: MailTestRequest): ComposedPanelMail {
         "This is a test email sent by the hosting panel.\n",
     };
   }
+  const branding = req.branding ?? DEFAULT_ADMIN_BRANDING;
   const locale = req.locale ?? "it";
-  const kind = req.kind ?? "test";
-  const inlineAttachment = buildInlineLogoAttachment(req.branding);
-  const context = {
-    name: req.branding.name,
-    accent: req.branding.accent,
-    footerText: req.branding.footerText,
-    links: req.branding.links,
-    email: req.branding.email,
-    logoSrc: inlineAttachment ? `cid:${BRANDING_EMAIL_CID}` : null,
-  };
-  const baseUrl = req.panelUrl ? req.panelUrl.replace(/\/+$/, "") : null;
-  const rendered =
-    kind === "password_reset"
-      ? renderBrandedEmail(context, {
-          kind: "password_reset",
-          locale,
-          link: `${baseUrl ?? "https://panel.example.test"}/reset-password#test-preview`,
-        })
-      : kind === "notification"
-        ? renderBrandedEmail(context, {
-            kind: "notification",
-            locale,
-            audience: "server",
-            events: [],
-            omitted: 0,
-            test: true,
-            link: baseUrl ? `${baseUrl}/admin/health` : null,
-          })
-        : renderBrandedEmail(context, {
-            kind: "test",
-            locale,
-            link: baseUrl,
-          });
-
-  return {
-    subject: rendered.subject,
-    text: rendered.text,
-    html: rendered.html,
-    fromName: rendered.fromName,
-    replyTo: rendered.replyTo,
-    inlineAttachment,
-  };
+  const baseUrl = req.panelUrl?.replace(/\/+$/, "");
+  if (kind === "notification") {
+    return composeBrandedMail(branding, {
+      kind,
+      locale,
+      audience: "server",
+      events: [],
+      omitted: 0,
+      test: true,
+      link: baseUrl ? `${baseUrl}/admin/health` : null,
+    });
+  }
+  if (kind === "test") return composeBrandedMail(branding, { kind, locale, link: baseUrl });
+  return composeBrandedMail(branding, { kind, locale, link: accountEmailPreviewLink(kind, baseUrl) });
 }
 
 /** Submits one panel mail to the relay; never throws. */

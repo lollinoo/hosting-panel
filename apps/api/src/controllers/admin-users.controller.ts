@@ -47,6 +47,7 @@ import { insertServerAdmin, resetUserPassword, resetUserTotp } from "../cli/acco
 import { ControlPlaneError, requireIdempotencyKey } from "../common/control-plane.error.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { removeCustomerTransactional } from "./customer-removal.js";
+import { renameOrganization, updateUserProfile } from "./user-profile.js";
 
 const CUSTOMER_OWNER_ROLE_ID = "role_customer_owner";
 // An administrator's password and second-factor key are reset only from the CLI: the refusal of a used address is the way to the commands when the answer of a create was lost (it carried both).
@@ -61,6 +62,7 @@ const toDto = (u: typeof users.$inferSelect, organizationId?: string | null): Ad
   id: u.id,
   email: u.email,
   name: u.name,
+  locale: u.locale,
   role: u.platformRole === "infrastructure_admin" ? "server_admin" : "customer",
   status: u.userStatus === "disabled" ? "disabled" : "active",
   totpEnabled: u.totpEnabledAt != null,
@@ -162,8 +164,9 @@ export class AdminUsersController {
     const operators = new Set((await this.dbClient.db.select({ id: hostingAdminScopes.userId }).from(hostingAdminScopes)).map((r) => r.id));
     const choices = new Map<string, NonNullable<AdminUserDto["memberships"]>>();
     for (const m of held) {
+      if (m.organizationId === PLATFORM_OPS_ORG_ID) continue;
       if (!customerOf.has(m.userId)) customerOf.set(m.userId, m.organizationId);
-      if (operators.has(m.userId) || m.membershipStatus !== "active" || m.organizationStatus === "archived" || m.organizationId === PLATFORM_OPS_ORG_ID) continue;
+      if (operators.has(m.userId) || m.membershipStatus !== "active" || m.organizationStatus === "archived") continue;
       const list = choices.get(m.userId) ?? [];
       list.push({ organizationId: m.organizationId, organizationName: m.organizationName });
       choices.set(m.userId, list);
@@ -291,6 +294,17 @@ export class AdminUsersController {
       );
     });
     return { data: { organizationId } };
+  }
+
+  @Patch("organizations/:orgId/name")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async renameOrganization(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Body() raw: unknown,
+  ): Promise<void> {
+    const auth = await requireServerAdmin(this.authz, req, orgId, "organization");
+    await renameOrganization(this.dbClient.db, this.authz, auth, req, orgId, raw);
   }
 
   @Patch("organizations/:orgId/site-limit")
@@ -449,7 +463,7 @@ export class AdminUsersController {
     }
     // The new password, the end of the sessions and both audit rows (the helper's and the administrator's) stand or fall together.
     const { temporaryPassword } = await this.dbClient.db.transaction(async (tx) => {
-      const reset = await resetUserPassword(tx, { email: user.email });
+      const reset = await resetUserPassword(tx, { userId });
       await this.authz.recordAudit(auth, req, { action: "admin.user.reset_password", targetType: "user", targetId: userId }, tx);
       return reset;
     });
@@ -465,9 +479,20 @@ export class AdminUsersController {
       throw new ControlPlaneError("PERMISSION_DENIED", "Server admin TOTP can only be reset from the CLI.");
     }
     await this.dbClient.db.transaction(async (tx) => {
-      await resetUserTotp(tx, this.config.secretsMasterKey, { email: user.email });
+      await resetUserTotp(tx, this.config.secretsMasterKey, { userId });
       await this.authz.recordAudit(auth, req, { action: "admin.user.reset_totp", targetType: "user", targetId: userId }, tx);
     });
+  }
+
+  @Patch("users/:userId/profile")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async updateUserProfile(
+    @Req() req: FastifyRequest,
+    @Param("userId") userId: string,
+    @Body() raw: unknown,
+  ): Promise<void> {
+    const auth = await this.#guard(req, userId);
+    await updateUserProfile(this.dbClient.db, this.authz, auth, req, raw, userId);
   }
 
   @Patch("users/:userId")

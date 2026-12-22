@@ -371,7 +371,19 @@ describe("panel branding API", () => {
     await call("PATCH", ADMIN, {
       name: "Studio Rossi",
       accent: "teal",
-      email: { ...DEFAULT_BRANDING_EMAIL_CONFIG, fromName: "Studio Rossi", headerStyle: "surface", showLogo: true },
+      email: {
+        ...DEFAULT_BRANDING_EMAIL_CONFIG,
+        fromName: "Studio Rossi",
+        headerStyle: "surface",
+        showLogo: true,
+        templates: {
+          ...DEFAULT_BRANDING_EMAIL_CONFIG.templates,
+          emailConfirmation: {
+            ...DEFAULT_BRANDING_EMAIL_CONFIG.templates.emailConfirmation,
+            subject: { it: null, en: "Confirm for {{panel_name}}" },
+          },
+        },
+      },
     });
     await call("PUT", `${ADMIN}/assets/logo_light`, { dataBase64: pngBase64 });
 
@@ -394,7 +406,17 @@ describe("panel branding API", () => {
         inlineLogo: { mimeType: "image/png", dataBase64: pngBase64 },
       },
     });
-    expect(await audits("admin.branding.test_email")).toHaveLength(1);
+    for (const kind of ["email_confirmation", "email_approval", "email_changed"]) {
+      const preview = await call("POST", `${ADMIN}/test-email`, { to: "admin@x.it", kind, locale: "en" });
+      expect(preview.status).toBe(200);
+      expect(sim.mailDeliveries.at(-1)).toMatchObject({
+        kind,
+        locale: "en",
+        branding: { email: { templates: { emailConfirmation: { subject: { en: "Confirm for {{panel_name}}" } } } } },
+      });
+    }
+    expect(sim.emailChangeMails).toHaveLength(0);
+    expect(await audits("admin.branding.test_email")).toHaveLength(4);
   });
 
   it("refuses a body that is not JSON with 400, to an administrator only", async () => {

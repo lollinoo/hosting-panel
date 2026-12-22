@@ -308,9 +308,22 @@ describe("generic service routes and invitations are for the server administrato
     expect(await stored()).toEqual(before);
   });
 
+  it("matches an older mixed-case address and rejects ambiguous invitations", async () => {
+    const db = app.dbClient.db;
+    const invite = () => call(ADMIN_MEMBER, "/invitations", { email: "old@example.test", role: "customer_collaborator" });
+    await db.insert(users).values([
+      { id: "usr_old", email: "Old@Example.test", name: "Old" },
+      { id: "usr_other", email: "OLD@example.test", name: "Other" },
+    ]);
+    expect((await invite()).status).toBe(409);
+    await db.delete(users).where(eq(users.id, "usr_other"));
+    expect((await invite()).body.data.userId).toBe("usr_old");
+  });
+
   it("lets an administrator who is also an owner invite a new account, and answers 409 for an account that is already a member", async () => {
-    const invited = await call(ADMIN_MEMBER, "/invitations", { email: "invited@example.test", role: "customer_collaborator" });
+    const invited = await call(ADMIN_MEMBER, "/invitations", { email: "Invited@Example.test", role: "customer_collaborator" });
     expect(invited.status).toBe(201);
+    expect(invited.body.data.email).toBe("invited@example.test");
     const before = await stored();
     const again = await call(ADMIN_MEMBER, "/invitations", { email: "invited@example.test", role: "customer_owner" });
     expect(again.status).toBe(409);

@@ -9,6 +9,7 @@ import {
   Inject,
   Optional,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -126,6 +127,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { STEP_KEY_ORDER } from "./hosts.controller.js";
+import { renameOrganization } from "./user-profile.js";
 
 const SERVICE_OPERATION_STEPS = [
   { key: "validate_spec", label: "Validate declarative specification" },
@@ -346,6 +348,25 @@ export class OrganizationsController {
       encryptedBackupExportAvailable: isEncryptedBackupExportAvailable(this.config.runtimeBackend),
       ...this.appFeatures,
     };
+  }
+
+  @Patch("name")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async renameOrganization(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Body() raw: unknown,
+  ): Promise<void> {
+    const auth = await this.authzService.authenticateRequest(req);
+    if (auth.impersonation) throw new ControlPlaneError("PERMISSION_DENIED", "Unavailable during impersonation.");
+    await this.authzService.requireOrgPermission(auth, req, {
+      organizationId: orgId,
+      permission: "organization.members.manage",
+      targetType: "organization",
+      targetId: orgId,
+      refuseSupportVisit: true,
+    });
+    await renameOrganization(this.dbClient.db, this.authzService, auth, req, orgId, raw);
   }
 
   @Get()
@@ -814,7 +835,10 @@ export class OrganizationsController {
         .for("no key update");
       if (!live) throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
 
-      let [found] = await tx.select().from(users).where(eq(users.email, body.email)).limit(1);
+      // Never choose between legacy accounts that differ only by address casing.
+      const matches = await tx.select().from(users).where(sql`lower(${users.email}) = ${body.email}`).limit(2).for("share");
+      if (matches.length > 1) throw new ControlPlaneError("ALREADY_EXISTS", "Multiple accounts already use this address.");
+      let [found] = matches;
       if (!found) {
         const newUserId = `usr_${randomUUID().replace(/-/g, "")}`;
         const [createdUser] = await tx

@@ -13,6 +13,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 const org = { organizationId: "org_1", organizationName: "Example" };
 const user: AdminUserDto = {
+  locale: "en",
   id: "usr_1", name: "Anna", email: "anna@example.test", status: "active", role: "customer",
   lockedUntil: null, mustChangePassword: true, totpEnabled: false, createdAt: "2026-01-01T10:00:00.000Z",
   memberships: [org, { organizationId: "org_2", organizationName: "Second" }],

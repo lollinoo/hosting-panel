@@ -3,6 +3,10 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { ImpersonationDtoSchema, type AdminUserDto, type ImpersonationDto } from "@hosting-panel/contracts";
+import { DetailsForm } from "@/components/account/details-form";
+import { EmailChange } from "@/components/account/email-change";
+import { Drawer } from "@/components/ui/drawer";
+import { Panel } from "@/components/ui/panel";
 import { ImpersonationBanner } from "@/components/customer/impersonation-banner";
 import { targetRow, useTargetId } from "@/components/layout/target-row";
 import { ACTION_ICON } from "@/components/ui/action-icons";
@@ -47,6 +51,13 @@ export function UsersTable({
   const [entering, setEntering] = React.useState<AdminUserDto | null>(null);
   const [visit, setVisit] = React.useState<ImpersonationDto | null>();
   const [visitError, setVisitError] = React.useState(false);
+
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const editing = users.find((u) => u.id === editingId && canEdit(u));
+
+  function canEdit(user: AdminUserDto) {
+    return user.id !== currentUserId && (user.role === "server_admin" || !!user.organizationId);
+  }
 
   React.useEffect(() => {
     if (entering) return;
@@ -104,6 +115,12 @@ export function UsersTable({
 
   const isOtherAdmin = (u: AdminUserDto) => u.role !== "customer" && u.id !== currentUserId;
 
+  const editItem = (u: AdminUserDto) => canEdit(u) && (
+    <RowActionsItem icon={ACTION_ICON.edit} disabled={busy} onSelect={() => setEditingId(u.id)}>
+      {m.account.details.edit}
+    </RowActionsItem>
+  );
+
   const statusItem = (u: AdminUserDto) =>
     u.status === "active" ? (
       <RowActionsItem icon={ACTION_ICON.disable} tone="destructive" disabled={busy} onSelect={() => setPending({ user: u, kind: "disable" })}>
@@ -154,8 +171,8 @@ export function UsersTable({
               return (
                 <TableRow key={u.id} {...targetRow(target, `user-${u.id}`)}>
                   <TableCell>
-                    <div className="font-medium">{u.name}</div>
-                    <div className="text-caption text-muted">{u.email}</div>
+                    <div className="wrap-anywhere font-medium">{u.name}</div>
+                    <div className="wrap-anywhere text-caption text-muted">{u.email}</div>
                   </TableCell>
                   <TableCell className="hidden sm:table-cell">{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
                   <TableCell>
@@ -180,6 +197,7 @@ export function UsersTable({
                             {t.impersonation.enter}
                           </RowActionsItem>
                         )}
+                        {editItem(u)}
                         <RowActionsItem icon={ACTION_ICON.password} disabled={busy} onSelect={() => setPending({ user: u, kind: "resetPassword" })}>
                           {t.resetPassword}
                         </RowActionsItem>
@@ -192,7 +210,13 @@ export function UsersTable({
                         {statusItem(u)}
                       </RowActions>
                     )}
-                    {isOtherAdmin(u) && <RowActions label={format(t.actionsFor, { name: u.name })}>{statusItem(u)}</RowActions>}
+                    {isOtherAdmin(u) && (
+                      <RowActions label={format(t.actionsFor, { name: u.name })}>
+                        {editItem(u)}
+                        {u.status === "active" && <RowActionsSeparator />}
+                        {statusItem(u)}
+                      </RowActions>
+                    )}
                   </TableCell>
                 </TableRow>
               );
@@ -210,6 +234,25 @@ export function UsersTable({
         </p>
       )}
 
+      {editing && (
+        <Drawer open onOpenChange={(open) => !open && setEditingId(null)}
+          title={m.account.details.edit}
+          description={<span className="wrap-anywhere">{editing.name} · {editing.email}</span>}
+        >
+          <div className="space-y-5">
+            <Panel title={m.account.details.profile}>
+              <div className="p-5">
+                <DetailsForm name={editing.name} user={editing} isAdmin={editing.role === "server_admin"} csrfToken={csrfToken} />
+              </div>
+            </Panel>
+            <Panel title={m.account.details.change}>
+              <div className="p-5">
+                <EmailChange user={editing} csrfToken={csrfToken} />
+              </div>
+            </Panel>
+          </div>
+        </Drawer>
+      )}
       {entering && (
         <ImpersonationDialog
           user={entering}

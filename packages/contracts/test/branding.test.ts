@@ -5,6 +5,7 @@ import {
   BRANDING_FAVICON_MAX_BYTES,
   BRANDING_LOGO_MAX_BYTES,
   BRANDING_NAME_MAX,
+  AdminBrandingDtoSchema,
   BrandingAccentSchema,
   BrandingHttpsUrlSchema,
   BrandingInputSchema,
@@ -14,6 +15,7 @@ import {
   DEFAULT_BRANDING,
   DEFAULT_BRANDING_EMAIL_CONFIG,
   EMPTY_BRANDING_LINKS,
+  PanelMailBrandingSchema,
   cloneDefaultAdminBranding,
   decodeBrandingAssetBase64,
   findBrandingPlaceholderIssues,
@@ -151,6 +153,33 @@ describe("branding contracts", () => {
     expect(merged.name).toBe("Studio Rossi");
     expect(merged.accent).toBe("teal");
     expect(merged.links.supportEmail).toBe("help@rossi.test");
+  });
+
+  it("upgrades old branding and IPC snapshots and preserves newer templates on old client saves", () => {
+    const { passwordReset, notification } = DEFAULT_BRANDING_EMAIL_CONFIG.templates;
+    const email = { ...DEFAULT_BRANDING_EMAIL_CONFIG, replyTo: "reply@rossi.test", templates: { passwordReset, notification } };
+    const old = { ...DEFAULT_ADMIN_BRANDING, email };
+    const current = AdminBrandingDtoSchema.parse(old);
+    expect(current.email).toEqual({ ...DEFAULT_BRANDING_EMAIL_CONFIG, replyTo: email.replyTo });
+    const { name, accent, footerText, links } = old;
+    expect(PanelMailBrandingSchema.parse({ name, accent, footerText, links, email }).email).toEqual(current.email);
+    current.email.templates.emailChanged.subject.en = "New address";
+    const patch = BrandingInputSchema.parse({ name, accent, email });
+    expect(mergeBrandingInput(current, patch).email.templates.emailChanged.subject.en).toBe("New address");
+    expect(DEFAULT_BRANDING_EMAIL_CONFIG.templates.emailChanged.subject.en).toBeNull();
+  });
+
+  it.each(["emailConfirmation", "emailApproval", "emailChanged"] as const)("validates %s text and placeholders", (key) => {
+    const { name, accent, email, links } = cloneDefaultAdminBranding();
+    const input = { name, accent, email, links };
+    const template = email.templates[key];
+    template.intro.it = "Entro {{expiry_minutes}} minuti";
+    expect(BrandingInputSchema.safeParse(input).success).toBe(key !== "emailChanged");
+    template.intro.it = null;
+    for (const value of ["{{token}}", "{{support_email}}", "x\r\nBcc: other@rossi.test", "abc\u202Edef"]) {
+      template.subject.en = value;
+      expect(BrandingInputSchema.safeParse(input).success).toBe(false);
+    }
   });
 
   it("enforces strict https:// URLs and normalizes empty strings to null", () => {
@@ -372,6 +401,33 @@ describe("branded email renderer", () => {
     expect(resolveEmailLogoSlot("accent")).toBe("logo_dark");
     expect(resolveEmailLogoSlot("surface")).toBe("logo_light");
     expect(resolveEmailLogoSlot("minimal")).toBe("logo_light");
+  });
+
+  it.each([
+    ["email_confirmation", "emailConfirmation", "Confirm your sign-in email change"],
+    ["email_approval", "emailApproval", "Approve your sign-in email change"],
+    ["email_changed", "emailChanged", "Your sign-in email has changed"],
+  ] as const)("renders %s with escaped overrides and localized fallback", (kind, key, subject) => {
+    const branding = cloneDefaultAdminBranding();
+    branding.email.subjectPrefix = "[Test]";
+    branding.email.templates[key] = {
+      subject: { it: "Indirizzo su {{panel_name}}", en: null },
+      intro: { it: "<b>Richiesta</b>", en: null },
+      ctaLabel: { it: "Vai al sito", en: null },
+      outro: { it: "Saluti", en: null },
+    };
+    const link = "https://panel.example.test/account#token";
+    const custom = renderBrandedEmail(branding, { kind, locale: "it", link });
+    expect(custom.subject).toBe("[Test] Indirizzo su Hosting Panel");
+    expect(custom.html).toContain("&lt;b&gt;Richiesta&lt;/b&gt;");
+    expect(custom.html).toContain("Vai al sito");
+    expect(custom.text).toContain("Saluti");
+    expect(custom.text.split("\n")).toContain(link);
+    const fallback = renderBrandedEmail(branding, { kind, locale: "en", link });
+    expect(fallback.subject).toBe(`[Test] ${subject} — Hosting Panel`);
+    expect(fallback.text.includes("30 minutes")).toBe(kind !== "email_changed");
+    expect(fallback.html).toContain(link);
+    expect(fallback.text).not.toContain("Richiesta");
   });
 
   it("renders branded notifications and respects productName in renderNotification", () => {

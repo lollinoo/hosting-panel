@@ -1,5 +1,9 @@
 # Active Bounded Operating Contract (`hosting-panel` — Production Hosting Panel)
 
+## FEAT-82 · Issue #593 · Account details
+
+Approved scope for #594 covers profile edits, verified sign-in address changes, organization renaming and audit in apps/api, forms, session data and mail previews in apps/web, delivery in apps/docker-executor, shared DTOs, branding and mail IPC in packages/contracts and packages/executor-contracts, persistence and revocation in packages/database, associated tests, DESIGN.md, OpenAPI and user guides. Preserve impersonation isolation and existing credential recovery boundaries.
+
 ## FEAT-81 · Issue #591 · Admin impersonation
 
 Approved scope for #592 includes the customer impersonation lifecycle and audit in apps/api, scoped session routing, Users, customer shell and audit UI in apps/web, shared DTOs in packages/contracts, persistence and audit context in packages/database, associated tests, DESIGN.md, OpenAPI and user guides. Require an authenticated server admin with fresh TOTP, one selected membership and at most one hour. Retain the administrator as the audit actor. Keep site support independent, never change the customer's login or personal settings, and send no impersonation email.

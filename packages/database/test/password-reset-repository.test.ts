@@ -14,7 +14,7 @@ describe("password reset tokens", () => {
   let client: DatabaseClient;
   let n = 0;
   const hash = () => `sentinel-hash-${++n}`;
-  const create = (userId: string, tokenHash = hash()) => createPasswordResetToken(client.db, { userId, tokenHash });
+  const create = (userId: string, tokenHash = hash()) => createPasswordResetToken(client.db, { userId, email: `${userId}@example.test`, tokenHash });
   const rows = (userId: string) => client.db.select().from(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
   const age = (minutes: number) =>
     client.db.execute(sql`UPDATE password_reset_tokens SET created_at = created_at - make_interval(mins => ${minutes}), expires_at = expires_at - make_interval(mins => ${minutes})`);

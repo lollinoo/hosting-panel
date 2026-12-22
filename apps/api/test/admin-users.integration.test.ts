@@ -17,6 +17,7 @@ describe("admin user management API", () => {
   let app: ControlPlaneAppHandle;
   let adminToken: string;
   let adminId: string;
+  let adminSecret: string;
   let hostId: string;
 
   async function login(email: string, password: string, totpSecret?: string) {
@@ -46,6 +47,7 @@ describe("admin user management API", () => {
     hostId = (await setupInstallation(dbClient.db, SETUP)).hostId;
     const admin = await createServerAdmin(dbClient.db, KEY, { email: "admin@x.it", name: "Admin", password: PW });
     adminId = admin.userId;
+    adminSecret = admin.totpSecretBase32;
     app = await createControlPlaneApp({
       listen: true,
       host: "127.0.0.1",
@@ -59,6 +61,7 @@ describe("admin user management API", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await app.close();
     await dbClient.close();
   });
@@ -392,11 +395,8 @@ describe("admin user management API", () => {
     expect(admins.filter((a) => a.userStatus === "active")).toHaveLength(1);
   });
 
-  // The test database has one connection, so two transactions cannot meet here: the lock mode is pinned instead.
-  // A removal, a takeover or a reset holds the person's row and then writes an audit row, whose actor_id takes KEY SHARE
-  // on the acting administrator's row. FOR UPDATE on that row waits for it, and the two wait for each other (40P01).
-  it("a status change locks the administrators FOR NO KEY UPDATE in id order, before it writes the person, and locks no user row FOR UPDATE (#442)", async () => {
-    const b = await secondAdmin();
+  // PGlite serializes transactions, so verify the lock mode in the actual queries.
+  function recordQueries() {
     type Raw = { query: (...a: unknown[]) => Promise<unknown>; transaction: (work: (tx: Raw) => Promise<unknown>, ...rest: unknown[]) => Promise<unknown> };
     const client = (dbClient.db as unknown as { $client: Raw }).$client;
     const sent: string[] = [];
@@ -414,7 +414,29 @@ describe("admin user management API", () => {
         return work(tx);
       }, ...rest),
     );
+    return sent;
+  }
 
+  it("corrects legacy email casing while keeping the administrator lock compatible with audit references", async () => {
+    const { data } = (await (await createCustomer()).json()) as Created;
+    await dbClient.db.update(users).set({ email: CUSTOMER.ownerEmail.trim() }).where(eq(users.id, data.userId));
+    const email = CUSTOMER.ownerEmail.trim().toLowerCase();
+    const sent = recordQueries();
+    const res = await call(adminToken, "POST", `/v1/admin/users/${data.userId}/email-change`, {
+      email, confirmEmail: email, code: totpCodeAt(adminSecret, Math.floor(Date.now() / 30_000) + 1),
+    });
+    expect(res.status).toBe(204);
+    const lock = sent.find((q) => q.includes('from "users" where "users"."id" in ('));
+    expect(lock).toMatch(/ order by "users"\."id" for no key update$/);
+    expect((await login(email, data.temporaryPassword)).data.status).toBe("ok");
+  });
+
+  // The test database has one connection, so two transactions cannot meet here: the lock mode is pinned instead.
+  // A removal, a takeover or a reset holds the person's row and then writes an audit row, whose actor_id takes KEY SHARE
+  // on the acting administrator's row. FOR UPDATE on that row waits for it, and the two wait for each other (40P01).
+  it("a status change locks the administrators FOR NO KEY UPDATE in id order, before it writes the person, and locks no user row FOR UPDATE (#442)", async () => {
+    const b = await secondAdmin();
+    const sent = recordQueries();
     for (const status of ["disabled", "active"]) {
       sent.length = 0;
       expect((await setStatus(adminToken, b.id, status)).status, status).toBe(200);

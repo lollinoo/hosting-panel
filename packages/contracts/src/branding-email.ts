@@ -1,10 +1,12 @@
 import type { NotificationAudience, NotificationEvent } from "./notifications.js";
 import { notificationLine, renderNotification, type NotificationLocale } from "./notification-texts.js";
 import {
+  BRANDING_TEMPLATE_KEYS,
   resolveLocalizedText,
   type BrandingAccent,
   type BrandingEmailConfig,
   type BrandingEmailHeaderStyle,
+  type BrandingEmailKind,
   type BrandingLinks,
   type BrandingLocale,
   type LocalizedBrandingText,
@@ -25,15 +27,21 @@ export const BRANDING_EMAIL_ACCENTS: Readonly<
 
 export const BRANDING_EMAIL_CID = "brand-logo@panel";
 export const PASSWORD_RESET_EXPIRY_MINUTES = 30;
+export const EMAIL_CHANGE_EXPIRY_MINUTES = 30;
+
+interface AccountEmailCopy {
+  readonly subject: string;
+  readonly intro: string;
+  readonly ctaLabel: string;
+  readonly outro: string;
+}
 
 interface DefaultEmailCopy {
-  readonly passwordReset: {
-    readonly subject: string;
-    readonly intro: string;
-    readonly ctaLabel: string;
-    readonly outro: string;
-    readonly fallbackLinkPrefix: string;
-  };
+  readonly passwordReset: AccountEmailCopy;
+  readonly emailConfirmation: AccountEmailCopy;
+  readonly emailApproval: AccountEmailCopy;
+  readonly emailChanged: AccountEmailCopy;
+  readonly fallbackLinkPrefix: string;
   readonly notification: {
     readonly intro: string;
     readonly ctaLabel: string;
@@ -43,12 +51,7 @@ interface DefaultEmailCopy {
     readonly omittedLine: string;
     readonly testBody: string;
   };
-  readonly test: {
-    readonly subject: string;
-    readonly intro: string;
-    readonly ctaLabel: string;
-    readonly outro: string;
-  };
+  readonly test: AccountEmailCopy;
   readonly links: {
     readonly website: string;
     readonly support: string;
@@ -67,8 +70,26 @@ export const DEFAULT_EMAIL_COPY: Readonly<Record<BrandingLocale, DefaultEmailCop
       ctaLabel: "Reimposta password",
       outro:
         "Il link si può usare una sola volta.\nSe non hai chiesto tu di reimpostare la password, ignora questa email: la tua password non cambia.",
-      fallbackLinkPrefix: "Se il pulsante non funziona, copia e incolla questo link nel browser:",
     },
+    emailConfirmation: {
+      subject: "Conferma il cambio di indirizzo email — {{panel_name}}",
+      intro: "Hai chiesto di cambiare l'indirizzo email di accesso a {{panel_name}}? Conferma la richiesta da questa casella entro {{expiry_minutes}} minuti.",
+      ctaLabel: "Conferma la richiesta",
+      outro: "Il link si può usare una sola volta. Se non riconosci la richiesta, ignora questa email e contatta l'assistenza.",
+    },
+    emailApproval: {
+      subject: "Approva il cambio di indirizzo email — {{panel_name}}",
+      intro: "Un altro amministratore ha chiesto di cambiare il tuo indirizzo email di accesso a {{panel_name}}. Hai {{expiry_minutes}} minuti per controllare la richiesta dal tuo account e approvarla con il codice di autenticazione.",
+      ctaLabel: "Controlla la richiesta",
+      outro: "Se non riconosci la richiesta, annullala dal tuo account e contatta l'assistenza.",
+    },
+    emailChanged: {
+      subject: "Indirizzo email di accesso modificato — {{panel_name}}",
+      intro: "L'indirizzo email di accesso al tuo account su {{panel_name}} è cambiato. Per accedere, usa il nuovo indirizzo.",
+      ctaLabel: "Accedi al pannello",
+      outro: "Se non riconosci questa modifica, contatta subito l'assistenza.",
+    },
+    fallbackLinkPrefix: "Se il pulsante non funziona, copia e incolla questo link nel browser:",
     notification: {
       intro: "",
       ctaLabel: "Apri il pannello",
@@ -101,8 +122,26 @@ export const DEFAULT_EMAIL_COPY: Readonly<Record<BrandingLocale, DefaultEmailCop
       ctaLabel: "Reset password",
       outro:
         "The link works only once.\nIf you did not ask for this, ignore this email: your password stays the same.",
-      fallbackLinkPrefix: "If the button does not work, copy and paste this link into your browser:",
     },
+    emailConfirmation: {
+      subject: "Confirm your sign-in email change — {{panel_name}}",
+      intro: "Did you request a change to your sign-in email on {{panel_name}}? Confirm the request from this inbox within {{expiry_minutes}} minutes.",
+      ctaLabel: "Confirm request",
+      outro: "This link works only once. If you don’t recognize the request, ignore this email and contact support.",
+    },
+    emailApproval: {
+      subject: "Approve your sign-in email change — {{panel_name}}",
+      intro: "Another administrator requested a change to your sign-in email on {{panel_name}}. You have {{expiry_minutes}} minutes to review the request in your account and approve it with your authenticator code.",
+      ctaLabel: "Review request",
+      outro: "If you don’t recognize the request, cancel it in your account and contact support.",
+    },
+    emailChanged: {
+      subject: "Your sign-in email has changed — {{panel_name}}",
+      intro: "The sign-in email for your {{panel_name}} account has changed. Use the new address to sign in.",
+      ctaLabel: "Sign in",
+      outro: "If you don’t recognize this change, contact support immediately.",
+    },
+    fallbackLinkPrefix: "If the button does not work, copy and paste this link into your browser:",
     notification: {
       intro: "",
       ctaLabel: "Open the panel",
@@ -139,8 +178,21 @@ export interface EmailBrandingRenderContext {
   readonly logoSrc?: string | null;
 }
 
+type AccountEmailKind = Exclude<BrandingEmailKind, "notification" | "test">;
+
+/** Preview links never contain a usable confirmation token. */
+export function accountEmailPreviewLink(kind: AccountEmailKind, baseUrl = "https://panel.example.test"): string {
+  const paths = {
+    password_reset: "/reset-password#test-preview",
+    email_confirmation: "/confirm-email#test-preview",
+    email_approval: "/account",
+    email_changed: "/login",
+  };
+  return baseUrl + paths[kind];
+}
+
 export type BrandedEmailPayload =
-  | { readonly kind: "password_reset"; readonly locale: BrandingLocale; readonly link: string }
+  | { readonly kind: AccountEmailKind; readonly locale: BrandingLocale; readonly link: string }
   | {
       readonly kind: "notification";
       readonly locale: NotificationLocale;
@@ -282,7 +334,7 @@ function applySubjectPrefix(subject: string, prefix: string | null): string {
 }
 
 /**
- * Renders any panel email (`password_reset`, `notification`, `test`) into matched HTML + plain-text
+ * Renders any panel email into matched HTML + plain-text
  * bodies plus envelope metadata (`subject`, `fromName`, `replyTo`). Shared between the executor SMTP
  * pipeline and the admin Branding live preview so previews match sent messages 1:1.
  */
@@ -295,7 +347,7 @@ export function renderBrandedEmail(branding: EmailBrandingRenderContext, payload
     support_email: branding.links.supportEmail,
     support_url: branding.links.supportUrl,
     website_url: branding.links.websiteUrl,
-    expiry_minutes: String(PASSWORD_RESET_EXPIRY_MINUTES),
+    expiry_minutes: String(payload.kind === "password_reset" ? PASSWORD_RESET_EXPIRY_MINUTES : EMAIL_CHANGE_EXPIRY_MINUTES),
   };
   const fill = (raw: string) => renderBrandingPlaceholders(raw, placeholders);
 
@@ -326,18 +378,19 @@ export function renderBrandedEmail(branding: EmailBrandingRenderContext, payload
     textParts.push(headerTitle);
   }
 
-  if (payload.kind === "password_reset") {
-    const tpl = branding.email.templates.passwordReset;
-    const rawSubject = resolveLocalizedText(tpl.subject, locale) ?? copy.passwordReset.subject;
+  if (payload.kind !== "notification" && payload.kind !== "test") {
+    const key = BRANDING_TEMPLATE_KEYS[payload.kind];
+    const tpl = branding.email.templates[key];
+    const rawSubject = resolveLocalizedText(tpl.subject, locale) ?? copy[key].subject;
     subject = applySubjectPrefix(fill(rawSubject), prefix);
-    const intro = fill(resolveLocalizedText(tpl.intro, locale) ?? copy.passwordReset.intro);
-    const ctaLabel = fill(resolveLocalizedText(tpl.ctaLabel, locale) ?? copy.passwordReset.ctaLabel);
-    const outro = fill(resolveLocalizedText(tpl.outro, locale) ?? copy.passwordReset.outro);
+    const intro = fill(resolveLocalizedText(tpl.intro, locale) ?? copy[key].intro);
+    const ctaLabel = fill(resolveLocalizedText(tpl.ctaLabel, locale) ?? copy[key].ctaLabel);
+    const outro = fill(resolveLocalizedText(tpl.outro, locale) ?? copy[key].outro);
 
     bodyHtml = [
       paragraphHtml(intro),
       ctaButtonHtml(ctaLabel, payload.link, palette),
-      `<p style="margin:0 0 6px 0;font-size:12px;line-height:1.45;color:#4F5866;">${escapeHtml(copy.passwordReset.fallbackLinkPrefix)}</p>`,
+      `<p style="margin:0 0 6px 0;font-size:12px;line-height:1.45;color:#4F5866;">${escapeHtml(copy.fallbackLinkPrefix)}</p>`,
       `<p style="margin:0 0 18px 0;font-size:12px;line-height:1.45;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#15181D;"><a href="${escapeHtml(payload.link)}" style="color:${palette.accent};text-decoration:underline;">${escapeHtml(payload.link)}</a></p>`,
       paragraphHtml(outro, "#4F5866"),
     ].join("");

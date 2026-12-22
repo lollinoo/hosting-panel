@@ -2,7 +2,8 @@ import { cache } from "react";
 import { redirect } from "next/navigation";
 import { TLS_INVENTORY_FILTERS } from "@hosting-panel/contracts";
 import { getServerSession } from "./server-session";
-import { fetchUpstream } from "./upstream";
+import { fetchUpstream, type UpstreamResponse } from "./upstream";
+import type { SessionData } from "./session";
 import { FIREWALL_BFF_TIMEOUT_MS } from "./admin-firewall";
 import type { AuditFilters } from "./admin-address";
 import { isValidPathSegment } from "./bff-guard";
@@ -116,6 +117,13 @@ export async function serverGet<T>(
       ? { accessToken: session.accessToken, timeoutMs: opts.timeoutMs }
       : { accessToken: session.accessToken };
   const res = await fetchUpstream<{ data: T; page?: { nextCursor: string | null; hasMore: boolean } }>(path, upstreamOpts);
+  return serverResult(session, res);
+}
+
+function serverResult<T>(
+  session: SessionData,
+  res: UpstreamResponse<{ data: T; page?: { nextCursor: string | null; hasMore: boolean } }>,
+): ServerResult<T> {
   const outcome = classifyUpstream(res);
   if (outcome === "expired" && session.impersonation) redirect("/admin/users");
   if (outcome === "expired") redirect("/api/session/expired");
@@ -163,12 +171,22 @@ export async function serverGetAllPages<T>(path: string): Promise<ServerResult<T
 const orNull = <T>(r: ServerResult<T>): T | null => (r.ok ? r.data : null);
 const orEmpty = <T>(r: ServerResult<T[]>): T[] => (r.ok ? r.data : []);
 
+// Public pages also need the latest language, even when the cookie has expired. Only protected pages redirect.
+export const readAccount = cache(async () => {
+  const session = await getServerSession();
+  if (!session) return null;
+  const response = await fetchUpstream<{ data: MeDto }>("v1/me", { accessToken: session.accessToken });
+  return { session, response };
+});
+
 /**
  * null = /v1/me failed for a reason other than a dead session (that one redirects to login). Read once per request: a layout
  * and the page under it both ask, and so does the account page when it mounts the administrator's layout.
  */
 export const fetchServerMe = cache(async (): Promise<MeDto | null> => {
-  return orNull(await serverGet<MeDto>("v1/me"));
+  const account = await readAccount();
+  if (!account) redirect("/login");
+  return orNull(serverResult(account.session, account.response));
 });
 
 /** null = the read failed: an empty list is a list that was read and has no server. */

@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { UpdateOrganizationSiteLimitInputSchema, type AdminSitesListDto } from "@hosting-panel/contracts";
+import { RenameDrawer } from "@/components/account/details-form";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,6 +61,7 @@ export function CustomerSiteLimits({
   const [appLimit, setAppLimit] = useState<SiteLimitCustomer | null>(null);
   const [resources, setResources] = useState<SiteLimitCustomer | null>(null);
   const [removing, setRemoving] = useState<SiteLimitCustomer | null>(null);
+  const [renaming, setRenaming] = useState<SiteLimitCustomer | null>(null);
   if (customers.length === 0) return null;
 
   const parsed = editing ? parseSiteLimit(value, unlimited) : null;
@@ -109,8 +111,8 @@ export function CustomerSiteLimits({
           {customers.map((c) => (
             <TableRow key={c.organizationId} {...targetRow(target, `customer-${c.organizationId}`)}>
               <TableCell>
-                <div className="font-medium">{c.name}</div>
-                <div className="text-caption text-muted-foreground">{c.ownerEmail}</div>
+                <div className="wrap-anywhere font-medium">{c.name}</div>
+                <div className="wrap-anywhere text-caption text-muted-foreground">{c.ownerEmail}</div>
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -143,6 +145,9 @@ export function CustomerSiteLimits({
                       {t.editResources}
                     </RowActionsItem>
                   )}
+                  <RowActionsItem icon={ACTION_ICON.rename} onSelect={() => setRenaming(c)}>
+                    {m.admin.users.details.rename}
+                  </RowActionsItem>
                   <RowActionsSeparator />
                   <RowActionsItem icon={ACTION_ICON.delete} tone="destructive" onSelect={() => setRemoving(c)}>
                     {m.admin.customerRemoval.action}
@@ -155,6 +160,9 @@ export function CustomerSiteLimits({
       </Table>
       {applications && appLimit && <CustomerAppLimitDialog customer={appLimit} csrfToken={csrfToken} keys={keys} open onClose={() => setAppLimit(null)} />}
       {applications && resources && <CustomerResourceLimitsDialog customer={resources} csrfToken={csrfToken} keys={keys} open onClose={() => setResources(null)} />}
+      {renaming && (
+        <RenameDrawer orgId={renaming.organizationId} name={renaming.name} isAdmin csrfToken={csrfToken} onClose={() => setRenaming(null)} />
+      )}
       {removing && <RemoveCustomerDialog customer={removing} csrfToken={csrfToken} keys={keys} open onOpenChange={(o) => !o && setRemoving(null)} />}
 
       <Dialog open={editing !== null} onOpenChange={(o) => !o && !busy && setEditing(null)}>

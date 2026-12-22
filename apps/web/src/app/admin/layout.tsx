@@ -35,7 +35,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Sidebar
             switcher={<AdminSwitcher serverAddress={address} />}
             search={<SearchTrigger />}
-            footer={<SidebarFooter who="admin" name={session.user.name} email={session.user.email} csrfToken={session.csrfToken} />}
+            footer={<SidebarFooter who="admin" name={me?.user?.name ?? session.user.name} email={session.user.email} csrfToken={session.csrfToken} />}
           >
             <SidebarNav applicationTemplatesAvailable={applicationTemplatesAvailable} />
           </Sidebar>

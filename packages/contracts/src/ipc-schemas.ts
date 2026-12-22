@@ -32,6 +32,7 @@ import { APP_FOREIGN_ID_PATTERN, APP_STACK_ID_PATTERN, APP_TEMPLATE_LIMITS, AppS
 import {
   BrandingEmailKindSchema,
   BRANDING_LOCALES,
+  EMAIL_CHANGE_MAIL_KINDS,
   PanelMailBrandingSchema,
 } from "./branding.js";
 import {
@@ -847,7 +848,7 @@ export const MailRelayStatusReportWireSchema = z.object({
 });
 export type MailRelayStatusReport = z.infer<typeof MailRelayStatusReportWireSchema>;
 
-export const PANEL_MAIL_KINDS = ["password_reset", "notification"] as const;
+export const PANEL_MAIL_KINDS = ["password_reset", "notification", ...EMAIL_CHANGE_MAIL_KINDS] as const;
 // Printable ASCII only: no space, CR or LF can reach the mail body.
 const PanelMailLinkSchema = z
   .string()
@@ -877,6 +878,9 @@ const panelMailEnvelope = {
 export const PasswordResetMailIpcRequestSchema = z
   .object({ kind: z.literal("password_reset"), ...panelMailEnvelope, link: PanelMailLinkSchema })
   .strict();
+export const EmailChangeMailIpcRequestSchema = z
+  .object({ kind: z.enum(EMAIL_CHANGE_MAIL_KINDS), ...panelMailEnvelope, link: PanelMailLinkSchema })
+  .strict();
 /** A notification (ADR-0040) carries events, never text: the executor writes the words from them. */
 export const NotificationMailIpcRequestSchema = z
   .object({
@@ -893,10 +897,12 @@ export const NotificationMailIpcRequestSchema = z
 export const PanelMailIpcRequestSchema = z.discriminatedUnion("kind", [
   PasswordResetMailIpcRequestSchema,
   NotificationMailIpcRequestSchema,
+  EmailChangeMailIpcRequestSchema,
 ]);
 export const PanelMailIpcResponseSchema = z.object({ outcome: z.enum(["queued", "failed"]) });
 export type PanelMailRequest = z.infer<typeof PanelMailIpcRequestSchema>;
 export type PasswordResetMailRequest = z.infer<typeof PasswordResetMailIpcRequestSchema>;
+export type EmailChangeMailRequest = z.infer<typeof EmailChangeMailIpcRequestSchema>;
 export type NotificationMailRequest = z.infer<typeof NotificationMailIpcRequestSchema>;
 export type PanelMailResult = z.infer<typeof PanelMailIpcResponseSchema>;
 

@@ -7,6 +7,7 @@ import {
   IPC_NONCE_REFUSED_REASON,
   IpcNonceReplayCache,
   RESTIC_IMAGE,
+  cloneDefaultAdminBranding,
   generateEd25519IpcKeyPair,
   signIpcRequest,
   type IpcSigningKey,
@@ -2246,6 +2247,9 @@ describe("mail relay IPC", () => {
     expect(await client.sendPanelMail(req)).toEqual({ outcome: "failed" });
     await client.applyMailRelay(config);
     expect(await client.sendPanelMail(req)).toEqual({ outcome: "queued" });
+    const change = { ...req, kind: "email_confirmation" as const, link: "https://panel.example.test/confirm-email#token" };
+    expect(await client.sendPanelMail(change)).toEqual({ outcome: "queued" });
+    expect(simulator.emailChangeMails).toEqual([change]);
     expect(simulator.panelMails).toEqual([req, req]);
     const res = await raw("/v1/mail-relay/panel", { ...req, link: "http://panel.example.test/reset-password#x" });
     expect(res.status).toBe(400);
@@ -2289,6 +2293,26 @@ describe("mail relay IPC", () => {
       expect((await raw("/v1/mail-relay/panel", bad)).status).toBe(400);
     }
     expect(simulator.notificationMails).toHaveLength(1);
+  });
+
+  it("sends the original branding shape for legacy mail and preserves new templates for address changes", async () => {
+    const { client } = await serve(new InMemoryDockerSimulatorAdapter());
+    await client.applyMailRelay(config);
+    const { name, accent, email, links, footerText } = cloneDefaultAdminBranding();
+    email.templates.emailChanged.subject.en = "Address changed";
+    const req = {
+      to: "user@example.test",
+      from: "noreply@example.test",
+      locale: "en" as const,
+      branding: { name, accent, email, links, footerText },
+    };
+    const writes = vi.spyOn(http.ClientRequest.prototype, "write");
+    await client.sendTestMail({ ...req, kind: "notification" });
+    await client.sendPanelMail({ ...req, kind: "password_reset", link: "https://panel.example.test/reset-password#token" });
+    await client.sendPanelMail({ ...req, kind: "email_changed", link: "https://panel.example.test/login" });
+    const templates = writes.mock.calls.map(([body]) => JSON.parse(String(body)).branding.email.templates);
+    const { passwordReset, notification } = email.templates;
+    expect(templates).toEqual([{ passwordReset, notification }, { passwordReset, notification }, email.templates]);
   });
 
   it("client uses 300 s for mail apply and 35 s for status and test", async () => {

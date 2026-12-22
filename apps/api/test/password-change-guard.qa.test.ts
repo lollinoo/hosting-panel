@@ -30,6 +30,7 @@ const OPEN = new Set([
   "POST /v1/auth/login",
   "POST /v1/auth/password-reset/request",
   "POST /v1/auth/password-reset/confirm",
+  "POST /v1/auth/email-change/confirm",
   "POST /v1/nodes/enroll",
   "GET /v1/nodes/bootstrap-script",
   "GET /.well-known/acme-challenge/:token",

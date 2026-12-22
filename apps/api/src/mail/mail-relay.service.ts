@@ -54,7 +54,7 @@ const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.co
  * The outgoing mail relay: settings, an asynchronous apply, and a test email. Applies and test sends share
  * one promise chain; reads never wait on it, because an apply can take minutes (an image pull).
  */
-/** A panel mail as the API asks for it, of either kind: the sender's address is added here. */
+/** The relay adds the sender address. */
 export type PanelMailWithoutSender = PanelMailRequest extends infer M ? (M extends unknown ? Omit<M, "from"> : never) : never;
 
 @Injectable()
@@ -144,7 +144,7 @@ export class MailRelayService {
   }
 
   async #sendTestInternal(
-    input: { to: string; kind: "password_reset" | "notification" | "test"; locale: "it" | "en" },
+    input: BrandingTestEmailInput,
     actorId: string,
     auditAction: string,
     targetType: "mail_relay" | "panel_branding",
@@ -156,7 +156,7 @@ export class MailRelayService {
     const unavailable = () =>
       new ControlPlaneError("MAIL_RELAY_UNAVAILABLE", "Email sending is not running on this server yet.", { retryable: true });
     if (fingerprint(row) !== this.#appliedFingerprint) throw unavailable();
-    const [branding, panelUrl] = await Promise.all([this.#readBrandingSnapshot(), this.#panelUrl()]);
+    const [branding, panelUrl] = await Promise.all([this.#readBrandingSnapshot(), this.panelUrl()]);
     let result: MailTestResult;
     try {
       result = await this.#queue(() =>
@@ -202,12 +202,22 @@ export class MailRelayService {
     return result;
   }
 
+  async #panelSender(): Promise<string | null> {
+    const row = await getMailRelaySettingsPublic(this.dbClient.db);
+    if (row === null || fingerprint(row) !== this.#appliedFingerprint) return null;
+    return mailSenderAddress(row.senderDomain);
+  }
+
+  /** Checks the applied configuration without sending mail. */
+  public async panelMailReady(): Promise<boolean> {
+    return (await this.#panelSender()) !== null;
+  }
+
   /** Hands one panel mail to the relay; never throws and writes no audit row of its own. */
   public async sendPanelMail(req: PanelMailWithoutSender): Promise<"queued" | "failed" | "not_sent"> {
     try {
-      const row = await getMailRelaySettingsPublic(this.dbClient.db);
-      if (row === null || fingerprint(row) !== this.#appliedFingerprint) return "not_sent";
-      const from = mailSenderAddress(row.senderDomain);
+      const from = await this.#panelSender();
+      if (from === null) return "not_sent";
       const branding = req.branding ?? (await this.#readBrandingSnapshot());
       return (
         await this.#queue(() =>
@@ -228,7 +238,7 @@ export class MailRelayService {
     }
   }
 
-  async #panelUrl(): Promise<string | null> {
+  public async panelUrl(): Promise<string | null> {
     const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
     return host ? `https://${host.hostname}` : null;
   }

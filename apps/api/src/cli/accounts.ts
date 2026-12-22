@@ -32,8 +32,9 @@ const normEmail = (email: string): string => email.trim().toLowerCase();
 const audit = (db: DatabaseExecutor, action: string, targetType: string, targetId: string | null) =>
   appendAuditEvent(db, { actorId: null, actorType: "system", organizationId: null, action, targetType, targetId });
 
-async function findUser(db: DatabaseExecutor, rawEmail: string) {
-  const [user] = await db.select().from(users).where(eq(users.email, normEmail(rawEmail))).limit(1);
+async function findUser(db: DatabaseExecutor, input: { email: string } | { userId: string }) {
+  const match = "userId" in input ? eq(users.id, input.userId) : eq(users.email, normEmail(input.email));
+  const [user] = await db.select().from(users).where(match).limit(1);
   if (!user) throw new ControlPlaneError("NOT_FOUND", "User not found.");
   return user;
 }
@@ -214,7 +215,7 @@ export async function createServerAdmin(
 const EMAIL_EXISTS = "A user with this email already exists.";
 
 /** The unique index on users.email refused the insert: a request for the same address won the race (the driver's error is in `cause`). */
-function isEmailTaken(err: unknown): boolean {
+export function isEmailTaken(err: unknown): boolean {
   for (let current: unknown = err, depth = 0; current && typeof current === "object" && depth < 4; depth += 1) {
     const e = current as { code?: unknown; constraint?: unknown; cause?: unknown };
     if (e.code === "23505" && e.constraint === "users_email_key") return true;
@@ -279,9 +280,9 @@ function atomically<T>(db: DatabaseExecutor, work: (tx: DatabaseExecutor) => Pro
 /** The new hash, the end of every open session and the `accounts.*` row stand or fall together (the scrypt runs before any write). */
 export async function resetUserPassword(
   db: DatabaseExecutor,
-  input: { email: string },
+  input: { email: string } | { userId: string },
 ): Promise<{ temporaryPassword: string }> {
-  const user = await findUser(db, input.email);
+  const user = await findUser(db, input);
   const temporaryPassword = generateTemporaryPassword();
   const passwordHash = await hashPassword(temporaryPassword);
   await atomically(db, async (tx) => {
@@ -299,9 +300,9 @@ export async function resetUserPassword(
 export async function resetUserTotp(
   db: DatabaseExecutor,
   key: Buffer,
-  input: { email: string },
+  input: { email: string } | { userId: string },
 ): Promise<{ totpSecretBase32: string; otpauthUri: string } | null> {
-  const user = await findUser(db, input.email);
+  const user = await findUser(db, input);
   if (user.platformRole === "infrastructure_admin") {
     const secret = generateTotpSecret();
     await atomically(db, async (tx) => {
@@ -330,7 +331,7 @@ export async function resetUserTotp(
 }
 
 export async function unlockUser(db: DatabaseExecutor, input: { email: string }): Promise<void> {
-  const user = await findUser(db, input.email);
+  const user = await findUser(db, input);
   await atomically(db, async (tx) => {
     await tx.update(users).set(unlockFields).where(eq(users.id, user.id));
     await audit(tx, "accounts.unlock", "user", user.id);

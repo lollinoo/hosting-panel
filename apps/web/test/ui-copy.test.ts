@@ -9,6 +9,7 @@ const dirs = [
   "app/login",
   "app/forgot-password",
   "app/reset-password",
+  "app/confirm-email",
   "app/account",
   "app/(customer)/sites",
   "app/(customer)",
