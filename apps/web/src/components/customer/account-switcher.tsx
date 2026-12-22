@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { useParams } from "next/navigation";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { ACTION_ICON } from "@/components/ui/action-icons";

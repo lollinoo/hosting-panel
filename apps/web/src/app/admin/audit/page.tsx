@@ -20,7 +20,7 @@ const one = (v: string | string[] | undefined) => (typeof v === "string" && v ? 
 export default async function AdminAuditPage({ searchParams }: { searchParams: Promise<Search> }) {
   const q = await searchParams;
   const filters: Filters = {};
-  for (const k of ["organizationId", "action", "from", "to"] as const) if (one(q[k])) filters[k] = one(q[k]);
+  for (const k of ["organizationId", "action", "from", "to", "impersonation"] as const) if (one(q[k])) filters[k] = one(q[k]);
   const trail = parseTrail(one(q.trail));
   const cursor = trail.at(-1);
   const [m, result] = await Promise.all([

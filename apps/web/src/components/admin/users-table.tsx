@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import type { AdminUserDto } from "@hosting-panel/contracts";
+import { ImpersonationDtoSchema, type AdminUserDto, type ImpersonationDto } from "@hosting-panel/contracts";
+import { ImpersonationBanner } from "@/components/customer/impersonation-banner";
 import { targetRow, useTargetId } from "@/components/layout/target-row";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Badge, Tag } from "@/components/ui/badge";
@@ -22,6 +23,7 @@ import { errorMessage, format } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { TempPasswordBody } from "./create-customer-dialog";
+import { ImpersonationDialog } from "./impersonation-dialog";
 
 type Pending = { user: AdminUserDto; kind: "resetPassword" | "resetTotp" | "disable" };
 
@@ -42,6 +44,33 @@ export function UsersTable({
   const [temp, setTemp] = React.useState<{ password: string; who: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [entering, setEntering] = React.useState<AdminUserDto | null>(null);
+  const [visit, setVisit] = React.useState<ImpersonationDto | null>();
+  const [visitError, setVisitError] = React.useState(false);
+
+  React.useEffect(() => {
+    if (entering) return;
+    let request: AbortController | undefined;
+    async function refreshVisit() {
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      const res = await fetch("/api/admin/impersonation", { cache: "no-store", signal }).catch(() => null);
+      const body = res?.ok ? await res.json().catch(() => null) : null;
+      if (signal.aborted) return;
+      const active = ImpersonationDtoSchema.nullable().safeParse(body?.data);
+      setVisitError(!active.success);
+      if (active.success) setVisit(active.data);
+    }
+    void refreshVisit();
+    window.addEventListener("focus", refreshVisit);
+    const timer = visit?.id ? setInterval(refreshVisit, 30_000) : undefined;
+    return () => {
+      request?.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshVisit);
+    };
+  }, [users, entering, visit?.id]);
 
   async function run(user: AdminUserDto, kind: Pending["kind"] | "enable") {
     setBusy(true);
@@ -99,6 +128,8 @@ export function UsersTable({
 
   return (
     <>
+      {visit && <ImpersonationBanner key={visit.id} visit={visit} csrfToken={csrfToken} onRevoke={() => setVisit(null)} />}
+      {visitError && <p role="alert" className="px-5 py-3 text-body text-down">{t.impersonation.loadError}</p>}
       {users.length === 0 ? (
         <div className="p-5">
           <EmptyState title={t.empty} />
@@ -144,6 +175,11 @@ export function UsersTable({
                   <TableCell className="w-12 text-right">
                     {isCustomer && (
                       <RowActions label={format(t.actionsFor, { name: u.name })}>
+                        {u.status === "active" && !locked && !!u.memberships?.length && (
+                          <RowActionsItem icon={ACTION_ICON.external} disabled={busy || visit !== null} onSelect={() => setEntering(u)}>
+                            {t.impersonation.enter}
+                          </RowActionsItem>
+                        )}
                         <RowActionsItem icon={ACTION_ICON.password} disabled={busy} onSelect={() => setPending({ user: u, kind: "resetPassword" })}>
                           {t.resetPassword}
                         </RowActionsItem>
@@ -174,6 +210,16 @@ export function UsersTable({
         </p>
       )}
 
+      {entering && (
+        <ImpersonationDialog
+          user={entering}
+          csrfToken={csrfToken}
+          onClose={(started) => {
+            if (started) setVisit(started);
+            setEntering(null);
+          }}
+        />
+      )}
       <Dialog open={pending !== null} onOpenChange={(o) => !o && !busy && (setPending(null), setError(null))}>
         <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
           <DialogHeader>

@@ -34,6 +34,7 @@ import {
   type DriftEvaluationResult,
 } from "@hosting-panel/hosting-domain";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
+import { appendAuditEvent } from "./operations-repository.js";
 import {
   auditEvents,
   encryptedSecrets,
@@ -483,8 +484,7 @@ export async function upsertEncryptedSecretTransactional(
         .where(eq(encryptedSecrets.id, existing.id))
         .returning();
 
-      await tx.insert(auditEvents).values({
-        id: generatePrefixedId("aud"),
+      await appendAuditEvent(tx, {
         actorId: input.actorId ?? null,
         actorType: input.actorId ? "user" : "system",
         organizationId: input.organizationId,
@@ -521,8 +521,7 @@ export async function upsertEncryptedSecretTransactional(
       })
       .returning();
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: input.actorId ? "user" : "system",
       organizationId: input.organizationId,
@@ -624,8 +623,7 @@ export async function deleteEncryptedSecretTransactional(
       );
     }
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: input.actorId ? "user" : "system",
       organizationId: input.organizationId,

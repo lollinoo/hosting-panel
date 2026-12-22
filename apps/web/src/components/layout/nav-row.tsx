@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import type { LucideIcon } from "lucide-react";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { cn } from "@/lib/utils";

@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { HA_TIERS, ConfigureWorkloadHaRequestSchema, type HaTier, type WorkloadReplicaDto, type WorkloadReplicaStatus } from "@hosting-panel/contracts";
@@ -102,6 +103,7 @@ export function WorkloadHaPanel({
   canUpdate = true,
   readFailed = false,
 }: WorkloadHaPanelProps) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const router = useRouter();
   const t = m.apps.ha;
@@ -136,7 +138,7 @@ export function WorkloadHaPanel({
   const [notice, setNotice] = React.useState<{ tone: "ok" | "down"; text: string } | null>(null);
 
   const keys = React.useRef<KeptKeys>({});
-  const endpoint = `/api/bff/orgs/${encodeURIComponent(orgId)}/app-stacks/${encodeURIComponent(stackId)}/ha`;
+  const endpoint = `${visitPath}/api/bff/orgs/${encodeURIComponent(orgId)}/app-stacks/${encodeURIComponent(stackId)}/ha`;
 
   function openDrawer() {
     setFormError(null);

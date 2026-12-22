@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import type { SiteBackupPolicyDto, SiteBackupsDto } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
@@ -81,7 +82,7 @@ export async function SiteBackupsPage({
   }
 
   const policy = await policyPromise;
-  const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
+  const basePath = `${visitPrefix(session.impersonation)}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
     <SiteBackups
       basePath={basePath}

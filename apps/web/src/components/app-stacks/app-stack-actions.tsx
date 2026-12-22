@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { Children, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -72,6 +73,7 @@ export function AppStackActions({
   upgrade: AppStackDetailDto["upgrade"];
   rollback: AppStackDetailDto["rollback"];
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.actions;
   const router = useRouter();
@@ -86,7 +88,7 @@ export function AppStackActions({
   useEffect(() => {
     keys.current = {};
   }, [status]);
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}`;
+  const base = `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}`;
   const target: PlanTarget | null =
     plan === "upgrade" && upgrade ? { templateVersionId: upgrade.templateVersionId } : plan === "rollback" && rollback ? { revisionId: rollback.revisionId } : null;
   // Read when an answer arrives, by the closure of the render that sent it: the dialog may be gone by then.

@@ -1,7 +1,8 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { useRouter } from "next/navigation";
 import { isTerminalOperationStatus, type OperationDto } from "@hosting-panel/contracts";
 import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
@@ -15,6 +16,7 @@ export type PollOutcome = "polling" | "done" | "slow" | "signedOut";
 
 /** Follows one operation: the next poll waits for the previous answer, one refresh at the terminal status. */
 export function useOperationPoll(orgId: string, operationId: string | null): { operation: OperationDto | null; outcome: PollOutcome; pollError: boolean } {
+  const visitPath = useVisitPath();
   const router = useRouter();
   const [operation, setOperation] = useState<OperationDto | null>(null);
   const [outcome, setOutcome] = useState<PollOutcome>("polling");
@@ -27,7 +29,7 @@ export function useOperationPoll(orgId: string, operationId: string | null): { o
     let n = 0;
     const tick = async () => {
       try {
-        const res = await fetch(`/api/bff/orgs/${orgId}/operations/${operationId}`, { cache: "no-store" });
+        const res = await fetch(`${visitPath}/api/bff/orgs/${orgId}/operations/${operationId}`, { cache: "no-store" });
         if (!alive) return;
         if (res.status === 401) return setOutcome("signedOut");
         const body = res.ok ? await res.json().catch(() => null) : null;

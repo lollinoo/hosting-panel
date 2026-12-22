@@ -10,6 +10,7 @@ import {
 } from "@/lib/bff-files";
 import { validatePathSegments } from "@/lib/bff-guard";
 import type { BodyCheck } from "@/lib/bff-response";
+import { visitPrefix } from "@/lib/impersonation";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { fetchUpstream } from "@/lib/upstream";
 
@@ -79,8 +80,9 @@ export async function GET(req: Request, context: BackupCtx): Promise<Response> {
   }
 
   // Build relative redirect targets only from already-validated `siteId` (R83).
-  const goneLocation = `/sites/${siteId}/backups?download=gone`;
-  const failedLocation = `/sites/${siteId}/backups?download=failed`;
+  const base = `${visitPrefix(session.impersonation)}/sites/${siteId}/backups`;
+  const goneLocation = `${base}?download=gone`;
+  const failedLocation = `${base}?download=failed`;
 
   const chunkBase = `v1/organizations/${orgId}/managed-sites/${siteId}/backups/${backupId}/download`;
   const readChunk = (offset: number) =>
@@ -102,7 +104,7 @@ export async function GET(req: Request, context: BackupCtx): Promise<Response> {
 
   if (!first.ok) {
     if (first.status === 401) {
-      return redirect303("/login");
+      return redirect303(session.impersonation ? "/admin/users" : "/login");
     }
     if (first.status === 404) {
       return redirect303(goneLocation);

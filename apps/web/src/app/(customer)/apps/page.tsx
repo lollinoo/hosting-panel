@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { AppStackList } from "@/components/app-stacks/app-stack-list";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { PageLoadError } from "@/components/shared/page-notice";

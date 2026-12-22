@@ -62,7 +62,7 @@ export class MeController {
           name: auth.user.name,
           locale: row?.locale ?? "it",
           totpEnabled: row?.totpEnabledAt != null,
-          mustChangePassword: row?.mustChangePassword ?? false,
+          mustChangePassword: !auth.impersonation && (row?.mustChangePassword ?? false),
           isServerAdmin,
         },
         globalRoles: (auth.principal.globalRoles ?? []) as PresetRoleName[],

@@ -1,7 +1,8 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { useSearchParams } from "next/navigation";
 import {
   isTerminalOperationStatus,
@@ -241,6 +242,7 @@ export function FilesPanel({
   /** The page's own words for some refusals, in place of the site's: an application's files speak to the administrator. */
   errorText?: FileErrorOverride;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const locale = useLocale();
   const searchParams = useSearchParams();
@@ -410,7 +412,7 @@ export function FilesPanel({
     const poll = async () => {
       if (cancelled) return;
       try {
-        const res = await fetch(`/api/bff/orgs/${orgId}/operations/${activeOp.opId}`, {
+        const res = await fetch(`${visitPath}/api/bff/orgs/${orgId}/operations/${activeOp.opId}`, {
           cache: "no-store",
           signal: ctrl.signal,
         });

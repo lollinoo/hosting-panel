@@ -11,6 +11,7 @@ import {
   createPhpMyAdminForwarder,
   openPmaCookie,
   pmaPrefix,
+  pmaSiteKey,
   sealPmaCookie,
   sessionBindingId,
   type ForwarderDeps,
@@ -164,6 +165,33 @@ function makeForwardReq(
 describe("phpmyadmin-forwarder", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("isolates visits on the same site and rechecks delegated rights even just after sign-on", async () => {
+    const session = makeSession();
+    const visit = { id: "imp_" + "a".repeat(32), accessToken: "delegated" };
+    const key = pmaSiteKey(SITE_ID, visit.id);
+    expect(key).not.toEqual(SITE_ID);
+    expect(key).not.toEqual(pmaSiteKey(SITE_ID, "imp_" + "b".repeat(32)));
+    const now = Date.now();
+    const cookie = await sealPmaCookie(TEST_KEY, makePayload(session, { visit }), now);
+    const ordinary = await sealPmaCookie(TEST_KEY, makePayload(session), now);
+    let status = 204;
+    const h = createHarness({ session, startMs: now, apiHandler: () => new Response(null, { status }) });
+    const load = (path: string, value: string) => h.forward(makeForwardReq("https://panel.test" + pmaPrefix(path), {
+      headers: { cookie: `hp_pma=${value}`, accept: "text/html" },
+    }), path, []);
+    expect((await load(SITE_ID, cookie)).status).toBe(404);
+    expect((await load(key, ordinary)).status).toBe(404);
+    expect((await load(key, cookie)).status).toBe(200);
+    expect(h.apiCalls[0]?.url).toContain(`/managed-sites/${SITE_ID}/databases/`);
+    expect(new Headers(h.apiCalls[0]?.init?.headers).get("authorization")).toBe("Bearer delegated");
+    expect(new Headers(h.pmaCalls[0]?.init?.headers).get("x-forwarded-prefix")).toBe(pmaPrefix(key));
+    status = 401;
+    const refused = await load(key, cookie);
+    expect(refused.headers.get("location")).toBe("/admin/users");
+    expect(h.pmaCalls).toHaveLength(1);
+    expect(h.apiCalls).toHaveLength(2);
   });
 
   describe("cookie sealing and opening", () => {

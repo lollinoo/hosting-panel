@@ -1146,6 +1146,28 @@ export const LoginResultDtoSchema = z.discriminatedUnion("status", [
 ]);
 export type LoginResultDto = z.infer<typeof LoginResultDtoSchema>;
 
+export const StartImpersonationSchema = z.object({
+  userId: EntityIdSchema.regex(/^[\w.-]+$/),
+  organizationId: EntityIdSchema.regex(/^[\w.-]+$/),
+  reason: z.enum(["support", "setup", "diagnosis", "maintenance", "other"]),
+  note: z.string().trim().max(300).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u).optional(),
+  code: z.string().regex(/^\d{6}$/),
+}).strict();
+export type StartImpersonation = z.infer<typeof StartImpersonationSchema>;
+
+const ImpersonationOrganizationSchema = z.object({
+  organizationId: EntityIdSchema,
+  organizationName: z.string().min(1),
+});
+export const ImpersonationDtoSchema = ImpersonationOrganizationSchema.extend({
+  id: z.string().regex(/^imp_[a-f0-9]{32}$/),
+  userId: EntityIdSchema,
+  name: z.string().min(1),
+  email: z.string().email(),
+  expiresAt: IsoDateTimeSchema,
+});
+export type ImpersonationDto = z.infer<typeof ImpersonationDtoSchema>;
+
 export const AdminUserDtoSchema = z.object({
   id: EntityIdSchema,
   email: z.string().email(),
@@ -1156,6 +1178,7 @@ export const AdminUserDtoSchema = z.object({
   mustChangePassword: z.boolean(),
   lockedUntil: IsoDateTimeSchema.nullable(),
   createdAt: IsoDateTimeSchema,
+  memberships: z.array(ImpersonationOrganizationSchema).optional(),
   // The customer the person belongs to now; null for a server administrator and for a person whose customer was removed.
   // Optional on the wire: an answer of an older release does not carry it.
   organizationId: EntityIdSchema.nullable().optional(),

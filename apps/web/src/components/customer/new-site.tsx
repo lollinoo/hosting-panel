@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DOMAIN_HELD_REASON, SITE_LIMIT_REACHED_REASON, SITE_NAME_MAX, SITE_TITLE_MAX, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
@@ -114,6 +115,7 @@ export function NewSite({
   /** Where Back from the Configure step returns to. */
   backHref?: string;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const router = useRouter();
   // One key per page instance: a double click or a retry after a lost reply cannot create two sites.
@@ -125,14 +127,14 @@ export function NewSite({
   async function submit(form: SiteFormBody): Promise<SiteWizardSubmitResult> {
     const body = selected ? { ...form, templateId: selected.id } : form;
     try {
-      const res = await fetch(`/api/bff/orgs/${orgId}/managed-sites`, {
+      const res = await fetch(`${visitPath}/api/bff/orgs/${orgId}/managed-sites`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": idempotencyKey.current },
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
       if (res.status === 202 && data?.data?.siteId) {
-        router.push(`/sites/${data.data.siteId}`);
+        router.push(`${visitPath}/sites/${data.data.siteId}`);
         return { ok: true };
       }
       const code = typeof data?.error?.code === "string" ? data.error.code : "";

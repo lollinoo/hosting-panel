@@ -14,8 +14,9 @@ info:
     `runtimeBackend` is `linux-systemd`. While an account must change its
     temporary password (`mustChangePassword`), every route with a session
     answers 403 `PASSWORD_CHANGE_REQUIRED`, except `GET /v1/me`,
-    `POST /v1/me/password` and `POST /v1/auth/revoke`; break-glass tokens are
-    not refused.
+    `POST /v1/me/password` and `POST /v1/auth/revoke`. Break-glass tokens are exempt.
+    An administrator can set up a customer's resources through a delegated session while the
+    customer still has a temporary password. The administrator cannot change that password.
 servers:
   - url: http://127.0.0.1:4000
     description: Local embedded control-plane development server
@@ -258,6 +259,9 @@ paths:
       tags: [Auth]
       operationId: revokeCurrentToken
       summary: Immediately revoke the caller's active JWT jti
+      description: >-
+        Logging out of the parent administrator session also revokes its active impersonation.
+        A delegated token ends only its own visit, preserving the customer's and administrator's sessions.
       responses:
         "200":
           description: Token successfully revoked
@@ -595,6 +599,115 @@ paths:
         "400":
           $ref: "#/components/responses/ErrorResponse"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/impersonation:
+    get:
+      tags: [Admin Users]
+      operationId: adminCurrentImpersonation
+      summary: Read the server administrator's active customer visit
+      responses:
+        "200":
+          description: The visit without its token, or null if none is active
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/ImpersonationDto"
+                      - type: "null"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Admin Users]
+      operationId: adminStartImpersonation
+      summary: Start a customer session using a fresh administrator TOTP
+      description: >-
+        A server administrator may enter one active customer membership for up to 60 minutes,
+        without renewal. Each request uses the customer's current permissions and commercial
+        restrictions within that organization. Personal settings and administrator routes are
+        unavailable. The customer may still have a temporary password. The administrator,
+        customer, reason, actions, sensitive reads and end of the visit are audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [userId, organizationId, reason, code]
+              properties:
+                userId:
+                  type: string
+                  maxLength: 128
+                  pattern: "^[a-zA-Z0-9_.-]+$"
+                organizationId:
+                  type: string
+                  maxLength: 128
+                  pattern: "^[a-zA-Z0-9_.-]+$"
+                reason:
+                  type: string
+                  enum: [support, setup, diagnosis, maintenance, other]
+                note:
+                  type: string
+                  maxLength: 300
+                  description: Optional single-line audit note. Never include credentials.
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+                  writeOnly: true
+      responses:
+        "201":
+          description: Visit and its one-time delivery of the customer access token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [accessToken, visit]
+                    properties:
+                      accessToken:
+                        type: string
+                      visit:
+                        $ref: "#/components/schemas/ImpersonationDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: No eligible customer membership
+        "409":
+          description: An active visit must be closed first
+        "423":
+          description: The administrator's account is locked
+
+  /v1/admin/impersonation/{id}:
+    delete:
+      tags: [Admin Users]
+      operationId: adminCloseImpersonation
+      summary: Revoke the server administrator's own visit by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Closed or already absent. A stale ID leaves newer visits intact.
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/users:
@@ -1637,6 +1750,12 @@ paths:
           name: action
           schema:
             type: string
+        - in: query
+          name: impersonation
+          description: Limit results to customer impersonation attempts, visits and actions.
+          schema:
+            type: boolean
+            default: false
         - in: query
           name: from
           description: Earliest event time, included (ISO 8601 with an offset)
@@ -14396,6 +14515,28 @@ paths:
             component's environment, at most 4096 UTF-8 bytes; `store`: any other value, at most 24576 UTF-8 bytes,
             the bound of the store.
 
+    ImpersonationDto:
+      type: object
+      required: [id, userId, name, email, organizationId, organizationName, expiresAt]
+      properties:
+        id:
+          type: string
+          pattern: "^imp_[a-f0-9]{32}$"
+        userId:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        organizationId:
+          type: string
+        organizationName:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+
     AdminUserDto:
       type: object
       required: [id, email, name, role, status, totpEnabled, mustChangePassword, lockedUntil, createdAt]
@@ -14430,6 +14571,17 @@ paths:
           description: >-
             Only in the answer of the list. The customer the person belongs to now; null for a server administrator and
             for a person whose customer was removed.
+        memberships:
+          type: array
+          description: Customer memberships available for selection in the users list.
+          items:
+            type: object
+            required: [organizationId, organizationName]
+            properties:
+              organizationId:
+                type: string
+              organizationName:
+                type: string
 
     DeleteCustomerInput:
       type: object

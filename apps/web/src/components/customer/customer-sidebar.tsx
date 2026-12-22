@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useId } from "react";
 import { useParams, usePathname } from "next/navigation";
 import { Archive, ArrowLeft, Bell, Database, Folder, Globe, LayoutDashboard, LayoutGrid, ListChecks, ScrollText, Settings, UserCog, Wrench, type LucideIcon } from "lucide-react";
@@ -55,9 +56,11 @@ export function CustomerSidebarNav({
   notifications?: boolean;
   visit?: boolean;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const listLabel = visit ? m.apps.nav : m.shell.yourSites;
-  const pathname = usePathname();
+  const path = usePathname();
+  const pathname = visitPath && path.startsWith(visitPath) ? path.slice(visitPath.length) : path;
   const { siteId, stackId } = useParams<{ siteId?: string; stackId?: string }>();
   const accountLabelId = `${useId()}-account`;
 
@@ -117,7 +120,7 @@ export function CustomerSidebarNav({
           </li>
         </ul>
       )}
-      <div role="group" aria-labelledby={accountLabelId}>
+      {!visitPath && <div role="group" aria-labelledby={accountLabelId}>
         <NavGroupLabel id={accountLabelId}>{m.shell.account}</NavGroupLabel>
         <ul className="space-y-0.5">
           {notifications ? (
@@ -129,7 +132,7 @@ export function CustomerSidebarNav({
             <NavRow href="/account" icon={UserCog} label={m.shell.account} current={isCurrentPath(pathname, "/account", true)} />
           </li>
         </ul>
-      </div>
+      </div>}
     </nav>
   );
 }

@@ -35,6 +35,7 @@ export interface IssueJwtInput {
   readonly displayName: string;
   readonly expiresInSeconds?: number;
   readonly jti?: string;
+  readonly impersonationId?: string;
   readonly ip?: string | null;
 }
 
@@ -91,6 +92,10 @@ export class OidcService implements OnModuleInit {
     return this.config.oidcAudience;
   }
 
+  private get impersonationAudience(): string {
+    return `${this.audience}:impersonation`;
+  }
+
   public isDevOidcEnabled(): boolean {
     return this.config.enableDevOidc;
   }
@@ -138,14 +143,17 @@ export class OidcService implements OnModuleInit {
     const expEpoch = nowEpoch + expiresIn;
     const jti = input.jti ?? `jti_${randomUUID().replace(/-/g, "")}`;
 
+    // A previous API release must reject a delegated token even if it ignores the visit claim.
+    const audience = input.impersonationId ? this.impersonationAudience : this.audience;
     const accessToken = await new SignJWT({
-      email: input.email,
-      name: input.displayName,
+      ...(input.impersonationId
+        ? { impersonationId: input.impersonationId }
+        : { email: input.email, name: input.displayName }),
     })
       .setProtectedHeader({ alg: "RS256", typ: "JWT", kid: KEY_ID })
       .setIssuer(this.config.oidcIssuer)
       .setSubject(input.subject)
-      .setAudience(this.config.oidcAudience)
+      .setAudience(audience)
       .setJti(jti)
       .setIssuedAt(nowEpoch)
       .setExpirationTime(expEpoch)
@@ -164,7 +172,7 @@ export class OidcService implements OnModuleInit {
       expiresIn,
       expiresAt: new Date(expEpoch * 1_000).toISOString(),
       issuer: this.config.oidcIssuer,
-      audience: this.config.oidcAudience,
+      audience,
     };
   }
 
@@ -227,9 +235,8 @@ export class OidcService implements OnModuleInit {
     );
   }
 
-  public async revokeSession(jti: string): Promise<void> {
-    await this.dbClient.db
-      .update(userSessions)
+  public async revokeSession(jti: string, executor: DatabaseExecutor = this.dbClient.db): Promise<void> {
+    await executor.update(userSessions)
       .set({ revokedAt: new Date() })
       .where(and(eq(userSessions.id, jti), isNull(userSessions.revokedAt)));
   }
@@ -317,7 +324,7 @@ export class OidcService implements OnModuleInit {
         const { publicKey } = await this.#ensureKeys();
         const verified = await jwtVerify(rawJwt, publicKey, {
           issuer: this.config.oidcIssuer,
-          audience: this.config.oidcAudience,
+          audience: [this.audience, this.impersonationAudience],
           algorithms: ["RS256"],
         });
         payload = verified.payload;
@@ -327,6 +334,12 @@ export class OidcService implements OnModuleInit {
         "UNAUTHENTICATED",
         "Authentication token is invalid or expired.",
       );
+    }
+
+    const delegated = payload["impersonationId"] !== undefined;
+    const audience = delegated ? this.impersonationAudience : this.audience;
+    if (payload.aud !== audience || (delegated && (isBreakGlass || typeof payload["impersonationId"] !== "string"))) {
+      throw new ControlPlaneError("UNAUTHENTICATED", "Unexpected token audience.");
     }
 
     const subject = typeof payload.sub === "string" ? payload.sub.trim() : "";
@@ -351,7 +364,7 @@ export class OidcService implements OnModuleInit {
     return {
       issuer,
       subject,
-      audience: this.config.oidcAudience,
+      audience,
       jti,
       email: typeof payload["email"] === "string" ? payload["email"] : undefined,
       displayName: typeof payload["name"] === "string" ? payload["name"] : undefined,

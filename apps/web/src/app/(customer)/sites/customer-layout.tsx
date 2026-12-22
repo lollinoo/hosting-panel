@@ -1,3 +1,6 @@
+import { ImpersonationBanner } from "@/components/customer/impersonation-banner";
+import { VisitPath } from "@/components/customer/visit-path";
+import { visitPrefix } from "@/lib/impersonation";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { appEntries, appLinks } from "@/components/app-stacks/app-stack-view";
 import { CustomerSwitcher } from "@/components/customer/account-switcher";
@@ -32,9 +35,9 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
   const apps = appLinks(m, appEntries(sites ?? [], stacks?.ok ? stacks.data : [], locale));
   // What each site's pages depend on, worked out here because the site types are read on the server only.
   const siteNav = Object.fromEntries((sites ?? []).map((s) => [s.id, siteNavKind(s.siteType, ctx.capabilities)]));
-  const { csrfToken, user } = ctx.session;
+  const { csrfToken, user, impersonation } = ctx.session;
 
-  return (
+  const content = (
     <CustomerSearchProvider apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
       <AppShell
         sidebar={
@@ -46,7 +49,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
               </>
             }
             footer={
-              <SidebarFooter
+              impersonation ? null : <SidebarFooter
                 who={ctx.support ? "admin" : "customer"}
                 customerName={ctx.orgName}
                 name={user.name}
@@ -66,10 +69,15 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
         }
         breadcrumb={<CustomerBreadcrumb apps={apps} visit={Boolean(ctx.support)} />}
         search={<SearchTrigger variant="compact" />}
-        notice={ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
+        notice={impersonation ? <ImpersonationBanner visit={{
+          id: impersonation.id, expiresAt: impersonation.expiresAt,
+          organizationId: impersonation.organizationId, organizationName: impersonation.organizationName,
+          userId: user.id, name: user.name, email: user.email,
+        }} csrfToken={csrfToken} /> : ctx.support ? <SupportBanner support={ctx.support} csrfToken={csrfToken} /> : undefined}
       >
         {ctx.loadError && !pageHandlesLoadError ? <PageLoadError title={m.apps.list.title} m={m} /> : children}
       </AppShell>
     </CustomerSearchProvider>
   );
+  return impersonation ? <VisitPath value={{ prefix: visitPrefix(impersonation) }}>{content}</VisitPath> : content;
 }

@@ -1,6 +1,7 @@
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { createHash, randomBytes } from "node:crypto";
 import type {
+  ImpersonationDto,
   MeMembershipDto,
   PlatformCapabilitiesDto,
   PresetRoleName,
@@ -23,6 +24,7 @@ export interface SessionUser {
 
 export interface SessionData {
   accessToken: string;
+  impersonation?: Omit<ImpersonationDto, "name" | "email" | "userId"> & { parent: string };
   csrfToken: string;
   activeConsole: ConsoleContext;
   activeOrgSlug: string | null;
@@ -54,7 +56,7 @@ export async function encryptSession(data: SessionData): Promise<string> {
   return await new EncryptJWT(data as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setIssuedAt()
-    .setExpirationTime("12h")
+    .setExpirationTime(data.impersonation ? Math.floor(Date.parse(data.impersonation.expiresAt) / 1000) : "12h")
     .encrypt(key);
 }
 
@@ -80,6 +82,7 @@ export async function decryptSession(token: string): Promise<SessionData | null>
 
     return {
       accessToken: payload.accessToken,
+      ...(payload.impersonation ? { impersonation: payload.impersonation as NonNullable<SessionData["impersonation"]> } : {}),
       csrfToken: payload.csrfToken,
       activeConsole: payload.activeConsole as ConsoleContext,
       activeOrgSlug: (payload.activeOrgSlug as string | null) ?? null,
@@ -92,4 +95,8 @@ export async function decryptSession(token: string): Promise<SessionData | null>
 
 export function generateCsrfToken(): string {
   return randomBytes(32).toString("hex");
+}
+
+export function sessionBindingId(session: SessionData): string {
+  return createHash("sha256").update(session.csrfToken).digest("hex").slice(0, 32);
 }

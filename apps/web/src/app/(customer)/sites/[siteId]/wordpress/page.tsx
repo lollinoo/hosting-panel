@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import { isWordpressSite, SiteWordpressImportDtoSchema, type SiteWordpressDto } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
@@ -44,7 +45,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
   // A failed import load only leaves the card out; the tab still works.
   const parsedImport = importRes.ok ? SiteWordpressImportDtoSchema.safeParse(importRes.data) : null;
   const importState = parsedImport?.success && parsedImport.data.available ? parsedImport.data : null;
-  const importBase = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress/import`;
+  const importBase = `${visitPrefix(session.impersonation)}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress/import`;
   const card = importState && (
     <WordpressImportCard
       basePath={importBase}
@@ -74,7 +75,7 @@ export default async function SiteWordpressPage({ params }: { params: Promise<{ 
     );
   }
 
-  const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress`;
+  const basePath = `${visitPrefix(session.impersonation)}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress`;
   return (
     <div className="space-y-6">
       <SiteWordpress basePath={basePath} initial={res.data} csrfToken={session.csrfToken} />

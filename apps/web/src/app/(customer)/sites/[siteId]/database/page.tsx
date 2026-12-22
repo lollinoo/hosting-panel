@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import { notFound } from "next/navigation";
 import type { SiteDatabasesDto } from "@hosting-panel/contracts";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
@@ -55,7 +56,7 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
     return <LoadError m={m} />;
   }
 
-  const basePath = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
+  const basePath = `${visitPrefix(session.impersonation)}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
   return (
     <SiteDatabases
       orgId={orgId}

@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import {
   CreateManagedSiteInputSchema,
   DEFAULT_PHP_VERSION,

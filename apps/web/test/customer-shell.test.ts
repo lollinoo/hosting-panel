@@ -77,7 +77,7 @@ describe("customer shell", () => {
 
   it("deleting a site returns to the list of applications", () => {
     const code = fs.readFileSync(path.resolve(__dirname, "../src/components/customer/site-actions.tsx"), "utf-8");
-    expect(code).toContain('router.push("/apps")');
+    expect(code).toContain('router.push(visitPath + "/apps")');
     expect(code).not.toContain('"/sites"');
   });
 });

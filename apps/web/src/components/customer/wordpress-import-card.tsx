@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { useRouter } from "next/navigation";
 import type { SiteWordpressImportDto } from "@hosting-panel/contracts";
 import { ImportProgress, useImportFollow } from "@/components/customer/wordpress-import";

@@ -13,6 +13,7 @@ import { eq, users, type DatabaseClient } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AuthzContextService } from "../auth/authz-context.service.js";
+import { ImpersonationService } from "../auth/impersonation.service.js";
 import { LoginService } from "../auth/login.service.js";
 import { OidcService } from "../auth/oidc.service.js";
 import { ControlPlaneError, extractClientIp } from "../common/control-plane.error.js";
@@ -88,6 +89,8 @@ export class AuthController {
     private readonly oidcService: OidcService,
     @Inject(AuthzContextService)
     private readonly authzService: AuthzContextService,
+    @Inject(ImpersonationService)
+    private readonly impersonation: ImpersonationService,
     @Inject(LoginService)
     private readonly loginService: LoginService,
   ) {}
@@ -192,9 +195,9 @@ export class AuthController {
     raiseDeferredBodyError(req);
     const jti = auth.claims.jti;
 
-    await this.oidcService.revokeSession(jti);
+    await this.impersonation.logout(auth, req);
 
-    await this.authzService.recordAudit(auth, req, {
+    if (!auth.impersonation) await this.authzService.recordAudit(auth, req, {
       action: "auth.token.revoke",
       targetType: "jwt",
       targetId: jti,

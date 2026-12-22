@@ -7,6 +7,7 @@ import {
   PMA_COOKIE_MAX_AGE_S,
   PMA_COOKIE_NAME,
   pmaPrefix,
+  pmaSiteKey,
   sealPmaCookie,
   sessionBindingId,
 } from "@/lib/phpmyadmin-forwarder";
@@ -74,13 +75,15 @@ export async function POST(req: Request, context: SiteCtx): Promise<Response> {
     return bffErrorResponse("INTERNAL_ERROR", "Risposta del server non valida", 502);
   }
 
-  const url = pmaPrefix(siteId);
+  const visit = session!.impersonation;
+  const url = pmaPrefix(pmaSiteKey(siteId, visit?.id));
   const sealed = await sealPmaCookie(getSessionSecretKey(), {
     siteId,
     orgId,
     username: parsed.data.data.username,
     password: parsed.data.data.temporaryPassword,
-    sid: sessionBindingId(session!),
+    sid: visit?.parent ?? sessionBindingId(session!),
+    ...(visit && { visit: { id: visit.id, accessToken: session!.accessToken } }),
   });
 
   const response = bffJsonResponse({ data: { url } });
@@ -91,7 +94,7 @@ export async function POST(req: Request, context: SiteCtx): Promise<Response> {
     sameSite: "strict",
     secure: process.env.NODE_ENV === "production",
     path: url,
-    maxAge: PMA_COOKIE_MAX_AGE_S,
+    maxAge: visit ? Math.max(0, Math.floor((Date.parse(visit.expiresAt) - Date.now()) / 1000)) : PMA_COOKIE_MAX_AGE_S,
   });
   return response;
 }

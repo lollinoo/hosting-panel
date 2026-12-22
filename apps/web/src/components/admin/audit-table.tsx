@@ -55,7 +55,12 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
     </time>
   );
   const phrase = (code: string) => auditWord(t.actions, code);
-  const actor = (e: AuditEventDto) => <Words word={auditWord(t.actorTypes, e.actorType)} code={e.actorId} />;
+  const actor = (e: AuditEventDto) => typeof e.details?.impersonatedUserId === "string" && e.actorType === "user" ? (
+    <>
+      <Words word={t.operator} code={e.actorId} />
+      <Words word={t.asCustomer} code={e.details.impersonatedUserId} />
+    </>
+  ) : <Words word={auditWord(t.actorTypes, e.actorType)} code={e.actorId} />;
   const anyOrg = initialEvents.some((e) => e.organizationId);
 
   return (
@@ -86,6 +91,9 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
                   }
                   code={event.action}
                 />
+                {typeof event.details?.impersonatedUserId === "string" && (
+                  <div className="mt-1 text-caption sm:hidden">{actor(event)}</div>
+                )}
                 <div className="mt-1 text-caption text-muted-foreground tabular-nums sm:hidden">{when(event.timestamp)}</div>
               </TableCell>
               <TableCell className="hidden sm:table-cell">{actor(event)}</TableCell>

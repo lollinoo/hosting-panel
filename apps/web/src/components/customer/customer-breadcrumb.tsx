@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useParams, usePathname } from "next/navigation";
 import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
 import { Breadcrumb, type Crumb } from "@/components/layout/breadcrumb";
@@ -53,7 +54,9 @@ export function customerCrumbs(m: Messages, pathname: string, params: { siteId?:
 
 /** The breadcrumb of the customer's pages, read from the path and the address parameters the sidebar reads. */
 export function CustomerBreadcrumb({ apps, visit = false }: { apps: readonly AppLink[]; visit?: boolean }) {
-  const pathname = usePathname();
+  const visitPath = useVisitPath();
+  const path = usePathname();
+  const pathname = visitPath && path.startsWith(visitPath) ? path.slice(visitPath.length) : path;
   const params = useParams<{ siteId?: string; stackId?: string }>();
   const m = useMessages();
   return <Breadcrumb items={customerCrumbs(m, pathname, params, apps, visit)} />;

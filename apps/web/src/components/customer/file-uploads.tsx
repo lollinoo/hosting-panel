@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ACTION_ICON } from "@/components/ui/action-icons";
@@ -198,6 +199,7 @@ interface UseUploadQueueOptions {
 }
 
 export function useUploadQueue({ apiBase, csrfToken, onCsrfToken, onFileDone, chunkUrl, errorText }: UseUploadQueueOptions) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const [items, setItems] = useState<UploadItem[]>([]);
   const itemsRef = useRef<UploadItem[]>([]);
@@ -417,7 +419,7 @@ export function useUploadQueue({ apiBase, csrfToken, onCsrfToken, onFileDone, ch
 
       if (target.needsSessionRefresh) {
         try {
-          const read = await readUploadSession(() => fetch("/api/session", { cache: "no-store" }), messagesRef.current);
+          const read = await readUploadSession(() => fetch(visitPath + "/api/session", { cache: "no-store" }), messagesRef.current);
           if (read.kind !== "alive") {
             pausedRef.current = true;
             updateOne(id, (cur) => ({ ...cur, error: read.error }));

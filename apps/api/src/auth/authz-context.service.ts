@@ -27,6 +27,7 @@ import {
   recordAuthRateLimitHit,
   resourceGrants,
   rolePermissions,
+  setImpersonationAudit,
   roles,
   sql,
   supportAccessGrants,
@@ -43,6 +44,7 @@ import {
 } from "../common/control-plane.error.js";
 import { raiseDeferredBodyError } from "../common/deferred-body-error.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
+import { readImpersonation } from "./impersonation.service.js";
 import { OidcService, type VerifiedJwtClaims } from "./oidc.service.js";
 
 export interface UserRow {
@@ -68,6 +70,7 @@ export interface AuthenticatedMembershipSummary {
 export interface AuthenticatedRequestContext {
   readonly user: UserRow;
   readonly claims: VerifiedJwtClaims;
+  readonly impersonation?: { operatorUserId: string; id: string };
   readonly principal: PrincipalContext;
   readonly activeMembershipSummaries: readonly AuthenticatedMembershipSummary[];
 }
@@ -123,6 +126,25 @@ export class AuthzContextService {
     );
     const claims = await this.oidcService.verifyAuthorizationHeader(authHeader);
 
+    const visit = claims.rawPayload.impersonationId !== undefined
+      ? await readImpersonation(this.dbClient.db, claims)
+      : undefined;
+    if (visit) {
+      setImpersonationAudit({
+        operatorUserId: visit.operatorId, impersonatedUserId: visit.userId,
+        impersonationId: visit.id, organizationId: visit.organizationId,
+      });
+      // Only the customer console, its organization and ending this grant are reachable.
+      const route = req.routeOptions.url;
+      if (route?.startsWith("/v1/organizations/:orgId") && !route.startsWith("/v1/organizations/:orgId/notifications")) {
+        if ((req.params as { orgId: string }).orgId !== visit.organizationId) {
+          throw new ControlPlaneError("NOT_FOUND", "Organization not found.");
+        }
+      } else if (route !== "/v1/me" && route !== "/v1/me/organizations" && route !== "/v1/auth/revoke") {
+        throw new ControlPlaneError("PERMISSION_DENIED", "Unavailable during impersonation.");
+      }
+    }
+
     const [userById] = await this.dbClient.db
       .select()
       .from(users)
@@ -130,7 +152,7 @@ export class AuthzContextService {
       .limit(1);
 
     let user = userById;
-    if (!user && claims.email) {
+    if (!user && !visit && claims.email) {
       const [userByEmail] = await this.dbClient.db
         .select()
         .from(users)
@@ -151,11 +173,14 @@ export class AuthzContextService {
     }
 
     // #8: a temporary password opens only the three exempt routes; no audit row, it is not a permission decision.
-    if (user.mustChangePassword && !options.allowPasswordChangePending && !isBreakGlass(claims)) {
+    if (user.mustChangePassword && !visit && !options.allowPasswordChangePending && !isBreakGlass(claims)) {
       throw new ControlPlaneError("PASSWORD_CHANGE_REQUIRED", "Change the temporary password first.");
     }
 
-    const loaded = await this.loadPrincipalContextForUser(user);
+    const loaded = await this.loadPrincipalContextForUser(user, visit?.membershipId);
+    if (visit && (user.platformRole || loaded.principal.globalRoles?.length || loaded.activeMembershipSummaries[0]?.organization.id !== visit.organizationId)) {
+      throw new ControlPlaneError("UNAUTHENTICATED", "Impersonation is no longer available.");
+    }
     return {
       user: {
         id: user.id,
@@ -164,6 +189,7 @@ export class AuthzContextService {
         userStatus: user.userStatus,
       },
       claims,
+      ...(visit ? { impersonation: { operatorUserId: visit.operatorId, id: visit.id } } : {}),
       principal: loaded.principal,
       activeMembershipSummaries: loaded.activeMembershipSummaries,
     };
@@ -175,7 +201,7 @@ export class AuthzContextService {
     readonly name: string;
     readonly userStatus: string;
     readonly platformRole: "infrastructure_admin" | null;
-  }): Promise<{
+  }, membershipId?: string): Promise<{
     readonly principal: PrincipalContext;
     readonly activeMembershipSummaries: readonly AuthenticatedMembershipSummary[];
   }> {
@@ -210,7 +236,7 @@ export class AuthzContextService {
       })
       .from(memberships)
       .innerJoin(organizations, eq(memberships.organizationId, organizations.id))
-      .where(eq(memberships.userId, user.id));
+      .where(and(eq(memberships.userId, user.id), membershipId ? eq(memberships.id, membershipId) : undefined));
 
     const membershipIds = userMemberships.map((row) => row.membership.id);
 
@@ -267,7 +293,7 @@ export class AuthzContextService {
     }
 
     // Load support access grants
-    const supportGrantRows = await db
+    const supportGrantRows = membershipId ? [] : await db
       .select()
       .from(supportAccessGrants)
       .where(eq(supportAccessGrants.operatorUserId, user.id));
@@ -461,7 +487,7 @@ export class AuthzContextService {
       readonly details?: Record<string, unknown>;
     },
   ): Promise<void> {
-    if (!(await this.#isDeniedRowAllowed(auth.user.id))) return;
+    if (!(await this.isDeniedRowAllowed(auth.impersonation?.operatorUserId ?? auth.user.id))) return;
     await appendAuditEvent(this.dbClient.db, {
       actorId: auth.user.id,
       actorType: "user",
@@ -509,7 +535,7 @@ export class AuthzContextService {
     return nextWall;
   }
 
-  async #isDeniedRowAllowed(actorId: string): Promise<boolean> {
+  public async isDeniedRowAllowed(actorId: string): Promise<boolean> {
     if (this.#pendingDbClear !== null) {
       await this.#pendingDbClear;
     }

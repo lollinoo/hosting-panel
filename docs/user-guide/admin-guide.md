@@ -114,11 +114,11 @@ All webhook URLs, signing keys, and Telegram tokens are encrypted at rest and ne
 
 - Create and manage **Tenant**s (organizations), invite users, assign roles, reset passwords/2FA, and suspend or remove **Tenant**s.
 - Set per-**Tenant** **site limits** and **application stack limits** (leave blank for unlimited).
-- Start a **Support Visit** to inspect a **Tenant**'s view directly.
+- Open a user's **⋮** menu and choose [**Enter as customer**](roles-and-consoles.md#enter-as-customer) to work with that user's permissions in a separate tab. Use **Revoke access** here to end an active visit.
 
 ### Activity log (`/admin/audit`)
 
-Immutable audit trail of security-relevant actions across administrators, **Tenant** users, support visits, break-glass CLI commands, and background jobs. Filter by actor, action, resource, or date.
+Immutable audit trail of security-relevant actions across administrators, **Tenant** users, support visits, break-glass CLI commands, and background jobs. Select **Customer impersonation** to see visits and actions with both the administrator and customer identities.
 
 ### Logs (`/admin/logs`)
 
