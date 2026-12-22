@@ -58,6 +58,7 @@ import type {
   AdminAppStackBackupsDto,
   AppStackBackupTargetsDto,
   AdminBrandingDto,
+  OwnerBrandingEditorDto,
   AdminAppStacksDto,
   CustomerAppTemplatesDto,
   CustomerAppTemplateDto,
@@ -361,6 +362,11 @@ export async function fetchServerAdminMailRelay(): Promise<MailRelaySettingsDto 
 export async function fetchServerAdminBranding(): Promise<AdminBrandingDto | null> {
   return orNull(await serverGet<AdminBrandingDto>("v1/admin/branding"));
 }
+
+export const fetchServerOwnerBranding = cache(async (orgId: string): Promise<OwnerBrandingEditorDto | null> => {
+  if (!isValidPathSegment(orgId)) return null;
+  return orNull(await serverGet<OwnerBrandingEditorDto>(`v1/organizations/${orgId}/branding/editor`));
+});
 
 export async function fetchServerAdminNotifications(): Promise<NotificationSettingsDto | null> {
   return orNull(await serverGet<NotificationSettingsDto>("v1/admin/notifications"));

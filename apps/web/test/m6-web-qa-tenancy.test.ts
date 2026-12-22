@@ -72,6 +72,7 @@ type Console = "customer" | "admin";
 const sessionOf = (over: { isServerAdmin?: boolean; activeConsole?: Console; mustChangePassword?: boolean } = {}) => ({
   accessToken: "tok",
   csrfToken: "csrf",
+  activeOrgId: ORG_A,
   activeConsole: over.activeConsole ?? "customer",
   user: {
     id: "u1",
@@ -87,7 +88,7 @@ const meOf = (over: Record<string, unknown> = {}) =>
     user: { id: "u1", email: "someone@example.test", name: "Someone", locale: "en", totpEnabled: false, mustChangePassword: false, isServerAdmin: false },
     globalRoles: [],
     hostingAdminOrgIds: [],
-    memberships: [{ organizationId: ORG_A }, { organizationId: ORG_B }],
+    memberships: [{ organizationId: ORG_B, organizationStatus: "active" }, { organizationId: ORG_A, organizationStatus: "active" }],
     platformCapabilities: { applicationStacksAvailable: true, applicationTemplatesAvailable: true },
     ...over,
   }) as unknown as MeDto;
@@ -202,7 +203,7 @@ describe("every application page × {flag off, support visit, flag on}", () => {
       expect(fetchUpstream).not.toHaveBeenCalled();
     });
 
-    it("flag on → reads only under the first membership's organisation, never the second", async () => {
+    it("flag on → reads only under the selected membership's organisation, never the first", async () => {
       upstream(meOf(), { [first]: ok({ templates: [], categories: [] }) });
       await run().catch(() => undefined); // a 404 of a stub may end in notFound(); the paths are what is asserted
       const reads = nonMe();
@@ -283,7 +284,7 @@ describe("/apps: the one list is never gated; stacks are read only with the flag
     expect(nonMe().sort()).toEqual([ADDRESSES, SITES]);
   });
 
-  it("flag on → reads only under the first membership's organisation, never the second", async () => {
+  it("flag on → reads only under the selected membership's organisation, never the first", async () => {
     upstream(meOf(), { [SITES]: ok([]), [`v1/organizations/${ORG_A}/app-stacks?limit=100`]: ok([]) });
     await AppsPage();
     expect(nonMe().sort()).toEqual([`v1/organizations/${ORG_A}/app-stacks?limit=100`, ADDRESSES, SITES]);
@@ -306,7 +307,7 @@ describe("/apps/new: one chooser, WordPress only with the flag off or in a visit
     expect(nonMe()).toEqual([]);
   });
 
-  it("flag on → reads only under the first membership's organisation, never the second", async () => {
+  it("flag on → reads only under the selected membership's organisation, never the first", async () => {
     upstream(meOf(), { [`v1/organizations/${ORG_A}/app-templates`]: ok({ templates: [], categories: [] }) });
     await NewAppPage().catch(() => undefined); // one choice ends in a redirect; the paths are what is asserted
     expect(appReads()).toEqual([`v1/organizations/${ORG_A}/app-templates`]);

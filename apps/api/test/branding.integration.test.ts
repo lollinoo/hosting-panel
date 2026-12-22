@@ -1,8 +1,12 @@
 import { DEFAULT_ADMIN_BRANDING, DEFAULT_BRANDING, DEFAULT_BRANDING_EMAIL_CONFIG, EMPTY_BRANDING_LINKS } from "@hosting-panel/contracts";
-import { auditEvents, createDatabaseClient, eq, getBranding, panelBranding, type DatabaseClient } from "@hosting-panel/database";
+import { customerBranding, customerBrandingDomains, retiringBrandingDomains, hosts, memberships, organizations, passwordResetTokens, auditEvents, createDatabaseClient, eq, getBranding, panelBranding, type DatabaseClient } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PasswordResetService } from "../src/auth/password-reset.service.js";
 import { totpCodeAt } from "../src/auth/totp.js";
+import { activeBrandingDomain, brandingDomainOrganization } from "../src/branding/branding-domains.js";
+import type { DnsLookup } from "../src/sites/dns-check.js";
+import { DNS_LOOKUP_TOKEN } from "../src/tokens.js";
 import { BrandingService } from "../src/branding/branding.service.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -34,6 +38,7 @@ describe("panel branding API", () => {
   let adminToken: string;
   let customerToken: string;
   let adminId: string;
+  let orgId: string;
 
   async function login(email: string, password: string, totpSecret?: string): Promise<string> {
     const res = await fetch(`${app.baseUrl!}/v1/auth/login`, {
@@ -91,6 +96,7 @@ describe("panel branding API", () => {
       ownerName: "Mario",
     });
     expect(created.status).toBe(201);
+    orgId = created.body.data.organizationId as string;
     await skipPasswordChange(dbClient.db, "mario@hotel.it");
     customerToken = await login("mario@hotel.it", created.body.data.temporaryPassword as string);
   });
@@ -98,6 +104,239 @@ describe("panel branding API", () => {
   afterEach(async () => {
     await app.close();
     await dbClient.close();
+  });
+
+  it("lists every customer for the admin, including unallocated organizations without an owner", async () => {
+    const db = dbClient.db;
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, orgId));
+    const platformInstallationId = org!.platformInstallationId;
+    await db.insert(organizations).values([
+      { id: "org_beta", platformInstallationId, name: "Beta", slug: "beta" },
+      { id: "org_deleted", platformInstallationId, name: "Deleted", slug: "deleted", deletedAt: new Date() },
+    ]);
+    const path = `${ADMIN}/customers`;
+    expect((await call("GET", path, undefined, customerToken)).status).toBe(403);
+    expect((await call("GET", path, undefined, null)).status).toBe(401);
+    expect((await call("GET", path)).body.data).toEqual([
+      { id: "org_beta", name: "Beta" },
+      { id: orgId, name: "Hotel Mario" },
+    ]);
+  });
+
+  it("publishes assets atomically and allows only the delegated fields, with independent mail approval", async () => {
+    const customer = `${ADMIN}/customers/${orgId}`;
+    const view = `/v1/organizations/${orgId}/branding`;
+    const owner = `${view}/editor`;
+    const png = makePngBase64();
+    const custom = makePngBase64(45, 28);
+    expect((await call("GET", owner, undefined, customerToken)).status).toBe(403);
+    expect((await call("GET", customer, undefined, customerToken)).status).toBe(403);
+    expect((await call("GET", view, undefined, customerToken)).body.data).toEqual(DEFAULT_BRANDING);
+    expect((await call("GET", "/v1/organizations/org_other/branding", undefined, customerToken)).status).toBe(404);
+    const failed = await call("PATCH", ADMIN, { name: "Partial", accent: "rose", assets: {
+      logo_light: { dataBase64: png }, favicon: { dataBase64: "bm90YW5pY29u" },
+    } });
+    expect(failed.status).toBe(400);
+    expect((await call("GET", PUBLIC)).body.data).toEqual(DEFAULT_BRANDING);
+    const global = await call("PATCH", ADMIN, {
+      name: "Provider", accent: "teal", links: { websiteUrl: "https://provider.test" },
+      assets: { logo_light: { dataBase64: png } },
+    });
+    expect(global.body.data.assets.logoLight).toMatchObject({ width: 160 });
+    const first = await call("PATCH", customer, {
+      revision: 0, delegation: { identity: true, access: false },
+      fields: { name: "Approved", "links.websiteUrl": null, "email.replyTo": "team@example.test" },
+    });
+    expect(first.body.data.branding).toMatchObject({ name: "Approved", accent: "teal", links: { websiteUrl: null } });
+    const settings = await call("GET", owner, undefined, customerToken);
+    expect(settings.status).toBe(200);
+    expect(settings.raw).not.toContain("team@example.test");
+    expect(settings.raw).not.toContain("email.replyTo");
+    expect(settings.body.data).not.toHaveProperty("approved");
+    for (const edit of [
+      { fields: { "links.websiteUrl": null } }, { fields: { "email.fromName": "Send as" } },
+      { inherit: ["email.replyTo"] }, { delegation: { identity: true, access: true } }, { approve: ["name"] },
+    ]) {
+      expect((await call("PATCH", owner, { revision: 1, ...edit }, customerToken)).status).toBe(403);
+    }
+    const saved = await call("PATCH", owner, {
+      revision: 1, fields: { name: "  Owner  " }, assets: { logo_light: { dataBase64: custom } },
+    }, customerToken);
+    expect(saved.body.data.branding).toMatchObject({ name: "Owner", assets: { logoLight: { organizationId: orgId } } });
+    const url = `${app.baseUrl!}${PUBLIC}/assets/logo_light?v=${saved.body.data.branding.assets.logoLight.sha256}&org=${orgId}`;
+    expect(Buffer.from(await (await fetch(url)).arrayBuffer()).toString("base64")).toBe(custom);
+    expect((await fetch(url.replace(orgId, "another"))).status).toBe(404);
+    expect((await call("GET", PUBLIC)).body.data.name).toBe("Provider");
+    const brand = app.nestApp.get(BrandingService);
+    expect(await brand.getMailBranding(orgId)).toMatchObject({ name: "Approved", inlineLogo: { dataBase64: png } });
+    expect((await call("PATCH", customer, { revision: 1, approve: ["name"] })).status).toBe(409);
+    expect((await call("PATCH", customer, {
+      revision: 2, approve: ["name", "assets.logoLight"], delegation: { identity: false, access: true },
+    })).status).toBe(200);
+    expect((await call("PATCH", owner, { revision: 2, fields: { name: "Revoked" } }, customerToken)).status).toBe(403);
+    expect(await brand.getMailBranding(orgId)).toMatchObject({ name: "Owner", inlineLogo: { dataBase64: custom } });
+    await call("PATCH", ADMIN, { name: "Provider", accent: "violet", links: { websiteUrl: "https://changed.test" } });
+    expect((await brand.get(orgId))).toMatchObject({ name: "Owner", accent: "violet", links: { websiteUrl: null } });
+    const reset = await call("PATCH", customer, { revision: 3, inherit: ["name", "links.websiteUrl", "assets.logoLight"] });
+    expect(reset.body.data.branding).toMatchObject({ name: "Provider", links: { websiteUrl: "https://changed.test" }, assets: { logoLight: { width: 160 } } });
+    expect((await fetch(url)).status).toBe(404);
+    expect(JSON.stringify(await audits("customer.branding.update"))).not.toContain(custom);
+  });
+
+  it("keeps suspended branding readable and drops archived companies from existing sessions", async () => {
+    const path = `/v1/organizations/${orgId}/branding`;
+    await dbClient.db.update(organizations).set({ status: "suspended" }).where(eq(organizations.id, orgId));
+    expect((await call("GET", path, undefined, customerToken)).status).toBe(200);
+    await dbClient.db.update(organizations).set({ status: "archived" }).where(eq(organizations.id, orgId));
+    expect((await call("GET", path, undefined, customerToken)).status).toBe(404);
+  });
+
+  it("selects only approved reset content for live memberships and removes the customer without deleting audit", async () => {
+    const hostname = "panel.mario.test";
+    const customer = `${ADMIN}/customers/${orgId}`;
+    const db = dbClient.db;
+    await db.insert(customerBrandingDomains).values({
+      organizationId: orgId, hostname, txtValue: "example", status: "active",
+      checkedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await call("PATCH", customer, {
+      revision: 0, fields: { name: "Mario", "email.replyTo": "private@mario.test" },
+      assets: { logo_light: { dataBase64: makePngBase64() } },
+    });
+    const publicResponse = await fetch(`${app.baseUrl!}${PUBLIC}`, { headers: { "x-hp-panel-host": hostname } });
+    expect(await publicResponse.json()).toMatchObject({ data: { name: "Mario" } });
+    expect((await fetch(`${app.baseUrl!}${PUBLIC}`, { headers: { "x-hp-panel-host": "unknown.test" } })).status).toBe(404);
+    await call("PATCH", "/v1/admin/mail-relay", {
+      host: "smtp.example.test", port: 587, username: "relay", password: "example-password", senderDomain: "smtp.example.test",
+    });
+    await app.mailRelay.ensureApplied();
+    expect((await call("POST", `${customer}/test-email`, { to: "test@example.test", locale: "en", kind: "password_reset" })).status).toBe(200);
+    expect(sim.mailDeliveries[0]).toMatchObject({ branding: { name: "Mario" }, panelUrl: "https://panel.test" });
+    expect((await call("POST", `${customer}/test-email`, { to: "test@example.test", locale: "en", kind: "notification" })).status).toBe(200);
+    expect(sim.mailDeliveries[1]).toMatchObject({ audience: "customer", panelUrl: `https://${hostname}` });
+    const reset = app.nestApp.get(PasswordResetService);
+    await reset.deliver("mario@hotel.it");
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, orgId));
+    await db.insert(organizations).values({ id: "org_beta", platformInstallationId: org!.platformInstallationId, name: "Beta", slug: "beta" });
+    const [member] = await db.select().from(memberships).where(eq(memberships.organizationId, orgId));
+    await db.insert(memberships).values({ id: "mem_beta", userId: member!.userId, organizationId: "org_beta" });
+    await reset.deliver("mario@hotel.it");
+    await reset.deliver("mario@hotel.it", hostname);
+    expect(sim.panelMails.map((mail) => mail.branding?.name)).toEqual(["Mario", "Hosting Panel", "Mario"]);
+    for (const mail of sim.panelMails) expect(mail.link).toMatch(/^https:\/\/panel\.test\/reset-password#/);
+    await db.update(organizations).set({ status: "archived" }).where(eq(organizations.id, "org_beta"));
+    expect(await app.mailRelay.accountOrganization(member!.userId)).toBe(orgId);
+    await db.delete(memberships).where(eq(memberships.organizationId, orgId));
+    expect(await app.mailRelay.accountOrganization(member!.userId)).toBeNull();
+    await db.delete(passwordResetTokens);
+    await reset.deliver("mario@hotel.it", hostname);
+    expect(await db.select().from(passwordResetTokens)).toEqual([]);
+    sim.brandingRoutes = [hostname];
+    sim.setEngineReachable(false);
+    const removed = await fetch(`${app.baseUrl!}/v1/admin/customer-account/${orgId}`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json", "Idempotency-Key": "delete-with-branding" },
+      body: JSON.stringify({ confirmName: "Hotel Mario" }),
+    });
+    expect(removed.status).toBe(200);
+    expect(await db.select().from(retiringBrandingDomains)).toEqual([{ hostname }]);
+    expect((await call("PUT", `${ADMIN}/customers/org_beta/domain`, { hostname })).status).toBe(409);
+    expect(sim.brandingRoutes).toEqual([hostname]);
+    sim.setEngineReachable(true);
+    await app.domainReconciler.reconcileOnce();
+    expect(sim.brandingRoutes).toEqual([]);
+    expect(await db.select().from(retiringBrandingDomains)).toEqual([]);
+    expect(await db.select().from(customerBranding)).toEqual([]);
+    expect(await db.select().from(customerBrandingDomains)).toEqual([]);
+    expect(await audits("admin.branding.customer.update")).toHaveLength(1);
+    expect((await call("PATCH", customer, { revision: 0, fields: { name: "After" } })).status).toBe(404);
+  });
+
+  it("reserves a name for one customer and requires live ownership, destination and HTTPS", async () => {
+    const db = dbClient.db;
+    const dns = app.nestApp.get<DnsLookup>(DNS_LOOKUP_TOKEN);
+    const hostname = "panel.alfa.test";
+    const route = `${ADMIN}/customers/${orgId}/domain`;
+    const beta = `${ADMIN}/customers/org_beta/domain`;
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, orgId));
+    await db.insert(organizations).values({ id: "org_beta", platformInstallationId: org!.platformInstallationId, name: "Beta", slug: "beta" });
+    for (const method of ["GET", "PUT", "DELETE", "POST"]) {
+      expect((await call(method, method === "POST" ? route + "/verify" : route,
+        method === "PUT" ? { hostname } : undefined, customerToken)).status).toBe(403);
+    }
+    expect((await call("GET", route)).body.data).toBeNull();
+    expect((await call("PUT", route, { hostname: "*.test" })).status).toBe(400);
+    expect((await call("PUT", route, { hostname: SETUP.hostHostname })).status).toBe(409);
+    // A restore can retain the old public_ipv4 backfilled by migration 0050.
+    await db.update(hosts).set({ publicIpv4: "192.0.2.5" }).where(eq(hosts.transportMode, "local-uds"));
+    const configured = await call("PUT", route, { hostname: "Panel.Alfa.Test." });
+    expect(configured.body.data).toMatchObject({
+      status: "pending", hostname, txtName: "_hp-verify.panel.alfa.test", target: SETUP.hostIpv4,
+    });
+    const proof = configured.body.data.txtValue as string;
+    expect(proof).toMatch(/^[a-f0-9]{48}$/);
+    expect((await call("PUT", route, { hostname })).body.data.txtValue).toBe(proof);
+    expect((await call("PUT", beta, { hostname })).status).toBe(409);
+    const verify = async () => (await call("POST", route + "/verify")).body.data;
+    const access = async (active: boolean) => {
+      expect(await activeBrandingDomain(db, orgId)).toBe(active ? hostname : null);
+      expect(await brandingDomainOrganization(db, hostname)).toBe(active ? orgId : null);
+    };
+    dns.lookupTxt = async () => [];
+    expect(await verify()).toMatchObject({ problem: "ownership" });
+    expect(sim.brandingRoutes).toEqual([]);
+    dns.lookupTxt = async (name) => name === configured.body.data.txtName ? [proof] : [];
+    dns.lookup = async () => ({ a: [SETUP.hostIpv4, "192.0.2.5"], aaaa: [] });
+    expect(await verify()).toMatchObject({ problem: "destination" });
+    dns.lookup = async () => ({ a: [SETUP.hostIpv4], aaaa: ["::1"] });
+    expect(await verify()).toMatchObject({ problem: "destination" });
+    expect(sim.brandingRoutes).toEqual([]);
+    dns.lookup = async () => ({ a: [SETUP.hostIpv4], aaaa: [] });
+    expect(await verify()).toMatchObject({ status: "pending", problem: "certificate" });
+    expect(sim.brandingRoutes).toEqual([hostname]);
+    await access(false);
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+    sim.issueCertificate(hostname, expiresAt);
+    await app.domainReconciler.reconcileOnce();
+    expect((await call("GET", route)).body.data).toMatchObject({ status: "active", problem: null, expiresAt });
+    await access(true);
+    await db.update(organizations).set({ status: "suspended" }).where(eq(organizations.id, orgId));
+    await app.domainReconciler.reconcileOnce();
+    expect(sim.brandingRoutes).toEqual([]);
+    await access(false);
+    await db.update(organizations).set({ status: "active" }).where(eq(organizations.id, orgId));
+    await app.domainReconciler.reconcileOnce();
+    expect(sim.brandingRoutes).toEqual([hostname]);
+    await db.update(customerBrandingDomains).set({ expiresAt: new Date(0) });
+    await access(false);
+    await db.update(customerBrandingDomains).set({ expiresAt: new Date(expiresAt), checkedAt: new Date(0) });
+    await access(false);
+    dns.lookupTxt = async () => [];
+    await app.domainReconciler.reconcileOnce();
+    expect((await call("GET", route)).body.data).toMatchObject({ status: "suspended", problem: "ownership" });
+    expect(sim.brandingRoutes).toEqual([]);
+    expect((await call("GET", "/v1/admin/alerts")).body.data).toContainEqual(
+      expect.objectContaining({ kind: "branding_domain_unavailable", subject: hostname }),
+    );
+    dns.lookupTxt = async () => [proof];
+    expect(await verify()).toMatchObject({ status: "active" });
+    await access(true);
+    expect((await call("PUT", route, { hostname: "replacement.alfa.test" })).status).toBe(409);
+    expect((await call("DELETE", route, { txtValue: "stale" })).status).toBe(409);
+    await access(true);
+    sim.setEngineReachable(false);
+    expect((await call("DELETE", route, { txtValue: proof })).body.data).toBeNull();
+    await access(false);
+    expect((await call("PUT", beta, { hostname })).status).toBe(409);
+    expect(await db.select().from(retiringBrandingDomains)).toEqual([{ hostname }]);
+    expect(sim.brandingRoutes).toEqual([hostname]);
+    sim.setEngineReachable(true);
+    await app.domainReconciler.reconcileOnce();
+    expect(sim.brandingRoutes).toEqual([]);
+    expect(await db.select().from(retiringBrandingDomains)).toEqual([]);
+    expect((await call("PUT", beta, { hostname })).body.data.txtValue).not.toBe(proof);
+    expect((await call("POST", beta + "/verify")).body.data.problem).toBe("ownership");
+    expect(await audits("admin.branding.domain.disable")).toHaveLength(1);
+    expect(JSON.stringify(await audits("admin.branding.domain.configure"))).not.toContain(proof);
   });
 
   it("an administrator reads the defaults, saves, and reads back", async () => {

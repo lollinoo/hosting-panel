@@ -1,24 +1,11 @@
 import { cache } from "react";
 import { redirect } from "next/navigation";
+import { activeMembership, availableOrganizations } from "@/lib/organization";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerMe, fetchServerOrgSite, fetchServerOrgSites, type ServerResult } from "@/lib/server-api";
-import type { MeDto, SiteDetailDto } from "@hosting-panel/contracts";
+import type { SiteDetailDto } from "@hosting-panel/contracts";
 
-/** The organisation the view loads: the visit's for an administrator, memberships[0] for a customer. */
-export function viewOrgId(me: MeDto, isAdmin: boolean): string | null {
-  return isAdmin ? (me.supportAccess?.organizationId ?? null) : (me.memberships[0]?.organizationId ?? null);
-}
-
-/** The name of that organisation, to show: the visit's for an administrator, memberships[0] for a customer. */
-export function viewOrgName(me: MeDto, isAdmin: boolean): string | null {
-  return isAdmin ? (me.supportAccess?.organizationName ?? null) : (me.memberships[0]?.organizationName ?? null);
-}
-
-/**
- * Guard plus the organization of the view; cached per request. A customer gets memberships[0];
- * a server administrator gets the support visit's organization from /v1/me, or goes back to /admin/sites.
- * A dead API session redirects to login inside fetchServerMe; `loadError` means /v1/me failed otherwise.
- */
+/** Resolve the stored choice against live memberships before loading any customer resources. */
 export const getCustomerContext = cache(async () => {
   const session = await getServerSession();
   if (!session) redirect("/login");
@@ -27,14 +14,20 @@ export const getCustomerContext = cache(async () => {
   const isAdmin = session.user.isServerAdmin || session.activeConsole === "admin";
   const me = await fetchServerMe();
   if (isAdmin && me && !me.supportAccess) redirect("/admin/sites?support=ended");
+  const choices = me && !isAdmin ? availableOrganizations(me) : [];
+  const selected = activeMembership(choices, session.activeOrgId);
+  if (!selected && choices.length > 0) redirect("/organizations");
+  const support = isAdmin ? (me?.supportAccess ?? null) : null;
   return {
     session,
     userName: me?.user?.name ?? session.user.name,
-    orgId: me ? viewOrgId(me, isAdmin) : null,
-    orgName: me ? viewOrgName(me, isAdmin) : null,
+    orgId: support?.organizationId ?? selected?.organizationId ?? null,
+    orgName: support?.organizationName ?? selected?.organizationName ?? null,
+    canSwitch: !session.impersonation && !session.dedicated && choices.length > 1,
+    owner: !session.impersonation && selected?.role === "customer_owner",
     loadError: me === null,
     capabilities: me?.platformCapabilities ?? null,
-    support: isAdmin ? (me?.supportAccess ?? null) : null,
+    support,
   };
 });
 

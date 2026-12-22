@@ -13,13 +13,14 @@ export class BrandingController {
   public constructor(@Inject(BrandingService) private readonly branding: BrandingService) {}
 
   @Get()
-  public async get(): Promise<{ data: BrandingDto }> {
-    return { data: await this.branding.get() };
+  public async get(@Req() req: FastifyRequest): Promise<{ data: BrandingDto }> {
+    return { data: await this.branding.get(await this.branding.resolveHost(req.headers["x-hp-panel-host"])) };
   }
 
   @Get("assets/:slot")
   public async getAsset(
     @Param("slot") rawSlot: string,
+    @Query("org") orgId: string | undefined,
     @Query("v") version: string | undefined,
     @Req() req: FastifyRequest,
     @Res() reply: FastifyReply,
@@ -32,8 +33,10 @@ export class BrandingController {
       return;
     }
 
-    const asset = await this.branding.getAsset(parsedSlot.data);
-    if (!asset) {
+    const scope = await this.branding.resolveHost(req.headers["x-hp-panel-host"]);
+    const mismatch = orgId !== undefined && (!orgId || (scope && scope !== orgId));
+    const asset = mismatch ? null : await this.branding.getAsset(parsedSlot.data, orgId, version);
+    if (!asset || (version && version !== asset.sha256.slice(0, 16) && version !== asset.sha256)) {
       await reply.code(404).header("content-type", "application/json").send({
         error: { code: "NOT_FOUND", message: "Branding asset not found", details: [] },
       });

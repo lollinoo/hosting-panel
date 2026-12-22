@@ -18,6 +18,7 @@ import {
   type DomainRow,
 } from "@hosting-panel/database";
 import type { CertificateStatusReport, DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import { BrandingDomainsService } from "../branding/branding-domains.js";
 import { NodeRouterService, type ResolvedSiteExecutor } from "../nodes/node-router.service.js";
 import {
   ControlPlaneLeaderService,
@@ -85,6 +86,7 @@ export class DomainReconcilerService {
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(BrandingDomainsService) private readonly brandingDomains?: BrandingDomainsService,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -143,6 +145,7 @@ export class DomainReconcilerService {
 
   async #run(onlySiteId: string | null, now: Date, forceDns: (domainId: string) => boolean): Promise<void> {
     if (this.config.runtimeBackend === "disabled") return;
+    if (!onlySiteId) await this.brandingDomains?.reconcile().catch(() => undefined);
     const db = this.dbClient.db;
     const rows = await db
       .select({

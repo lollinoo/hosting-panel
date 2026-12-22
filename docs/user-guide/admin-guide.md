@@ -139,7 +139,29 @@ Inspect live service logs (`hp-web`, `hp-api`, `hp-docker-executor`, `hp-host-ag
 
 ### Branding (`/admin/branding`)
 
-Customize the global white-label identity across three tabs:
+Select **Global** to edit the central sign-in page, the administration console and the defaults for all customers. Select **Customer**, choose an organization and click **Open** to edit just that company. The customer menu also links directly to the editor. The brand stays with the organization when its applications move to another server.
+
+Each field starts with the global value. **Inherit** follows future changes to that value. Editing a field replaces it for this customer. Use **Hide** to omit optional content, such as a provider link, even when it exists globally. Review both languages and theme previews, then use **Save and publish** to apply text, appearance and images together.
+
+The global and customer editors share three tabs.
+
 - **Identity & Look:** panel name (up to 40 characters), accent colour (`Blue`, `Teal`, `Violet`, or `Rose`), optional light/dark logos (`PNG`/`WebP`/`JPEG`, max 256 KB) and browser favicon (`PNG`/`ICO`/`WebP`, max 64 KB), optional `Hide text name next to the logo` toggle, and live light/dark UI preview.
 - **Sign-in & Footer:** localized (`IT`/`EN`) sign-in subtitle, browser `<meta name="description">`, footer/copyright text, institutional links (`supportEmail`, `supportUrl`, `websiteUrl`, `privacyUrl`, `termsUrl`), and live sign-in preview.
 - **Email & Templates:** sender display name, optional `Reply-To`, subject prefix, structured header style (`accent`, `surface`, `minimal`) with inline CID logo toggle, localized custom header/footer copy, per-template copy overrides for password reset, alert notifications, address confirmation, administrator approval and change notification with safe placeholder validation, live HTML/plain-text preview, and real test-email delivery using the saved configuration.
+
+#### Delegation and messages
+
+Under **Domain & permissions**, grant the customer owner access to **Identity & Look**, **Sign-in & Footer**, or both. Both switches start off. Revoking a grant stops further edits and keeps the published appearance. Owners can publish directly to the panel. Review each owner change before approving it for outgoing messages. Until approval, messages retain the last administrator-approved value or the inherited default.
+
+Only administrators manage templates, sender details, test deliveries and domains. The SMTP relay and sending address remain global. Send a test after saving to check the approved version. Customer notifications use the active dedicated address when available and otherwise link to the central panel. Server alerts keep the global brand and address. Password reset links always open the central panel. A request on a dedicated address uses that company's brand for its members. On the central address a shared account gets the global brand and a single-company account gets that company's brand.
+
+#### Dedicated sign-in address
+
+1. Open **Domain & permissions** and enter an unused hostname such as `panel.example.com` for the customer. Keep the central panel available throughout setup.
+2. At the DNS provider, point the hostname's A record only to the displayed public IPv4 address. Remove any AAAA record for this hostname. Publish the exact TXT value shown at `_hp-verify.panel.example.com` and keep it there for ongoing checks.
+3. Allow inbound HTTP and HTTPS on ports 80 and 443. Run the verification after DNS propagates. The address stays pending until the ownership check, DNS destination and Let's Encrypt certificate are valid. The panel handles renewal.
+4. Sign in with a member account on the active address. Only members of that customer can use it. Use the central address for administration and company switching.
+
+The panel retries checks and reports problems to the administrator. An expired certificate, failed verification or a check older than 15 minutes makes the address unavailable. Members can still use the central panel. Disable the address to withdraw the route. Removing the customer deletes its branding, assets and domain assignment and retains the audit trail. Reuse requires a fresh DNS proof.
+
+After upgrading, users with existing sessions on public addresses need to sign in again because sessions are bound to the sign-in hostname.

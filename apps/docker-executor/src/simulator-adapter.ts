@@ -1,6 +1,8 @@
 import { X509Certificate, createHash, createPrivateKey, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
+  type BrandingCertificates,
+  type BrandingRoutesIpcRequest,
   DEFAULT_SFTP_PORT,
   EDGE_ROUTE_KEY_PATTERN,
   EDGE_UPSTREAM_PORT_MAX,
@@ -162,12 +164,7 @@ import {
 /** Plaintext password on purpose: Task 6 tests read it; it is simulator-only state. */
 export type SimulatedMailRelayState = MailRelayApplyRequest;
 
-export interface SimulatedMailDelivery {
-  readonly to: string;
-  readonly from: string;
-  readonly kind?: MailTestRequest["kind"];
-  readonly locale?: MailTestRequest["locale"];
-  readonly branding?: MailTestRequest["branding"];
+export interface SimulatedMailDelivery extends Readonly<MailTestRequest> {
   readonly result: MailTestResult;
 }
 
@@ -645,7 +642,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       throw new ExecutorCodedError("Mail relay is not running", "MAIL_RELAY_UNAVAILABLE");
     }
     const result = { ...this.nextTestMailResult };
-    this.mailDeliveries.push({ to: req.to, from: req.from, kind: req.kind, locale: req.locale, branding: req.branding, result });
+    this.mailDeliveries.push({ ...req, result });
     return result;
   }
 
@@ -1048,6 +1045,18 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       throw new ExecutorCodedError("Managed service container not found", "NOT_FOUND");
     }
     await this.applyRoutes(req);
+  }
+
+  public brandingRoutes: string[] = [];
+
+  public async syncBrandingRoutes(req: BrandingRoutesIpcRequest): Promise<BrandingCertificates> {
+    this.assertEngineAvailable();
+    this.brandingRoutes = this.acmeEnabled ? req.hostnames : [];
+    return this.brandingRoutes.flatMap((hostname) => {
+      const cert = this.certificates.get(hostname);
+      return this.certStoreReadable && cert && Date.parse(cert.notAfter) > Date.now()
+        ? [{ hostname, expiresAt: cert.notAfter }] : [];
+    });
   }
 
   public async getCertificateStatus(req: { failuresSince: string }): Promise<CertificateStatusReport> {

@@ -385,7 +385,7 @@ describe("4. the administrator dialog", () => {
 
 const me = (over: Partial<MeDto> = {}) =>
   ({ user: { id: "u1", isServerAdmin: false }, globalRoles: [], hostingAdminOrgIds: [], memberships: [], platformCapabilities: {}, ...over }) as MeDto;
-const member = (organizationId: string) => ({ organizationId, organizationSlug: organizationId }) as MeDto["memberships"][number];
+const member = (organizationId: string) => ({ organizationId, organizationStatus: "active", organizationSlug: organizationId }) as MeDto["memberships"][number];
 const visitA = { organizationId: "org-a", organizationName: "Customer A", expiresAt: "2026-11-16T11:30:00.000Z" };
 
 describe("5. the support view cannot be reached sideways", () => {

@@ -264,6 +264,30 @@ describe("route files on disk", () => {
     expect(yaml).not.toContain("certResolver");
   });
 
+  it("keeps a dedicated name on an ACME-only router until trusted TLS, then exposes only the web upstream", async () => {
+    const manager = new TraefikIngressFileManager(await tmp(), PANEL);
+    const file = path.join(manager.dynamicDirPath, "hp-panel-branding.yml");
+    const hostname = "portal.example.test";
+    for (const blocked of [PANEL.hostname, PANEL.ipv4, "*.test", "x.test\nservice: hacked"]) {
+      await expect(manager.writeBrandingRoutes([blocked], new Set())).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    }
+    await manager.writeBrandingRoutes([hostname], new Set());
+    const waiting = await readFile(file, "utf8");
+    expect(waiting).toContain("certResolver: le");
+    expect(waiting).toContain('service: "noop@internal"');
+    expect(waiting).not.toContain('service: "hp-panel"');
+    expect(await manager.listRoutedHostnames()).toContain(hostname);
+    await manager.writeBrandingRoutes([hostname], new Set([hostname]));
+    const ready = await readFile(file, "utf8");
+    expect(ready).toContain('service: "hp-panel-branding"');
+    expect(ready).not.toContain('service: "hp-panel"');
+    expect(ready).toContain('middlewares: ["hp-panel-https-redirect"]');
+    expect(ready).not.toContain("hp-panel-api");
+    expect(ready).toContain("certResolver: le");
+    await manager.writeBrandingRoutes([], new Set());
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("does not rewrite an unchanged site file or panel file", async () => {
     const root = await tmp();
     const manager = new TraefikIngressFileManager(root, PANEL);

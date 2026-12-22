@@ -473,6 +473,33 @@ describe("branded email renderer", () => {
 });
 
 describe("organization branding", () => {
+  it("keeps required mail subjects and action labels even for hidden locales", () => {
+    const { name, accent, footerText, links, email } = cloneDefaultAdminBranding();
+    const branding = { name, accent, footerText, links, email };
+    const mail = { kind: "password_reset", locale: "it", link: "https://panel.test/reset-password" } as const;
+    const defaults = renderBrandedEmail(branding, mail);
+    email.templates.passwordReset.subject.hidden = ["it"];
+    email.templates.passwordReset.ctaLabel.hidden = ["it"];
+    expect(renderBrandedEmail(branding, mail)).toEqual(defaults);
+  });
+
+  it("keeps explicitly hidden locales out of public and approved copy through serialization", () => {
+    const global = cloneDefaultAdminBranding();
+    global.footerText.en = "Global footer";
+    global.email.footerText.en = "Email footer";
+    const hidden = applyBrandingOverrides(global, { "footerText.it": null, "email.footerText.it": null });
+    const parsed = AdminBrandingDtoSchema.parse(hidden);
+    expect(resolveLocalizedText(parsed.footerText, "it", { crossLocaleFallback: true })).toBe("");
+    expect(resolveLocalizedText(parsed.footerText, "en", { crossLocaleFallback: true })).toBe("Global footer");
+    const inherited = applyBrandingOverrides(parsed, { "footerText.it": null }, ["footerText.it"]);
+    expect(resolveLocalizedText(inherited.footerText, "it", { crossLocaleFallback: true })).toBe("Global footer");
+    const { name, accent, footerText, links, email } = parsed;
+    const message = renderBrandedEmail(PanelMailBrandingSchema.parse({ name, accent, footerText, links, email }),
+      { kind: "password_reset", locale: "it", link: "https://panel.test/reset-password" });
+    expect(message.text).not.toContain("footer");
+    expect(message.html).not.toContain("Email footer");
+  });
+
   it("distinguishes cleared fields from inherited values and restricts writes to known leaves", () => {
     const patch = { revision: 1, fields: { "links.websiteUrl": null, "email.templates.passwordReset.subject.it": "Ciao" }, inherit: ["assets.logoLight"] };
     expect(CustomerBrandingPatchSchema.parse(patch)).toEqual(patch);

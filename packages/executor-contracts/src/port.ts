@@ -1,4 +1,6 @@
 import type {
+  BrandingCertificates,
+  BrandingRoutesIpcRequest,
   BackupsAction,
   BackupsIpcRequest,
   BackupsResultByAction,
@@ -89,6 +91,8 @@ export interface DockerExecutorPort {
   getServiceLogs(serviceInstanceId: string, tail: number): Promise<readonly ServiceLogLine[]>;
   /** Rewrites only the routing file; the service container is never touched. */
   applySiteRoutes(req: SiteRoutesRequest): Promise<void>;
+  /** Local panel ingress only. Returns the ACME certificates actually served with valid TLS. */
+  syncBrandingRoutes?(req: BrandingRoutesIpcRequest): Promise<BrandingCertificates>;
   /** Read-only: hostnames, expiry and recent ACME failures. Never private keys. */
   getCertificateStatus(req: { failuresSince: string }): Promise<CertificateStatusReport>;
   /** null disables the outgoing mail relay. The password is never logged or echoed. */

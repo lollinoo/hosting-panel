@@ -33,7 +33,7 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
   local pw applied out held
   [[ "$(env_value "$1" DATABASE_URL)" =~ ^postgresql://hosting_panel:([A-Za-z0-9._~-]+)@127\.0\.0\.1:5432/hosting_panel$ ]] || return 1
   pw="${BASH_REMATCH[1]}"
-  applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql', '0037_app_stack_backup_schedule.sql', '0040_app_stack_backup_targets.sql', '0042_app_stack_primary_address.sql')")" || return 1
+  applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql', '0037_app_stack_backup_schedule.sql', '0040_app_stack_backup_targets.sql', '0042_app_stack_primary_address.sql', '0059_customer_branding.sql', '0060_customer_branding_domains.sql')")" || return 1
   if grep -qx '0021_manual_tls_certificates.sql' <<<"${applied}"; then
     out="$(_hp_features_psql "${pw}" "select 'manual-tls' where exists (select 1 from public.domains where cert_mode = 'manual')")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
@@ -125,6 +125,15 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     # application (a deploy, an upgrade, a new address) would be refused after the downgrade. It reads the stored spec,
     # where the values are decoded, never the source text, which may write a name with an escape
     out="$(_hp_features_psql "${pw}" "select 'app-address-values' where exists (select 1 from public.app_template_versions v cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service) cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry) where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0))")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
+  if grep -qx '0059_customer_branding.sql' <<<"${applied}"; then
+    # Inheriting everything leaves a revision row. Only settings, overrides or unapproved edits need this release.
+    out="$(_hp_features_psql "${pw}" "select 'customer-branding' where exists (select 1 from public.customer_branding where identity_delegated or access_delegated or published <> '{}'::jsonb or approved <> '{}'::jsonb or owner_fields <> '[]'::jsonb or images <> '{}'::jsonb)")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
+  if grep -qx '0060_customer_branding_domains.sql' <<<"${applied}"; then
+    out="$(_hp_features_psql "${pw}" "select 'branding-domains' where exists (select 1 from public.customer_branding_domains) or exists (select 1 from public.retiring_branding_domains)")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   return 0

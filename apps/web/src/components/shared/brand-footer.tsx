@@ -35,6 +35,7 @@ export function BrandFooter({
   if (links.privacyUrl) items.push({ key: "privacy", label: t.privacy, href: links.privacyUrl, external: true });
   if (links.termsUrl) items.push({ key: "terms", label: t.terms, href: links.termsUrl, external: true });
 
+  if (!footerText && !items.length) return null;
   if (variant === "auth") {
     return (
       <footer className="flex w-full max-w-sm flex-col items-center gap-2 text-center text-caption text-muted">

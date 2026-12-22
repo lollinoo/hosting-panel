@@ -237,6 +237,15 @@ describe("notification mail", () => {
 });
 
 describe("branded panel mail delivery", () => {
+  it("uses the matching console for notification previews", () => {
+    const panelUrl = "https://panel.example.test";
+    const preview = { ...req("en"), kind: "notification" as const, panelUrl, branding: cloneDefaultAdminBranding() };
+    const customer = composeTestMail({ ...preview, audience: "customer" });
+    expect(customer.text).toContain(`${panelUrl}/sites`);
+    expect(customer.html).toContain(`${panelUrl}/sites`);
+    expect(composeTestMail(preview).html).toContain(`${panelUrl}/admin/health`);
+  });
+
   it.each([
     ["email_confirmation", "emailConfirmation", "/confirm-email#test-preview"],
     ["email_approval", "emailApproval", "/account"],

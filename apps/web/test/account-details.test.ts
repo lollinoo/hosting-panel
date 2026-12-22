@@ -18,7 +18,7 @@ import { format } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as italian } from "@/i18n/it";
 import { getRequestLocale } from "@/i18n/server";
-import { decryptSession, encryptSession, type SessionData } from "@/lib/session";
+import { encryptSession, type SessionData } from "@/lib/session";
 import { els, mountWithHooks, textOf } from "./hook-runtime";
 
 const upstream = vi.fn();
@@ -73,12 +73,12 @@ async function req(method: string, body?: unknown, headers: Record<string, strin
 }
 
 describe("account BFF", () => {
-  it("only updates name and locale in the signed cookie after a successful save", async () => {
+  it("saves name and locale on the account without replacing a newer session cookie", async () => {
     const body = { name: "  Anna Rossi ", locale: "it" };
     const res = await profile(await req("PATCH", body));
     expect(res.status).toBe(204);
-    const cookie = res.cookies.get("hp_session")!.value;
-    expect(await decryptSession(cookie)).toEqual({ ...session, user: { ...session.user, name: "Anna Rossi", locale: "it" } });
+    expect(upstream).toHaveBeenCalledWith("v1/me/profile", expect.objectContaining({ method: "PATCH", body }));
+    expect(res.headers.has("set-cookie")).toBe(false);
     upstream.mockResolvedValueOnce({ ok: false, status: 403, error: {} });
     expect((await profile(await req("PATCH", body))).headers.has("set-cookie")).toBe(false);
   });

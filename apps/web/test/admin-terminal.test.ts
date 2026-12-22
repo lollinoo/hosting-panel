@@ -18,6 +18,7 @@ const redirect = vi.fn();
 const notFound = vi.fn();
 
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: (...a: unknown[]) => getSessionFromRequest(...a),
   getServerSession: (...a: unknown[]) => getServerSession(...a),

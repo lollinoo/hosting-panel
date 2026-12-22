@@ -16,6 +16,7 @@ import {
   auditEvents,
   createDatabaseClient,
   createNotificationDelivery,
+  customerBrandingDomains,
   domains,
   eq,
   hostAllocations,
@@ -916,6 +917,46 @@ describe("notifications (ADR-0040)", () => {
       expect(seconds).toEqual([at(1).getTime() / 1000, at(1).getTime() / 1000 + 90]);
       outbound.calls.forEach((c, i) => expect(c.headers[NOTIFICATION_SIGNATURE_HEADER]).toBe(notificationSignature(SIGNING_KEY, seconds[i]!, c.raw)));
       expect(outbound.calls.map((c) => c.body["sentAt"])).toEqual([at(1).toISOString(), new Date(at(1).getTime() + 90_000).toISOString()]);
+    });
+
+    it("uses the approved customer identity on every channel and drops a suspended domain from links", async () => {
+      await start();
+      await configureRelay();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const site = await createSite(mario.orgId, "Sito Mario", "mario.example.test");
+      const hostname = "panel.mario.example.test";
+      await dbClient.db.insert(customerBrandingDomains).values({
+        organizationId: mario.orgId, hostname, txtValue: "example", status: "active",
+        checkedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000),
+      });
+      expect((await call("PATCH", `/v1/admin/branding/customers/${mario.orgId}`, adminToken, {
+        revision: 0, fields: { name: "Trusted", "email.replyTo": "team@example.test" },
+        delegation: { identity: true, access: false },
+      })).status).toBe(200);
+      expect((await call("PATCH", `/v1/organizations/${mario.orgId}/branding/editor`, mario.token, {
+        revision: 1, fields: { name: "Unapproved" },
+      })).status).toBe(200);
+      await adminWebhook();
+      expect((await save(mario.base, mario.token, "email", { enabled: true, groups: CUSTOMER_GROUPS })).status).toBe(200);
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      seen.alerts = [backupFailed(site.siteId, "Sito Mario")];
+      await tick(at(0));
+      await tick(at(2));
+      await dbClient.db.update(customerBrandingDomains).set({ status: "suspended" });
+      seen.alerts = [];
+      await tick(at(4));
+      const messages = outbound.to(CUSTOMER_HOOK);
+      expect(messages).toHaveLength(2);
+      for (const [index, domain] of [hostname, "panel.example.test"].entries()) {
+        const link = `https://${domain}/sites`;
+        expect(messages[index]!.raw).toContain(link);
+        expect(messages[index]!.raw).toContain("Trusted");
+        expect(messages[index]!.raw).not.toContain("Unapproved");
+        expect(notificationMails()[index]).toMatchObject({
+          link, branding: { name: "Trusted", email: { replyTo: "team@example.test" } },
+        });
+      }
+      expect(outbound.to(ADMIN_HOOK)[0]!.raw).not.toContain("Trusted");
     });
 
     it("mails every address of the server and every owner of the customer, each in their language", async () => {

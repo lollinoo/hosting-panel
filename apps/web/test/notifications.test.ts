@@ -25,6 +25,7 @@ vi.mock("@/lib/upstream", async () => ({
   ...(await vi.importActual<object>("@/lib/upstream")),
   fetchUpstream: (...a: unknown[]) => fetchUpstream(...a),
 }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => session,
   getSessionFromRequest: async () => session,
@@ -91,7 +92,7 @@ const org = (channel: string, orgId: string = ORG) => ({ params: Promise.resolve
 const ok = (data: unknown) => ({ ok: true, status: 200, data: { data } });
 const fail = (status: number, code: string) => ({ ok: false, status, error: { error: { code } } });
 const answer = (byPath: Record<string, unknown>) =>
-  fetchUpstream.mockImplementation(async (path: string) => byPath[path] ?? fail(404, "NOT_FOUND"));
+  fetchUpstream.mockImplementation(async (path: string) => byPath[path] ?? (path === "v1/branding" ? ok({}) : fail(404, "NOT_FOUND")));
 const reads = () => fetchUpstream.mock.calls.map(([p]) => String(p));
 const html = (m: typeof en, node: ReactNode) =>
   renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: node })).replace(/&#x27;/g, "'");
@@ -561,7 +562,7 @@ describe("notification pages", () => {
   });
 
   it("the customer's page reads the settings of the customer's own account", async () => {
-    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: ok(ofCustomer()) });
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG, organizationStatus: "active" }] }), [OF_ORG]: ok(ofCustomer()) });
     const h = html(en, await customerPage());
     // The page sits in the customer's frame, which reads the person and the applications beside the settings.
     expect(new Set(reads())).toEqual(new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/sites?limit=100`]));
@@ -571,7 +572,7 @@ describe("notification pages", () => {
   });
 
   it("a member who is not an owner is told who can set the notifications, not shown an error", async () => {
-    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(403, "PERMISSION_DENIED") });
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG, organizationStatus: "active" }] }), [OF_ORG]: fail(403, "PERMISSION_DENIED") });
     const h = html(en, await customerPage());
     expect(h).toContain(en.notifications.notAllowed);
     expect(h).not.toContain(en.shell.loadErrorBody);
@@ -579,7 +580,7 @@ describe("notification pages", () => {
   });
 
   it("a read that fails, or an account without a customer, shows the load error", async () => {
-    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(500, "INTERNAL_ERROR") });
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG, organizationStatus: "active" }] }), [OF_ORG]: fail(500, "INTERNAL_ERROR") });
     expect(html(en, await customerPage())).toContain(en.shell.loadErrorBody);
     fetchUpstream.mockClear();
     answer({ "v1/me": ok({ memberships: [] }) });
@@ -750,7 +751,7 @@ describe("the customer's notifications page, restyled", () => {
   const tags = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>][^>]*>(.*?)</${tag}>`, "g"))].map((x) => x[1]!.replace(/<[^>]*>/g, ""));
   const sectionsOf = (h: string) => tags(h, "h2");
   const read = async (m: typeof en) => {
-    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: ok(ofCustomer()) });
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG, organizationStatus: "active" }] }), [OF_ORG]: ok(ofCustomer()) });
     locale.current = m === en ? "en" : "it";
     return html(m, await AccountNotificationsPage());
   };
@@ -770,15 +771,16 @@ describe("the customer's notifications page, restyled", () => {
   });
 
   it("keeps the header and its words when the settings cannot be shown", async () => {
-    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(403, "PERMISSION_DENIED") });
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG, organizationStatus: "active" }] }), [OF_ORG]: fail(403, "PERMISSION_DENIED") });
     const denied = html(en, await AccountNotificationsPage());
     expect(tags(denied, "h1")).toEqual([en.notifications.title]);
     expect(denied).toContain(en.notifications.notAllowed);
-    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG }] }), [OF_ORG]: fail(500, "INTERNAL_ERROR") });
+    answer({ "v1/me": ok({ memberships: [{ organizationId: ORG, organizationStatus: "active" }] }), [OF_ORG]: fail(500, "INTERNAL_ERROR") });
     expect(tags(html(en, await AccountNotificationsPage()), "h1")).toEqual([en.notifications.title]);
   });
 
   it("is titled in its tab with the page's name", async () => {
+    answer({});
     expect(await notificationsTitle()).toEqual({ title: { absolute: "Notifications - Hosting Panel" } });
     locale.current = "it";
     expect(await notificationsTitle()).toEqual({ title: { absolute: "Notifiche - Hosting Panel" } });

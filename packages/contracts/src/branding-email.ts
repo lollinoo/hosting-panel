@@ -381,10 +381,10 @@ export function renderBrandedEmail(branding: EmailBrandingRenderContext, payload
   if (payload.kind !== "notification" && payload.kind !== "test") {
     const key = BRANDING_TEMPLATE_KEYS[payload.kind];
     const tpl = branding.email.templates[key];
-    const rawSubject = resolveLocalizedText(tpl.subject, locale) ?? copy[key].subject;
+    const rawSubject = resolveLocalizedText(tpl.subject, locale) || copy[key].subject;
     subject = applySubjectPrefix(fill(rawSubject), prefix);
     const intro = fill(resolveLocalizedText(tpl.intro, locale) ?? copy[key].intro);
-    const ctaLabel = fill(resolveLocalizedText(tpl.ctaLabel, locale) ?? copy[key].ctaLabel);
+    const ctaLabel = fill(resolveLocalizedText(tpl.ctaLabel, locale) || copy[key].ctaLabel);
     const outro = fill(resolveLocalizedText(tpl.outro, locale) ?? copy[key].outro);
 
     bodyHtml = [
@@ -411,7 +411,7 @@ export function renderBrandedEmail(branding: EmailBrandingRenderContext, payload
 
     const customIntro = resolveLocalizedText(tpl.intro, locale);
     const intro = customIntro ? fill(customIntro) : "";
-    const ctaLabel = fill(resolveLocalizedText(tpl.ctaLabel, locale) ?? copy.notification.ctaLabel);
+    const ctaLabel = fill(resolveLocalizedText(tpl.ctaLabel, locale) || copy.notification.ctaLabel);
     const customOutro = resolveLocalizedText(tpl.outro, locale);
     const outro = customOutro ? fill(customOutro) : "";
 

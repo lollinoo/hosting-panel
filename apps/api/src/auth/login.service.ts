@@ -2,9 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { LoginInput, LoginResultDto } from "@hosting-panel/contracts";
 import {
+  and,
   appendAuditEvent,
   eq,
   isAuthRateLimited,
+  memberships,
+  organizations,
   recordAuthRateLimitHit,
   users,
   type DatabaseClient,
@@ -15,7 +18,7 @@ import {
   DATABASE_CLIENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { OidcService } from "./oidc.service.js";
+import { OidcService, type PanelDomain } from "./oidc.service.js";
 import {
   assertPasswordGateOpen,
   hashPassword,
@@ -61,12 +64,12 @@ export class LoginService {
     private readonly oidcService: OidcService,
   ) {}
 
-  public login(input: LoginInput, ip: string | null): Promise<LoginResultDto> {
+  public login(input: LoginInput, ip: string | null, panelDomain?: PanelDomain): Promise<LoginResultDto> {
     // One password check at a time per address, sign-in and account routes together (LR-M1).
-    return oneCheckPerAccount(input.email, () => this.loginNow(input, ip));
+    return oneCheckPerAccount(input.email, () => this.loginNow(input, ip, panelDomain));
   }
 
-  private async loginNow(input: LoginInput, ip: string | null): Promise<LoginResultDto> {
+  private async loginNow(input: LoginInput, ip: string | null, panelDomain?: PanelDomain): Promise<LoginResultDto> {
     const normalizedEmail = input.email.trim().toLowerCase();
     const [user] = await this.dbClient.db.select().from(users).where(eq(users.email, normalizedEmail)).limit(1);
     const now = Date.now();
@@ -123,6 +126,14 @@ export class LoginService {
     // Correct password: give the reserved attempt back.
     if (!locked) await this.dbClient.db.update(users).set({ failedLoginCount: 0 }).where(eq(users.id, user.id));
 
+    if (panelDomain) {
+      const [member] = await this.dbClient.db.select({ id: memberships.id }).from(memberships)
+        .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
+        .where(and(eq(memberships.userId, user.id), eq(memberships.organizationId, panelDomain.organizationId),
+          eq(memberships.status, "active"), eq(organizations.status, "active"))).limit(1);
+      if (!member || user.platformRole) return this.fail(user, ip, "INVALID_CREDENTIALS", "panel_domain");
+    }
+
     if (user.totpEnabledAt === null) {
       if (user.platformRole === "infrastructure_admin") {
         return this.fail(user, ip, "ACCOUNT_SETUP_INCOMPLETE", "totp_not_enrolled");
@@ -131,7 +142,7 @@ export class LoginService {
         .update(users)
         .set({ failedLoginCount: 0, totpFailedCount: 0, lockedUntil: null })
         .where(eq(users.id, user.id));
-      return this.succeed(user, ip, locked);
+      return this.succeed(user, ip, locked, panelDomain);
     }
 
     if (input.totpCode === undefined) return { status: "totp_required" };
@@ -154,7 +165,7 @@ export class LoginService {
     if (!saved) {
       return this.fail(user, ip, locked ? "ACCOUNT_LOCKED" : "TOTP_INVALID", "totp_reused");
     }
-    return this.succeed(user, ip, locked);
+    return this.succeed(user, ip, locked, panelDomain);
   }
 
   /** As reservePasswordAttempt: the 5th try locks for 15 minutes and sets the count back to 0. */
@@ -171,7 +182,7 @@ export class LoginService {
     }
   }
 
-  private async succeed(user: UserRow, ip: string | null, locked: boolean): Promise<LoginResultDto> {
+  private async succeed(user: UserRow, ip: string | null, locked: boolean, panelDomain?: PanelDomain): Promise<LoginResultDto> {
     // The row was read before the password check, which may have waited at the gate: a reset by mail, a disabling or a
     // removal can have committed since. The person's row is locked FOR SHARE (the reset's UPDATE of the hash waits for
     // it; FOR KEY SHARE would not conflict) and the session is inserted only while the verified hash stands and the
@@ -188,7 +199,7 @@ export class LoginService {
         return { refused: row.userStatus === "active" ? "bad_password" : "inactive" } as const;
       }
       return this.oidcService.issueSessionToken(
-        { userId: user.id, email: user.email, displayName: user.name, ip },
+        { userId: user.id, email: user.email, displayName: user.name, ip, panelDomain },
         tx,
       );
     });
@@ -203,6 +214,7 @@ export class LoginService {
     await this.audit(user.id, ip, "auth.login.success", { jti: token.jti });
     return {
       status: "ok",
+      ...(panelDomain ? { panelOrganizationId: panelDomain.organizationId } : {}),
       accessToken: token.accessToken,
       expiresAt: token.expiresAt,
       mustChangePassword: user.mustChangePassword,

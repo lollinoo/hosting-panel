@@ -393,6 +393,15 @@ describe("update.sh downgrade gate (features in use)", () => {
     expect(update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade"], unused.env).code).toBe(0);
   });
 
+  it.each(["customer-branding", "branding-domains"])("refuses a downgrade that drops %s before switching releases", (feature) => {
+    const f = gated(`echo ${feature}`, "customer-branding branding-domains");
+    const r = update(["--archive", old(), "--allow-downgrade"], f.env);
+    expect(r.code, r.err).toBe(8);
+    expect(r.err).toContain(`does not know ${feature}`);
+    expect(cur(f.root)).toBe("releases/0.2.0");
+    expect(readFileSync(f.log, "utf8")).toBe("");
+  });
+
   it("--allow-feature-loss lets the downgrade through", () => {
     const f = gated("echo manual-tls");
     const r = update(["--archive", old(), "--allow-downgrade", "--allow-feature-loss"], f.env);

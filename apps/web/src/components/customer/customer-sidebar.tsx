@@ -3,7 +3,7 @@
 import { useVisitPath } from "@/components/customer/visit-path";
 import { useId } from "react";
 import { useParams, usePathname } from "next/navigation";
-import { Archive, ArrowLeft, Bell, Database, Folder, Globe, LayoutDashboard, LayoutGrid, ListChecks, ScrollText, Settings, UserCog, Wrench, type LucideIcon } from "lucide-react";
+import { Archive, ArrowLeft, Bell, Database, Folder, Globe, LayoutDashboard, LayoutGrid, ListChecks, Palette, ScrollText, Settings, UserCog, Wrench, type LucideIcon } from "lucide-react";
 import { appPages, type AppPage } from "@/components/app-stacks/app-pages";
 import type { AppLink } from "@/components/app-stacks/app-stack-view";
 import { isCurrentPath, NavGroupLabel, NavRow } from "@/components/layout/nav-row";
@@ -47,12 +47,14 @@ export function CustomerSidebarNav({
   apps,
   siteNav,
   unknownSite,
+  branding = false,
   notifications = true,
   visit = false,
 }: {
   apps: readonly AppLink[];
   siteNav: Readonly<Record<string, SiteNavKind>>;
   unknownSite: SiteNavKind;
+  branding?: boolean;
   notifications?: boolean;
   visit?: boolean;
 }) {
@@ -123,6 +125,11 @@ export function CustomerSidebarNav({
       {!visitPath && <div role="group" aria-labelledby={accountLabelId}>
         <NavGroupLabel id={accountLabelId}>{m.shell.account}</NavGroupLabel>
         <ul className="space-y-0.5">
+          {branding && (
+            <li>
+              <NavRow href="/account/branding" icon={Palette} label={m.admin.nav.branding} current={isCurrentPath(pathname, "/account/branding", true)} />
+            </li>
+          )}
           {notifications ? (
             <li>
               <NavRow href="/account/notifications" icon={Bell} label={m.shell.notifications} current={isCurrentPath(pathname, "/account/notifications", true)} />

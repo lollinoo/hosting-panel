@@ -12,6 +12,11 @@ vi.mock("@/lib/server-session", () => ({
 }));
 
 import * as route from "@/app/api/admin/branding/route";
+import * as customer from "@/app/api/admin/branding/customers/[orgId]/route";
+import * as owner from "@/app/api/bff/orgs/[orgId]/branding/editor/route";
+import * as customerTest from "@/app/api/admin/branding/customers/[orgId]/test-email/route";
+import * as domain from "@/app/api/admin/branding/customers/[orgId]/domain/route";
+import * as verifyDomain from "@/app/api/admin/branding/customers/[orgId]/domain/verify/route";
 import * as assetAdminRoute from "@/app/api/admin/branding/assets/[slot]/route";
 import * as testEmailRoute from "@/app/api/admin/branding/test-email/route";
 import * as assetPublicRoute from "@/app/api/branding/assets/[slot]/route";
@@ -189,6 +194,41 @@ describe("GET /api/branding/assets/[slot]", () => {
       { params: Promise.resolve({ slot: "logo_light" }) },
     );
     expect(notMod.status).toBe(304);
+  });
+});
+
+describe("customer branding", () => {
+  const orgId = "org_alfa";
+  const context = { params: Promise.resolve({ orgId }) };
+  const path = "v1/admin/branding/customers/org_alfa";
+  const patch = { revision: 1, fields: { "links.websiteUrl": null }, inherit: ["assets.logoLight"] };
+  it.each([
+    [customer.PATCH, "PATCH", path, { ...patch, delegation: { identity: true, access: false } }],
+    [owner.PATCH, "PATCH", "v1/organizations/org_alfa/branding/editor", patch],
+    [customerTest.POST, "POST", path + "/test-email", { to: "ops@example.test", locale: "en", kind: "notification" }],
+    [domain.PUT, "PUT", path + "/domain", { hostname: "panel.alfa.it" }],
+    [domain.DELETE, "DELETE", path + "/domain", { txtValue: "current-proof" }],
+    [verifyDomain.POST, "POST", path + "/domain/verify", undefined],
+  ] as const)("checks the organization and CSRF before forwarding %s %s %s", async (handler, method, url, body) => {
+    getSession.mockResolvedValue({ accessToken: "tok", activeOrgId: orgId, csrfToken: "csrf" });
+    const unsafe = { params: Promise.resolve({ orgId: "../beta" }) };
+    expect((await handler(req(method, { body }), unsafe)).status).toBe(400);
+    expect((await handler(req(method, { body, headers: { "X-CSRF-Token": "bad" } }), context)).status).toBe(403);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    fetchUpstream.mockResolvedValue({ status: 200, ok: true, data: { data: null } });
+    expect((await handler(req(method, { body }), context)).status).toBe(200);
+    expect(fetchUpstream).toHaveBeenCalledWith(url, expect.objectContaining({ accessToken: "tok", method, body }));
+  });
+
+  it("rejects unrecognized fields, customer image metadata, invalid hosts and invalid test recipients", async () => {
+    const bad = { revision: 1, fields: { "links.other": "hidden" } };
+    expect((await owner.PATCH(req("PATCH", { body: bad }), context)).status).toBe(400);
+    expect((await customer.PATCH(req("PATCH", { body: { revision: 1, assets: { logo_light: { version: 1 } } } }), context)).status).toBe(400);
+    expect((await domain.DELETE(req("DELETE", {}), context)).status).toBe(400);
+    expect((await verifyDomain.POST(req("POST", { body: { hostname: "other.example.test" } }), context)).status).toBe(400);
+    expect((await domain.PUT(req("PUT", { body: { hostname: "https://panel.alfa.it" } }), context)).status).toBe(400);
+    expect((await customerTest.POST(req("POST", { body: { to: "bad", locale: "it", kind: "test" } }), context)).status).toBe(400);
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 });
 

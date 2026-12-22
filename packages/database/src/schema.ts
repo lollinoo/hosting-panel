@@ -38,6 +38,7 @@ import type {
   AppTemplateParameterEntry,
   AuditActorType,
   BrandingAssetMeta,
+  BrandingDomainDto,
   BackupCopyStatus,
   BackupKind,
   BackupPolicyScope,
@@ -2260,3 +2261,17 @@ export const hostUpstreamPorts = pgTable(
     index("idx_host_upstream_ports_host").on(t.hostId),
   ],
 );
+
+export const customerBrandingDomains = pgTable("customer_branding_domains", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "cascade" }),
+  hostname: text("hostname").notNull().unique(),
+  txtValue: text("txt_value").notNull().unique(),
+  status: text("status").$type<BrandingDomainDto["status"]>().notNull().default("pending"),
+  problem: text("problem").$type<BrandingDomainDto["problem"]>(),
+  checkedAt: timestamp("checked_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+});
+
+export const retiringBrandingDomains = pgTable("retiring_branding_domains", {
+  hostname: text("hostname").primaryKey(),
+});

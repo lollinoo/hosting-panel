@@ -163,10 +163,11 @@ export function adminAppStackItems(read: AppStacksRead): SearchRecords {
  * sidebar leaves it out (`notifications: false`, a support visit), and the list is "Applications" in a visit (`visit`),
  * as the sidebar and the path call it, because they are not the visitor's own.
  */
-export function customerSearchItems(m: Messages, apps: readonly AppLink[], options: { notifications?: boolean; visit?: boolean } = {}): SearchItem[] {
+export function customerSearchItems(m: Messages, apps: readonly AppLink[], options: { branding?: boolean; notifications?: boolean; visit?: boolean } = {}): SearchItem[] {
   return [
     page("/apps", options.visit ? m.apps.nav : m.shell.yourSites, null),
     page("/apps/new", m.shell.newSite, null),
+    ...(options.branding ? [page("/account/branding", m.admin.nav.branding, null)] : []),
     ...(options.notifications === false ? [] : [page("/account/notifications", m.shell.notifications, null)]),
     page("/account", m.shell.account, null),
     ...apps.map(

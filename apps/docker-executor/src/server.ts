@@ -20,6 +20,7 @@ import {
   AppStackStopIpcRequestSchema,
   AppStackTerminalOpenIpcRequestSchema,
   BackupsIpcRequestSchema,
+  BrandingRoutesIpcRequestSchema,
   CertificateStatusIpcRequestSchema,
   DeployServiceIpcRequestSchema,
   DnsProviderApplyIpcRequestSchema,
@@ -669,6 +670,12 @@ export class DockerExecutorIpcServer {
       assertSafeIdentifier(req.serviceInstanceId, "serviceInstanceId");
       await this.executor.applySiteRoutes(req);
       return createJsonRpcResponse(200, { data: { siteId: req.siteId } });
+    }
+
+    if (method === "POST" && pathname === "/v1/ingress/branding") {
+      const req = this.parseBody(BrandingRoutesIpcRequestSchema, rawBody, "panel branding routes");
+      if (!this.executor.syncBrandingRoutes) throw new ExecutorCodedError("No panel ingress", "NOT_SUPPORTED");
+      return createJsonRpcResponse(200, { data: await this.executor.syncBrandingRoutes(req) });
     }
 
     if (method === "POST" && pathname === "/v1/ingress/certificates") {

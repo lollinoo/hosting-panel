@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Pat
 import {
   BrandingAssetSlotSchema,
   BrandingInputSchema,
+  CustomerBrandingPatchSchema,
   BrandingTestEmailInputSchema,
   UploadBrandingAssetInputSchema,
   type AdminBrandingDto,
@@ -67,5 +68,31 @@ export class AdminBrandingController {
     const auth = await requireServerAdmin(this.authz, req, null, TARGET);
     const input = BrandingTestEmailInputSchema.parse(raw ?? {});
     return { data: await this.mailRelay.sendBrandedTest(input, auth.user.id) };
+  }
+
+  @Get("customers")
+  public async customers(@Req() req: FastifyRequest) {
+    await requireServerAdmin(this.authz, req, null, TARGET);
+    return { data: await this.branding.customers() };
+  }
+
+  @Get("customers/:orgId")
+  public async customer(@Req() req: FastifyRequest, @Param("orgId") orgId: string) {
+    await requireServerAdmin(this.authz, req, orgId, TARGET);
+    return { data: await this.branding.editor(orgId) };
+  }
+
+  @Patch("customers/:orgId")
+  public async publish(@Req() req: FastifyRequest, @Param("orgId") orgId: string, @Body() raw: unknown) {
+    const auth = await requireServerAdmin(this.authz, req, orgId, TARGET);
+    return { data: await this.branding.publish(orgId, CustomerBrandingPatchSchema.parse(raw), auth.user.id, true) };
+  }
+
+  @Post("customers/:orgId/test-email")
+  @HttpCode(HttpStatus.OK)
+  public async customerTest(@Req() req: FastifyRequest, @Param("orgId") orgId: string, @Body() raw: unknown) {
+    const auth = await requireServerAdmin(this.authz, req, orgId, TARGET);
+    await this.branding.editor(orgId);
+    return { data: await this.mailRelay.sendBrandedTest(BrandingTestEmailInputSchema.parse(raw), auth.user.id, orgId) };
   }
 }

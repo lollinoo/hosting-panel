@@ -67,7 +67,14 @@ describe("Enter as customer", () => {
     ];
     const table = mountWithHooks(UsersTable, { users, csrfToken: "admin", currentUserId: "me" }, italian);
     await vi.advanceTimersByTimeAsync(0);
-    const actions = menusOf(table.render()).map((menu) => menu.items.find((item) => item.label === "Entra come cliente"));
+    const menus = menusOf(table.render());
+    const links = menus[0]!.items.filter((item) => item.href?.startsWith("/admin/branding?"));
+    expect(links.map((link) => [link.label, link.href])).toEqual([
+      ["Marchio · Example", "/admin/branding?orgId=org_1"],
+      ["Marchio · Second", "/admin/branding?orgId=org_2"],
+    ]);
+    expect(menus[3]!.items.some((item) => item.href?.startsWith("/admin/branding?"))).toBe(false);
+    const actions = menus.map((menu) => menu.items.find((item) => item.label === "Entra come cliente"));
     expect(actions.map(Boolean)).toEqual([true, false, false, false, false, false]);
     expect(actions[0]?.disabled).toBe(false);
     actions[0]!.onSelect!();

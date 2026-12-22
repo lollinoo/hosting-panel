@@ -91,11 +91,11 @@ export function composeTestMail(req: MailTestRequest): ComposedPanelMail {
     return composeBrandedMail(branding, {
       kind,
       locale,
-      audience: "server",
+      audience: req.audience ?? "server",
       events: [],
       omitted: 0,
       test: true,
-      link: baseUrl ? `${baseUrl}/admin/health` : null,
+      link: baseUrl ? `${baseUrl}${req.audience === "customer" ? "/sites" : "/admin/health"}` : null,
     });
   }
   if (kind === "test") return composeBrandedMail(branding, { kind, locale, link: baseUrl });

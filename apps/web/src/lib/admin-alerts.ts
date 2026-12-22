@@ -37,6 +37,8 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
         + (a.details.problem ? format(t.certificateProblem, { problem: problem(a.details.problem) }) : "");
     case "certificate_not_issued":
       return format(t.alerts.certificate_not_issued, { host: a.details.hostname, site: a.details.siteName, problem: problem(a.details.problem) });
+    case "branding_domain_unavailable":
+      return format(t.alerts.branding_domain_unavailable, { host: a.details.hostname });
     case "panel_certificate_expiring":
       return format(t.alerts.panel_certificate_expiring, { host: a.details.hostname, date: date(a.details.expiresAt) });
     case "manual_certificate_expiring":
@@ -111,7 +113,7 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
 
 export type AlertLink = {
   href: string;
-  label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp" | "openServers";
+  label: "openBranding" | "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp" | "openServers";
 };
 
 /** Where the next step of an alert is done, or null when it is done on the server. */
@@ -120,6 +122,8 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
     case "certificate_expiring":
     case "certificate_not_issued":
       return { href: `/admin/sites/${a.details.siteId}/domains`, label: "openDomains" };
+    case "branding_domain_unavailable":
+      return { href: `/admin/branding?orgId=${encodeURIComponent(a.details.organizationId)}&tab=domain`, label: "openBranding" };
     case "panel_certificate_expiring":
       return { href: "/admin/logs?source=ingress_proxy", label: "openLog" };
     case "manual_certificate_expiring":

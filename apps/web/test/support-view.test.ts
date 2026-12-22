@@ -64,7 +64,7 @@ const me = (over: Partial<MeDto> = {}) =>
     platformCapabilities: {},
     ...over,
   }) as MeDto;
-const membership = (organizationId: string) => ({ organizationId }) as MeDto["memberships"][number];
+const membership = (organizationId: string) => ({ organizationId, organizationStatus: "active" }) as MeDto["memberships"][number];
 
 const render = (el: ReactElement, messages = en, locale: "en" | "it" = "en") =>
   renderToStaticMarkup(createElement(I18nProvider, { locale, messages, children: el }));

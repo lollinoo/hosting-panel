@@ -24,6 +24,9 @@ export interface SessionUser {
 
 export interface SessionData {
   accessToken: string;
+  panelHost?: string;
+  dedicated?: boolean;
+  activeOrgId?: string | null;
   impersonation?: Omit<ImpersonationDto, "name" | "email" | "userId"> & { parent: string };
   csrfToken: string;
   activeConsole: ConsoleContext;
@@ -82,6 +85,9 @@ export async function decryptSession(token: string): Promise<SessionData | null>
 
     return {
       accessToken: payload.accessToken,
+      ...(typeof payload.panelHost === "string" ? { panelHost: payload.panelHost } : {}),
+      ...(payload.dedicated ? { dedicated: true } : {}),
+      ...(payload.activeOrgId === null || typeof payload.activeOrgId === "string" ? { activeOrgId: payload.activeOrgId } : {}),
       ...(payload.impersonation ? { impersonation: payload.impersonation as NonNullable<SessionData["impersonation"]> } : {}),
       csrfToken: payload.csrfToken,
       activeConsole: payload.activeConsole as ConsoleContext,

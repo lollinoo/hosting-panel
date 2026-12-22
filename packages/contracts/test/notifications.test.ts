@@ -81,6 +81,7 @@ const ALERTS: AdminAlertDto[] = [
     kind: "node_failover_triggered", severity: "critical", subject: "hst_1", since: AT,
     details: { host: "worker-1.example.test", name: "Worker 1", queuedFailovers: 2, degradedSites: 1 },
   },
+  { kind: "branding_domain_unavailable", severity: "warning", subject: "alfa.example.test", since: null, details: { hostname: "alfa.example.test", organizationId: "org_1" } },
 ];
 
 const eventOf = (kind: AdminAlertDto["kind"], state: "opened" | "closed" = "opened"): NotificationEvent =>

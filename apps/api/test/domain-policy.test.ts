@@ -127,9 +127,11 @@ describe("domain policy", () => {
       setServers: () => undefined,
       resolve4: async () => [IP],
       resolve6: v6,
+      resolveTxt: async () => [["split", "proof"], ["separate"]],
     });
     const ok = createNodeDnsLookup(["1.1.1.1"], () => make(() => Promise.reject(err(dns.NODATA))));
     expect(await ok.lookup("a.test")).toEqual({ a: [IP], aaaa: [] });
+    expect(await ok.lookupTxt!("_hp-verify.a.test")).toEqual(["splitproof", "separate"]);
     const bad = createNodeDnsLookup(["1.1.1.1"], () => make(() => Promise.reject(err(dns.TIMEOUT))));
     await expect(bad.lookup("a.test")).rejects.toThrow();
   });

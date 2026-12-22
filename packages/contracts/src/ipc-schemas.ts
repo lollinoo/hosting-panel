@@ -861,6 +861,7 @@ export const MailTestIpcRequestSchema = z
     to: z.string().email().max(254),
     from: z.string().email().max(254),
     kind: BrandingEmailKindSchema.optional(),
+    audience: z.enum(NOTIFICATION_AUDIENCES).optional(),
     locale: z.enum(BRANDING_LOCALES).optional(),
     panelUrl: PanelMailLinkSchema.nullable().optional(),
     branding: PanelMailBrandingSchema.optional(),

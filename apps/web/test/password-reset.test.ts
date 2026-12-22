@@ -56,7 +56,7 @@ describe("password-reset BFF routes", () => {
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     const [path, opts] = fetchUpstream.mock.calls[0]!;
     expect(path).toBe("v1/auth/password-reset/request");
-    expect(opts).toEqual({ method: "POST", body: { email: "someone@example.test" } });
+    expect(opts).toEqual({ method: "POST", headers: { "x-hp-panel-host": "localhost" }, body: { email: "someone@example.test" } });
   });
 
   it("confirm forwards only {token, newPassword} and passes 204 and 400 through", async () => {

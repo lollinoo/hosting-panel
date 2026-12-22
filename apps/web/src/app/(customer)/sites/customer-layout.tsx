@@ -4,6 +4,7 @@ import { visitPrefix } from "@/lib/impersonation";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
 import { appEntries, appLinks } from "@/components/app-stacks/app-stack-view";
 import { CustomerSwitcher } from "@/components/customer/account-switcher";
+import { CompanyTabs } from "@/components/customer/company-tabs";
 import { CustomerBreadcrumb } from "@/components/customer/customer-breadcrumb";
 import { CustomerSearchProvider } from "@/components/customer/customer-search";
 import { CustomerSidebarNav } from "@/components/customer/customer-sidebar";
@@ -16,6 +17,7 @@ import { CustomerBrandHeader } from "@/components/shared/brand-mark";
 import { PageLoadError } from "@/components/shared/page-notice";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { fetchServerOwnerBranding } from "@/lib/server-api";
 import { getAppStacks } from "@/lib/customer-reads";
 import { getCustomerContext, getSites } from "./data";
 
@@ -29,23 +31,29 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
   const ctx = await getCustomerContext();
   const locale = await getRequestLocale();
   const m = getMessages(locale);
-  const [sites, stacks] = ctx.loadError
-    ? [null, null]
-    : await Promise.all([getSites(ctx.orgId), ctx.orgId !== null && appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null]);
+  const [sites, stacks, editor] = ctx.loadError
+    ? [null, null, null]
+    : await Promise.all([
+      getSites(ctx.orgId),
+      ctx.orgId !== null && appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null,
+      ctx.owner && ctx.orgId ? fetchServerOwnerBranding(ctx.orgId) : null,
+    ]);
+  const branding = !!(editor?.delegation.identity || editor?.delegation.access);
   const apps = appLinks(m, appEntries(sites ?? [], stacks?.ok ? stacks.data : [], locale));
   // What each site's pages depend on, worked out here because the site types are read on the server only.
   const siteNav = Object.fromEntries((sites ?? []).map((s) => [s.id, siteNavKind(s.siteType, ctx.capabilities)]));
   const { csrfToken, user, impersonation } = ctx.session;
 
   const content = (
-    <CustomerSearchProvider apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
+    <CustomerSearchProvider branding={branding} apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
+      {!user.isServerAdmin && !impersonation && !ctx.session.dedicated ? <CompanyTabs /> : null}
       <AppShell
         sidebar={
           <Sidebar
             switcher={
               <>
                 <CustomerBrandHeader />
-                <CustomerSwitcher customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />
+                <CustomerSwitcher canSwitch={ctx.canSwitch} customerName={ctx.orgName} apps={apps} support={ctx.support} csrfToken={csrfToken} />
               </>
             }
             footer={
@@ -59,6 +67,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
             }
           >
             <CustomerSidebarNav
+              branding={branding}
               apps={apps}
               siteNav={siteNav}
               unknownSite={unknownSiteNav(ctx.capabilities)}

@@ -1230,6 +1230,7 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
       "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
       "app_writable_layer_large", "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
       "node_failover_triggered",
+      "branding_domain_unavailable",
     ]);
     expect(PANEL_COMPONENTS).toEqual([
       "api", "web", "database", "executor", "host_agent", "docker_engine",

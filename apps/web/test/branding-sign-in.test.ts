@@ -13,6 +13,7 @@ const session = vi.hoisted(() => ({ current: null as unknown }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session.current }));
 vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => null }));
 vi.mock("next/navigation", () => ({

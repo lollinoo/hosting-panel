@@ -8,6 +8,8 @@ import {
   and,
   appStackVolumes,
   appStacks,
+  customerBranding,
+  customerBrandingDomains,
   encryptedSecrets,
   eq,
   hostAllocations,
@@ -30,6 +32,7 @@ import {
   users,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
+import { lockBrandingRoutes } from "../branding/branding-domains.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 
 /** What a customer still holding something that runs is told, in the words of the screen that shows it. */
@@ -47,6 +50,7 @@ export interface CustomerRemoval {
   readonly organizationName: string;
   /** Every person who had a membership of the customer. */
   readonly memberUserIds: readonly string[];
+  readonly removedDomain: boolean;
   /** The ones among them that were disabled: they belong to no other live customer. */
   readonly disabledUserIds: readonly string[];
 }
@@ -61,6 +65,7 @@ export async function removeCustomerTransactional(
   tx: HostingPanelDatabase,
   input: { readonly organizationId: string; readonly confirmName: string },
 ): Promise<CustomerRemoval> {
+  await lockBrandingRoutes(tx);
   const orgId = input.organizationId;
   const [org] = await tx
     .select({ id: organizations.id, name: organizations.name })
@@ -99,6 +104,9 @@ export async function removeCustomerTransactional(
   const memberUserIds = [...new Set((await tx.select({ id: memberships.userId }).from(memberships).where(eq(memberships.organizationId, orgId))).map((m) => m.id))];
 
   // Everything that gives a person or a program a way into the customer, or holds its private values.
+  await tx.delete(customerBranding).where(eq(customerBranding.organizationId, orgId));
+  const [removedDomain] = await tx.delete(customerBrandingDomains).where(eq(customerBrandingDomains.organizationId, orgId))
+    .returning({ hostname: customerBrandingDomains.hostname });
   await tx.delete(quotaReservations).where(eq(quotaReservations.organizationId, orgId));
   await tx.delete(resourceQuotas).where(eq(resourceQuotas.organizationId, orgId));
   await tx.delete(resourceGrants).where(eq(resourceGrants.organizationId, orgId));
@@ -170,5 +178,5 @@ export async function removeCustomerTransactional(
       .where(and(inArray(userSessions.userId, people), isNull(userSessions.revokedAt)));
   }
   await tx.update(organizations).set({ deletedAt: now, updatedAt: now }).where(eq(organizations.id, orgId));
-  return { organizationName: org.name, memberUserIds, disabledUserIds };
+  return { organizationName: org.name, memberUserIds, disabledUserIds, removedDomain: Boolean(removedDomain) };
 }

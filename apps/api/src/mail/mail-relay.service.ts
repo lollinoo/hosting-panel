@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   mailSenderAddress,
+  PLATFORM_OPS_ORG_ID,
   type BrandingTestEmailInput,
   type MailRelaySettingsDto,
   type MailRelaySettingsInput,
@@ -9,7 +10,7 @@ import {
   type PanelMailBranding,
 } from "@hosting-panel/contracts";
 import {
-  appendAuditEvent,
+  and, appendAuditEvent, eq, isNull, memberships, not, organizations,
   deleteMailRelaySettings,
   getMailRelaySettings,
   getMailRelaySettingsPublic,
@@ -19,6 +20,7 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, PanelMailRequest } from "@hosting-panel/executor-contracts";
+import { activeBrandingDomain } from "../branding/branding-domains.js";
 import { BrandingService } from "../branding/branding.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
@@ -139,8 +141,8 @@ export class MailRelayService {
   }
 
   /** Sends a branded test email of the requested template kind & locale using the saved branding config. */
-  public async sendBrandedTest(input: BrandingTestEmailInput, actorId: string): Promise<MailTestResult> {
-    return this.#sendTestInternal(input, actorId, "admin.branding.test_email", "panel_branding");
+  public async sendBrandedTest(input: BrandingTestEmailInput, actorId: string, orgId?: string): Promise<MailTestResult> {
+    return this.#sendTestInternal(input, actorId, "admin.branding.test_email", "panel_branding", orgId);
   }
 
   async #sendTestInternal(
@@ -148,6 +150,7 @@ export class MailRelayService {
     actorId: string,
     auditAction: string,
     targetType: "mail_relay" | "panel_branding",
+    orgId?: string,
   ): Promise<MailTestResult> {
     const row = await getMailRelaySettingsPublic(this.dbClient.db);
     if (row === null) {
@@ -156,7 +159,9 @@ export class MailRelayService {
     const unavailable = () =>
       new ControlPlaneError("MAIL_RELAY_UNAVAILABLE", "Email sending is not running on this server yet.", { retryable: true });
     if (fingerprint(row) !== this.#appliedFingerprint) throw unavailable();
-    const [branding, panelUrl] = await Promise.all([this.#readBrandingSnapshot(), this.panelUrl()]);
+    const [branding, panelUrl] = await Promise.all([
+      this.#readBrandingSnapshot(orgId), this.panelUrl(input.kind === "notification" ? orgId : null),
+    ]);
     let result: MailTestResult;
     try {
       result = await this.#queue(() =>
@@ -165,6 +170,7 @@ export class MailRelayService {
           from: mailSenderAddress(row.senderDomain),
           kind: input.kind,
           locale: input.locale,
+          ...(orgId && input.kind === "notification" ? { audience: "customer" as const } : {}),
           panelUrl,
           ...(branding ? { branding } : {}),
         }),
@@ -178,7 +184,7 @@ export class MailRelayService {
           actorType: "user",
           action: auditAction,
           targetType,
-          targetId: null,
+          targetId: orgId ?? null, organizationId: orgId ?? null,
           details:
             targetType === "panel_branding"
               ? { to: input.to, kind: input.kind, locale: input.locale, outcome: "unknown", problem: null }
@@ -193,7 +199,7 @@ export class MailRelayService {
       actorType: "user",
       action: auditAction,
       targetType,
-      targetId: null,
+      targetId: orgId ?? null, organizationId: orgId ?? null,
       details:
         targetType === "panel_branding"
           ? { to: input.to, kind: input.kind, locale: input.locale, outcome: result.outcome, problem: result.problem }
@@ -214,11 +220,11 @@ export class MailRelayService {
   }
 
   /** Hands one panel mail to the relay; never throws and writes no audit row of its own. */
-  public async sendPanelMail(req: PanelMailWithoutSender): Promise<"queued" | "failed" | "not_sent"> {
+  public async sendPanelMail(req: PanelMailWithoutSender, orgId?: string | null): Promise<"queued" | "failed" | "not_sent"> {
     try {
       const from = await this.#panelSender();
       if (from === null) return "not_sent";
-      const branding = req.branding ?? (await this.#readBrandingSnapshot());
+      const branding = req.branding ?? (await this.#readBrandingSnapshot(orgId));
       return (
         await this.#queue(() =>
           this.executor.sendPanelMail({ ...req, from, ...(branding ? { branding } : {}) }),
@@ -229,17 +235,32 @@ export class MailRelayService {
     }
   }
 
-  async #readBrandingSnapshot(): Promise<PanelMailBranding | undefined> {
+  async #readBrandingSnapshot(orgId?: string | null): Promise<PanelMailBranding | undefined> {
     if (!this.branding) return undefined;
     try {
-      return await this.branding.getMailBranding();
+      return await this.branding.getMailBranding(orgId);
     } catch {
       return undefined;
     }
   }
 
-  public async panelUrl(): Promise<string | null> {
-    const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
+  /** A shared account has no preferred customer on the central domain. */
+  public async accountOrganization(userId: string, required?: string | null): Promise<string | null> {
+    const rows = await this.dbClient.db.select({ id: organizations.id }).from(memberships)
+      .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
+      .where(and(eq(memberships.userId, userId), eq(memberships.status, "active"), isNull(organizations.deletedAt),
+        not(eq(organizations.status, "archived")), not(eq(organizations.id, PLATFORM_OPS_ORG_ID)),
+        required ? eq(organizations.id, required) : undefined)).limit(2);
+    return rows.length === 1 ? rows[0]!.id : null;
+  }
+
+  public async panelUrl(orgId?: string | null): Promise<string | null> {
+    if (orgId) {
+      const domain = await activeBrandingDomain(this.dbClient.db, orgId);
+      if (domain) return `https://${domain}`;
+    }
+    const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts)
+      .where(eq(hosts.transportMode, "local-uds")).limit(1);
     return host ? `https://${host.hostname}` : null;
   }
 

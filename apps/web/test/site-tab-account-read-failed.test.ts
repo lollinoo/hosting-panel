@@ -45,7 +45,7 @@ const ME = {
   user: { id: "u1", email: "user@example.test", name: "Someone", locale: "en", totpEnabled: false, mustChangePassword: false, isServerAdmin: false },
   globalRoles: [],
   hostingAdminOrgIds: [],
-  memberships: [{ organizationId: ORG }],
+  memberships: [{ organizationId: ORG, organizationStatus: "active" }],
   platformCapabilities: { wordpressToolsAvailable: true },
 };
 const SITE = { id: "site_1", organizationId: ORG, name: "Shop", status: "ready", siteType: "wordpress", services: [], domains: [] };

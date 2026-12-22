@@ -111,6 +111,7 @@ const FULL: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: T, kind: "disk_high", details: { paths: ["panel_data", "docker_data", "database_data", "root"], usedPercent: 100 } },
   certificate_expiring: { severity: "warning", subject: "h", since: T, kind: "certificate_expiring", details: { ...site, hostname: "wp-a.example.test", expiresAt: T, problem: "not_pointing" } },
   certificate_not_issued: { severity: "warning", subject: "h", since: T, kind: "certificate_not_issued", details: { ...site, hostname: "wp-a.example.test", problem: "port_80_blocked" } },
+  branding_domain_unavailable: { severity: "warning", subject: "alfa.example.test", since: null, kind: "branding_domain_unavailable", details: { organizationId: "org_alfa", hostname: "alfa.example.test" } },
   panel_certificate_expiring: { severity: "warning", subject: "h", since: T, kind: "panel_certificate_expiring", details: { hostname: "panel.example.test", expiresAt: T } },
   manual_certificate_expiring: { severity: "warning", subject: "v1", since: T, kind: "manual_certificate_expiring", details: { ...site, certificateId: "c1", certificateName: "hotel-cert", notAfter: T, tier: "critical" } },
   backup_failed: { severity: "warning", subject: "s1", since: T, kind: "backup_failed", details: { ...site, failedAt: T } },
@@ -137,6 +138,7 @@ const EMPTY: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: null, kind: "disk_high", details: { paths: ["root"], usedPercent: 0 } },
   certificate_expiring: { severity: "warning", subject: "h", since: null, kind: "certificate_expiring", details: { siteId: "s1", siteName: "s1", hostname: "h.example.test", expiresAt: null, problem: null } },
   certificate_not_issued: { severity: "warning", subject: "h", since: null, kind: "certificate_not_issued", details: { siteId: "s1", siteName: "s1", hostname: "h.example.test", problem: null } },
+  branding_domain_unavailable: { severity: "warning", subject: "alfa.example.test", since: null, kind: "branding_domain_unavailable", details: { organizationId: "org_alfa", hostname: "alfa.example.test" } },
   panel_certificate_expiring: { severity: "warning", subject: "h", since: null, kind: "panel_certificate_expiring", details: { hostname: "panel.example.test", expiresAt: T } },
   manual_certificate_expiring: { severity: "warning", subject: "v1", since: null, kind: "manual_certificate_expiring", details: { siteId: null, siteName: null, certificateId: "c1", certificateName: "c", notAfter: T, tier: "expired" } },
   backup_failed: { severity: "warning", subject: "s1", since: null, kind: "backup_failed", details: { siteId: "s1", siteName: "s1", failedAt: T } },
@@ -174,7 +176,7 @@ const LOCALES = [["en", en], ["it", itMsgs]] as const;
 
 describe("1. every alert reads clearly", () => {
   it("every kind x en/it x fullest/emptiest: no placeholder, no key, no undefined, and a next step", () => {
-    const next = { en: /systemctl|journalctl|df -h|hp-break-glass|Logs page|Domains page|Certificates page|Backups|Restore|Back up|Test the connection|Start|ask the customer/, it: /systemctl|journalctl|df -h|hp-break-glass|pagina Log|pagina Domini|pagina Certificati|Backup|Ripristina|Prova la connessione|Avvia|chiedi al cliente/ };
+    const next = { en: /systemctl|journalctl|df -h|hp-break-glass|Logs page|Branding page|Domains page|Certificates page|Backups|Restore|Back up|Test the connection|Start|ask the customer/, it: /systemctl|journalctl|df -h|hp-break-glass|pagina Log|pagina Marchio|pagina Domini|pagina Certificati|Backup|Ripristina|Prova la connessione|Avvia|chiedi al cliente/ };
     expect(Object.keys(F).sort()).toEqual([...ALERT_KINDS].sort());
     for (const [lc, m] of LOCALES)
       for (const set of [F, E])

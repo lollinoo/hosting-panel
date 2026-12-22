@@ -41,6 +41,8 @@ export async function POST(req: Request) {
   // The delegated credentials never enter the response body or the administrator cookie.
   const value = await encryptSession({
     accessToken, csrfToken: generateCsrfToken(), activeConsole: "customer",
+    panelHost: admin.panelHost,
+    activeOrgId: visit.organizationId,
     activeOrgSlug: me.memberships[0].organizationSlug,
     user: { ...me.user, globalRoles: [], hostingAdminOrgIds: [] },
     impersonation: {

@@ -1,6 +1,7 @@
 import dns from "node:dns";
 
 export interface DnsLookup {
+  lookupTxt?(hostname: string): Promise<string[]>;
   /** Throws on resolver failure. */
   lookup(hostname: string): Promise<{ a: string[]; aaaa: string[] }>;
 }
@@ -15,6 +16,7 @@ export function parseDnsResolvers(value: string | undefined): string[] {
 
 export interface ResolverLike {
   setServers(servers: string[]): void;
+  resolveTxt?(hostname: string): Promise<string[][]>;
   resolve4(hostname: string): Promise<string[]>;
   resolve6(hostname: string): Promise<string[]>;
 }
@@ -30,6 +32,12 @@ export function createNodeDnsLookup(
     throw e;
   };
   return {
+    async lookupTxt(hostname) {
+      const resolver = resolverFactory();
+      resolver.setServers([...servers]);
+      if (!resolver.resolveTxt) throw new Error("TXT lookup unavailable");
+      return resolver.resolveTxt(hostname).then((values) => values.map((chunks) => chunks.join(""))).catch(empty);
+    },
     async lookup(hostname) {
       const resolver = resolverFactory();
       resolver.setServers([...servers]);

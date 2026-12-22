@@ -6,20 +6,27 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { Check } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BRANDING_ACCENT_KEYS, BRANDING_NAME_MAX, DEFAULT_ADMIN_BRANDING } from "@hosting-panel/contracts";
+import { BRANDING_ACCENT_KEYS, BRANDING_NAME_MAX, DEFAULT_ADMIN_BRANDING, DEFAULT_BRANDING, type CustomerBrandingEditorDto, type OwnerBrandingEditorDto } from "@hosting-panel/contracts";
 
 const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({ current: null as unknown }));
 const stored = vi.hoisted(() => ({ current: null as unknown }));
 const mailRelay = vi.hoisted(() => ({ current: { configured: true, applied: true } as unknown }));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
+const customerEditor = vi.hoisted(() => vi.fn());
+const ownerEditor = vi.hoisted(() => vi.fn());
+const ownerContext = vi.hoisted(() => vi.fn());
+vi.mock("@/app/(customer)/sites/data", () => ({ getCustomerContext: ownerContext }));
 const panelName = vi.hoisted(() => ({ current: "Studio Rossi" }));
 vi.mock("@/lib/upstream", () => ({
   fetchUpstream: async () => ({ ok: true, status: 200, data: { data: { name: panelName.current, accent: "blue" } } }),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session.current }));
 vi.mock("@/lib/server-api", () => ({
+  serverGet: customerEditor,
+  fetchServerOwnerBranding: ownerEditor,
   fetchServerAdminBranding: async () => stored.current,
   fetchServerAdminMailRelay: async () => mailRelay.current,
 }));
@@ -27,11 +34,16 @@ vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
   },
+  notFound: () => { throw new Error("NOT_FOUND"); },
   useRouter: () => router,
   usePathname: () => "/admin/branding",
   useParams: () => ({}),
 }));
 
+import AccountBrandingPage from "@/app/(customer)/account/branding/page";
+import { BrandingAssetsPanel } from "@/components/admin/branding-assets-panel";
+import { BrandingDomainPanel } from "@/components/admin/branding-domain-panel";
+import { ToggleSwitch } from "@/components/ui/switch";
 import AdminBrandingPage, { generateMetadata } from "@/app/admin/branding/page";
 import { BrandingEmailPanel } from "@/components/admin/branding-email-panel";
 import { BrandingForm, accentIndexAfterKey, nameProblem } from "@/components/admin/branding-form";
@@ -651,6 +663,16 @@ describe("the copy", () => {
 });
 
 describe("enriched branding previews", () => {
+  it.each([["customer", "/sites"], ["server", "/admin/health"]] as const)("previews %s notification links", (audience, path) => {
+    const panel = mount(BrandingEmailPanel, {
+      ...DEFAULT_ADMIN_BRANDING, csrfToken: "csrf", audience, onEmailChange: vi.fn(),
+      hasUnsavedChanges: false, mailConfigured: true, adminEmail: "admin@rossi.test",
+    });
+    const kind = els(panel.render()).find((e) => String(e.props.id).endsWith("-prev-kind"))!;
+    (kind.props.onChange as (e: unknown) => void)({ target: { value: "notification" } });
+    expect(els(panel.render()).find((e) => e.type === "iframe")!.props.srcDoc).toContain("https://panel.example.test" + path);
+  });
+
   it.each([
     ["email_confirmation", "emailConfirmation", "/confirm-email#test-preview"],
     ["email_approval", "emailApproval", "/account"],
@@ -738,5 +760,167 @@ describe("enriched branding previews", () => {
     expect(h).toContain("{{expiry_minutes}}");
     expect(h).toContain("/admin/mail");
     expect(h).toContain(itMsgs.admin.branding.testEmailUnsavedWarning);
+  });
+});
+
+describe("customer branding", () => {
+  const orgId = "org_alfa";
+  const revision = 4;
+  const owner: OwnerBrandingEditorDto = {
+    revision, delegation: { identity: true, access: false }, overrides: ["name"], ownerFields: ["name"],
+    branding: { ...DEFAULT_BRANDING, name: "Alfa" }, global: DEFAULT_BRANDING,
+  };
+  const editor: CustomerBrandingEditorDto = {
+    ...owner, branding: { ...DEFAULT_ADMIN_BRANDING, ...owner.branding },
+    approved: DEFAULT_ADMIN_BRANDING, global: DEFAULT_ADMIN_BRANDING,
+  };
+  const domain = {
+    hostname: "panel.alfa.it", txtName: "_hp-verify.panel.alfa.it", txtValue: "example-proof", target: "192.0.2.1",
+    status: "pending" as const, problem: "ownership" as const, checkedAt: null, expiresAt: null,
+  };
+  const mountEditor = (data: typeof owner | typeof editor) => mount(BrandingForm, {
+    csrfToken: "csrf", orgId, editor: data, initial: data.branding,
+  });
+  const click = (tree: El, label: string) => {
+    const control = els(tree).find((el) => el.type === Button && el.props["aria-label"] === label)!;
+    (control.props.onClick as () => void)();
+  };
+  const submit = async (tree: El) => (tree.props.onSubmit as (e: unknown) => Promise<void>)(event());
+
+  it("chooses a customer from the admin scope or a direct link and shows DNS diagnostics", async () => {
+    const customers = [{ id: orgId, name: "Alfa S.r.l." }, { id: "org_beta", name: "Beta" }];
+    customerEditor.mockImplementation(async (path: string) => ({
+      ok: true, data: path.endsWith("/customers") ? customers : path.endsWith("/domain") ? domain : editor,
+    }));
+    const picker = markup(en, await AdminBrandingPage({ searchParams: Promise.resolve({ scope: "customer" }) }));
+    expect(picker).toContain('value="org_alfa"');
+    expect(picker).toContain('value="org_beta"');
+    expect(picker).not.toContain('role="radiogroup"');
+    const page = await AdminBrandingPage({ searchParams: Promise.resolve({ orgId, tab: "domain" }) });
+    const h = markup(en, page);
+    for (const word of [domain.txtName, domain.txtValue, domain.target, en.admin.branding.domain.problem.ownership,
+      en.admin.branding.delegationTitle, en.admin.branding.permissions, en.admin.branding.save]) expect(h).toContain(word);
+    expect(h).toContain("flex-wrap");
+    expect(h).toContain("Alfa S.r.l.");
+    for (const [, m] of locales) expect(format(m.admin.branding.customerHelp, { name: customers[0]!.name })).not.toContain("..");
+    expect(customerEditor).toHaveBeenCalledWith("v1/admin/branding/customers/org_alfa");
+    expect(customerEditor).toHaveBeenCalledWith("v1/admin/branding/customers/org_alfa/domain");
+    customerEditor.mockClear();
+    const invalid = markup(en, await AdminBrandingPage({ searchParams: Promise.resolve({ orgId: "../other" }) }));
+    expect(invalid).toContain('role="alert"');
+    expect(customerEditor.mock.calls).toEqual([["v1/admin/branding/customers"]]);
+  });
+
+  it("exposes only the delegated sections to the active owner and refuses a missing grant", async () => {
+    ownerContext.mockResolvedValue({ session: ADMIN, orgId, orgName: "Alfa", owner: true });
+    const t = en.admin.branding;
+    for (const identity of [true, false]) {
+      ownerEditor.mockResolvedValue({ ...owner, delegation: { identity, access: !identity } });
+      const h = markup(en, await AccountBrandingPage());
+      expect(ownerEditor).toHaveBeenCalledWith(orgId);
+      expect(h).toContain(identity ? t.tabs.identity : t.tabs.login);
+      expect(h).not.toContain(identity ? t.tabs.login : t.tabs.identity);
+      expect(h).toContain(t.loginPreviewTitle);
+      expect(h).toContain(t.previewTitle);
+      for (const text of [t.tabs.email, t.permissions, t.approve, t.testEmailSend]) expect(h).not.toContain(text);
+    }
+    ownerEditor.mockResolvedValue(null);
+    await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
+    ownerContext.mockResolvedValue({ session: ADMIN, orgId, owner: false });
+    await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
+  });
+
+  it("saves only changes and inheritance, with the original revision, after previewing a local asset", async () => {
+    const f = mountEditor(owner);
+    click(f.render(), `${en.admin.branding.inherit} · ${en.admin.branding.nameLabel}`);
+    const assetPanel = els(f.render()).find((el) => el.type === BrandingAssetsPanel)!;
+    const assets = mount(BrandingAssetsPanel, assetPanel.props as React.ComponentProps<typeof BrandingAssetsPanel>);
+    const input = els(assets.render()).find((el) => el.props.type === "file")!;
+    const dataBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL1TwAAAABJRU5ErkJggg==";
+    const file = new File([Buffer.from(dataBase64, "base64")], "alfa.png", { type: "image/png" });
+    (input.props.onChange as (e: unknown) => void)({ target: { files: [file] } });
+    await vi.waitFor(() => expect(markup(en, f.render())).toContain(`data:image/png;base64,${dataBase64}`));
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValue(respond(403, { error: { code: "PERMISSION_DENIED" } }));
+    await submit(f.render());
+    const [url, options] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/api/bff/orgs/org_alfa/branding/editor");
+    expect(JSON.parse(options.body)).toEqual({ revision, inherit: ["name"], assets: { logo_light: { dataBase64 } } });
+    expect(markup(en, f.render())).toContain(en.errors.PERMISSION_DENIED);
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps owner changes out of the email preview until approved and submits independent permission changes", async () => {
+    const f = mountEditor(editor);
+    const email = () => els(f.render()).find((el) => el.type === BrandingEmailPanel)!.props;
+    expect(email().name).toBe(DEFAULT_ADMIN_BRANDING.name);
+    expect(email().endpoint).toBe("/api/admin/branding/customers/org_alfa");
+    click(f.render(), `${en.admin.branding.approve} · ${en.admin.branding.nameLabel}`);
+    expect(email().name).toBe("Alfa");
+    const toggle = els(f.render()).find((el) => el.type === ToggleSwitch && el.props.label === en.admin.branding.tabs.identity)!;
+    (toggle.props.onChange as (value: boolean) => void)(false);
+    click(f.render(), `${en.admin.branding.hide} · ${en.admin.branding.websiteUrlLabel}`);
+    const delegation = { identity: false, access: false };
+    fetchMock.mockResolvedValue(respond(200, { data: { ...editor, revision: 5, delegation, ownerFields: [], approved: editor.branding } }));
+    await submit(f.render());
+    expect(fetchMock.mock.calls[0]![0]).toBe("/api/admin/branding/customers/org_alfa");
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({
+      revision, approve: ["name"], delegation, fields: { "links.websiteUrl": null },
+    });
+    expect(markup(en, f.render())).toContain(en.admin.branding.saved);
+    expect(router.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("restores one localized email field without resetting the other locale", async () => {
+    const branding = structuredClone(editor.branding);
+    branding.email.templates.passwordReset.subject = { it: "Uno", en: "One" };
+    const f = mountEditor({ ...editor, branding, overrides: ["email.templates.passwordReset.subject.it"] });
+    const panel = () => mount(BrandingEmailPanel, els(f.render()).find((el) => el.type === BrandingEmailPanel)!.props as React.ComponentProps<typeof BrandingEmailPanel>);
+    click(panel().render(), `${en.admin.branding.inherit} · ${en.admin.branding.templateSubjectLabel}`);
+    expect((els(f.render()).find((el) => el.type === BrandingEmailPanel)!.props.email as typeof branding.email)
+      .templates.passwordReset.subject).toEqual({ it: null, en: "One" });
+    fetchMock.mockResolvedValue(respond(409, { error: { code: "RESOURCE_LOCKED" } }));
+    await submit(f.render());
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ revision, inherit: ["email.templates.passwordReset.subject.it"] });
+    expect(markup(en, f.render())).toContain(en.admin.branding.conflict);
+  });
+
+  it.each(locales)("inherits both languages of the selected template, including hidden fields (%s)", async (_, m) => {
+    const t = m.admin.branding;
+    const global = structuredClone(editor.global);
+    global.email.templates.passwordReset.intro.it = "Benvenuto";
+    const branding = structuredClone(editor.branding);
+    branding.email.templates.passwordReset.intro.hidden = ["it"];
+    branding.email.templates.passwordReset.outro.en = "Custom closing note";
+    branding.email.templates.notification.intro.en = "Keep this";
+    const inherit = ["email.templates.passwordReset.intro.it", "email.templates.passwordReset.outro.en"];
+    const data = { ...editor, branding, approved: branding, global, overrides: [...inherit, "email.templates.notification.intro.en"] };
+    const f = mount(BrandingForm, { csrfToken: "csrf", orgId, editor: data, initial: branding }, m);
+    const panel = () => mount(BrandingEmailPanel,
+      els(f.render()).find((el) => el.type === BrandingEmailPanel)!.props as React.ComponentProps<typeof BrandingEmailPanel>, m).render();
+    for (const label of [t.templateSubjectLabel, t.templateCtaLabel]) {
+      expect(els(panel()).some((el) => el.props["aria-label"] === `${t.hide} · ${label}`)).toBe(false);
+      click(panel(), `${t.useDefault} · ${label}`);
+    }
+    expect(textOf(panel())).toContain(t.defaultValue);
+    click(panel(), `${t.hide} · ${t.templateOutroLabel}`);
+    const reset = els(panel()).find((el) => el.type === Button && textOf(el) === t.inheritTemplate)!;
+    (reset.props.onClick as () => void)();
+    expect(els(panel()).find((el) => el.type === "iframe")!.props.srcDoc).toContain("Benvenuto");
+    fetchMock.mockResolvedValue(respond(409, { error: { code: "RESOURCE_LOCKED" } }));
+    await submit(f.render());
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ revision, inherit });
+  });
+
+  it("rechecks the selected domain independently of the branding draft", async () => {
+    const onChange = vi.fn();
+    const endpoint = "/api/admin/branding/customers/org_alfa";
+    const panel = mount(BrandingDomainPanel, { initial: domain, onChange, endpoint, csrfToken: "csrf" });
+    const active = { ...domain, status: "active", problem: null };
+    fetchMock.mockResolvedValue(respond(200, { data: active }));
+    const verify = els(panel.render()).find((el) => el.type === Button && textOf(el) === en.admin.branding.domain.verify)!;
+    (verify.props.onClick as () => void)();
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(active));
+    expect(fetchMock).toHaveBeenCalledWith(`${endpoint}/domain/verify`, expect.objectContaining({ method: "POST" }));
   });
 });

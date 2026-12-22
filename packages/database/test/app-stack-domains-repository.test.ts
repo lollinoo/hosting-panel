@@ -11,6 +11,9 @@ import {
   appTemplateVersions,
   createDatabaseClient,
   createSiteTransactional,
+  customerBranding,
+  customerBrandingDomains,
+  retiringBrandingDomains,
   domains,
   eq,
   getAppStackPrimaryDomain,
@@ -191,6 +194,43 @@ describe("@hosting-panel/database — app stack domains repository", () => {
       expect((refusal as Error).message).not.toMatch(/conflict\.example|sd\.example|org_sd/);
     }
     expect(await listAppStackDomains(db(), { organizationId: orgA, stackId: id })).toEqual([]);
+  });
+
+  it("keeps claims exclusive between customer panel domains, sites, applications and server hosts", async () => {
+    const hostname = "portal.claim.example";
+    const app = await stack(orgB);
+    await add(app, ["stack.claim.example"], orgB);
+    await site(orgB, "site.claim.example");
+    for (const name of ["stack.claim.example", "site.claim.example", "panel.sd.example"]) {
+      await expect(db().insert(customerBrandingDomains).values({ organizationId: orgA, hostname: name, txtValue: "proof" }))
+        .rejects.toMatchObject({ cause: { code: "23505" } });
+    }
+    await db().insert(customerBrandingDomains).values({ organizationId: orgA, hostname, txtValue: "proof" });
+    await expect(add(app, [hostname], orgB)).rejects.toMatchObject({ code: "DOMAIN_CONFLICT" });
+    await expect(site(orgB, hostname)).rejects.toMatchObject({ cause: { code: "23505" } });
+    await expect(db().update(hosts).set({ hostname })).rejects.toMatchObject({ cause: { code: "23505" } });
+    await db().delete(customerBrandingDomains);
+    expect(await db().select().from(retiringBrandingDomains)).toEqual([{ hostname }]);
+    await expect(add(app, [hostname], orgB)).rejects.toMatchObject({ code: "DOMAIN_CONFLICT" });
+    await expect(site(orgB, hostname)).rejects.toMatchObject({ cause: { code: "23505" } });
+    await expect(db().update(hosts).set({ hostname })).rejects.toMatchObject({ cause: { code: "23505" } });
+    await db().delete(retiringBrandingDomains);
+    await expect(add(app, [hostname], orgB)).resolves.toHaveLength(1);
+  });
+
+  it("cleans customer data and keeps the hostname reserved when an older API only marks the organization deleted", async () => {
+    const organizationId = "org_old";
+    const hostname = "portal.old.example";
+    await db().insert(organizations).values({ id: organizationId, platformInstallationId: "pin_sd", name: "Old", slug: "old" });
+    await db().insert(customerBranding).values({ organizationId, revision: 1, images: { logo: "bytes" } });
+    await db().insert(customerBrandingDomains).values({ organizationId, hostname, txtValue: "old-proof" });
+    await db().update(organizations).set({ deletedAt: new Date() }).where(eq(organizations.id, organizationId));
+    expect(await db().select().from(customerBranding)).toEqual([]);
+    expect(await db().select().from(customerBrandingDomains)).toEqual([]);
+    expect(await db().select().from(retiringBrandingDomains)).toEqual([{ hostname }]);
+    await expect(db().insert(customerBrandingDomains).values({ organizationId: orgA, hostname, txtValue: "new-proof" }))
+      .rejects.toMatchObject({ cause: { code: "23505" } });
+    await db().delete(retiringBrandingDomains);
   });
 
   it("refuses a hostname a site removed while its published route file still serves it, until a file without it is published", async () => {

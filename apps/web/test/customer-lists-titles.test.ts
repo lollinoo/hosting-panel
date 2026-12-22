@@ -6,6 +6,7 @@ vi.mock("@/lib/upstream", () => ({
   fetchUpstream: async () => ({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } }),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => null, getSessionFromRequest: async () => null }));
 vi.mock("@/lib/server-api", () => ({}));
 const ctx = vi.hoisted(() => ({ support: null as unknown, isServerAdmin: false }));

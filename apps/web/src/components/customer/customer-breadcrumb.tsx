@@ -20,6 +20,7 @@ const crumb = (label: string, href: string, pathname: string): Crumb => ({ label
 export function customerCrumbs(m: Messages, pathname: string, params: { siteId?: string; stackId?: string }, apps: readonly AppLink[], visit = false): Crumb[] {
   if (isCurrentPath(pathname, "/account")) {
     const account = crumb(m.shell.account, "/account", pathname);
+    if (isCurrentPath(pathname, "/account/branding")) return [account, crumb(m.admin.nav.branding, "/account/branding", pathname)];
     if (!isCurrentPath(pathname, "/account/notifications")) return [account];
     return [crumb(m.shell.account, "/account", "/account/notifications"), crumb(m.shell.notifications, "/account/notifications", pathname)];
   }

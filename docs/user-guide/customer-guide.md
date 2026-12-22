@@ -4,6 +4,16 @@ This guide explains how **Tenant** owners (`customer_owner`) and collaborators (
 
 ---
 
+## Signing in and switching companies
+
+The central address opens your company directly if you belong to one company. If you have several, select one after sign-in. Use **Switch company** in the sidebar's application menu to change it later. Save your work first. Switching reopens the applications page in other customer tabs on the same address. The logo, applications, permissions and notification settings follow your selection.
+
+A company's dedicated address shows its brand before sign-in and opens only that company. Use the central address to switch companies or if the dedicated address is unavailable. Password reset links always open the central address and change your password for all companies.
+
+## Branding (`/account/branding`)
+
+If an administrator grants you access as the company owner, open **Account → Branding**. You can edit the company's identity and appearance, the sign-in page and footer, or both, depending on your grants. **Inherit** follows the provider's current and future settings. Edit a value to customize it or choose **Hide** to omit optional content. Check the previews, then choose **Save and publish**. Changes appear in your company's panel immediately. An administrator approves their use in outgoing messages and manages the dedicated address.
+
 ## Your Applications (`/apps`)
 
 The main page lists all your **WordPress sites** and **multi-service application stacks** together, showing status, type, primary web address, and last update.

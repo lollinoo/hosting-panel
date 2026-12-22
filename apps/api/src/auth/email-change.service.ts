@@ -248,13 +248,14 @@ export class EmailChangeService {
   /** No relay call while holding the account lock. A failed send retires only this issuance. */
   private async deliver({ id, user, email, current, next }: Delivery) {
     const base = await this.mail.panelUrl().catch(() => null);
+    const orgId = user.platformRole ? null : await this.mail.accountOrganization(user.id).catch(() => null);
     const locale = user.locale;
     const confirm = (to: string, value: string) => this.mail.sendPanelMail({
       kind: "email_confirmation", to, locale, link: `${base}/confirm-email#${value}`,
-    });
+    }, orgId);
     const queued = base && (current || next
       ? (!current || await confirm(user.email, current) === "queued") && (!next || await confirm(email, next) === "queued")
-      : await this.mail.sendPanelMail({ kind: "email_approval", to: user.email, locale, link: `${base}/account` }) === "queued");
+      : await this.mail.sendPanelMail({ kind: "email_approval", to: user.email, locale, link: `${base}/account` }, orgId) === "queued");
     if (!queued) {
       await this.client.db.delete(emailChanges).where(eq(emailChanges.id, id));
       throw unavailable();
@@ -263,6 +264,7 @@ export class EmailChangeService {
 
   private async notifyPrevious(user: User) {
     const base = await this.mail.panelUrl().catch(() => null);
-    if (base) await this.mail.sendPanelMail({ kind: "email_changed", to: user.email, locale: user.locale, link: `${base}/login` });
+    const orgId = user.platformRole ? null : await this.mail.accountOrganization(user.id).catch(() => null);
+    if (base) await this.mail.sendPanelMail({ kind: "email_changed", to: user.email, locale: user.locale, link: `${base}/login` }, orgId);
   }
 }

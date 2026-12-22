@@ -1,9 +1,18 @@
 "use client";
 
-import { brandingAssetUrl, type BrandingAssetsMap } from "@hosting-panel/contracts";
+import { brandingAssetUrl, type BrandingAssetMeta, type BrandingAssetsMap } from "@hosting-panel/contracts";
 import { useBranding } from "@/branding/provider";
 import { brandMark } from "@/lib/initials";
 import { cn } from "@/lib/utils";
+
+export type LocalAsset = Pick<BrandingAssetMeta, "byteSize" | "width" | "height" | "mimeType"> & { dataBase64: string };
+export type PreviewAssets = { [K in keyof BrandingAssetsMap]: BrandingAssetsMap[K] | LocalAsset };
+
+export function previewAssetUrl(asset: PreviewAssets[keyof PreviewAssets]): string | null {
+  return asset && "dataBase64" in asset
+    ? `data:${asset.mimeType};base64,${asset.dataBase64}`
+    : brandingAssetUrl(asset);
+}
 
 /**
  * Renders the uploaded custom panel logo (light/dark aware via CSS variables) or falls back to
@@ -17,13 +26,13 @@ export function BrandLogo({
   className,
 }: {
   name: string;
-  assets: BrandingAssetsMap;
+  assets: PreviewAssets;
   size?: "sm" | "md";
   decorative?: boolean;
   className?: string;
 }) {
-  const lightUrl = brandingAssetUrl(assets.logoLight);
-  const darkUrl = brandingAssetUrl(assets.logoDark);
+  const lightUrl = previewAssetUrl(assets.logoLight);
+  const darkUrl = previewAssetUrl(assets.logoDark);
   const imgClass =
     size === "md"
       ? "max-h-10 max-w-48 w-auto object-contain shrink-0"

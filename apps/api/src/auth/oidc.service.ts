@@ -29,7 +29,13 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 
+export interface PanelDomain {
+  readonly hostname: string;
+  readonly organizationId: string;
+}
+
 export interface IssueJwtInput {
+  readonly panelDomain?: PanelDomain;
   readonly subject: string;
   readonly email: string;
   readonly displayName: string;
@@ -40,6 +46,7 @@ export interface IssueJwtInput {
 }
 
 export interface IssueSessionTokenInput {
+  readonly panelDomain?: PanelDomain;
   readonly userId: string;
   readonly email: string;
   readonly displayName: string;
@@ -96,6 +103,10 @@ export class OidcService implements OnModuleInit {
     return `${this.audience}:impersonation`;
   }
 
+  private get panelDomainAudience(): string {
+    return `${this.audience}:panel-domain`;
+  }
+
   public isDevOidcEnabled(): boolean {
     return this.config.enableDevOidc;
   }
@@ -144,11 +155,15 @@ export class OidcService implements OnModuleInit {
     const jti = input.jti ?? `jti_${randomUUID().replace(/-/g, "")}`;
 
     // A previous API release must reject a delegated token even if it ignores the visit claim.
-    const audience = input.impersonationId ? this.impersonationAudience : this.audience;
+    const audience = input.impersonationId ? this.impersonationAudience : input.panelDomain ? this.panelDomainAudience : this.audience;
     const accessToken = await new SignJWT({
-      ...(input.impersonationId
-        ? { impersonationId: input.impersonationId }
-        : { email: input.email, name: input.displayName }),
+      ...(input.panelDomain ? { panelDomain: input.panelDomain } : {}),
+      ...(input.impersonationId ? { impersonationId: input.impersonationId } : {}),
+      // Allow 200 serialized bytes plus JSON quotes for the optional name. The encrypted BFF cookie already carries the full profile.
+      ...(!input.panelDomain && !input.impersonationId ? {
+        email: input.email,
+        name: Buffer.byteLength(JSON.stringify(input.displayName)) <= 202 ? input.displayName : undefined,
+      } : {}),
     })
       .setProtectedHeader({ alg: "RS256", typ: "JWT", kid: KEY_ID })
       .setIssuer(this.config.oidcIssuer)
@@ -227,6 +242,7 @@ export class OidcService implements OnModuleInit {
     return this.issueToken(
       {
         subject: input.userId,
+        panelDomain: input.panelDomain,
         email: input.email,
         displayName: input.displayName,
         ip: input.ip,
@@ -324,7 +340,7 @@ export class OidcService implements OnModuleInit {
         const { publicKey } = await this.#ensureKeys();
         const verified = await jwtVerify(rawJwt, publicKey, {
           issuer: this.config.oidcIssuer,
-          audience: [this.audience, this.impersonationAudience],
+          audience: [this.audience, this.impersonationAudience, this.panelDomainAudience],
           algorithms: ["RS256"],
         });
         payload = verified.payload;
@@ -337,7 +353,11 @@ export class OidcService implements OnModuleInit {
     }
 
     const delegated = payload["impersonationId"] !== undefined;
-    const audience = delegated ? this.impersonationAudience : this.audience;
+    const domain = payload["panelDomain"] as PanelDomain | undefined;
+    if (domain !== undefined && (delegated || isBreakGlass || !domain?.hostname || !domain.organizationId)) {
+      throw new ControlPlaneError("UNAUTHENTICATED", "Invalid panel domain.");
+    }
+    const audience = delegated ? this.impersonationAudience : domain ? this.panelDomainAudience : this.audience;
     if (payload.aud !== audience || (delegated && (isBreakGlass || typeof payload["impersonationId"] !== "string"))) {
       throw new ControlPlaneError("UNAUTHENTICATED", "Unexpected token audience.");
     }

@@ -1,15 +1,15 @@
-import { createHash } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import {
   AdminBrandingDtoSchema,
   BRANDING_SLOT_PROPERTY,
+  PLATFORM_OPS_ORG_ID,
   cloneDefaultAdminBranding,
-  decodeBrandingAssetBase64,
-  findBrandingPlaceholderIssues,
+  BRANDING_ASSET_SLOTS,
+  applyBrandingOverrides,
   mergeBrandingInput,
   resolveEmailLogoSlot,
   toPublicBrandingDto,
-  validateBrandingAssetBytes,
+  type CustomerBrandingPatch,
   type AdminBrandingDto,
   type BrandingAccent,
   type BrandingAssetMeta,
@@ -20,26 +20,37 @@ import {
   type PanelMailBranding,
 } from "@hosting-panel/contracts";
 import {
+  and,
   appendAuditEvent,
+  asc,
+  customerBranding,
   deleteBrandingAsset,
+  eq,
   getBranding,
   getBrandingAsset,
+  isNull,
   listBrandingAssetMeta,
+  not,
+  organizations,
   saveBranding,
   saveBrandingAsset,
   sql,
   type DatabaseClient,
   type HostingPanelDatabase,
   type PanelBrandingAssetMetaRecord,
-  type PanelBrandingAssetRecord,
   type PanelBrandingRecord,
 } from "@hosting-panel/database";
-import { ControlPlaneError } from "../common/control-plane.error.js";
+import { panelHostOrganization } from "../auth/panel-host.js";
+import {
+  checkedAsset, customerAsset, editorDto, publishCustomerBranding, readCustomerBranding, validateTemplates,
+} from "./customer-branding.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 
 // The key of the advisory lock that orders saves, hashed in SQL as the hostname lock of migration 0025 is. There is no row to
 // lock on the first save, so a row lock would not cover it. The lock is held until the transaction ends.
 const SAVE_LOCK_KEY = "hp.panel_branding";
+// Text, overrides and binary images must all come from the same publication.
+const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 
 function toAssetMetaDto(row: PanelBrandingAssetMetaRecord): BrandingAssetMeta {
   return {
@@ -65,23 +76,52 @@ function buildAssetsMap(rows: readonly PanelBrandingAssetMetaRecord[]): Branding
   return assets;
 }
 
-/** The panel's global branding configuration and validated raster assets (ADR-0047, FEAT-80). */
+/** Global defaults and organization-specific publication. */
 @Injectable()
 export class BrandingService {
   public constructor(@Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient) {}
 
   /** Public UI-only branding payload (never includes email templates or reply-to settings). */
-  public async get(): Promise<BrandingDto> {
-    return toPublicBrandingDto(await this.getAdmin());
+  public async get(orgId?: string | null): Promise<BrandingDto> {
+    return toPublicBrandingDto(orgId ? (await this.editor(orgId)).branding : await this.getAdmin());
+  }
+
+  public resolveHost(host: string | string[] | undefined) {
+    return panelHostOrganization(this.dbClient.db, host);
+  }
+
+  /** Branding is independent of host allocation and owner membership. */
+  public async customers() {
+    return this.dbClient.db.select({ id: organizations.id, name: organizations.name })
+      .from(organizations)
+      .where(and(isNull(organizations.deletedAt), not(eq(organizations.id, PLATFORM_OPS_ORG_ID))))
+      .orderBy(asc(organizations.name), asc(organizations.id));
+  }
+
+  public async editor(orgId: string) {
+    return this.dbClient.db.transaction((tx) => this.#editor(tx, orgId), SNAPSHOT);
+  }
+
+  async #editor(db: HostingPanelDatabase, orgId: string) {
+    return editorDto(await this.#readAdmin(db), await readCustomerBranding(db, orgId));
+  }
+
+  public async publish(orgId: string, patch: CustomerBrandingPatch, actorId: string, admin: boolean) {
+    return this.dbClient.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${SAVE_LOCK_KEY}))`);
+      const db = tx as unknown as HostingPanelDatabase;
+      return publishCustomerBranding(db, await this.#readAdmin(db), orgId, patch, actorId, admin);
+    });
   }
 
   /** Complete branding payload for the Platform Operator (`/admin/branding`). */
   public async getAdmin(): Promise<AdminBrandingDto> {
-    return this.#readAdmin(this.dbClient.db);
+    return this.dbClient.db.transaction((tx) => this.#readAdmin(tx), SNAPSHOT);
   }
 
   /** Raw uploaded asset record for serving cached binary bytes. */
-  public async getAsset(slot: BrandingAssetSlot): Promise<PanelBrandingAssetRecord | null> {
+  public async getAsset(slot: BrandingAssetSlot, orgId?: string, version?: string) {
+    if (orgId) return version ? customerAsset(this.dbClient.db, orgId, slot, version) : null;
     return getBrandingAsset(this.dbClient.db, slot);
   }
 
@@ -89,14 +129,19 @@ export class BrandingService {
    * Builds the validated branding snapshot sent to `hp-docker-executor` for outbound panel emails,
    * including the inline CID logo matching the chosen email header style when enabled.
    */
-  public async getMailBranding(): Promise<PanelMailBranding> {
-    const admin = await this.getAdmin();
+  public async getMailBranding(orgId?: string | null): Promise<PanelMailBranding> {
+    return this.dbClient.db.transaction((tx) => this.#mailSnapshot(tx, orgId), SNAPSHOT);
+  }
+
+  async #mailSnapshot(db: HostingPanelDatabase, orgId?: string | null): Promise<PanelMailBranding> {
+    const admin = orgId ? (await this.#editor(db, orgId)).approved : await this.#readAdmin(db);
     let inlineLogo: PanelMailBranding["inlineLogo"] = null;
     if (admin.email.showLogo) {
       const preferred = resolveEmailLogoSlot(admin.email.headerStyle);
-      const asset =
-        (await getBrandingAsset(this.dbClient.db, preferred)) ??
-        (preferred === "logo_dark" ? await getBrandingAsset(this.dbClient.db, "logo_light") : null);
+      const meta = admin.assets[BRANDING_SLOT_PROPERTY[preferred]] ?? (preferred === "logo_dark" ? admin.assets.logoLight : null);
+      const asset = meta && (meta.organizationId
+        ? await customerAsset(db, meta.organizationId, meta.slot, meta.sha256)
+        : await getBrandingAsset(db, meta.slot));
       if (asset && (asset.mimeType === "image/png" || asset.mimeType === "image/webp" || asset.mimeType === "image/jpeg")) {
         inlineLogo = { mimeType: asset.mimeType, dataBase64: asset.dataBase64 };
       }
@@ -120,15 +165,15 @@ export class BrandingService {
       const before = await this.#readAdmin(t);
       const next = mergeBrandingInput(before, input);
 
-      const placeholderIssues = findBrandingPlaceholderIssues({ links: next.links, email: next.email });
-      if (placeholderIssues.length > 0) {
-        throw new ControlPlaneError("VALIDATION_ERROR", "Email template contains unknown or unconfigured placeholders", {
-          details: placeholderIssues.map((issue) => ({
-            field: issue.path.join("."),
-            reason: issue.reason,
-            message: `${issue.reason}:${issue.placeholder}`,
-          })),
-        });
+      validateTemplates(next);
+      // An inherited link or template may also be used in a customer-specific message.
+      if (input.links || input.email) {
+        const customers = await t.select({ approved: customerBranding.approved }).from(customerBranding);
+        for (const { approved } of customers) validateTemplates(applyBrandingOverrides(next, approved));
+      }
+      for (const slot of BRANDING_ASSET_SLOTS) {
+        const edit = input.assets?.[slot];
+        if (edit !== undefined) await this.#writeAsset(t, slot, edit?.dataBase64 ?? null, actorId);
       }
 
       const settings = {
@@ -161,85 +206,46 @@ export class BrandingService {
           emailHeaderStyle: next.email.headerStyle,
         },
       });
-      result = next;
+      result = input.assets ? await this.#readAdmin(t) : next;
     });
     return result;
   }
 
-  public async uploadAsset(slot: BrandingAssetSlot, dataBase64: string, actorId: string): Promise<AdminBrandingDto> {
-    const bytes = decodeBrandingAssetBase64(dataBase64);
-    if (bytes === null) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "Invalid base64 image payload", {
-        details: [{ field: "dataBase64", reason: "invalid_base64", message: "invalid_base64" }],
-      });
-    }
-    const checked = validateBrandingAssetBytes(slot, bytes);
-    if (!checked.ok) {
-      throw new ControlPlaneError("VALIDATION_ERROR", `Invalid branding asset: ${checked.problem}`, {
-        details: [{ field: "dataBase64", reason: checked.problem, message: checked.problem }],
-      });
-    }
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const canonicalBase64 = Buffer.from(bytes).toString("base64");
-
-    let result!: AdminBrandingDto;
-    await this.dbClient.db.transaction(async (tx) => {
-      const t = tx as unknown as HostingPanelDatabase;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${SAVE_LOCK_KEY}))`);
-      await saveBrandingAsset(t, {
-        slot,
-        mimeType: checked.mimeType,
-        sha256,
-        byteSize: checked.byteSize,
-        width: checked.width,
-        height: checked.height,
-        dataBase64: canonicalBase64,
-        actorId,
-      });
-      await appendAuditEvent(t, {
-        actorId,
-        actorType: "user",
-        action: "admin.branding.asset.update",
-        targetType: "panel_branding",
-        targetId: slot,
-        details: {
-          slot,
-          mimeType: checked.mimeType,
-          byteSize: checked.byteSize,
-          width: checked.width,
-          height: checked.height,
-          sha256,
-        },
-      });
-      result = await this.#readAdmin(t);
-    });
-    return result;
+  public async uploadAsset(slot: BrandingAssetSlot, dataBase64: string, actorId: string) {
+    return this.#saveAsset(slot, dataBase64, actorId);
   }
 
-  public async deleteAsset(slot: BrandingAssetSlot, actorId: string): Promise<AdminBrandingDto> {
-    let result!: AdminBrandingDto;
-    await this.dbClient.db.transaction(async (tx) => {
-      const t = tx as unknown as HostingPanelDatabase;
+  public async deleteAsset(slot: BrandingAssetSlot, actorId: string) {
+    return this.#saveAsset(slot, null, actorId);
+  }
+
+  async #saveAsset(slot: BrandingAssetSlot, data: string | null, actorId: string) {
+    return this.dbClient.db.transaction(async (tx) => {
+      const db = tx as unknown as HostingPanelDatabase;
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${SAVE_LOCK_KEY}))`);
-      const removed = await deleteBrandingAsset(t, slot);
-      if (removed) {
-        await appendAuditEvent(t, {
-          actorId,
-          actorType: "user",
-          action: "admin.branding.asset.delete",
-          targetType: "panel_branding",
-          targetId: slot,
-          details: { slot },
-        });
+      await this.#writeAsset(db, slot, data, actorId);
+      return this.#readAdmin(db);
+    });
+  }
+
+  async #writeAsset(db: HostingPanelDatabase, slot: BrandingAssetSlot, data: string | null, actorId: string) {
+    const audit = { actorId, actorType: "user" as const, targetType: "panel_branding", targetId: slot };
+    if (data === null) {
+      if (await deleteBrandingAsset(db, slot)) {
+        await appendAuditEvent(db, { ...audit, action: "admin.branding.asset.delete", details: { slot } });
       }
-      result = await this.#readAdmin(t);
+      return;
+    }
+    const asset = checkedAsset(slot, data);
+    await saveBrandingAsset(db, { ...asset, actorId });
+    const { mimeType, byteSize, width, height, sha256 } = asset;
+    await appendAuditEvent(db, {
+      ...audit, action: "admin.branding.asset.update", details: { slot, mimeType, byteSize, width, height, sha256 },
     });
-    return result;
   }
 
   async #readAdmin(db: HostingPanelDatabase): Promise<AdminBrandingDto> {
-    const [row, assetRows] = await Promise.all([getBranding(db), listBrandingAssetMeta(db)]);
-    return this.#hydrate(row, assetRows);
+    return this.#hydrate(await getBranding(db), await listBrandingAssetMeta(db));
   }
 
   #hydrate(row: PanelBrandingRecord | null, assetRows: readonly PanelBrandingAssetMetaRecord[]): AdminBrandingDto {

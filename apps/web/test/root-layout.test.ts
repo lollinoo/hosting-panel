@@ -12,6 +12,7 @@ const jar = vi.hoisted(() => ({ value: undefined as string | undefined }));
 const fetchUpstream = vi.hoisted(() => vi.fn());
 
 vi.mock("next/headers", () => ({
+  headers: async () => new Headers({ host: "panel.test" }),
   cookies: async () => ({
     get: (name: string) => (name === "hp_theme" && jar.value !== undefined ? { value: jar.value } : undefined),
   }),

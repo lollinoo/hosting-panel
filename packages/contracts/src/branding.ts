@@ -131,9 +131,12 @@ export const BrandingEmailAddressSchema = z.preprocess(
     .nullable(),
 );
 
+const hiddenLocales = z.array(z.enum(BRANDING_LOCALES)).max(2).optional();
+
 const localizedSingleLineSchema = (max: number) =>
   z
     .object({
+      hidden: hiddenLocales,
       it: optionalSingleLine(max).default(null),
       en: optionalSingleLine(max).default(null),
     })
@@ -142,12 +145,14 @@ const localizedSingleLineSchema = (max: number) =>
 const localizedMultiLineSchema = (max: number) =>
   z
     .object({
+      hidden: hiddenLocales,
       it: optionalMultiLine(max).default(null),
       en: optionalMultiLine(max).default(null),
     })
     .strict();
 
 export interface LocalizedBrandingText {
+  readonly hidden?: readonly BrandingLocale[] | undefined;
   readonly it: string | null;
   readonly en: string | null;
 }
@@ -359,6 +364,8 @@ export function resolveLocalizedText(
   opts?: { readonly crossLocaleFallback?: boolean },
 ): string | null {
   if (!text) return null;
+  // Empty deliberately suppresses both cross-locale fallback and built-in optional copy.
+  if (text.hidden?.includes(locale)) return "";
   const primary = text[locale]?.trim() || null;
   if (primary !== null) return primary;
   if (!opts?.crossLocaleFallback) return null;
@@ -661,6 +668,7 @@ export type CustomerBrandingPatch = z.infer<typeof CustomerBrandingPatchSchema>;
 export function applyBrandingOverrides<T extends BrandingDto>(
   base: T,
   fields: Readonly<Record<string, string | boolean | null | BrandingAssetMeta>>,
+  inherited: readonly string[] = [],
 ): T {
   const result = structuredClone(base);
   for (const [path, value] of Object.entries(fields)) {
@@ -669,7 +677,15 @@ export function applyBrandingOverrides<T extends BrandingDto>(
     const leaf = parts.pop()!;
     let target: Record<string, unknown> = result;
     for (const part of parts) target = target?.[part] as Record<string, unknown>;
-    if (target) target[leaf] = value;
+    if (!target) continue;
+    target[leaf] = value;
+    if ((leaf === "en" || leaf === "it") && !/\.(subject|ctaLabel)\./.test(path)) {
+      const hidden = new Set((target as unknown as LocalizedBrandingText).hidden);
+      if (value === null && !inherited.includes(path)) hidden.add(leaf);
+      else hidden.delete(leaf);
+      if (hidden.size) target["hidden"] = [...hidden];
+      else delete target["hidden"];
+    }
   }
   return result;
 }

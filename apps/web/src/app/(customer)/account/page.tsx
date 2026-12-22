@@ -57,7 +57,7 @@ export default async function AccountPage() {
         userName={me?.user.name ?? session.user.name}
         pending={change.ok ? change.data : undefined}
         companies={me?.memberships.filter((member) =>
-          member.role === "customer_owner" && member.organizationStatus === "active" && member.organizationId !== PLATFORM_OPS_ORG_ID,
+          (session.user.isServerAdmin || member.organizationId === session.activeOrgId) && member.role === "customer_owner" && member.organizationStatus === "active" && member.organizationId !== PLATFORM_OPS_ORG_ID,
         ) ?? []}
         isServerAdmin={session.user.isServerAdmin}
         totpEnabled={me?.user.totpEnabled ?? false}

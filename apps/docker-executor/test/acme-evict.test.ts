@@ -46,11 +46,11 @@ describe("readAcmeStoreEntries", () => {
     const result = await readAcmeStoreEntries(file);
     expect(result.readable).toBe(true);
     expect(result.entries).toEqual([
-      { id: "le#0", resolver: "le", main: "shop.example.test", names: ["shop.example.test", "www.shop.example.test"], notAfter: NOT_AFTER },
-      { id: "le#1", resolver: "le", main: "plain.example.test", names: ["plain.example.test"], notAfter: NOT_AFTER },
-      { id: "le-dns#0", resolver: "le-dns", main: "w.example.test", names: ["*.w.example.test", "w.example.test"], notAfter: NOT_AFTER },
+      { id: "le#0", resolver: "le", main: "shop.example.test", names: ["shop.example.test", "www.shop.example.test"], serialNumber: expect.any(String), notAfter: NOT_AFTER },
+      { id: "le#1", resolver: "le", main: "plain.example.test", names: ["plain.example.test"], serialNumber: expect.any(String), notAfter: NOT_AFTER },
+      { id: "le-dns#0", resolver: "le-dns", main: "w.example.test", names: ["*.w.example.test", "w.example.test"], serialNumber: expect.any(String), notAfter: NOT_AFTER },
       // Traefik keys on the CN even when it is not a SAN, and main/sans of the store entry are not consulted.
-      { id: "le-dns#1", resolver: "le-dns", main: "unrelated.example.test", names: ["cn.example.test", "other.example.test"], notAfter: NOT_AFTER },
+      { id: "le-dns#1", resolver: "le-dns", main: "unrelated.example.test", names: ["cn.example.test", "other.example.test"], serialNumber: expect.any(String), notAfter: NOT_AFTER },
     ]);
   });
 
