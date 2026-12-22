@@ -1,5 +1,9 @@
 # Active Bounded Operating Contract (`hosting-panel` — Production Hosting Panel)
 
+## FEAT-83 · Issue #595 · Customer branding
+
+Owner-approved scope for #596 covers per-organization branding, delegation, atomic publication, active organization selection and access, verified panel domains with automatic TLS and lifecycle, and trusted communications. Assigned files are related implementation and tests under apps/api, apps/web, apps/docker-executor, packages/contracts, packages/database, packages/executor-contracts, related infra and contract tests, DESIGN.md, HARNESS.md, OpenAPI and documentation. Preserve hosting limits, existing deployment policy, central account recovery and administrative boundaries.
+
 ## FEAT-82 · Issue #593 · Account details
 
 Approved scope for #594 covers profile edits, verified sign-in address changes, organization renaming and audit in apps/api, forms, session data and mail previews in apps/web, delivery in apps/docker-executor, shared DTOs, branding and mail IPC in packages/contracts and packages/executor-contracts, persistence and revocation in packages/database, associated tests, DESIGN.md, OpenAPI and user guides. Preserve impersonation isolation and existing credential recovery boundaries.
