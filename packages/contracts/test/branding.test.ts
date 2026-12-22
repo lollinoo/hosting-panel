@@ -7,6 +7,9 @@ import {
   BRANDING_NAME_MAX,
   AdminBrandingDtoSchema,
   BrandingAccentSchema,
+  CustomerBrandingPatchSchema,
+  brandingAssetUrl,
+  applyBrandingOverrides,
   BrandingHttpsUrlSchema,
   BrandingInputSchema,
   BrandingNameSchema,
@@ -466,5 +469,21 @@ describe("branded email renderer", () => {
     });
     expect(chat.subject).toBe("Acme Cloud: messaggio di prova");
     expect(chat.text).toContain("Acme Cloud");
+  });
+});
+
+describe("organization branding", () => {
+  it("distinguishes cleared fields from inherited values and restricts writes to known leaves", () => {
+    const patch = { revision: 1, fields: { "links.websiteUrl": null, "email.templates.passwordReset.subject.it": "Ciao" }, inherit: ["assets.logoLight"] };
+    expect(CustomerBrandingPatchSchema.parse(patch)).toEqual(patch);
+    const resolved = applyBrandingOverrides(DEFAULT_ADMIN_BRANDING, patch.fields);
+    expect(resolved.email.templates.passwordReset.subject.it).toBe("Ciao");
+    expect(DEFAULT_ADMIN_BRANDING.email.templates.passwordReset.subject.it).toBeNull();
+    for (const path of ["assets.logoLight", "email.templates", "constructor.prototype.bad", "__proto__.foo", "access"]) {
+      expect(CustomerBrandingPatchSchema.safeParse({ revision: 1, fields: { [path]: "x" } }).success).toBe(false);
+    }
+    const sha256 = "a".repeat(64);
+    expect(brandingAssetUrl({ organizationId: "org_1", slot: "logo_light", sha256, mimeType: "image/png", byteSize: 1, width: 1, height: 1, updatedAt: new Date().toISOString() }))
+      .toBe(`/api/branding/assets/logo_light?v=${sha256}&org=org_1`);
   });
 });

@@ -159,6 +159,7 @@ export const BrandingAssetSlotSchema = z.enum(BRANDING_ASSET_SLOTS);
 export const BrandingAssetMetaSchema = z
   .object({
     slot: BrandingAssetSlotSchema,
+    organizationId: z.string().min(1).max(128).optional(),
     mimeType: z.enum(BRANDING_ASSET_MIME_TYPES),
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
     byteSize: z.number().int().positive(),
@@ -394,7 +395,10 @@ export function normalizePublicBranding(raw: Partial<BrandingDto> | null | undef
 /** Public BFF URL for a stored branding asset, versioned by SHA-256 for immutable caching. */
 export function brandingAssetUrl(asset: BrandingAssetMeta | null | undefined): string | null {
   if (!asset) return null;
-  return `/api/branding/assets/${asset.slot}?v=${asset.sha256.slice(0, 16)}`;
+  const query = asset.organizationId
+    ? `v=${asset.sha256}&org=${encodeURIComponent(asset.organizationId)}`
+    : `v=${asset.sha256.slice(0, 16)}`;
+  return `/api/branding/assets/${asset.slot}?${query}`;
 }
 
 /** Checks whether any custom link or footer copy is set for display in auth/sidebar footers. */
@@ -492,6 +496,16 @@ export function brandingTemplatePlaceholders(key: keyof BrandingEmailTemplates) 
     : BRANDING_PASSWORD_RESET_PLACEHOLDERS;
 }
 
+export const UploadBrandingAssetInputSchema = z
+  .object({
+    dataBase64: z.string().min(1).max(BRANDING_ASSET_MAX_BASE64_CHARS),
+  })
+  .strict();
+export type UploadBrandingAssetInput = z.infer<typeof UploadBrandingAssetInputSchema>;
+
+const assetEdit = UploadBrandingAssetInputSchema.nullable().optional();
+const assetEdits = z.object({ logo_light: assetEdit, logo_dark: assetEdit, favicon: assetEdit }).strict();
+
 /**
  * Input for `PATCH /v1/admin/branding`.
  * `name` and `accent` are always required; all enriched sections are optional so minimal callers
@@ -502,6 +516,7 @@ export const BrandingInputSchema = z
     name: BrandingNameSchema,
     accent: BrandingAccentSchema,
     hideNameWithLogo: z.boolean().optional(),
+    assets: assetEdits.optional(),
     loginTagline: localizedSingleLineSchema(BRANDING_TAGLINE_MAX).optional(),
     metaDescription: localizedSingleLineSchema(BRANDING_META_DESCRIPTION_MAX).optional(),
     footerText: localizedSingleLineSchema(BRANDING_FOOTER_TEXT_MAX).optional(),
@@ -557,13 +572,6 @@ export function toPublicBrandingDto(admin: AdminBrandingDto): BrandingDto {
   };
 }
 
-export const UploadBrandingAssetInputSchema = z
-  .object({
-    dataBase64: z.string().min(1).max(BRANDING_ASSET_MAX_BASE64_CHARS),
-  })
-  .strict();
-export type UploadBrandingAssetInput = z.infer<typeof UploadBrandingAssetInputSchema>;
-
 export const BrandingTestEmailInputSchema = z
   .object({
     to: z
@@ -604,3 +612,64 @@ export const BRANDING_SLOT_PROPERTY: Readonly<Record<BrandingAssetSlot, keyof Br
   logo_dark: "logoDark",
   favicon: "favicon",
 };
+
+const delegation = z.object({ identity: z.boolean(), access: z.boolean() }).strict();
+const editorState = {
+  revision: z.number().int().nonnegative(),
+  delegation,
+  overrides: z.array(z.string()),
+  ownerFields: z.array(z.string()),
+};
+
+export const CustomerBrandingEditorDtoSchema = z.object({
+  ...editorState,
+  branding: AdminBrandingDtoSchema,
+  global: AdminBrandingDtoSchema,
+  approved: AdminBrandingDtoSchema,
+}).strict();
+export type CustomerBrandingEditorDto = z.infer<typeof CustomerBrandingEditorDtoSchema>;
+
+export const OwnerBrandingEditorDtoSchema = z.object({
+  ...editorState,
+  branding: BrandingDtoSchema,
+  global: BrandingDtoSchema,
+}).strict();
+export type OwnerBrandingEditorDto = z.infer<typeof OwnerBrandingEditorDtoSchema>;
+
+// Only leaves of the complete DTO may be addressed. Asset metadata is always server generated.
+function brandingPaths(value: object, prefix = ""): string[] {
+  return Object.entries(value).flatMap(([key, child]) => {
+    const path = prefix + key;
+    return child && typeof child === "object" ? brandingPaths(child, path + ".") : [path];
+  });
+}
+const paths = new Set(brandingPaths(DEFAULT_ADMIN_BRANDING));
+const fieldPath = z.string().refine((path) => paths.has(path));
+const fieldList = z.array(fieldPath).max(paths.size);
+
+export const CustomerBrandingPatchSchema = z.object({
+  revision: editorState.revision,
+  fields: z.record(fieldPath.refine((path) => !path.startsWith("assets.")), z.union([z.string().max(1200), z.boolean(), z.null()])).optional(),
+  assets: assetEdits.optional(),
+  inherit: fieldList.optional(),
+  approve: fieldList.optional(),
+  delegation: delegation.optional(),
+}).strict();
+export type CustomerBrandingPatch = z.infer<typeof CustomerBrandingPatchSchema>;
+
+/** Apply only known leaf paths to a copy, preserving explicit nulls. */
+export function applyBrandingOverrides<T extends BrandingDto>(
+  base: T,
+  fields: Readonly<Record<string, string | boolean | null | BrandingAssetMeta>>,
+): T {
+  const result = structuredClone(base);
+  for (const [path, value] of Object.entries(fields)) {
+    if (!paths.has(path)) continue;
+    const parts = path.split(".");
+    const leaf = parts.pop()!;
+    let target: Record<string, unknown> = result;
+    for (const part of parts) target = target?.[part] as Record<string, unknown>;
+    if (target) target[leaf] = value;
+  }
+  return result;
+}

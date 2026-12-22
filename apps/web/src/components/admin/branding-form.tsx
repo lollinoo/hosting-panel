@@ -76,7 +76,7 @@ export function accentIndexAfterKey(key: string, index: number, count: number): 
   }
 }
 
-type InitialBranding = BrandingInput & { readonly assets?: BrandingAssetsMap };
+type InitialBranding = Omit<BrandingInput, "assets"> & { readonly assets?: BrandingAssetsMap };
 
 function hydrateInitial(raw: InitialBranding): AdminBrandingDto {
   const base = cloneDefaultAdminBranding();

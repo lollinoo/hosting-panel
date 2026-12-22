@@ -37,6 +37,7 @@ import type {
   AppStackVolumeStatus,
   AppTemplateParameterEntry,
   AuditActorType,
+  BrandingAssetMeta,
   BackupCopyStatus,
   BackupKind,
   BackupPolicyScope,
@@ -1447,6 +1448,19 @@ export const mailRelaySettings = pgTable("mail_relay_settings", {
   passwordKeyVersion: text("password_key_version").notNull().default("v1"),
   updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type BrandingOverrides = Record<string, string | boolean | null | BrandingAssetMeta>;
+
+export const customerBranding = pgTable("customer_branding", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "cascade" }),
+  revision: integer("revision").notNull(),
+  identityDelegated: boolean("identity_delegated").notNull().default(false),
+  accessDelegated: boolean("access_delegated").notNull().default(false),
+  published: jsonb("published").$type<BrandingOverrides>().notNull().default({}),
+  approved: jsonb("approved").$type<BrandingOverrides>().notNull().default({}),
+  ownerFields: jsonb("owner_fields").$type<string[]>().notNull().default([]),
+  images: jsonb("images").$type<Record<string, string>>().notNull().default({}),
 });
 
 /** The panel's branding configuration (ADR-0047, FEAT-80): at most one row, id 1. No row means the defaults. */
