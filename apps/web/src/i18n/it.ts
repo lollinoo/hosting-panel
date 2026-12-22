@@ -1659,6 +1659,9 @@ export const it = {
       templateKinds: {
         password_reset: "Reset password",
         notification: "Notifiche avvisi",
+        email_confirmation: "Conferma del cambio di email di accesso",
+        email_approval: "Richiesta di approvazione all'amministratore",
+        email_changed: "Email di accesso modificata",
         test: "Email di prova",
       },
       resetTemplateDefaults: "Ripristina predefiniti",

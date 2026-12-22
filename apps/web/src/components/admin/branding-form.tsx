@@ -16,6 +16,7 @@ import {
   BrandingNameSchema,
   cloneDefaultAdminBranding,
   findBrandingPlaceholderIssues,
+  mergeBrandingInput,
   type AdminBrandingDto,
   type BrandingAccent,
   type BrandingAssetsMap,
@@ -75,31 +76,11 @@ export function accentIndexAfterKey(key: string, index: number, count: number): 
   }
 }
 
-type InitialBranding = {
-  readonly name: string;
-  readonly accent: BrandingAccent;
-  readonly hideNameWithLogo?: boolean;
-  readonly assets?: BrandingAssetsMap;
-  readonly loginTagline?: LocalizedBrandingText;
-  readonly metaDescription?: LocalizedBrandingText;
-  readonly footerText?: LocalizedBrandingText;
-  readonly links?: BrandingLinks;
-  readonly email?: BrandingEmailConfig;
-};
+type InitialBranding = BrandingInput & { readonly assets?: BrandingAssetsMap };
 
 function hydrateInitial(raw: InitialBranding): AdminBrandingDto {
   const base = cloneDefaultAdminBranding();
-  return {
-    name: raw.name,
-    accent: raw.accent,
-    hideNameWithLogo: raw.hideNameWithLogo ?? base.hideNameWithLogo,
-    assets: raw.assets ?? base.assets,
-    loginTagline: raw.loginTagline ?? base.loginTagline,
-    metaDescription: raw.metaDescription ?? base.metaDescription,
-    footerText: raw.footerText ?? base.footerText,
-    links: raw.links ?? base.links,
-    email: raw.email ?? base.email,
-  };
+  return mergeBrandingInput({ ...base, assets: raw.assets ?? base.assets }, raw);
 }
 
 function toSavePayload(state: {

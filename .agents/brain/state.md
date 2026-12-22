@@ -2,7 +2,7 @@
 
 ## FEAT-82 · Issue #593 · Account details
 
-Approved scope for #594 covers profile edits, verified sign-in address changes, organization renaming and audit in apps/api, forms, session data and mail previews in apps/web, delivery in apps/docker-executor, shared DTOs, branding and mail IPC in packages/contracts, persistence and revocation in packages/database, associated tests, DESIGN.md, OpenAPI and user guides. Preserve impersonation isolation and existing credential recovery boundaries.
+Approved scope for #594 covers profile edits, verified sign-in address changes, organization renaming and audit in apps/api, forms, session data and mail previews in apps/web, delivery in apps/docker-executor, shared DTOs, branding and mail IPC in packages/contracts and packages/executor-contracts, persistence and revocation in packages/database, associated tests, DESIGN.md, OpenAPI and user guides. Preserve impersonation isolation and existing credential recovery boundaries.
 
 ## FEAT-81 · Issue #591 · Admin impersonation
 

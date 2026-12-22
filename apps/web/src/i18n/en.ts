@@ -1634,6 +1634,9 @@ export const en: Messages = {
       templateKinds: {
         password_reset: "Password reset",
         notification: "Alert notifications",
+        email_confirmation: "Sign-in email change confirmation",
+        email_approval: "Administrator approval request",
+        email_changed: "Sign-in email changed",
         test: "Test email",
       },
       resetTemplateDefaults: "Reset to defaults",

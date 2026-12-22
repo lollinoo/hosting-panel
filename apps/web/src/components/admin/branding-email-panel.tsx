@@ -14,12 +14,13 @@ import {
   BRANDING_EMAIL_OUTRO_MAX,
   BRANDING_EMAIL_SUBJECT_MAX,
   BRANDING_FROM_NAME_MAX,
-  BRANDING_NOTIFICATION_PLACEHOLDERS,
-  BRANDING_PASSWORD_RESET_PLACEHOLDERS,
   BRANDING_SUBJECT_PREFIX_MAX,
+  BRANDING_TEMPLATE_KEYS,
   DEFAULT_BRANDING_EMAIL_CONFIG,
   DEFAULT_EMAIL_COPY,
+  accountEmailPreviewLink,
   brandingAssetUrl,
+  brandingTemplatePlaceholders,
   findBrandingPlaceholderIssues,
   renderBrandedEmail,
   resolveEmailLogoSlot,
@@ -30,6 +31,7 @@ import {
   type BrandingEmailKind,
   type BrandingLinks,
   type BrandingLocale,
+  type BrandingNotificationTemplate,
   type LocalizedBrandingText,
   type MailTestResult,
   type NotificationEvent,
@@ -78,7 +80,7 @@ const SAMPLE_EVENTS: readonly NotificationEvent[] = [
   },
 ];
 
-type EditableTemplateKind = "password_reset" | "notification";
+type EditableTemplateKind = keyof typeof BRANDING_TEMPLATE_KEYS;
 
 function isPlaceholderConfigured(placeholder: string, links: BrandingLinks): boolean {
   if (placeholder === "panel_name" || placeholder === "expiry_minutes") return true;
@@ -152,11 +154,11 @@ export function BrandingEmailPanel({
       email,
       logoSrc: previewLogoUrl,
     };
-    if (previewKind === "password_reset") {
+    if (previewKind !== "notification" && previewKind !== "test") {
       return renderBrandedEmail(context, {
-        kind: "password_reset",
+        kind: previewKind,
         locale: previewLocale,
-        link: "https://panel.example.test/reset-password#sample-token",
+        link: accountEmailPreviewLink(previewKind),
       });
     }
     if (previewKind === "notification") {
@@ -188,59 +190,34 @@ export function BrandingEmailPanel({
     });
   };
 
-  const updatePasswordResetField = (field: "subject" | "intro" | "ctaLabel" | "outro", value: string) => {
-    updateEmail({
-      templates: {
-        ...email.templates,
-        passwordReset: {
-          ...email.templates.passwordReset,
-          [field]: { ...email.templates.passwordReset[field], [editLocale]: value.trim() === "" ? null : value },
-        },
-      },
-    });
-  };
+  const templateKey = BRANDING_TEMPLATE_KEYS[templateKind];
+  const template: BrandingNotificationTemplate & { subject?: LocalizedBrandingText } = email.templates[templateKey];
 
-  const updateNotificationField = (field: "intro" | "ctaLabel" | "outro", value: string) => {
+  function updateTemplateField(field: keyof typeof template, value: string) {
     updateEmail({
       templates: {
         ...email.templates,
-        notification: {
-          ...email.templates.notification,
-          [field]: { ...email.templates.notification[field], [editLocale]: value.trim() === "" ? null : value },
+        [templateKey]: {
+          ...template,
+          [field]: { ...template[field], [editLocale]: value.trim() === "" ? null : value },
         },
       },
     });
-  };
+  }
 
   function insertPlaceholder(token: string) {
+    const current = template[activeField]?.[editLocale];
     const snippet = `{{${token}}}`;
-    if (templateKind === "password_reset") {
-      const target = activeField;
-      const current = email.templates.passwordReset[target][editLocale] ?? "";
-      updatePasswordResetField(target, current ? `${current} ${snippet}` : snippet);
-    } else {
-      const target = activeField === "subject" ? "intro" : activeField;
-      const current = email.templates.notification[target][editLocale] ?? "";
-      updateNotificationField(target, current ? `${current} ${snippet}` : snippet);
-    }
+    updateTemplateField(activeField, current ? `${current} ${snippet}` : snippet);
   }
 
   function resetCurrentTemplate() {
-    if (templateKind === "password_reset") {
-      updateEmail({
-        templates: {
-          ...email.templates,
-          passwordReset: DEFAULT_BRANDING_EMAIL_CONFIG.templates.passwordReset,
-        },
-      });
-    } else {
-      updateEmail({
-        templates: {
-          ...email.templates,
-          notification: DEFAULT_BRANDING_EMAIL_CONFIG.templates.notification,
-        },
-      });
-    }
+    updateEmail({
+      templates: {
+        ...email.templates,
+        [templateKey]: DEFAULT_BRANDING_EMAIL_CONFIG.templates[templateKey],
+      },
+    });
   }
 
   async function sendTestEmail() {
@@ -276,8 +253,7 @@ export function BrandingEmailPanel({
     }
   }
 
-  const placeholders =
-    templateKind === "password_reset" ? BRANDING_PASSWORD_RESET_PLACEHOLDERS : BRANDING_NOTIFICATION_PLACEHOLDERS;
+  const placeholders = brandingTemplatePlaceholders(templateKey);
   const defaultCopy = DEFAULT_EMAIL_COPY[editLocale];
 
   return (
@@ -432,11 +408,15 @@ export function BrandingEmailPanel({
                 onChange={(e) => {
                   const next = e.target.value as EditableTemplateKind;
                   setTemplateKind(next);
+                  setActiveField("intro");
                   setPreviewKind(next);
                 }}
               >
-                <option value="password_reset">{t.templateKinds.password_reset}</option>
-                <option value="notification">{t.templateKinds.notification}</option>
+                {BRANDING_EMAIL_KINDS.filter((kind) => kind !== "test").map((kind) => (
+                  <option key={kind} value={kind}>
+                    {t.templateKinds[kind]}
+                  </option>
+                ))}
               </NativeSelect>
             </div>
 
@@ -478,101 +458,63 @@ export function BrandingEmailPanel({
             </div>
           </div>
 
-          {templateKind === "password_reset" ? (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-pr-subject`}>{t.templateSubjectLabel}</Label>
-                <Input
-                  id={`${idBase}-pr-subject`}
-                  value={email.templates.passwordReset.subject[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_SUBJECT_MAX}
-                  placeholder={defaultCopy.passwordReset.subject}
-                  onFocus={() => setActiveField("subject")}
-                  onChange={(e) => updatePasswordResetField("subject", e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-pr-intro`}>{t.templateIntroLabel}</Label>
-                <Textarea
-                  id={`${idBase}-pr-intro`}
-                  rows={3}
-                  value={email.templates.passwordReset.intro[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_INTRO_MAX}
-                  placeholder={defaultCopy.passwordReset.intro}
-                  onFocus={() => setActiveField("intro")}
-                  onChange={(e) => updatePasswordResetField("intro", e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-pr-cta`}>{t.templateCtaLabel}</Label>
-                <Input
-                  id={`${idBase}-pr-cta`}
-                  value={email.templates.passwordReset.ctaLabel[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_CTA_MAX}
-                  placeholder={defaultCopy.passwordReset.ctaLabel}
-                  onFocus={() => setActiveField("ctaLabel")}
-                  onChange={(e) => updatePasswordResetField("ctaLabel", e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-pr-outro`}>{t.templateOutroLabel}</Label>
-                <Textarea
-                  id={`${idBase}-pr-outro`}
-                  rows={3}
-                  value={email.templates.passwordReset.outro[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_OUTRO_MAX}
-                  placeholder={defaultCopy.passwordReset.outro}
-                  onFocus={() => setActiveField("outro")}
-                  onChange={(e) => updatePasswordResetField("outro", e.target.value)}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
+          <div className="space-y-4">
+            {templateKey === "notification" ? (
               <p className="text-caption text-muted">
                 {format(t.notificationAutoSubjectNote, { prefix: email.subjectPrefix ?? name })}
               </p>
-
+            ) : (
               <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-nf-intro`}>{t.templateIntroLabel}</Label>
-                <Textarea
-                  id={`${idBase}-nf-intro`}
-                  rows={3}
-                  value={email.templates.notification.intro[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_INTRO_MAX}
-                  onFocus={() => setActiveField("intro")}
-                  onChange={(e) => updateNotificationField("intro", e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-nf-cta`}>{t.templateCtaLabel}</Label>
+                <Label htmlFor={`${idBase}-template-subject`}>{t.templateSubjectLabel}</Label>
                 <Input
-                  id={`${idBase}-nf-cta`}
-                  value={email.templates.notification.ctaLabel[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_CTA_MAX}
-                  placeholder={defaultCopy.notification.ctaLabel}
-                  onFocus={() => setActiveField("ctaLabel")}
-                  onChange={(e) => updateNotificationField("ctaLabel", e.target.value)}
+                  id={`${idBase}-template-subject`}
+                  value={email.templates[templateKey].subject[editLocale] ?? ""}
+                  maxLength={BRANDING_EMAIL_SUBJECT_MAX}
+                  placeholder={defaultCopy[templateKey].subject}
+                  onFocus={() => setActiveField("subject")}
+                  onChange={(e) => updateTemplateField("subject", e.target.value)}
                 />
               </div>
+            )}
 
-              <div className="space-y-1.5">
-                <Label htmlFor={`${idBase}-nf-outro`}>{t.templateOutroLabel}</Label>
-                <Textarea
-                  id={`${idBase}-nf-outro`}
-                  rows={3}
-                  value={email.templates.notification.outro[editLocale] ?? ""}
-                  maxLength={BRANDING_EMAIL_OUTRO_MAX}
-                  onFocus={() => setActiveField("outro")}
-                  onChange={(e) => updateNotificationField("outro", e.target.value)}
-                />
-              </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idBase}-template-intro`}>{t.templateIntroLabel}</Label>
+              <Textarea
+                id={`${idBase}-template-intro`}
+                rows={3}
+                value={template.intro[editLocale] ?? ""}
+                maxLength={BRANDING_EMAIL_INTRO_MAX}
+                placeholder={defaultCopy[templateKey].intro}
+                onFocus={() => setActiveField("intro")}
+                onChange={(e) => updateTemplateField("intro", e.target.value)}
+              />
             </div>
-          )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idBase}-template-cta`}>{t.templateCtaLabel}</Label>
+              <Input
+                id={`${idBase}-template-cta`}
+                value={template.ctaLabel[editLocale] ?? ""}
+                maxLength={BRANDING_EMAIL_CTA_MAX}
+                placeholder={defaultCopy[templateKey].ctaLabel}
+                onFocus={() => setActiveField("ctaLabel")}
+                onChange={(e) => updateTemplateField("ctaLabel", e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idBase}-template-outro`}>{t.templateOutroLabel}</Label>
+              <Textarea
+                id={`${idBase}-template-outro`}
+                rows={3}
+                value={template.outro[editLocale] ?? ""}
+                maxLength={BRANDING_EMAIL_OUTRO_MAX}
+                placeholder={defaultCopy[templateKey].outro}
+                onFocus={() => setActiveField("outro")}
+                onChange={(e) => updateTemplateField("outro", e.target.value)}
+              />
+            </div>
+          </div>
 
           {placeholderIssues.length > 0 ? (
             <Alert variant="destructive" role="alert">

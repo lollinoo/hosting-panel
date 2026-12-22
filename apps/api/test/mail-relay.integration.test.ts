@@ -306,6 +306,7 @@ describe("mail relay API", () => {
   });
 
   it("test email before the relay is applied is MAIL_RELAY_UNAVAILABLE, before setup not_configured", async () => {
+    expect(await app.mailRelay.panelMailReady()).toBe(false);
     const before = await call("POST", `${RELAY}/test`, { to: "admin@x.it" });
     expect(before.status).toBe(400);
     expect(before.body.error.message).toBe("not_configured");
@@ -315,8 +316,10 @@ describe("mail relay API", () => {
     const pending = await call("POST", `${RELAY}/test`, { to: "admin@x.it" });
     expect(pending.status).toBe(503);
     expect(pending.body.error.code).toBe("MAIL_RELAY_UNAVAILABLE");
+    expect(await app.mailRelay.panelMailReady()).toBe(false);
     release();
     await app.mailRelay.ensureApplied();
+    expect(await app.mailRelay.panelMailReady()).toBe(true);
 
     // The executor's own refusal, and an executor that is down, are both 503 for the admin.
     sim.sendTestMail = () => Promise.reject(coded("MAIL_RELAY_UNAVAILABLE"));
