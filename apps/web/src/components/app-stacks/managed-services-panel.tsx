@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -126,6 +127,7 @@ export function ManagedServicesPanel({
   readFailed = false,
   bindingsReadFailed = false,
 }: ManagedServicesPanelProps) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const router = useRouter();
   const t = m.apps.managedServices;
@@ -192,7 +194,7 @@ export function ManagedServicesPanel({
     };
   }, []);
 
-  const orgBase = `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-services`;
+  const orgBase = `${visitPath}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-services`;
 
   const bindingById = React.useMemo(() => {
     const map = new Map<string, WorkloadManagedServiceBindingDto>();
@@ -559,7 +561,7 @@ export function ManagedServicesPanel({
     setBusy("bind");
     try {
       const res = await fetch(
-        `/api/bff/orgs/${encodeURIComponent(orgId)}/app-stacks/${encodeURIComponent(stackId)}/managed-services`,
+        `${visitPath}/api/bff/orgs/${encodeURIComponent(orgId)}/app-stacks/${encodeURIComponent(stackId)}/managed-services`,
         {
           method: "POST",
           headers: {

@@ -7,6 +7,7 @@ import {
   eq,
   gte,
   lt,
+  or,
   sql,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -20,10 +21,11 @@ import {
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 
 // from is inclusive, to exclusive; limit and cursor are read by parsePaginationQuery.
-const AdminAuditRangeSchema = z
+const AdminAuditFiltersSchema = z
   .object({
     from: z.iso.datetime({ offset: true }).optional(),
     to: z.iso.datetime({ offset: true }).optional(),
+    impersonation: z.enum(["true", "false"]).optional(),
   })
   .refine((r) => !r.from || !r.to || Date.parse(r.from) < Date.parse(r.to), { message: "From must be before To.", path: ["from"] });
 
@@ -64,7 +66,7 @@ export class AdminAuditController {
     await this.authzService.requirePlatformPermission(auth, req, "audit.read", "audit_event");
 
     const { cursor, limit } = parsePaginationQuery(rawQuery);
-    const { from, to } = AdminAuditRangeSchema.parse({ from: rawQuery?.["from"], to: rawQuery?.["to"] });
+    const { from, to, impersonation } = AdminAuditFiltersSchema.parse(rawQuery ?? {});
     const orgId = typeof rawQuery?.["organizationId"] === "string" ? rawQuery["organizationId"].trim() : undefined;
     const action = typeof rawQuery?.["action"] === "string" ? rawQuery["action"].trim() : undefined;
 
@@ -76,6 +78,13 @@ export class AdminAuditController {
         and(
           orgId ? eq(auditEvents.organizationId, orgId) : undefined,
           action ? eq(auditEvents.action, action) : undefined,
+          impersonation === "true"
+            ? or(
+                eq(auditEvents.targetType, "impersonation"),
+                sql`${auditEvents.action} LIKE 'admin.impersonation.%'`,
+                sql`${auditEvents.details} ? 'impersonationId'`,
+              )
+            : undefined,
           from ? gte(auditEvents.timestamp, new Date(from)) : undefined,
           to ? lt(auditEvents.timestamp, new Date(to)) : undefined,
           cursor

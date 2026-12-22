@@ -38,6 +38,7 @@ import {
   recoveryFinish,
   renewOperationLease,
   repairOrphanedAppStackStatusesTransactional,
+  requestAudit,
   runWithRecoveryFinish,
   serviceInstances,
   settleOperation,
@@ -497,7 +498,8 @@ export class OutboxWorkerService {
       if (this.#stopped) {
         return;
       }
-      void this.#drainLane(lane);
+      // The lane also processes jobs unrelated to the request that woke it.
+      void requestAudit.run({}, () => this.#drainLane(lane));
     });
   }
 

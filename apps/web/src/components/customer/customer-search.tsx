@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useMemo, type ReactNode } from "react";
 import type { AppLink } from "@/components/app-stacks/app-stack-view";
 import { SearchProvider } from "@/components/layout/search";
@@ -25,8 +26,12 @@ export function CustomerSearchProvider({
   visit?: boolean;
   children: ReactNode;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
-  const items = useMemo(() => customerSearchItems(m, apps, { notifications, visit }), [m, apps, notifications, visit]);
+  const items = useMemo(() => {
+    const rows = customerSearchItems(m, apps, { notifications, visit });
+    return visitPath ? rows.filter((item) => !item.href.startsWith("/account")).map((item) => ({ ...item, href: visitPath + item.href })) : rows;
+  }, [m, apps, notifications, visit, visitPath]);
   return (
     <SearchProvider items={items} blankGroups={BLANK}>
       {children}

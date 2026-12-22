@@ -54,7 +54,7 @@ export function parseTrail(v: string | undefined): string[] {
   return parts.length < AUDIT_TRAIL_MAX && parts.every((p) => ID.test(p)) ? parts : [];
 }
 
-export type AuditFilters = { organizationId?: string; action?: string; from?: string; to?: string };
+export type AuditFilters = { organizationId?: string; action?: string; from?: string; to?: string; impersonation?: string };
 
 export function auditHref(f: AuditFilters, trail: readonly string[]): string {
   const qs = new URLSearchParams();

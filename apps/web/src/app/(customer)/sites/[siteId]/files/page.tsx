@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import { Suspense } from "react";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { FilesNotReady, FilesPanel } from "@/components/customer/files-panel";
@@ -26,7 +27,7 @@ export default async function SiteFilesPage({
       ) : (
         <Suspense>
           <FilesPanel
-            apiBase={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}`}
+            apiBase={`${visitPrefix(session.impersonation)}/api/bff/orgs/${orgId}/managed-sites/${result.data.id}`}
             orgId={orgId}
             siteId={result.data.id}
             csrfToken={session.csrfToken}

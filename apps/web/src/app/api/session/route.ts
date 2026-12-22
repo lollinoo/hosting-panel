@@ -20,7 +20,7 @@ export async function GET(req: Request) {
   const outcome = classifyUpstream(upstreamRes);
   if (outcome === "expired") {
     const res = bffJsonResponse({ authenticated: false });
-    clearSessionCookie(res);
+    if (!session.impersonation) clearSessionCookie(res);
     return res;
   }
   if (outcome !== "ok") return bffUpstreamResponse(upstreamRes);

@@ -9,7 +9,10 @@ import {
   eq,
   operations,
   outboxEvents,
+  requestAudit,
   seedPhase1Dataset,
+  setImpersonationAudit,
+  upsertEncryptedSecretTransactional,
   type DatabaseClient,
 } from "../src/index.js";
 
@@ -42,6 +45,50 @@ describe("operations request hash (HCP-SPEC-004 D9) and PEM guards (D15)", () =>
       ...extra,
     };
   };
+
+  it("isolates impersonation attribution across overlapping requests, direct writes and queued work", async () => {
+    const visit = {
+      operatorUserId: DEMO_IDS.users.infra,
+      impersonatedUserId: DEMO_IDS.users.elena,
+      organizationId: DEMO_IDS.organizations.acme,
+      impersonationId: "visit_1",
+    };
+    const actorId = visit.impersonatedUserId;
+    const event = { actorId, action: "site.test", targetType: "site" };
+    const expected = {
+      actorId: visit.operatorUserId,
+      organizationId: visit.organizationId,
+      details: { impersonatedUserId: actorId, impersonationId: visit.impersonationId },
+    };
+    expect(() => setImpersonationAudit(visit)).toThrow("Missing request audit scope");
+    const [asAdmin, asUser] = await Promise.all([
+      requestAudit.run({}, async () => {
+        setImpersonationAudit(visit);
+        const secret = await upsertEncryptedSecretTransactional(client.db, {
+          actorId, organizationId: visit.organizationId, secretKey: "TEST_KEY", masterKey: Buffer.alloc(32, 1), value: "private-value",
+        });
+        const [created] = await client.db.select().from(auditEvents).where(eq(auditEvents.targetId, secret.id));
+        expect(created).toMatchObject({ ...expected, action: "secret.create" });
+        expect(JSON.stringify(created)).not.toContain("private-value");
+        const input = tlsApply({ requestedByUserId: actorId, idempotencyKey: "impersonated" });
+        const { operation } = await enqueueOperationTransactional(client.db, input);
+        await enqueueOperationTransactional(client.db, input);
+        expect(operation.requestedByUserId).toBe(actorId);
+        const events = await client.db.select().from(auditEvents).where(eq(auditEvents.targetId, operation.id));
+        expect(events).toMatchObject([{ ...expected, action: "admin.impersonation.operation" }]);
+        expect(events[0]?.details).toMatchObject({ operationId: operation.id });
+        const system = await appendAuditEvent(client.db, { ...event, actorType: "system", actorId: null });
+        expect(system?.actorId).toBeNull();
+        expect(system?.details).toEqual({});
+        return appendAuditEvent(client.db, { ...event, details: { impersonationId: "spoofed", impersonatedUserId: "spoofed" } });
+      }),
+      requestAudit.run({}, () => appendAuditEvent(client.db, event)),
+    ]);
+    expect(asAdmin).toMatchObject(expected);
+    expect(asUser).toMatchObject({ actorId, organizationId: null });
+    expect(asUser?.details).toEqual({});
+    expect(requestAudit.getStore()).toBeUndefined();
+  });
 
   it("stores the request hash on the operation", async () => {
     const { operation } = await enqueueOperationTransactional(

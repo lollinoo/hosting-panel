@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -97,6 +98,7 @@ export function AppStackDomains({
    */
   status?: AppStackStatus;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.domains;
   const locale = useLocale();
@@ -124,7 +126,7 @@ export function AppStackDomains({
   useEffect(() => {
     if (initial) setRows(initial);
   }, [initial]);
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
+  const base = `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const following = watchCertificates && rows.some((row) =>
     !row.removing &&
     (row.status === "pending" || (row.status === "active" && (row.certificateStatus === "none" || row.certificateStatus === "requested"))),

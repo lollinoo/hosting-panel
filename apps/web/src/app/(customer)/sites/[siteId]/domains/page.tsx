@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import { LoadError } from "@/components/shared/load-error";
 import { pageTitle } from "@/lib/page-title";
 import { DomainsPanel } from "@/components/customer/domains-panel";
@@ -22,7 +23,7 @@ export default async function SiteDomainsPage({ params }: { params: Promise<{ si
   return (
     <div className="space-y-6">
       <DomainsPanel
-        basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/domains`}
+        basePath={`${visitPrefix(session.impersonation)}/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/domains`}
         csrfToken={session.csrfToken}
         initial={initial}
         // A failed certificate read, or a server without the feature, leaves the panel as it was.

@@ -31,6 +31,7 @@ import {
 import { AppTemplatesService } from "./app-templates/app-templates.service.js";
 import { ComposeImportService } from "./app-templates/compose-import.service.js";
 import { AuthzContextService } from "./auth/authz-context.service.js";
+import { ImpersonationService } from "./auth/impersonation.service.js";
 import { LoginService } from "./auth/login.service.js";
 import { OidcService } from "./auth/oidc.service.js";
 import { PasswordResetService } from "./auth/password-reset.service.js";
@@ -47,6 +48,7 @@ import { AppStacksController } from "./controllers/app-stacks.controller.js";
 import { AppStackDomainsController } from "./controllers/app-stack-domains.controller.js";
 import { AppStackLinksController } from "./controllers/app-stack-links.controller.js";
 import { AppStackTasksController } from "./controllers/app-stack-tasks.controller.js";
+import { AdminImpersonationController } from "./controllers/admin-impersonation.controller.js";
 import { AdminUsersController } from "./controllers/admin-users.controller.js";
 import { AdminAuditController } from "./controllers/admin-audit.controller.js";
 import { AdminBackupPoliciesController } from "./controllers/admin-backup-policies.controller.js";
@@ -245,6 +247,7 @@ export class AppModule {
         HostsController,
         ServiceTemplatesController,
         AdminAuditController,
+        AdminImpersonationController,
         AdminUsersController,
         AdminSitesController,
         AdminSiteTemplatesController,
@@ -444,6 +447,7 @@ export class AppModule {
         HostDrainApplier,
         OidcService,
         AuthzContextService,
+        ImpersonationService,
         LoginService,
         OutboxWorkerService,
         SiteProvisioner,

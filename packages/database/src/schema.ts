@@ -307,6 +307,18 @@ export const userSessions = pgTable(
   (t) => [index("idx_user_sessions_user_id").on(t.userId)],
 );
 
+export const customerImpersonations = pgTable("customer_impersonations", {
+  id: text("id").primaryKey(),
+  operatorId: text("operator_id").notNull().unique().references(() => users.id, { onDelete: "cascade" }),
+  operatorSessionId: text("operator_session_id").notNull().unique().references(() => userSessions.id, { onDelete: "cascade" }),
+  sessionId: text("session_id").notNull().unique().references(() => userSessions.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  membershipId: text("membership_id").notNull(),
+  reason: text("reason").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
 export const passwordResetTokens = pgTable("password_reset_tokens", {
   id: text("id").primaryKey(),
   userId: text("user_id")

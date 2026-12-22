@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -123,6 +124,7 @@ export function AppStackBackups({
   /** The nightly switch as the server read it; null (an older API, a failed read) shows no switch. */
   schedule?: AppStackBackupScheduleDto | null;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.backups;
   const locale = useLocale();
@@ -161,7 +163,7 @@ export function AppStackBackups({
   const block = appStackBackupBlock(m, backups, "stack.backup", offer);
   const restoreBlock = appStackBackupBlock(m, backups, "stack.restore", offer);
   const line = block ?? restoreBlock;
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/backups`;
+  const base = `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}/backups`;
   const source = backups.backups.find((b) => b.id === restoring);
   // A restore left the data half written: the server names the safety backup that holds them whole.
   const goBack = backups.goBackTo === null ? undefined : backups.backups.find((b) => b.id === backups.goBackTo);
@@ -200,7 +202,7 @@ export function AppStackBackups({
     if (busy) return;
     setBusy(true);
     setScheduleError(null);
-    const sent = await keyedSend(keys.current, csrfToken, "schedule", "PUT", `/api/bff/orgs/${orgId}/app-stacks/${stackId}/backup-schedule`, { enabled });
+    const sent = await keyedSend(keys.current, csrfToken, "schedule", "PUT", `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}/backup-schedule`, { enabled });
     setBusy(false);
     if (!sent.ok) {
       setScheduleError(appStackRefusalText(m, sent.code, sent.reason));

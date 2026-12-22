@@ -114,6 +114,24 @@ describe("admin audit paging and the heavy-action limit per organisation", () =>
     expect(seen.map((e) => e.id)).toEqual(expected);
   });
 
+  it("filters both refused starts and attributed actions before paging", async () => {
+    const event = { actorType: "user" as const, targetType: "site", action: "site.create" };
+    await dbClient.db.insert(auditEvents).values([
+      { ...event, id: "aud_0", action: "platform.users.manage", targetType: "impersonation" },
+      { ...event, id: "aud_1", action: "admin.impersonation.denied" },
+      { ...event, id: "aud_2" },
+      { ...event, id: "aud_3", details: { impersonationId: "visit_1", impersonatedUserId: "usr_test" } },
+      { ...event, id: "aud_4", action: "admin.support_access.open" },
+    ]);
+    const first = await audit("impersonation=true&limit=1");
+    expect(first.body.data).toMatchObject([{ id: "aud_3" }]);
+    expect(first.body.page).toEqual({ hasMore: true, nextCursor: "aud_3" });
+    expect((await audit("impersonation=true&cursor=aud_3")).body.data).toMatchObject([{ id: "aud_1" }, { id: "aud_0" }]);
+    expect((await audit("impersonation=true&action=site.create")).body.data).toMatchObject([{ id: "aud_3" }]);
+    expect((await audit("impersonation=false&action=site.create")).body.data).toHaveLength(2);
+    expect((await audit("impersonation=invalid")).status).toBe(400);
+  });
+
   it("includes the instant of from and excludes the instant of to", async () => {
     const from = "2026-11-15T10:00:00.000Z";
     const to = "2026-11-15T11:00:00.000Z";

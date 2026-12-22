@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { isTerminalOperationStatus, SUPPORTED_PHP_VERSIONS, type SiteStatus } from "@hosting-panel/contracts";
@@ -58,6 +59,7 @@ export function SiteActions({
   /** The recent activity, full width under the grid. */
   activity?: ReactNode;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.site.manage;
   const router = useRouter();
@@ -78,7 +80,7 @@ export function SiteActions({
     };
   }, []);
 
-  const base = `/api/bff/orgs/${orgId}/managed-sites/${siteId}`;
+  const base = `${visitPath}/api/bff/orgs/${orgId}/managed-sites/${siteId}`;
   const canStart = status === "stopped";
   const canStopOrRestart = status === "ready" || status === "degraded";
   // The current version stays in the list even when the template no longer offers it, so the select never shows a
@@ -113,7 +115,7 @@ export function SiteActions({
   function finish(operationId: string): Promise<Ended> {
     return new Promise((resolve) => {
       const stop = followOperation({
-        url: `/api/bff/orgs/${orgId}/operations/${operationId}`,
+        url: `${visitPath}/api/bff/orgs/${orgId}/operations/${operationId}`,
         intervalMs: 2000,
         immediate: false,
         limitMs: FOLLOW_LIMIT_MS,
@@ -165,7 +167,7 @@ export function SiteActions({
   async function confirmDelete(confirmName: string): Promise<string | null> {
     const sent = await send(`delete:${confirmName}`, "DELETE", base, { confirmName });
     if (!sent.ok) return deleteErrorMessage(m, sent.code, sent.reason);
-    router.push("/apps");
+    router.push(visitPath + "/apps");
     return null;
   }
 

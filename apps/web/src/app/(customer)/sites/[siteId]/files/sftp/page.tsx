@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import type { SiteSftpDto } from "@hosting-panel/contracts";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
 import { SftpAccess } from "@/components/customer/sftp-access";
@@ -38,7 +39,7 @@ export default async function SiteSftpPage({
     <div className="space-y-6">
       {sftpRes.ok ? (
         <SftpAccess
-          basePath={`/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/sftp`}
+          basePath={`${visitPrefix(session.impersonation)}/api/bff/orgs/${orgId}/managed-sites/${result.data.id}/sftp`}
           csrfToken={session.csrfToken}
           initial={sftpRes.data}
         />

@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -124,6 +125,7 @@ export function AppStackTasks({
    */
   canControl: boolean;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.tasks;
   const locale = useLocale();
@@ -154,7 +156,7 @@ export function AppStackTasks({
   useEffect(() => {
     for (const name of Object.keys(keys.current)) delete keys.current[name];
   }, [newestRuns]);
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/tasks`;
+  const base = `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}/tasks`;
   // The rule of the other panels: UTC and named on the server and in the browser's first render, then the reader's zone.
   // The schedule sentence and the hour choices follow it: no local hour until the zone is known.
   const mounted = useReaderZone();

@@ -4,6 +4,7 @@ import { TLS_INVENTORY_FILTERS } from "@hosting-panel/contracts";
 import { getServerSession } from "./server-session";
 import { fetchUpstream } from "./upstream";
 import { FIREWALL_BFF_TIMEOUT_MS } from "./admin-firewall";
+import type { AuditFilters } from "./admin-address";
 import { isValidPathSegment } from "./bff-guard";
 import type {
   HostDto,
@@ -116,6 +117,7 @@ export async function serverGet<T>(
       : { accessToken: session.accessToken };
   const res = await fetchUpstream<{ data: T; page?: { nextCursor: string | null; hasMore: boolean } }>(path, upstreamOpts);
   const outcome = classifyUpstream(res);
+  if (outcome === "expired" && session.impersonation) redirect("/admin/users");
   if (outcome === "expired") redirect("/api/session/expired");
   if (outcome === "ok" && res.data?.data !== undefined)
     return { ok: true, data: res.data.data, ...(res.data.page ? { page: res.data.page } : {}) };
@@ -228,7 +230,7 @@ export async function fetchServerTemplates(): Promise<ServiceTemplateDto[]> {
   return orEmpty(await serverGet<ServiceTemplateDto[]>("v1/service-templates"));
 }
 
-export type AuditQuery = { organizationId?: string; action?: string; from?: string; to?: string; cursor?: string };
+export type AuditQuery = AuditFilters & { cursor?: string };
 
 /** One page of 50 audit events; the envelope's page carries the next cursor. */
 export async function fetchServerAudit(query: AuditQuery = {}): Promise<ServerResult<AuditEventDto[]>> {

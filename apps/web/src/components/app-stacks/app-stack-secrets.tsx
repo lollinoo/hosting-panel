@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -46,6 +47,7 @@ export function AppStackSecrets({
   /** The application is a database that was never installed: its first install takes the value, so the dialog can suggest one (#68). */
   suggest?: boolean;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.secrets;
   const locale = useLocale();
@@ -80,7 +82,7 @@ export function AppStackSecrets({
     setBusy(true);
     setFieldError(null);
     setError(null);
-    const sent = await keyedSend(keys.current, csrfToken, `secret:${row.key}`, "POST", `/api/bff/orgs/${orgId}/app-stacks/${stackId}/secrets`, {
+    const sent = await keyedSend(keys.current, csrfToken, `secret:${row.key}`, "POST", `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}/secrets`, {
       parameterKey: row.key,
       value,
     });

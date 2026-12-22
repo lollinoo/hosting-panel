@@ -1,7 +1,8 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { useRouter } from "next/navigation";
 import {
   AppStackLinksDtoSchema,
@@ -105,6 +106,7 @@ export function AppStackLinks({
   /** The caller holds `app.update` on this application (`can.update` of its detail): without it the list is read and nothing is connected or disconnected. */
   canUpdate: boolean;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.links;
   const router = useRouter();
@@ -118,7 +120,7 @@ export function AppStackLinks({
   useEffect(() => {
     if (initial) setData(initial);
   }, [initial]);
-  const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/links`;
+  const base = `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}/links`;
 
   if (initial === null || data === null) return <p className="px-5 py-4 text-body text-muted">{m.apps.detail.sectionError}</p>;
 

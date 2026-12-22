@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useCallback, useRef, useState } from "react";
 import type {
   SiteDatabaseCreatedDto,
@@ -102,10 +103,11 @@ export interface SiteDatabasesProps {
 }
 
 export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrfToken }: SiteDatabasesProps) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const locale = useLocale();
   const resolvedBasePath =
-    basePath ?? `/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
+    basePath ?? `${visitPath}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}`;
 
   const [state, setState] = useState<SiteDatabasesDto>(initial);
   const [modal, setModal] = useState<ModalState | null>(null);

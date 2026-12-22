@@ -1,7 +1,8 @@
-import { and, auditEvents, createDatabaseClient, eq, sql, type DatabaseClient } from "@hosting-panel/database";
+import { and, auditEvents, createDatabaseClient, DEMO_INFRA_TOTP_SECRET, eq, sql, type DatabaseClient } from "@hosting-panel/database";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
+import { totpCodeAt } from "../src/auth/totp.js";
 
 describe("the rows of refused requests are bounded per actor", () => {
   let dbClient: DatabaseClient;
@@ -46,6 +47,49 @@ describe("the rows of refused requests are bounded per actor", () => {
         .from(auditEvents)
         .where(and(eq(auditEvents.actorId, userId), sql`${auditEvents.details}->>'outcome' = 'denied'`))
     ).length;
+
+  it("counts early impersonation denials against the operator and omits the raw URL", async () => {
+    const operator = "usr_infra";
+    const admin = await app.oidc.issueToken({ subject: operator, email: "admin@example.test", displayName: "Admin" });
+    const start = await fetch(`${app.baseUrl!}/v1/admin/impersonation`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${admin.accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userId: "usr_elena", organizationId: "org_acme", reason: "setup",
+        code: totpCodeAt(DEMO_INFRA_TOTP_SECRET, Math.floor(Date.now() / 30_000)),
+      }),
+    });
+    expect(start.status).toBe(201);
+    const { data } = await start.json() as { data: { accessToken: string } };
+    const headers = { Authorization: `Bearer ${data.accessToken}`, "Content-Type": "application/json" };
+    const denied = () => fetch(`${app.baseUrl!}/v1/organizations/org_other/secrets?test=sensitive`, { headers });
+    const limit = vi.spyOn(app.authz, "isDeniedRowAllowed").mockResolvedValueOnce(false);
+    try {
+      expect((await denied()).status).toBe(404);
+      expect(limit).toHaveBeenCalledWith(operator);
+      expect(await deniedRows(operator)).toBe(0);
+      expect((await denied()).status).toBe(404);
+      const rows = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "admin.impersonation.read"));
+      expect(rows).toMatchObject([{
+        actorId: operator, organizationId: "org_acme",
+        details: { outcome: "denied", impersonatedUserId: "usr_elena", route: "/v1/organizations/:orgId/secrets" },
+      }]);
+      expect(JSON.stringify(rows)).not.toMatch(/sensitive|org_other/);
+    } finally {
+      limit.mockRestore();
+    }
+    const url = `${app.baseUrl!}/v1/organizations/org_acme/secrets?test=sensitive`;
+    expect((await fetch(url, { headers })).status).toBe(200);
+    expect((await fetch(url, { headers, method: "POST", body: JSON.stringify({ value: "private-value" }) })).status).toBe(400);
+    const all = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.actorId, operator));
+    expect(all).toContainEqual(expect.objectContaining({
+      action: "admin.impersonation.read", details: expect.objectContaining({ statusCode: 200, outcome: "succeeded" }),
+    }));
+    expect(all).toContainEqual(expect.objectContaining({
+      action: "admin.impersonation.request", details: expect.objectContaining({ statusCode: 400, outcome: "failed" }),
+    }));
+    expect(JSON.stringify(all)).not.toMatch(/sensitive|private-value/);
+  });
 
   it("200 refused requests of one user inside one minute add 120 rows; the next minute and another user still get theirs", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance"], now: Date.now() });

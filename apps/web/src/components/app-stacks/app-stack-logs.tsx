@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useRef, useState } from "react";
 import type { AppStackComponentLogsDto } from "@hosting-panel/contracts";
 import { zoneName } from "@/components/shared/local-time";
@@ -29,6 +30,7 @@ export function AppStackLogs({
   componentKeys: string[];
   basePath?: string;
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.logs;
   const locale = useLocale();
@@ -48,7 +50,7 @@ export function AppStackLogs({
     setLoading(true);
     setError(null);
     try {
-      const base = basePath ?? `/api/bff/orgs/${orgId}/app-stacks/${stackId}`;
+      const base = basePath ?? `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}`;
       const res = await fetch(`${base}/components/${encodeURIComponent(key)}/logs?tail=${APP_STACK_LOG_TAIL}`, { cache: "no-store" });
       const body = await res.json().catch(() => null);
       const current = selected.current === key;

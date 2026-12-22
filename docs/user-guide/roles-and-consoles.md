@@ -36,9 +36,24 @@ Used by **Tenant** owners (`customer_owner`) and collaborators (`customer_collab
 
 ---
 
+## Enter as customer
+
+A server administrator (`infrastructure_admin`) can open the Customer Console as one active user of one organization, even before the customer signs in or creates a site. Administrators, disabled accounts and locked accounts are ineligible.
+
+1. Go to **Admin → Users**, open **⋮** for the user and choose **Enter as customer**.
+2. Select the organization and reason. Keep credentials and sensitive data out of the optional audit note.
+3. Enter a fresh six-digit code from **your administrator authenticator**. If you just signed in, wait for the next code.
+4. Check the user and organization in the banner of the new tab. Your Admin tab stays open. Use **End access** in the banner, or **Revoke access** in **Users** if you closed the tab.
+
+Only one visit per administrator can be active. It expires after at most 60 minutes and cannot be extended. Signing out of the initiating session or losing the required permissions ends access. Closing the tab alone leaves the visit active.
+
+Hosting actions are real, including installations, restores and deletions. The selected user's current permissions, quotas, suspension rules and usual confirmations apply. Personal settings, notification preferences, passwords and two-factor authentication are unavailable. The customer's login and sessions are unchanged. The panel sends no email about impersonation. Normal operational notifications still apply.
+
+In **Activity log**, select **Customer impersonation** to review attempts, start and end events, sensitive reads and actions. Entries identify the administrator and customer.
+
 ## Support Visits (Admin Viewing a Tenant)
 
-A **Platform Operator** can open a time-bounded **Support Visit** into a **Tenant**'s view from **Users** (`/admin/users`) or the account switcher to assist customers without sharing passwords.
+For site support, a **Platform Operator** can start a separate time-limited **Support Visit** from a site's menu in **Admin → Applications**. This grants access to site tools without assuming a specific user's identity.
 
 - A persistent banner marks the session as a support visit and offers **Back to Administration**.
 - Every action performed during a support visit is recorded in the **Activity log** (`/admin/audit`) with both the operator identity and the target **Tenant**.

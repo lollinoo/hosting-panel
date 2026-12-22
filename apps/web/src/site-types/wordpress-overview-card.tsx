@@ -1,5 +1,5 @@
 import type { SiteWordpressDto } from "@hosting-panel/contracts";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { format, type Locale, type Messages } from "@/i18n";
 import { LocalTime } from "@/components/shared/local-time";
 import { serverGet } from "@/lib/server-api";

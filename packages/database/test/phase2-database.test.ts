@@ -110,6 +110,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0054_site_warm_failover.sql",
       "0055_external_managed_services_and_active_active.sql",
       "0056_panel_branding_enrichment.sql",
+      "0057_customer_impersonations.sql",
     ]);
     await seedPhase1Dataset(client.db);
   });
@@ -177,6 +178,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0054_site_warm_failover.sql",
       "0055_external_managed_services_and_active_active.sql",
       "0056_panel_branding_enrichment.sql",
+      "0057_customer_impersonations.sql",
     ]);
 
     const firstTimestamps = firstRows.map((r) => r.appliedAt.getTime());
@@ -240,6 +242,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0054_site_warm_failover.sql",
       "0055_external_managed_services_and_active_active.sql",
       "0056_panel_branding_enrichment.sql",
+      "0057_customer_impersonations.sql",
     ]);
 
     const secondRows = await client.db.select().from(schemaMigrations);

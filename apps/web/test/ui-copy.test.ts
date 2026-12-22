@@ -52,8 +52,11 @@ const copy = () =>
 
 describe("ui copy", () => {
   it("no persona or dev-login remnants", () => {
+    const legacy = /(?<!im)persona|dev\/auth|fetchServerPersonas/i;
+    expect("selectedPersona").toMatch(legacy);
+    expect("ImpersonationBanner").not.toMatch(legacy);
     for (const text of sources()) {
-      expect(text).not.toMatch(/persona|dev\/auth|fetchServerPersonas/i);
+      expect(text).not.toMatch(legacy);
     }
   });
 

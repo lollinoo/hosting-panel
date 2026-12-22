@@ -206,12 +206,13 @@ describe("(e) SiteLogs", () => {
   };
   const answer = (status: number, body: unknown) => fetchSpy.mockResolvedValue({ ok: status < 400, status, json: async () => body });
 
-  it("the customer page sends the same request as before", async () => {
-    customer.getCustomerContext.mockResolvedValue({ orgId: "org-1" });
+  it.each(["", "/as/imp_1"])("the customer log request stays in its session %s", async (prefix) => {
+    const session = prefix ? { impersonation: { id: "imp_1" } } : {};
+    customer.getCustomerContext.mockResolvedValue({ orgId: "org-1", session });
     customer.getSite.mockResolvedValue({ ok: true, data: { id: "s1" } });
     answer(200, { data: [{ at: null, stream: "stdout", text: "GET /" }] });
     const html = await run((await SiteLogsPage({ params: Promise.resolve({ siteId: "s1" }) }))!);
-    expect(fetchSpy).toHaveBeenCalledWith("/api/bff/orgs/org-1/managed-sites/s1/logs?tail=200", { cache: "no-store" });
+    expect(fetchSpy).toHaveBeenCalledWith(`${prefix}/api/bff/orgs/org-1/managed-sites/s1/logs?tail=200`, { cache: "no-store" });
     expect(html).toContain(en.site.logs.visits);
     expect(html).toContain("GET /");
   });
@@ -418,6 +419,21 @@ describe("(h) Audit page", () => {
   const row = { id: "aud_9", timestamp: "2026-01-01T00:00:00.000Z", actorType: "user", actorId: "u1", action: "site.create", organizationId: null, targetType: "site", targetId: "s1", details: {} };
   const page = (hasMore: boolean, nextCursor: string | null = hasMore ? "aud_next" : null) =>
     fetchServerAudit.mockResolvedValue({ ok: true, data: [row], page: { nextCursor, hasMore } });
+
+  it("keeps the customer impersonation filter on both pages and shows both actors", async () => {
+    fetchServerAudit.mockResolvedValue({
+      ok: true,
+      data: [{ ...row, details: { impersonatedUserId: "usr_customer", impersonationId: "visit_1" } }],
+      page: { nextCursor: "aud_next", hasMore: true },
+    });
+    const html = decode(render(await AdminAuditPage(sp({ impersonation: "true", trail: "aud_prev" }))));
+    expect(fetchServerAudit).toHaveBeenCalledWith({ impersonation: "true", cursor: "aud_prev" });
+    expect(html).toContain('for="audit-impersonation"');
+    expect(html).toMatch(/<option value="true" selected="">Customer impersonation<\/option>/);
+    expect(html).toContain('href="/admin/audit?impersonation=true"');
+    expect(html).toContain('href="/admin/audit?impersonation=true&trail=aud_prev%2Caud_next"');
+    expect(html).toMatch(/Administrator<.*>u1<.*>As customer<.*>usr_customer</);
+  });
 
   it("asks for the page after the last cursor of the trail, with the filters", async () => {
     page(true);

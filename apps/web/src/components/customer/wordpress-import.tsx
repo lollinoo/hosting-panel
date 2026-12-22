@@ -2,7 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { CheckCircle2, XCircle } from "lucide-react";
 import {
   SiteWordpressImportDtoSchema,

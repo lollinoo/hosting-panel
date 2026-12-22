@@ -6,6 +6,7 @@ import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useMessages } from "@/i18n/provider";
 import { auditHref, isoToLocalInput, type AuditFilters as Filters } from "@/lib/admin-address";
 
@@ -37,6 +38,7 @@ export function AuditFilters({ initial }: { initial: Filters }) {
   const router = useRouter();
   const [org, setOrg] = React.useState(initial.organizationId ?? "");
   const [action, setAction] = React.useState(initial.action ?? "");
+  const [impersonation, setImpersonation] = React.useState(initial.impersonation === "true" ? "true" : "");
   // The browser's zone is only known on the client: the server renders the fields empty.
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");
@@ -47,7 +49,7 @@ export function AuditFilters({ initial }: { initial: Filters }) {
 
   const apply = (e: React.FormEvent) => {
     e.preventDefault();
-    router.push(auditHref({ organizationId: org.trim(), action: action.trim(), from: toIso(from), to: toIso(to) }, []));
+    router.push(auditHref({ organizationId: org.trim(), action: action.trim(), from: toIso(from), to: toIso(to), impersonation }, []));
   };
 
   return (
@@ -57,6 +59,12 @@ export function AuditFilters({ initial }: { initial: Filters }) {
       </Field>
       <Field id="audit-action" label={t.actionLabel} className="w-full min-w-48 sm:w-auto sm:flex-1">
         <Input id="audit-action" placeholder={t.filterAction} value={action} onChange={(e) => setAction(e.target.value)} />
+      </Field>
+      <Field id="audit-impersonation" label={t.activityLabel} className="w-full sm:w-auto">
+        <NativeSelect id="audit-impersonation" value={impersonation} onChange={(e) => setImpersonation(e.target.value)}>
+          <option value="">{t.allActivity}</option>
+          <option value="true">{t.impersonation}</option>
+        </NativeSelect>
       </Field>
       <Field id="audit-from" label={t.from} className="w-full sm:w-auto">
         <Input id="audit-from" type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />

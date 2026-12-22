@@ -202,6 +202,7 @@ describe("every administrator route refuses a customer before it does anything",
     await app.outboxWorker.processPendingOnce();
     const [host] = await dbClient.db.select().from(hosts).limit(1);
     params = {
+      id: `imp_${randomUUID().replace(/-/g, "")}`,
       orgId,
       // DELETE /v1/admin/customer-account/:organizationId (#14): refused before it reads the id, so the real one is safe.
       organizationId: orgId,
@@ -261,6 +262,9 @@ describe("every administrator route refuses a customer before it does anything",
       expect(guarded()).toContainEqual({ method: "POST", path });
     }
     for (const [method, path] of [
+      ["GET", "/v1/admin/impersonation"],
+      ["POST", "/v1/admin/impersonation"],
+      ["DELETE", "/v1/admin/impersonation/:id"],
       ["GET", "/v1/admin/tls-certificates"],
       ["GET", "/v1/admin/tls-certificates/alerts"],
       ["DELETE", "/v1/admin/tls-certificates/:certificateId"],

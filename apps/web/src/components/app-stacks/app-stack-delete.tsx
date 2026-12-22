@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AppStackAllowedAction, AppStackStatus } from "@hosting-panel/contracts";
@@ -38,6 +39,7 @@ export function AppStackDelete({
   /** The detail's `allowedActions`: the button follows them, not the status. */
   actions?: readonly AppStackAllowedAction[];
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const t = m.apps.delete;
   const router = useRouter();
@@ -61,12 +63,12 @@ export function AppStackDelete({
     if (!canConfirmDelete(typed, stackName, busy)) return;
     setBusy(true);
     setError(null);
-    const sent = await keyedSend(keys.current, csrfToken, "delete", "DELETE", `/api/bff/orgs/${orgId}/app-stacks/${stackId}`, {
+    const sent = await keyedSend(keys.current, csrfToken, "delete", "DELETE", `${visitPath}/api/bff/orgs/${orgId}/app-stacks/${stackId}`, {
       confirmName: typed,
       destroyData,
     });
     if (sent.ok) {
-      router.push("/apps");
+      router.push(visitPath + "/apps");
       router.refresh();
       return;
     }

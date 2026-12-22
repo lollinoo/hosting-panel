@@ -1,6 +1,7 @@
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { createHash } from "node:crypto";
-import type { SessionData } from "./session";
+import { sessionBindingId, type SessionData } from "./session";
+export { sessionBindingId } from "./session";
 
 export const PMA_COOKIE_NAME = "hp_pma";
 export const PMA_COOKIE_MAX_AGE_S = 4 * 60 * 60;
@@ -48,6 +49,7 @@ export interface PmaCookiePayload {
   username: string;
   password: string;
   sid: string;
+  visit?: { id: string; accessToken: string };
 }
 
 export interface PmaPageTexts {
@@ -130,8 +132,9 @@ export function pmaPrefix(siteId: string): string {
   return `/phpmyadmin/${siteId}/`;
 }
 
-export function sessionBindingId(session: SessionData): string {
-  return createHash("sha256").update(session.csrfToken).digest("hex").slice(0, 32);
+// The upstream accepts a single path segment. Keep all its cookies separate per visit and site.
+export function pmaSiteKey(siteId: string, visitId?: string): string {
+  return visitId ? `${visitId}_${createHash("sha256").update(siteId).digest("hex")}` : siteId;
 }
 
 export async function sealPmaCookie(
@@ -146,6 +149,7 @@ export async function sealPmaCookie(
     username: p.username,
     password: p.password,
     sid: p.sid,
+    visit: p.visit,
   })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setAudience(PMA_JWT_AUDIENCE)
@@ -182,12 +186,15 @@ export async function openPmaCookie(
       return null;
     }
 
+    const visit = payload.visit as PmaCookiePayload["visit"];
+    if (visit !== undefined && (!visit || !/^imp_[0-9a-f]{32}$/.test(visit.id) || !visit.accessToken)) return null;
     return {
       siteId: payload.siteId,
       orgId: payload.orgId,
       username: payload.username,
       password: payload.password,
       sid: payload.sid,
+      ...(visit && { visit }),
     };
   } catch {
     return null;
@@ -207,9 +214,8 @@ function renderPanelHtmlPage(
   title: string,
   body: string,
   backLabel: string,
-  siteId: string,
+  href: string,
 ): string {
-  const href = `/sites/${encodeURIComponent(siteId)}/database`;
   return [
     "<!doctype html>",
     `<html lang="${locale}">`,
@@ -695,13 +701,13 @@ export function createPhpMyAdminForwarder(
   const getDownTexts = (locale: "it" | "en"): PmaPageTexts =>
     deps.texts ? deps.texts(locale) : DEFAULT_DOWN_TEXTS[locale];
 
-  const renderDownPage = (req: Request, session: SessionData | null, siteId: string): Response => {
+  const renderDownPage = (req: Request, session: SessionData | null, backHref: string): Response => {
     const locale = deps.locale(req, session);
     const t = getDownTexts(locale);
     return htmlResponse(
       503,
       req.method.toUpperCase(),
-      renderPanelHtmlPage(locale, t.downTitle, t.downBody, t.backToDatabases, siteId),
+      renderPanelHtmlPage(locale, t.downTitle, t.downBody, t.backToDatabases, backHref),
     );
   };
 
@@ -711,7 +717,7 @@ export function createPhpMyAdminForwarder(
     texts: Record<"it" | "en", { title: string; body: string }>,
     req: Request,
     session: SessionData | null,
-    siteId: string,
+    backHref: string,
   ): Response => {
     if (!isPageLoad(req)) {
       return noStoreResponse(status);
@@ -722,7 +728,7 @@ export function createPhpMyAdminForwarder(
     return htmlResponse(
       status,
       req.method.toUpperCase(),
-      renderPanelHtmlPage(locale, copy.title, copy.body, t.backToDatabases, siteId),
+      renderPanelHtmlPage(locale, copy.title, copy.body, t.backToDatabases, backHref),
     );
   };
 
@@ -806,7 +812,7 @@ export function createPhpMyAdminForwarder(
       headers["Set-Cookie"] = clearPmaCookieHeader(siteId, deps.secureCookies);
     }
     if (isPageLoad(req)) {
-      headers["Location"] = `/sites/${encodeURIComponent(siteId)}/database`;
+      headers["Location"] = /^imp_[0-9a-f]{32}_/.test(siteId) ? "/admin/users" : `/sites/${encodeURIComponent(siteId)}/database`;
       return noStoreResponse(303, headers);
     }
     return noStoreResponse(401, headers);
@@ -874,7 +880,8 @@ export function createPhpMyAdminForwarder(
       return refusePmaCookie(req, siteId, true);
     }
 
-    if (pmaPayload.siteId !== siteId) {
+    const { visit } = pmaPayload;
+    if (!SITE_ID_RE.test(pmaPayload.siteId) || pmaSiteKey(pmaPayload.siteId, visit?.id) !== siteId) {
       return noStoreResponse(404);
     }
 
@@ -888,17 +895,19 @@ export function createPhpMyAdminForwarder(
     }
 
     // 7. Verify site access right against the API (cached 30 s per session+site on 204 only)
-    const tokenHash = createHash("sha256").update(session.accessToken).digest("hex");
+    const backHref = `${visit ? "/as/" + visit.id : ""}/sites/${encodeURIComponent(pmaPayload.siteId)}/database`;
+    const accessToken = visit?.accessToken ?? session.accessToken;
+    const tokenHash = createHash("sha256").update(accessToken).digest("hex");
     const cacheKey = `${tokenHash}:${expectedSid}:${pmaPayload.orgId}:${siteId}`;
     const nowMs = nowFn();
     const cachedUntil = rightsCache.get(cacheKey);
-    const hasCachedAccess = cachedUntil !== undefined && nowMs < cachedUntil;
+    const hasCachedAccess = !visit && cachedUntil !== undefined && nowMs < cachedUntil;
 
     if (!hasCachedAccess) {
       if (cachedUntil !== undefined) {
         rightsCache.delete(cacheKey);
       }
-      const apiUrl = `${apiBase}/v1/organizations/${encodeURIComponent(pmaPayload.orgId)}/managed-sites/${encodeURIComponent(siteId)}/databases/phpmyadmin`;
+      const apiUrl = `${apiBase}/v1/organizations/${encodeURIComponent(pmaPayload.orgId)}/managed-sites/${encodeURIComponent(pmaPayload.siteId)}/databases/phpmyadmin`;
       const apiController = new AbortController();
       const apiTimer = setTimeout(() => apiController.abort(new Error("API check timeout")), API_RIGHTS_TIMEOUT_MS);
       const apiSignal = req.signal
@@ -910,7 +919,7 @@ export function createPhpMyAdminForwarder(
         apiRes = await fetchFn(apiUrl, {
           method: "GET",
           headers: {
-            Authorization: `Bearer ${session.accessToken}`,
+            Authorization: `Bearer ${accessToken}`,
             Accept: "application/json",
           },
           cache: "no-store",
@@ -918,32 +927,32 @@ export function createPhpMyAdminForwarder(
           signal: apiSignal,
         });
       } catch {
-        return renderDownPage(req, session, siteId);
+        return renderDownPage(req, session, backHref);
       } finally {
         clearTimeout(apiTimer);
       }
 
       if (apiRes.status === 204) {
-        if (rightsCache.size >= RIGHTS_CACHE_MAX_ENTRIES) {
+        if (!visit && rightsCache.size >= RIGHTS_CACHE_MAX_ENTRIES) {
           const oldestKey = rightsCache.keys().next().value;
           if (oldestKey !== undefined) {
             rightsCache.delete(oldestKey);
           }
         }
-        rightsCache.set(cacheKey, nowFn() + RIGHTS_CACHE_TTL_MS);
+        if (!visit) rightsCache.set(cacheKey, nowFn() + RIGHTS_CACHE_TTL_MS);
       } else if (apiRes.status === 401) {
-        return refuseSession(req);
+        return visit ? refusePmaCookie(req, siteId, true) : refuseSession(req);
       } else if (apiRes.status === 403 || apiRes.status === 404) {
-        return renderStatusPage(404, NO_ACCESS_TEXTS, req, session, siteId);
+        return renderStatusPage(404, NO_ACCESS_TEXTS, req, session, backHref);
       } else {
-        return renderDownPage(req, session, siteId);
+        return renderDownPage(req, session, backHref);
       }
     }
 
     // 8. Reserve one of the site's 2 worker slots, then forward to phpMyAdmin
-    const slot = await acquireSiteSlot(siteId, req.signal);
+    const slot = await acquireSiteSlot(pmaPayload.siteId, req.signal);
     if (slot.status === "timeout") {
-      return renderStatusPage(503, BUSY_TEXTS, req, session, siteId);
+      return renderStatusPage(503, BUSY_TEXTS, req, session, backHref);
     }
     if (slot.status === "aborted") {
       return noStoreResponse(503);
@@ -995,11 +1004,11 @@ export function createPhpMyAdminForwarder(
 
     if (headerOutcome.status === "rejected") {
       slot.release();
-      return renderDownPage(req, session, siteId);
+      return renderDownPage(req, session, backHref);
     }
     if (headerOutcome.status === "detached") {
       // Request to phpMyAdmin stays running and retains its slot until it finishes or fails.
-      return renderStatusPage(503, STILL_WORKING_TEXTS, req, session, siteId);
+      return renderStatusPage(503, STILL_WORKING_TEXTS, req, session, backHref);
     }
 
     const upstreamRes = headerOutcome.response;
@@ -1014,7 +1023,7 @@ export function createPhpMyAdminForwarder(
       return htmlResponse(
         401,
         method,
-        renderPanelHtmlPage(locale, ended.title, ended.body, t.backToDatabases, siteId),
+        renderPanelHtmlPage(locale, ended.title, ended.body, t.backToDatabases, backHref),
         { "Set-Cookie": clearPmaCookieHeader(siteId, deps.secureCookies) },
       );
     }

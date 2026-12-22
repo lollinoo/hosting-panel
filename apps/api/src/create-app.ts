@@ -19,6 +19,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  appendAuditEvent,
   builtInAppTemplateItems,
   createDatabaseClient,
   ensureBuiltInAppTemplates,
@@ -31,6 +32,7 @@ import {
   parseSecretsMasterKey,
   repairLegacyBackupCopies,
   repairOrphanedAppStackStatusesTransactional,
+  requestAudit,
   seedPhase1Dataset,
   sites,
   takeBackAppStacksOfPanelRestoreTransactional,
@@ -82,6 +84,7 @@ import { AppModule } from "./app.module.js";
 import { AppStackObserverService } from "./app-stacks/app-stack-observer.service.js";
 import { APP_STACK_TASK_SCHEDULE_INTERVAL_MS, AppStackTaskSchedulerService } from "./app-stacks/app-stack-task-scheduler.service.js";
 import { AuthzContextService } from "./auth/authz-context.service.js";
+import { ImpersonationService } from "./auth/impersonation.service.js";
 import { OidcService } from "./auth/oidc.service.js";
 import { deferMalformedBody } from "./common/deferred-body-error.js";
 import { setRawJsonBody } from "./common/raw-body.js";
@@ -792,9 +795,42 @@ export async function createControlPlaneApp(
     },
   );
 
-  fastifyInstance.addHook("onRequest", async (request, reply) => {
+  fastifyInstance.addHook("onRequest", (request, reply, done) => {
     const requestId = resolveRequestId(request);
     reply.header("X-Request-ID", requestId);
+    requestAudit.run({}, done);
+  });
+
+  // Cover sensitive reads and attempts that never reached a domain audit writer. Never copy a URL or payload.
+  fastifyInstance.addHook("onSend", async (request, reply, payload) => {
+    const scope = requestAudit.getStore();
+    const visit = scope?.impersonation;
+    if (!scope || !visit) return payload;
+    const { method } = request;
+    const route = request.routeOptions.url ?? "";
+    const { statusCode } = reply;
+    const read = method === "GET" || method === "HEAD";
+    const sensitive = /\/(files|logs|secrets|databases|managed-services|sftp|backups|tls-certificates|members|notifications|wordpress|runs)(\/|$)/.test(route);
+    try {
+      if (statusCode >= 400 || (!scope.recorded && (!read || sensitive))) {
+        const denied = statusCode === 401 || statusCode === 403 || statusCode === 404;
+        if (denied && (scope.recorded || !(await authz.isDeniedRowAllowed(visit.operatorUserId)))) return payload;
+        const outcome = denied ? "denied" : statusCode >= 400 ? "failed" : "succeeded";
+        const { siteId, stackId } = statusCode < 400 ? request.params as { siteId?: string; stackId?: string } : {};
+        await appendAuditEvent(dbClient.db, {
+          actorId: visit.operatorUserId,
+          action: read ? "admin.impersonation.read" : "admin.impersonation.request",
+          targetType: siteId ? "site" : stackId ? "app_stack" : "user",
+          targetId: siteId ?? stackId ?? visit.impersonatedUserId,
+          details: { method, route, statusCode, outcome },
+        });
+      }
+    } catch {
+      throw new ControlPlaneError("INTERNAL_ERROR", "Could not record impersonation activity.");
+    } finally {
+      delete scope.impersonation;
+    }
+    return payload;
   });
 
   // Public DTO security boundary: block accidental leakage of internal/forbidden keys
@@ -804,6 +840,7 @@ export async function createControlPlaneApp(
     if (
       routeUrl === "/v1/dev/auth/token" ||
       routeUrl === "/v1/auth/login" ||
+      (request.method === "POST" && routeUrl === "/v1/admin/impersonation") ||
       routeUrl === "/v1/me/totp/setup"
     ) {
       return payload;
@@ -862,6 +899,7 @@ export async function createControlPlaneApp(
     });
   }
 
+  const authz = nestApp.get(AuthzContextService);
   let baseUrl: string | null = null;
   let boundPort: number | null = null;
   let nodeBridgeListener: NodeBridgeListenerHandle | null = null;
@@ -917,7 +955,6 @@ export async function createControlPlaneApp(
   }
 
   const oidc = nestApp.get(OidcService);
-  const authz = nestApp.get(AuthzContextService);
   const outboxWorker = nestApp.get(OutboxWorkerService);
   const driftReconciler = nestApp.get(DriftReconcilerService);
   const domainReconciler = nestApp.get(DomainReconcilerService);
@@ -930,6 +967,7 @@ export async function createControlPlaneApp(
   const warmFailoverSyncScheduler = nestApp.get(WarmFailoverSyncSchedulerService);
   const fencingLeaseReconciler = nestApp.get(FencingLeaseReconcilerService);
   const quorumObserverLoop = nestApp.get(QuorumObserverLoopService);
+  const impersonation = nestApp.get(ImpersonationService);
   const terminal = nestApp.get(AdminTerminalService);
   const tlsPublish = nestApp.get(TlsPublishService);
   const acmeBroker = nestApp.get(AcmeBrokerService);
@@ -1044,6 +1082,7 @@ export async function createControlPlaneApp(
   }
   tlsPublish.startBackgroundLoop(tlsConvergeIntervalMs);
   notifications.startBackgroundLoop(notificationsIntervalMs);
+  impersonation.startBackgroundLoop();
   terminal.startBackgroundLoop(options?.terminalSweepIntervalMs !== undefined ? options.terminalSweepIntervalMs : TERMINAL_SWEEP_INTERVAL_MS);
 
   let isClosed = false;
@@ -1096,6 +1135,7 @@ export async function createControlPlaneApp(
       nodeTunnelHub.closeAll();
       await edgeRouteReconciler.stop();
       await edgeDnsReconciler.stop();
+      await impersonation.stop();
       await controlPlaneLeader.releaseAll();
       await terminal.stop();
       await notifications.stop();

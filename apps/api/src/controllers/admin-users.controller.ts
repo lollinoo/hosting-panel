@@ -21,6 +21,7 @@ import {
   asc,
   eq,
   hosts,
+  hostingAdminScopes,
   isNull,
   membershipRoles,
   memberships,
@@ -152,14 +153,27 @@ export class AdminUsersController {
     const rows = await this.dbClient.db.select().from(users).orderBy(asc(users.createdAt));
     // The customer a person belongs to: null for a server administrator and for a person whose customer was removed.
     const held = await this.dbClient.db
-      .select({ userId: memberships.userId, organizationId: memberships.organizationId })
+      .select({ userId: memberships.userId, organizationId: memberships.organizationId, organizationName: organizations.name, membershipStatus: memberships.status, organizationStatus: organizations.status })
       .from(memberships)
       .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
       .where(isNull(organizations.deletedAt))
       .orderBy(asc(memberships.createdAt));
     const customerOf = new Map<string, string>();
-    for (const m of held) if (!customerOf.has(m.userId)) customerOf.set(m.userId, m.organizationId);
-    return { data: rows.map((u) => toDto(u, u.platformRole === "infrastructure_admin" ? null : (customerOf.get(u.id) ?? null))) };
+    const operators = new Set((await this.dbClient.db.select({ id: hostingAdminScopes.userId }).from(hostingAdminScopes)).map((r) => r.id));
+    const choices = new Map<string, NonNullable<AdminUserDto["memberships"]>>();
+    for (const m of held) {
+      if (!customerOf.has(m.userId)) customerOf.set(m.userId, m.organizationId);
+      if (operators.has(m.userId) || m.membershipStatus !== "active" || m.organizationStatus === "archived" || m.organizationId === PLATFORM_OPS_ORG_ID) continue;
+      const list = choices.get(m.userId) ?? [];
+      list.push({ organizationId: m.organizationId, organizationName: m.organizationName });
+      choices.set(m.userId, list);
+    }
+    return {
+      data: rows.map((u) => u.platformRole === "infrastructure_admin" ? toDto(u, null) : {
+        ...toDto(u, customerOf.get(u.id) ?? null),
+        memberships: choices.get(u.id) ?? [],
+      }),
+    };
   }
 
   @Post("customer-account")

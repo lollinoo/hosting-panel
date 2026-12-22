@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";

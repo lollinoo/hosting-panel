@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { Tag } from "@/components/ui/badge";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { cn } from "@/lib/utils";

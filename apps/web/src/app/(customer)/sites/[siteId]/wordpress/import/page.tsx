@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import { isWordpressSite } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { getCustomerContext, getSite } from "@/app/(customer)/sites/data";
@@ -52,7 +53,7 @@ export default async function SiteWordpressImportPage({ params }: { params: Prom
 
   return (
     <WordpressImport
-      basePath={`/api/bff/orgs/${sitePath}/wordpress/import`}
+      basePath={`${visitPrefix(session.impersonation)}/api/bff/orgs/${sitePath}/wordpress/import`}
       initial={res.data}
       siteName={siteRes.data.name}
       csrfToken={session.csrfToken}

@@ -1,7 +1,8 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { useRouter } from "next/navigation";
 import {
   appFirstRunInBrowser,
@@ -167,7 +168,7 @@ export function AppWizard({
   orgId?: string;
   csrfToken: string;
   entry: CustomerAppTemplateDto;
-  /** Defaults to `/api/bff/orgs/${orgId}/app-stacks`. Administrators pass `/api/admin/app-stacks`. */
+  /** Defaults to `${visitPath}/api/bff/orgs/${orgId}/app-stacks`. Administrators pass `/api/admin/app-stacks`. */
   apiBase?: string;
   backHref?: string;
   appsHref?: string;
@@ -179,6 +180,7 @@ export function AppWizard({
   /** Optional active node pools for administrator placement selection. */
   nodePools?: readonly NodePoolDto[];
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const locale = useLocale();
   const router = useRouter();
@@ -284,7 +286,7 @@ export function AppWizard({
     setError(null);
     setFieldErrors({});
     setPlacementError(null);
-    const base = apiBase ?? `/api/bff/orgs/${orgId}/app-stacks`;
+    const base = apiBase ?? `${visitPath}/api/bff/orgs/${orgId}/app-stacks`;
     let id = createdStackId;
     if (id === null) {
       const body: CreateAppStackInput | AdminCreateAppStackInput = unsure ?? {
@@ -339,7 +341,7 @@ export function AppWizard({
       }
       id = created;
       setCreatedStackId(id);
-      if (body.deploy) return router.push(detailHref(id));
+      if (body.deploy) return router.push(visitPath + detailHref(id));
     }
     // A value typed again gets the checks Next gave the first one: a platform mark, and a value too short to mask.
     const refused = typedSecrets.flatMap((k): [string, string][] => {
@@ -383,7 +385,7 @@ export function AppWizard({
     }
     secretValues.current.clear();
     retyped.current.clear();
-    router.push(detailHref(id));
+    router.push(visitPath + detailHref(id));
   }
 
   const parameterField = (p: AppTemplateParameter) => {

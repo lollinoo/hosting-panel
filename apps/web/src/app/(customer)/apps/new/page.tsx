@@ -1,3 +1,4 @@
+import { visitPrefix } from "@/lib/impersonation";
 import { redirect } from "next/navigation";
 import { AppCatalog } from "@/components/app-stacks/app-catalog";
 import { appsGate } from "@/components/app-stacks/apps-unavailable";
@@ -19,7 +20,7 @@ export default async function NewAppPage() {
   const m = getMessages(await getRequestLocale());
   if (ctx.loadError || !ctx.orgId) return <PageLoadError title={m.apps.catalog.title} m={m} />;
   // A support visit offers WordPress only: the form skips the customer's own reads.
-  if (ctx.support !== null) redirect("/sites/new");
+  if (ctx.support !== null) redirect(visitPrefix(ctx.session.impersonation) + "/sites/new");
   const [types, org, catalog] = await Promise.all([
     optional(fetchServerCustomerSiteTypes(ctx.orgId)),
     optional(fetchServerOrg(ctx.orgId)),
@@ -29,7 +30,7 @@ export default async function NewAppPage() {
   const wordpress = types?.siteTypes ?? [null];
   const templates = catalog?.ok ? catalog.data.templates : [];
   const catalogFailed = catalog !== null && !catalog.ok && catalog.code !== "NOT_SUPPORTED";
-  if (templates.length === 0 && !catalogFailed && wordpress.length <= 1) redirect("/sites/new");
+  if (templates.length === 0 && !catalogFailed && wordpress.length <= 1) redirect(visitPrefix(ctx.session.impersonation) + "/sites/new");
 
   return (
     <div className="space-y-6">

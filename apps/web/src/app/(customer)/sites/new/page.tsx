@@ -9,7 +9,7 @@ export const generateMetadata = () => pageTitle((m) => m.site.create.title);
 
 export default async function NewSitePage({ searchParams }: { searchParams?: Promise<{ type?: string | string[] }> } = {}) {
   const { session, orgId, support } = await getCustomerContext();
-  if (!orgId) redirect("/apps");
+  if (!orgId) redirect(session.impersonation ? "/admin/users" : "/apps");
   // A support visit lacks the customer's own permissions: the reads would be refused and audited as denied on every load.
   const [org, types] = support
     ? [null, null]

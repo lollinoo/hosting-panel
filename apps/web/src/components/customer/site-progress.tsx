@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { isTerminalOperationStatus, type OperationDto } from "@hosting-panel/contracts";
@@ -31,6 +32,7 @@ export function SiteProgress({
   initial: Progress | null;
   steps: readonly (keyof Messages["site"]["progress"])[];
 }) {
+  const visitPath = useVisitPath();
   const m = useMessages();
   const router = useRouter();
   const [op, setOp] = useState<Progress | null>(initial);
@@ -51,7 +53,7 @@ export function SiteProgress({
     if (!opId || done) return;
     setPollNote(null);
     return followOperation({
-      url: `/api/bff/orgs/${orgId}/operations/${opId}`,
+      url: `${visitPath}/api/bff/orgs/${orgId}/operations/${opId}`,
       intervalMs: 2000,
       immediate: false,
       onOperation: (next) => {
@@ -78,7 +80,7 @@ export function SiteProgress({
     try {
       // The key is kept after a 5xx or a lost reply, so a second click replays the first instead of repeating it.
       const payload = JSON.stringify({ action: "retry" });
-      const res = await fetch(`/api/bff/orgs/${orgId}/managed-sites/${siteId}/actions`, {
+      const res = await fetch(`${visitPath}/api/bff/orgs/${orgId}/managed-sites/${siteId}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": keyFor(keys.current, "retry", payload) },
         body: payload,

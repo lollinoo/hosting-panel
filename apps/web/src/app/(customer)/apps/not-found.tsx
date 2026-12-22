@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import { ErrorState } from "@/components/ui/states";
 import { ACTION_ICON } from "@/components/ui/action-icons";
 import { Button } from "@/components/ui/button";

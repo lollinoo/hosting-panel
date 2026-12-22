@@ -174,8 +174,7 @@ export async function allocateHostTransactional(
       })
       .returning();
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: "user",
       organizationId: input.organizationId,
@@ -498,8 +497,7 @@ export async function ensureSiteHostAllocationTransactional(
       usedStorageBytes: "0",
     });
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: "user",
       organizationId: input.organizationId,
@@ -789,8 +787,7 @@ export async function reserveQuotaTransactional(
       throw err;
     }
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: "user",
       organizationId: input.organizationId,
@@ -1021,8 +1018,7 @@ export async function createSiteTransactional(
       domainRecord = dom;
     }
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: "user",
       organizationId: input.organizationId,
@@ -1165,8 +1161,7 @@ export async function createServiceWithRevisionTransactional(
       })
       .returning();
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.actorId ?? null,
       actorType: "user",
       organizationId: input.organizationId,
@@ -1264,8 +1259,7 @@ export async function appendStackRevisionTransactional(
       })
       .where(eq(serviceInstances.id, input.serviceInstanceId));
 
-    await tx.insert(auditEvents).values({
-      id: generatePrefixedId("aud"),
+    await appendAuditEvent(tx, {
       actorId: input.authorId ?? null,
       actorType: "user",
       organizationId: input.organizationId,
@@ -1577,6 +1571,18 @@ export async function enqueueOperationTransactional(
       })
       .returning();
 
+    // Keep the effective requester on the operation, and link its real operator in the same transaction.
+    const visit = requestAudit.getStore()?.impersonation;
+    if (visit && input.requestedByUserId === visit.impersonatedUserId) {
+      await appendAuditEvent(tx, {
+        actorId: input.requestedByUserId,
+        action: "admin.impersonation.operation",
+        targetType: "operation",
+        targetId: operationId,
+        details: { operationId, kind: input.kind, resourceType: input.resourceType, resourceId: input.resourceId },
+      });
+    }
+
     return {
       operation: operation!,
       steps: createdSteps,
@@ -1827,6 +1833,22 @@ export async function claimPendingOutboxEvents(
   });
 }
 
+interface ImpersonationAudit {
+  readonly operatorUserId: string;
+  readonly impersonatedUserId: string;
+  readonly organizationId: string;
+  readonly impersonationId: string;
+}
+
+export const requestAudit = new AsyncLocalStorage<{ impersonation?: ImpersonationAudit; recorded?: boolean }>();
+
+/** An impersonated request may proceed only inside its own audit scope. */
+export function setImpersonationAudit(visit: ImpersonationAudit): void {
+  const scope = requestAudit.getStore();
+  if (!scope) throw new Error("Missing request audit scope");
+  scope.impersonation = visit;
+}
+
 export interface AppendAuditEventInput {
   readonly actorId?: string | null;
   readonly actorType?: AuditActorType;
@@ -1902,24 +1924,26 @@ export async function appendAuditEvent(
   input: AppendAuditEventInput,
 ) {
   const details = auditDetailsForStorage(input.details);
+  const scope = requestAudit.getStore();
+  const actorType = input.actorType ?? "user";
+  const visit = actorType === "user" ? scope?.impersonation : undefined;
   const [event] = await executor
     .insert(auditEvents)
     .values({
       id: generatePrefixedId("aud"),
-      actorId: input.actorId ?? null,
-      actorType: input.actorType ?? "user",
-      organizationId: input.organizationId ?? null,
+      actorId: visit?.operatorUserId ?? input.actorId ?? null,
+      actorType,
+      organizationId: visit?.organizationId ?? input.organizationId ?? null,
       action: storable(input.action),
       targetType: storable(input.targetType),
       targetId: input.targetId == null ? null : storable(input.targetId),
       ipAddress: input.ipAddress == null ? null : storable(input.ipAddress),
       userAgent: input.userAgent == null ? null : storable(input.userAgent),
-      details,
+      details: visit ? { ...details, impersonationId: visit.impersonationId, impersonatedUserId: visit.impersonatedUserId } : details,
     })
     .returning();
 
+  if (scope && visit) scope.recorded = true;
   return event;
 }
-
-export * from "./phase2-repository.js";
 

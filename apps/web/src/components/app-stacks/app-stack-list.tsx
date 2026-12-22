@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/customer/visit-path";
 import type { AppStackSummaryDto, SiteSummaryDto } from "@hosting-panel/contracts";
 import { StatusPill } from "@/components/customer/status-pill";
 import { LocalTime } from "@/components/shared/local-time";
