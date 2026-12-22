@@ -179,12 +179,12 @@ export class LoginService {
     // Lock order as the reset confirm, the removal and the status change: the person's row, then the sessions.
     const token = await this.dbClient.db.transaction(async (tx) => {
       const [row] = await tx
-        .select({ passwordHash: users.passwordHash, userStatus: users.userStatus })
+        .select({ passwordHash: users.passwordHash, userStatus: users.userStatus, email: users.email })
         .from(users)
         .where(eq(users.id, user.id))
         .for("share");
       if (!row) return { refused: "unknown_user" } as const;
-      if (row.passwordHash !== user.passwordHash || row.userStatus !== "active") {
+      if (row.email !== user.email || row.passwordHash !== user.passwordHash || row.userStatus !== "active") {
         return { refused: row.userStatus === "active" ? "bad_password" : "inactive" } as const;
       }
       return this.oidcService.issueSessionToken(

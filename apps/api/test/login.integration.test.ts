@@ -677,7 +677,7 @@ describe("POST /v1/auth/login", () => {
     async function confirmReset(newPassword: string): Promise<void> {
       const token = crypto.randomBytes(24).toString("base64url");
       const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-      expect(await createPasswordResetToken(dbClient.db, { userId: "usr_mario", tokenHash })).toBe(true);
+      expect(await createPasswordResetToken(dbClient.db, { userId: "usr_mario", email: "mario@hotel.it", tokenHash })).toBe(true);
       const res = await fetch(`${app.baseUrl!}/v1/auth/password-reset/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -721,6 +721,16 @@ describe("POST /v1/auth/login", () => {
       expect(((await res.json()) as Err).error.code).toBe("INVALID_CREDENTIALS");
       expect(await sessionsOf("usr_mario")).toEqual([]);
       expect(await failures()).toEqual(["bad_password"]);
+    });
+
+    it("refuses a session if the address changes after checking the password", async () => {
+      await seedUser();
+      inTheGap(async () => {
+        await dbClient.db.update(users).set({ email: "changed@hotel.it" }).where(eq(users.id, "usr_mario"));
+      });
+      const res = await login({ email: "mario@hotel.it", password: PASSWORD });
+      expect(res.status).toBe(401);
+      expect(await sessionsOf("usr_mario")).toEqual([]);
     });
 
     it("a person disabled after the password check opens no session", async () => {
