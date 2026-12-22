@@ -835,7 +835,10 @@ export class OrganizationsController {
         .for("no key update");
       if (!live) throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
 
-      let [found] = await tx.select().from(users).where(eq(users.email, body.email)).limit(1);
+      // Never choose between legacy accounts that differ only by address casing.
+      const matches = await tx.select().from(users).where(sql`lower(${users.email}) = ${body.email}`).limit(2).for("share");
+      if (matches.length > 1) throw new ControlPlaneError("ALREADY_EXISTS", "Multiple accounts already use this address.");
+      let [found] = matches;
       if (!found) {
         const newUserId = `usr_${randomUUID().replace(/-/g, "")}`;
         const [createdUser] = await tx

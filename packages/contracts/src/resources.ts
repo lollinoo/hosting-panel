@@ -817,7 +817,7 @@ export const MemberDtoSchema = z.object({
 export type MemberDto = z.infer<typeof MemberDtoSchema>;
 
 export const CreateInvitationInputSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().max(254).email(),
   role: z.enum(["customer_owner", "customer_collaborator"]),
 });
 export type CreateInvitationInput = z.infer<typeof CreateInvitationInputSchema>;

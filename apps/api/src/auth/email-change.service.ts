@@ -3,7 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { EMAIL_CHANGE_EXPIRY_MINUTES, type PendingEmailChangeDto } from "@hosting-panel/contracts";
 import {
   and, appendAuditEvent, emailChanges, eq, gt, inArray, isNull, lt, or, passwordResetTokens,
-  recordAuthRateLimitHit, userSessions, users, type DatabaseClient, type DatabaseExecutor,
+  recordAuthRateLimitHit, sql, userSessions, users, type DatabaseClient, type DatabaseExecutor,
 } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
 import { isEmailTaken } from "../cli/accounts.js";
@@ -38,13 +38,16 @@ const inactive = () => new ControlPlaneError("UNAUTHENTICATED", "Sign in again."
 /** Check at both request and commit. The unique constraint also covers concurrent claims. */
 async function checkAddress(tx: DatabaseExecutor, user: User, email: string) {
   if (user.email === email) throw invalid("email_unchanged");
-  const [taken] = await tx.select({ id: users.id }).from(users).where(eq(users.email, email));
+  // Older invitations stored the submitted casing.
+  const [taken] = await tx.select({ id: users.id }).from(users)
+    .where(sql`lower(${users.email}) = ${email} and ${users.id} <> ${user.id}`).limit(1);
   if (taken) throw invalid("email_taken");
 }
 
 /** Lock users before requests, sessions or reset links, in the same order as password recovery. */
 async function lockAccounts(tx: DatabaseExecutor, auth: Actor, id: string, proof?: User) {
-  const rows = await tx.select().from(users).where(inArray(users.id, [auth.user.id, id])).orderBy(users.id).for("update");
+  // Concurrent audits take KEY SHARE on the administrator through actor_id (#442).
+  const rows = await tx.select().from(users).where(inArray(users.id, [auth.user.id, id])).orderBy(users.id).for("no key update");
   const actor = rows.find((u) => u.id === auth.user.id);
   const target = rows.find((u) => u.id === id);
   const [session] = await tx.select({ id: userSessions.id }).from(userSessions).where(and(

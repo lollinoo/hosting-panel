@@ -194,7 +194,7 @@ describe("changing the sign-in address", () => {
     expect((await request()).status).toBe(503);
     expect((await call(path, owner)).data).toBeNull();
     expect((await request()).status).toBe(204);
-    await db.db.insert(users).values({ id: "removed", email: updated, name: "Removed", userStatus: "disabled" });
+    await db.db.insert(users).values({ id: "removed", email: updated.toUpperCase(), name: "Removed", userStatus: "disabled" });
     expect((await confirm(tokenAt(0))).data.completed).toBe(false);
     expect((await confirm(tokenAt(1))).error.details[0].reason).toBe("email_taken");
     expect((await request()).error.details[0].reason).toBe("email_taken");
