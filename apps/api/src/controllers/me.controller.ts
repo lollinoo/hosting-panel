@@ -43,12 +43,16 @@ export class MeController {
     const auth = await this.authzService.authenticateRequest(req, { allowPasswordChangePending: true });
 
     const [row] = await this.dbClient.db.select().from(users).where(eq(users.id, auth.user.id)).limit(1);
+    // A site-scoped owner cannot rename the organization. Binding order must not hide an organization owner.
+    const owned = new Set(auth.principal.memberships
+      .filter((m) => m.roleBindings.some((r) => r.roleName === "customer_owner" && r.scopeType === "organization"))
+      .map((m) => m.membershipId));
     const memberships = auth.activeMembershipSummaries.map((m) => ({
       id: m.membershipId,
       organizationId: m.organization.id,
       organizationName: m.organization.name,
       organizationSlug: m.organization.slug,
-      role: (m.roleNames[0] ?? "customer_collaborator") as PresetRoleName,
+      role: (owned.has(m.membershipId) ? "customer_owner" : m.roleNames.find((role) => role !== "customer_owner") ?? "customer_collaborator") as PresetRoleName,
       organizationStatus: m.organization.status,
     }));
     const isServerAdmin = row?.platformRole === "infrastructure_admin";

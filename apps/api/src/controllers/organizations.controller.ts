@@ -9,6 +9,7 @@ import {
   Inject,
   Optional,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -126,6 +127,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { STEP_KEY_ORDER } from "./hosts.controller.js";
+import { renameOrganization } from "./user-profile.js";
 
 const SERVICE_OPERATION_STEPS = [
   { key: "validate_spec", label: "Validate declarative specification" },
@@ -346,6 +348,25 @@ export class OrganizationsController {
       encryptedBackupExportAvailable: isEncryptedBackupExportAvailable(this.config.runtimeBackend),
       ...this.appFeatures,
     };
+  }
+
+  @Patch("name")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async renameOrganization(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Body() raw: unknown,
+  ): Promise<void> {
+    const auth = await this.authzService.authenticateRequest(req);
+    if (auth.impersonation) throw new ControlPlaneError("PERMISSION_DENIED", "Unavailable during impersonation.");
+    await this.authzService.requireOrgPermission(auth, req, {
+      organizationId: orgId,
+      permission: "organization.members.manage",
+      targetType: "organization",
+      targetId: orgId,
+      refuseSupportVisit: true,
+    });
+    await renameOrganization(this.dbClient.db, this.authzService, auth, req, orgId, raw);
   }
 
   @Get()

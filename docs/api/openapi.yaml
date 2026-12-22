@@ -577,6 +577,273 @@ paths:
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/me/profile:
+    patch:
+      tags: [Account]
+      operationId: updateMyProfile
+      summary: Edit your display name and optionally your language
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200, description: Up to 120 characters for customers }
+                locale: { type: string, enum: [it, en] }
+      responses:
+        "204":
+          description: Profile saved
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/users/{userId}/profile:
+    patch:
+      tags: [Account]
+      operationId: updateUserProfile
+      summary: Edit another account including disabled accounts with a current customer or administrator role
+      parameters:
+        - $ref: "#/components/parameters/UserIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, locale]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200, description: Up to 120 characters for customers }
+                locale: { type: string, enum: [it, en] }
+      responses:
+        "204":
+          description: Name and language saved without changing access
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/organizations/{orgId}/name:
+    patch:
+      tags: [Account]
+      operationId: adminRenameOrganization
+      summary: Rename an active organization as a server administrator
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        "204":
+          description: Only the display name changes
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/name:
+    patch:
+      tags: [Account]
+      operationId: renameOwnOrganization
+      summary: Rename an active organization as a customer owner
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        "204":
+          description: Only the display name changes
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/me/email-change:
+    get:
+      tags: [Account]
+      operationId: readPendingEmailChange
+      summary: Read the pending request for the signed-in user
+      responses:
+        "200":
+          description: Outstanding steps or null when no request is live
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - type: "null"
+                      - type: object
+                        required: [id, email, expiresAt, needsApproval, needsCurrent, needsNew]
+                        properties:
+                          id: { type: string, format: uuid }
+                          email: { type: string, format: email }
+                          expiresAt: { type: string, format: date-time }
+                          needsApproval: { type: boolean }
+                          needsCurrent: { type: boolean }
+                          needsNew: { type: boolean }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Account]
+      operationId: requestEmailChange
+      summary: Verify a fresh TOTP code and the new mailbox, or the password and both mailboxes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+                password: { type: string, minLength: 1, maxLength: 1024, writeOnly: true }
+              oneOf:
+                - required: [code]
+                - required: [password]
+      responses:
+        "204":
+          description: Verification queued. The latest request replaces earlier links. Links expire after 30 minutes.
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/users/{userId}/email-change:
+    post:
+      tags: [Account]
+      operationId: adminRequestEmailChange
+      summary: Correct a customer address immediately or ask another active administrator for approval
+      parameters:
+        - $ref: "#/components/parameters/UserIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                confirmEmail: { type: string, format: email, maxLength: 254, description: Required for customer corrections }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        "204":
+          description: Caller TOTP accepted. Customer corrections work without SMTP and end all sessions. Administrators must approve and verify the new mailbox.
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/me/email-change/approve:
+    post:
+      tags: [Account]
+      operationId: approveEmailChange
+      summary: Approve a proposal for your own administrator account using a fresh TOTP code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, code]
+              properties:
+                id: { type: string, format: uuid }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        "204":
+          description: Confirmation queued to the proposed address
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/me/email-change/resend:
+    post:
+      tags: [Account]
+      operationId: resendEmailChange
+      summary: Replace outstanding links for your request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id]
+              properties:
+                id: { type: string, format: uuid }
+      responses:
+        "204":
+          description: Only the latest links remain valid. Up to three requests per user and twenty overall per hour.
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/me/email-change/cancel:
+    post:
+      tags: [Account]
+      operationId: cancelEmailChange
+      summary: Cancel your pending request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id]
+              properties:
+                id: { type: string, format: uuid }
+      responses:
+        "204":
+          description: All outstanding links invalidated
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/auth/email-change/confirm:
+    post:
+      tags: [Auth]
+      operationId: confirmEmailChange
+      summary: Consume a single-use mailbox token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', writeOnly: true }
+      responses:
+        "200":
+          description: When completed is true the address changed and all sessions and reset links were revoked. Otherwise the other mailbox still needs confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [completed]
+                    properties:
+                      completed: { type: boolean }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/me/locale:
     patch:
       tags: [Account]
@@ -14121,6 +14388,8 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
+
+components:
   securitySchemes:
     bearerAuth:
       type: http
@@ -14539,7 +14808,7 @@ paths:
 
     AdminUserDto:
       type: object
-      required: [id, email, name, role, status, totpEnabled, mustChangePassword, lockedUntil, createdAt]
+      required: [id, email, name, locale, role, status, totpEnabled, mustChangePassword, lockedUntil, createdAt]
       properties:
         id:
           type: string
@@ -14548,6 +14817,9 @@ paths:
           format: email
         name:
           type: string
+        locale:
+          type: string
+          enum: [it, en]
         role:
           type: string
           enum: [server_admin, customer]
@@ -16227,6 +16499,19 @@ paths:
           format: uri
           nullable: true
 
+    AccountMailTemplate:
+      type: object
+      required: [subject, intro, ctaLabel, outro]
+      properties:
+        subject:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        intro:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        ctaLabel:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+        outro:
+          $ref: "#/components/schemas/LocalizedBrandingText"
+
     BrandingEmailConfig:
       type: object
       additionalProperties: false
@@ -16260,17 +16545,13 @@ paths:
           required: [passwordReset, notification]
           properties:
             passwordReset:
-              type: object
-              required: [subject, intro, ctaLabel, outro]
-              properties:
-                subject:
-                  $ref: "#/components/schemas/LocalizedBrandingText"
-                intro:
-                  $ref: "#/components/schemas/LocalizedBrandingText"
-                ctaLabel:
-                  $ref: "#/components/schemas/LocalizedBrandingText"
-                outro:
-                  $ref: "#/components/schemas/LocalizedBrandingText"
+              $ref: "#/components/schemas/AccountMailTemplate"
+            emailConfirmation:
+              $ref: "#/components/schemas/AccountMailTemplate"
+            emailApproval:
+              $ref: "#/components/schemas/AccountMailTemplate"
+            emailChanged:
+              $ref: "#/components/schemas/AccountMailTemplate"
             notification:
               type: object
               required: [intro, ctaLabel, outro]
@@ -16377,7 +16658,7 @@ paths:
           maxLength: 254
         kind:
           type: string
-          enum: [password_reset, notification, test]
+          enum: [password_reset, notification, email_confirmation, email_approval, email_changed, test]
         locale:
           type: string
           enum: [it, en]

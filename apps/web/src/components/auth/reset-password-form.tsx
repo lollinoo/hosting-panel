@@ -18,11 +18,11 @@ type ResetState = { token: string | null; done: boolean; error: string | null };
 const focusOnMount = (el: HTMLElement | null) => el?.focus();
 
 /** Reads the token from the URL fragment and takes the fragment out of the address bar. */
-export function takeFragmentToken(): string {
+export function takeFragmentToken(tokenSchema = PasswordResetConfirmInputSchema.shape.token): string {
   const token = window.location.hash.slice(1);
   if (token) window.history.replaceState(null, "", window.location.pathname);
   // A token the confirm schema refuses (a link pasted with the words after it) is an invalid link, never sent.
-  return PasswordResetConfirmInputSchema.shape.token.safeParse(token).success ? token : "";
+  return tokenSchema.safeParse(token).success ? token : "";
 }
 
 /** Sends the token only in the body of the confirm call; returns the next state. */

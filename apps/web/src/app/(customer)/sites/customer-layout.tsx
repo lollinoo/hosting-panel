@@ -52,7 +52,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
               impersonation ? null : <SidebarFooter
                 who={ctx.support ? "admin" : "customer"}
                 customerName={ctx.orgName}
-                name={user.name}
+                name={ctx.userName ?? user.name}
                 email={user.email}
                 csrfToken={csrfToken}
               />

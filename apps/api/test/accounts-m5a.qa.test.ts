@@ -390,10 +390,22 @@ describe("M5a accounts QA", () => {
       expect(risky.sort()).toEqual([
         "DELETE v1/organizations/:orgId/members/:memberId",
         "PATCH v1/admin/users/:userId",
+        "PATCH v1/admin/users/:userId/profile",
         "POST v1/admin/administrators",
+        "POST v1/admin/users/:userId/email-change",
         "POST v1/admin/users/:userId/reset-password",
         "POST v1/admin/users/:userId/reset-totp",
       ]);
+    });
+
+    it("keeps administrator access separate from profile edits", async () => {
+      const other = await newAdmin("edit@example.test");
+      const path = `/v1/admin/users/${other.id}/profile`;
+      const profile = { name: "Updated", locale: "en" };
+      expect((await call("PATCH", path, { ...profile, status: "disabled" }, adminToken)).status).toBe(400);
+      expect((await call("PATCH", path, profile, adminToken)).status).toBe(204);
+      expect(await userRow(other.id)).toMatchObject({ ...profile, platformRole: "infrastructure_admin", userStatus: "active" });
+      expect(await me(other.token)).toBe(200);
     });
 
     it("ten times over, two administrators disabling each other at once: one wins, at least one stays active", async () => {

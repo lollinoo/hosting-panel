@@ -1172,6 +1172,7 @@ export const AdminUserDtoSchema = z.object({
   id: EntityIdSchema,
   email: z.string().email(),
   name: z.string().min(1),
+  locale: z.enum(["it", "en"]),
   role: z.enum(["server_admin", "customer"]),
   status: z.enum(["active", "disabled"]),
   totpEnabled: z.boolean(),
@@ -1205,6 +1206,18 @@ export const CreateAdministratorInputSchema = z.object({
   name: z.string().trim().min(1).max(200),
 });
 export type CreateAdministratorInput = z.infer<typeof CreateAdministratorInputSchema>;
+
+const DISPLAY_NAME = /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u;
+export const UpdateUserProfileInputSchema = z.object({
+  name: CreateAdministratorInputSchema.shape.name.regex(DISPLAY_NAME),
+  locale: AdminUserDtoSchema.shape.locale.optional(),
+}).strict();
+export const UpdateAdminUserProfileInputSchema = UpdateUserProfileInputSchema.extend({
+  locale: AdminUserDtoSchema.shape.locale,
+});
+export const RenameOrganizationInputSchema = z.object({
+  name: CreateCustomerAccountInputSchema.shape.organizationName.regex(DISPLAY_NAME),
+}).strict();
 
 export const CreateAdministratorResultDtoSchema = z.object({
   userId: EntityIdSchema,

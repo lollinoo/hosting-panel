@@ -1,3 +1,4 @@
+import { PLATFORM_OPS_ORG_ID, type PendingEmailChangeDto } from "@hosting-panel/contracts";
 import { redirect } from "next/navigation";
 import { AccountCatalog } from "@/components/account/account-catalog";
 import { AccountLanguagePanel } from "@/components/account/language-panel";
@@ -8,7 +9,7 @@ import { Panel } from "@/components/ui/panel";
 import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { pageTitle } from "@/lib/page-title";
-import { fetchServerMe } from "@/lib/server-api";
+import { fetchServerMe, serverGet } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
@@ -22,10 +23,14 @@ export const generateMetadata = () => pageTitle((m) => m.account.title);
 export default async function AccountPage() {
   const session = await getServerSession();
   if (!session) redirect("/login");
+  if (session.impersonation) redirect("/admin/users");
   if (session.user.mustChangePassword) redirect("/account/change-password");
 
-  const me = await fetchServerMe();
-  const m = getMessages(await getRequestLocale());
+  const [me, change, m] = await Promise.all([
+    fetchServerMe(),
+    serverGet<PendingEmailChangeDto | null>("v1/me/email-change"),
+    getRequestLocale().then(getMessages),
+  ]);
 
   const passwordPanel = <AccountPasswordPanel csrfToken={session.csrfToken} />;
   const totpPanel = me ? (
@@ -47,7 +52,13 @@ export default async function AccountPage() {
     <div className="space-y-6">
       <PageHeader title={m.account.title} subtitle={m.account.subtitle} />
       <AccountCatalog
-        userEmail={session.user.email}
+        csrfToken={session.csrfToken}
+        userEmail={me?.user.email ?? session.user.email}
+        userName={me?.user.name ?? session.user.name}
+        pending={change.ok ? change.data : undefined}
+        companies={me?.memberships.filter((member) =>
+          member.role === "customer_owner" && member.organizationStatus === "active" && member.organizationId !== PLATFORM_OPS_ORG_ID,
+        ) ?? []}
         isServerAdmin={session.user.isServerAdmin}
         totpEnabled={me?.user.totpEnabled ?? false}
         meLoaded={me !== null}

@@ -131,6 +131,8 @@ describe("customer impersonation lifecycle", () => {
       ["GET", "/v1/organizations/org_acme/notifications"], ["POST", "/v1/organizations/org_acme/notifications/channels/email/test"],
       ["GET", "/v1/admin/users"], ["POST", "/v1/me/totp/setup"], ["PATCH", "/v1/me/locale"],
       ["POST", "/v1/me/password"], ["POST", "/v1/me/totp/disable"], ["POST", "/v1/me/totp/enable"],
+      ["PATCH", "/v1/me/profile"], ["PATCH", "/v1/organizations/org_acme/name"],
+      ["POST", "/v1/me/email-change"], ["GET", "/v1/me/email-change"],
     ] as const) {
       expect((await call(method, endpoint, accessToken, method === "GET" ? undefined : { password: "private-body" })).status, endpoint).toBe(403);
     }

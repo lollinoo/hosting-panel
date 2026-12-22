@@ -14,6 +14,7 @@ vi.mock("next/navigation", () => ({
 
 import { AuthFrame } from "@/components/auth/auth-frame";
 import { ChangePasswordForm } from "@/components/auth/change-password-form";
+import { ConfirmEmailForm } from "@/components/auth/confirm-email-form";
 import { ForgotPasswordView } from "@/components/auth/forgot-password-form";
 import { LoginForm } from "@/components/auth/login-form";
 import { ResetPasswordView } from "@/components/auth/reset-password-form";
@@ -32,6 +33,7 @@ const h1Tag = (h: string) => /<h1 class="([^"]*)"/.exec(h)?.[1]?.split(/\s+/) ??
 
 const CASES = [
   ["sign in", () => createElement(LoginForm), (m: typeof en) => m.login.title],
+  ["confirm email", () => createElement(ConfirmEmailForm), (m: typeof en) => m.account.details.confirmTitle],
   ["forgotten password", () => forgot(), (m: typeof en) => m.login.forgot.title],
   ["forgotten password, once sent", () => forgot({ sent: true }), (m: typeof en) => m.login.forgot.title],
   ["reset password", () => reset(), (m: typeof en) => m.login.reset.title],

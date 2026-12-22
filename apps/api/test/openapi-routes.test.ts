@@ -27,6 +27,7 @@ function documentedOperations(): Map<string, string> {
   const out = new Map<string, string>();
   const start = api.indexOf("\npaths:\n");
   const end = api.indexOf("\ncomponents:\n");
+  expect(end, "components must be a sibling of paths").toBeGreaterThan(start);
   let path = "";
   let method = "";
   for (const line of api.slice(start, end).split("\n")) {

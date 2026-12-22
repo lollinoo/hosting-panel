@@ -97,5 +97,9 @@ Selecting a multi-service application stack opens its six pages:
 Configure **Tenant**-scoped alert channels (Email, signed HTTPS Webhook, or Telegram) to get notified about your own applications' health, backups, and TLS certificates. Your channels never receive alerts about other **Tenant**s or platform-internal events.
 
 ### Account (`/account`)
-- Update profile settings, language preference (English / Italian), theme (Light / Dark / System), password, and 2FA authenticator settings.
+- Open **Personal details → Edit details** to change your name or choose Italian or English. Password and two-factor settings have separate controls.
+- Choose **Change email**. With two-factor authentication, enter a fresh code and confirm the new mailbox. Otherwise, enter your current password and confirm both mailboxes. If outgoing mail is unavailable or you cannot access your old mailbox, contact your server administrator.
+- Your current address works until you finish. Open each link and press **Confirm address** within 30 minutes. Review the pending request in **My account** to cancel it or resend the outstanding links. Only the latest links work. An address linked to another account, even a disabled one, is unavailable.
+- The change ends all sessions and invalidates outstanding password reset links. A notice goes to your previous address when possible. Sign in again with your new email and existing password and authenticator.
+- If you own an active organization, choose **Rename company** on its row. The new name appears for everyone in that organization. Access and web addresses stay the same.
 - If you are a `customer_owner`, invite and manage your **Tenant**'s collaborators.

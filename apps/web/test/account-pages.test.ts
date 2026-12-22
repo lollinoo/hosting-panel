@@ -1,6 +1,4 @@
-// The account page (DESIGN.md, "Account pages"): a page header with a sentence under it, then one panel for each section
-// (password, two-step verification, language), 24 px apart, at a form's width from the page's left edge, with no way back
-// of its own. The language is a labelled select that saves when it changes, as the two words did.
+// The account catalog opens a drawer for each action. Changing language saves immediately.
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({ csrfToken: "csrf", user: { isServerAdmin: false, mustChangePassword: false } }));
 const me = vi.hoisted(() => ({ current: { user: { totpEnabled: false } } as unknown }));
+const request = vi.hoisted(() => ({ current: null as unknown }));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/lib/upstream", () => ({
   fetchUpstream: async () => ({ ok: true, status: 200, data: { data: { name: "Studio Rossi", accent: "blue" } } }),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session }));
-vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => me.current }));
+vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => me.current, serverGet: async () => ({ ok: true, data: request.current }) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
@@ -48,7 +47,8 @@ const tags = (h: string, tag: string) => [...h.matchAll(new RegExp(`<${tag}[\\s>
 
 beforeEach(() => {
   locale.current = "en";
-  me.current = { user: { totpEnabled: false } };
+  me.current = { user: { name: "Anna", email: "anna@example.test", totpEnabled: false }, memberships: [] };
+  request.current = null;
   router.refresh.mockClear();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -59,7 +59,7 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     expect(tags(h, "h1")).toEqual([m.account.title]);
     expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${m.account.subtitle}</p>`);
     expect(tags(h, "h2")).toEqual([m.account.catalog.sectionTitle]);
-    expect(tags(h, "h3")).toEqual([m.account.passwordTitle, m.account.totpTitle, m.account.languageTitle]);
+    expect(tags(h, "h3")).toEqual([m.account.details.profile, m.account.details.email, m.account.passwordTitle, m.account.totpTitle]);
     expect(h.match(/<section /g)).toHaveLength(1);
   });
 
@@ -69,13 +69,38 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     expect(h).not.toContain('href="/"');
   });
 
-  it("shows summary cards and drawer trigger buttons for password, 2FA, and language", async () => {
+  it("shows current profile details, email, password and 2FA actions", async () => {
     const h = await page(m);
     expect(h).toMatch(/^<div class="[^"]*\bspace-y-6\b[^"]*"><header/);
     expect(h).toContain(m.account.catalog.changePassword);
     expect(h).toContain(m.account.catalog.enableTotp);
-    expect(h).toContain(m.account.catalog.changeLanguage);
+    expect(h).toContain(m.account.details.edit);
+    expect(h).toContain(m.account.details.change);
+    expect(h).toContain("Anna");
+    expect(h).toContain("anna@example.test");
     expect(h).toContain(m === itMsgs ? "Italiano" : "English");
+  });
+
+  it("shows approval requests and only offers renaming for an active owner", async () => {
+    request.current = { needsApproval: true };
+    const owner = { role: "customer_owner", organizationStatus: "active", organizationId: "org_1", organizationName: "Active Co" };
+    me.current = {
+      user: { totpEnabled: true },
+      memberships: [
+        owner,
+        { ...owner, role: "customer_collaborator", organizationName: "Other owner" },
+        { ...owner, organizationId: "org_platform_ops", organizationName: "Internal Co" },
+        { ...owner, organizationStatus: "suspended", organizationName: "Inactive Co" },
+      ],
+    };
+    const h = await page(m);
+    expect(h).toContain(m.account.details.approval);
+    expect(h).toContain(m.account.details.review);
+    expect(h).toContain(m.account.details.rename);
+    expect(h).toContain("Active Co");
+    expect(h).not.toContain("Other owner");
+    expect(h).not.toContain("Internal Co");
+    expect(h).not.toContain("Inactive Co");
   });
 
   it("shows an alert when the two-step state cannot be read", async () => {

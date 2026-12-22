@@ -302,6 +302,7 @@ describe("the users page offers a new customer when the customer is gone", () =>
   const OFFER = "data-create-customer";
   const user = (over: Partial<AdminUserDto> & { id: string }): AdminUserDto => ({
     email: `${over.id}@example.test`,
+    locale: "en",
     name: over.id,
     role: "customer",
     status: "active",

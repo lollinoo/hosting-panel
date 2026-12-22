@@ -35,6 +35,8 @@ import { ImpersonationService } from "./auth/impersonation.service.js";
 import { LoginService } from "./auth/login.service.js";
 import { OidcService } from "./auth/oidc.service.js";
 import { PasswordResetService } from "./auth/password-reset.service.js";
+import { EmailChangeService } from "./auth/email-change.service.js";
+import { EmailChangeController } from "./controllers/email-change.controller.js";
 import { SupportAccessService } from "./auth/support-access.service.js";
 import { ApiExceptionFilter } from "./common/api-exception.filter.js";
 import { AccountController } from "./controllers/account.controller.js";
@@ -272,6 +274,7 @@ export class AppModule {
         AdminBackupTargetsController,
         AdminBackupPoliciesController,
         PasswordResetController,
+        EmailChangeController,
         SupportAccessController,
         AdminHealthController,
         AdminLogsController,
@@ -482,6 +485,7 @@ export class AppModule {
         AcmeBrokerService,
         EdgeDnsFailoverService,
         PasswordResetService,
+        EmailChangeService,
         SupportAccessService,
         AdminHealthService,
         AdminTerminalService,

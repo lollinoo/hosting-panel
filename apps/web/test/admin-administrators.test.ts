@@ -78,6 +78,8 @@ describe("administrators BFF", () => {
 const user = (over: Partial<AdminUserDto>): AdminUserDto => ({
   id: "usr_x",
   email: "x@example.test",
+  locale: "en",
+  organizationId: "org_1",
   name: "X",
   role: "customer",
   status: "active",
@@ -116,10 +118,10 @@ describe("users table rows", () => {
     const rows = rowsOf(html);
     const who = (name: string) => t.actionsFor.replace("{name}", name);
 
-    it(`${locale}: a customer row keeps its three actions, in one menu, the destructive one last after a separator`, () => {
+    it(`${locale}: a customer row offers details before existing actions and keeps destructive actions last`, () => {
       const [cust] = rows;
       const menu = menus(users, m).find((x) => x.who === who("Customer One"))!;
-      expect(menu.entries).toEqual([t.resetPassword, t.resetTotp, "--", `${t.disable}!`]);
+      expect(menu.entries).toEqual([m.account.details.edit, t.resetPassword, t.resetTotp, "--", `${t.disable}!`]);
       // The row shows the three dots and nothing else to click: the menu's items are not in the markup until it opens.
       expect(cust!.match(/<button/g)).toHaveLength(1);
       expect(cust).toContain(`aria-label="${who("Customer One")}"`);
@@ -131,20 +133,25 @@ describe("users table rows", () => {
         [user({ id: "usr_a", name: "A", totpEnabled: false }), user({ id: "usr_b", name: "B", status: "disabled" })],
         m,
       );
-      expect(off!.entries).toEqual([t.resetPassword, "--", `${t.disable}!`]);
-      expect(disabled!.entries).toEqual([t.resetPassword, t.resetTotp, "--", t.enable]);
+      expect(off!.entries).toEqual([m.account.details.edit, t.resetPassword, "--", `${t.disable}!`]);
+      expect(disabled!.entries).toEqual([m.account.details.edit, t.resetPassword, t.resetTotp, "--", t.enable]);
     });
 
-    it(`${locale}: another administrator's row has only disable, and the command-line note is said once under the table`, () => {
+    it(`${locale}: another administrator's row has edit details and status, and the command-line note is said once under the table`, () => {
       const other = rows[1]!;
-      expect(menus(users, m).find((x) => x.who === who("Other Admin"))!.entries).toEqual([`${t.disable}!`]);
+      expect(menus(users, m).find((x) => x.who === who("Other Admin"))!.entries).toEqual([m.account.details.edit, "--", `${t.disable}!`]);
       expect(other.match(/<button/g)).toHaveLength(1);
       expect(html.split(t.administrators.sshRepair)).toHaveLength(2);
       expect(html.indexOf(t.administrators.sshRepair)).toBeGreaterThan(html.indexOf("</table>"));
       const gone = [user({ id: "usr_d", name: "D", role: "server_admin", status: "disabled" })];
-      expect(menus(gone, m)[0]!.entries).toEqual([t.enable]);
+      expect(menus(gone, m)[0]!.entries).toEqual([m.account.details.edit, t.enable]);
       const disabled = render(createElement(UsersTable, { users: gone, csrfToken: "c", currentUserId: "usr_me" }), locale);
       expect(disabled.match(/<button/g)).toHaveLength(1);
+    });
+
+    it(`${locale}: a former customer cannot be edited`, () => {
+      const row = user({ id: "usr_former", organizationId: null, status: "disabled" });
+      expect(menus([row], m)[0]!.entries).not.toContain(m.account.details.edit);
     });
 
     it(`${locale}: the own row has no action, and the note is not said when no other administrator is listed`, () => {

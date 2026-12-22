@@ -129,7 +129,10 @@ describe("CustomerSiteLimits", () => {
       const t = m.admin.sites.customers;
       const menus = menusOf(menuHooks(CustomerSiteLimits as never, { customers: [ACME, FULL], csrfToken: "csrf" }, m).tree);
       expect(menus.map((x) => x.label)).toEqual([format(t.actionsFor, { name: "Acme" }), format(t.actionsFor, { name: "Fullco" })]);
-      for (const menu of menus) expect(menu.items[0]!.label).toBe(t.editSites);
+      for (const menu of menus) {
+        expect(menu.items[0]!.label).toBe(t.editSites);
+        expect(menu.items.map((item) => item.label)).toContain(m.admin.users.details.rename);
+      }
     }
   });
 

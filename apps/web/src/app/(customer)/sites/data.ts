@@ -29,6 +29,7 @@ export const getCustomerContext = cache(async () => {
   if (isAdmin && me && !me.supportAccess) redirect("/admin/sites?support=ended");
   return {
     session,
+    userName: me?.user?.name ?? session.user.name,
     orgId: me ? viewOrgId(me, isAdmin) : null,
     orgName: me ? viewOrgName(me, isAdmin) : null,
     loadError: me === null,
