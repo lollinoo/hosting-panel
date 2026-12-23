@@ -139,7 +139,7 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   alert("backup_storage_test_failed", {
     testedAt: IsoDateTimeSchema,
     targetId: BackupTargetIdSchema,
-    targetKind: z.enum(["s3", "local"]),
+    targetKind: z.enum(["s3", "local", "cloud"]),
     problem: BackupProblemNameSchema.nullable(),
   }),
   alert("backup_target_space_low", {
