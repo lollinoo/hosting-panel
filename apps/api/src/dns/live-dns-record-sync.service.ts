@@ -63,6 +63,7 @@ export class LiveDnsRecordSyncService implements DnsRecordSyncPort {
         adapterMode: "live",
         provider: publicSettings.provider,
         liveSyncReady: true,
+        providerUpdatedAt: publicSettings.updatedAt,
       };
     }
     return {

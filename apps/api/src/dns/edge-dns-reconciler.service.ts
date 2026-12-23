@@ -282,6 +282,7 @@ export class EdgeDnsReconcilerService implements OnModuleDestroy {
 
   async #reconcileClusterUnlocked(clusterId: string): Promise<EdgeDnsReconcileSummary> {
     const evaluatedRecords = await this.edgeDnsFailover.evaluateClusterRecords(clusterId);
+    const { providerUpdatedAt } = await this.edgeDnsFailover.getAdapterStatus();
     const minSyncIntervalMs =
       this.options?.minSyncIntervalMs ?? DEFAULT_EDGE_DNS_MIN_SYNC_INTERVAL_MS;
     const totals = {
@@ -326,8 +327,10 @@ export class EdgeDnsReconcilerService implements OnModuleDestroy {
       const ipsChanged = !arraysEqual(previousIps, plannedIps);
       const needsSync =
         ipsChanged ||
-        (record.lastSyncedAt === null && plannedIps.length > 0) ||
-        (record.lastError !== null && plannedIps.length > 0);
+        (plannedIps.length > 0 &&
+          (record.lastSyncedAt === null ||
+            record.lastError !== null ||
+            (providerUpdatedAt !== undefined && record.lastSyncedAt < providerUpdatedAt)));
       if (!needsSync) {
         totals.skippedUnchanged += 1;
         continue;

@@ -51,6 +51,7 @@ export interface DnsSyncPortAdapterStatus {
   readonly adapterMode: EdgeDnsAdapterMode;
   readonly provider: DnsProvider | null;
   readonly liveSyncReady: boolean;
+  readonly providerUpdatedAt?: Date;
 }
 
 export interface DnsRecordVerifyPortResult {
