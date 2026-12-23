@@ -1,6 +1,6 @@
 # Dedicated server checks for 0.27.0
 
-On 23 December 2026 the team tested the published 0.27.0 release on a disposable dedicated server for [#101](https://github.com/lollinoo/hosting-panel/issues/101). The browser run used a separate development build. These checks cover the configurations listed here.
+On 23 December 2026 the team tested the published 0.27.0 release on a disposable dedicated server for [#101](https://github.com/lollinoo/hosting-panel/issues/101). The browser run used a separate local production build. These checks cover the configurations listed here.
 
 ## Update and restart
 
