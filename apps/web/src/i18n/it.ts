@@ -4042,7 +4042,7 @@ export const it = {
         loadFailed: "Non riusciamo a caricare le destinazioni. Ricarica la pagina.",
         empty: "Nessuna destinazione salvata.",
         columns: { name: "Nome", kind: "Tipo", state: "Stato", backups: "Backup", actions: "Azioni" },
-        kind: { s3: "S3", local: "Locale" },
+        kind: { s3: "S3", cloud: "Cloud", local: "Locale" },
         legacy: "Impostazioni storiche",
         copiesCount: "{count} backup",
         applicationsCount: "Scelta da {count} applicazioni",
