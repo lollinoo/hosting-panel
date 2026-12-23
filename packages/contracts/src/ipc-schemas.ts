@@ -1266,6 +1266,11 @@ const AppStackRestoreSourceSchema = z
   .strict();
 
 const ArchiveRemoval = z.array(z.string().regex(/^v[1-9][0-9]{0,9}-[a-f0-9]{64}$/)).min(1).max(100);
+const CloudTransferSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("stage") }).strict(),
+  z.object({ action: z.literal("send"), sourceJobId: BackupCopyJobIdSchema, snapshotId: BackupSnapshotIdSchema }).strict(),
+]);
+export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
 
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
@@ -1282,6 +1287,7 @@ export const BackupsIpcRequestSchema = z
       .object({
         ownerArchive: OwnerArchiveSchema.optional(),
         action: z.literal("start"),
+        transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         siteId: BackupPathIdSchema,
         serviceInstanceId: BackupPathIdSchema,
@@ -1363,6 +1369,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("panelStart"),
+        transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         // The dump file the API keeps until both copies settle; the second copy (`op_x-t2`) re-reads the first one's.
         dumpId: BackupOpJobIdSchema.optional(),
@@ -1391,6 +1398,7 @@ export const BackupsIpcRequestSchema = z
       .object({
         ownerArchive: OwnerArchiveSchema.optional(),
         action: z.literal("stackStart"),
+        transfer: CloudTransferSchema.optional(),
         livePlan: ApprovedStackPlanSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         stackId: BackupStackIdSchema,
@@ -1462,6 +1470,11 @@ export const BackupsIpcRequestSchema = z
     }
     if ("ownerArchive" in req && req.ownerArchive && !CloudBackupTargetSchema.safeParse(req.target).success) {
       ctx.addIssue({ code: "custom", path: ["ownerArchive"], message: "Cloud destination required" });
+    }
+    if ("transfer" in req && req.transfer &&
+        (!("kind" in req.target) || req.target.kind !== "cloud" ||
+          (req.transfer.action === "send" && req.jobId === req.transfer.sourceJobId))) {
+      ctx.addIssue({ code: "custom", path: ["transfer"], message: "Invalid cloud transfer" });
     }
     if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
       ctx.addIssue({
