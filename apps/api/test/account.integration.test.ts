@@ -1,3 +1,5 @@
+import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
+import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import {
   auditEvents,
   createDatabaseClient,
@@ -211,6 +213,28 @@ describe("self-service account API", () => {
       expect(error.code, path).toBe("VALIDATION_ERROR");
       expect(error.details, path).toEqual(reason);
     }
+  });
+
+  it("requires a fresh administrator code for each encrypted recovery kit and keeps secrets out of audit", async () => {
+    const path = "/v1/admin/backups/recovery";
+    const secret = generateTotpSecret();
+    await seed("usr_admin", { admin: true, totpSecret: secret });
+    await seed("usr_customer");
+    const token = await loginToken("usr_admin", PASSWORD, codeNow(secret));
+    const input = { password: NEW_PASSWORD, code: codeNow(secret, 1) };
+    const executor = app.nestApp.get<DockerExecutorPort>(DOCKER_EXECUTOR_TOKEN);
+    const armored = "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n-----END AGE ENCRYPTED FILE-----\n";
+    const kit = vi.spyOn(executor, "backups").mockResolvedValue({ armored });
+    expect((await call(await loginToken("usr_customer"), "POST", path, input)).status).toBe(403);
+    expect((await call(token, "POST", path, { ...input, password: "short" })).ok).toBe(false);
+    expect((await call(token, "GET", path)).ok).toBe(true);
+    expect(await (await call(token, "POST", path, input)).json()).toEqual({ data: { armored } });
+    expect((await call(token, "POST", path, input)).ok).toBe(false);
+    expect(kit).toHaveBeenCalledTimes(1);
+    expect(kit).toHaveBeenCalledWith({ action: "recoveryKit", password: NEW_PASSWORD, destinations: [] });
+    const logs = JSON.stringify(await dbClient.db.select().from(auditEvents));
+    expect(logs).not.toContain(NEW_PASSWORD);
+    expect(logs).not.toContain("BEGIN AGE");
   });
 
   it("server admin cannot disable totp", async () => {

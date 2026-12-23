@@ -1,6 +1,6 @@
 # Backups & Recovery
 
-Hosting Panel encrypts all backups with **restic** and supports S3-compatible storage, local disk directories, or both together (up to 2 **Backup Target**s per backup).
+Hosting Panel encrypts all backups with **restic** and supports S3-compatible storage, managed cloud repositories and local disk directories (up to 2 **Backup Target**s per backup).
 
 ---
 
@@ -70,7 +70,7 @@ If the **Control Plane** server is permanently lost:
 
 1. **Power off the old server** (if still reachable) to prevent split-brain writes.
 2. **Install the same or newer panel version** on the new server with [`install.sh`](../getting-started/installation.md#1-download-verify-and-install). Do not create any sites or applications yet.
-3. **Restore `/etc/hosting-panel/backup.key`** (`0440 root:hp-executor`) and `/etc/hosting-panel/secrets-master.key` from your offline vault.
+3. **Restore `/etc/hosting-panel/backup.key`** (`0440 root:hp-executor`) from your offline vault or the encrypted recovery kit below. The CLI installs the secrets master key from the fetched panel copy.
 4. **Run `hp-restore-panel`:**
 
 From an **S3 bucket** (provide S3 credentials via `HP_S3_ACCESS_KEY_ID` / `HP_S3_SECRET_ACCESS_KEY` or the interactive prompt—never as CLI flags):
@@ -91,6 +91,45 @@ sudo hp-restore-panel \
 ```
 
 `hp-restore-panel` shows the snapshot timestamp and asks for confirmation (`--yes` for non-interactive runs). Re-running after fixing an error is safe.
+
+### Cloud recovery kit
+
+In **Admin → Backups → Lost server**, download the encrypted kit with a unique random password and an unused authenticator code. Save the kit offline and the password separately. Replace your copy after changing the panel backup key or cloud destinations. Keep older kits while you retain backups made with the old key.
+
+The age file holds the panel backup key and cloud location templates for the active panel policy. It excludes cloud passwords, tokens and customer archive identities. You still need access to the original storage account and a successful panel snapshot. That snapshot contains the secrets master key and the managed organization key catalog. New and rotated managed keys prompt an additional panel backup at the next scheduler pass. The coverage indicator stays pending until every usable panel destination has a successful copy covering that revision. Review the destination tests as well. The scheduler checks enabled cloud destinations in turn when their last test is over six hours old. A successful test alone does not establish that a snapshot can be restored.
+
+On a freshly installed server, use a root shell and a private directory on tmpfs. The following example selects the first cloud destination. Check the original account, target ID and folder before continuing.
+
+```bash
+set -eu
+umask 077
+work=$(mktemp -d /run/hp-recovery.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+/usr/local/lib/hosting-panel/age -d -o "$work/kit.json" /root/hosting-panel-recovery.json.age
+node - "$work" <<'NODE'
+const fs = require("node:fs");
+const dir = process.argv[2];
+const kit = JSON.parse(fs.readFileSync(dir + "/kit.json", "utf8"));
+if (kit.version !== 1 || !/^[a-f0-9]{64}$/.test(kit.backupKey)) throw Error("Invalid kit");
+fs.writeFileSync(dir + "/backup.key", kit.backupKey);
+kit.destinations.forEach((target, i) => {
+  fs.writeFileSync(dir + "/target-" + i + ".json", JSON.stringify(target, null, 2));
+});
+NODE
+install -m 0440 -o root -g hp-executor "$work/backup.key" /etc/hosting-panel/backup.key
+```
+
+For cloud storage, open the selected target file in a local editor without swap or history. Replace `REAUTHORIZE` with a fresh short-lived OAuth access token for the same provider app and account (Google Drive, OneDrive or Dropbox), or the WebDAV/SFTP password. Never use a refresh token. Preserve the original Drive folder and shared drive IDs, OneDrive drive ID and type, or SSH host key. Independently verify the host and port before enabling `approvedPrivate` on a private destination. An example file for Dropbox follows.
+
+```json
+{"kind":"cloud","targetId":"bkt_0123456789abcdef0123456789abcdef","folder":"prod","remote":{"provider":"dropbox","accessToken":"REAUTHORIZE"}}
+```
+
+Run the following command from the same root shell. The CLI reads this typed JSON from stdin without needing the old database. It rejects mixed storage options and raw rclone configuration. Confirm the snapshot date at the terminal. Close the shell to remove the temporary files. After login, reconnect revoked grants and retest each destination before resuming writes.
+
+```bash
+hp-restore-panel --cloud < "$work/target-0.json"
+```
 
 ### Recover an application after restoring the panel
 

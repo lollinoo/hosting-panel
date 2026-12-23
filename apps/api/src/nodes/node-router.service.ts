@@ -820,6 +820,7 @@ export class TunnelDockerExecutorAdapter
   public async backups<R extends BackupsRequest>(
     req: R,
   ): Promise<BackupsResult<R["action"]>> {
+    if (req.action === "recoveryKit") throw new ControlPlaneError("PERMISSION_DENIED", "Local executor required.");
     const timeoutMs =
       req.action === "test" || req.action === "ageChallenge" || req.action === "localInit"
         ? BACKUPS_TEST_TIMEOUT_MS

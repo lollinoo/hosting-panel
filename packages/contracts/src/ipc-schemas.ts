@@ -1271,8 +1271,11 @@ const CloudTransferSchema = z.discriminatedUnion("action", [
 ]);
 export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
 
+export const RecoveryPasswordSchema = z.string().min(16).max(128).regex(/^[ -~]+$/).refine((value) => value.trim().length >= 16);
+
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
+    z.object({ action: z.literal("recoveryKit"), password: RecoveryPasswordSchema, destinations: z.array(CloudBackupTargetSchema).max(2) }).strict(),
     z.object({ action: z.literal("ageChallenge"), recipient: AgeRecipientSchema }).strict(),
     z
       .object({
@@ -1573,6 +1576,9 @@ export type BackupsIpcRequest = z.infer<typeof BackupsIpcRequestSchema>;
 export type BackupsAction = BackupsIpcRequest["action"];
 
 export const BACKUPS_RESULT_SCHEMAS = {
+  recoveryKit: z.object({
+    armored: z.string().max(4096).regex(/^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/),
+  }).strict(),
   ageChallenge: z.object({
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     challenge: z.string().max(4096).startsWith("-----BEGIN AGE ENCRYPTED FILE-----"),

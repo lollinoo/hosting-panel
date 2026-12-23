@@ -311,6 +311,7 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   // Writes a marker and probes the volume. No test result is recorded, the API answers with its existing "connectivity
   // test timed out" error, and running the set-up again is safe (ADR-0032).
   localInit: "change",
+  recoveryKit: "change",
   ageChallenge: "change",
   // A lost answer parks the copy of a site (a requested or nightly backup, the copy before an update or an import); its
   // recovery only reads (`status`), bounded by #183, #199 and #218 and the deadline, and a job is never started twice (#202).
@@ -816,7 +817,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
   public async backups<R extends BackupsRequest>(req: R): Promise<BackupsResult<R["action"]>> {
     // localInit writes a marker and probes the volume, like test it is bounded by the 40 s budget.
     const timeoutMs =
-      req.action === "test" || req.action === "ageChallenge" || req.action === "localInit"
+      req.action === "test" || req.action === "recoveryKit" || req.action === "ageChallenge" || req.action === "localInit"
         ? BACKUPS_TEST_TIMEOUT_MS
         : req.action === "siteIdle"
           ? BACKUPS_SITE_IDLE_TIMEOUT_MS

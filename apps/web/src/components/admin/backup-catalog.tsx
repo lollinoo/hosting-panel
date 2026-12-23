@@ -11,6 +11,7 @@ import type {
 } from "@hosting-panel/contracts";
 import { BackupNotAvailable } from "@/components/admin/backup-not-available";
 import { BackupPolicyForm } from "@/components/admin/backup-policy";
+import { RecoveryKit } from "@/components/admin/recovery-kit";
 import { BackupSettings } from "@/components/admin/backup-settings";
 import { formatLocalHour, formatUtcHour } from "@/components/admin/backup-settings-lib";
 import { BackupTargets } from "@/components/admin/backup-targets";
@@ -292,6 +293,7 @@ export function BackupCatalog({
         description={c.recoveryRowDesc}
         className="max-w-2xl"
       >
+        <RecoveryKit csrfToken={csrfToken} />
         {recoveryContent}
       </Drawer>
     </div>

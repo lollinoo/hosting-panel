@@ -1,3 +1,5 @@
+import { encryptRecoveryKey } from "./recovery-kit.js";
+import type { DockerExecTarget } from "./docker-exec.js";
 import { challengeJob, ownerCopy } from "./owner-archive.js";
 import { cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
 import { randomBytes } from "node:crypto";
@@ -177,6 +179,7 @@ export type DockerRequest = (
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface BackupRunnerDeps {
+  readonly execTarget?: DockerExecTarget;
   readonly request: DockerRequest;
   readonly ensureImage: (image: string) => Promise<void>;
   readonly ensureBackupNetwork: () => Promise<void>;
@@ -3453,6 +3456,21 @@ export class BackupRunner {
       validateBackupKeyOverride(request.fallback.backupKeyOverride);
     }
     switch (request.action) {
+      case "recoveryKit": {
+        const backupKey = await this.readBackupKey();
+        if (!this.deps.execTarget || !backupKey || await this.tryEnsureImage(RESTIC_IMAGE) !== "ok") {
+          throw new ExecutorCodedError("Recovery kit unavailable", "HOST_POLICY_DENIED");
+        }
+        const id = "recovery_" + randomBytes(16).toString("hex");
+        try {
+          const { secretBinds } = await writeServiceSecrets(this.deps.secretsRootDir, id, {
+            RECOVERY: JSON.stringify({ version: 1, backupKey, destinations: request.destinations }),
+          });
+          return await encryptRecoveryKey(this.deps.execTarget, secretBinds, request.password) as BackupsResultByAction[R["action"]];
+        } finally {
+          await purgeServiceSecrets(this.deps.secretsRootDir, id);
+        }
+      }
       case "ageChallenge": {
         const refs: string[] = [];
         try {

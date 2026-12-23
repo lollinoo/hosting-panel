@@ -1644,6 +1644,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     assertSafeIdentifier(this.backupNetworkName, "backupNetworkName");
     assertSafeIdentifier(this.sharedDbNetworkName, "sharedDbNetworkName");
     this.backupRunner = new BackupRunner({
+      execTarget,
       resolveSiteType: this.resolveSiteType,
       request: (method, endpointPath, body, opts) =>
         this.dockerClient.request(method, endpointPath, body, opts),

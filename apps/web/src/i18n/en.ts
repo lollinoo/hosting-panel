@@ -4152,7 +4152,21 @@ export const en: Messages = {
       recovery: {
         title: "If the server is lost",
         intro: "How to bring the panel back on a new server.",
-        introMore: "This page is informational only: recovery is done from the command line of the new server, as root, after installing.",
+        introMore: "Install the panel on the new server first. Run the recovery commands as root.",
+        kit: {
+          title: "Recovery kit",
+          help: "Save this encrypted file offline. It holds the panel backup key and cloud destination details. Store the password separately. Decrypt with age and reauthorize the provider before running hp-restore-panel --cloud.",
+          password: "Kit password (16–128 printable ASCII characters)",
+          confirm: "Repeat password",
+          code: "New six-digit authenticator code",
+          download: "Download encrypted kit",
+          busy: "Encrypting…",
+          mismatch: "The passwords do not match.",
+          failed: "Download failed. Check the password and try a fresh code.",
+          stale: "A current panel copy is missing for the managed keys. Check the panel destinations and retry failed copies.",
+          current: "No managed key changes are awaiting a panel backup.",
+          unknown: "Unable to verify managed key coverage.",
+        },
         key: {
           title: "The recovery key",
           body: "All backups are encrypted with the file {backupKeyPath} of this server. Keep a copy off the server now: without this key no backup, of the sites or of the panel, can be read.",
