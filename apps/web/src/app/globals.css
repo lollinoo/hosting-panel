@@ -53,7 +53,7 @@
 }
 
 /* Theme-aware logo swap via inherited CSS variables: works on <html> and inside nested [data-theme] preview boxes. */
-:root, [data-theme="light"] {
+:root, [data-theme="light"], [data-theme="system"] {
   --hp-logo-light-display: block;
   --hp-logo-dark-display: none;
 }
