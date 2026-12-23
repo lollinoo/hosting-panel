@@ -60,6 +60,7 @@ export const en: Messages = {
     "approve": "Manage private server",
     "callback": "Callback URL",
     "missing": "Set up OAuth on the server first.",
+    "central": "Sign in to the main panel and connect your account there.",
     "connection": "Connection",
     "new": "New connection",
     "name": "Name",

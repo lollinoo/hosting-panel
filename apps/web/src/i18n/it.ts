@@ -59,6 +59,7 @@ export const it = {
     "approve": "Gestisci server privato",
     "callback": "URL di ritorno",
     "missing": "Configura prima OAuth sul server.",
+    "central": "Accedi al pannello principale e collega il tuo account da lì.",
     "connection": "Collegamento",
     "new": "Nuovo collegamento",
     "name": "Nome",

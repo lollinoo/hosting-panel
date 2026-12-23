@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { sql, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { archiveBackupTarget, sql, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
@@ -42,6 +42,8 @@ it("checks ownership, private approvals on each dispatch, identity and the probe
   await api.approve(req, { ...approval, approved: false });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { approvedPrivate: false } });
   await expect(api.connect(req, { ...input, targetId, user: "other" })).rejects.toThrow("verify");
+  await archiveBackupTarget(client.db, targetId);
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { user: "a" } });
 });
 
 it("consumes state once for the same session, refreshes and refuses another Dropbox account", async () => {
@@ -68,6 +70,8 @@ it("consumes state once for the same session, refreshes and refuses another Drop
   vi.stubGlobal("fetch", fetcher);
   const { data: { targetId } } = await api.callback(req, callback);
   await expect(api.callback(req, callback)).rejects.toThrow("verify");
+  await expect(api.register(req, { provider, clientId: "other", clientSecret: "rotated" })).rejects.toThrow("verify");
+  await api.register(req, { provider, clientId: "client", clientSecret: "rotated" });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { accessToken: "renewed" } });
   await expect(api.callback(req, await begin(targetId))).rejects.toThrow("verify");
   await expect(api.callback(req, await begin(targetId))).rejects.toThrow("verify");
