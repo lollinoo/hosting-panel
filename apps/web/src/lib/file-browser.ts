@@ -8,9 +8,11 @@ import {
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { randomUuid } from "@/lib/random-uuid";
+import { EDITOR_MAX_BYTES } from "./file-size";
+
+export { EDITOR_MAX_BYTES, formatSize } from "./file-size";
 
 export const CHUNK_BYTES = SITE_FILE_CHUNK_BYTES;
-export const EDITOR_MAX_BYTES = SITE_FILE_CHUNK_BYTES;
 export const LARGE_UPLOAD_HINT_BYTES = 100 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = SITE_FILES_MAX_FILE_BYTES;
 
@@ -110,40 +112,6 @@ export function sortEntries(entries: readonly SiteFileEntryDto[], locale: string
     if (dirDiff !== 0) return dirDiff;
     return a.name.localeCompare(b.name, locale, { sensitivity: "base" });
   });
-}
-
-export function formatSize(bytes: number, locale: string): string {
-  const safe = Math.max(0, bytes);
-  if (safe < 1024) {
-    return new Intl.NumberFormat(locale, {
-      style: "unit",
-      unit: "byte",
-      unitDisplay: "short",
-      maximumFractionDigits: 0,
-    }).format(safe);
-  }
-  if (safe < 1024 * 1024) {
-    return new Intl.NumberFormat(locale, {
-      style: "unit",
-      unit: "kilobyte",
-      unitDisplay: "short",
-      maximumFractionDigits: 1,
-    }).format(safe / 1024);
-  }
-  if (safe < 1024 * 1024 * 1024) {
-    return new Intl.NumberFormat(locale, {
-      style: "unit",
-      unit: "megabyte",
-      unitDisplay: "short",
-      maximumFractionDigits: 1,
-    }).format(safe / (1024 * 1024));
-  }
-  return new Intl.NumberFormat(locale, {
-    style: "unit",
-    unit: "gigabyte",
-    unitDisplay: "short",
-    maximumFractionDigits: 2,
-  }).format(safe / (1024 * 1024 * 1024));
 }
 
 export function formatDate(iso: string, locale: string): string {

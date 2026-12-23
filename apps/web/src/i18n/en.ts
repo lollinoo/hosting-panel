@@ -1,5 +1,9 @@
-import type { BackupProblem } from "@hosting-panel/contracts";
+import { TLS_PEM_MAX_BYTES, type BackupProblem } from "@hosting-panel/contracts";
+import { EDITOR_MAX_BYTES, formatSize } from "@/lib/file-size";
 import type { Messages } from "./index";
+
+const certificateLimit = formatSize(TLS_PEM_MAX_BYTES, "en");
+const editorLimit = formatSize(EDITOR_MAX_BYTES, "en");
 
 /**
  * What the YAML reader says when a template cannot be read, one sentence per code. The site and the application template
@@ -469,7 +473,7 @@ export const en: Messages = {
         },
         pemReason: {
           required: "This field is required. Paste the text here or choose a file.",
-          too_large: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
+          too_large: `The text is too large. Paste only the certificate, the chain and the private key, up to ${certificateLimit} in all.`,
           nul_byte: "This text contains unreadable characters. Copy it again from the file you received, as plain text.",
           not_pem: "This doesn't look like PEM text. It must start with a line like -----BEGIN CERTIFICATE-----.",
           wrong_block_type: "This field holds the wrong kind of item. Put the certificate, the chain and the private key in their own fields.",
@@ -525,7 +529,7 @@ export const en: Messages = {
           keyHint: "The private key that was created together with the certificate, without passphrase.",
           keyNote: "The key is sent once and never shown again. It is not kept in this browser.",
           chooseFile: "Choose a file",
-          fileTooLarge: "This file is larger than 512 KB. Choose the right file.",
+          fileTooLarge: `This file is larger than ${certificateLimit}. Choose the right file.`,
           fileUnreadable: "The file could not be read. Paste its text instead.",
           submit: "Check certificate",
           submitting: "Checking…",
@@ -746,9 +750,9 @@ export const en: Messages = {
         saveAnyway: "Save anyway",
         reload: "Reload file",
         tooBig:
-          "This file is too big to edit here (over 512 KB). Download it, edit it on your computer and upload it again.",
+          `This file is too big to edit here (over ${editorLimit}). Download it, edit it on your computer and upload it again.`,
         tooBigNow:
-          "The text is now over 512 KB and can't be saved here. Shorten it, or edit the file on your computer.",
+          `The text is now over ${editorLimit} and can't be saved here. Shorten it, or edit the file on your computer.`,
         notText: "This file isn't plain text, so it can't be edited here. You can download it instead.",
       },
       errors: {
@@ -5350,7 +5354,7 @@ x-hp-ingress:
     CERTIFICATE_IN_USE: "This certificate is still used by a domain. Switch that domain to another certificate or to the automatic one first, then try again.",
     CERTIFICATE_APPLY_FAILED: "The certificate could not be put in use yet: the previous one keeps working. Try again in a few minutes, and contact support if it keeps happening.",
     CERTIFICATE_SNI_MISMATCH: "Visitors would not get the expected certificate for this domain name, so nothing was changed. Check the certificates of the other domains and ask your administrator if it is unclear.",
-    CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
+    CERTIFICATE_UPLOAD_TOO_LARGE: `The text is too large. Paste only the certificate, the chain and the private key, up to ${certificateLimit} in all.`,
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
     BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy, still holds backups or was chosen for an application, so it cannot be deleted. Archive it instead, so any backups stay available to restore. An application that chose it has no backups until an administrator chooses again.",
     NODE_ENROLLMENT_INVALID: "This enrollment token is invalid or has already been used.",
