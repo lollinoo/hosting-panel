@@ -554,6 +554,12 @@ export async function settleSiteBackup(
     .where(and(eq(siteBackups.operationId, operationId), eq(siteBackups.status, "running")));
 }
 
+// A hidden private copy must never fall back to the legacy snapshot path.
+const visibleBackup = sql`(NOT EXISTS (SELECT 1 FROM site_backup_copies c WHERE c.backup_id = ${siteBackups.id})
+  OR EXISTS (SELECT 1 FROM site_backup_copies c JOIN backup_targets t ON t.id = c.target_id
+    LEFT JOIN sites s ON s.id = ${siteBackups.siteId}
+    WHERE c.backup_id = ${siteBackups.id} AND (t.organization_id IS NULL OR t.organization_id = s.organization_id)))`;
+
 /** Lists backup rows for a site ordered newest first. */
 export async function listSiteBackups(
   db: DatabaseExecutor,
@@ -562,7 +568,7 @@ export async function listSiteBackups(
   return db
     .select(SITE_BACKUP_SELECT)
     .from(siteBackups)
-    .where(eq(siteBackups.siteId, siteId))
+    .where(and(eq(siteBackups.siteId, siteId), visibleBackup))
     .orderBy(desc(siteBackups.startedAt), desc(siteBackups.id));
 }
 
@@ -575,7 +581,7 @@ export async function getSiteBackup(
   const rows = await db
     .select(SITE_BACKUP_SELECT)
     .from(siteBackups)
-    .where(and(eq(siteBackups.id, backupId), eq(siteBackups.siteId, siteId)))
+    .where(and(eq(siteBackups.id, backupId), eq(siteBackups.siteId, siteId), visibleBackup))
     .limit(1);
 
   return rows[0] ?? null;

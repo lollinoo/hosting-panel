@@ -202,7 +202,7 @@ export class SiteHaService {
       ? await db
           .select({ name: backupTargets.name })
           .from(backupTargets)
-          .where(eq(backupTargets.id, site.warmFailoverTargetId))
+          .where(and(eq(backupTargets.id, site.warmFailoverTargetId), isNull(backupTargets.organizationId)))
           .limit(1)
       : [undefined];
 
@@ -735,7 +735,7 @@ export class SiteHaService {
               faultDomainId: backupTargets.faultDomainId,
             })
             .from(backupTargets)
-            .where(eq(backupTargets.id, selectedTargetId))
+            .where(and(eq(backupTargets.id, selectedTargetId), isNull(backupTargets.organizationId)))
             .limit(1)
         : [undefined];
 
@@ -823,7 +823,7 @@ export class SiteHaService {
               archivedAt: backupTargets.archivedAt,
             })
             .from(backupTargets)
-            .where(eq(backupTargets.id, nextWarmFailoverTargetId))
+            .where(and(eq(backupTargets.id, nextWarmFailoverTargetId), isNull(backupTargets.organizationId)))
             .for("update");
           if (
             !lockedTarget ||
@@ -1098,7 +1098,7 @@ export class SiteHaService {
         archivedAt: backupTargets.archivedAt,
       })
       .from(backupTargets)
-      .where(eq(backupTargets.id, resolvedBackupTargetId))
+      .where(and(eq(backupTargets.id, resolvedBackupTargetId), isNull(backupTargets.organizationId)))
       .limit(1);
 
     if (

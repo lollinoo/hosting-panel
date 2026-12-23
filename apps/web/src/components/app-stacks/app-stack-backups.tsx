@@ -1,5 +1,6 @@
 "use client";
 
+import { CloudConnections } from "@/components/cloud-connections";
 import { useVisitPath } from "@/components/customer/visit-path";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -147,11 +148,12 @@ export function AppStackBackups({
     for (const name of Object.keys(keys.current)) delete keys.current[name];
   }, [status, progress]);
 
+  const cloud = !visitPath && <CloudConnections csrfToken={csrfToken} orgId={orgId} stackId={stackId} />;
   const title = m.apps.detail.section.backups;
   if (backups === null) return <CatalogSection title={title}><p className={`${BODY} ${muted}`}>{m.apps.detail.sectionError}</p></CatalogSection>;
   // Nothing to list and nothing to offer: one sentence says why.
   if (backups.unavailableReason !== null && backups.backups.length === 0) {
-    return <CatalogSection title={title}><p className={`${BODY} ${muted}`}>{t.unavailable[backups.unavailableReason]}</p></CatalogSection>;
+    return <CatalogSection title={title}>{cloud}<p className={`${BODY} ${muted}`}>{t.unavailable[backups.unavailableReason]}</p></CatalogSection>;
   }
 
   const when = (iso: string) => <LocalTime iso={iso} locale={locale} />;
@@ -242,6 +244,7 @@ export function AppStackBackups({
       }
     >
       <div className={`space-y-3 ${BODY}`}>
+        {cloud}
         <p className={muted}>{`${t.intro}${otherData}`}</p>
         <p className={muted}>{copyNote}</p>
         {line !== null && (
