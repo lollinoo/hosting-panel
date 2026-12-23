@@ -38,6 +38,7 @@ import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import {
   ControlPlaneLeaderService,
   loopLeaseTtlMs,
+  runWithLeaderIfEnabled,
 } from "../runtime/control-plane-leader.service.js";
 import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
 import { NodeRouterService } from "../nodes/node-router.service.js";
@@ -629,27 +630,7 @@ export class SiteSftpService {
     if (intervalMs === null || intervalMs === undefined || intervalMs <= 0) {
       return;
     }
-    const ttlMs = loopLeaseTtlMs(intervalMs);
-    const run = () => {
-      if (this.#stopped) {
-        return;
-      }
-      if (this.leader?.isEnabled()) {
-        const queued = (this.#running ?? Promise.resolve())
-          .then(() =>
-            this.#stopped
-              ? undefined
-              : this.leader!.runIfLeader("loop:site-sftp", ttlMs, () => this.tick()),
-          )
-          .then(
-            () => undefined,
-            () => undefined,
-          );
-        this.#running = queued;
-      } else {
-        void this.tick();
-      }
-    };
+    const run = () => { void this.tick(); };
     run();
     this.#timer = setInterval(run, intervalMs);
     this.#timer.unref();
@@ -660,29 +641,26 @@ export class SiteSftpService {
     if (this.#stopped) {
       return Promise.resolve();
     }
-    const run = (this.#running ?? Promise.resolve()).then(async () => {
-      if (this.#stopped) {
-        return;
-      }
-      this.#ticks += 1;
-      const force = this.#ticks % FORCED_APPLY_EVERY_TICKS === 0;
-      try {
-        await this.ensureApplied(force);
-      } catch (err) {
-        console.warn(
-          JSON.stringify({
-            event: "sftp_apply_failed",
-            code: extractSafeErrorCode(err),
-          }),
-        );
-      }
+    const run = (this.#running ?? Promise.resolve()).then(() => {
+      if (this.#stopped) return;
+      return runWithLeaderIfEnabled(
+        this.leader, "loop:site-sftp", loopLeaseTtlMs(this.config.sftpRetryIntervalMs ?? 0),
+        () => this.#applyTick(),
+      );
     });
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.#running = settled;
-    return settled;
+    this.#running = run.catch(() => undefined);
+    return this.#running;
+  }
+
+  // The elected job is already on the queue. Enqueuing it again would wait on itself.
+  async #applyTick(): Promise<void> {
+    if (this.#stopped) return;
+    this.#ticks += 1;
+    try {
+      await this.ensureApplied(this.#ticks % FORCED_APPLY_EVERY_TICKS === 0);
+    } catch (err) {
+      console.warn(JSON.stringify({ event: "sftp_apply_failed", code: extractSafeErrorCode(err) }));
+    }
   }
 
   /** Resolves when any in-flight tick and queued operations have completed. */

@@ -1,7 +1,7 @@
 [Unit]
 Description=Hosting Panel Control Plane API, Outbox Worker & Drift Reconciler (HCP-SPEC-003 Domain 1)
 Documentation=https://hosting-panel.internal/docs/hcp-spec-003
-After=systemd-tmpfiles-setup.service network-online.target hp-docker-executor.service hp-host-agent.service
+After=systemd-tmpfiles-setup.service network-online.target postgresql.service hp-docker-executor.service hp-host-agent.service
 Wants=network-online.target hp-docker-executor.service hp-host-agent.service
 
 [Service]

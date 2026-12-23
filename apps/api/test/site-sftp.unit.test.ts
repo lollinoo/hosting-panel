@@ -31,6 +31,7 @@ import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import type { OidcService } from "../src/auth/oidc.service.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import { SiteSftpController } from "../src/controllers/site-sftp.controller.js";
+import { ControlPlaneLeaderService } from "../src/runtime/control-plane-leader.service.js";
 import type { ManagedSitesService } from "../src/sites/managed-sites.service.js";
 import {
   SiteSftpService,
@@ -837,6 +838,23 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     expect(deleted).toEqual({ username: created.user.username });
     expect(repoState.users.has(created.user.id)).toBe(false);
     expect(executor.applySpy).toHaveBeenLastCalledWith({ users: [] });
+  });
+
+  it("drains elected ticks and never applies on a follower", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const leader = new ControlPlaneLeaderService(dbClient, { enabled: true });
+    const acquire = vi.spyOn(leader, "tryAcquire")
+      .mockResolvedValueOnce({ acquired: false, holderId: "other", fencingToken: 1 })
+      .mockResolvedValue({ acquired: true, holderId: leader.holderId, fencingToken: 2 });
+    const loop = new SiteSftpService(dbClient, executor, createConfig({ sftpRetryIntervalMs: 1000 }), leader);
+    loop.startBackgroundLoop();
+    await loop.idle();
+    expect(executor.applySpy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(executor.applySpy).toHaveBeenCalledTimes(1);
+    await loop.stop();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(acquire).toHaveBeenCalledTimes(2);
   });
 
   it("background loop applies at start, on fingerprint change, when dirty, every 10th tick, and never crashes on failures", async () => {
