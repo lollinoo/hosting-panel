@@ -167,7 +167,7 @@ type SimTarget = BackupsIpcRequest extends infer R ? (R extends { target: infer 
 
 /** One key per repository: a local target by id, an S3 target by endpoint/bucket/prefix. */
 function targetKeyOf(target: SimTarget): string {
-  if (isLocalBackupTarget(target)) return `local:${target.targetId}`;
+  if ("kind" in target) return `${target.kind}:${target.targetId}`;
   return `s3:${target.endpoint}/${target.bucket}/${target.prefix ?? ""}`;
 }
 
@@ -299,7 +299,7 @@ export class SimulatedBackups {
         try {
           // Yield a turn so concurrent test calls hit the single-test lock like the real runner.
           await new Promise<void>((resolve) => setImmediate(resolve));
-          if (req.action === "test" && req.probeOnly === true && !isLocalBackupTarget(req.target)) {
+          if (req.action === "test" && (req.probeOnly === true || ("kind" in req.target && req.target.kind === "cloud"))) {
             const problem = this.pendingFailures.shift()?.problem ?? null;
             return (
               problem !== null ? { outcome: "failed", problem } : { outcome: "ok", problem: null }
