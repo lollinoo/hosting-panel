@@ -506,7 +506,9 @@ describe("every administrator route refuses a customer before it does anything",
       if (INTERNAL_IPC_ROUTES.includes(key)) return ["401:UNAUTHENTICATED"];
       if (OPEN_ROUTES.includes(key)) return [BAD];
       if (who === "anonymous") return ["401:UNAUTHENTICATED"];
-      if (isGuardedPath(r.path)) return who === "admin" ? [BAD] : [DENIED];
+      if (isGuardedPath(r.path) || key === "POST /v1/cloud-backups/apps" || key === "POST /v1/cloud-backups/approvals") {
+        return who === "admin" ? [BAD] : [DENIED];
+      }
       if (r.path.startsWith("/v1/organizations/")) {
         if (who === "stranger" || who === "admin") return [NOT_FOUND];
         if (UNKNOWN_SERVICE.test(r.path)) return [NOT_FOUND];
