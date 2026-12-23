@@ -1,3 +1,7 @@
+## Encrypted cloud backups · issues #655, #657, #659, #661, #663 and #665
+
+Owner approved phases 1–6. Scope covers backup, restore, cloud account and policy changes, isolation, scheduling, key recovery, UI and tests in apps/api, apps/docker-executor, apps/web, packages/contracts, packages/database, packages/executor-contracts, related infra, operations, OpenAPI, DESIGN.md and HARNESS.md. Use pinned rclone and age in controlled jobs, no arbitrary commands, paths or client-supplied configuration. Preserve S3 HA and local recovery.
+
 # Active Bounded Operating Contract (`hosting-panel` — Production Hosting Panel)
 
 ## FEAT-16 · Issue #60 · Recover deleted applications
