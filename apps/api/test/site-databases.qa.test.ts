@@ -662,7 +662,7 @@ describe("site databases & phpMyAdmin QA (simulator API)", () => {
     }> = [
       { execCode: "OPERATION_AMBIGUOUS", expectedStatus: 503, expectedApiCode: "DOCKER_ENGINE_UNAVAILABLE", expectedRetryable: true },
       { execCode: "DOCKER_ENGINE_UNAVAILABLE", expectedStatus: 503, expectedApiCode: "DOCKER_ENGINE_UNAVAILABLE", expectedRetryable: true },
-      { execCode: "INTERNAL_ERROR", expectedStatus: 503, expectedApiCode: "DOCKER_ENGINE_UNAVAILABLE", expectedRetryable: true },
+      { execCode: "INTERNAL_ERROR", expectedStatus: 500, expectedApiCode: "INTERNAL_ERROR", expectedRetryable: false },
       { execCode: "RESOURCE_LOCKED", expectedStatus: 409, expectedApiCode: "RESOURCE_LOCKED", expectedRetryable: true },
       { execCode: "ALREADY_EXISTS", expectedStatus: 409, expectedApiCode: "ALREADY_EXISTS", expectedRetryable: false },
       { execCode: "QUOTA_EXCEEDED", expectedStatus: 409, expectedApiCode: "QUOTA_EXCEEDED", expectedRetryable: false },

@@ -40,6 +40,8 @@ import {
 import type { OidcService } from "../src/auth/oidc.service.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import { SiteDatabasesController } from "../src/controllers/site-databases.controller.js";
+import { TunnelDockerExecutorAdapter } from "../src/nodes/node-router.service.js";
+import type { NodeTunnelHubService } from "../src/nodes/node-tunnel-hub.service.js";
 import type { ManagedSitesService } from "../src/sites/managed-sites.service.js";
 import {
   SiteDatabasesService,
@@ -282,6 +284,7 @@ describe("SiteDatabases unit tests (passwords, error mapping, name checks, servi
     });
 
     it.each([
+      ["INTERNAL_ERROR", 500],
       ["VALIDATION_ERROR", 400],
       ["ALREADY_EXISTS", 409],
       ["NOT_FOUND", 404],
@@ -322,10 +325,19 @@ describe("SiteDatabases unit tests (passwords, error mapping, name checks, servi
       }
     });
 
-    it("maps DOCKER_ENGINE_UNAVAILABLE, INTERNAL_ERROR, unknown codes, and non-errors to retryable 503", () => {
+    it("keeps an unreadable remote database change retryable", async () => {
+      const invokeRpc = vi.fn(async () => ({ statusCode: 500, bodyBuffer: Buffer.from("not JSON") }));
+      const adapter = new TunnelDockerExecutorAdapter("host_remote", { invokeRpc } as unknown as NodeTunnelHubService);
+      const err = await adapter.siteDatabases({ op: "dropAll", siteId: "site_1" }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ ambiguousOutcome: true });
+      expect(mapSiteDatabaseExecutorError(err)).toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE", retryable: true });
+      expect(invokeRpc).toHaveBeenCalledTimes(1);
+    });
+
+    it("maps engine failures, ambiguous changes, unknown codes, and non-errors to retryable 503", () => {
       const cases: unknown[] = [
         Object.assign(new Error("down"), { code: "DOCKER_ENGINE_UNAVAILABLE" }),
-        Object.assign(new Error("sql crash"), { code: "INTERNAL_ERROR" }),
+        Object.assign(new Error("unreadable"), { code: "INTERNAL_ERROR", ambiguousOutcome: true }),
         Object.assign(new Error("denied"), { code: "HOST_POLICY_DENIED" }),
         Object.assign(new Error("weird"), { code: "SOME_UNKNOWN_CODE" }),
         new Error("plain error"),

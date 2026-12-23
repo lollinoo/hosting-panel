@@ -50,6 +50,9 @@ export async function SiteDatabasePage({ params }: { params: Promise<{ siteId: s
         </Alert>
       );
     }
+    if (dbRes.status === 500 && dbRes.code === "INTERNAL_ERROR") {
+      return <ErrorState title={m.shell.loadErrorTitle} body={m.site.database.errors.INTERNAL_ERROR} />;
+    }
     if (dbRes.code === "NODE_TUNNEL_OFFLINE") {
       return <ErrorState title={m.shell.loadErrorTitle} body={errorMessage(m, "NODE_TUNNEL_OFFLINE")} />;
     }

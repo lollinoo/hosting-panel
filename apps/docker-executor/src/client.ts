@@ -776,7 +776,6 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: schema }).parse(json).data as AppStackFilesResult<R["op"]>;
   }
 
-  /** Kept as it is (#182), every op: the API answers the same retryable refusal for a lost answer and an unreadable one. */
   public async siteDatabases<R extends SiteDatabasesRequest>(
     req: R,
   ): Promise<SiteDatabasesResult<R["op"]>> {
@@ -784,8 +783,11 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
       req.op === "phpMyAdminSignOn"
         ? SITE_DATABASES_SIGNON_TIMEOUT_MS
         : SITE_DATABASES_TIMEOUT_MS;
-    const json = await this.sendSignedJsonRequest("POST", "/v1/sites/databases", req, timeoutMs);
     const schema = SITE_DATABASES_RESULT_SCHEMAS[req.op] as z.ZodTypeAny;
+    if (req.op !== "list") {
+      return (await this.sendChange("/v1/sites/databases", req, timeoutMs, schema)) as SiteDatabasesResult<R["op"]>;
+    }
+    const json = await this.sendSignedJsonRequest("POST", "/v1/sites/databases", req, timeoutMs, { readOnly: true });
     return z.object({ data: schema }).parse(json).data as SiteDatabasesResult<R["op"]>;
   }
 

@@ -979,6 +979,8 @@ export const en: Messages = {
         RESOURCE_LOCKED: "Another change is still running. Wait a minute and try again.",
         DOCKER_ENGINE_UNAVAILABLE:
           "The databases couldn't be updated right now. Wait a minute and try again.",
+        INTERNAL_ERROR:
+          "The database tools on this server are not working. Contact your hosting provider.",
         OPERATION_AMBIGUOUS:
           "We couldn't confirm the change. The list has been updated: check it before trying again.",
         NOT_SUPPORTED: "This isn't available on this server. Contact your hosting provider if you need it.",

@@ -42,16 +42,14 @@ export async function resolveDatabaseFailureText(
   refresh: () => Promise<boolean>,
   prefixText?: string
 ): Promise<string> {
-  if (code === "NODE_TUNNEL_OFFLINE") {
-    const offline = errorMessage(m, "NODE_TUNNEL_OFFLINE");
-    if (prefixText) {
-      await refresh().catch(() => false);
-      return `${prefixText} ${offline}`;
-    }
-    return offline;
-  }
-  const baseText = databaseErrorText(m, code);
+  const baseText = code === "INTERNAL_ERROR" && status !== 500
+    ? m.site.database.errors.DOCKER_ENGINE_UNAVAILABLE
+    : databaseErrorText(m, code);
   const fullText = prefixText ? `${prefixText} ${baseText}` : baseText;
+  if (code === "NODE_TUNNEL_OFFLINE" || (code === "INTERNAL_ERROR" && status === 500)) {
+    if (prefixText) await refresh().catch(() => false);
+    return fullText;
+  }
   const needsRefresh = Boolean(prefixText) || (status !== undefined && isUnresolvedStatus(status));
   if (!needsRefresh) {
     return fullText;
@@ -96,7 +94,7 @@ export async function requestJson<T>(url: string, init: RequestInit): Promise<Da
   try {
     const res = await fetch(url, init);
     const parsed = (await res.json().catch(() => null)) as
-      | { data?: T; error?: { code?: unknown; details?: { reason?: string }[] } }
+      | { data?: T; error?: { code?: unknown; retryable?: boolean; details?: { reason?: string }[] } }
       | null;
     if (!res.ok) {
       const code =
@@ -104,7 +102,10 @@ export async function requestJson<T>(url: string, init: RequestInit): Promise<Da
           ? refusalCode(parsed.error.code, parsed.error.details?.[0]?.reason)
           : res.status === 401
             ? "UNAUTHENTICATED"
-            : "INTERNAL_ERROR";
+            : "DOCKER_ENGINE_UNAVAILABLE";
+      if (code === "INTERNAL_ERROR" && parsed?.error?.retryable) {
+        return { ok: false, status: res.status, code: "DOCKER_ENGINE_UNAVAILABLE" };
+      }
       return { ok: false, status: res.status, code };
     }
     return { ok: true, status: res.status, data: (parsed?.data ?? undefined) as T };
