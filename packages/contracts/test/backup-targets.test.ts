@@ -180,7 +180,7 @@ describe("local and dispatch IPC targets", () => {
 
 describe("backup target constants", () => {
   it("lists the kinds, scopes, copy statuses and the two-target limit", () => {
-    expect(BACKUP_TARGET_KINDS).toEqual(["s3", "local"]);
+    expect(BACKUP_TARGET_KINDS).toEqual(["s3", "local", "cloud"]);
     expect(BACKUP_POLICY_SCOPES).toEqual(["default_site", "site", "panel"]);
     expect(BACKUP_COPY_STATUSES).toEqual(["running", "succeeded", "failed", "missing", "unknown"]);
     expect(MAX_BACKUP_POLICY_TARGETS).toBe(2);
