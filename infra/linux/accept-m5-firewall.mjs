@@ -40,7 +40,7 @@ const METADATA = "169.254.169.254";
 const OUTSIDE = "192.0.2.80"; // a forwarded address the chain must not drop
 const METADATA6 = "fd00:ec2::254";
 const OUTSIDE6 = "2001:db8:ffff::80";
-// The base rules of release 0.5.0 (e627c60) are today's file without the forward chain's block.
+// Pin the original 0.5.0 ruleset from e627c60 independently of later policy changes.
 const OLD_RULESET_SHA256 = "80c56bc1101e13b8e858fd0cf5f26bb74684f637050656bd0ef8372284011651";
 const BRIDGE_NAME = "br-hpswarmtest"; // the server's interface on NET, renamed to match "br-*"
 // A group with no leading zero, so the subnet is written as nft lists it back.
@@ -269,8 +269,7 @@ async function main() {
 
     // Addendum 1 B: an updated server still runs the 0.5.0 table; the press is the two commands it sends.
     await step("15-press-on-a-0.5.0-table", async () => {
-      const text = await readFile(RULESET, "utf8");
-      const old = text.replace(/\n(?: {2}# [^\n]*\n)+ {2}chain forward \{\n[\s\S]*?\n {2}\}\n/, "");
+      const old = await readFile(path.join(here, "test/fixtures/nftables-dedicated-0.5.0.conf"), "utf8");
       assert(createHash("sha256").update(old).digest("hex") === OLD_RULESET_SHA256, OLD_RULESET_SHA256, "another file");
       const stored = { openedPorts: [SAFE_PORT], blockedV4: ["192.0.2.7"], blockedV6: ["2001:db8:ffff::7"] };
       const listedRaw = async () => {
