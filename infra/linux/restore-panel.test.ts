@@ -303,6 +303,19 @@ describe("restore-panel.sh refusals", () => {
 });
 
 describe("restore-panel.sh happy path and keys", () => {
+  it("passes cloud credentials only on stdin and preserves fresh-server restore checks", () => {
+    const f = fixture();
+    const input = JSON.stringify({ kind: "cloud", targetId: "bkt_" + "a".repeat(32), folder: "",
+      remote: { provider: "dropbox", accessToken: SECRET } });
+    const result = f.run(["--cloud", "--yes"], {}, input);
+    expect(result.code, result.out).toBe(0);
+    expect(f.file("fetch.stdin")).toBe(input);
+    expect(f.file("fetch.argv")).toContain("--cloud");
+    expect([result.out, result.calls.join(), f.file("env.log")].join()).not.toContain(SECRET);
+    expect(f.leftovers()).toEqual([]);
+    expect(fixture().run(["--cloud", ...ARGS], {}, input).code).toBe(2);
+  });
+
   it("(i) runs every step in order, the marker only around the database work", () => {
     const f = fixture();
     const r = f.run();

@@ -1275,7 +1275,13 @@ export const RecoveryPasswordSchema = z.string().min(16).max(128).regex(/^[ -~]+
 
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
-    z.object({ action: z.literal("recoveryKit"), password: RecoveryPasswordSchema, destinations: z.array(CloudBackupTargetSchema).max(2) }).strict(),
+    z.object({
+      action: z.literal("recoveryKit"),
+      password: RecoveryPasswordSchema,
+      destinations: z.array(CloudBackupTargetSchema.refine(({ remote }) => "accessToken" in remote
+        ? remote.accessToken === "REAUTHORIZE"
+        : remote.password === "REAUTHORIZE" && !remote.approvedPrivate)).max(2),
+    }).strict(),
     z.object({ action: z.literal("ageChallenge"), recipient: AgeRecipientSchema }).strict(),
     z
       .object({
