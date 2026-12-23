@@ -20,7 +20,6 @@ import {
   renewOperationLease,
   saveSiteWordpressLastImport,
   serviceInstances,
-  settleSiteBackup,
   siteBackups,
   sites,
   type DatabaseClient,
@@ -32,7 +31,7 @@ import {
   STEP_ANSWER_UNREADABLE_TEXT,
   isAmbiguousError,
   updateOpenStep,
-  writeSiteBackupUnconfirmed,
+  closeInterruptedSiteBackup,
   type SiteBackupsApplier,
 } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -209,7 +208,7 @@ export class SiteWordpressImportApplier {
       return;
     }
     const site = await this.#site(op).catch(async (err: unknown) => {
-      await settleSiteBackup(this.dbClient.db, op.id, { status: "failed", problem: "interrupted" });
+      await this.dbClient.db.transaction((tx) => closeInterruptedSiteBackup(tx, op.id));
       throw err;
     });
     const importId = op.id.replace(/^op_/, "");
@@ -635,7 +634,7 @@ export async function writeImportEnd(db: HostingPanelDatabase, op: ImportOperati
       leftOut: outcome.leftOut,
     },
   });
-  await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
+  await closeInterruptedSiteBackup(db, op.id);
 }
 
 /**
@@ -656,8 +655,6 @@ export async function writeWordpressImportUnconfirmed(tx: HostingPanelDatabase, 
   const base: Outcome = { outcome: "nothing_changed", reason: "interrupted", backup: "skipped", oldAddress: null, leftOut: [], tables: null, line: null, errorNumber: null };
   let outcome: Outcome;
   if (copy === "running" || copy === "unknown") {
-    const [backup] = await tx.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, op.id)).limit(1);
-    if (backup) await writeSiteBackupUnconfirmed(tx, backup.id);
     outcome = { ...base, backup: "failed" };
   } else {
     outcome = { ...base, outcome: "unconfirmed", reason: "other", backup: copy === "succeeded" ? "taken" : copy === "failed" ? "failed" : "skipped" };
