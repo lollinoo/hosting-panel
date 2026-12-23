@@ -7,6 +7,7 @@ import {
   BACKUP_COPY_JOB_ID_PATTERN,
   BACKUP_JOB_ID_PATTERN,
 } from "@hosting-panel/contracts";
+import { cloudRepository } from "./cloud-backup.js";
 import { appStackContainerName, appStackVolumeName } from "./app-stacks/names.js";
 import {
   BACKUP_DISK_FREE_FLOOR_BYTES,
@@ -18,6 +19,7 @@ import {
   type BackupContainerSpec,
   type ResolvedBackupRepository,
   assertAppStackRepoId,
+  backupRepoSegments,
   assertSafeBindPath,
   buildResticBasePayload,
   buildBackupHostConfig,
@@ -90,7 +92,11 @@ function assertVolumeKey(volumeKey: string): string {
 
 /** The repository of a job must be the application's own: `stacks/<stackId>` and nothing else. */
 function assertOwnRepository(repo: ResolvedBackupRepository, stackId: string): void {
-  if (!repo.repository.endsWith(`/stacks/${stackId}`)) {
+  const own = repo.kind === "cloud"
+    ? repo.cloudScope?.kind === "stack" && repo.cloudScope.stackId === stackId &&
+      repo.repository === cloudRepository(backupRepoSegments(repo.cloudScope))
+    : repo.repository.endsWith(`/stacks/${stackId}`);
+  if (!own) {
     throw new ExecutorCodedError("The repository does not belong to this application", "HOST_POLICY_DENIED");
   }
 }
