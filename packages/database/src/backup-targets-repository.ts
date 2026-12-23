@@ -533,6 +533,15 @@ export interface EffectiveTarget {
   required: boolean;
 }
 
+/** Changes guarded by a safety backup require a destination the panel can read. */
+export async function managedBackupTargets(db: DatabaseExecutor, targets: readonly EffectiveTarget[]) {
+  const ids = targets.filter((t) => t.kind === "cloud").map((t) => t.targetId);
+  if (!ids.length) return targets;
+  const keys = await db.execute(sql`SELECT DISTINCT target_id FROM backup_archive_recipients WHERE target_id IN (${sql.join(ids.map((id) => sql`${id}`), sql`,`)})`);
+  return targets.filter((target) => !keys.rows.some((key) => key.target_id === target.targetId))
+    .map((target, i) => ({ ...target, priority: i + 1 }));
+}
+
 export interface PolicyRow {
   id: string;
   scope: "default_site" | "panel";

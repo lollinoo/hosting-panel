@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { managedBackupTargets, getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
@@ -156,6 +156,10 @@ it("binds exclusive backups to a verified owner, one session and one version per
   });
   if (!("targetId" in managed.data)) throw new Error();
   await setPolicyTargets(client.db, (await getPolicy(client.db, "default_site")).id, [managed.data.targetId]);
+  const managedTarget = { targetId: managed.data.targetId, kind: "cloud" as const, required: true, priority: 2 };
+  const exclusive = { ...managedTarget, targetId, priority: 1 };
+  expect(await managedBackupTargets(client.db, [exclusive, managedTarget])).toEqual([{ ...managedTarget, priority: 1 }]);
+  expect(await managedBackupTargets(client.db, [exclusive])).toEqual([]);
   const confirmed = { ...archive, action: "import", confirmed: true };
   expect(await control.archives(req, confirmed)).toMatchObject({ data: { operationId: expect.any(String) } });
   await expect(control.archives(req, confirmed)).rejects.toThrow("verify");
