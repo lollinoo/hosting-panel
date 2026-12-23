@@ -1,3 +1,4 @@
+import { resolveDispatchTarget } from "./cloud-connections.js";
 import {
   RESTORE_EARLIER_UNSETTLED_REASON,
   type BackupJobStatus,
@@ -20,7 +21,6 @@ import {
   operationSteps,
   renewOperationLease,
   resolveDecryptedSecretRefs,
-  resolveDispatchTarget,
   serviceInstances,
   settleSiteArchive,
   settleSiteRestore,
