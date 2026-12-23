@@ -123,11 +123,12 @@ export class CloudBackupsController {
 
   @Post("archives")
   async archives(@Req() req: FastifyRequest, @Body() raw: unknown) {
+    const auth = await this.authz.authenticateRequest(req);
     const input = ArchiveSettingsSchema.parse(raw);
     const db = this.client.db;
     if (input.action === "template") {
       const { templateId, enabled } = input;
-      const auth = await requireServerAdmin(this.authz, req, templateId, "app_template");
+      await this.authz.requirePlatformPermission(auth, req, "platform.users.manage", "app_template", templateId);
       if (auth.impersonation) throw cloudError();
       await db.transaction(async (tx) => {
         await tx.execute(enabled
@@ -139,7 +140,6 @@ export class CloudBackupsController {
       return { data: { enabled } };
     }
     const { organizationId, targetId } = input;
-    const auth = await this.authz.authenticateRequest(req);
     await this.check(req, auth, organizationId);
     const session = digest(auth.claims.jti);
     const key = this.config.secretsMasterKey;
