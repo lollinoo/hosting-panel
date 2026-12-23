@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ import {
   hosts,
   getPolicy,
   insertLocalTarget,
+  insertPanelBackupCopies,
   insertSiteBackup,
   listAdminBackupStatus,
   listPanelBackupCopies,
@@ -54,6 +55,7 @@ import {
   BACKUP_POLL_DEADLINE_MS,
   SiteBackupsApplier,
 } from "../src/backups/site-backups-applier.js";
+import { AdminHealthService } from "../src/health/admin-health.service.js";
 import { setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
@@ -501,6 +503,32 @@ describe("nightly panel copy (panel.backups.create)", () => {
     expect(copies[0]!.finishedAt).toBeInstanceOf(Date);
     // The mirror on the settings row keeps the line the previous release reads.
     expect(await settingsRow()).toMatchObject({ lastPanelBackupStatus: "succeeded" });
+  });
+
+  it.each([1, 2])("reports a restored panel backup with %i unconfirmed destinations at its original time", async (count) => {
+    const targets = [LEGACY_BACKUP_TARGET_ID];
+    if (count === 2) {
+      targets.push((await insertLocalTarget(dbClient.db, { name: "Local", customerSelectable: false, actorId: null })).id);
+    }
+    const opId = await queuePanel();
+    await dbClient.db.update(operations).set({ status: "processing", startedAt: NIGHT }).where(eq(operations.id, opId));
+    await insertPanelBackupCopies(dbClient.db, opId, targets.map((targetId, i) => ({ targetId, priority: i + 1, required: true })));
+    const restore = readFileSync(new URL("../../../infra/linux/hp-restore-panel.sql", import.meta.url), "utf8");
+    await dbClient.db.execute(sql.raw(`DO $$ BEGIN
+${restore}
+END $$`));
+
+    const outcome = async () => (await app.nestApp.get(BackupSettingsService).get()).lastPanelBackup;
+    const alerted = async () => (await app.nestApp.get(AdminHealthService).alerts()).some((a) => a.kind === "panel_backup_failed");
+    expect((await panelCopies(opId)).map((c) => [c.status, c.snapshotId])).toEqual(targets.map(() => ["unknown", null]));
+    expect(await outcome()).toEqual({ at: NIGHT.toISOString(), status: "succeeded", problem: null });
+    expect(await alerted()).toBe(false);
+
+    applier.panel.dump = async () => { throw new Error("dump failed"); };
+    await scheduler.tick(new Date(NIGHT.getTime() + 86_400_000));
+    await app.outboxWorker.processPendingOnce();
+    expect(await outcome()).toMatchObject({ status: "failed" });
+    expect(await alerted()).toBe(true);
   });
 
   it("Copies: the retention of the panel policy travels with panelStart", async () => {

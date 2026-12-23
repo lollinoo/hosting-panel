@@ -16,6 +16,7 @@ import {
   backupPolicyTargets,
   backupSettings,
   backupTargets,
+  operations,
   panelBackupCopies,
   siteBackupCopies,
   siteBackups,
@@ -1043,8 +1044,9 @@ export async function latestPanelBackupOutcome(
   db: DatabaseExecutor,
 ): Promise<{ at: Date; status: "succeeded" | "partial" | "failed"; problem: BackupProblem | null } | null> {
   const [newest] = await db
-    .select({ operationId: panelBackupCopies.operationId })
+    .select({ operationId: panelBackupCopies.operationId, status: operations.status, startedAt: operations.startedAt })
     .from(panelBackupCopies)
+    .innerJoin(operations, eq(operations.id, panelBackupCopies.operationId))
     .where(
       sql`NOT EXISTS (SELECT 1 FROM panel_backup_copies r WHERE r.operation_id = ${panelBackupCopies.operationId} AND r.status = 'running')`,
     )
@@ -1052,6 +1054,10 @@ export async function latestPanelBackupOutcome(
     .limit(1);
   if (!newest) return null;
   const copies = await listPanelBackupCopies(db, newest.operationId);
+  // A restored dump predates the uploads. Recovery confirms the operation but cannot identify its successful destination.
+  if (newest.status === "succeeded" && copies.length > 0 && copies.every((c) => c.status === "unknown" && !c.problem)) {
+    return { at: newest.startedAt ?? copies[0]!.startedAt, status: "succeeded", problem: null };
+  }
   const status = aggregateCopyStatuses(copies);
   if (status === "running") return null;
   const at = copies.reduce<Date | null>(
