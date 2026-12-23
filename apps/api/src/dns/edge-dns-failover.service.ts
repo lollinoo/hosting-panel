@@ -42,6 +42,8 @@ import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 
 export const DNS_RECORD_SYNC_PORT_TOKEN = Symbol.for("hosting-panel.api.dnsRecordSyncPort");
 
+export const DNS_SYNC_SKIPPED_ALL_DOWN = "DNS sync skipped because no healthy Edge is available.";
+
 export interface DnsRecordSyncResult {
   readonly providerRecordIds?: Record<string, string>;
   readonly skipped?: boolean;
@@ -519,7 +521,12 @@ export class EdgeDnsFailoverService {
     let lastError: string | null = null;
     let lastSyncedAt: Date | null = new Date();
 
-    if (this.dnsSyncPort) {
+    if (plan.activeIps.length === 0) {
+      // An empty plan would tell the provider to delete all existing A records.
+      activeIps = record.activeIps;
+      lastSyncedAt = record.lastSyncedAt;
+      lastError = DNS_SYNC_SKIPPED_ALL_DOWN;
+    } else if (this.dnsSyncPort) {
       try {
         const syncResult = await this.dnsSyncPort.syncARecords(
           record.hostname,

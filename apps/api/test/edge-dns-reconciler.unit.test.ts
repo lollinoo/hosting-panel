@@ -731,6 +731,57 @@ describe("EdgeDnsReconcilerService", () => {
     });
   });
 
+  it("keeps the previous publication on manual sync and save with no healthy edges", async () => {
+    const before = await findDnsFailoverRecordById(dbClient.db, recordId);
+    connectedHosts.clear();
+    const manual = await failoverService.syncRecord(recordId);
+    const input = {
+      clusterId,
+      organizationId: DEMO_IDS.organizations.acme,
+      hostname: "ha.example.test",
+      mode: "managed-multi-a" as const,
+      ttlSeconds: 60,
+    };
+    const saved = await failoverService.upsertRecord(input);
+    for (const result of [manual, saved]) {
+      expect(result.activeIps).toEqual([EDGE_IP_1, EDGE_IP_2]);
+      expect(result.lastSyncedAt).toBe(before?.lastSyncedAt?.toISOString());
+      expect(result.lastError).toContain("no healthy");
+    }
+    const after = await findDnsFailoverRecordById(dbClient.db, recordId);
+    expect(after?.providerRecordIds).toEqual(before?.providerRecordIds);
+    const fresh = await failoverService.upsertRecord({ ...input, hostname: "new.example.test" });
+    expect(fresh.lastSyncedAt).toBeNull();
+    expect(syncCalls).toHaveLength(0);
+
+    connectedHosts.add("hst_edge_1");
+    connectedHosts.add("hst_edge_2");
+    expect((await reconciler.reconcileAllClusters()).synced).toBe(2);
+    expect(syncCalls).toContainEqual({
+      hostname: input.hostname,
+      ips: [EDGE_IP_1, EDGE_IP_2],
+      ttlSeconds: 60,
+    });
+  });
+
+  it("skips a plan that loses its last edge between evaluation and sync", async () => {
+    connectedHosts.delete("hst_edge_1");
+    const evaluated = await failoverService.evaluateClusterRecords(clusterId);
+    vi.spyOn(failoverService, "evaluateClusterRecords").mockResolvedValueOnce(evaluated);
+    connectedHosts.clear();
+
+    expect(await reconciler.reconcileAllClusters()).toMatchObject({
+      skippedAllDown: 1,
+      synced: 0,
+      errors: 0,
+    });
+    expect(syncCalls).toHaveLength(0);
+    expect((await reconciler.getStatus()).recentEvents[0]?.outcome).toBe("skipped-all-down");
+    connectedHosts.add("hst_edge_2");
+    expect((await reconciler.reconcileAllClusters()).synced).toBe(1);
+    expect(syncCalls[0]?.ips).toEqual([EDGE_IP_2]);
+  });
+
   it("retries records with lastError after cooldown and clears lastError on success", async () => {
     nextSyncError = new Error("temporary provider outage");
     connectedHosts.delete("hst_edge_1");
