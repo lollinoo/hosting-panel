@@ -4015,7 +4015,7 @@ export const en: Messages = {
         loadFailed: "We can't load the destinations. Reload the page.",
         empty: "No destination saved.",
         columns: { name: "Name", kind: "Type", state: "Status", backups: "Backups", actions: "Actions" },
-        kind: { s3: "S3", cloud: "Cloud", local: "Local" },
+        kind: { s3: "S3", cloud: "Cloud storage", local: "Local" },
         legacy: "Original settings",
         copiesCount: "{count} backups",
         applicationsCount: "Chosen by {count} applications",
