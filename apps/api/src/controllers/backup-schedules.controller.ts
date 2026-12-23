@@ -37,6 +37,11 @@ export class BackupSchedulesController {
     const auth = orgId === undefined
       ? await requireServerAdmin(this.authz, req, id, "backup_target")
       : await this.authz.authenticateRequest(req);
+    if (orgId !== undefined) {
+      await this.authz.requireOrgPermission(auth, req, {
+        organizationId: orgId, permission: "organization.members.manage", targetType: "backup_targets", refuseSupportVisit: true,
+      });
+    }
     if (orgId !== undefined && !isBackupOwner(auth, orgId)) {
       throw new ControlPlaneError("NOT_FOUND", "Backup target not found.");
     }

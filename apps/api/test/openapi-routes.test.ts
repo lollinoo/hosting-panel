@@ -11,12 +11,14 @@ function controllerRoutes(): Set<string> {
   const out = new Set<string>();
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".controller.ts")).sort()) {
     const code = readFileSync(resolve(dir, file), "utf8");
-    const controllers = [...code.matchAll(/@Controller\(\s*(?:"([^"]*)")?\s*\)/g)];
+    const controllers = [...code.matchAll(/@Controller\(\s*("[^"]*"|\["[^"]*"(?:,\s*"[^"]*")*\])?\s*\)/g)];
     expect(controllers, file).toHaveLength(1); // one controller per file keeps the prefix unambiguous
-    const prefix = controllers[0]![1] ?? "";
+    const prefixes = [JSON.parse(controllers[0]![1] ?? '""') as string | string[]].flat();
     for (const route of code.matchAll(/@(Get|Post|Put|Patch|Delete)\(\s*(?:"([^"]*)")?\s*\)/g)) {
-      const path = `/${[prefix, route[2] ?? ""].filter(Boolean).join("/")}`.replace(/:(\w+)/g, "{$1}");
-      out.add(`${route[1]!.toUpperCase()} ${path}`);
+      for (const prefix of prefixes) {
+        const path = `/${[prefix, route[2] ?? ""].filter(Boolean).join("/")}`.replace(/:(\w+)/g, "{$1}");
+        out.add(`${route[1]!.toUpperCase()} ${path}`);
+      }
     }
   }
   return out;
