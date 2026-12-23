@@ -1,3 +1,4 @@
+import { backupQuotaLevel } from "@hosting-panel/contracts";
 import { Inject, Injectable } from "@nestjs/common";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -42,7 +43,7 @@ import {
   latestPanelBackupOutcome,
   listAdminBackupStatus,
   listAppStackBackupAlerts,
-  listBackupTargets,
+  sql, backupTargets,
   listLargeAppStackWritableLayers,
   listUnsettledOperations,
   lte,
@@ -247,10 +248,21 @@ export class AdminHealthService {
       }
     }
     // One alert per live target from its stored last test; paths, endpoints and buckets never leave the row.
-    for (const t of (await listBackupTargets(db)).filter((t) => t.enabled && t.archivedAt === null && t.lastTestAt !== null)) {
+    const tests = await db.select({
+      id: backupTargets.id, kind: backupTargets.kind, lastTestAt: backupTargets.lastTestAt,
+      lastTestProblem: backupTargets.lastTestProblem, lastTestOutcome: backupTargets.lastTestOutcome,
+      lastTestAvailableBytes: backupTargets.lastTestAvailableBytes, lastTestTotalBytes: backupTargets.lastTestTotalBytes,
+    }).from(backupTargets).where(sql`enabled AND archived_at IS NULL AND last_test_at IS NOT NULL`);
+    for (const t of tests) {
       const testedAt = t.lastTestAt!.toISOString();
       if (t.lastTestOutcome === "failed") {
         push({ kind: "backup_storage_test_failed", subject: t.id, since: testedAt, details: { testedAt, targetId: t.id, targetKind: t.kind, problem: t.lastTestProblem } });
+      } else if (t.kind === "cloud" && t.lastTestAvailableBytes !== null && t.lastTestTotalBytes !== null) {
+        const level = backupQuotaLevel(t.lastTestAvailableBytes, t.lastTestTotalBytes);
+        if (level) push({
+          kind: "backup_target_space_low", subject: t.id, severity: level === 95 ? "critical" : "warning", since: testedAt,
+          details: { targetId: t.id, targetKind: t.kind, availableBytes: t.lastTestAvailableBytes, totalBytes: t.lastTestTotalBytes, testedAt },
+        });
       } else if (t.kind === "local" && t.lastTestAvailableBytes !== null && t.lastTestTotalBytes !== null &&
         t.lastTestAvailableBytes < Math.max(LOW_SPACE_FLOOR_BYTES, t.lastTestTotalBytes / 10)) {
         push({ kind: "backup_target_space_low", subject: t.id, since: testedAt, details: { targetId: t.id, targetKind: "local", availableBytes: t.lastTestAvailableBytes, totalBytes: t.lastTestTotalBytes, testedAt } });

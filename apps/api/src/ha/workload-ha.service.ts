@@ -224,7 +224,7 @@ export class WorkloadHaService {
           archivedAt: backupTargets.archivedAt,
         })
         .from(backupTargets)
-        .where(and(eq(backupTargets.id, parsed.backupTargetId), isNull(backupTargets.archivedAt)))
+        .where(and(eq(backupTargets.id, parsed.backupTargetId), isNull(backupTargets.organizationId), isNull(backupTargets.archivedAt)))
         .limit(1);
 
       if (!target) {

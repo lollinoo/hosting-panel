@@ -85,6 +85,7 @@ export const UpdateBackupTargetInputSchema = z
     name: TargetNameSchema,
     enabled: z.boolean(),
     customerSelectable: z.boolean(),
+    mandatory: z.boolean().optional(),
     /** null = inherit the policy retention. */
     retentionDays: RetentionDaysSchema.nullable(),
     archived: z.literal(true),
@@ -117,6 +118,7 @@ export const AdminBackupTargetDtoSchema = z
     name: z.string(),
     enabled: z.boolean(),
     customerSelectable: z.boolean(),
+    mandatory: z.boolean().optional(),
     legacy: z.boolean(),
     archivedAt: IsoDateTimeSchema.nullable(),
     retentionDays: RetentionDaysSchema.nullable(),
@@ -259,3 +261,48 @@ export const SiteBackupCopyDtoSchema = z
   })
   .strict();
 export type SiteBackupCopyDto = z.infer<typeof SiteBackupCopyDtoSchema>;
+
+const wallClock = {
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  timeZone: z.string().min(1).max(64).refine((timeZone) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone });
+      return true;
+    } catch {
+      return false;
+    }
+  }),
+};
+
+export const BackupCalendarSchema = z.discriminatedUnion("frequency", [
+  z.object({ frequency: z.literal("daily"), ...wallClock }).strict(),
+  z.object({ frequency: z.literal("weekly"), ...wallClock, day: z.number().int().min(1).max(7) }).strict(),
+  z.object({ frequency: z.literal("monthly"), ...wallClock, day: z.number().int().min(1).max(31) }).strict(),
+]);
+export type BackupCalendar = z.infer<typeof BackupCalendarSchema>;
+export const BackupScheduleInputSchema = z.object({
+  calendar: BackupCalendarSchema.nullable(),
+  retentionDays: RetentionDaysSchema.nullable(),
+}).strict();
+
+/** Returns the local slot once its time passes. Repeated DST hours share one slot. */
+export function dueBackupDay(calendar: BackupCalendar, now: Date): string | null {
+  const local = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: calendar.timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now).map(({ type, value }) => [type, value]));
+  if (`${local.hour}:${local.minute}` < calendar.time) return null;
+  const date = `${local.year}-${local.month}-${local.day}`;
+  if (calendar.frequency === "weekly" && (new Date(date).getUTCDay() || 7) !== calendar.day) return null;
+  if (calendar.frequency === "monthly") {
+    const lastDay = new Date(Date.UTC(Number(local.year), Number(local.month), 0)).getUTCDate();
+    if (Number(local.day) !== Math.min(calendar.day, lastDay)) return null;
+  }
+  return date;
+}
+
+/** Integer threshold comparisons avoid alerting early due to rounding. */
+export function backupQuotaLevel(free: number | null, total: number | null): 80 | 95 | null {
+  if (free === null || total === null || total <= 0 || free < 0) return null;
+  return free <= total * 0.05 ? 95 : free <= total * 0.2 ? 80 : null;
+}

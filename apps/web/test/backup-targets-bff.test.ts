@@ -10,6 +10,8 @@ vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: (...a: unknown[]) => getSession(...a),
 }));
 
+import * as connectRoute from "@/app/api/cloud-backups/connect/route";
+import * as privateRoute from "@/app/api/bff/orgs/[orgId]/backup-targets/route";
 import * as targetsRoute from "@/app/api/admin/backup-targets/route";
 import * as targetRoute from "@/app/api/admin/backup-targets/[targetId]/route";
 import * as testRoute from "@/app/api/admin/backup-targets/[targetId]/test/route";
@@ -55,6 +57,11 @@ const CP = "v1/organizations/org_1/managed-sites/site_1";
 const pathLike = [{ path: "/srv/x" }, { root: "/srv/x" }, { localRoot: "/srv/x" }, { hostPath: "/srv/x" }, { dir: "../x" }];
 
 const cases: Case[] = [
+  { name: "private cloud list", handler: privateRoute.GET as unknown as Handler, method: "GET", params: { orgId: "org_1" },
+    path: "v1/organizations/org_1/backup-targets", timeoutMs: undefined, idempotency: "none" },
+  { name: "cloud connect", handler: connectRoute.POST, method: "POST", params: {}, path: "v1/cloud-backups/connect",
+    body: { provider: "drive", name: "Drive", organizationId: "org_1" }, timeoutMs: 30_000, idempotency: "none",
+    badBodies: [{ provider: "drive", name: "Drive", config: "remote" }, { provider: "sftp", name: "FTP" }] },
   { name: "targets list", handler: targetsRoute.GET as unknown as Handler, method: "GET", params: {}, path: "v1/admin/backup-targets", timeoutMs: 20_000, idempotency: "none" },
   {
     name: "target create (s3)",

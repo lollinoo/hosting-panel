@@ -37,6 +37,7 @@ export const NOTIFICATION_GROUP_OF: Readonly<Record<AlertKind, NotificationGroup
 /** The alert kinds a customer is told of, and only for their own sites and applications; the rest is the administrator's work. */
 export const CUSTOMER_NOTIFICATION_KINDS = [
   "site_container_down", "backup_failed", "backup_partial", "restore_undo_incomplete",
+  "backup_target_space_low", "backup_storage_test_failed",
   "certificate_expiring", "certificate_not_issued", "manual_certificate_expiring",
   "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
 ] as const satisfies readonly AlertKind[];

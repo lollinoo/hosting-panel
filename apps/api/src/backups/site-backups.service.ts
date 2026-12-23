@@ -23,6 +23,7 @@ import {
   listSiteBackupCopies,
   listSiteBackups,
   resolveEffectiveTargets,
+  withMandatoryTargets,
   siteBackups,
   sites,
   type CopyRow,
@@ -40,6 +41,7 @@ import {
   DATABASE_CLIENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { isBackupOwner } from "./backup-owner.js";
 import { BackupPoliciesService } from "./backup-policies.service.js";
 import { BACKUP_LEASE_MS } from "./site-backups-applier.js";
 import { appendUserBackupAudit, assertHeavyActionAllowed } from "./site-restore.service.js";
@@ -73,8 +75,10 @@ export interface EnqueueBackupTxInput {
   /** One chosen destination instead of the site's effective ones (D-create); an administrator may pick any enabled one. */
   readonly targetId?: string;
   /** Explicit enabled, non-archived target IDs to pin instead of resolving effective targets (e.g., warm_sync). */
+  readonly scheduledTargets?: readonly EffectiveTarget[];
   readonly explicitTargetIds?: readonly string[];
   readonly adminSelection?: boolean;
+  readonly ownerSelection?: boolean;
   readonly targetHostId?: string | null;
 }
 
@@ -160,19 +164,22 @@ async function resolveRequestedTarget(
   siteId: string,
   targetId: string,
   adminSelection: boolean,
+  ownerOrgId?: string,
 ): Promise<EffectiveTarget[]> {
   const own = (await resolveEffectiveTargets(tx, siteId)).find((t) => t.targetId === targetId);
-  const row = own ? null : await getBackupTargetRow(tx, targetId);
+  const row = await getBackupTargetRow(tx, targetId);
   const usable =
     row !== null &&
     row.enabled &&
     row.archivedAt === null &&
-    (adminSelection || row.customerSelectable) &&
+    (row.organizationId === null ? (own || adminSelection || row.customerSelectable) : row.organizationId === ownerOrgId) &&
     (!row.legacySettings || Object.keys(row.config).length > 0);
-  if (!own && !usable) {
+  if (!usable || !row) {
     throw new ControlPlaneError("NOT_FOUND", "Backup destination not found");
   }
-  return [{ targetId, kind: own?.kind ?? row!.kind, priority: 1, required: true }];
+  const targets = await withMandatoryTargets(tx, [{ targetId, kind: row.kind, priority: 1, required: true }]);
+  if (!targets.some((t) => t.targetId === targetId)) throw new ControlPlaneError("VALIDATION_ERROR", "too_many_targets");
+  return targets;
 }
 
 /** Resolves an explicit ordered list of enabled, non-archived target IDs (S3-only for warm_sync). */
@@ -181,6 +188,7 @@ async function resolveExplicitTargets(
   targetIds: readonly string[],
   requireS3: boolean,
 ): Promise<EffectiveTarget[]> {
+  if (targetIds.length > 2) throw notConfigured();
   const seen = new Set<string>();
   const resolved: EffectiveTarget[] = [];
   for (const targetId of targetIds) {
@@ -191,6 +199,7 @@ async function resolveExplicitTargets(
     const row = await getBackupTargetRow(tx, targetId);
     const usable =
       row !== null &&
+      row.organizationId === null &&
       row.enabled &&
       row.archivedAt === null &&
       (!row.legacySettings || Object.keys(row.config).length > 0) &&
@@ -297,12 +306,12 @@ async function enqueueSiteBackupTx(
     };
   }
 
-  const targets =
+  const targets = input.scheduledTargets ?? (
     input.explicitTargetIds !== undefined
       ? await resolveExplicitTargets(tx, input.explicitTargetIds, input.kind === "warm_sync")
       : input.targetId === undefined
         ? undefined
-        : await resolveRequestedTarget(tx, site.id, input.targetId, input.adminSelection === true);
+        : await resolveRequestedTarget(tx, site.id, input.targetId, input.adminSelection === true, input.ownerSelection ? site.organizationId : undefined));
   const { id: backupId } = await createBackupWithCopies(tx, site, {
     kind: input.kind,
     operationId: enqueued.operation.id,
@@ -445,6 +454,7 @@ export class SiteBackupsService {
         requestedByUserId: actor.auth.user.id,
         idempotencyKey,
         ...(body.targetId !== undefined ? { targetId: body.targetId } : {}),
+        ownerSelection: isBackupOwner(actor.auth, site.organizationId),
         adminSelection: actor.actionPrefix === "admin.site.backups",
       });
 

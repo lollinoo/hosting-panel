@@ -437,6 +437,7 @@ export async function finishNightlyRun(tx: DatabaseExecutor): Promise<void> {
 export async function findNextNightlySite(
   tx: DatabaseExecutor,
   runStartedAt: Date,
+  slot?: { targetId: string; after: string | null },
 ): Promise<NightlySiteRef | null> {
   const rows = await tx
     .select({
@@ -453,12 +454,16 @@ export async function findNextNightlySite(
         // with nothing configured must not write a failed row per site every night.
         sql`EXISTS (
           SELECT 1 FROM backup_policy_targets pt JOIN backup_targets t ON t.id = pt.target_id
-          WHERE pt.policy_id = COALESCE(
+          WHERE (pt.policy_id = COALESCE(
               (SELECT sp.id FROM backup_policies sp WHERE sp.scope = 'site' AND sp.site_id = ${sites.id}),
               (SELECT dp.id FROM backup_policies dp WHERE dp.scope = 'default_site' AND dp.site_id IS NULL))
+            OR (t.mandatory AND t.organization_id IS NULL AND pt.policy_id IN
+              (SELECT dp.id FROM backup_policies dp WHERE dp.scope='default_site')))
+            AND (t.organization_id IS NULL OR t.organization_id=${sites.organizationId})
             AND t.enabled AND t.archived_at IS NULL
+            AND ${slot ? sql`t.id = ${slot.targetId}` : sql`t.calendar IS NULL`}
             AND (NOT t.legacy_settings OR EXISTS (SELECT 1 FROM backup_settings bs WHERE bs.id = 'default')))`,
-        notExists(
+        slot ? (slot.after ? gt(sites.id, slot.after) : undefined) : notExists(
           tx
             .select({ id: siteBackups.id })
             .from(siteBackups)
@@ -554,6 +559,12 @@ export async function settleSiteBackup(
     .where(and(eq(siteBackups.operationId, operationId), eq(siteBackups.status, "running")));
 }
 
+// A hidden private copy must never fall back to the legacy snapshot path.
+const visibleBackup = sql`(NOT EXISTS (SELECT 1 FROM site_backup_copies c WHERE c.backup_id = ${siteBackups.id})
+  OR EXISTS (SELECT 1 FROM site_backup_copies c JOIN backup_targets t ON t.id = c.target_id
+    LEFT JOIN sites s ON s.id = ${siteBackups.siteId}
+    WHERE c.backup_id = ${siteBackups.id} AND (t.organization_id IS NULL OR t.organization_id = s.organization_id)))`;
+
 /** Lists backup rows for a site ordered newest first. */
 export async function listSiteBackups(
   db: DatabaseExecutor,
@@ -562,7 +573,7 @@ export async function listSiteBackups(
   return db
     .select(SITE_BACKUP_SELECT)
     .from(siteBackups)
-    .where(eq(siteBackups.siteId, siteId))
+    .where(and(eq(siteBackups.siteId, siteId), visibleBackup))
     .orderBy(desc(siteBackups.startedAt), desc(siteBackups.id));
 }
 
@@ -575,7 +586,7 @@ export async function getSiteBackup(
   const rows = await db
     .select(SITE_BACKUP_SELECT)
     .from(siteBackups)
-    .where(and(eq(siteBackups.id, backupId), eq(siteBackups.siteId, siteId)))
+    .where(and(eq(siteBackups.id, backupId), eq(siteBackups.siteId, siteId), visibleBackup))
     .limit(1);
 
   return rows[0] ?? null;

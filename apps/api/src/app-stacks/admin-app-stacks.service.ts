@@ -243,7 +243,7 @@ export class AdminAppStacksService {
   /** The choice as it is stored, one that was archived since included; null = the destinations of the default policy. */
   public async backupTargets(stackId: string): Promise<AppStackBackupTargetsDto> {
     const { stack } = await this.require(stackId);
-    return { targetIds: await getAppStackTargetIds(this.dbClient.db, stack.id) };
+    return { targetIds: await getAppStackTargetIds(this.dbClient.db, stack.id, true) };
   }
 
   /**
@@ -270,6 +270,6 @@ export class AdminAppStacksService {
       }
       await audit(tx, stack.organizationId, input.targetIds);
     });
-    return { targetIds: await getAppStackTargetIds(this.dbClient.db, stack.id) };
+    return { targetIds: await getAppStackTargetIds(this.dbClient.db, stack.id, true) };
   }
 }

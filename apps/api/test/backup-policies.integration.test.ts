@@ -4,6 +4,10 @@ import {
   archiveBackupTarget,
   auditEvents,
   backupSettings,
+  backupTargets,
+  listBackupTargets,
+  listSiteBackupCopies,
+  moveSiteToOrganizationTransactional,
   createDatabaseClient,
   createSiteTransactional,
   eq,
@@ -26,7 +30,7 @@ import type { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { AdminBackupPoliciesController } from "../src/controllers/admin-backup-policies.controller.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import { BackupPoliciesService, MAX_COPIES } from "../src/backups/backup-policies.service.js";
-import type { SiteBackupActor } from "../src/backups/site-backups.service.js";
+import { SiteBackupsService, type SiteBackupActor } from "../src/backups/site-backups.service.js";
 
 const KEY = Buffer.alloc(32, 7);
 const ADMIN_ID = "usr_policy_admin";
@@ -392,5 +396,40 @@ describe("backup policies service and admin routes", () => {
         expect((await rejection(controller.update(req, scope, {}))).code).toBe("NOT_FOUND");
       }
     });
+  });
+
+  it("isolates owner choices, preserves hosting copies on manual runs and detaches choices on transfer", async () => {
+    const site = await makeSite("cloud", "cloud");
+    const id = "bkt_" + "a".repeat(32);
+    await db().insert(backupTargets).values({
+      id, kind: "cloud", name: "Private", organizationId: site.organizationId,
+      configJson: { provider: "drive" },
+      cloudCredentials: { ciphertextBase64: "a", ivBase64: "b", authTagBase64: "c", keyVersion: "1" },
+    });
+    const owner = { req, auth: { user: { id: OWNER_ID }, principal: { memberships: [{
+      organizationId: site.organizationId, organizationStatus: "active", membershipStatus: "active",
+      roleBindings: [{ roleName: "customer_owner", scopeType: "organization" }],
+    }] } } } as unknown as SiteBackupActor;
+    expect((await listBackupTargets(db())).some((t) => t.id === id)).toBe(false);
+    expect(await service.connections(siteB.organizationId)).toEqual([]);
+    const choice = { targetIds: [id] };
+    expect((await rejection(service.updateSitePolicy(siteB, choice, owner))).code).toBe("NOT_FOUND");
+    expect((await rejection(service.update("panel", choice, ADMIN_ID))).code).toBe("VALIDATION_ERROR");
+    await service.update("default_site", { targetIds: [local] }, ADMIN_ID);
+    await updateBackupTarget(db(), local, { mandatory: true }, KEY);
+    await service.updateSitePolicy(site, choice, owner);
+    const visit = { ...owner, auth: { ...owner.auth, impersonation: { id: "visit", operatorUserId: ADMIN_ID } } };
+    expect((await rejection(service.updateSitePolicy(site, { targetIds: null }, visit))).code).toBe("PERMISSION_DENIED");
+    const result = await db().transaction((tx) => SiteBackupsService.enqueueBackupTx(tx, { ...site, status: "running" }, {
+      kind: "manual", requestedByUserId: OWNER_ID, targetId: id, ownerSelection: true,
+    }));
+    const copies = async () => (await listSiteBackupCopies(db(), [result.backupId])).get(result.backupId)?.map((c) => c.targetId);
+    expect(await copies()).toEqual([local, id]);
+    await moveSiteToOrganizationTransactional(db(), {
+      siteId: site.id, fromOrganizationId: site.organizationId, toOrganizationId: siteB.organizationId,
+      toHostAllocationId: "alloc_polb", masterKey: KEY.toString("hex"),
+    });
+    expect(await copies()).toEqual([local]);
+    expect((await service.getSitePolicy(site)).inherited).toBe(true);
   });
 });

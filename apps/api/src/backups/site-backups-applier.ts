@@ -1,4 +1,5 @@
 import { resolveDispatchTarget } from "./cloud-connections.js";
+import { targetRetention } from "./target-schedule.js";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
   BACKUP_FAILURE_CLASSES,
@@ -972,7 +973,7 @@ export class SiteBackupsApplier {
       for (const targetId of targetIds) {
         try {
           const targetRetry = await this.#retainTarget(op, targetId, {
-            retentionDays,
+            retentionDays: await targetRetention(db, targetId, retentionDays),
             siteExists,
             rowsById,
             allocateForgetSuffix,

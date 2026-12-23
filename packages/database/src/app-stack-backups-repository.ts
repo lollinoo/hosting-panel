@@ -91,6 +91,7 @@ export interface EnqueueAppStackBackupInput extends StackScope {
    * stopped, and has no user, so no customer's hourly limit counts it. Only a backup can be scheduled.
    */
   readonly backupKind?: "scheduled";
+  readonly scheduledTargetIds?: readonly string[];
   /**
    * Set for an application that opens its first-time setup in the browser (#51, ADR-0036 section 8.11). A restore of a
    * backup taken while no address of the application was open to everyone (or taken before the panel recorded it) is then
@@ -261,7 +262,8 @@ export async function enqueueAppStackBackupTransactional(
       source = row;
     }
 
-    const targets = await resolveAppStackBackupTargets(tx, stack.id);
+    const targets = (await resolveAppStackBackupTargets(tx, stack.id))
+      .filter((target) => !input.scheduledTargetIds || input.scheduledTargetIds.includes(target.targetId));
     if (targets.length === 0) {
       throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination can be used for this application.");
     }
@@ -421,6 +423,7 @@ export async function listAppStackBackups(
 export async function listAppStackBackupCopies(
   db: DatabaseExecutor,
   backupIds: readonly string[],
+  globalOnly = false,
 ): Promise<Map<string, AppStackBackupCopyRow[]>> {
   const byBackup = new Map<string, AppStackBackupCopyRow[]>();
   if (backupIds.length === 0) return byBackup;
@@ -428,7 +431,7 @@ export async function listAppStackBackupCopies(
     .select({ copy: appStackBackupCopies, targetKind: backupTargets.kind })
     .from(appStackBackupCopies)
     .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId))
-    .where(inArray(appStackBackupCopies.backupId, [...backupIds]))
+    .where(and(inArray(appStackBackupCopies.backupId, [...backupIds]), globalOnly ? isNull(backupTargets.organizationId) : undefined))
     .orderBy(asc(appStackBackupCopies.backupId), asc(appStackBackupCopies.priority));
   for (const row of rows) {
     const list = byBackup.get(row.copy.backupId) ?? [];
@@ -491,7 +494,8 @@ export async function failRunningAppStackBackupCopies(db: DatabaseExecutor, back
   const updated = await db
     .update(appStackBackupCopies)
     .set({ status: "failed", snapshotId: null, sizeBytes: null, problem, finishedAt: new Date() })
-    .where(and(eq(appStackBackupCopies.backupId, backupId), eq(appStackBackupCopies.status, "running")))
+    .where(and(eq(appStackBackupCopies.backupId, backupId), eq(appStackBackupCopies.status, "running"),
+      sql`NOT EXISTS (SELECT 1 FROM backup_transfers WHERE copy_id=${appStackBackupCopies.id} AND snapshot_id IS NOT NULL)`))
     .returning({ id: appStackBackupCopies.id });
   return updated.length;
 }
@@ -776,6 +780,7 @@ export async function listAppStackDownloadableBackups(
   input: StackScope & { readonly limit?: number },
 ): Promise<AppStackDownloadableBackup[]> {
   const good = and(
+    isNull(backupTargets.organizationId),
     eq(appStackBackupCopies.backupId, appStackBackups.id),
     eq(appStackBackupCopies.status, "succeeded"),
     isNotNull(appStackBackupCopies.snapshotId),
@@ -788,7 +793,7 @@ export async function listAppStackDownloadableBackups(
         eq(appStackBackups.stackId, input.stackId),
         eq(appStackBackups.organizationId, input.organizationId),
         inArray(appStackBackups.status, ["succeeded", "partial"]),
-        exists(db.select({ one: sql`1` }).from(appStackBackupCopies).where(good)),
+        exists(db.select({ one: sql`1` }).from(appStackBackupCopies).innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId)).where(good)),
       ),
     )
     .orderBy(desc(appStackBackups.startedAt), desc(appStackBackups.id))
@@ -806,6 +811,7 @@ export async function listAppStackDownloadableBackups(
     .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId))
     .where(
       and(
+        isNull(backupTargets.organizationId),
         inArray(
           appStackBackupCopies.backupId,
           backups.map((b) => b.id),

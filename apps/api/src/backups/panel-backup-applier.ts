@@ -1,4 +1,5 @@
 import { resolveDispatchTarget } from "./cloud-connections.js";
+import { targetRetention } from "./target-schedule.js";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Logger } from "@nestjs/common";
@@ -162,7 +163,7 @@ export class PanelBackupApplier {
               ...(jobId === op.id ? {} : { dumpId: op.id }),
               target,
               masterKey: this.config.secretsMasterKey.toString("hex"),
-              retentionDays,
+              retentionDays: await targetRetention(db, copy.targetId, retentionDays),
             },
             busyWait,
           );
@@ -312,7 +313,8 @@ export class PanelBackupApplier {
   async #ensureCopies(operationId: string): Promise<PanelCopyRow[]> {
     const db = this.dbClient.db;
     const existing = await listPanelBackupCopies(db, operationId);
-    const missing = (await resolvePanelTargets(db)).filter((t) => !existing.some((c) => c.targetId === t.targetId));
+    if (existing.length) return existing;
+    const missing = await resolvePanelTargets(db);
     if (missing.length === 0) {
       return existing;
     }

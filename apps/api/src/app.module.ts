@@ -1,3 +1,5 @@
+import { OwnerBackupTargetsController } from "./controllers/owner-backup-targets.controller.js";
+import { BackupSchedulesController } from "./controllers/backup-schedules.controller.js";
 import { type DynamicModule, Module } from "@nestjs/common";
 import { APP_FILTER } from "@nestjs/core";
 import type { DatabaseClient } from "@hosting-panel/database";
@@ -277,9 +279,11 @@ export class AppModule {
         CustomerBrandingController,
         AdminDnsProviderController,
         AdminBackupsController,
+        OwnerBackupTargetsController,
         AdminBackupTargetsController,
         CloudBackupsController,
         AdminBackupPoliciesController,
+        BackupSchedulesController,
         PasswordResetController,
         EmailChangeController,
         SupportAccessController,

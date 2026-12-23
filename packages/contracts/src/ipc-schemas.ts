@@ -1265,6 +1265,12 @@ const AppStackRestoreSourceSchema = z
   })
   .strict();
 
+const CloudTransferSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("stage") }).strict(),
+  z.object({ action: z.literal("send"), sourceJobId: BackupCopyJobIdSchema, snapshotId: BackupSnapshotIdSchema }).strict(),
+]);
+export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
+
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
     z
@@ -1278,6 +1284,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("start"),
+        transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         siteId: BackupPathIdSchema,
         serviceInstanceId: BackupPathIdSchema,
@@ -1358,6 +1365,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("panelStart"),
+        transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         // The dump file the API keeps until both copies settle; the second copy (`op_x-t2`) re-reads the first one's.
         dumpId: BackupOpJobIdSchema.optional(),
@@ -1385,6 +1393,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("stackStart"),
+        transfer: CloudTransferSchema.optional(),
         livePlan: ApprovedStackPlanSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         stackId: BackupStackIdSchema,
@@ -1450,6 +1459,11 @@ export const BackupsIpcRequestSchema = z
       }),
   ])
   .superRefine((req, ctx) => {
+    if ("transfer" in req && req.transfer &&
+        (!("kind" in req.target) || req.target.kind !== "cloud" ||
+          (req.transfer.action === "send" && req.jobId === req.transfer.sourceJobId))) {
+      ctx.addIssue({ code: "custom", path: ["transfer"], message: "Invalid cloud transfer" });
+    }
     if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

@@ -10,6 +10,14 @@ import {
 } from "@hosting-panel/contracts";
 import {
   appendAuditEvent,
+  and,
+  archiveBackupTarget,
+  backupTargets,
+  eq,
+  getAppStackTargetIds,
+  mandatoryBackupTargets,
+  setAppStackTargets,
+  sites,
   getBackupTargetRow,
   getPolicy,
   getSitePolicyTargetIds,
@@ -26,6 +34,7 @@ import {
 } from "@hosting-panel/database";
 import { ControlPlaneError, extractClientIp, extractRawHeader } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
+import { isBackupOwner } from "./backup-owner.js";
 import type { BackupSiteRef, SiteBackupActor } from "./site-backups.service.js";
 
 /** Destinations one backup is written to: at most two (priorities 1 and 2; job ids `<op>` and `<op>-t2`). */
@@ -100,7 +109,7 @@ export class BackupPoliciesService {
     await this.dbClient.db.transaction(async (tx) => {
       for (const id of input.targetIds ?? []) {
         const target = await getBackupTargetRow(tx, id);
-        if (!target || !isUsable(target)) {
+        if (!target || target.organizationId !== null || !isUsable(target)) {
           throw validation("target_unavailable", "targetIds");
         }
       }
@@ -136,15 +145,73 @@ export class BackupPoliciesService {
     return this.get(scope);
   }
 
+  /** Only the owner receives names of their own connections. */
+  public async connections(orgId: string) {
+    const targets = await listBackupTargets(this.dbClient.db, orgId);
+    return targets.filter((t) => t.organizationId === orgId && !t.archivedAt)
+      .map((t) => ({ id: t.id, name: t.name, provider: t.config.provider, enabled: t.enabled }));
+  }
+
+  public async disconnect(orgId: string, id: string, actorId: string) {
+    await this.dbClient.db.transaction(async (tx) => {
+      const [target] = await tx.select({ id: backupTargets.id }).from(backupTargets)
+        .where(and(eq(backupTargets.id, id), eq(backupTargets.organizationId, orgId))).for("update");
+      if (!target) throw new ControlPlaneError("NOT_FOUND", "Backup destination not found");
+      await archiveBackupTarget(tx, id);
+      await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
+        actorId, actorType: "user", organizationId: orgId, action: "backup.connection.archive",
+        targetType: "backup_target", targetId: id, details: {},
+      });
+    });
+    return { archived: true };
+  }
+
+  public async destinations(orgId: string, stackId: string, update?: { actorId: string; targetIds: string[] | null }) {
+    return this.dbClient.db.transaction(async (tx) => {
+      const choices = await this.#choices(tx, orgId);
+      if (update) {
+        await this.#validate(tx, update.targetIds, orgId);
+        await setAppStackTargets(tx, stackId, update.targetIds, orgId);
+        await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
+          actorId: update.actorId, actorType: "user", organizationId: orgId, action: "app_stack.backup_policy.update",
+          targetType: "app_stack", targetId: stackId, details: { inherited: update.targetIds === null },
+        });
+      }
+      const selected = await getAppStackTargetIds(tx, stackId);
+      return { choices, targetIds: selected?.filter((id) => choices.some((c) => c.id === id)) ?? null,
+        mandatory: (await mandatoryBackupTargets(tx)).length };
+    });
+  }
+
+  async #choices(db: DatabaseExecutor, orgId?: string) {
+    return (await listBackupTargets(db, orgId))
+      .filter((t) => t.organizationId === null ? selectable(t) : isUsable(t) && t.organizationId === orgId)
+      .map(({ id, kind }) => ({ id, kind }));
+  }
+
+  async #validate(tx: DatabaseExecutor, ids: string[] | null, orgId?: string) {
+    const kinds: string[] = [];
+    for (const id of ids ?? []) {
+      const target = await getBackupTargetRow(tx, id);
+      if (!target || !isUsable(target) || (target.organizationId === null ? !selectable(target) : target.organizationId !== orgId)) {
+        throw new ControlPlaneError("NOT_FOUND", "Backup destination not found");
+      }
+      kinds.push(target.kind);
+    }
+    const mandatory = await mandatoryBackupTargets(tx);
+    assertWithinCopyLimit([...new Set([...(ids ?? []), ...mandatory.map((t) => t.targetId)])]);
+    return kinds;
+  }
+
   /** What the owner sees: the effective destinations and the neutral choices (id + kind only). */
-  public async getSitePolicy(site: Pick<BackupSiteRef, "id">): Promise<SiteBackupPolicyDto> {
+  public async getSitePolicy(site: Pick<BackupSiteRef, "id">, orgId?: string): Promise<SiteBackupPolicyDto> {
     const db = this.dbClient.db;
     const own = await getSitePolicyTargetIds(db, site.id);
-    const choices = (await listBackupTargets(db)).filter(selectable).map((t) => ({ id: t.id, kind: t.kind }));
+    const choices = await this.#choices(db, orgId);
     // Inherited: the default may name destinations the customer cannot choose; never show those ids.
     const offered = new Set(choices.map((c) => c.id));
     const targetIds =
-      own ?? (await resolveEffectiveTargets(db, site.id)).map((t) => t.targetId).filter((id) => offered.has(id));
+      own?.filter((id) => offered.has(id)) ?? (await resolveEffectiveTargets(db, site.id)).map((t) => t.targetId).filter((id) => offered.has(id));
     return { targetIds, inherited: own === null, choices };
   }
 
@@ -154,20 +221,24 @@ export class BackupPoliciesService {
     rawInput: unknown,
     actor: SiteBackupActor,
   ): Promise<SiteBackupPolicyDto> {
+    const orgId = isBackupOwner(actor.auth, site.organizationId) ? site.organizationId : undefined;
     const input = SetSiteBackupPolicyInputSchema.parse(rawInput ?? {});
     if (input.targetIds !== null) {
       assertWithinCopyLimit(input.targetIds);
     }
 
     await this.dbClient.db.transaction(async (tx) => {
-      const kinds: string[] = [];
-      for (const id of input.targetIds ?? []) {
-        const target = await getBackupTargetRow(tx, id);
-        if (!target || !selectable(target)) {
-          throw new ControlPlaneError("NOT_FOUND", "Backup destination not found");
+      const [current] = await tx.select({ id: sites.id }).from(sites)
+        .where(and(eq(sites.id, site.id), eq(sites.organizationId, site.organizationId))).for("update");
+      if (!current) throw new ControlPlaneError("NOT_FOUND", "Site not found");
+      if (!orgId) {
+        for (const id of (await getSitePolicyTargetIds(tx, site.id)) ?? []) {
+          if ((await getBackupTargetRow(tx, id))?.organizationId) {
+            throw new ControlPlaneError("PERMISSION_DENIED", "Private backup policy");
+          }
         }
-        kinds.push(target.kind);
       }
+      const kinds = await this.#validate(tx, input.targetIds, orgId);
       await setSitePolicy(tx, site.id, input.targetIds, actor.auth.user.id);
       await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
         actorId: actor.auth.user.id,
@@ -188,6 +259,6 @@ export class BackupPoliciesService {
         },
       });
     });
-    return this.getSitePolicy(site);
+    return this.getSitePolicy(site, orgId);
   }
 }

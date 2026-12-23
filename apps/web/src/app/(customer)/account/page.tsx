@@ -1,3 +1,4 @@
+import { CloudConnections } from "@/components/cloud-connections";
 import { PLATFORM_OPS_ORG_ID, type PendingEmailChangeDto } from "@hosting-panel/contracts";
 import { redirect } from "next/navigation";
 import { AccountCatalog } from "@/components/account/account-catalog";
@@ -51,6 +52,7 @@ export default async function AccountPage() {
   return (
     <div className="space-y-6">
       <PageHeader title={m.account.title} subtitle={m.account.subtitle} />
+      {!session.impersonation && session.activeOrgId && <CloudConnections csrfToken={session.csrfToken} orgId={session.activeOrgId} />}
       <AccountCatalog
         csrfToken={session.csrfToken}
         userEmail={me?.user.email ?? session.user.email}

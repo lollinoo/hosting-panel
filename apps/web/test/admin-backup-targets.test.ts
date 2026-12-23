@@ -117,7 +117,7 @@ function legacySettings(): BackupSettingsDto {
 describe("BackupTargets (destinations tab)", () => {
   const props = { csrfToken: "csrf", localAvailable: true } as const;
 
-  it("lists every target with state text and the two switches; the legacy one is marked", () => {
+  it("lists every target with state text and the three switches; the legacy one is marked", () => {
     const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3, S3_ARCHIVED], localRootConfigured: true } }));
     expect(out).toContain(en.admin.backups.targets.title);
     expect(out).toContain("Offsite");
@@ -127,10 +127,10 @@ describe("BackupTargets (destinations tab)", () => {
     expect(out).toContain(en.admin.backups.targets.state.neverTested);
     expect(out).toContain(en.admin.backups.targets.switches.customerSelectable);
     expect(out).toContain(format(en.admin.backups.targets.copiesCount, { count: 12 }));
-    expect(out.match(/role="switch"/g)).toHaveLength(4);
-    // An archived row is read-only: its two switches are disabled.
+    expect(out.match(/role="switch"/g)).toHaveLength(6);
+    // An archived row is read-only: its three switches are disabled.
     const archivedRow = out.split("<tr").find((r) => r.includes("Old bucket")) ?? "";
-    expect(archivedRow.match(/role="switch"[^>]*disabled/g)).toHaveLength(2);
+    expect(archivedRow.match(/role="switch"[^>]*disabled/g)).toHaveLength(3);
   });
 
   it("shows an empty state when nothing is saved", () => {

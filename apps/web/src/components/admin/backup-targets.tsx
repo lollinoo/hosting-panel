@@ -1,5 +1,7 @@
 "use client";
+import { BackupSchedule } from "@/components/backup-schedule";
 
+import { CloudConnections } from "@/components/cloud-connections";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminBackupTargetDto, BackupProblem, BackupTargetsDto, HostDto } from "@hosting-panel/contracts";
@@ -242,6 +244,7 @@ export function BackupTargets({
 
   return (
     <div className="space-y-6">
+      <CloudConnections csrfToken={csrfToken} globals={data.targets} />
       <Panel title={t.title} description={t.intro}>
         <p className="px-5 py-4 text-body text-muted">{t.introMore}</p>
         {showRemoteS3Test && (
@@ -310,6 +313,7 @@ export function BackupTargets({
                     </TableCell>
                     <TableCell>
                       <StatusPill tone={state.tone}>{state.label}</StatusPill>
+                      {!archived && <BackupSchedule targetId={x.id} csrfToken={csrfToken} />}
                       {!archived && (
                         <p className={`mt-1 text-caption ${failed ? "text-down" : "text-muted"}`} suppressHydrationWarning>
                           {targetTestText(m, x, locale)}
@@ -319,6 +323,9 @@ export function BackupTargets({
                         <SwitchField id={`enabled-${x.id}`} label={t.switches.enabled} hint={t.switches.enabledHint}
                           name={x.name} checked={x.enabled} disabled={archived || rowBusy}
                           onChange={(v) => void patch(x, { enabled: v })} />
+                        <SwitchField id={`mandatory-${x.id}`} label={m.cloud.mandatory} hint={m.cloud.hint}
+                          name={x.name} checked={!!x.mandatory} disabled={archived || rowBusy}
+                          onChange={(v) => void patch(x, { mandatory: v })} />
                         <SwitchField id={`selectable-${x.id}`} label={t.switches.customerSelectable} hint={t.switches.customerSelectableHint}
                           name={x.name} checked={x.customerSelectable} disabled={archived || rowBusy}
                           onChange={(v) => void patch(x, { customerSelectable: v })} />
