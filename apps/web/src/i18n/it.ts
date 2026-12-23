@@ -53,8 +53,7 @@ export const it = {
     recipient: "Chiave pubblica age",
     challenge: "Verifica chiave",
     allowArchives: "Consenti archivi age per modello",
-    allowWarning: "I proprietari potranno leggere tutti i dati, inclusi database e credenziali salvate nei file.",
-
+    allowWarning: "I proprietari potranno leggere tutti i dati salvati, inclusi i database e le credenziali nei file.",
     "disconnected": "Scollegata",
     "title": "Backup cloud",
     "connect": "Collega o riconnetti",

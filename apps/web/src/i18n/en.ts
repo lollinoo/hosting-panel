@@ -54,8 +54,7 @@ export const en: Messages = {
     recipient: "Public age recipient",
     challenge: "Check key",
     allowArchives: "Allow age archives by application type",
-    allowWarning: "Owners can read all data, including databases and credentials stored in files.",
-
+    allowWarning: "Owners can read all saved data, including databases and credentials stored in files.",
     "disconnected": "Disconnected",
     "title": "Cloud backups",
     "connect": "Connect or reconnect",
