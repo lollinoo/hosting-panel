@@ -1116,7 +1116,7 @@ The sign in, forgotten password, reset password, confirm email and forced passwo
 
 - **The card's title is the page's one `h1`.** Each form writes `<CardTitle asChild><h1>…</h1></CardTitle>` (see "Card"), so the heading has the card title's look. The branding header above the card is a `p` and is not a heading.
 - **The button is as wide as the card** (`w-full`). The forced change reuses `PasswordForm` with `fullWidth`, so there is one form and the account page's panel gives its button its own width.
-- **The frame is unchanged:** the centred card at `max-w-sm`, the two words of `LanguageSwitch` at the card's foot on the three pages that have them (sign in, forgotten password and reset password; the forced change has none, Log out is there instead), and the tab title from `pageTitle`.
+- **Language.** The centred card at `max-w-sm` has a `LanguageSwitch` at its foot on sign-in, email confirmation, forgotten password and password reset. The last three use the browser’s choice for the frame, form and tab title even during a session. Switching language preserves the pending action and leaves the account preference alone. Forced password changes show Log out instead.
 
 ### Company selection and switching
 
