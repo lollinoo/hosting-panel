@@ -76,17 +76,17 @@ run_bootstrap() { # <release dir>
   elif ((WORKER_MODE)); then
     local u
     for u in hp-docker-executor.service hp-host-agent.service hp-unit-restart@.path hp-unit-restart@.service hp-panel-update.path hp-panel-update.service hp-os-refresh.path hp-os-refresh.service hp-os-upgrade.path hp-os-upgrade.service hp-worker-decommission.path hp-worker-decommission.service; do
-      if [[ "${u}" == hp-worker-decommission.* && ! -r "$1/infra/systemd/${u}" ]]; then
+      if [[ "${u}" == hp-worker-decommission.* && ! -e "$1/infra/systemd/${u}" ]]; then
         continue
       fi
-      install -m 0644 -o root -g root "$1/infra/systemd/${u}" "/etc/systemd/system/${u}"
+      install -m 0644 -o root -g root "$1/infra/systemd/${u}" "/etc/systemd/system/${u}" || return 1
     done
-    install -m 0644 -o root -g root "$1/infra/systemd/hosting-panel-tmpfiles.conf" /etc/tmpfiles.d/hosting-panel.conf
-    install -m 0750 -o root -g root "$1/infra/linux/hp-update" /usr/local/sbin/hp-update
-    if [[ -r "$1/infra/linux/hp-decommission-worker" ]]; then
-      install -m 0750 -o root -g root "$1/infra/linux/hp-decommission-worker" /usr/local/sbin/hp-decommission-worker
+    install -m 0644 -o root -g root "$1/infra/systemd/hosting-panel-tmpfiles.conf" /etc/tmpfiles.d/hosting-panel.conf || return 1
+    install -m 0750 -o root -g root "$1/infra/linux/hp-update" /usr/local/sbin/hp-update || return 1
+    if [[ -e "$1/infra/linux/hp-decommission-worker" ]]; then
+      install -m 0750 -o root -g root "$1/infra/linux/hp-decommission-worker" /usr/local/sbin/hp-decommission-worker || return 1
     fi
-    install -m 0640 -o root -g hp-ipc "$1/infra/linux/nftables-dedicated.conf" "${STATE_DIR}/nftables-dedicated.conf"
+    install -m 0640 -o root -g hp-ipc "$1/infra/linux/nftables-dedicated.conf" "${STATE_DIR}/nftables-dedicated.conf" || return 1
   else
     HP_BOOTSTRAP_QUIET=1 bash "$1/infra/linux/bootstrap-dedicated.sh" "${BOOTSTRAP_ARGS[@]}"
   fi
