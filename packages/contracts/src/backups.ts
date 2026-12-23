@@ -220,7 +220,7 @@ export type BackupLastRestoreDto = z.infer<typeof BackupLastRestoreDtoSchema>;
 const SiteBackupCopyLineSchema = z
   .object({
     targetId: BackupCopyTargetIdSchema,
-    kind: z.enum(["s3", "local"]),
+    kind: z.enum(["s3", "local", "cloud"]),
     status: z.enum(["running", "succeeded", "failed", "missing", "unknown"]),
     sizeBytes: z.number().int().nonnegative().nullable(),
     problem: BackupProblemSchema.nullable(),
@@ -229,7 +229,7 @@ const SiteBackupCopyLineSchema = z
   })
   .strict();
 const SiteBackupTargetChoiceSchema = z
-  .object({ id: BackupCopyTargetIdSchema, kind: z.enum(["s3", "local"]) })
+  .object({ id: BackupCopyTargetIdSchema, kind: z.enum(["s3", "local", "cloud"]) })
   .strict();
 
 export const SiteBackupDtoSchema = z.object({
