@@ -31,11 +31,14 @@ interface LeaseConnection {
 }
 
 // Lock only at commit so heartbeats and takeovers can proceed during long transactions.
-async function fenceCommit(client: LeaseConnection, guard: LeaseGuard): Promise<void> {
+async function fenceCommit(client: LeaseConnection, guard: LeaseGuard, explicit = false): Promise<void> {
+  // Read-only branding snapshots cannot take row locks or commit writes.
+  const readOnly = explicit && (await client.query("SHOW transaction_read_only", [])).rows
+    .some((row) => (row as { transaction_read_only: string }).transaction_read_only === "on");
   const { rows } = await client.query(
     `SELECT 1 FROM control_plane_leases
       WHERE lease_key = $1 AND holder_id = $2 AND fencing_token = $3
-        AND expires_at > clock_timestamp() FOR SHARE`,
+        AND expires_at > clock_timestamp()${readOnly ? "" : " FOR SHARE"}`,
     [guard.leaseKey, guard.holderId, guard.fencingToken],
   );
   if (!rows.length) guard.run.abort();
@@ -53,7 +56,7 @@ function guardedPool(pool: pg.Pool): pg.Pool {
         return new Proxy(client, {
           get(connection, prop) {
             if (prop === "query") return async (query: pg.QueryConfig, values: unknown[]) => {
-              if (query.text.toLowerCase() === "commit") await fenceCommit(connection, guard);
+              if (query.text.toLowerCase() === "commit") await fenceCommit(connection, guard, true);
               return connection.query(query, values);
             };
             return Reflect.get(connection, prop);
@@ -88,15 +91,17 @@ function guardedPglite(client: PGlite): PGlite {
     if (!guard) return client.transaction(work);
     return client.transaction(async (tx) => {
       const result = await work(tx);
-      await fenceCommit(tx, guard);
+      await fenceCommit(tx, guard, true);
       return result;
     });
   };
   return new Proxy(client, {
     get(target, key) {
       if (key === "transaction") return transaction;
-      if (key === "query") return (...args: Parameters<PGlite["query"]>) =>
-        queryGuard.getStore() ? transaction((tx) => tx.query(...args)) : target.query(...args);
+      if (key === "query") {
+        if (!queryGuard.getStore()) return target.query.bind(target);
+        return (...args: Parameters<PGlite["query"]>) => transaction((tx) => tx.query(...args));
+      }
       return Reflect.get(target, key);
     },
   });

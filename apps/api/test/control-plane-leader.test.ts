@@ -41,6 +41,10 @@ describe("long-running control plane leases", () => {
     const handle = db.db;
     await a.runIfLeader(key, 5000, async () => {
       await handle.insert(platformInstallations).values({ id: "pin_a", name: "One" });
+      const rows = await handle.transaction((tx) => tx.select().from(platformInstallations), {
+        isolationLevel: "repeatable read", accessMode: "read only",
+      });
+      expect(rows).toHaveLength(1);
       await handle.transaction(async (tx) => {
         await tx.insert(platformInstallations).values({ id: "pin_b", name: "Two" });
       });
