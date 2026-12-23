@@ -45,7 +45,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
   const { csrfToken, user, impersonation } = ctx.session;
 
   const content = (
-    <CustomerSearchProvider branding={branding} apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
+    <CustomerSearchProvider siteNav={siteNav} branding={branding} apps={apps} notifications={!ctx.support} visit={Boolean(ctx.support)}>
       {!user.isServerAdmin && !impersonation && !ctx.session.dedicated ? <CompanyTabs /> : null}
       <AppShell
         sidebar={

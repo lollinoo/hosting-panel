@@ -389,6 +389,24 @@ describe("customerSearchItems", () => {
     );
   });
 
+  it("finds each available site page only for typed searches and keeps unmanaged sites at overview", () => {
+    const siteNav = {
+      s1: { managed: true, typeTabs: [{ key: "wordpress", path: "wordpress" }] },
+      s2: { managed: false, typeTabs: [] },
+    } as const;
+    const rows = customerSearchItems(en, apps, { siteNav });
+    expect(rows.filter((i) => i.listed === false && i.href.startsWith("/sites")).map((i) => [i.label, i.detail, i.href])).toEqual(
+      (["wordpress", "domains", "files", "database", "backups", "logs"] as const)
+        .map((key) => [en.site.tabs[key], "Blog", `/sites/s1/${key}`]),
+    );
+    expect(rankItems(rows, "backups").map((i) => i.href)).toEqual(["/sites/s1/backups", "/apps/k%201/data"]);
+    expect(rankItems(rows, "blog backups").map((i) => i.href)).toEqual(["/sites/s1/backups"]);
+    expect(rankItems(rows, "", 30, ["pages", "applications"])).toEqual(rankItems(items, "", 30, ["pages", "applications"]));
+    const limited = customerSearchItems(itMsgs, apps, { siteNav: { s1: { managed: true, typeTabs: [] } } });
+    expect(limited.some((i) => i.href === "/sites/s1/wordpress")).toBe(false);
+    expect(limited.find((i) => i.href === "/sites/s1/files")?.label).toBe(itMsgs.site.tabs.files);
+  });
+
   it("finds nothing of an administrator's, and no page or word the customer's own sidebar does not have", () => {
     expect(JSON.stringify(items)).not.toContain("/admin");
     expect(items.every((i) => i.group === "pages" || i.group === "applications")).toBe(true);
