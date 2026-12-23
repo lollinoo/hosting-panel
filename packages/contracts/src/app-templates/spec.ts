@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppVolumeSchema, appVolumeBackupProblem, type AppVolume } from "./volume-backups.js";
 import { SITE_TEMPLATE_SIZE_PATTERN } from "../site-templates/spec.js";
 import {
   APP_SECRET_GENERATE_BOUNDS,
@@ -236,7 +237,7 @@ type SpecShape = {
   readonly externalDatabases?: boolean;
   readonly parameters: readonly { readonly key: string; readonly type: string }[];
   readonly services: readonly AppTemplateService[];
-  readonly volumes: readonly { readonly key: string }[];
+  readonly volumes: readonly AppVolume[];
   readonly ingress: readonly { readonly service: string; readonly port: number }[];
   readonly tasks?: readonly { readonly key: string; readonly service: string }[];
 };
@@ -303,6 +304,8 @@ function appTemplateSpecRefine(spec: SpecShape, ctx: z.RefinementCtx): void {
     }
   });
   spec.volumes.forEach((volume, v) => {
+    const problem = appVolumeBackupProblem(volume, spec.services);
+    if (problem) refuse(["volumes", v, "backup"], problem);
     if (!mountedVolumes.has(volume.key)) refuse(["volumes", v, "key"], "Unused volume");
   });
   if (exposeTotal > APP_TEMPLATE_LIMITS.expose) refuse(["services"], "Too many exposed ports");
@@ -381,7 +384,7 @@ function specSchemasFor(reading: Reading) {
     .strict();
 
   const tail = {
-    volumes: z.array(z.object({ key: AppStackKeySchema }).strict()).max(APP_TEMPLATE_LIMITS.volumes),
+    volumes: z.array(AppVolumeSchema).max(APP_TEMPLATE_LIMITS.volumes),
     ingress: z.array(AppTemplateIngressSchema).max(APP_TEMPLATE_LIMITS.ingress),
     /** Both formats (ADR-0042). Only when the source declares a task, in its order: a template without tasks keeps its spec and its hash. */
     tasks: z.array(task).min(1).max(APP_TEMPLATE_LIMITS.tasks).optional(),

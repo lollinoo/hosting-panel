@@ -386,8 +386,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.resolveSiteType = options?.resolveSiteType ?? resolveSimulatorSiteType;
     this.files = new SimulatedSiteFiles(this.resolveSiteType);
     this.backupState = new SimulatedBackups({
-      appStackReadiness: (stackId, organizationId, volumeKeys) =>
-        this.appStacks.backupReadiness(stackId, organizationId, volumeKeys),
+      appStackReadiness: (stackId, organizationId, volumeKeys, livePlan) =>
+        this.appStacks.backupReadiness(stackId, organizationId, volumeKeys, livePlan),
       ...(options?.sharedS3Store !== undefined ? { sharedS3Store: options.sharedS3Store } : {}),
       ...(options?.hostBackupKey !== undefined ? { hostBackupKey: options.hostBackupKey } : {}),
     });

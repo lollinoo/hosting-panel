@@ -4880,7 +4880,7 @@ export const it = {
           "Un parametro segreto non si può scrivere come variabile qui: solo un valore d'ambiente (formato v2) può contenerlo; altrimenti passalo come file con una voce «secret».",
         VOLUME_NAME_INVALID: "Il nome di un volume usa lettere minuscole, cifre e «-», senza «_».",
         VOLUME_TOO_MANY: "Ci sono troppi volumi: al massimo {volumes}.",
-        VOLUME_OPTIONS_REFUSED: "Le opzioni di un volume (driver, driver_opts, external, name, labels, …) non sono ammesse: dichiara il volume senza opzioni.",
+        VOLUME_OPTIONS_REFUSED: "Dichiara un volume vuoto oppure usa x-hp-backup con un metodo compatibile con l'immagine e la cartella del componente.",
         VOLUME_UNUSED: "Nessun componente monta questo volume: toglilo.",
         VOLUME_MOUNTS_TOO_MANY: "Un componente può montare al massimo {mountsPerService} volumi.",
         VOLUME_SYNTAX:
@@ -5658,6 +5658,7 @@ x-hp-ingress:
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Puoi crearne uno da qui in qualsiasi momento.",
       linkedDatabases:
         "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
+      liveNote: "L'applicazione resta attiva durante il backup. Il ripristino richiede ancora un'interruzione.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
       // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
       stopNoteDatabase:
@@ -5688,6 +5689,7 @@ x-hp-ingress:
         label: "Salva questa applicazione ogni notte",
         off: "Spento: l'applicazione viene salvata solo quando crei un backup a mano.",
         on: "Acceso: ogni notte, finiti i backup del server, l'applicazione viene fermata per la durata del suo backup e riparte da sola; se è ferma, resta ferma. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
+        live: "L'applicazione resta attiva durante i backup notturni. Queste copie seguono il periodo di conservazione del server. Puoi comunque conservare {kept} backup manuali.",
         onDatabase:
           "Acceso: ogni notte, finiti i backup del server, il database viene fermato per la durata del suo backup e riparte da solo, e nel frattempo le applicazioni collegate non riescono a raggiungerlo; se è fermo, resta fermo. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
         notAllowed: "Il tuo account non può cambiarlo: serve il diritto di controllare questa applicazione.",

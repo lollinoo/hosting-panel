@@ -4,6 +4,8 @@ import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rm, statfs, unl
 import path from "node:path";
 import {
   BackupsIpcRequestSchema,
+  appStackCanCopyLive,
+  type ApprovedStackPlan,
   LEGACY_SITE_TYPE,
   RESTIC_IMAGE,
   SHARED_MARIADB_IMAGE,
@@ -96,6 +98,8 @@ import {
 import {
   APP_STACK_REST_STATES,
   appStackBackupJobAwake,
+  appDatabaseStageName,
+  buildAppMariaBackupJob,
   buildAppStackArchiveContainerPayload,
   buildAppStackBackupCopyContainerPayload,
   buildAppStackForgetContainerPayload,
@@ -104,7 +108,9 @@ import {
   buildAppStackRepoContainerPayload,
   buildAppStackRestoreContainerPayload,
 } from "./app-stack-backup-jobs.js";
-import { APP_STACK_LABELS, appStackVolumeName, isOwnAppStackResource } from "./app-stacks/names.js";
+import { appStackContainerIsCurrent } from "./app-stacks/container-payload.js";
+import { assertExecutableAppStackPlan } from "./app-stacks/plan-check.js";
+import { APP_STACK_COMPONENT_ROLE, APP_STACK_LABELS, appStackContainerName, appStackVolumeName, isOwnAppStackResource } from "./app-stacks/names.js";
 import { purgeServiceSecrets, writeServiceSecrets } from "./docker-engine-adapter.js";
 import {
   PANEL_DUMP_MAGIC,
@@ -236,6 +242,7 @@ const appStackRestoreUntouched = (failure: BackupFailureClass): AppStackJobOutco
 const APP_STACK_JOB_DONE: AppStackJobOutcome = { state: "succeeded", failure: null, snapshot: null };
 
 interface AppStackJobContext {
+  readonly stages: Map<string, string>;
   readonly createdRefs: string[];
   readonly secretIds: string[];
 }
@@ -2875,25 +2882,46 @@ export class BackupRunner {
     return containers;
   }
 
-  /**
-   * Refuses a copy or a restore of an application unless every asked volume is its own and neither one of its
-   * containers nor a job container of an earlier copy or restore of it runs (ADR-0038 K4). Synchronous, before the job
-   * is accepted: a refusal here means nothing was read or written.
-   */
-  private async assertAppStackAtRest(
+  /** Check ownership, mounts and the full set of running components against the opted-in plan. */
+  private async assertAppStackCopySafe(
     stackId: string,
     organizationId: string,
     volumeKeys: readonly string[],
+    livePlan?: ApprovedStackPlan,
   ): Promise<void> {
+    const plan = livePlan ? assertExecutableAppStackPlan(livePlan) : null;
+    if (plan && (plan.stackId !== stackId || plan.organizationId !== organizationId || !appStackCanCopyLive(plan, volumeKeys))) {
+      throw new ExecutorCodedError("Invalid live backup scope", "HOST_POLICY_DENIED");
+    }
+    const seen = new Set<string>();
     const containers = await this.listLabelledContainers(`${APP_STACK_LABELS.stackId}=${stackId}`, "the containers of the application");
     for (const raw of containers) {
       const view = (raw ?? {}) as { readonly Labels?: Record<string, string> | null; readonly State?: unknown };
       if (!isOwnAppStackResource(view.Labels ?? undefined, stackId, organizationId)) {
         throw new ExecutorCodedError("A container carries the id of this application without being its own", "HOST_POLICY_DENIED");
       }
-      if (typeof view.State !== "string" || !APP_STACK_REST_STATES.has(view.State)) {
-        throw new ExecutorCodedError("The application is running", "RESOURCE_LOCKED");
+      if (!plan) {
+        if (typeof view.State !== "string" || !APP_STACK_REST_STATES.has(view.State)) {
+          throw new ExecutorCodedError("The application is running", "RESOURCE_LOCKED");
+        }
+        continue;
       }
+      const labels = view.Labels ?? {};
+      const key = labels[APP_STACK_LABELS.component];
+      const component = plan.components.find((c) => c.key === key);
+      const actual = raw as { Names?: string[]; Mounts?: { Type?: string; Name?: string; Destination?: string; RW?: boolean }[] };
+      if (!key || !component || seen.has(key) || labels[APP_STACK_LABELS.role] !== APP_STACK_COMPONENT_ROLE ||
+          view.State !== "running" || !appStackContainerIsCurrent(labels, plan, key) ||
+          !actual.Names?.includes(`/${appStackContainerName(stackId, key)}`) ||
+          !component.volumes.every((mount) => actual.Mounts?.some((m) =>
+            m.Type === "volume" && m.Name === appStackVolumeName(stackId, mount.volumeKey) &&
+            m.Destination === mount.containerPath && m.RW === !mount.readOnly))) {
+        throw new ExecutorCodedError("The application does not match the live backup plan", "HOST_POLICY_DENIED");
+      }
+      seen.add(key);
+    }
+    if (plan && seen.size !== plan.components.length) {
+      throw new ExecutorCodedError("A live component is missing", "HOST_POLICY_DENIED");
     }
     // A stopped job container writes nothing and does not block: the clean-up at the next executor start removes it.
     if (await appStackBackupJobAwake((method, endpointPath) => this.callDocker(method, endpointPath), stackId)) {
@@ -3005,7 +3033,7 @@ export class BackupRunner {
     body: (ctx: AppStackJobContext) => Promise<AppStackJobOutcome>,
     onEnd?: (outcome: AppStackJobOutcome) => Promise<void>,
   ): Promise<void> {
-    const ctx: AppStackJobContext = { createdRefs: [], secretIds: [] };
+    const ctx: AppStackJobContext = { createdRefs: [], secretIds: [], stages: new Map() };
     let outcome = appStackJobFailed("other");
     try {
       outcome = await body(ctx);
@@ -3013,6 +3041,9 @@ export class BackupRunner {
       outcome = appStackJobFailed("other");
     } finally {
       await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      for (const suffix of ctx.stages.values()) {
+        await this.deps.request("DELETE", `/volumes/${appDatabaseStageName(suffix)}`).catch(() => undefined);
+      }
       // Written before the status settles, so a poll that sees the end of the job finds its note.
       await onEnd?.(outcome).catch((err: unknown) => {
         this.logRunnerError("app_restore_note_write_failed", {
@@ -3025,6 +3056,38 @@ export class BackupRunner {
       this.settleEntry(entry, outcome.state, outcome.failure, outcome.snapshot, outcome.archive);
       if (outcome.wroteNothing) entry.status.wroteNothing = true;
     }
+  }
+
+  /** Allocate fresh, uniquely labelled staging, then prepare a physical copy offline. */
+  private async stageAppDatabase(plan: ApprovedStackPlan, jobId: string, key: string, ctx: AppStackJobContext): Promise<BackupFailureClass | null> {
+    const suffix = randomBytes(16).toString("hex");
+    const name = appDatabaseStageName(suffix);
+    const labels = {
+      "io.hostingpanel.managed": "true",
+      "io.hostingpanel.role": BACKUP_STAGING_VOLUME_ROLE,
+      "io.hostingpanel.job_id": jobId,
+      "io.hostingpanel.app_backup_of": plan.stackId,
+    };
+    const made = await this.callDocker("POST", "/volumes/create", { Name: name, Driver: "local", Labels: labels });
+    const volume = parseDockerJson(made.body) as {
+      Name?: string;
+      Driver?: string;
+      Options?: Record<string, unknown> | null;
+      Labels?: Record<string, string>;
+    } | null;
+    if (made.statusCode !== 201 || volume?.Name !== name || volume.Driver !== "local" ||
+        Object.keys(volume.Options ?? {}).length || !Object.entries(labels).every(([k, v]) => volume.Labels?.[k] === v)) {
+      return "other";
+    }
+    ctx.stages.set(key, suffix);
+    for (const phase of ["backup", "prepare"] as const) {
+      const job = buildAppMariaBackupJob(plan, jobId, key, suffix, phase);
+      const result = await this.runContainer(job, ctx.createdRefs, BACKUP_DUMP_TIMEOUT_MS);
+      if (result.kind === "not_found") return "tool_unavailable";
+      const problem = classifyDumpExitCode(result.exitCode);
+      if (problem) return problem;
+    }
+    return null;
   }
 
   /** One snapshot holding every asked volume of an application, each under `/data/<volumeKey>`. */
@@ -3049,8 +3112,15 @@ export class BackupRunner {
       const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
       if (repoProblem !== null) return appStackJobFailed(repoProblem);
 
+      if (req.livePlan) {
+        for (const volume of req.livePlan.volumes) {
+          if (volume.backup !== "mariadb") continue;
+          const problem = await this.stageAppDatabase(req.livePlan, req.jobId, volume.key, ctx);
+          if (problem) return appStackJobFailed(problem);
+        }
+      }
       const copy = await this.runContainer(
-        buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys }),
+        buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }),
         ctx.createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },
@@ -3393,7 +3463,8 @@ export class BackupRunner {
             throw new ExecutorCodedError("A file operation of the application is running", "RESOURCE_LOCKED");
           }
           await this.deps.appFiles?.removeIdleHelpers(request.stackId);
-          await this.assertAppStackAtRest(request.stackId, request.organizationId, request.volumeKeys);
+          await this.assertAppStackCopySafe(request.stackId, request.organizationId, request.volumeKeys,
+            request.action === "stackStart" ? request.livePlan : undefined);
           if (request.action === "stackRestore") this.assertAppStackSafetyCopy(request);
           // No job is recorded yet, so an API that stopped waiting reads `unknown` and closes the operation as
           // interrupted: the job must not start after that. The refusal gives the lane and the slot back (below), and
@@ -3412,7 +3483,8 @@ export class BackupRunner {
             request.action === "stackStart"
               ? this.runAppStackBackupJob(request, entry, backupKeyOverride)
               : this.runAppStackRestoreJob(request, entry, backupKeyOverride),
-          request.action === "stackStart" ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
+          // A live copy can never stand in for the mandatory stopped safety copy.
+          request.action === "stackStart" && !request.livePlan ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
         ) as BackupsResultByAction[R["action"]];
       }
       case "stackForget":

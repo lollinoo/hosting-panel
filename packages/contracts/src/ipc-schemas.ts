@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ApprovedStackPlanSchema } from "./app-templates/plan.js";
 import { WireguardPublicKeySchema } from "./nodes.js";
 import { SharedReadinessReportSchema } from "./pools.js";
 import { CERT_CHALLENGES, CERT_PROBLEMS } from "./site-domains.js";
@@ -1449,6 +1450,8 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("stackStart"),
+        // Plan validation imports this module's service mount guard.
+        livePlan: z.lazy(() => ApprovedStackPlanSchema).optional(),
         jobId: BackupCopyJobIdSchema,
         stackId: BackupStackIdSchema,
         organizationId: z.string().regex(APP_FOREIGN_ID_PATTERN),

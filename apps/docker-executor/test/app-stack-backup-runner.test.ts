@@ -1,8 +1,9 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { BackupsIpcRequest, BackupTarget } from "@hosting-panel/contracts";
+import { APP_MARIADB_BACKUP_GRANTS, type BackupsIpcRequest, type BackupTarget } from "@hosting-panel/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { appStackComponentLabels } from "../src/app-stacks/names.js";
 import { AppStackFileOps } from "../src/app-stack-file-ops.js";
 import { AppStackEngine, type AppStackDockerRequest } from "../src/app-stacks/index.js";
 import {
@@ -250,7 +251,17 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior; now?: () =
       const view = docker.volumes.get(decodeURIComponent(vol[1]!));
       return view === undefined ? json(404, { message: "no such volume" }) : json(200, view);
     }
-    // Anything else (creating or removing a volume, starting or stopping a container of the application) is a bug.
+    if (method === "POST" && p === "/volumes/create") {
+      const stage = body as { Name: string };
+      expect(stage.Name).toMatch(/^hp_bk_maria_[0-9a-f]{32}$/);
+      docker.volumes.set(stage.Name, stage);
+      return json(201, stage);
+    }
+    if (method === "DELETE" && vol?.[1]?.startsWith("hp_bk_maria_")) {
+      docker.volumes.delete(vol[1]);
+      return empty(204);
+    }
+    // Anything else (including starting or stopping an application container) is a bug.
     throw new Error(`Unexpected Docker call ${method} ${reqPath}`);
   };
 
@@ -2287,5 +2298,90 @@ describe("the files of an application and a copy or a restore of it (ADR-0045)",
     expect(ops.active(STACK)).toBe(0);
     writing.release();
     await expect(settled(env.runner, apply)).resolves.toMatchObject({ state: "succeeded" });
+  });
+});
+
+describe("live backups (ADR-0038 K15)", () => {
+  const component = appStackTestPlan().components[0]!;
+  const livePlan = appStackTestPlan({
+    stackId: STACK,
+    organizationId: ORG,
+    components: [
+      {
+        ...component,
+        key: "db",
+        image: "docker.io/library/mariadb@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3",
+        runAsUser: "999:999",
+        volumes: [{ volumeKey: "db", containerPath: "/var/lib/mysql", readOnly: false }],
+        environment: [APP_MARIADB_BACKUP_GRANTS],
+      },
+      {
+        ...component,
+        image: `nginxinc/nginx-unprivileged@sha256:${"c".repeat(64)}`,
+        runAsUser: null,
+        volumes: [{ volumeKey: "data", containerPath: "/srv", readOnly: false }],
+      },
+    ],
+    volumes: [{ key: "data", backup: "files" }, { key: "db", backup: "mariadb" }],
+  });
+  const serving = () => livePlan.components.map((c) => ({
+    Names: [`/hp_app_${STACK}_${c.key}`],
+    State: "running",
+    Labels: appStackComponentLabels(livePlan, c.key),
+    Mounts: c.volumes.map((m) => ({ Type: "volume", Name: volumeName(m.volumeKey), Destination: m.containerPath, RW: true })),
+  }));
+
+  it("uses only the prepared DB and live files, never counts the live copy as restore safety", async () => {
+    const env = await setup({ steps: upStep });
+    env.docker.containers = serving();
+    await env.runner.run(copyReq(OP(1), { livePlan }));
+    expect(await settled(env.runner, OP(1))).toMatchObject({ state: "succeeded" });
+    expect(env.createdNames()).toEqual(["repo", "db_backup", "db_prepare", "up"].map((suffix) => `hp_bk_${OP(1)}_${suffix}`));
+    const backup = env.created[1]!.payload;
+    const prepare = env.created[2]!.payload;
+    const upload = env.created[3]!.payload;
+    for (const helper of [backup, prepare]) {
+      expect(helper).toMatchObject({ User: "999:999", Env: [], HostConfig: { ReadonlyRootfs: true, CapDrop: ["ALL"] } });
+      expect(helper.HostConfig.CapAdd).toBeUndefined();
+      expect(helper.Labels).not.toHaveProperty("io.hostingpanel.stack_id");
+    }
+    const stage = backup.HostConfig.Binds![1]!.split(":")[0]!;
+    expect(backup.HostConfig).toMatchObject({
+      NetworkMode: `container:hp_app_${STACK}_db`,
+      Binds: [`${volumeName("db")}:/var/lib/mysql:ro`, `${stage}:/run/mysqld`],
+    });
+    expect(prepare.HostConfig).toMatchObject({ NetworkMode: "none", Binds: [`${stage}:/var/lib/mysql`] });
+    expect(upload.HostConfig.Binds).toEqual(expect.arrayContaining([`${volumeName("data")}:/data/data:ro`, `${stage}:/data/db:ro`]));
+    expect(JSON.stringify(upload)).not.toContain(volumeName("db"));
+    expect(env.docker.volumes.has(stage)).toBe(false);
+    env.docker.containers = [containerView("exited")];
+    await expect(env.runner.run(restoreReq(OP(1, "-apply")))).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it.each([
+    ["backup", 1, "database_dump_failed"],
+    ["prepare", 1, "database_dump_failed"],
+    ["backup", 75, "no_space"],
+    ["prepare", 124, "timeout"],
+  ] as const)("drops staging after a failed %s (%i), never snapshots live DB files", async (phase, exitCode, failure) => {
+    const env = await setup({ steps: (name) => name.endsWith(`_db_${phase}`) ? { exitCode } : upStep(name) });
+    env.docker.containers = serving();
+    await env.runner.run(copyReq(OP(2), { livePlan }));
+    expect(await settled(env.runner, OP(2))).toMatchObject({ state: "failed", failure, snapshot: null });
+    expect(env.createdNames().some((name) => name.endsWith("_up"))).toBe(false);
+    expect([...env.docker.volumes.keys()].some((name) => name.startsWith("hp_bk_"))).toBe(false);
+    expect(await readdir(env.secretsRootDir)).toEqual([]);
+  });
+
+  it("rejects incomplete coverage, a different organization, changed mounts and missing components", async () => {
+    const env = await setup({ steps: upStep });
+    env.docker.containers = serving();
+    await expect(env.runner.run(copyReq(OP(3), { livePlan, volumeKeys: ["db"] }))).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    await expect(env.runner.run(copyReq(OP(4), { livePlan: { ...livePlan, organizationId: "org_b" } }))).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    env.docker.containers = serving().map((c) => ({ ...c, Mounts: [] }));
+    await expect(env.runner.run(copyReq(OP(5), { livePlan }))).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    env.docker.containers = serving().slice(1);
+    await expect(env.runner.run(copyReq(OP(6), { livePlan }))).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    expect(env.created).toEqual([]);
   });
 });

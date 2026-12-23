@@ -351,11 +351,19 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     stackId: string,
     organizationId: string,
     volumeKeys: readonly string[],
+    livePlan?: ApprovedStackPlan,
   ): "ready" | "running" | "volume_missing" | "foreign" {
     const stack = this.stacks.get(stackId);
     if (stack === undefined) return "volume_missing";
     if (stack.organizationId !== organizationId) return "foreign";
-    if ([...stack.containers.values()].some(isUp) || this.fileOps.active(stackId) > 0) return "running";
+    if (this.fileOps.active(stackId) > 0) return "running";
+    if (livePlan) {
+      const plan = this.checkPlan(livePlan);
+      if (stack.containers.size !== plan.components.length || !plan.components.every(({ key }) => {
+        const c = stack.containers.get(key);
+        return c && isUp(c) && appStackContainerIsCurrent(c.labels, plan, key);
+      })) return "foreign";
+    } else if ([...stack.containers.values()].some(isUp)) return "running";
     return volumeKeys.every((key) => stack.volumes.has(key)) ? "ready" : "volume_missing";
   }
 

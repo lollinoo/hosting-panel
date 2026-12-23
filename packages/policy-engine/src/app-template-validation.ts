@@ -26,6 +26,9 @@ import {
   APP_TEMPLATE_SPEC_VERSION,
   APP_TEMPLATE_SPEC_VERSION_2,
   AppTemplateSpecSchema,
+  AppVolumeBackupSchema,
+  appVolumeBackupProblem,
+  type AppVolume,
   appStackArgvExecutableProblem,
   appStackArgvItemProblem,
   appStackContainerPathProblem,
@@ -419,8 +422,8 @@ function validateParameter(issues: Issues, item: unknown, path: TemplatePath, in
   return parameter;
 }
 
-/** The names declared under the root `volumes`; any option on a volume is a disguised host bind. */
-function validateDeclaredVolumes(issues: Issues, root: Mapping): string[] {
+/** Only the backup method is accepted. No Docker volume options reach the spec. */
+function validateDeclaredVolumes(issues: Issues, root: Mapping): AppVolume[] {
   const raw = own(root, "volumes");
   if (raw === undefined) return [];
   if (!isMapping(raw)) {
@@ -429,16 +432,19 @@ function validateDeclaredVolumes(issues: Issues, root: Mapping): string[] {
   }
   const names = Object.keys(raw);
   if (names.length > LIMITS.volumes) issues.add("VOLUME_TOO_MANY", ["volumes"], `At most ${LIMITS.volumes} volumes are allowed; found ${names.length}.`);
-  for (const name of names) {
+  return names.map((name): AppVolume => {
     if (!APP_STACK_KEY_PATTERN.test(name)) {
       issues.add("VOLUME_NAME_INVALID", ["volumes", name], "A volume name uses lower-case letters, digits and '-' (at most 32, no '_').", "key");
     }
     const options = own(raw, name);
-    if (options !== null && !(isMapping(options) && Object.keys(options).length === 0)) {
-      issues.add("VOLUME_OPTIONS_REFUSED", ["volumes", name], "Volume options (driver, driver_opts, external, name, labels...) are refused: declare the volume as '{}'.");
+    if (options === null || (isMapping(options) && Object.keys(options).length === 0)) return { key: name };
+    if (isMapping(options) && Object.keys(options).length === 1) {
+      const mode = AppVolumeBackupSchema.safeParse(own(options, "x-hp-backup"));
+      if (mode.success) return { key: name, backup: mode.data };
     }
-  }
-  return names;
+    issues.add("VOLUME_OPTIONS_REFUSED", ["volumes", name], "Use '{}' or only x-hp-backup with stop, files or mariadb.");
+    return { key: name };
+  });
 }
 
 interface ServiceResult {
@@ -1069,7 +1075,7 @@ export function validateAppTemplate(
       allowlist: options.allowlist ?? APP_IMAGE_ALLOWLIST,
       newVersion: options.newVersion === true,
       parameters: infos,
-      volumes: new Set(volumes),
+      volumes: new Set(volumes.map((v) => v.key)),
       mounted: new Set(),
       serviceKeys,
     };
@@ -1089,7 +1095,11 @@ export function validateAppTemplate(
         }
       }
     }
-    for (const name of volumes) {
+    const services = [...results.values()].flatMap((result) => (result.service ? [result.service] : [])).sort((a, b) => compare(a.key, b.key));
+    for (const volume of volumes) {
+      const name = volume.key;
+      const problem = appVolumeBackupProblem(volume, services);
+      if (problem) issues.add("VOLUME_OPTIONS_REFUSED", ["volumes", name, "x-hp-backup"], problem);
       if (!ctx.mounted.has(name)) issues.add("VOLUME_UNUSED", ["volumes", name], "The volume is mounted by no service: remove it.", "key");
     }
     const ingress = validateIngress(issues, value, results);
@@ -1100,8 +1110,8 @@ export function validateAppTemplate(
       schemaVersion: version,
       ...header,
       parameters,
-      services: [...results.values()].flatMap((result) => (result.service ? [result.service] : [])).sort((a, b) => compare(a.key, b.key)),
-      volumes: [...volumes].sort(compare).map((key) => ({ key })),
+      services,
+      volumes: volumes.sort((a, b) => compare(a.key, b.key)),
       ingress,
       ...(tasks.length > 0 ? { tasks } : {}),
     });
