@@ -14,3 +14,15 @@ it("accepts only typed cloud destinations without rclone syntax or nested paths"
     { provider: "webdav", url: "http://example.test", user: "me", password: "pass" },
   ]) expect(CloudBackupTargetSchema.safeParse({ ...target, remote }).success).toBe(false);
 });
+
+it("only stages cloud jobs and gives every upload attempt its own job", async () => {
+  const { BackupsIpcRequestSchema } = await import("../src/ipc-schemas.js");
+  const sourceJobId = "op_" + "1".repeat(32);
+  const start = { action: "start", siteId: "site_01", serviceInstanceId: "svc_01",
+    jobId: sourceJobId, target: { ...target, remote: drive }, transfer: { action: "stage" } };
+  expect(BackupsIpcRequestSchema.safeParse(start).success).toBe(true);
+  expect(BackupsIpcRequestSchema.safeParse({ ...start, target: { kind: "local", targetId: target.targetId } }).success).toBe(false);
+  const send = { ...start, transfer: { action: "send", sourceJobId, snapshotId: "e".repeat(64) } };
+  expect(BackupsIpcRequestSchema.safeParse(send).success).toBe(false);
+  expect(BackupsIpcRequestSchema.safeParse({ ...send, jobId: "op_" + "2".repeat(32) }).success).toBe(true);
+});
