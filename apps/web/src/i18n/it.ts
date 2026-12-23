@@ -986,6 +986,8 @@ export const it = {
         RESOURCE_LOCKED: "Un'altra modifica è ancora in corso. Attendi un minuto e riprova.",
         DOCKER_ENGINE_UNAVAILABLE:
           "Non è stato possibile aggiornare i database. Attendi un minuto e riprova.",
+        INTERNAL_ERROR:
+          "Gli strumenti per i database su questo server non funzionano. Contatta il tuo fornitore di hosting.",
         OPERATION_AMBIGUOUS:
           "Non abbiamo potuto confermare la modifica. L'elenco è stato aggiornato: controllalo prima di riprovare.",
         NOT_SUPPORTED:

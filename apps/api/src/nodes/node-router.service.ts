@@ -755,14 +755,11 @@ export class TunnelDockerExecutorAdapter
       req.op === "phpMyAdminSignOn"
         ? SITE_DATABASES_SIGNON_TIMEOUT_MS
         : SITE_DATABASES_TIMEOUT_MS;
-    const json = await this.#sendSignedJsonRequest(
-      "POST",
-      "/v1/sites/databases",
-      req,
-      timeoutMs,
-      { readOnly: req.op === "list" },
-    );
     const schema = SITE_DATABASES_RESULT_SCHEMAS[req.op] as z.ZodTypeAny;
+    if (req.op !== "list") {
+      return (await this.#sendChange("/v1/sites/databases", req, timeoutMs, schema)) as SiteDatabasesResult<R["op"]>;
+    }
+    const json = await this.#sendSignedJsonRequest("POST", "/v1/sites/databases", req, timeoutMs, { readOnly: true });
     return z.object({ data: schema }).parse(json).data as SiteDatabasesResult<R["op"]>;
   }
 
