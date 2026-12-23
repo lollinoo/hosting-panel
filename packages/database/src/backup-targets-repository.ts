@@ -955,7 +955,20 @@ export async function listTargetsWithCopiesForSite(db: DatabaseExecutor, siteId:
 }
 
 export async function deleteSiteBackupCopies(db: DatabaseExecutor, copyIds: string[]): Promise<void> {
-  if (copyIds.length > 0) await db.delete(siteBackupCopies).where(inArray(siteBackupCopies.id, copyIds));
+  if (copyIds.length === 0) return;
+  const removed = await db.delete(siteBackupCopies).where(inArray(siteBackupCopies.id, copyIds))
+    .returning({ backupId: siteBackupCopies.backupId });
+  if (removed.length === 0) return;
+
+  // Copy priorities are unique and limited to 1 and 2, so at most one copy can remain after a deletion.
+  await db.execute(sql`UPDATE site_backups
+    SET status = CASE WHEN c.status = 'succeeded' THEN 'succeeded' ELSE 'failed' END,
+        snapshot_id = CASE WHEN c.status = 'succeeded' THEN c.snapshot_id END,
+        size_bytes = CASE WHEN c.status = 'succeeded' THEN c.size_bytes END,
+        problem = CASE WHEN c.status <> 'succeeded' AND c.required THEN c.problem END
+    FROM site_backup_copies c
+    WHERE site_backups.id = c.backup_id AND site_backups.status IN ('succeeded','partial')
+      AND ${inArray(siteBackups.id, removed.map((r) => r.backupId))}`);
 }
 
 /** Deletes the given logical backups that have no copy left. */
