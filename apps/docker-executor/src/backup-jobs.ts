@@ -325,7 +325,9 @@ export function buildResticBasePayload(input: ResticBasePayloadInput): BackupCon
   return {
     Image: RESTIC_IMAGE,
     ...(input.entrypoint !== undefined ? {
-      Entrypoint: repo.kind === "cloud" ? input.entrypoint.map(localizeResticScript) : input.entrypoint,
+      // Transfers can overlap retention. Never clear another process's locks.
+      Entrypoint: repo.kind === "cloud" ? input.entrypoint.map((arg) =>
+        localizeResticScript(arg === BACKUP_REPO_JOB_SCRIPT ? BACKUP_REPO_TEST_SCRIPT : arg)) : input.entrypoint,
     } : {}),
     ...(input.cmd !== undefined ? { Cmd: input.cmd } : {}),
     User: input.user ?? BACKUP_RESTIC_USER,

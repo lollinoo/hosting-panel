@@ -12,7 +12,7 @@ import { CHUNK_BYTES, toBase64 } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
 
 const providers = { drive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox", webdav: "WebDAV", sftp: "SFTP" };
-type Target = { id: string; name: string; provider?: string; archiveVersion?: number };
+type Target = { id: string; name: string; provider?: string; archiveVersion?: number; disconnected?: boolean };
 type Choices = { choices: BackupTargetChoiceDto[]; targetIds: string[] | null; mandatory?: number };
 type Props = {
   csrfToken: string;
@@ -65,8 +65,11 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
   if (orgId && !targets) return null;
   const choices = site?.policy ?? policy;
   const labels = choiceLabels(m.site.backups.target, choices?.choices ?? []);
-  const owned = globals?.filter((x) => x.kind === "cloud" && !x.archivedAt) ?? targets ?? [];
+  const owned: Target[] = globals?.filter((x) => x.kind === "cloud" && !x.archivedAt) ?? targets ?? [];
   const oauth = !["sftp", "webdav"].includes(provider);
+  // The callback authenticates the same host-bound session that started consent.
+  const central = apps?.redirectUri ? new URL(apps.redirectUri) : null;
+  const needsLogin = central && central.origin !== window.location.origin;
   const approval = action === "approvals";
   const registration = action === "apps";
   const connect = action === "connect";
@@ -124,8 +127,9 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
     <div className="space-y-4 p-5 text-body">
       {owned.map((target) => <div key={target.id} className="flex flex-wrap items-center gap-2">
         <span>{target.name}</span>
-        {orgId && <BackupSchedule targetId={target.id} orgId={orgId} csrfToken={csrfToken} />}
-        {orgId && <Button variant="outline" type="button" disabled={busy} onClick={() => {
+        {orgId && !target.disconnected && <BackupSchedule targetId={target.id} orgId={orgId} csrfToken={csrfToken} />}
+        {target.disconnected && <span>{t.disconnected}</span>}
+        {orgId && !target.disconnected && <Button variant="outline" type="button" disabled={busy} onClick={() => {
           if (window.confirm(t.confirm)) void send(base + "/backup-targets/" + target.id, "DELETE", {});
         }}>{t.disconnect}</Button>}
       </div>)}
@@ -221,7 +225,8 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
               <label>{t.port}<Input name="port" type="number" defaultValue={provider === "sftp" ? 22 : 443} required /></label>
             </>}
             {approval && <label><input type="checkbox" name="approved" /> {t.allow}</label>}
-            {connect && oauth && !apps?.providers.includes(provider) ? <p>{t.missing}</p> :
+            {connect && oauth && needsLogin && central ? <a className="underline" href={new URL(orgId ? "/account" : "/admin/backups", central).href}>{t.central}</a> :
+              connect && oauth && (!central || !apps?.providers.includes(provider)) ? <p>{t.missing}</p> :
               <Button type="submit">{connect && oauth ? t.authorize : t.save}</Button>}
           </fieldset>
         </form>

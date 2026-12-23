@@ -1579,3 +1579,6 @@ Each destination has a disclosure for frequency, local time, time zone and reten
 On a resource page, the disclosure also accepts its locally decrypted archive, with the size limit
 and temporary plaintext warning before upload. Ask for confirmation after verification. Restoring
 live data remains a separate action on the resulting managed copy.
+
+A disconnected private backup destination keeps its name and a text status in the owner’s connection list. It remains selectable for reconnection only.
+OAuth consent starts on the main panel host. On a custom domain, offer a link to the matching page there so the callback can verify the initiating session.

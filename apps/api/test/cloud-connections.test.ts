@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { sql, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { resolveDispatchTarget } from "../src/backups/cloud-connections.js";
+import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
+import { readConnection, resolveDispatchTarget } from "../src/backups/cloud-connections.js";
 import { CloudBackupsController } from "../src/controllers/cloud-backups.controller.js";
 
 const client = createDatabaseClient({ mode: "pglite" });
@@ -41,6 +42,8 @@ it("checks ownership, private approvals on each dispatch, identity and the probe
   await api.approve(req, { ...approval, approved: false });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { approvedPrivate: false } });
   await expect(api.connect(req, { ...input, targetId, user: "other" })).rejects.toThrow("verify");
+  await archiveBackupTarget(client.db, targetId);
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { user: "a" } });
 });
 
 it("consumes state once for the same session, refreshes and refuses another Dropbox account", async () => {
@@ -67,6 +70,8 @@ it("consumes state once for the same session, refreshes and refuses another Drop
   vi.stubGlobal("fetch", fetcher);
   const { data: { targetId } } = await api.callback(req, callback);
   await expect(api.callback(req, callback)).rejects.toThrow("verify");
+  await expect(api.register(req, { provider, clientId: "other", clientSecret: "rotated" })).rejects.toThrow("verify");
+  await api.register(req, { provider, clientId: "client", clientSecret: "rotated" });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { accessToken: "renewed" } });
   await expect(api.callback(req, await begin(targetId))).rejects.toThrow("verify");
   await expect(api.callback(req, await begin(targetId))).rejects.toThrow("verify");
@@ -146,4 +151,29 @@ it("binds exclusive backups to a verified owner, one session and one version per
   expect(await control.archives(req, upload)).toEqual({ data: { verified: true } });
   expect(executor.backups).toHaveBeenLastCalledWith(expect.objectContaining({ action: "archiveUpload", digest: snapshot }));
   await expect(control.archives(req, { ...archive, action: "import", confirmed: false })).rejects.toThrow();
+});
+
+it("erases private credentials, refuses further dispatch and reconnects only the original location", async () => {
+  const policies = new BackupPoliciesService(client);
+  const organizationId = "org_acme";
+  const membership = { organizationId, organizationStatus: "active", membershipStatus: "active",
+    roleBindings: [{ roleName: "customer_owner", scopeType: "organization" }] };
+  const principal = { memberships: [membership] };
+  const owner = new CloudBackupsController({
+    authenticateRequest: async () => ({ ...actor, principal }),
+    requireOrgPermission: async () => undefined,
+  } as never, client, { runtimeBackend: "linux-systemd", secretsMasterKey: key } as never,
+  { backups: probe } as never, {} as never);
+  const input = { organizationId, name: "Storage", provider: "webdav",
+    url: "https://nas.example/dav", user: "a", password: "discard-me", folder: "private" };
+  const { data } = await owner.connect(req, input);
+  if (!("targetId" in data)) throw new Error();
+  const { targetId } = data;
+  await expect(policies.disconnect("org_beta", targetId, actor.user.id, key)).rejects.toThrow();
+  await policies.disconnect(organizationId, targetId, actor.user.id, key);
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
+  expect(await readConnection(client.db, key, targetId, organizationId)).toMatchObject({ connection: { remote: { password: "" } } });
+  await expect(owner.connect(req, { ...input, targetId, folder: "other" })).rejects.toThrow();
+  await owner.connect(req, { ...input, targetId, password: "new-pass" });
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { password: "new-pass" } });
 });
