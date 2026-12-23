@@ -1,3 +1,4 @@
+import { challengeJob, ownerCopy } from "./owner-archive.js";
 import { cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -1265,29 +1266,31 @@ export class BackupRunner {
         secretIds,
       );
 
-      const repoSpec = buildBackupRepoContainerPayload({
-        mode: "job",
-        jobId: req.jobId,
-        siteId: req.siteId,
-        init: true,
-        repo,
-        secretBinds,
-        secretFileEnv,
-      });
-      const repoOutcome = await this.runContainer(
-        repoSpec,
-        createdRefs,
-        BACKUP_REPO_STEP_TIMEOUT_MS,
-        { captureStderr: true },
-      );
-      if (repoOutcome.kind === "not_found") {
-        setOutcome("failed", "tool_unavailable", null);
-        return;
-      }
-      const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
-      if (repoProblem !== null) {
-        setOutcome("failed", repoProblem, null);
-        return;
+      if (!req.ownerArchive) {
+        const repoSpec = buildBackupRepoContainerPayload({
+          mode: "job",
+          jobId: req.jobId,
+          siteId: req.siteId,
+          init: true,
+          repo,
+          secretBinds,
+          secretFileEnv,
+        });
+        const repoOutcome = await this.runContainer(
+          repoSpec,
+          createdRefs,
+          BACKUP_REPO_STEP_TIMEOUT_MS,
+          { captureStderr: true },
+        );
+        if (repoOutcome.kind === "not_found") {
+          setOutcome("failed", "tool_unavailable", null);
+          return;
+        }
+        const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
+        if (repoProblem !== null) {
+          setOutcome("failed", repoProblem, null);
+          return;
+        }
       }
 
       if (databases.length > 0) {
@@ -1344,7 +1347,7 @@ export class BackupRunner {
         stagingVolumeName,
       });
       const uploadOutcome = await this.runContainer(
-        uploadSpec,
+        ownerCopy(uploadSpec, req),
         createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },
@@ -3116,15 +3119,17 @@ export class BackupRunner {
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
 
-      const repoOutcome = await this.runContainer(
-        buildAppStackRepoContainerPayload({ ...base, init: true }),
-        ctx.createdRefs,
-        BACKUP_REPO_STEP_TIMEOUT_MS,
-        { captureStderr: true },
-      );
-      if (repoOutcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
-      const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
-      if (repoProblem !== null) return appStackJobFailed(repoProblem);
+      if (!req.ownerArchive) {
+        const repoOutcome = await this.runContainer(
+          buildAppStackRepoContainerPayload({ ...base, init: true }),
+          ctx.createdRefs,
+          BACKUP_REPO_STEP_TIMEOUT_MS,
+          { captureStderr: true },
+        );
+        if (repoOutcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
+        const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
+        if (repoProblem !== null) return appStackJobFailed(repoProblem);
+      }
 
       if (req.livePlan) {
         for (const volume of req.livePlan.volumes) {
@@ -3134,7 +3139,7 @@ export class BackupRunner {
         }
       }
       const copy = await this.runContainer(
-        buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }),
+        ownerCopy(buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }), req),
         ctx.createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },
@@ -3448,6 +3453,25 @@ export class BackupRunner {
       validateBackupKeyOverride(request.fallback.backupKeyOverride);
     }
     switch (request.action) {
+      case "ageChallenge": {
+        const refs: string[] = [];
+        try {
+          if (await this.tryEnsureImage(RESTIC_IMAGE) === "ok") {
+            const result = await this.runContainer(challengeJob(randomBytes(12).toString("hex"), request.recipient),
+              refs, BACKUP_TEST_BUDGET_MS, { wholeStdoutUpTo: 4096 });
+            if (result.kind !== "not_found" && result.exitCode === 0) {
+              const digest = result.stdout.slice(0, 64);
+              const challenge = result.stdout.slice(65);
+              if (/^[0-9a-f]{64}$/.test(digest) && challenge.startsWith("-----BEGIN AGE ENCRYPTED FILE-----")) {
+                return { digest, challenge } as BackupsResultByAction[R["action"]];
+              }
+            }
+          }
+          throw new ExecutorCodedError("Age challenge failed", "VALIDATION_ERROR");
+        } finally {
+          await this.cleanupContainersAndSecrets(refs, null, null);
+        }
+      }
       case "test":
       case "localInit":
         return (await this.executeTest(request, backupKeyOverride)) as BackupsResultByAction[R["action"]];

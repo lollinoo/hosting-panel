@@ -1,4 +1,4 @@
-import { CloudBackupTargetSchema } from "./cloud-backup.js";
+import { AgeRecipientSchema, OwnerArchiveSchema, CloudBackupTargetSchema } from "./cloud-backup.js";
 import { z } from "zod";
 import { ApprovedStackPlanSchema } from "./app-templates/plan.js";
 import { WireguardPublicKeySchema } from "./nodes.js";
@@ -1273,6 +1273,7 @@ export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
 
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
+    z.object({ action: z.literal("ageChallenge"), recipient: AgeRecipientSchema }).strict(),
     z
       .object({
         action: z.literal("test"),
@@ -1283,6 +1284,7 @@ export const BackupsIpcRequestSchema = z
       .strict(),
     z
       .object({
+        ownerArchive: OwnerArchiveSchema.optional(),
         action: z.literal("start"),
         transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
@@ -1392,6 +1394,7 @@ export const BackupsIpcRequestSchema = z
     // Applications (ADR-0038). The executor names the volumes itself from the stack id and the keys.
     z
       .object({
+        ownerArchive: OwnerArchiveSchema.optional(),
         action: z.literal("stackStart"),
         transfer: CloudTransferSchema.optional(),
         livePlan: ApprovedStackPlanSchema.optional(),
@@ -1463,6 +1466,9 @@ export const BackupsIpcRequestSchema = z
         (!("kind" in req.target) || req.target.kind !== "cloud" ||
           (req.transfer.action === "send" && req.jobId === req.transfer.sourceJobId))) {
       ctx.addIssue({ code: "custom", path: ["transfer"], message: "Invalid cloud transfer" });
+    }
+    if ("ownerArchive" in req && req.ownerArchive && !CloudBackupTargetSchema.safeParse(req.target).success) {
+      ctx.addIssue({ code: "custom", path: ["ownerArchive"], message: "Cloud destination required" });
     }
     if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
       ctx.addIssue({
@@ -1567,6 +1573,10 @@ export type BackupsIpcRequest = z.infer<typeof BackupsIpcRequestSchema>;
 export type BackupsAction = BackupsIpcRequest["action"];
 
 export const BACKUPS_RESULT_SCHEMAS = {
+  ageChallenge: z.object({
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+    challenge: z.string().max(4096).startsWith("-----BEGIN AGE ENCRYPTED FILE-----"),
+  }).strict(),
   test: BackupTestResultSchema,
   localInit: BackupTestResultSchema,
   start: BackupJobStatusSchema,
