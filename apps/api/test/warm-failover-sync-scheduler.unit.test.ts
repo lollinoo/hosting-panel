@@ -424,6 +424,31 @@ describe("WarmFailoverSyncSchedulerService & warm_sync integration", () => {
     expect(backupRows[0]?.siteId).toBe("sit_b_free");
   });
 
+  it("scans beyond disconnected pages, including ties and never-synced sites, until capacity is filled", async () => {
+    const due = { warmFailoverTargetId: warmS3TargetId, warmFailoverIntervalMinutes: 5 as const };
+    const previous = new Date(NOW.getTime() - 3_600_000);
+    for (let i = 0; i < 17; i++) {
+      await seedSite({
+        ...due,
+        id: `sit_blocked_${i}`,
+        hostAllocationId: "hal_wfs_remote",
+        lastWarmSyncAt: i < 9 ? null : previous,
+      });
+    }
+    const connected = vi.fn(() => false);
+    const scheduler = makeScheduler({ isTunnelConnected: connected });
+    expect(await scheduler.tick(NOW)).toEqual({ enqueued: 0, skipped: 17 });
+    expect(connected).toHaveBeenCalledTimes(17);
+    expect(triggerAsync).not.toHaveBeenCalled();
+
+    for (let i = 1; i <= 3; i++) {
+      await seedSite({ ...due, id: `sit_ready_${i}`, lastWarmSyncAt: previous });
+    }
+    expect(await scheduler.tick(NOW)).toEqual({ enqueued: 2, skipped: 17 });
+    expect((await db().select().from(siteBackups)).map((row) => row.siteId).sort()).toEqual(["sit_ready_1", "sit_ready_2"]);
+    expect(triggerAsync).toHaveBeenCalledTimes(1);
+  });
+
   it("enforces MAX_WARM_SYNCS_PER_TICK and interval-bucket idempotency across repeated ticks", async () => {
     expect(MAX_WARM_SYNCS_PER_TICK).toBe(2);
     await seedSite({ id: "sit_cap_1", warmFailoverTargetId: warmS3TargetId, warmFailoverIntervalMinutes: 15 });
