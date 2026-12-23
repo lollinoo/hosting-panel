@@ -24,6 +24,14 @@ Click **New application** (`/apps/new`) to create either:
 
 Every long-running action (creation, deploy, backup, restore, PHP change) shows live progress without blocking navigation.
 
+### Saving database passwords
+
+1. When installing the standalone MariaDB or PostgreSQL application, enter a password from your password manager or choose **Suggest a password**. For a suggestion, select **Copy** and save it in your password manager before continuing. If the browser blocks copying, select the text and copy it manually.
+2. Save the database password under the company and application name. MariaDB also asks for a separate administrator password. Store it separately and use the database password for connected applications.
+3. After setup, **Data and backups** shows private connection details. Retrieve the password from your password manager. The panel cannot show it again.
+
+If you lose the password, contact your hosting provider for recovery. Editing the saved secret in **Settings** alone leaves the password inside an initialized database unchanged. The built-in Valkey template has no password field.
+
 ---
 
 ## Managing a WordPress Site (`/sites/<siteId>`)
