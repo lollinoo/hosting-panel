@@ -93,7 +93,7 @@ Configure **Backup Target**s, schedules, and disaster recovery copies:
 - **Backup Targets:** Add S3-compatible object storage buckets and/or local server directories under `/var/lib/hosting-panel/local-repos` (see [Backups & Recovery](../operations/backups-and-recovery.md#configuring-backup-targets)).
 - **Multi-target policies:** Assign up to **2 targets** per backup for redundancy. If one target fails while the other succeeds, the backup records status `partial`.
 - **Per-Tenant keys:** Multi-node deployments store encrypted per-**Tenant** restic keys in the **Control Plane** so any **Node** can restore a **Workload**.
-- **Panel backups:** Schedule and run full **Control Plane** database backups for disaster recovery with `hp-restore-panel`.
+- Under **Schedule and retention → Edit rules → Panel copy**, select the destinations for the **Control Plane** database. The panel copy runs automatically after the nightly site backup run. The manual **Back up** action applies only to the selected site. [Check the latest panel copy and its destination](../operations/backups-and-recovery.md#check-the-panel-copy-before-maintenance) before maintenance.
 - **Site & application backups:** Inspect backup history across all **Tenant**s, trigger manual runs, or select per-application target overrides.
 
 ### Notifications (`/admin/notifications`)
