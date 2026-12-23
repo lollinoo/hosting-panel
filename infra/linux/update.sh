@@ -76,6 +76,7 @@ run_bootstrap() { # <release dir>
   elif ((WORKER_MODE)); then
     # Older releases predate exclusive archives.
     if [[ -f "$1/infra/linux/lib/age.sh" ]]; then
+      install -d -m 2700 -o hp-executor -g hp-executor /var/lib/hosting-panel/backups/transfers || return 1
       bash -ec '. "$1/infra/linux/lib/age.sh"; install_age' -- "$1" || return 1
     fi
     local u

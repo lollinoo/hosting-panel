@@ -766,8 +766,9 @@ describe("hp-decommission-worker and worker decommission systemd units (FEAT-72)
 
 it("installs the verified age binary on new and updated archive workers", () => {
   for (const script of [BOOTSTRAP_WORKER, UPDATE_SCRIPT]) {
+    expect(readFileSync(script, "utf8")).toContain("2700 -o hp-executor -g hp-executor /var/lib/hosting-panel/backups/transfers");
     expect(readFileSync(script, "utf8")).toMatch(/infra\/linux\/lib\/age\.sh"[;\s]+install_age/);
   }
   const install = readFileSync(path.resolve(__dirname, "lib/age.sh"), "utf8");
-  expect(install).toMatch(/[0-9a-f]{64}  age.tar.gz' \| sha256sum -c -[\s\S]*install -D/);
+  expect(install).toMatch(/[0-9a-f]{64} {2}age.tar.gz' \| sha256sum -c -[\s\S]*install -D/);
 });

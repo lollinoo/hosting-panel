@@ -651,6 +651,7 @@ else
   install -d -m 0700 -o hp-executor -g hp-executor /var/lib/hosting-panel/ingress/acme /var/lib/hosting-panel/ingress/dynamic/manual-certs /var/lib/hosting-panel/sftp /var/lib/hosting-panel/backups
   install -d -m 0700 -o hp-mariadb -g hp-mariadb /var/lib/hosting-panel/mariadb/data
   install -d -m 0755 -o hp-executor -g hp-executor /var/lib/hosting-panel/site-mail /var/lib/hosting-panel/site-php /var/lib/hosting-panel/phpmyadmin
+  install -d -m 2700 -o hp-executor -g hp-executor /var/lib/hosting-panel/backups/transfers
   install -d -m 2770 -o hp-executor -g hp-executor /var/lib/hosting-panel/local-repos
   install -d -m 2770 -o root -g hp-ipc /var/lib/hosting-panel/panel-dump
 

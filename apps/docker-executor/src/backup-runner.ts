@@ -617,7 +617,12 @@ export class BackupRunner {
   /** Expire abandoned ciphertext after the retry window. Only executor-owned direct children qualify. */
   private async sweepCloudStages(): Promise<void> {
     const root = path.join(this.backupWorkDir, "transfers");
-    await this.ensureDir0700(root);
+    // The installer sets the group bit. RestrictSUIDSGID prevents the daemon from adding it.
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const parent = await lstat(root);
+    if (!parent.isDirectory() || parent.uid !== process.getuid?.() || (parent.mode & 0o077) !== 0) {
+      throw new ExecutorCodedError("Invalid transfer directory", "HOST_POLICY_DENIED");
+    }
     for (const name of await readdir(root)) {
       if (!LISTED_SNAPSHOT_ID_PATTERN.test(name)) continue;
       const dir = path.join(root, name);
@@ -635,9 +640,10 @@ export class BackupRunner {
     if (BigInt(disk.bavail) * BigInt(disk.bsize) < BigInt(BACKUP_DISK_FREE_FLOOR_BYTES + extraBytes)) {
       return { ok: false, problem: "no_space" };
     }
-    await mkdir(dir, { mode: 0o700 });
-    await chmod(dir, 0o2770);
-    const executorGid = String((await lstat(dir)).gid);
+    await mkdir(dir, { mode: 0o770 });
+    const stage = await lstat(dir);
+    if ((stage.mode & 0o7777) !== 0o2770) await chmod(dir, 0o2770);
+    const executorGid = String(stage.gid);
     const repository = req.action === "stackStart" ? `/stage/stacks/${req.stackId}` : "/stage";
     return { ok: true, repo: {
       kind: "local", networkMode: "none", repository, env: [], resticOptions: [],

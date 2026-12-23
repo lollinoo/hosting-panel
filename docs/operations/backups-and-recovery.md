@@ -1,6 +1,6 @@
 # Backups & Recovery
 
-Hosting Panel encrypts all backups with **restic** and supports S3-compatible storage, managed cloud repositories and local disk directories (up to 2 **Backup Target**s per backup).
+Hosting Panel encrypts managed backups with **Restic**. A customer can also receive independent **age** archives on private cloud storage. Each policy can use up to two destinations.
 
 ---
 
@@ -24,6 +24,24 @@ Open **Admin Console → Backups** (`/admin/backups`) to register up to two **Ba
 
 - **S3-compatible object storage:** Provide endpoint URL, region, bucket, optional prefix, and access credentials. Required for `warm-failover` and `active-active` **HA Tier** **Workload**s (placed in a separate **Fault Domain**).
 - **Local directory (`local`):** Must live under the executor's local root (`/var/lib/hosting-panel/local-repos`, set by `HP_BACKUP_LOCAL_ROOT`). No API caller can pick arbitrary host paths.
+
+### Connecting an existing drive
+
+1. Install the same release on the control plane and every backup worker. Cloud jobs require Docker Engine API 1.48 or later. The executor mounts the pinned rclone image in the backup job. Bootstrap installs the verified Linux amd64 age executable and prepares the private staging directory. Reserve space for a full local encrypted capture on each worker.
+2. Open **Admin → Backups → Destinations → Connect or reconnect**. For Google Drive, OneDrive or Dropbox, register an OAuth application in the provider console for this installation. Use the exact HTTPS callback URL displayed by the panel, ending in `/api/cloud-backups/callback`. Save its client ID and secret for the corresponding provider. Keep that ID stable when rotating its secret. For a shared Google Drive, enter the shared drive ID when connecting.
+3. For WebDAV or Nextcloud use the HTTPS WebDAV endpoint, username and an app password. For SFTP use the host, port, account, password and the SSH server public key verified through a trusted channel. Before connecting a private NAS, the administrator must approve its exact protocol, host and port. Revoking the approval stops new connections to that private endpoint.
+4. An administrator can connect shared destinations. A customer owner can connect private ones under **Account**. Start OAuth from the main panel address. Complete consent in the same browser session within ten minutes. The worker must be able to write, read and remove its encrypted test file. A provider that cannot report free space shows no capacity estimate.
+5. Assign the destination in the site or application backup settings. A mandatory hosting destination in the default site policy occupies one of the two slots. Panel recovery uses administrator destinations. Warm failover still needs S3. Run a manual backup and confirm a successful remote copy before relying on its schedule.
+
+The panel writes under the chosen folder in `HostingPanel/<opaque destination ID>/`. Leave these objects in place. Reconnect with the original account and folder to renew access. Disconnecting a private destination removes its reusable credentials and leaves existing files on the drive. Reconnect before using its old copies.
+
+Each destination can inherit the default UTC schedule or use a daily, weekly or monthly calendar in a named time zone. Retention is 1–365 days. The scheduler retries confirmed temporary transfer failures after 5, 15 and 60 minutes. A manual retry advances a waiting attempt. If delivery is uncertain the panel checks the recorded job before taking further action. A pending stage alone cannot be restored. Keep the original worker available until delivery completes.
+
+### Owner-encrypted exports
+
+Use a separate private destination. Generate an age identity on your own device, save a second offline copy of the private key and paste only the public recipient into the panel. Decrypt the challenge locally and enter its verification code. Keep prior keys after rotation. An administrator must enable application exports for the template because archives can contain credentials saved in files or databases.
+
+The drive stores a full site ZIP or application TAR under `archives/`, encrypted with the verified recipient. Only the owner can decrypt it. To recover, decrypt the file locally, keep its original name without the final `.age` and use the original site or application page over HTTPS. Select one managed destination, upload the unchanged archive (maximum 2 GiB), verify it and confirm the import. The panel needs the original copy record, matching customer and resource, and the same application revision. It prepares a managed backup in isolation. Inspect that backup, then use the normal restore action and its safety copy. A key held only by the owner cannot provide unattended restore or the panel's recovery kit.
 
 ### Preparing a Local Backup Directory
 

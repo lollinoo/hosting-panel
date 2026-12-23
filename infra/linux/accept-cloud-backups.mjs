@@ -55,6 +55,9 @@ try {
   const host = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name);
   const target = { kind: "cloud", targetId: "bkt_" + hex(), folder: "test",
     remote: { provider: "sftp", host, port: 2222, user: "test", hostKey, password, approvedPrivate: true } };
+  mkdirSync(dir + "/work/transfers", { recursive: true, mode: 0o700 });
+  chmodSync(dir + "/work/transfers", 0o2700);
+  process.umask(0o007);
   const test = await makeRunner().run({ action: "test", target });
   assert.equal(test.outcome, "ok", test.problem);
   assert.equal(docker("exec", name, "find", "/data", "-type", "f"), "");
@@ -87,7 +90,7 @@ try {
     assert.ok(copy.totalBytes > 0);
     assert.deepEqual(readdirSync(dir + "/work/transfers"), []);
   }
-  assert.equal(docker("exec", name, "sh", "-c", "grep -arl test-plaintext-sentinel /data || true"), "");
+  assert.equal(docker("exec", name, "sh", "-c", "grep -arl test-plaintext-sentinel /data; test $? -eq 1"), "");
   const restored = await makeRunner().fetchPanelCopy(target, dir + "/panel");
   assert.equal(restored.ok, true);
   assert.equal(readFileSync(dir + "/panel/restore.pgdump", "utf8"), "PGDMPtest-plaintext-sentinel");
