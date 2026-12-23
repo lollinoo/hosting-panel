@@ -68,8 +68,8 @@ function rule(selector: string, media?: string) {
   return found;
 }
 
-// The light group: the page's own, and any element that chooses the light theme (the branding preview in a dark page).
-const LIGHT = ':root, [data-theme="light"]';
+// Light defaults for the page, branding previews and the company picker.
+const LIGHT = ':root, [data-theme="light"], [data-theme="system"]';
 const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 type Element = { theme: string; accent?: string; root?: boolean };
@@ -200,8 +200,8 @@ describe("the generated token CSS", () => {
     });
   });
 
-  it("follows the OS only inside the media query, with no script", () => {
-    expect(tokenRules().filter((r) => r.selector.includes('"system"') && r.media !== "(prefers-color-scheme: dark)")).toEqual([]);
+  it("starts the system theme with light defaults and only overrides them in the OS media query", () => {
+    expect(tokenRules().filter((r) => r.selector.includes('"system"') && r.media !== DARK_MEDIA_QUERY)).toEqual([rule(LIGHT)]);
   });
 
   it("puts nothing but the system theme inside the media query", () => {
@@ -327,10 +327,10 @@ describe("an element that sets data-theme and data-accent shows that pair, whate
     expect(own(page)).toEqual(own(resolve({ theme, accent })));
   });
 
-  it("holds for the page that follows the OS, which is the one place the choice depends on something else", () => {
+  it.each([true, false])("follows the OS on system-themed pages and nested pickers (root = %s)", (root) => {
     for (const accent of ACCENT_KEYS) {
-      expect(resolve({ theme: "system", accent, root: true })["--hp-accent"], accent).toBe(accents[accent].light.accent);
-      expect(resolve({ theme: "system", accent, root: true }, true)["--hp-accent"], accent).toBe(accents[accent].dark.accent);
+      expect(resolve({ theme: "system", accent, root })["--hp-accent"], accent).toBe(accents[accent].light.accent);
+      expect(resolve({ theme: "system", accent, root }, true)["--hp-accent"], accent).toBe(accents[accent].dark.accent);
     }
   });
 
