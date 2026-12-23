@@ -29,6 +29,7 @@ import {
   pruneNotificationDeliveries,
   putNotificationChannelAlert,
   recordNotificationDelivery,
+  backupTargets,
   appStacks,
   sites,
   tlsCertificates,
@@ -183,6 +184,10 @@ export class NotificationDispatchService {
   async #owners(alerts: readonly AdminAlertDto[]): Promise<Map<AdminAlertDto, string>> {
     const db = this.dbClient.db;
     const ids = (of: (alert: AdminAlertDto) => string | null) => [...new Set(alerts.map(of).filter((id): id is string => id !== null))];
+    const targetIds = ids((a) => "targetId" in a.details ? a.details.targetId : null);
+    const targets = targetIds.length === 0 ? [] : await db.select({ id: backupTargets.id, org: backupTargets.organizationId })
+      .from(backupTargets).where(inArray(backupTargets.id, targetIds));
+    const ofTarget = new Map(targets.map((target) => [target.id, target.org]));
     const siteIds = ids(siteOf);
     const certificateIds = ids(certificateOf);
     const stackIds = ids(stackOf);
@@ -204,6 +209,11 @@ export class NotificationDispatchService {
     const ofCertificate = new Map(certificateRows.map((row) => [row.id, row.organizationId]));
     const owners = new Map<AdminAlertDto, string>();
     for (const alert of alerts) {
+      if ("targetId" in alert.details) {
+        const owner = ofTarget.get(alert.details.targetId);
+        if (owner) owners.set(alert, owner);
+        continue;
+      }
       const site = siteOf(alert);
       const stack = stackOf(alert);
       const certificate = certificateOf(alert);

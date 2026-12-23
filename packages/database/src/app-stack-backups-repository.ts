@@ -91,6 +91,7 @@ export interface EnqueueAppStackBackupInput extends StackScope {
    * stopped, and has no user, so no customer's hourly limit counts it. Only a backup can be scheduled.
    */
   readonly backupKind?: "scheduled";
+  readonly scheduledTargetIds?: readonly string[];
   /**
    * Set for an application that opens its first-time setup in the browser (#51, ADR-0036 section 8.11). A restore of a
    * backup taken while no address of the application was open to everyone (or taken before the panel recorded it) is then
@@ -261,7 +262,8 @@ export async function enqueueAppStackBackupTransactional(
       source = row;
     }
 
-    const targets = await resolveAppStackBackupTargets(tx, stack.id);
+    const targets = (await resolveAppStackBackupTargets(tx, stack.id))
+      .filter((target) => !input.scheduledTargetIds || input.scheduledTargetIds.includes(target.targetId));
     if (targets.length === 0) {
       throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination can be used for this application.");
     }
@@ -492,7 +494,8 @@ export async function failRunningAppStackBackupCopies(db: DatabaseExecutor, back
   const updated = await db
     .update(appStackBackupCopies)
     .set({ status: "failed", snapshotId: null, sizeBytes: null, problem, finishedAt: new Date() })
-    .where(and(eq(appStackBackupCopies.backupId, backupId), eq(appStackBackupCopies.status, "running")))
+    .where(and(eq(appStackBackupCopies.backupId, backupId), eq(appStackBackupCopies.status, "running"),
+      sql`NOT EXISTS (SELECT 1 FROM backup_transfers WHERE copy_id=${appStackBackupCopies.id} AND snapshot_id IS NOT NULL)`))
     .returning({ id: appStackBackupCopies.id });
   return updated.length;
 }

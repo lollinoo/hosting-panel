@@ -107,7 +107,7 @@ export interface DueAppStackBackup {
  */
 export async function listDueAppStackBackupSchedules(
   db: DatabaseExecutor,
-  input: { readonly runDay: string; readonly after: string | null; readonly limit: number },
+  input: { readonly runDay: string | null; readonly after: string | null; readonly limit: number },
 ): Promise<DueAppStackBackup[]> {
   const rows = await db
     .select({ stackId: appStacks.id, organizationId: appStacks.organizationId, status: appStacks.status })
@@ -120,7 +120,7 @@ export async function listDueAppStackBackupSchedules(
       and(
         eq(appStackBackupSchedules.enabled, true),
         isNull(appStacks.deletedAt),
-        or(isNull(appStackBackupSchedules.lastRunOn), ne(appStackBackupSchedules.lastRunOn, input.runDay)),
+        input.runDay === null ? undefined : or(isNull(appStackBackupSchedules.lastRunOn), ne(appStackBackupSchedules.lastRunOn, input.runDay)),
         input.after === null ? undefined : gt(appStacks.id, input.after),
       ),
     )

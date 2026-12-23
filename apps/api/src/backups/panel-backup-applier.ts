@@ -1,4 +1,6 @@
+import { beginBackupStage, finishBackupStage, hasBackupStage, stagedBackupReady } from "@hosting-panel/database";
 import { resolveDispatchTarget } from "./cloud-connections.js";
+import { scheduledTargets, targetRetention } from "./target-schedule.js";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Logger } from "@nestjs/common";
@@ -154,15 +156,18 @@ export class PanelBackupApplier {
             await this.#settleCopy(copy, "failed", "other");
             continue;
           }
+          const stage = copy.targetKind === "cloud";
+          if (stage) await beginBackupStage(db, copy.id, "panel", op.id);
           const startRes = await this.parent.startWhenFree(
             op.id,
             {
               action: "panelStart",
+              ...(stage ? { transfer: { action: "stage" as const } } : {}),
               jobId,
               ...(jobId === op.id ? {} : { dumpId: op.id }),
               target,
               masterKey: this.config.secretsMasterKey.toString("hex"),
-              retentionDays,
+              retentionDays: await targetRetention(db, copy.targetId, retentionDays),
             },
             busyWait,
           );
@@ -172,6 +177,11 @@ export class PanelBackupApplier {
           await this.#settleCopy(copy, "failed", "other");
         }
       }
+      let pending = false;
+      for (const copy of copies) {
+        if (await stagedBackupReady(db, copy.id) && !await this.parent.deliverStage(op, copy, this.dockerExecutor)) pending = true;
+      }
+      if (pending) throw new ControlPlaneError("OPERATION_AMBIGUOUS", "Cloud transfer pending.");
       await this.#finish(op);
     } catch (err) {
       if (err instanceof PanelSettled) {
@@ -206,6 +216,10 @@ export class PanelBackupApplier {
     for (const copy of copies.filter((c) => c.status === "running")) {
       let statusRes: BackupJobStatus;
       try {
+        if (await stagedBackupReady(this.dbClient.db, copy.id)) {
+          if (!await this.parent.deliverStage(op, copy, this.dockerExecutor)) return "pending";
+          continue;
+        }
         statusRes = await this.dockerExecutor.backups({ action: "status", jobId: copy.jobId ?? op.id });
       } catch (err) {
         const giveUp = reads?.failed(op.id, err) ?? null;
@@ -219,6 +233,7 @@ export class PanelBackupApplier {
         statusRes = { ...statusRes, state: "failed", failure: "timeout" };
       }
       await this.#settleCopyFromStatus(copy, statusRes);
+      if (await stagedBackupReady(this.dbClient.db, copy.id)) return "pending";
     }
     try {
       if (copies.length === 0) {
@@ -312,7 +327,8 @@ export class PanelBackupApplier {
   async #ensureCopies(operationId: string): Promise<PanelCopyRow[]> {
     const db = this.dbClient.db;
     const existing = await listPanelBackupCopies(db, operationId);
-    const missing = (await resolvePanelTargets(db)).filter((t) => !existing.some((c) => c.targetId === t.targetId));
+    if (existing.length) return existing;
+    const missing = await scheduledTargets(db, await resolvePanelTargets(db));
     if (missing.length === 0) {
       return existing;
     }
@@ -326,6 +342,11 @@ export class PanelBackupApplier {
 
   async #settleCopyFromStatus(copy: PanelCopyRow, statusRes: BackupJobStatus): Promise<void> {
     const db = this.dbClient.db;
+    if (await hasBackupStage(db, copy.id)) {
+      const snapshot = statusRes.state === "succeeded" ? statusRes.snapshot?.snapshotId : null;
+      await finishBackupStage(db, copy.id, snapshot ?? null);
+      if (snapshot) return;
+    }
     if (statusRes.state === "succeeded" && statusRes.snapshot) {
       await settlePanelBackupCopy(db, copy.id, {
         status: "succeeded",

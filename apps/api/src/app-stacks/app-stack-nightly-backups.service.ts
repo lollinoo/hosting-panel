@@ -1,6 +1,11 @@
+import { resolveCopy } from "../backups/owner-archives.js";
 import { resolveDispatchTarget } from "../backups/cloud-connections.js";
+import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
+import { normalizeBackupProblem } from "../backups/site-backups-applier.js";
+import { dueSlots, scheduledTargets, type TargetSlot } from "../backups/target-schedule.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+  CloudBackupTargetSchema, type BackupJobStatus,
   APP_AUDIT_ACTIONS,
   appStackScheduledBackupSkip,
   isBackupAvailable,
@@ -10,6 +15,10 @@ import {
 import {
   AppStackBackupRepositoryError,
   AppStackRepositoryError,
+  appStackBackups, appStackBackupCopies, appStacks, operations, claimBackupTransfer, completeBackupTransfer,
+  settleAppStackBackupAggregate, settleAppStackBackupCopy,
+  backupTargets, recordTargetTest, sql,
+  eq,
   appStackNightlyBackupKey,
   appendAuditEvent,
   enqueueAppStackBackupTransactional,
@@ -72,16 +81,20 @@ export class AppStackNightlyBackupsService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Optional() @Inject(NodeRouterService) private readonly nodeRouter?: NodeRouterService,
+    @Optional() @Inject(TenantBackupKeysService) private readonly keys?: TenantBackupKeysService,
   ) {}
 
   /** One pass. True when a backup was queued, so the caller wakes the worker. */
-  public async run(): Promise<boolean> {
+  public async run(now = new Date()): Promise<boolean> {
     const db = this.dbClient.db;
     if (!isBackupAvailable(this.config.runtimeBackend)) return false;
     if (!this.nodeRouter && !appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) return false;
+    await this.#deliver(now);
+    await this.#probe(now);
     const state = await getNightlyRunState(db);
     // The sites come first: a run that is still going, or none yet, leaves the applications for a later pass.
-    if (!state || state.nightlyRunStartedAt !== null || state.lastNightlyRunOn === null) return false;
+    if (!state || state.nightlyRunStartedAt !== null) return false;
+    if (state.lastNightlyRunOn === null) return this.#custom(now);
     const runDay = state.lastNightlyRunOn;
 
     let after: string | null = null;
@@ -98,6 +111,121 @@ export class AppStackNightlyBackupsService {
       if (dealt === "later") waiting = true;
     }
     if (!waiting) await this.#summarise(runDay);
+    return this.#custom(now);
+  }
+
+  /** Refresh at most one stale cloud probe per pass. */
+  async #probe(now: Date) {
+    const db = this.dbClient.db;
+    const cutoff = new Date(now.getTime() - 6 * 3_600_000);
+    const [target] = await db.select({ id: backupTargets.id }).from(backupTargets)
+      .where(sql`kind='cloud' AND enabled AND archived_at IS NULL AND (last_test_at IS NULL OR last_test_at < ${cutoff.toISOString()})`)
+      .orderBy(sql`last_test_at NULLS FIRST`).limit(1);
+    if (!target) return;
+    try {
+      const dispatch = await resolveDispatchTarget(db, this.config.secretsMasterKey, target.id);
+      if (!dispatch) throw new Error();
+      const answer = await this.executor.backups({ action: "test", target: dispatch });
+      await recordTargetTest(db, target.id, {
+        at: now, outcome: answer.outcome, problem: answer.problem,
+        availableBytes: answer.availableBytes ?? null, totalBytes: answer.totalBytes ?? null,
+      });
+    } catch (error) {
+      if (!hasCode(error, "RESOURCE_LOCKED")) {
+        await recordTargetTest(db, target.id, { at: now, outcome: "failed", problem: "unreachable" });
+      }
+    }
+  }
+
+  /** Sends only the encrypted stage, pinned to its original worker, tenant and key version. */
+  async #deliver(now: Date) {
+    const db = this.dbClient.db;
+    const claim = await claimBackupTransfer(db, "stack", now);
+    if (!claim) return;
+    const [row] = await db.select({
+      copy: appStackBackupCopies, backup: appStackBackups, hostId: operations.targetHostId,
+      owner: appStacks.organizationId, deleted: appStacks.deletedAt,
+      targetOwner: backupTargets.organizationId, enabled: backupTargets.enabled, archived: backupTargets.archivedAt,
+    }).from(appStackBackupCopies)
+      .innerJoin(appStackBackups, eq(appStackBackups.id, appStackBackupCopies.backupId))
+      .innerJoin(appStacks, eq(appStacks.id, appStackBackups.stackId))
+      .innerJoin(operations, eq(operations.id, appStackBackups.operationId))
+      .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId))
+      .where(eq(appStackBackupCopies.id, claim.copyId));
+    if (!row) {
+      await completeBackupTransfer(db, claim, "interrupted", now);
+      return;
+    }
+    const { copy, backup, hostId } = row;
+    const send = async (): Promise<BackupJobStatus | null> => {
+      if (copy.status !== "running" || !copy.jobId || (hostId && !this.nodeRouter)) return null;
+      const executor = hostId ? await this.nodeRouter!.getExecutorForHost(hostId) : this.executor;
+      if (claim.poll) return executor.backups({ action: "status", jobId: claim.jobId });
+      if (!row.enabled || row.archived || row.deleted || row.owner !== backup.organizationId ||
+        (row.targetOwner && row.targetOwner !== backup.organizationId)) return null;
+      const dispatch = await resolveCopy(db, this.config.secretsMasterKey, copy.targetId, copy.id, backup.organizationId, true);
+      const target = CloudBackupTargetSchema.safeParse(dispatch?.target);
+      if (!target.success) return null;
+      const organizationId = backup.organizationId;
+      const keyVersion = copy.backupKeyVersion;
+      if (keyVersion !== null && (!this.keys || copy.backupKeyOrganizationId !== organizationId)) return null;
+      const key = keyVersion !== null ? await this.keys!.resolveDecryptedTenantBackupKeyByVersion(organizationId, keyVersion) : null;
+      return executor.backups({
+        action: "stackStart", jobId: claim.jobId, stackId: backup.stackId, organizationId,
+        volumeKeys: backup.volumeKeys, target: target.data, ownerArchive: dispatch?.ownerArchive,
+        ...(key && keyVersion !== null ? { backupKeyOverride: key.backupKey, repoKeyScope: { organizationId, keyVersion } } : {}),
+        ...{ transfer: { action: "send" as const, sourceJobId: copy.jobId, snapshotId: claim.snapshotId } },
+      });
+    };
+    let job;
+    try {
+      job = await send();
+    } catch {
+      return;
+    }
+    if (job?.state === "running" || job?.state === "unknown") return;
+    const snapshot = job?.state === "succeeded" ? job.snapshot : null;
+    const problem = snapshot ? null : job?.state === "failed" ? normalizeBackupProblem(job.failure) : "interrupted";
+    await db.transaction(async (tx) => {
+      if (await completeBackupTransfer(tx, claim, problem, now) !== "settle") return;
+      await settleAppStackBackupCopy(tx, copy.id, snapshot
+        ? { status: "succeeded", snapshotId: snapshot.snapshotId, sizeBytes: snapshot.totalBytes }
+        : { status: "failed", problem });
+      await settleAppStackBackupAggregate(tx, backup.id);
+    });
+  }
+
+  /** The application switch still gates a target with its own calendar. */
+  async #custom(now: Date): Promise<boolean> {
+    const db = this.dbClient.db;
+    for (const slot of await dueSlots(db, now, "appProgress")) {
+      const [due] = await listDueAppStackBackupSchedules(db, { runDay: null, after: slot.after, limit: 1 });
+      if (due && !appStackScheduledBackupSkip(due.status)) {
+        const targets = await scheduledTargets(db, await resolveAppStackBackupTargets(db, due.stackId), slot);
+        if (targets.length) {
+          if (await hasActiveAppStackBackupOperation(db)) return false;
+          const resolved = this.nodeRouter
+            ? await this.nodeRouter.getExecutorForAppStack(due.stackId, { requireAvailable: false })
+            : { hostId: null, isRemote: false, executor: this.executor };
+          if (!appStackBackupsAvailable(resolved.executor, this.config.runtimeBackend)) return false;
+          const room = await this.#room(targets, resolved);
+          if (room === "busy") return false;
+          if (room === "ok") {
+            const result = await this.queue(due, slot.day, slot);
+            if (result === "queued") return true;
+            if (result === "stop") return false;
+          }
+        }
+      }
+      await db.transaction(async (tx) => {
+        await lockNightlyRunState(tx);
+        const current = (await dueSlots(tx, now, "appProgress")).find((s) => s.targetId === slot.targetId);
+        if (current?.day === slot.day && current.after === slot.after) {
+          await tx.update(backupTargets).set({ appProgress: { day: slot.day, after: due?.stackId ?? null } })
+            .where(eq(backupTargets.id, slot.targetId));
+        }
+      });
+    }
     return false;
   }
 
@@ -111,8 +239,10 @@ export class AppStackNightlyBackupsService {
     const held = await this.#held(due, runDay);
     if (held !== null) return held;
     // Each application is saved where its own destinations say (ADR-0038 K14), so they are read one application at a time.
-    const targets = await resolveAppStackBackupTargets(this.dbClient.db, due.stackId);
-    if (targets.length === 0) return this.#noDestination(due, runDay);
+    const effective = await resolveAppStackBackupTargets(this.dbClient.db, due.stackId);
+    if (effective.length === 0) return this.#noDestination(due, runDay);
+    const targets = await scheduledTargets(this.dbClient.db, effective);
+    if (!targets.length) return "closed";
     let resolved: ResolvedSiteExecutor;
     try {
       resolved = this.nodeRouter
@@ -139,9 +269,9 @@ export class AppStackNightlyBackupsService {
    * destination were answered some time ago, and a customer who turned the switch off since is not stopped for a backup
    * (#407). The order of the locks is the run state, the switch's row, the application's row.
    */
-  private async queue(due: DueAppStackBackup, runDay: string): Promise<Dealt> {
+  private async queue(due: DueAppStackBackup, runDay: string, slot?: TargetSlot): Promise<Dealt> {
     const db = this.dbClient.db;
-    const key = appStackNightlyBackupKey(due.stackId, runDay);
+    const key = appStackNightlyBackupKey(due.stackId, runDay) + (slot ? ":" + slot.targetId : "");
     let queuedNow = false;
     let raced = false;
     try {
@@ -151,7 +281,9 @@ export class AppStackNightlyBackupsService {
         // Switched off since the pass listed it, or already dealt with for this day by another process: nothing is queued,
         // the application is not touched, and the pass goes on to the next one.
         const switchNow = await lockAppStackBackupSchedule(tx, due.stackId);
-        if (switchNow === null || !switchNow.enabled || switchNow.lastRunOn === runDay) return;
+        if (switchNow === null || !switchNow.enabled || (!slot && switchNow.lastRunOn === runDay)) return;
+        const selected = await scheduledTargets(tx, await resolveAppStackBackupTargets(tx, due.stackId), slot);
+        if (!selected.length) return;
         // Another process queued one since this pass looked: this application waits for the next pass.
         if (await hasActiveAppStackBackupOperation(tx)) {
           raced = true;
@@ -173,8 +305,12 @@ export class AppStackNightlyBackupsService {
           }),
           limited: false,
           backupKind: "scheduled",
+          scheduledTargetIds: selected.map((t) => t.targetId),
         });
-        await markAppStackBackupSchedule(tx, { stackId: due.stackId, runDay, skip: null });
+        if (slot) {
+          await tx.update(backupTargets).set({ appProgress: { day: runDay, after: due.stackId } })
+            .where(eq(backupTargets.id, slot.targetId));
+        } else await markAppStackBackupSchedule(tx, { stackId: due.stackId, runDay, skip: null });
         // The answer of the key a mark that was lost still finds: the backup exists already, and says nothing new.
         if (written.idempotentReplay) return;
         // Ids of the panel's own rows only: no destination, path or snapshot.
@@ -190,6 +326,8 @@ export class AppStackNightlyBackupsService {
         queuedNow = true;
       });
     } catch (err) {
+      if (slot && (err instanceof AppStackBackupRepositoryError || err instanceof AppStackRepositoryError || hasCode(err, "RESOURCE_LOCKED"))) return "closed";
+      if (slot) throw err;
       return this.#refused(due, runDay, err);
     }
     if (raced) return "stop";

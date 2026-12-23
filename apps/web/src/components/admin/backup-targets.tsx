@@ -1,4 +1,5 @@
 "use client";
+import { BackupSchedule } from "@/components/backup-schedule";
 
 import { CloudConnections } from "@/components/cloud-connections";
 import { useRef, useState } from "react";
@@ -312,6 +313,7 @@ export function BackupTargets({
                     </TableCell>
                     <TableCell>
                       <StatusPill tone={state.tone}>{state.label}</StatusPill>
+                      {!archived && <BackupSchedule targetId={x.id} csrfToken={csrfToken} />}
                       {!archived && (
                         <p className={`mt-1 text-caption ${failed ? "text-down" : "text-muted"}`} suppressHydrationWarning>
                           {targetTestText(m, x, locale)}

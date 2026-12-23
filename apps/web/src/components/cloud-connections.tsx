@@ -1,4 +1,5 @@
 "use client";
+import { BackupSchedule } from "@/components/backup-schedule";
 
 import { useEffect, useState, type FormEvent } from "react";
 import type { AdminBackupTargetDto, BackupTargetChoiceDto, SiteBackupPolicyDto } from "@hosting-panel/contracts";
@@ -97,6 +98,7 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
     <div className="space-y-4 p-5 text-body">
       {owned.map((target) => <div key={target.id} className="flex flex-wrap items-center gap-2">
         <span>{target.name}</span>
+        {orgId && <BackupSchedule targetId={target.id} orgId={orgId} csrfToken={csrfToken} />}
         {orgId && <Button variant="outline" type="button" disabled={busy} onClick={() => {
           if (window.confirm(t.confirm)) void send(base + "/backup-targets/" + target.id, "DELETE", {});
         }}>{t.disconnect}</Button>}

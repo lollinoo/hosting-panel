@@ -144,7 +144,7 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   }),
   alert("backup_target_space_low", {
     targetId: BackupTargetIdSchema,
-    targetKind: z.literal("local"),
+    targetKind: z.enum(["local", "cloud"]),
     availableBytes: z.number().int().nonnegative(),
     totalBytes: z.number().int().nonnegative(),
     testedAt: IsoDateTimeSchema,

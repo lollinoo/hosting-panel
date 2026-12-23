@@ -1,5 +1,10 @@
 import { archiveObject, resolveCopy } from "./owner-archives.js";
+import {
+  beginBackupStage, hasBackupStage, finishBackupStage, stagedBackupReady, claimBackupTransfer,
+  completeBackupTransfer, settlePanelBackupCopy, type PanelCopyRow,
+} from "@hosting-panel/database";
 import { resolveDispatchTarget } from "./cloud-connections.js";
+import { targetRetention } from "./target-schedule.js";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
   BACKUP_FAILURE_CLASSES,
@@ -476,6 +481,11 @@ export class SiteBackupsApplier {
       let statusRes: BackupJobStatus;
       try {
         const siteExecutor = await this.executorForSite(op.resourceId, undefined, op.targetHostId);
+        if (await stagedBackupReady(db, copy.id)) {
+          if (!await this.deliverStage({ ...op, id: opId }, copy, siteExecutor)) return "pending";
+          settledHere = true;
+          continue;
+        }
         statusRes = await siteExecutor.backups({ action: "status", jobId: copy.jobId ?? opId });
       } catch (err) {
         const giveUp = reads?.failed(opId, err) ?? null;
@@ -487,6 +497,12 @@ export class SiteBackupsApplier {
           return "pending";
         }
         statusRes = { ...statusRes, state: "failed", failure: "timeout" };
+      }
+      if (await hasBackupStage(db, copy.id)) {
+        const snapshot = statusRes.state === "succeeded" ? statusRes.snapshot?.snapshotId : null;
+        await finishBackupStage(db, copy.id, snapshot ?? null);
+        if (snapshot) return "pending";
+        if (statusRes.state === "succeeded") statusRes = { ...statusRes, state: "failed", failure: null };
       }
       const outcome = this.#copyOutcome(statusRes);
       interrupted ||= outcome.interrupted;
@@ -555,6 +571,73 @@ export class SiteBackupsApplier {
     }
     await repairLegacyBackupCopies(db);
     return read();
+  }
+
+  /** Send a completed stage once, then inspect only the persisted attempt after a lost reply. */
+  public async deliverStage(op: BackupOperationRef, copy: CopyRow | PanelCopyRow, executor: DockerExecutorPort): Promise<boolean> {
+    const db = this.dbClient.db;
+    const claim = await claimBackupTransfer(db, "backupId" in copy ? "site" : "panel", new Date(), copy.id);
+    if (!claim) return false;
+    const transfer = { action: "send" as const, sourceJobId: copy.jobId ?? op.id, snapshotId: claim.snapshotId };
+    const jobId = claim.jobId;
+    let sent = false;
+    let result: BackupJobStatus | null = null;
+    try {
+      if (claim.poll) {
+        sent = true;
+        result = await executor.backups({ action: "status", jobId });
+      } else {
+        const dispatch = "backupId" in copy && op.organizationId
+          ? await resolveCopy(db, this.config.secretsMasterKey, copy.targetId, copy.id, op.organizationId, false)
+          : { target: await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId), ownerArchive: undefined };
+        const target = dispatch?.target;
+        if (!target || !("kind" in target) || target.kind !== "cloud") throw new Error();
+        if ("backupId" in copy) {
+          const [site] = await db.select({ id: sites.id, organizationId: sites.organizationId, siteType: sites.siteType, status: sites.status })
+            .from(sites).where(eq(sites.id, op.resourceId));
+          const siteType = siteTypeKeyOf(site?.siteType);
+          if (!site || !siteType || site.organizationId !== op.organizationId ||
+            (copy.backupKeyOrganizationId && copy.backupKeyOrganizationId !== site.organizationId)) throw new Error();
+          const serviceInstanceId = await resolveSiteFilesServiceId(db, executor, this.config, site);
+          const keys = await this.resolveTenantKeyForCopy(copy);
+          sent = true;
+          result = await executor.backups({
+            action: "start", target, ownerArchive: dispatch?.ownerArchive, transfer, jobId, siteType, serviceInstanceId, siteId: site.id, ...keys,
+          });
+        } else {
+          const fallback = (await getPolicy(db, "panel")).retentionDays ?? DEFAULT_BACKUP_RETENTION_DAYS;
+          const retentionDays = await targetRetention(db, copy.targetId, fallback);
+          sent = true;
+          result = await executor.backups({
+            action: "panelStart", target, transfer, jobId, retentionDays,
+            masterKey: this.config.secretsMasterKey.toString("hex"),
+          });
+        }
+      }
+      if (!claim.poll && result.state === "running") result = await this.pollJobStatus(op.id, jobId, result, undefined, executor);
+    } catch (error) {
+      if (sent && (claim.poll || isAmbiguousError(error))) return false;
+    }
+    if (result?.state === "unknown" || result?.state === "running") return false;
+    const snapshot = result?.state === "succeeded" ? result.snapshot : null;
+    const problem = snapshot ? null : result?.state === "failed" ? normalizeBackupProblem(result.failure) : "interrupted";
+    return db.transaction(async (tx) => {
+      if (await completeBackupTransfer(tx, claim, problem, new Date()) !== "settle") return false;
+      const settlement = snapshot
+        ? { status: "succeeded" as const, snapshotId: snapshot.snapshotId, sizeBytes: snapshot.totalBytes }
+        : { status: "failed" as const, problem };
+      if ("backupId" in copy) {
+        if (await settleSiteBackupCopy(tx, copy.id, settlement)) {
+          await appendAuditEvent(tx, {
+            actorId: null, actorType: "system", organizationId: op.organizationId,
+            action: snapshot ? "site.backups.copy_succeeded" : "site.backups.copy_failed",
+            targetType: "site", targetId: op.resourceId,
+            details: { backupId: copy.backupId, targetId: copy.targetId, targetKind: copy.targetKind, problem },
+          });
+        }
+      } else await settlePanelBackupCopy(tx, copy.id, settlement);
+      return true;
+    });
   }
 
   /** Maps an executor answer for one copy to what the ledger records. */
@@ -698,6 +781,13 @@ export class SiteBackupsApplier {
         }
       }
 
+      let pending = false;
+      for (const copy of await this.#copiesOf(backupId)) {
+        if (copy.status === "running" && await stagedBackupReady(db, copy.id)) {
+          if (!await this.deliverStage(op, copy, siteExecutor)) pending = true;
+        }
+      }
+      if (pending) throw new ControlPlaneError("OPERATION_AMBIGUOUS", "Cloud transfer pending.");
       const aggregate = await settleSiteBackupAggregate(db, backupId);
       if (aggregate === "succeeded") {
         if (op.kind === "site.backups.create" && kind === "warm_sync") {
@@ -780,7 +870,7 @@ export class SiteBackupsApplier {
       let tenantKeyFields:
         | { readonly backupKeyOverride: string; readonly repoKeyScope: BackupRepoKeyScope }
         | undefined;
-      if (this.tenantBackupKeys && !dispatch.ownerArchive) {
+      if (this.tenantBackupKeys) {
         const keyRec = await this.tenantBackupKeys.ensureAndResolveLatestTenantBackupKey(job.organizationId);
         // CRITICAL CRASH-RECOVERY RULE: persist copy key metadata BEFORE dispatching to the executor
         // so crash recovery, restores, downloads, and retention always know which key encrypted this copy.
@@ -796,13 +886,16 @@ export class SiteBackupsApplier {
           },
         };
       }
+      const stage = op.kind === "site.backups.create" && copy.targetKind === "cloud";
+      if (stage) await beginBackupStage(this.dbClient.db, copy.id, "site", op.id);
       const req: Extract<BackupsIpcRequest, { action: "start" }> = {
+        ...(stage ? { transfer: { action: "stage" as const } } : {}),
         action: "start",
         jobId,
         siteId: job.siteId,
         serviceInstanceId: job.serviceInstanceId,
         siteType: job.siteType,
-        ...dispatch,
+        target: dispatch.target,
         ...(tenantKeyFields ?? {}),
       };
       const startRes =
@@ -826,6 +919,12 @@ export class SiteBackupsApplier {
         problem: code === "RESOURCE_LOCKED" ? "site_busy" : "other",
       });
       return { code, message, stepMessage: message };
+    }
+    if (await hasBackupStage(this.dbClient.db, copy.id)) {
+      const snapshot = statusRes.state === "succeeded" ? statusRes.snapshot?.snapshotId : null;
+      await finishBackupStage(this.dbClient.db, copy.id, snapshot ?? null);
+      if (snapshot) return null;
+      if (statusRes.state === "succeeded") throw new ControlPlaneError("INTERNAL_ERROR", "Missing stage snapshot.");
     }
     const { settlement, interrupted } = this.#copyOutcome(statusRes);
     await this.#settleCopy(op, backupId, copy, settlement);
@@ -974,7 +1073,7 @@ export class SiteBackupsApplier {
       for (const targetId of targetIds) {
         try {
           const targetRetry = await this.#retainTarget(op, targetId, {
-            retentionDays,
+            retentionDays: await targetRetention(db, targetId, retentionDays),
             siteExists,
             rowsById,
             allocateForgetSuffix,

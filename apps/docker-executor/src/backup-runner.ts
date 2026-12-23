@@ -667,19 +667,22 @@ export class BackupRunner {
           entrypoint: ["/bin/sh", "-c", SEND_CLOUD_SNAPSHOT],
         }),
       };
-      const result = await this.runContainer(job, refs, BACKUP_UPLOAD_TIMEOUT_MS, {
+      const exclusive = req.action !== "panelStart" && req.ownerArchive;
+      const result = await this.runContainer(req.action === "panelStart" ? job : ownerCopy(job, req), refs, BACKUP_UPLOAD_TIMEOUT_MS, {
         captureStderr: true, captureStdout: true, wholeStdoutUpTo: APP_STACK_SNAPSHOT_LISTING_MAX_BYTES,
       });
       if (result.kind !== "exited") { problem = "tool_unavailable"; return; }
       problem = classifyResticExitCode(result.exitCode, result.stderr, "cloud");
       if (problem) return;
-      const found = parseTaggedSnapshotIds(result.stdout, sourceJobId);
+      const digest = exclusive ? result.stdout.slice(0, 64) : null;
+      const listing = exclusive ? result.stdout.slice(65) : result.stdout;
+      const found = parseTaggedSnapshotIds(listing, sourceJobId);
       if (found?.length !== 1) { problem = "other"; return; }
       // Restic records the source snapshot ID and summary even after an executor restart.
-      const [copy] = JSON.parse(result.stdout);
+      const [copy] = JSON.parse(listing);
       if ((copy.original ?? copy.id) !== snapshotId) return;
       snapshot = parseResticSummary(JSON.stringify({
-        ...copy.summary, message_type: "summary", snapshot_id: found[0],
+        ...copy.summary, message_type: "summary", snapshot_id: digest ?? found[0],
         total_duration: (Date.parse(copy.summary.backup_end) - Date.parse(copy.summary.backup_start)) / 1000,
       }));
       if (!snapshot) return;
@@ -1392,31 +1395,29 @@ export class BackupRunner {
         !!req.transfer,
       );
 
-      if (!req.ownerArchive) {
-        const repoSpec = buildBackupRepoContainerPayload({
-          mode: "job",
-          jobId: req.jobId,
-          siteId: req.siteId,
-          init: true,
-          repo,
-          secretBinds,
-          secretFileEnv,
-        });
-        const repoOutcome = await this.runContainer(
-          repoSpec,
-          createdRefs,
-          BACKUP_REPO_STEP_TIMEOUT_MS,
-          { captureStderr: true },
-        );
-        if (repoOutcome.kind === "not_found") {
-          setOutcome("failed", "tool_unavailable", null);
-          return;
-        }
-        const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
-        if (repoProblem !== null) {
-          setOutcome("failed", repoProblem, null);
-          return;
-        }
+      const repoSpec = buildBackupRepoContainerPayload({
+        mode: "job",
+        jobId: req.jobId,
+        siteId: req.siteId,
+        init: true,
+        repo,
+        secretBinds,
+        secretFileEnv,
+      });
+      const repoOutcome = await this.runContainer(
+        repoSpec,
+        createdRefs,
+        BACKUP_REPO_STEP_TIMEOUT_MS,
+        { captureStderr: true },
+      );
+      if (repoOutcome.kind === "not_found") {
+        setOutcome("failed", "tool_unavailable", null);
+        return;
+      }
+      const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
+      if (repoProblem !== null) {
+        setOutcome("failed", repoProblem, null);
+        return;
       }
 
       if (databases.length > 0) {
@@ -1473,7 +1474,7 @@ export class BackupRunner {
         stagingVolumeName,
       });
       const uploadOutcome = await this.runContainer(
-        ownerCopy(uploadSpec, req),
+        uploadSpec,
         createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },
@@ -3263,17 +3264,15 @@ export class BackupRunner {
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
 
-      if (!req.ownerArchive) {
-        const repoOutcome = await this.runContainer(
-          buildAppStackRepoContainerPayload({ ...base, init: true }),
-          ctx.createdRefs,
-          BACKUP_REPO_STEP_TIMEOUT_MS,
-          { captureStderr: true },
-        );
-        if (repoOutcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
-        const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
-        if (repoProblem !== null) return appStackJobFailed(repoProblem);
-      }
+      const repoOutcome = await this.runContainer(
+        buildAppStackRepoContainerPayload({ ...base, init: true }),
+        ctx.createdRefs,
+        BACKUP_REPO_STEP_TIMEOUT_MS,
+        { captureStderr: true },
+      );
+      if (repoOutcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
+      const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
+      if (repoProblem !== null) return appStackJobFailed(repoProblem);
 
       if (req.livePlan) {
         for (const volume of req.livePlan.volumes) {
@@ -3283,7 +3282,7 @@ export class BackupRunner {
         }
       }
       const copy = await this.runContainer(
-        ownerCopy(buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }), req),
+        buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }),
         ctx.createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },

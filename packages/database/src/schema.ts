@@ -1550,6 +1550,8 @@ export const backupSettings = pgTable("backup_settings", {
 // backup_settings row; new S3 targets hold their own encrypted secret (AAD platform:*:HP_BACKUP_TARGET_S3_SECRET:<id>).
 // s3LocationKey = hp_s3_location_key(endpoint, bucket, prefix) (SQL function of 0022): the canonical restic location that
 // the unique index uq_backup_targets_s3_location compares. The targets service sets it on every insert and update.
+export type BackupProgress = { day: string; after: string | null };
+
 export const backupTargets = pgTable(
   "backup_targets",
   {
@@ -1569,6 +1571,9 @@ export const backupTargets = pgTable(
     s3SecretAuthTagBase64: text("s3_secret_auth_tag_base64"),
     s3SecretKeyVersion: text("s3_secret_key_version"),
     retentionDays: integer("retention_days"),
+    calendar: jsonb("calendar").$type<import("@hosting-panel/contracts").BackupCalendar>(),
+    siteProgress: jsonb("site_progress").$type<BackupProgress>(),
+    appProgress: jsonb("app_progress").$type<BackupProgress>(),
     lastTestAt: timestamp("last_test_at", { withTimezone: true }),
     lastTestOutcome: text("last_test_outcome").$type<"ok" | "failed">(),
     lastTestProblem: text("last_test_problem").$type<BackupProblem>(),

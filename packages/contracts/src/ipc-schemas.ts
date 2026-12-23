@@ -1468,7 +1468,7 @@ export const BackupsIpcRequestSchema = z
     if ("ownerObjects" in req && req.ownerObjects && !CloudBackupTargetSchema.safeParse(req.target).success) {
       ctx.addIssue({ code: "custom", path: ["ownerObjects"], message: "Cloud destination required" });
     }
-    if ("ownerArchive" in req && req.ownerArchive && !CloudBackupTargetSchema.safeParse(req.target).success) {
+    if ("ownerArchive" in req && req.ownerArchive && req.transfer?.action !== "send") {
       ctx.addIssue({ code: "custom", path: ["ownerArchive"], message: "Cloud destination required" });
     }
     if ("transfer" in req && req.transfer &&
