@@ -110,8 +110,8 @@ function isForeignKeyViolation(err: unknown): boolean {
 const md5 = (value: string) => createHash("md5").update(value).digest("hex");
 const newId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, "")}`;
 
-/** What the executor gets: the frozen six-key S3 object (no `kind`, byte-identical pins), or a local reference. */
-export type DispatchTarget = BackupTarget | { kind: "local"; targetId: string };
+/** Cloud credentials are resolved by the API immediately before dispatch. */
+export type DispatchTarget = import("@hosting-panel/contracts").CloudBackupTarget | BackupTarget | { kind: "local"; targetId: string };
 
 export interface BackupTargetRow {
   organizationId: string | null;
@@ -481,7 +481,7 @@ export async function resolveDispatchTarget(
   db: DatabaseExecutor,
   masterKey: MasterKey,
   id: string,
-): Promise<DispatchTarget | null> {
+): Promise<Exclude<DispatchTarget, { kind: "cloud" }> | null> {
   const [row] = await db.select().from(backupTargets).where(eq(backupTargets.id, id)).limit(1);
   if (!row) return null;
   if (row.legacySettings) {
