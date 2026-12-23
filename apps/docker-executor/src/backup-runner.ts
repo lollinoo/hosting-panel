@@ -1,5 +1,6 @@
 import { encryptRecoveryKey } from "./recovery-kit.js";
 import type { DockerExecTarget } from "./docker-exec.js";
+import { ArchiveUploads, unpackJob } from "./archive-import.js";
 import { challengeJob, forgetArchives, ownerCopy } from "./owner-archive.js";
 import { SEND_CLOUD_SNAPSHOT, cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
@@ -46,6 +47,8 @@ import {
   backupRepoSegments,
   assertSafeBindPath,
   buildResticBasePayload,
+  BACKUP_HOSTNAME,
+  buildJobLabels,
   buildAwsSharedCredentials,
   buildBackupDumpContainerPayload,
   buildBackupForgetContainerPayload,
@@ -114,6 +117,7 @@ import {
   buildAppStackJobSnapshotsContainerPayload,
   buildAppStackPartialSnapshotDropContainerPayload,
   buildAppStackRepoContainerPayload,
+  buildAppStackJobLabels,
   buildAppStackRestoreContainerPayload,
 } from "./app-stack-backup-jobs.js";
 import { appStackContainerIsCurrent } from "./app-stacks/container-payload.js";
@@ -472,6 +476,7 @@ export class BackupRunner {
   private readonly backupWorkDir: string;
   private readonly restoresDir: string;
   private readonly appRestoresDir: string;
+  private readonly uploads: ArchiveUploads;
   private readonly archivesDir: string;
   private readonly sharedDbDataDir: string;
   private readonly panelDumpDir: string;
@@ -493,6 +498,7 @@ export class BackupRunner {
     this.backupWorkDir = path.resolve(deps.backupWorkDir ?? DEFAULT_BACKUP_WORK_DIR);
     this.restoresDir = path.join(this.backupWorkDir, "restores");
     this.appRestoresDir = path.join(this.backupWorkDir, "app-restores");
+    this.uploads = new ArchiveUploads(path.join(this.backupWorkDir, "imports"));
     this.archivesDir = path.join(this.backupWorkDir, "archives");
     this.sharedDbDataDir = path.resolve(deps.sharedDbDataDir ?? DEFAULT_SHARED_DB_DATA_DIR);
     this.panelDumpDir = path.resolve(deps.panelDumpDir ?? DEFAULT_PANEL_DUMP_DIR);
@@ -3582,6 +3588,60 @@ export class BackupRunner {
     };
   }
 
+  /** Import only into an encrypted repository. Ordinary restore checks still apply afterwards. */
+  private async importArchive(req: StartBackupRequest | AppStackBackupRequest, lane: string, entry: JobRecord, keyOverride?: string) {
+    const refs: string[] = [];
+    const ids: string[] = [];
+    let file: string | undefined;
+    let volume: string | null = null;
+    let snapshot: BackupJobStatus["snapshot"] = null;
+    const jobId = req.jobId;
+    try {
+      if (!req.ownerImport) return;
+      file = await this.uploads.claim(req.ownerImport, jobId);
+      const key = await this.resolveJobBackupKey(keyOverride);
+      if (!key || await this.tryEnsureImage(RESTIC_IMAGE) !== "ok") return;
+      const stack = req.action === "stackStart";
+      const labels = stack ? buildAppStackJobLabels(req.stackId, jobId) : buildJobLabels(req.siteId, jobId);
+      const stage = buildBackupStagingVolumePayload({ jobId, siteId: stack ? req.stackId : req.siteId });
+      if ((await this.callDocker("GET", "/volumes/" + stage.Name)).statusCode !== 404) return;
+      if ((await this.callDocker("POST", "/volumes/create", stage)).statusCode !== 201) return;
+      volume = stage.Name;
+      const unpacked = await this.runContainer(unpackJob(jobId, file, volume, stack, labels), refs, BACKUP_DUMP_TIMEOUT_MS);
+      if (unpacked.kind !== "exited" || unpacked.exitCode !== 0) return;
+      const bytes = (await lstat(file)).size;
+      const prepared = req.transfer ? await this.prepareCloudStage(req, bytes)
+        : await this.prepareRepository(req.target, cloudCaptureScope(req), "backup", bytes);
+      if (!prepared.ok) return;
+      const { repo } = prepared;
+      await this.ensureNetworkFor(repo);
+      const secrets = await this.writeResticSecrets("job_bk_" + jobId, req.target, key, ids, !!req.transfer);
+      const base = { jobId, repo, ...secrets, init: true };
+      const init = stack ? buildAppStackRepoContainerPayload({ ...base, stackId: req.stackId })
+        : buildBackupRepoContainerPayload({ ...base, mode: "job", siteId: req.siteId });
+      const opened = await this.runContainer(init, refs, BACKUP_REPO_STEP_TIMEOUT_MS);
+      if (opened.kind !== "exited" || opened.exitCode !== 0) return;
+      const root = stack ? "/data" : "/backup";
+      const payload = buildResticBasePayload({
+        repo, ...secrets, labels, user: "0:0", binds: [volume + ":" + root + ":ro"],
+        cmd: [...repo.resticOptions, "backup", "-q", "--json", "--host", BACKUP_HOSTNAME, "--tag", jobId,
+          ...(stack ? req.volumeKeys.map((key) => "/data/" + key) : [root])],
+      });
+      const host = { ...payload.HostConfig, CapAdd: ["DAC_READ_SEARCH"] };
+      const result = await this.runContainer({ containerName: "hp_bk_" + jobId + "_import",
+        payload: { ...payload, HostConfig: host } }, refs, BACKUP_UPLOAD_TIMEOUT_MS, { captureStdout: true });
+      if (result.kind === "exited" && result.exitCode === 0) snapshot = parseResticSummary(result.stdout);
+    } catch {
+      snapshot = null;
+    } finally {
+      await this.cleanupContainersAndSecrets(refs, volume, ids);
+      if (file) await unlink(file).catch(() => this.logRunnerError("archive_cleanup_failed", { jobId }));
+      this.activeSiteIds.delete(lane);
+      this.activeJobCount = Math.max(0, this.activeJobCount - 1);
+      this.settleEntry(entry, snapshot ? "succeeded" : "failed", snapshot ? null : "other", snapshot);
+    }
+  }
+
   /** Executes a validated backup, restore, settle, or archive IPC request. */
   public async run<R extends BackupsIpcRequest>(
     req: R,
@@ -3603,6 +3663,11 @@ export class BackupRunner {
       rawOverride !== undefined ? validateBackupKeyOverride(rawOverride) : undefined;
     if (request.action === "stackRestore" && request.fallback?.backupKeyOverride !== undefined) {
       validateBackupKeyOverride(request.fallback.backupKeyOverride);
+    }
+    if ("ownerImport" in request && request.ownerImport) {
+      const lane = request.action === "stackStart" ? appStackBackupLane(request.stackId) : request.siteId;
+      return this.startBackgroundJob(lane, request.jobId, (entry) =>
+        this.importArchive(request, lane, entry, backupKeyOverride)) as BackupsResultByAction[R["action"]];
     }
     if ("transfer" in request && request.transfer?.action === "send") {
       const lane = "send:" + this.cloudStagePath(request);
@@ -3626,6 +3691,9 @@ export class BackupRunner {
           await purgeServiceSecrets(this.deps.secretsRootDir, id);
         }
       }
+      case "archiveUpload":
+        await this.ensureDir0700(path.join(this.backupWorkDir, "imports"));
+        return await this.uploads.append(request) as BackupsResultByAction[R["action"]];
       case "ageChallenge": {
         const refs: string[] = [];
         try {
@@ -4271,6 +4339,11 @@ export class BackupRunner {
       this.readyArchives.delete(jobId);
     }
     this.archiveByOwner.clear();
+    const imports = path.join(this.backupWorkDir, "imports");
+    await this.ensureDir0700(imports);
+    for (const name of await readdir(imports)) {
+      if (/^(?:[0-9a-f]{64}(?:\.[0-9a-f]{64})?|op_[0-9a-f]{32}(?:-t2)?)$/.test(name)) await unlink(path.join(imports, name));
+    }
 
     let entries;
     try {

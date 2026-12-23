@@ -1,5 +1,7 @@
+import { archiveSource, queueArchiveImport } from "../backups/archive-import.js";
+import { NodeRouterService } from "../nodes/node-router.service.js";
 import { createHash, randomBytes } from "node:crypto";
-import { Body, Controller, Get, Inject, Post, Req } from "@nestjs/common";
+import { Body, Controller, Get, Inject, Optional, Post, Req } from "@nestjs/common";
 import {
   ArchiveSettingsSchema, CloudAppSchema, CloudApprovalSchema, CloudCallbackSchema, CloudConnectSchema, isBackupAvailable, type CloudConnect,
 } from "@hosting-panel/contracts";
@@ -47,6 +49,7 @@ export class CloudBackupsController {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(MailRelayService) private readonly mail: MailRelayService,
+    @Optional() @Inject(NodeRouterService) private readonly router?: NodeRouterService,
   ) {}
 
   private async redirect() {
@@ -140,6 +143,33 @@ export class CloudBackupsController {
     await this.check(req, auth, organizationId);
     const session = digest(auth.claims.jti);
     const key = this.config.secretsMasterKey;
+    if (input.action === "upload" || input.action === "import") {
+      const { resourceId } = input;
+      const stack = input.filename.endsWith(".tar");
+      await this.authz.requireOrgPermission(auth, req, {
+        organizationId, permission: stack ? "app.control" : "site.backups.manage",
+        targetType: stack ? "app_stack" : "site", targetId: resourceId,
+        resource: { id: resourceId, organizationId }, refuseSupportVisit: true,
+      });
+      if (!isBackupAvailable(this.config.runtimeBackend)) throw cloudError();
+      await readConnection(db, key, targetId, organizationId);
+      if (input.action === "import") {
+        return db.transaction((tx) => queueArchiveImport(tx, input, { auth, req }));
+      }
+      const { digest: expected, uploadId } = await archiveSource(db, input, { auth, req });
+      const node = stack ? await this.router?.getExecutorForAppStack(resourceId)
+        : await this.router?.getExecutorForSite(resourceId);
+      const { dataBase64, offset, last } = input;
+      const result = await (node?.executor ?? this.executor).backups({
+        action: "archiveUpload", uploadId, digest: expected, dataBase64, offset, last,
+      });
+      if (result.verified && last) {
+        await db.execute(sql`DELETE FROM backup_archive_uploads WHERE expires_at<=now()`);
+        await db.execute(sql`INSERT INTO backup_archive_uploads VALUES (${uploadId}, now()+interval '30 minutes')
+          ON CONFLICT (upload_id) DO UPDATE SET expires_at=excluded.expires_at`);
+      }
+      return { data: result };
+    }
     if (input.action === "challenge") {
       await readConnection(db, key, targetId, organizationId);
       const { challenge, digest: answer } = await this.executor.backups({ action: "ageChallenge", recipient: input.recipient });

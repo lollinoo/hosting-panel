@@ -904,6 +904,7 @@ export class SiteBackupsApplier {
         serviceInstanceId: job.serviceInstanceId,
         siteType: job.siteType,
         target: dispatch.target,
+        ...(copy.archiveImport ? { ownerImport: copy.archiveImport } : {}),
         ...(tenantKeyFields ?? {}),
       };
       const startRes =

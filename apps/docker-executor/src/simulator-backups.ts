@@ -303,6 +303,7 @@ export class SimulatedBackups {
     }
     switch (req.action) {
       case "recoveryKit":
+      case "archiveUpload": throw new ExecutorCodedError("Age unavailable", "HOST_POLICY_DENIED");
       case "ageChallenge": throw new ExecutorCodedError("Age unavailable", "HOST_POLICY_DENIED");
       case "test":
       case "localInit": {

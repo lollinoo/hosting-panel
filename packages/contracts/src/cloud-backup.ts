@@ -1,3 +1,4 @@
+import { SiteFileChunkBase64Schema } from "./site-files.js";
 import { z } from "zod";
 
 // Only the control plane builds these objects. No rclone command lines, INI or paths from callers.
@@ -46,8 +47,20 @@ export const OwnerArchiveSchema = z.object({
   objectId: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 const owner = { organizationId: Id, targetId: CloudBackupTargetSchema.shape.targetId };
+const FileHash = z.string().regex(/^[0-9a-f]{64}$/);
+export const ArchiveImportSchema = z.object({ uploadId: FileHash, digest: FileHash }).strict();
+export type ArchiveImport = z.infer<typeof ArchiveImportSchema>;
+const file = {
+  ...owner, resourceId: Id, filename: z.string().regex(/^v[1-9][0-9]{0,9}-[a-f0-9]{64}\.(?:tar|zip)$/),
+};
+export const ArchiveChunk = {
+  offset: z.number().int().min(0).max(2147483647), dataBase64: SiteFileChunkBase64Schema, last: z.boolean(),
+};
 export const ArchiveSettingsSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("upload"), ...file, ...ArchiveChunk }).strict(),
+  z.object({ action: z.literal("import"), ...file, confirmed: z.literal(true) }).strict(),
   z.object({ action: z.literal("challenge"), ...owner, recipient: AgeRecipientSchema }).strict(),
   z.object({ action: z.literal("verify"), ...owner, answer: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   z.object({ action: z.literal("template"), templateId: Id, enabled: z.boolean() }).strict(),
 ]);
+export type ArchiveSettings = z.infer<typeof ArchiveSettingsSchema>;

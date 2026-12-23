@@ -17,3 +17,9 @@ CREATE TABLE IF NOT EXISTS backup_archive_templates (
 );
 ALTER TABLE site_backup_copies ADD COLUMN IF NOT EXISTS archive_key_version INTEGER;
 ALTER TABLE app_stack_backup_copies ADD COLUMN IF NOT EXISTS archive_key_version INTEGER;
+ALTER TABLE site_backup_copies ADD COLUMN IF NOT EXISTS archive_import JSONB;
+ALTER TABLE app_stack_backup_copies ADD COLUMN IF NOT EXISTS archive_import JSONB;
+CREATE TABLE IF NOT EXISTS backup_archive_uploads (
+  upload_id TEXT PRIMARY KEY,
+  expires_at TIMESTAMPTZ NOT NULL
+);

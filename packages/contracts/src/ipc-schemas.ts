@@ -1,4 +1,4 @@
-import { AgeRecipientSchema, OwnerArchiveSchema, CloudBackupTargetSchema } from "./cloud-backup.js";
+import { ArchiveChunk, ArchiveImportSchema, AgeRecipientSchema, OwnerArchiveSchema, CloudBackupTargetSchema } from "./cloud-backup.js";
 import { z } from "zod";
 import { ApprovedStackPlanSchema } from "./app-templates/plan.js";
 import { WireguardPublicKeySchema } from "./nodes.js";
@@ -1284,6 +1284,7 @@ export const BackupsIpcRequestSchema = z
         ? remote.accessToken === "REAUTHORIZE"
         : remote.password === "REAUTHORIZE" && !remote.approvedPrivate)).max(2),
     }).strict(),
+    z.object({ action: z.literal("archiveUpload"), ...ArchiveImportSchema.shape, ...ArchiveChunk }).strict(),
     z.object({ action: z.literal("ageChallenge"), recipient: AgeRecipientSchema }).strict(),
     z
       .object({
@@ -1296,6 +1297,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         ownerArchive: OwnerArchiveSchema.optional(),
+        ownerImport: ArchiveImportSchema.optional(),
         action: z.literal("start"),
         transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
@@ -1407,6 +1409,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         ownerArchive: OwnerArchiveSchema.optional(),
+        ownerImport: ArchiveImportSchema.optional(),
         action: z.literal("stackStart"),
         transfer: CloudTransferSchema.optional(),
         livePlan: ApprovedStackPlanSchema.optional(),
@@ -1475,6 +1478,9 @@ export const BackupsIpcRequestSchema = z
       }),
   ])
   .superRefine((req, ctx) => {
+    if ("ownerImport" in req && req.ownerImport && (req.ownerArchive || req.transfer?.action === "send")) {
+      ctx.addIssue({ code: "custom", path: ["ownerImport"], message: "Invalid archive import" });
+    }
     if ("ownerObjects" in req && req.ownerObjects && !CloudBackupTargetSchema.safeParse(req.target).success) {
       ctx.addIssue({ code: "custom", path: ["ownerObjects"], message: "Cloud destination required" });
     }
@@ -1592,6 +1598,7 @@ export const BACKUPS_RESULT_SCHEMAS = {
   recoveryKit: z.object({
     armored: z.string().max(MAX_RECOVERY_KIT_CHARS).regex(/^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/),
   }).strict(),
+  archiveUpload: z.object({ verified: z.boolean() }).strict(),
   ageChallenge: z.object({
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     challenge: z.string().max(4096).startsWith("-----BEGIN AGE ENCRYPTED FILE-----"),

@@ -110,6 +110,7 @@ function mapCopyDto(copy: CopyRow): SiteBackupDto["copies"][number] {
   return {
     targetId: copy.targetId,
     kind: copy.targetKind,
+    ...(copy.archiveKeyVersion ? { ownerArchive: true as const } : {}),
     status: copy.status,
     sizeBytes: copy.sizeBytes,
     problem: copy.problem,

@@ -87,7 +87,7 @@ export async function SiteBackupsPage({
   return (
     <>
     {!session.impersonation && <CloudConnections csrfToken={session.csrfToken} orgId={orgId}
-      {...(policy ? { site: { policy, path: basePath.replace(/\/backups$/, "/backup-policy") } } : {})} />}
+      {...(policy ? { site: { id: siteId, policy, path: basePath.replace(/\/backups$/, "/backup-policy") } } : {})} />}
     <SiteBackups
       basePath={basePath}
       initial={backupsRes.data}

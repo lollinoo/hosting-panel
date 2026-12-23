@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useMessages } from "@/i18n/provider";
 import { choiceLabels } from "@/lib/backup-copies";
+import { CHUNK_BYTES, toBase64 } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
 
 const providers = { drive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox", webdav: "WebDAV", sftp: "SFTP" };
@@ -18,7 +19,7 @@ type Props = {
   orgId?: string;
   globals?: AdminBackupTargetDto[];
   stackId?: string;
-  site?: { policy: SiteBackupPolicyDto; path: string };
+  site?: { id: string; policy: SiteBackupPolicyDto; path: string };
 };
 
 async function read<T,>(url: string): Promise<T | null> {
@@ -87,6 +88,31 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
       window.location.assign(redirect);
     } else window.location.reload();
   }
+  async function upload(file: File, targetId: string) {
+    const filename = file.name;
+    if (!/^v[1-9][0-9]{0,9}-[a-f0-9]{64}\.(?:tar|zip)$/.test(filename) ||
+      !filename.endsWith(stackId ? ".tar" : ".zip") || !file.size || file.size > 2 ** 31) return setNotice(t.badFile);
+    const input = { organizationId: orgId, targetId, resourceId: stackId ?? site?.id, filename };
+    const url = "/api/cloud-backups/archives";
+    setBusy(true);
+    try {
+      for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
+        const last = offset + CHUNK_BYTES >= file.size;
+        const dataBase64 = await toBase64(file.slice(offset, offset + CHUNK_BYTES));
+        const result = await keyedSend({}, csrfToken, "upload", "POST", {
+          ...input, action: "upload", offset, last, dataBase64,
+        });
+        if (!result.ok || (last && !(result.data as {data: {verified: boolean}}).data.verified)) return setNotice(t.badFile);
+        setNotice(Math.min(100, Math.floor(100 * (offset + CHUNK_BYTES) / file.size)) + "%");
+      }
+      setNotice("");
+      if (window.confirm(t.confirmImport)) await send(url, "POST", { ...input, action: "import", confirmed: true });
+    } catch {
+      setNotice(t.failed);
+    } finally {
+      setBusy(false);
+    }
+  }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data: Record<string, unknown> = Object.fromEntries(new FormData(e.currentTarget));
@@ -109,6 +135,15 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
       </div>)}
       {orgId && targets?.filter((target) => !target.disconnected).map((target) => <details key={target.id}>
         <summary className="cursor-pointer">{target.name} · {t.archive} {target.archiveVersion && "v" + target.archiveVersion}</summary>
+        {target.archiveVersion && (site || stackId) && <form className="space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          const file = new FormData(event.currentTarget).get("archive");
+          if (file instanceof File) void upload(file, target.id);
+        }}>
+          <p>{t.importHelp}</p>
+          <label>{t.decrypted}<Input type="file" name="archive" required accept={stackId ? ".tar" : ".zip"} /></label>
+          <Button type="submit" variant="outline" disabled={busy}>{t.checkImport}</Button>
+        </form>}
         <p>{t.archiveWarning}</p>
         <form className="mt-3 space-y-2" onSubmit={(event) => {
           event.preventDefault();
