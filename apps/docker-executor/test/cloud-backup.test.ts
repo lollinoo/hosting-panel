@@ -25,6 +25,11 @@ describe("encrypted cloud repositories", () => {
       secretBinds: ["/safe/CLOUD_CONFIG:/run/secrets/CLOUD_CONFIG:ro"],
       secretFileEnv: ["CLOUD_CONFIG_FILE=/run/secrets/CLOUD_CONFIG"],
     });
+    const probe = buildBackupRepoContainerPayload({
+      mode: "job", jobId: "op_" + "1".repeat(32), siteId: "private-site", repo, init: false,
+      secretBinds: [], secretFileEnv: [],
+    });
+    expect(probe.payload.Entrypoint?.join(" ")).not.toContain("unlock");
     const job = withCloudTools(payload);
     expect(job.HostConfig.Mounts).toContainEqual({ Type: "image", Source: RCLONE_IMAGE, Target: "/opt/cloud", ReadOnly: true });
     expect(JSON.stringify(job)).not.toMatch(/s3\.region|private-site|private\/data|secret-sentinel|team_drive|restic init/);
