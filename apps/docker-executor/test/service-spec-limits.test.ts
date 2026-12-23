@@ -1,4 +1,9 @@
-import { DEFAULT_PHPMYADMIN_PORT, DEFAULT_SFTP_PORT } from "@hosting-panel/contracts";
+import {
+  DEFAULT_PHPMYADMIN_PORT,
+  DEFAULT_SFTP_PORT,
+  MAX_SERVICE_CPU_MILLI,
+  MAX_SERVICE_MEMORY_BYTES,
+} from "@hosting-panel/contracts";
 import { createApprovedServiceSpec, type ApprovedServiceSpec } from "@hosting-panel/executor-contracts";
 import { describe, expect, it } from "vitest";
 import {
@@ -21,13 +26,11 @@ const spec = (over: Partial<Parameters<typeof createApprovedServiceSpec>[0]> = {
     ...over,
   });
 
-const GIB = 1024 ** 3;
-
 describe("service resource ceiling (exec.1)", () => {
-  it("refuses memory above 64 GiB and CPU above 64000 milli", () => {
+  it("refuses memory and CPU one unit above the shared ceilings", () => {
     for (const resourceLimits of [
-      { cpuMilli: 1000, memoryBytes: String(64 * GIB + 1) },
-      { cpuMilli: 64_001, memoryBytes: "536870912" },
+      { cpuMilli: 1000, memoryBytes: String(MAX_SERVICE_MEMORY_BYTES + 1n) },
+      { cpuMilli: MAX_SERVICE_CPU_MILLI + 1, memoryBytes: "536870912" },
     ]) {
       expect(() => validateExecutorServiceSpec(spec({ resourceLimits }))).toThrowError(
         expect.objectContaining({ code: "VALIDATION_ERROR" }),
@@ -37,7 +40,7 @@ describe("service resource ceiling (exec.1)", () => {
 
   it("passes a spec at the ceiling and a WordPress-sized one unchanged", () => {
     for (const resourceLimits of [
-      { cpuMilli: 64_000, memoryBytes: String(64 * GIB) },
+      { cpuMilli: MAX_SERVICE_CPU_MILLI, memoryBytes: String(MAX_SERVICE_MEMORY_BYTES) },
       { cpuMilli: 1000, memoryBytes: "536870912" },
     ]) {
       const input = spec({ resourceLimits });
