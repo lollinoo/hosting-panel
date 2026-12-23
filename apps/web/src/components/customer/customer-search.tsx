@@ -1,5 +1,6 @@
 "use client";
 
+import type { SiteNavKind } from "./site-pages";
 import { useVisitPath } from "@/components/customer/visit-path";
 import { useMemo, type ReactNode } from "react";
 import type { AppLink } from "@/components/app-stacks/app-stack-view";
@@ -17,12 +18,14 @@ const BLANK: readonly SearchGroup[] = ["pages", "applications"];
  */
 export function CustomerSearchProvider({
   apps,
+  siteNav,
   branding = false,
   notifications = true,
   visit = false,
   children,
 }: {
   apps: readonly AppLink[];
+  siteNav?: Record<string, SiteNavKind>;
   branding?: boolean;
   notifications?: boolean;
   visit?: boolean;
@@ -31,9 +34,9 @@ export function CustomerSearchProvider({
   const visitPath = useVisitPath();
   const m = useMessages();
   const items = useMemo(() => {
-    const rows = customerSearchItems(m, apps, { branding, notifications, visit });
+    const rows = customerSearchItems(m, apps, { siteNav, branding, notifications, visit });
     return visitPath ? rows.filter((item) => !item.href.startsWith("/account")).map((item) => ({ ...item, href: visitPath + item.href })) : rows;
-  }, [m, apps, branding, notifications, visit, visitPath]);
+  }, [m, apps, siteNav, branding, notifications, visit, visitPath]);
   return (
     <SearchProvider items={items} blankGroups={BLANK}>
       {children}
