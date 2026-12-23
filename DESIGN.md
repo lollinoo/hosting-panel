@@ -1562,3 +1562,7 @@ The 16 colours are the basic foreground colours of a terminal, `term-0` to `term
 - **The dim rule.** Dim (SGR `2`) is drawn in `term-dim` over any colour the text has, and bold is a weight. So a dim green is dim, not green; this keeps dim text to a contrast that was measured.
 - **What the page keeps.** Reset, bold, dim, and the 16 foreground colours. A background colour, a 256-colour or true-colour code, and every other escape sequence (cursor, screen, title, position request) are dropped, and the text they apply to stays. Which sequences, and the limits that count shown characters and never escape bytes, are in ADR 0046 (C5).
 - **To change one.** Edit `terminal` in `tokens.ts`, regenerate the CSS as described in "How to change a token", keep the contrast test green, and update the tables here in the same pull request. Radius is 8 px, like panels.
+
+### Cloud backup controls
+
+The destination drawer and owner backup pages use a heading and a native disclosure for connecting an account. Show only provider-specific fields and keep credentials write-only. Private names appear only in owner controls. The default hosting policy marks mandatory copies with a switch and an explanation of the two-slot limit. Clearing all selections restores inheritance.

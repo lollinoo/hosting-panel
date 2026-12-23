@@ -37,6 +37,33 @@ const templateSyntaxIssues = {
 } as const;
 
 export const it = {
+  cloud: {
+    "title": "Backup cloud",
+    "connect": "Collega o riconnetti",
+    "provider": "Servizio",
+    "action": "Azione",
+    "register": "Registra applicazione OAuth",
+    "approve": "Gestisci server privato",
+    "callback": "URL di ritorno",
+    "missing": "Configura prima OAuth sul server.",
+    "connection": "Collegamento",
+    "new": "Nuovo collegamento",
+    "name": "Nome",
+    "folder": "Cartella facoltativa",
+    "shared": "ID Drive condiviso (facoltativo)",
+    "user": "Utente",
+    "key": "Chiave pubblica del server",
+    "port": "Porta",
+    "allow": "Autorizza questo server privato. Deseleziona per revocare.",
+    "authorize": "Autorizza",
+    "save": "Salva",
+    "disconnect": "Scollega",
+    "confirm": "Interrompere le nuove copie? Le copie esistenti restano archiviate.",
+    "limit": "Scegli fino a due destinazioni, comprese le copie obbligatorie. Nessuna selezione ripristina le impostazioni predefinite.",
+    "failed": "Controlla i dati e i permessi e riprova.",
+    "mandatory": "Obbligatoria",
+    "hint": "Quando è nella regola predefinita dei siti, questa copia occupa sempre un posto."
+  },
   common: {
     save: "Salva",
     cancel: "Annulla",

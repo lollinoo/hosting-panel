@@ -270,7 +270,7 @@ export class AppStackDownloadsService {
     targetId: string | undefined,
   ): Promise<{ readonly row: AppStackBackupRow; readonly copy: AppStackBackupCopyRow }> {
     const row = await this.#requireGoodBackup(organizationId, stackId, backupId);
-    const copy = goodCopy((await listAppStackBackupCopies(this.dbClient.db, [row.id])).get(row.id) ?? [], targetId);
+    const copy = goodCopy((await listAppStackBackupCopies(this.dbClient.db, [row.id], true)).get(row.id) ?? [], targetId);
     if (copy === null) throw appNotFound();
     return { row, copy };
   }

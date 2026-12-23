@@ -125,6 +125,7 @@ function toDto(row: BackupTargetRow, usage: Usage): AdminBackupTargetDto {
     name: row.name,
     enabled: row.enabled,
     customerSelectable: row.customerSelectable,
+    ...(row.mandatory ? { mandatory: true } : {}),
     legacy: row.legacySettings,
     archivedAt: row.archivedAt?.toISOString() ?? null,
     retentionDays: null,
@@ -302,7 +303,7 @@ export class BackupTargetsService {
     this.#assertAvailable();
     const id = this.#parseId(targetId);
     const row = await getBackupTargetRow(this.dbClient.db, id);
-    if (!row) throw notFound();
+    if (!row || row.organizationId !== null) throw notFound();
     const target = await resolveDispatchTarget(this.dbClient.db, this.config.secretsMasterKey, id);
     if (!target) throw invalid("not_configured");
 
@@ -437,7 +438,7 @@ export class BackupTargetsService {
     this.#assertAvailable();
     const id = this.#parseId(targetId);
     const row = await getBackupTargetRow(this.dbClient.db, id);
-    if (!row) throw notFound();
+    if (!row || row.organizationId !== null) throw notFound();
     if (row.kind !== "local") throw invalid("not_local");
     if (row.archivedAt !== null) throw invalid("target_archived");
 
@@ -512,13 +513,13 @@ export class BackupTargetsService {
   async #lock(tx: Tx, id: string): Promise<BackupTargetRow> {
     const [locked] = await tx.select({ id: backupTargets.id }).from(backupTargets).where(eq(backupTargets.id, id)).limit(1).for("update");
     const row = locked ? await getBackupTargetRow(tx, id) : null;
-    if (!row) throw notFound();
+    if (!row || row.organizationId !== null) throw notFound();
     return row;
   }
 
   async #dto(tx: Tx, id: string): Promise<AdminBackupTargetDto> {
     const [row, usage] = await Promise.all([getBackupTargetRow(tx, id), usageByTarget(tx, id)]);
-    if (!row) throw notFound();
+    if (!row || row.organizationId !== null) throw notFound();
     return toDto(row, usage.get(id) ?? EMPTY_USAGE);
   }
 

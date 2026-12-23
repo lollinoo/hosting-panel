@@ -1,3 +1,4 @@
+import { CloudConnections } from "@/components/cloud-connections";
 import { visitPrefix } from "@/lib/impersonation";
 import type { SiteBackupPolicyDto, SiteBackupsDto } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
@@ -84,6 +85,9 @@ export async function SiteBackupsPage({
   const policy = await policyPromise;
   const basePath = `${visitPrefix(session.impersonation)}/api/bff/orgs/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/backups`;
   return (
+    <>
+    {!session.impersonation && <CloudConnections csrfToken={session.csrfToken} orgId={orgId}
+      {...(policy ? { site: { policy, path: basePath.replace(/\/backups$/, "/backup-policy") } } : {})} />}
     <SiteBackups
       basePath={basePath}
       initial={backupsRes.data}
@@ -92,6 +96,7 @@ export async function SiteBackupsPage({
       initialDownloadError={initialDownloadError}
       policy={policy}
     />
+    </>
   );
 }
 
