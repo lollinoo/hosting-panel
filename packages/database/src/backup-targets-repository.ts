@@ -802,6 +802,7 @@ export async function anyUsableTarget(db: DatabaseExecutor): Promise<boolean> {
 export type BackupAggregateStatus = "running" | "succeeded" | "partial" | "failed";
 
 export interface CopyRow {
+  archiveKeyVersion?: number | null;
   id: string;
   backupId: string;
   targetId: string;
@@ -844,6 +845,7 @@ export async function insertSiteBackupCopies(
 }
 
 const COPY_COLUMNS = {
+  archiveKeyVersion: siteBackupCopies.archiveKeyVersion,
   id: siteBackupCopies.id,
   backupId: siteBackupCopies.backupId,
   targetId: siteBackupCopies.targetId,
@@ -957,6 +959,7 @@ export async function settleSiteBackupAggregate(
 }
 
 export interface RetentionCopyRow {
+  archiveKeyVersion?: number | null;
   copyId: string;
   backupId: string;
   kind: string;
@@ -974,6 +977,7 @@ export async function listRetentionCopies(db: DatabaseExecutor, siteId: string, 
   return db
     .select({
       copyId: siteBackupCopies.id,
+      archiveKeyVersion: siteBackupCopies.archiveKeyVersion,
       backupId: siteBackups.id,
       kind: siteBackups.kind,
       status: siteBackupCopies.status,

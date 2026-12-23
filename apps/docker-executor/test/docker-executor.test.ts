@@ -2536,6 +2536,7 @@ describe("backups shared base and IPC", () => {
       if (req.action === "localInit") {
         return { outcome: "ok", problem: null } as never;
       }
+      if (req.action === "ageChallenge") throw new Error("Unexpected age challenge");
       return { jobId: req.jobId, state: "running", failure: null, snapshot: null } as never;
     });
 

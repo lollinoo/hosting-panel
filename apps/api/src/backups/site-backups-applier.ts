@@ -1,4 +1,4 @@
-import { resolveCopy } from "./owner-archives.js";
+import { archiveObject, resolveCopy } from "./owner-archives.js";
 import { resolveDispatchTarget } from "./cloud-connections.js";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
@@ -1096,7 +1096,9 @@ export class SiteBackupsApplier {
       group.rows.push(row);
     }
 
-    const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId);
+    const exclusive = batch.some((row) => byCopyId.get(row.id)?.archiveKeyVersion);
+    const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId,
+      exclusive ? op.organizationId ?? undefined : undefined);
     if (!target) {
       throw new ControlPlaneError("VALIDATION_ERROR", "not_configured");
     }
@@ -1124,6 +1126,8 @@ export class SiteBackupsApplier {
           siteId: op.resourceId,
           target,
           snapshotIds: group.rows.map((row) => row.snapshotId),
+          ...(exclusive ? { ownerObjects: group.rows.map((row) =>
+            archiveObject(row.id, byCopyId.get(row.id)!.archiveKeyVersion!)) } : {}),
           ...(tenantKey ?? {}),
         });
         const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget, undefined, siteExecutor);

@@ -39,7 +39,7 @@ export async function deletedAppStackBackups(
       inArray(appStackBackups.status, ["succeeded", "partial"]),
       exists(db.select({ one: sql`1` }).from(appStackBackupCopies).where(and(
         eq(appStackBackupCopies.backupId, appStackBackups.id),
-        eq(appStackBackupCopies.status, "succeeded"),
+        isNull(appStackBackupCopies.archiveKeyVersion), eq(appStackBackupCopies.status, "succeeded"),
         isNotNull(appStackBackupCopies.snapshotId),
         or(isNull(appStackBackupCopies.backupKeyOrganizationId), eq(appStackBackupCopies.backupKeyOrganizationId, organizationId)),
       ))),

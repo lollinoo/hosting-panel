@@ -28,3 +28,7 @@ export async function resolveCopy(db: DatabaseExecutor, key: Buffer, targetId: s
   const objectId = createHash("sha256").update(copyId).digest("hex");
   return { target, ownerArchive: OwnerArchiveSchema.parse({ version, recipient: current.recipient, objectId }) };
 }
+
+export function archiveObject(copyId: string, version: number) {
+  return "v" + version + "-" + createHash("sha256").update(copyId).digest("hex");
+}

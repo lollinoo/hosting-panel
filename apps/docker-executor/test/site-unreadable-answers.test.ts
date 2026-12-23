@@ -120,6 +120,7 @@ const FILE_OPS: Readonly<Record<SiteFilesOp, readonly ["lost" | "failed", SiteFi
 const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   test: "failed",
   localInit: "lost",
+  ageChallenge: "lost",
   start: "lost",
   status: "failed",
   forget: "failed",

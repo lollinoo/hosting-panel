@@ -1,4 +1,4 @@
-import { challengeJob, ownerCopy } from "./owner-archive.js";
+import { challengeJob, forgetArchives, ownerCopy } from "./owner-archive.js";
 import { cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -1460,6 +1460,12 @@ export class BackupRunner {
         secretBinds,
         secretFileEnv,
       });
+      if (req.ownerObjects) {
+        const removed = await this.runContainer(forgetArchives(repoSpec, req.ownerObjects, "zip"),
+          createdRefs, BACKUP_FORGET_TIMEOUT_MS);
+        if (removed.kind !== "not_found" && removed.exitCode === 0) setOutcome("succeeded", null);
+        return;
+      }
       const repoOutcome = await this.runContainer(
         repoSpec,
         createdRefs,
@@ -3286,6 +3292,12 @@ export class BackupRunner {
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
 
+      if (req.ownerObjects) {
+        const spec = buildAppStackRepoContainerPayload({ ...base, init: false });
+        const removed = await this.runContainer(forgetArchives(spec, req.ownerObjects, "tar"),
+          ctx.createdRefs, BACKUP_FORGET_TIMEOUT_MS);
+        return removed.kind !== "not_found" && removed.exitCode === 0 ? APP_STACK_JOB_DONE : appStackJobFailed("other");
+      }
       const repoOutcome = await this.runContainer(
         buildAppStackRepoContainerPayload({ ...base, init: false }),
         ctx.createdRefs,
@@ -3523,7 +3535,7 @@ export class BackupRunner {
               ? this.runAppStackBackupJob(request, entry, backupKeyOverride)
               : this.runAppStackRestoreJob(request, entry, backupKeyOverride),
           // A live copy can never stand in for the mandatory stopped safety copy.
-          request.action === "stackStart" && !request.livePlan ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
+          request.action === "stackStart" && !request.livePlan && !request.ownerArchive ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
         ) as BackupsResultByAction[R["action"]];
       }
       case "stackForget":

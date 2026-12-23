@@ -55,3 +55,15 @@ export function ownerCopy(spec: BackupContainerSpec, req: Copy): BackupContainer
     },
   };
 }
+
+export function forgetArchives(spec: BackupContainerSpec, objects: string[], format: "zip" | "tar"): BackupContainerSpec {
+  const script = [
+    "set -eu",
+    'for object in "$@"; do',
+    '  rclone deletefile "hp:archives/$object" || { code=$?; [ "$code" = 4 ] || exit "$code"; }',
+    "done",
+  ].join("\n");
+  return { ...spec, payload: { ...spec.payload,
+    Entrypoint: ["/bin/sh", "-c", script, "forget", ...objects.map((id) => id + "." + format + ".age")],
+  } };
+}
