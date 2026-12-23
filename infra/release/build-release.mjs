@@ -47,6 +47,7 @@ export const REQUIRED_RELEASE_PATHS = [
   "infra/linux/install.sh",
   "infra/linux/update.sh",
   "infra/linux/lib/common.sh",
+  "infra/linux/lib/age.sh",
   "infra/linux/lib/node.sh",
   "infra/linux/lib/os.sh",
   "infra/linux/lib/release.sh",

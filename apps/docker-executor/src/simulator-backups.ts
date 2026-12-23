@@ -284,6 +284,7 @@ export class SimulatedBackups {
     const keyHash = this.effectiveKeyHash(backupKeyOverride);
 
     switch (req.action) {
+      case "ageChallenge": throw new ExecutorCodedError("Age unavailable", "HOST_POLICY_DENIED");
       case "test":
       case "localInit": {
         if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {

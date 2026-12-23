@@ -38,3 +38,16 @@ export const CloudBackupTargetSchema = z.object({
   remote: CloudRemoteSchema,
 }).strict();
 export type CloudBackupTarget = z.infer<typeof CloudBackupTargetSchema>;
+
+export const AgeRecipientSchema = z.string().regex(/^(?:age1[ac-hj-np-z02-9]{58}|age1pq1[ac-hj-np-z02-9]{1952})$/);
+export const OwnerArchiveSchema = z.object({
+  recipient: AgeRecipientSchema,
+  version: z.number().int().positive(),
+  objectId: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+const owner = { organizationId: Id, targetId: CloudBackupTargetSchema.shape.targetId };
+export const ArchiveSettingsSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("challenge"), ...owner, recipient: AgeRecipientSchema }).strict(),
+  z.object({ action: z.literal("verify"), ...owner, answer: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+  z.object({ action: z.literal("template"), templateId: Id, enabled: z.boolean() }).strict(),
+]);
