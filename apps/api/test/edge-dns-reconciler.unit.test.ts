@@ -179,6 +179,41 @@ describe("LiveDnsRecordSyncService & EdgeDnsFailoverService status/verify", () =
     });
   });
 
+  it("publishes an unchanged local plan once on enabling and switching live providers", async () => {
+    const live = new LiveDnsRecordSyncService(dbClient, makeConfig());
+    const failover = new EdgeDnsFailoverService(dbClient, makeNodeRouter(new Set(["hst_edge_1"])), live);
+    const reconciler = new EdgeDnsReconcilerService(dbClient, failover, undefined, { minSyncIntervalMs: 0 });
+    const record = await failover.upsertRecord({
+      clusterId,
+      organizationId: DEMO_IDS.organizations.acme,
+      hostname: "app.example.test",
+      mode: "static-single-a",
+      ttlSeconds: 30,
+    });
+    expect(record.activeIps).toEqual([EDGE_IP_1]);
+    expect((await failover.renderClusterZone(clusterId)).zoneText).toContain(EDGE_IP_1);
+    expect((await reconciler.reconcileAllClusters()).skippedUnchanged).toBe(1);
+
+    const sync = vi.spyOn(live, "syncARecords").mockResolvedValue({
+      providerRecordIds: { [EDGE_IP_1]: "rec_1" },
+    });
+    const rotations: { provider: "cloudflare" | "hetzner"; credentials: Record<string, string> }[] = [
+      { provider: "cloudflare", credentials: { CLOUDFLARE_DNS_API_TOKEN: CF_SECRET_TOKEN } },
+      { provider: "hetzner", credentials: { HETZNER_API_TOKEN: "hetzner_token_12345" } },
+      { provider: "hetzner", credentials: { HETZNER_API_TOKEN: "hetzner_token_rotated" } },
+    ];
+    for (const settings of rotations) {
+      await upsertDnsProviderSettings(dbClient.db, MASTER_KEY_HEX, {
+        ...settings,
+        actorId: DEMO_IDS.users.infra,
+      });
+      expect((await reconciler.reconcileAllClusters()).synced).toBe(1);
+      expect((await reconciler.reconcileAllClusters()).skippedUnchanged).toBe(1);
+      expect(sync).toHaveBeenCalledExactlyOnceWith(record.hostname, [EDGE_IP_1], 30);
+      sync.mockClear();
+    }
+  });
+
   it("skips unsupported providers and preserves existing providerRecordIds on EdgeDnsFailoverService.syncRecord", async () => {
     await upsertDnsProviderSettings(dbClient.db, MASTER_KEY_HEX, {
       provider: "ionos",
@@ -307,6 +342,7 @@ describe("LiveDnsRecordSyncService & EdgeDnsFailoverService status/verify", () =
       adapterMode: "live",
       provider: "cloudflare",
       liveSyncReady: true,
+      providerUpdatedAt: expect.any(Date),
     });
     // Decryption failure on verify must return a structured error result instead of throwing HTTP 500.
     const decryptErrVerify = await statusReader.verifyARecords("app.example.test", [EDGE_IP_1], 30);
