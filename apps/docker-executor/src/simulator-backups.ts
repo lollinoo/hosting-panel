@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   BackupsIpcRequestSchema,
+  appStackCanCopyLive,
+  type ApprovedStackPlan,
   isLocalBackupTarget,
   type BackupFailureClass,
   type BackupJobStatus,
@@ -183,6 +185,7 @@ export interface SimulatedBackupsOptions {
     stackId: string,
     organizationId: string,
     volumeKeys: readonly string[],
+    livePlan?: ApprovedStackPlan,
   ) => SimulatedAppStackReadiness;
   /** Shared S3 repository store across simulated hosts; `local:*` repos always remain instance-private. */
   readonly sharedS3Store?: SimulatedSharedS3Store;
@@ -193,6 +196,7 @@ export interface SimulatedBackupsOptions {
 /** A copy or a restore of an application the simulator accepted. */
 export interface SimulatedAppStackBackupJob {
   readonly action: "stackStart" | "stackRestore";
+  readonly live?: true;
   readonly jobId: string;
   readonly stackId: string;
   readonly organizationId: string;
@@ -364,7 +368,7 @@ export class SimulatedBackups {
         // The real runner takes the lane, then checks the application; never for a request sent twice.
         if (!known) {
           this.assertCanStartJob(stackLane(req.stackId));
-          this.assertAppStackAtRest(req.stackId, req.organizationId, req.volumeKeys);
+          this.assertAppStackAtRest(req.stackId, req.organizationId, req.volumeKeys, req.action === "stackStart" ? req.livePlan : undefined);
           if (req.action === "stackRestore") this.assertAppStackSafetyCopy(req.jobId, req.stackId, req.volumeKeys);
         }
         const scope: BackupResticRepoKind = {
@@ -410,6 +414,7 @@ export class SimulatedBackups {
             stackId: req.stackId,
             organizationId: req.organizationId,
             volumeKeys: [...req.volumeKeys],
+            ...(req.action === "stackStart" && req.livePlan ? { live: true as const } : {}),
             snapshotId: req.action === "stackRestore" ? req.snapshotId : null,
             ...(req.action === "stackRestore" && req.fallback !== undefined ? { fallbackSnapshotId: req.fallback.snapshotId } : {}),
             ...(this.jobs.get(req.jobId)?.usedFallback === true ? { usedFallback: true as const } : {}),
@@ -649,8 +654,13 @@ export class SimulatedBackups {
   }
 
   /** The refusals of the real runner's check: same codes, nothing read or written. */
-  private assertAppStackAtRest(stackId: string, organizationId: string, volumeKeys: readonly string[]): void {
-    const readiness = this.appStackReadiness?.(stackId, organizationId, volumeKeys) ?? "ready";
+  private assertAppStackAtRest(stackId: string, organizationId: string, volumeKeys: readonly string[], livePlan?: ApprovedStackPlan): void {
+    if (livePlan && (livePlan.stackId !== stackId || livePlan.organizationId !== organizationId || !appStackCanCopyLive(livePlan, volumeKeys))) {
+      throw new ExecutorCodedError("Invalid live backup plan", "HOST_POLICY_DENIED");
+    }
+    const readiness = livePlan
+      ? this.appStackReadiness?.(stackId, organizationId, volumeKeys, livePlan)
+      : this.appStackReadiness?.(stackId, organizationId, volumeKeys);
     if (readiness === "running") {
       throw new ExecutorCodedError("The application is running", "RESOURCE_LOCKED");
     }
@@ -674,6 +684,7 @@ export class SimulatedBackups {
       return (
         copy?.action === "start" &&
         copy.siteId === stackLane(stackId) &&
+        !asked?.live &&
         volumeKeys.every((key) => asked?.volumeKeys.includes(key) === true) &&
         copy.state === "succeeded" &&
         copy.snapshot !== null

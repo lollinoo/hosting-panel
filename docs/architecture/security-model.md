@@ -31,7 +31,7 @@ Every customer container created by `hp-docker-executor` enforces strict runtime
 - **Hardened container spec:** `CapDrop: ["ALL"]`, `no-new-privileges`, `PidsLimit`, memory and CPU caps (executor hard ceiling: `64 GiB` RAM, `64,000` milli-CPU), and forbidden host port bindings.
 - **Digest-pinned catalog templates:** Only server administrators can create or publish templates. `HCP-STACK` templates require `@sha256:` image digests, allow only validated keys and closed run profiles (`strict` or `standard`), reject `privileged`, host paths, `docker.sock`, custom capabilities, and shell `argv[0]` commands.
 - **Backup & file-manager isolation:**
-  - Application backups require all stack containers to be stopped first, mount application volumes `:ro` during copy, mount at most one volume per restore container, and always take a verified safety backup before restoring.
+  - Application backups stop the stack by default. [Opt-in live copies](adr-0038-live-backups.md) mount plain files and MariaDB sources read-only. Only fresh database staging accepts writes. Restores always require a stopped stack, a verified safety copy and one application volume per restore container.
   - Admin volume file managers require all stack containers to be stopped and mount only the single target volume at `/files` with zero capabilities.
   - Local backup targets are guarded with per-segment `O_NOFOLLOW`, `realpath`/`dev`/`ino` checks, mandatory setgid (`2770 hp-executor:hp-executor`), and free-space verification.
 

@@ -25,6 +25,7 @@ This documentation is organized by goal: start a server, use the panel, understa
 | :--- | :--- |
 | [Architecture Overview](architecture/overview.md) | How the **Control Plane**, split daemons (`hp-docker-executor`, `hp-host-agent`), Traefik **Data Plane**, and PostgreSQL Outbox work together. |
 | [Multi-Node & High Availability](architecture/multi-node-and-ha.md) | Outbound SSE/Ed25519 tunnels, WireGuard mesh, centralized ACME broker, live DNS failover, **HA Tier**s, **Managed Service**s, and **Fencing Epoch**. |
+| [ADR-0038 amendment](architecture/adr-0038-live-backups.md) | Review the safeguards for live file copies and staged MariaDB backups. |
 | [Security Model](architecture/security-model.md) | Privilege separation, zero-`docker.sock` rules, signed IPC, `AES-256-GCM` secrets, container hardening, `nftables`, and 5-gate `shared` **Node Pool** isolation. |
 
 ## 4. Operations
@@ -33,6 +34,7 @@ This documentation is organized by goal: start a server, use the panel, understa
 | :--- | :--- |
 | [Upgrades & Maintenance](operations/upgrades-and-maintenance.md) | Upgrade or roll back servers with `hp-update`, decommission workers safely, and manage OS and firewall updates. |
 | [Backups & Recovery](operations/backups-and-recovery.md) | Configure S3 and local **Backup Target**s, restore a lost panel with `hp-restore-panel`, and use `hp-accounts` / `hp-break-glass` recovery tools. |
+| [Live Application Backups](operations/live-application-backups.md) | Configure eligible templates and verify a live backup and recovery. |
 | [Troubleshooting](operations/troubleshooting.md) | Diagnose health check issues, stuck operations, ACME/TLS failures, mail relay queues, notification errors, and WireGuard tunnel status. |
 
 ## 5. Development & Contracts

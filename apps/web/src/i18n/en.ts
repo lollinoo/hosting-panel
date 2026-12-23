@@ -4855,7 +4855,7 @@ export const en: Messages = {
           "A secret parameter cannot be written as a variable here: only an environment value (v2 format) can hold it; otherwise pass it as a file with a 'secret' entry.",
         VOLUME_NAME_INVALID: "A volume's name uses lowercase letters, digits and '-', without '_'.",
         VOLUME_TOO_MANY: "There are too many volumes: at most {volumes}.",
-        VOLUME_OPTIONS_REFUSED: "A volume's options (driver, driver_opts, external, name, labels, …) are not allowed: declare the volume without options.",
+        VOLUME_OPTIONS_REFUSED: "Declare an empty volume or use x-hp-backup with a method supported by the component image and mount.",
         VOLUME_UNUSED: "No component mounts this volume: remove it.",
         VOLUME_MOUNTS_TOO_MANY: "A component can mount at most {mountsPerService} volumes.",
         VOLUME_SYNTAX: "Write a mount as 'volume:/path' or 'volume:/path:ro', with the volume's name in lowercase; the long form is not allowed.",
@@ -5632,6 +5632,7 @@ x-hp-ingress:
       // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
       linkedDatabases:
         "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
+      liveNote: "The application stays online during this backup. A restore still requires downtime.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
       // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
       stopNoteDatabase:
@@ -5662,6 +5663,7 @@ x-hp-ingress:
         label: "Save this application every night",
         off: "Off: the application is saved only when you create a backup by hand.",
         on: "On: every night, once the server's own backups are done, the application is stopped for the length of its backup and starts again by itself; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
+        live: "The application stays online during nightly backups. The server retention period applies to these copies. You can still keep {kept} manual backups.",
         onDatabase:
           "On: every night, once the server's own backups are done, the database is stopped for the length of its backup and starts again by itself, and the applications connected to it cannot reach it meanwhile; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
         notAllowed: "Your account cannot change this: it needs the right to control this application.",

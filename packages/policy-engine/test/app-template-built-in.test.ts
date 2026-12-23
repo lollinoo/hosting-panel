@@ -7,6 +7,7 @@ import {
   APP_BUILT_IN_TEMPLATES,
   APP_DATABASE_TEMPLATE_CATEGORY,
   ApprovedStackPlanSchema,
+  appStackCanCopyLive,
   appStackComponentProfile,
   appStackComponentSecretEnvironment,
   appStackComponentSecretRefs,
@@ -286,6 +287,18 @@ describe("the built-in application templates", () => {
       return result.plan;
     };
 
+    it("keeps the stopped default for a mixed plan or any retained volume outside it", () => {
+      const mixed = t.source.replace("  site: {}", "  site:\n    x-hp-backup: files");
+      const source = mixed.replace("  database: {}", "  database:\n    x-hp-backup: mariadb");
+      const keys = ["database", "site"];
+      expect(appStackCanCopyLive(plan(), keys)).toBe(false);
+      expect(appStackCanCopyLive(plan({ ...t, source: mixed }), keys)).toBe(false);
+      const live = plan({ ...t, source });
+      expect(appStackCanCopyLive(live, keys)).toBe(true);
+      expect(appStackCanCopyLive(live, [...keys, "retained"])).toBe(false);
+      expect(appStackCanCopyLive(live, ["database"])).toBe(false);
+    });
+
     it("version 1 still validates to the same spec, and compiles without a command or a config line", () => {
       const first = earlier();
       const result = validateAppTemplateSource(first.source);
@@ -420,5 +433,34 @@ describe("the built-in application templates", () => {
       if (!next.ok) throw new Error(JSON.stringify(next.issues));
       expect(next.plan.planHash).not.toBe(plan().planHash);
     });
+  });
+});
+
+describe("live volume declarations", () => {
+  const declare = (source: string, key: string, mode: string) =>
+    source.replace(`  ${key}: {}`, `  ${key}:\n    x-hp-backup: ${mode}`);
+  const db = seed("mariadb");
+  const source = declare(db.source, "data", "mariadb");
+
+  it("preserves old plans and compiles explicit modes into the signed plan", () => {
+    expect(planOf(db).volumes).toEqual([{ key: "data" }]);
+    const plan = planOf({ ...db, source });
+    expect(plan.volumes).toEqual([{ key: "data", backup: "mariadb" }]);
+    expect(plan.components[0]?.environment).toContainEqual({ name: "MARIADB_HEALTHCHECK_GRANTS", value: "RELOAD,PROCESS,LOCK TABLES,BINLOG MONITOR" });
+    expect(verifyAppStackPlanHash(plan)).toBe(true);
+    expect(ApprovedStackPlanSchema.safeParse({ ...plan, volumes: [{ key: "data", backup: "files" }] }).success).toBe(false);
+    expect(validateAppTemplateSource(declare(db.source, "data", "stop")).ok).toBe(true);
+  });
+
+  it("rejects database file copies, unknown methods, altered images, extra keys and non-database mounts", () => {
+    for (const bad of [
+      declare(db.source, "data", "files"),
+      declare(db.source, "data", "script"),
+      source.replace("sha256:4", "sha256:5"),
+      source.replace("data:/var/lib/mysql", "data:/other"),
+      source.replace("x-hp-backup: mariadb", "x-hp-backup: mariadb\n    external: true"),
+      declare(seed("worker-storage").source, "data", "files"),
+      declare(seed("postgresql").source, "data", "mariadb"),
+    ]) expect(validateAppTemplateSource(bad).ok).toBe(false);
   });
 });

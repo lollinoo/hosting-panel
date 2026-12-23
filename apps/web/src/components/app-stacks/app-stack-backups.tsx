@@ -88,10 +88,8 @@ export function appStackBackupBlock(
 }
 
 /**
- * Backups of an application (ADR-0038): made by hand or every night, restored into the same application after its
- * name is typed. A backup by hand and a restore stop the application, so both are confirmed in a dialog that says so;
- * the nightly switch (K12) says it in its own sentence. The list is the server's: a 202 only refreshes the page, which
- * then follows the operation. No destination, path or snapshot is ever shown.
+ * The manual confirmation and nightly switch explain when the application stops. A 202 refreshes the
+ * server's list to follow the operation. No destination, path or snapshot is shown.
  */
 export function AppStackBackups({
   orgId,
@@ -231,6 +229,8 @@ export function AppStackBackups({
   );
 
   const withMenu = backups.backups.some((b) => b.restorable);
+  const copyNote = backups.liveCopy ? t.liveNote : database ? t.stopNoteDatabase : t.stopNote;
+  const nightly = backups.liveCopy ? t.schedule.live : database ? t.schedule.onDatabase : t.schedule.on;
   return (
     <CatalogSection
       title={title}
@@ -243,7 +243,7 @@ export function AppStackBackups({
     >
       <div className={`space-y-3 ${BODY}`}>
         <p className={muted}>{`${t.intro}${otherData}`}</p>
-        <p className={muted}>{database ? t.stopNoteDatabase : t.stopNote}</p>
+        <p className={muted}>{copyNote}</p>
         {line !== null && (
           <p id="app-backup-block" className={muted}>
             {line}
@@ -262,11 +262,11 @@ export function AppStackBackups({
               disabled={!schedule.canChange || busy}
               ariaDescribedBy="app-backup-schedule-note"
               label={t.schedule.label}
-              description={schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
+              description={schedule.enabled ? format(nightly, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
               onChange={(next) => void changeSchedule(next)}
             />
             <p id="app-backup-schedule-note" className="sr-only">
-              {schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
+              {schedule.enabled ? format(nightly, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
             </p>
             {!schedule.canChange && <p className={muted}>{t.schedule.notAllowed}</p>}
             {schedule.lastSkip !== null && (
@@ -363,7 +363,7 @@ export function AppStackBackups({
           <form onSubmit={create} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{t.createTitle}</DialogTitle>
-              <DialogDescription>{database ? t.createBodyDatabase : t.createBody}</DialogDescription>
+              <DialogDescription>{backups.liveCopy ? t.liveNote : database ? t.createBodyDatabase : t.createBody}</DialogDescription>
             </DialogHeader>
             {failure}
             <DialogFooter>

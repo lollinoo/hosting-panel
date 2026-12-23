@@ -8857,9 +8857,9 @@ paths:
       operationId: backupAppStack
       summary: Back up the data of an application (app.control; audited as app.stack.backup.create)
       description: >-
-        Queued: follow the returned operation (kind `stack.backup`). The application is stopped while its data are
-        copied to every backup destination of the server and started again afterwards, also when the copy fails; an
-        application that was stopped stays stopped. Refused with 400 when the application keeps no data
+        Follow the queued `stack.backup` operation. By default the application stops for the copy and starts
+        again afterwards even if the backup fails. A running application with a fully opted-in live plan
+        stays online. An application that was stopped stays stopped. Refused with 400 when the application keeps no data
         (`details[0].reason: no_data`) or the server has no usable destination (`no_destination`). A customer starts
         at most six backups and restores per application per hour: beyond that the answer is 409 `QUOTA_EXCEEDED`,
         with the time to retry from in `details[0].message` (`field: retryAt`) and in the `Retry-After` header.
@@ -19457,6 +19457,10 @@ components:
             required: [key]
             properties:
               key: { $ref: "#/components/schemas/AppStackKey" }
+              backup:
+                type: string
+                enum: [stop, files, mariadb]
+                description: A missing method or a single stop method requires stopping the entire stack.
         ingress:
           type: array
           maxItems: 8
@@ -21258,6 +21262,10 @@ components:
       type: object
       required: [backups, unavailableReason, goBackTo]
       properties:
+        liveCopy:
+          type: boolean
+          enum: [true]
+          description: Present when the running application can stay online for a manual or scheduled copy. Restores always require a stop.
         backups:
           type: array
           description: Newest first

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppVolumeSchema, appVolumeBackupProblem, type AppVolume } from "./volume-backups.js";
 import { findForbiddenPublicDtoKeys, findPlaintextSecretKeys, findUnsafeDockerInputFields } from "../resources.js";
 import { APP_STACK_PLAN_IMAGE_PATTERN } from "./images.js";
 import {
@@ -147,7 +148,7 @@ export function appStackPlanSecretRefs(plan: { readonly components: readonly App
   return distinctSecretRefs(plan.components.flatMap(appStackComponentSecretRefs));
 }
 
-export const AppStackPlanVolumeSchema = z.object({ key: AppStackKeySchema }).strict();
+export const AppStackPlanVolumeSchema = AppVolumeSchema;
 export const AppStackPlanIngressSchema = z.object({ componentKey: AppStackKeySchema, port: AppStackPortSchema }).strict();
 
 /** hp_app_<stackId>_<componentKey> is the proxy's backend host name: one DNS label, at most 63 characters. */
@@ -159,7 +160,7 @@ type Path = (string | number)[];
 type PlanShape = {
   readonly schemaVersion: number;
   readonly components: readonly AppStackPlanComponent[];
-  readonly volumes: readonly { readonly key: string }[];
+  readonly volumes: readonly AppVolume[];
   readonly ingress: readonly { readonly componentKey: string; readonly port: number }[];
 };
 
@@ -280,6 +281,8 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx, reading: Plan
   if (exposeTotal > APP_TEMPLATE_LIMITS.expose) refuse(["components"], "Too many exposed ports");
 
   plan.volumes.forEach((volume, v) => {
+    const problem = appVolumeBackupProblem(volume, plan.components);
+    if (problem) refuse(["volumes", v, "backup"], problem);
     if (!mounted.has(volume.key)) refuse(["volumes", v, "key"], "Unused volume");
   });
   ascending(plan.volumes, (a, b) => a.key < b.key, (v) => ["volumes", v, "key"], "Volumes must be sorted by unique key");
@@ -378,12 +381,20 @@ export function appStackPlanHashInput(plan: AppStackPlanHashSource): AppStackPla
 
 /** The exact object hashed into a component hash; null when the key is not in the plan. edge = some ingress entry targets it. */
 export function appStackComponentHashInput(
-  plan: Pick<ApprovedStackPlan, "schemaVersion" | "components" | "ingress">,
+  plan: Pick<ApprovedStackPlan, "schemaVersion" | "components" | "ingress"> & { readonly volumes?: readonly AppVolume[] },
   componentKey: string,
-): { readonly schemaVersion: ApprovedStackPlan["schemaVersion"]; readonly component: AppStackPlanComponent; readonly edge: boolean } | null {
+): { readonly schemaVersion: ApprovedStackPlan["schemaVersion"]; readonly component: AppStackPlanComponent; readonly edge: boolean; readonly liveVolumes?: readonly AppVolume[] } | null {
   const component = plan.components.find((candidate) => candidate.key === componentKey);
   if (component === undefined) return null;
-  return { schemaVersion: plan.schemaVersion, component, edge: plan.ingress.some((route) => route.componentKey === componentKey) };
+  // Bind opt-in to the running container without changing any existing stopped-copy hashes.
+  const liveVolumes = plan.volumes?.filter((v) =>
+    (v.backup === "files" || v.backup === "mariadb") && component.volumes.some((m) => m.volumeKey === v.key));
+  return {
+    schemaVersion: plan.schemaVersion,
+    component,
+    edge: plan.ingress.some((route) => route.componentKey === componentKey),
+    ...(liveVolumes?.length ? { liveVolumes } : {}),
+  };
 }
 
 /** Quota helper for the API: sums of the components; memory as a decimal string. */

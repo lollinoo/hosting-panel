@@ -38,7 +38,9 @@ sudo chmod 2770 /var/lib/hosting-panel/local-repos/<subdir>
 
 ## Site vs. Application Stack vs. Panel Backups
 
-| Scope | What is backed up | Important rules |
+The table describes the defaults. An application can stay online during a manual or scheduled copy when its template explicitly enables [live file and MariaDB backups](live-application-backups.md) for all volumes. A restore and its safety copy always require a stopped application.
+
+| Scope | What is backed up | Default rules |
 | :--- | :--- | :--- |
 | **WordPress site** | Site files + MariaDB database dump | Live site backups, restore, and `.zip` download available to **Tenant**s and admins. |
 | **Application stack** | All persistent data volumes of that application in one consistent snapshot | Application containers must be **stopped** during backup and restore. Restore always takes a verified safety backup first. Linked databases are backed up separately on their own page. |
