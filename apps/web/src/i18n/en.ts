@@ -48,8 +48,10 @@ export const en: Messages = {
     restart: "Start over",
     recipient: "Public age recipient",
     challenge: "Check key",
-    allowArchives: "Allow age archives by template",
-    allowWarning: "Owners can read every volume, including databases and credentials stored in files.",
+    allowArchives: "Allow age archives by application type",
+    allowWarning: "Owners can read all data, including databases and credentials stored in files.",
+
+    "disconnected": "Disconnected",
     "title": "Cloud backups",
     "connect": "Connect or reconnect",
     "provider": "Provider",

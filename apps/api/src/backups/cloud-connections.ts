@@ -29,7 +29,9 @@ export async function readConnection(
 ) {
   const query = db.select().from(backupTargets).where(eq(backupTargets.id, id));
   const [row] = await (lock ? query.for("update") : query);
-  if (!row?.cloudCredentials || (org !== undefined && (row.organizationId !== org || row.archivedAt))) throw cloudError();
+  if (!row?.cloudCredentials || (org !== undefined && row.organizationId !== org)) throw cloudError();
+  // Only the owner reconnect flow may open a disconnected target's identity.
+  if (row.archivedAt && !org) throw cloudError();
   return {
     organizationId: row.organizationId,
     connection: unseal<Connection>(masterKey, "target:" + id, row.cloudCredentials, row.organizationId),

@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { sql, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { resolveDispatchTarget } from "../src/backups/cloud-connections.js";
+import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
+import { readConnection, resolveDispatchTarget } from "../src/backups/cloud-connections.js";
 import { CloudBackupsController } from "../src/controllers/cloud-backups.controller.js";
 
 const client = createDatabaseClient({ mode: "pglite" });
@@ -135,4 +136,29 @@ it("binds exclusive backups to a verified owner, one session and one version per
   await control.archives(req, begin);
   expect(await control.archives(req, finish)).toEqual({ data: { version: 2 } });
   expect(await copy()).toMatchObject({ ownerArchive: { version: 1, recipient } });
+});
+
+it("erases private credentials, refuses further dispatch and reconnects only the original location", async () => {
+  const policies = new BackupPoliciesService(client);
+  const organizationId = "org_acme";
+  const membership = { organizationId, organizationStatus: "active", membershipStatus: "active",
+    roleBindings: [{ roleName: "customer_owner", scopeType: "organization" }] };
+  const principal = { memberships: [membership] };
+  const owner = new CloudBackupsController({
+    authenticateRequest: async () => ({ ...actor, principal }),
+    requireOrgPermission: async () => undefined,
+  } as never, client, { runtimeBackend: "linux-systemd", secretsMasterKey: key } as never,
+  { backups: probe } as never, {} as never);
+  const input = { organizationId, name: "Storage", provider: "webdav",
+    url: "https://nas.example/dav", user: "a", password: "discard-me", folder: "private" };
+  const { data } = await owner.connect(req, input);
+  if (!("targetId" in data)) throw new Error();
+  const { targetId } = data;
+  await expect(policies.disconnect("org_beta", targetId, actor.user.id, key)).rejects.toThrow();
+  await policies.disconnect(organizationId, targetId, actor.user.id, key);
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
+  expect(await readConnection(client.db, key, targetId, organizationId)).toMatchObject({ connection: { remote: { password: "" } } });
+  await expect(owner.connect(req, { ...input, targetId, folder: "other" })).rejects.toThrow();
+  await owner.connect(req, { ...input, targetId, password: "new-pass" });
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { password: "new-pass" } });
 });

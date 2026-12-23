@@ -1576,3 +1576,5 @@ administrator sees the separate template permissions with the database access wa
 ### Backup schedules
 
 Each destination has a disclosure for frequency, local time, time zone and retention. Use NativeSelect for frequency and day, Input for time and retention, and inline status feedback. An empty retention field inherits the displayed default.
+
+A disconnected private backup destination keeps its name and a text status in the owner’s connection list. It remains selectable for reconnection only.

@@ -12,6 +12,7 @@ import {
   appendAuditEvent,
   and,
   archiveBackupTarget,
+  appStackBackupTargets,
   backupTargets,
   eq,
   getAppStackTargetIds,
@@ -35,6 +36,7 @@ import {
 } from "@hosting-panel/database";
 import { ControlPlaneError, extractClientIp, extractRawHeader } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
+import { readConnection, seal } from "./cloud-connections.js";
 import { isBackupOwner } from "./backup-owner.js";
 import type { BackupSiteRef, SiteBackupActor } from "./site-backups.service.js";
 
@@ -152,16 +154,25 @@ export class BackupPoliciesService {
     const versions = await this.dbClient.db.execute(sql`SELECT target_id, max(version) AS version
       FROM backup_archive_recipients r JOIN backup_targets t ON t.id=r.target_id
       WHERE t.organization_id=${orgId} GROUP BY target_id`);
-    return targets.filter((t) => t.organizationId === orgId && !t.archivedAt)
-      .map((t) => ({ id: t.id, name: t.name, provider: t.config.provider, enabled: t.enabled,
+    return targets.filter((t) => t.organizationId === orgId)
+      .map((t) => ({ id: t.id, name: t.name, provider: t.config.provider, enabled: t.enabled, disconnected: !!t.archivedAt,
         archiveVersion: versions.rows.find((row) => row.target_id === t.id)?.version }));
   }
 
-  public async disconnect(orgId: string, id: string, actorId: string) {
+  public async disconnect(orgId: string, id: string, actorId: string, key: Buffer) {
     await this.dbClient.db.transaction(async (tx) => {
       const [target] = await tx.select({ id: backupTargets.id }).from(backupTargets)
         .where(and(eq(backupTargets.id, id), eq(backupTargets.organizationId, orgId))).for("update");
       if (!target) throw new ControlPlaneError("NOT_FOUND", "Backup destination not found");
+      const { connection } = await readConnection(tx, key, id, orgId);
+      // Retain the identity for reconnection, never a reusable credential.
+      if ("password" in connection.remote) connection.remote.password = "";
+      else connection.remote.accessToken = "";
+      if (connection.grant) connection.grant.refreshToken = "";
+      await tx.update(backupTargets).set({
+        cloudCredentials: seal(key, "target:" + id, connection, orgId),
+      }).where(eq(backupTargets.id, id));
+      await tx.delete(appStackBackupTargets).where(eq(appStackBackupTargets.targetId, id));
       await archiveBackupTarget(tx, id);
       await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
         actorId, actorType: "user", organizationId: orgId, action: "backup.connection.archive",
