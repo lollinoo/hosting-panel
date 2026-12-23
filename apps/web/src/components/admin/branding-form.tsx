@@ -299,9 +299,22 @@ export function BrandingForm({
       </CardContent>
     </Card>
   );
+  const loginLanguage = (
+    <div className="inline-flex rounded-md border border-border bg-surface-2 p-0.5">
+      {(["it", "en"] as const).map((loc) => (
+        <Button key={loc} type="button" size="sm" aria-pressed={loginLocale === loc}
+          variant={loginLocale === loc ? "default" : "ghost"} onClick={() => setLoginLocale(loc)}>
+          {loc === "it" ? t.localeIt : t.localeEn}
+        </Button>
+      ))}
+    </div>
+  );
   const loginPreview = (
     <Card>
-      <CardHeader><CardTitle>{t.loginPreviewTitle}</CardTitle></CardHeader>
+      <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+        <CardTitle>{t.loginPreviewTitle}</CardTitle>
+        {!access && loginLanguage}
+      </CardHeader>
       <CardContent>
         <BrandingLoginPreview name={trimmed || saved.name} accent={accent} assets={assets} hideNameWithLogo={hideNameWithLogo}
           loginTagline={loginTagline} footerText={footerText} links={links} locale={loginLocale} />
@@ -422,19 +435,7 @@ export function BrandingForm({
                     <CardTitle>{t.loginCardTitle}</CardTitle>
                     <CardDescription>{t.loginCardHelp}</CardDescription>
                   </div>
-                  <div className="inline-flex rounded-md border border-border bg-surface-2 p-0.5">
-                    {(["it", "en"] as const).map((loc) => (
-                      <Button
-                        key={loc}
-                        type="button"
-                        size="sm"
-                        variant={loginLocale === loc ? "default" : "ghost"}
-                        onClick={() => setLoginLocale(loc)}
-                      >
-                        {loc === "it" ? t.localeIt : t.localeEn}
-                      </Button>
-                    ))}
-                  </div>
+                  {loginLanguage}
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">

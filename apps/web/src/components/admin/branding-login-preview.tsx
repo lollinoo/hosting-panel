@@ -10,7 +10,7 @@ import {
 } from "@hosting-panel/contracts";
 import { BrandLogo, type PreviewAssets } from "@/components/shared/brand-mark";
 import { buttonVariants } from "@/components/ui/button";
-import { useMessages } from "@/i18n/provider";
+import { getMessages } from "@/i18n";
 
 /**
  * Non-interactive live preview of the sign-in screen and its footer links in the active content language.
@@ -34,7 +34,7 @@ export function BrandingLoginPreview({
   links: BrandingLinks;
   locale: BrandingLocale;
 }) {
-  const m = useMessages();
+  const m = getMessages(locale);
   const t = m.admin.branding;
   const lt = m.shell.brandingLinks;
   const labelId = useId();
@@ -54,6 +54,7 @@ export function BrandingLoginPreview({
 
   return (
     <div
+      lang={locale}
       data-theme="light"
       data-accent={accent}
       role="group"
