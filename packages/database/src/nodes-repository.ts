@@ -2057,6 +2057,24 @@ export async function acquireOrRenewControlPlaneLease(
   throw createRepoError(`Unable to resolve lease '${input.leaseKey}'`, "INTERNAL_ERROR");
 }
 
+/** Extend only the original, still-live lease. A delayed heartbeat must never reacquire it. */
+export async function renewControlPlaneLease(
+  db: DatabaseExecutor,
+  input: AcquireOrRenewControlPlaneLeaseInput & { readonly fencingToken: number },
+): Promise<Date | undefined> {
+  const now = input.now ?? new Date();
+  const [renewed] = await db.update(controlPlaneLeases)
+    .set({ updatedAt: now, expiresAt: new Date(now.getTime() + input.ttlMs) })
+    .where(and(
+      eq(controlPlaneLeases.leaseKey, input.leaseKey),
+      eq(controlPlaneLeases.holderId, input.holderId),
+      eq(controlPlaneLeases.fencingToken, input.fencingToken),
+      gt(controlPlaneLeases.expiresAt, sql`clock_timestamp()`),
+    ))
+    .returning({ expiresAt: controlPlaneLeases.expiresAt });
+  return renewed?.expiresAt;
+}
+
 export async function releaseControlPlaneLease(
   db: DatabaseExecutor,
   leaseKey: string,

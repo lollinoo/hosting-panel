@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,21 @@ import pg from "pg";
 import * as schema from "./schema.js";
 
 const { Pool } = pg;
+
+const queryGuard = new AsyncLocalStorage<() => void>();
+
+/** Fence queries from an expired background run, including through captured database handles. */
+export function withDatabaseGuard<T>(check: () => void, work: () => T): T {
+  return queryGuard.run(check, work);
+}
+
+// Both drivers invoke this hook before dispatch. Allow transaction setup and cleanup even on cancellation.
+const guardQueries = {
+  logQuery(statement: string): void {
+    const guard = queryGuard.getStore();
+    if (guard && !/^(?:begin|rollback)\b/i.test(statement)) guard();
+  },
+};
 
 export interface UnifiedPgQueryResult<TRow> {
   readonly rows: TRow[];
@@ -229,7 +245,7 @@ export function createDatabaseClient(config: DatabaseClientConfig): DatabaseClie
     const poolCfg = config.dataDir ? undefined : pgliteTestPoolConfig();
     const fromPool = poolCfg ? freePglites.pop() : undefined;
     const pglite = fromPool ?? createPglite(config.dataDir);
-    const db = drizzlePglite(pglite, { schema }) as unknown as HostingPanelDatabase;
+    const db = drizzlePglite(pglite, { schema, logger: guardQueries }) as unknown as HostingPanelDatabase;
     let isClosed = false;
 
     return {
@@ -292,7 +308,7 @@ export function createDatabaseClient(config: DatabaseClientConfig): DatabaseClie
     connectionString: config.connectionString,
     max: config.maxConnections ?? 10,
   });
-  const db = drizzleNodePg(pool, { schema }) as unknown as HostingPanelDatabase;
+  const db = drizzleNodePg(pool, { schema, logger: guardQueries }) as unknown as HostingPanelDatabase;
   let isClosed = false;
 
   return {
