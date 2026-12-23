@@ -1,7 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Body, Controller, Get, Inject, Post, Req } from "@nestjs/common";
 import {
-  CloudAppSchema, CloudApprovalSchema, CloudCallbackSchema, CloudConnectSchema, isBackupAvailable, type CloudConnect,
+  ArchiveSettingsSchema, CloudAppSchema, CloudApprovalSchema, CloudCallbackSchema, CloudConnectSchema, isBackupAvailable, type CloudConnect,
 } from "@hosting-panel/contracts";
 import {
   appendAuditEvent, backupTargets, eq, sql, type DatabaseClient, type EncryptedSecretEnvelope,
@@ -99,6 +99,70 @@ export class CloudBackupsController {
       if (!isBackupOwner(auth, organizationId)) throw new ControlPlaneError("PERMISSION_DENIED", "Owner required.");
     }
     if (!isBackupAvailable(this.config.runtimeBackend)) throw new ControlPlaneError("NOT_SUPPORTED", "Backups unavailable.");
+  }
+
+  @Get("archives")
+  async templates(@Req() req: FastifyRequest) {
+    await requireServerAdmin(this.authz, req, null, "app_template");
+    const result = await this.client.db.execute(sql`SELECT t.id, t.name, a.template_id IS NOT NULL AS enabled
+      FROM app_templates t LEFT JOIN backup_archive_templates a ON a.template_id=t.id
+      WHERE t.archived_at IS NULL ORDER BY t.name`);
+    return { data: result.rows };
+  }
+
+  @Post("archives")
+  async archives(@Req() req: FastifyRequest, @Body() raw: unknown) {
+    const input = ArchiveSettingsSchema.parse(raw);
+    const db = this.client.db;
+    if (input.action === "template") {
+      const { templateId, enabled } = input;
+      const auth = await requireServerAdmin(this.authz, req, templateId, "app_template");
+      if (auth.impersonation) throw cloudError();
+      await db.transaction(async (tx) => {
+        await tx.execute(enabled
+          ? sql`INSERT INTO backup_archive_templates VALUES (${templateId}) ON CONFLICT DO NOTHING`
+          : sql`DELETE FROM backup_archive_templates WHERE template_id=${templateId}`);
+        await appendAuditEvent(tx, { actorId: auth.user.id, action: "backup.archive.template",
+          targetType: "app_template", targetId: templateId, details: { enabled } });
+      });
+      return { data: { enabled } };
+    }
+    const { organizationId, targetId } = input;
+    const auth = await this.authz.authenticateRequest(req);
+    await this.check(req, auth, organizationId);
+    const session = digest(auth.claims.jti);
+    const key = this.config.secretsMasterKey;
+    if (input.action === "challenge") {
+      await readConnection(db, key, targetId, organizationId);
+      const { challenge, digest: answer } = await this.executor.backups({ action: "ageChallenge", recipient: input.recipient });
+      await db.execute(sql`INSERT INTO backup_archive_challenges VALUES
+        (${targetId}, ${auth.user.id}, ${session}, ${input.recipient}, ${answer}, now()+interval '10 minutes')
+        ON CONFLICT (target_id) DO UPDATE SET actor_id=excluded.actor_id, session_hash=excluded.session_hash,
+          recipient=excluded.recipient, answer_digest=excluded.answer_digest, expires_at=excluded.expires_at`);
+      return { data: { challenge } };
+    }
+    return db.transaction(async (tx) => {
+      await readConnection(tx, key, targetId, organizationId, true);
+      const answer = createHash("sha256").update(input.answer).digest("hex");
+      const result = await tx.execute(sql`DELETE FROM backup_archive_challenges
+        WHERE target_id=${targetId} AND actor_id=${auth.user.id} AND session_hash=${session}
+          AND answer_digest=${answer} AND expires_at > now() RETURNING recipient`);
+      const recipient = result.rows[0]?.recipient;
+      if (typeof recipient !== "string") throw cloudError();
+      // Existing managed snapshots must remain restorable. Rotation only affects future jobs.
+      const saved = await tx.execute(sql`INSERT INTO backup_archive_recipients
+        SELECT ${targetId}, coalesce(max(version),0)+1, ${recipient}
+        FROM backup_archive_recipients WHERE target_id=${targetId}
+        HAVING max(version) IS NOT NULL OR (
+          NOT EXISTS (SELECT 1 FROM site_backup_copies WHERE target_id=${targetId})
+          AND NOT EXISTS (SELECT 1 FROM app_stack_backup_copies WHERE target_id=${targetId}))
+        RETURNING version`);
+      const version = saved.rows[0]?.version;
+      if (typeof version !== "number") throw cloudError();
+      await appendAuditEvent(tx, { actorId: auth.user.id, organizationId, action: "backup.archive.verify",
+        targetType: "backup_target", targetId, details: { version } });
+      return { data: { version } };
+    });
   }
 
   @Post("connect")

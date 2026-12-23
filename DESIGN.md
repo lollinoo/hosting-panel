@@ -1569,3 +1569,10 @@ The destination drawer and owner backup pages use a heading and a native disclos
 ### Backup schedules
 
 Each destination has a disclosure for frequency, local time, time zone and retention. Use NativeSelect for frequency and day, Input for time and retention, and inline status feedback. An empty retention field inherits the displayed default.
+
+### Owner archives
+
+In Cloud connections, each private destination has a disclosure for its age key and version.
+Explain the effect on automatic restore before verification. Show the public recipient field first,
+then a challenge download and a masked code field. Never ask for a private key. The server
+administrator sees the separate template permissions with the database access warning.

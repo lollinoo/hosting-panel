@@ -38,6 +38,17 @@ const templateSyntaxIssues = {
 
 export const it = {
   cloud: {
+    archive: "Archivi age",
+    archiveWarning: "Usa una destinazione nuova. Dopo la verifica solo il proprietario potrà decifrare le copie future. Per il ripristino automatico serve anche una copia gestita. Conserva tutte le chiavi private sul tuo dispositivo, comprese quelle precedenti.",
+    decrypt: "Decifra il file sul tuo dispositivo e inserisci il codice entro dieci minuti.",
+    download: "Scarica verifica",
+    answer: "Codice di verifica",
+    enable: "Attiva chiave",
+    restart: "Ricomincia",
+    recipient: "Chiave pubblica age",
+    challenge: "Verifica chiave",
+    allowArchives: "Consenti archivi age per modello",
+    allowWarning: "I proprietari potranno leggere tutti i volumi, inclusi database e credenziali salvate nei file.",
     "title": "Backup cloud",
     "connect": "Collega o riconnetti",
     "provider": "Servizio",

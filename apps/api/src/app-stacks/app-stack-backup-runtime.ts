@@ -1,3 +1,4 @@
+import { resolveCopy } from "../backups/owner-archives.js";
 import { resolveDispatchTarget } from "../backups/cloud-connections.js";
 import {
   APP_STACK_BACKUP_OPERATION_KINDS,
@@ -794,10 +795,10 @@ export class AppStackBackupRuntime {
 
   async #copyOne(ctx: Ctx, backup: AppStackBackupRow, copy: AppStackBackupCopyRow): Promise<AppStackBackupCopySettlement> {
     const { db, config, tenantBackupKeys } = this.#deps;
-    const target = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
-    if (target === null || copy.jobId === null) return { status: "failed", problem: "other" };
+    const dispatch = await resolveCopy(db, config.secretsMasterKey, copy.targetId, copy.id, backup.organizationId, true);
+    if (dispatch === null || copy.jobId === null) return { status: "failed", problem: "other" };
     let keyFields: TransientTenantBackupKey = {};
-    if (tenantBackupKeys) {
+    if (tenantBackupKeys && !dispatch.ownerArchive) {
       try {
         const keyRecord = await tenantBackupKeys.ensureAndResolveLatestTenantBackupKey(backup.organizationId);
         // Persist tenant key metadata BEFORE starting stackStart so recovery, restores, downloads, and retention
@@ -827,7 +828,7 @@ export class AppStackBackupRuntime {
         stackId: backup.stackId,
         organizationId: backup.organizationId,
         volumeKeys: backup.volumeKeys,
-        target,
+        ...dispatch,
         ...keyFields,
       });
     } catch (err) {

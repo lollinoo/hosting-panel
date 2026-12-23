@@ -2,6 +2,7 @@ import {
   beginBackupStage, hasBackupStage, finishBackupStage, stagedBackupReady, claimBackupTransfer,
   completeBackupTransfer, settlePanelBackupCopy, type PanelCopyRow,
 } from "@hosting-panel/database";
+import { resolveCopy } from "./owner-archives.js";
 import { resolveDispatchTarget } from "./cloud-connections.js";
 import { targetRetention } from "./target-schedule.js";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
@@ -850,8 +851,9 @@ export class SiteBackupsApplier {
     busyWait: BusyWait | null,
     siteExecutor: DockerExecutorPort,
   ): Promise<CopyFailure | null> {
-    const target = await resolveDispatchTarget(this.dbClient.db, this.config.secretsMasterKey, copy.targetId);
-    if (!target) {
+    const dispatch = await resolveCopy(this.dbClient.db, this.config.secretsMasterKey, copy.targetId,
+      copy.id, job.organizationId, false);
+    if (!dispatch) {
       await this.#settleCopy(op, backupId, copy, { status: "failed", problem: "other" });
       return {
         code: "VALIDATION_ERROR",
@@ -865,7 +867,7 @@ export class SiteBackupsApplier {
       let tenantKeyFields:
         | { readonly backupKeyOverride: string; readonly repoKeyScope: BackupRepoKeyScope }
         | undefined;
-      if (this.tenantBackupKeys) {
+      if (this.tenantBackupKeys && !dispatch.ownerArchive) {
         const keyRec = await this.tenantBackupKeys.ensureAndResolveLatestTenantBackupKey(job.organizationId);
         // CRITICAL CRASH-RECOVERY RULE: persist copy key metadata BEFORE dispatching to the executor
         // so crash recovery, restores, downloads, and retention always know which key encrypted this copy.
@@ -890,7 +892,7 @@ export class SiteBackupsApplier {
         siteId: job.siteId,
         serviceInstanceId: job.serviceInstanceId,
         siteType: job.siteType,
-        target,
+        ...dispatch,
         ...(tenantKeyFields ?? {}),
       };
       const startRes =
