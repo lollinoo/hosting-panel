@@ -23,12 +23,12 @@ export async function finishBackupStage(db: DatabaseExecutor, copyId: string, sn
 }
 
 /** Persist the attempt before IPC. A lost response only allows status reads. */
-export async function claimBackupTransfer(db: DatabaseExecutor, lane: Lane, now: Date): Promise<Claim | null> {
+export async function claimBackupTransfer(db: DatabaseExecutor, lane: Lane, now: Date, copyId?: string): Promise<Claim | null> {
   const result = await db.execute(sql`WITH next AS (
     SELECT t.copy_id, t.job_id IS NOT NULL AS poll FROM backup_transfers t
     JOIN operations o ON t.operation_id=o.id
     WHERE t.lane=${lane} AND t.due_at<=${now.toISOString()} AND t.snapshot_id IS NOT NULL
-      AND o.status IN ('succeeded','failed')
+      AND ${copyId ? sql`t.copy_id=${copyId} AND o.status NOT IN ('succeeded','failed','cancelled')` : sql`o.status IN ('succeeded','failed')`}
     ORDER BY t.due_at, t.copy_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED)
     UPDATE backup_transfers t SET job_id=coalesce(t.job_id,${"op_" + randomUUID().replaceAll("-", "")}),
       due_at=${now.toISOString()}::timestamptz + interval '30 seconds'
@@ -48,4 +48,8 @@ export async function completeBackupTransfer(db: DatabaseExecutor, claim: Claim,
   }
   const done = await db.execute(sql`DELETE FROM backup_transfers WHERE ${where} RETURNING copy_id`);
   return done.rows.length ? "settle" : "stale";
+}
+
+export async function stagedBackupReady(db: DatabaseExecutor, copyId: string) {
+  return (await db.execute(sql`SELECT 1 FROM backup_transfers WHERE copy_id=${copyId} AND snapshot_id IS NOT NULL`)).rows.length > 0;
 }
