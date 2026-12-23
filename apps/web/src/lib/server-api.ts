@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { redirect } from "next/navigation";
-import { TLS_INVENTORY_FILTERS } from "@hosting-panel/contracts";
+import { DeletedAppStackBackupDtoSchema, TLS_INVENTORY_FILTERS } from "@hosting-panel/contracts";
 import { getServerSession } from "./server-session";
 import { fetchUpstream, type UpstreamResponse } from "./upstream";
 import type { SessionData } from "./session";
@@ -68,6 +68,7 @@ import type {
   AppStackDomainDto,
   AppStackBackupScheduleDto,
   AppStackBackupsDto,
+  DeletedAppStackBackupDto,
   AppStackLinksDto,
   AppStackTasksDto,
   ClusterDto,
@@ -551,6 +552,14 @@ export async function fetchServerOrgAppTemplates(orgId: string): Promise<ServerR
 export async function fetchServerOrgAppTemplate(orgId: string, templateId: string): Promise<ServerResult<CustomerAppTemplateDto>> {
   if (!segments(templateId)) return NOT_ONE_SEGMENT;
   return serverGet<CustomerAppTemplateDto>(`v1/organizations/${enc(orgId)}/app-templates/${enc(templateId)}`);
+}
+
+/** Only the active customer's restorable copies are offered in the application catalogue. */
+export async function fetchServerDeletedAppStackBackups(orgId: string): Promise<ServerResult<DeletedAppStackBackupDto[]>> {
+  const result = await serverGet<unknown>(`v1/organizations/${enc(orgId)}/app-stacks/deleted-backups`);
+  if (!result.ok) return result;
+  const parsed = DeletedAppStackBackupDtoSchema.array().safeParse(result.data);
+  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, outcome: "error" };
 }
 
 export async function fetchServerOrgAppStacks(orgId: string): Promise<ServerResult<AppStackSummaryDto[]>> {

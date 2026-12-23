@@ -59,6 +59,7 @@ const EXPECTED_ROUTES = [
   // ADR-0042: the runs of a task (read, and run now) and when it runs by itself.
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/tasks/[taskKey]/runs/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/tasks/[taskKey]/schedule/route.ts",
+  "app/api/bff/orgs/[orgId]/app-stacks/deleted-backups/[backupId]/install/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/route.ts",
 ].sort();
 

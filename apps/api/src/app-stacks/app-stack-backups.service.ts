@@ -5,9 +5,12 @@ import {
   isBackupAvailable,
   type AppStackBackupUnavailableReason,
   type AppStackBackupsDto,
+  type DeletedAppStackBackupDto,
   type RestoreAppStackBackupInput,
 } from "@hosting-panel/contracts";
 import {
+  appStackRecoverySource,
+  deletedAppStackBackups,
   enqueueAppStackBackupTransactional,
   getAppStackIncompleteDataMark,
   appStackLiveCopyAvailable,
@@ -36,6 +39,7 @@ import type { AppStackRequestContext } from "./app-stacks.service.js";
 /** Who asks: a customer is limited per hour, a server administrator is not (ADR-0038 K8). */
 export interface AppStackBackupRequester {
   readonly limited: boolean;
+  readonly mayRecover?: (stackId: string) => boolean;
 }
 
 /**
@@ -59,7 +63,7 @@ export class AppStackBackupsService {
   }
 
   /** Newest first, with the reason «Create backup» is not offered when it is not. */
-  public async list(stack: AppStackRow): Promise<AppStackBackupsDto> {
+  public async list(stack: AppStackRow, mayRecover?: (stackId: string) => boolean): Promise<AppStackBackupsDto> {
     const db = this.dbClient.db;
     const scope = { organizationId: stack.organizationId, stackId: stack.id };
     const [rows, volumes, incomplete] = await Promise.all([
@@ -67,17 +71,34 @@ export class AppStackBackupsService {
       listAppStackVolumes(db, scope),
       getAppStackIncompleteDataMark(db, stack.id),
     ]);
-    const copies = await listAppStackBackupCopies(
-      db,
-      rows.map((row) => row.id),
-    );
+    const recovery = mayRecover ? await appStackRecoverySource(db, stack) : null;
+    const source = recovery && mayRecover?.(recovery.backup.stackId) ? recovery : null;
+    const visible = source ? [source.backup, ...rows] : rows;
+    const copies = await listAppStackBackupCopies(db, visible.map((row) => row.id));
     const present = new Set(volumes.filter((volume) => volume.status === "present").map((volume) => volume.volumeKey));
     return {
-      backups: rows.map((row) => appStackBackupDto(row, copies.get(row.id) ?? [], present)),
+      backups: visible.map((row) => ({
+        ...appStackBackupDto(row, copies.get(row.id) ?? [], present),
+        ...(source?.backup.id === row.id ? { sourceStackName: source.name } : {}),
+      })),
       unavailableReason: await this.#unavailableReason(stack.id, present.size),
       goBackTo: appStackBackupToGoBackTo(rows, incomplete !== null)?.id ?? null,
       ...(await appStackLiveCopyAvailable(db, stack, [...present]) ? { liveCopy: true as const } : {}),
     };
+  }
+
+  /** Deleted stacks stay unavailable through ordinary stack routes. Only eligible copies are listed here. */
+  public async deleted(organizationId: string, mayRecover: (stackId: string) => boolean): Promise<DeletedAppStackBackupDto[]> {
+    if (!isBackupAvailable(this.config.runtimeBackend)) return [];
+    const rows = await deletedAppStackBackups(this.dbClient.db, organizationId);
+    return rows.filter(({ backup }) => mayRecover(backup.stackId)).map(({ backup, name, revision }) => ({
+      id: backup.id,
+      stackName: name,
+      templateVersionId: revision.templateVersionId,
+      startedAt: backup.startedAt.toISOString(),
+      volumeKeys: backup.volumeKeys,
+      sizeBytes: backup.sizeBytes,
+    }));
   }
 
   public create(ctx: AppStackRequestContext, stack: AppStackRow, requester: AppStackBackupRequester): Promise<AppStackWriteResult> {
@@ -150,6 +171,7 @@ export class AppStackBackupsService {
           idempotencyKey: ctx.idempotencyKey,
           requestHash,
           limited: requester.limited,
+          ...(requester.mayRecover ? { mayRecover: requester.mayRecover } : {}),
           // A restore of data from before the first-time setup is refused while an address is open to everyone (#374).
           protectFirstAddress: appFirstRunInBrowser(stack.templateId),
         });

@@ -195,6 +195,30 @@ describe("navigation entry", () => {
   });
 });
 
+describe("deleted application recovery", () => {
+  const path = `v1/organizations/${ORG}/app-stacks/deleted-backups`;
+  const source = { id: "sbak_a1", stackName: "Original notes", templateVersionId: "atv_a1", startedAt: NOW, volumeKeys: ["notes"], sizeBytes: null };
+  const catalog = { [`v1/organizations/${ORG}/app-templates`]: ok({ templates: [], categories: [] }) };
+
+  it("offers a restorable copy even if there are no other application choices", async () => {
+    answer({ ...catalog, [path]: ok([source]) });
+    const h = await render(NewAppPage);
+    expect(h).toContain(en.apps.recovery.title);
+    expect(h).toContain(source.stackName);
+    expect(h).not.toContain(source.templateVersionId);
+    expect(h).toContain(en.apps.recovery.steps);
+  });
+
+  it("preserves the WordPress shortcut for an empty list and reports a failed read", async () => {
+    answer({ ...catalog, [path]: ok([]) });
+    await expect(NewAppPage()).rejects.toThrow("REDIRECT /sites/new");
+    for (const result of [fail(500, "INTERNAL_ERROR"), ok([{ ...source, id: "../bad" }])]) {
+      answer({ ...catalog, [path]: result });
+      expect(await render(NewAppPage)).toContain(en.apps.recovery.loadError);
+    }
+  });
+});
+
 describe("gate", () => {
   it("appsGate: a support visit first, then the strict flag", () => {
     expect(appsGate({ capabilities: ON as never, support: visit })).toBe("support");

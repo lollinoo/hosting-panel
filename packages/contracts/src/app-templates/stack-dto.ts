@@ -93,6 +93,10 @@ function validateAppStackPlacement(
   }
 }
 
+export const InstallDeletedAppStackBackupInputSchema = z.object({
+  name: AppStackNameSchema,
+  templateVersionId: AppEntityIdSchema,
+}).strict();
 export const CreateAppStackInputSchema = CreateAppStackBaseSchema.superRefine(validateAppStackPlacement);
 export type CreateAppStackInput = z.infer<typeof CreateAppStackInputSchema>;
 export const AdminCreateAppStackInputSchema = CreateAppStackBaseSchema.extend({

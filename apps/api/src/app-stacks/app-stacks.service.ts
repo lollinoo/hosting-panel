@@ -10,6 +10,7 @@ import {
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
   appFirstRunInBrowser,
+  isBackupAvailable,
   appStackAllowedActions,
   appStackComponentProfile,
   appStackDisplayText,
@@ -53,6 +54,10 @@ import {
   appStackDomains,
   appStackRevisions,
   appStacks,
+  appStackRecoverySources,
+  deletedAppStackBackups,
+  lockAppStackRecoverySource,
+  readAppStackSecretFiles,
   appTemplates,
   appTemplateVersions,
   countListedAppStacks,
@@ -70,6 +75,7 @@ import {
   getAppStackRevision,
   getAppTemplateVersion,
   getPublishedAppTemplateVersion,
+  getInstallableAppTemplateVersion,
   hostAllocations,
   hosts,
   inArray,
@@ -305,15 +311,36 @@ export class AppStacksService {
     return stack;
   }
 
+  /** A recovery install starts privately, with public parameters and pinned secrets from the backed-up revision. */
+  public async installDeletedBackup(
+    ctx: AppStackRequestContext,
+    backupId: string,
+    input: { name: string; templateVersionId: string },
+    mayRecover: (stackId: string) => boolean,
+  ): Promise<AppStackWriteResult> {
+    if (!isBackupAvailable(this.config.runtimeBackend)) throw appNotFound();
+    const [source] = await deletedAppStackBackups(this.dbClient.db, ctx.organizationId, { backupId });
+    if (!source || !mayRecover(source.backup.stackId)) throw appNotFound();
+    if (source.revision.templateVersionId !== input.templateVersionId) {
+      throw refusal("templateVersionId", "version_mismatch", "Choose the exact version used by this backup.");
+    }
+    return this.create(ctx, { ...input, parameters: source.revision.parameters, deploy: true, domains: [] }, { recovery: source });
+  }
+
   public async create(
     ctx: AppStackRequestContext,
     input: CreateAppStackInput,
-    options?: { readonly placementAccess?: "admin" | "customer" },
+    options?: {
+      readonly placementAccess?: "admin" | "customer";
+      readonly recovery?: Awaited<ReturnType<typeof deletedAppStackBackups>>[number];
+    },
   ): Promise<AppStackWriteResult> {
     const { organizationId } = ctx;
     const placementAccess = options?.placementAccess ?? "customer";
     const db = this.dbClient.db;
-    const requestHash = canonicalRequestHash({ route: APP_AUDIT_ACTIONS.stackCreate, organizationId, stackId: null, body: input });
+    const recovery = options?.recovery;
+    const body = recovery ? { ...input, sourceBackupId: recovery.backup.id } : input;
+    const requestHash = canonicalRequestHash({ route: APP_AUDIT_ACTIONS.stackCreate, organizationId, stackId: null, body });
     // A retry goes straight to the repository's replay or conflict (it reads only the key and the hash): the preflight
     // may now refuse what it accepted then.
     const [prior] = await db
@@ -355,13 +382,16 @@ export class AppStacksService {
     const explicitPlacement = input.hostId !== undefined || input.nodePoolId !== undefined;
     let defaultAllocation: { readonly id: string; readonly hostId: string } | null = null;
     if (!explicitPlacement) {
-      defaultAllocation = await findAppStackAllocation(db, organizationId);
+      defaultAllocation = await findAppStackAllocation(db, organizationId, recovery?.hostAllocationId);
       if (!defaultAllocation) {
         const message = "Applications need a dedicated server. Ask your administrator.";
         throw appRefusal("NOT_SUPPORTED", message, { message, reason: "STACK_UNSUPPORTED_FEATURE" });
       }
     }
-    const published = await getPublishedAppTemplateVersion(db, { templateVersionId: input.templateVersionId, lock: false });
+    const recoveryLink = recovery ? { recoveryBackupId: recovery.backup.id } : {};
+    const published = await getInstallableAppTemplateVersion(db, {
+      organizationId, templateVersionId: input.templateVersionId, ...recoveryLink, lock: false,
+    });
     if (!published) {
       throw refusal("templateVersionId", "STACK_TEMPLATE_UNPUBLISHED", "This version can no longer be installed. Choose the current version.");
     }
@@ -394,13 +424,13 @@ export class AppStacksService {
 
     const stackId = newAppEntityId("stk");
     // The secrets the template asks the platform to generate get their version 1 with the stack, draft or not.
-    const generate = appSecretsToGenerate(spec, new Map());
+    const generate = recovery ? [] : appSecretsToGenerate(spec, new Map());
     const buildRevision = (hostAllocationId: string): NewAppStackRevision =>
       compileRevision(
         {
           source,
           parameters: input.parameters,
-          secretVersions: new Map(generate.map(({ parameterKey }) => [parameterKey, 1])),
+          secretVersions: new Map((recovery?.pinned ?? generate).map(({ parameterKey }) => [parameterKey, 1])),
           ids: {
             stackId,
             organizationId,
@@ -491,6 +521,7 @@ export class AppStacksService {
 
       const revision = input.deploy ? (precompiledRevision ?? buildRevision(allocationId)) : null;
       const common = {
+        ...recoveryLink,
         stackId,
         organizationId,
         hostAllocationId: allocationId,
@@ -510,6 +541,23 @@ export class AppStacksService {
           : { ...common, deploy: null, parameters: parameterValuesOf(input.parameters), componentKeys: spec.services.map((s) => s.key) },
       );
       if (r.idempotentReplay) return r;
+      if (recovery) {
+        const sourceId = recovery.backup.stackId;
+        if (!(await lockAppStackRecoverySource(tx, sourceId)) || (await getAppStackLockHolder(tx, sourceId))) {
+          throw new ControlPlaneError("RESOURCE_LOCKED", "The source application is busy.", { retryable: true });
+        }
+        const [current] = await deletedAppStackBackups(tx, organizationId, { backupId: recovery.backup.id });
+        if (!current || current.revision.id !== recovery.revision.id || current.backup.stackId !== sourceId) throw appNotFound();
+        const masterKey = this.config.secretsMasterKey;
+        const values = await readAppStackSecretFiles(tx, { stackId: sourceId, organizationId, masterKey, refs: current.pinned });
+        for (const generated of [true, false]) {
+          const entries = values.flatMap(({ parameterKey, content }, index) =>
+            current.pinned[index]?.generated === generated ? [{ parameterKey, value: content }] : [],
+          );
+          await insertGeneratedAppStackSecrets(tx, { organizationId, stackId, masterKey, generated, values: entries });
+        }
+        await tx.insert(appStackRecoverySources).values({ stackId, backupId: current.backup.id });
+      }
       const generated = await this.#storeGenerated(tx, { organizationId, stackId }, generate);
       if (input.domains.length > 0) {
         const entries = input.domains.map((d) => ({
@@ -532,6 +580,7 @@ export class AppStacksService {
         targetType: "app_stack",
         targetId: stackId,
         details: {
+          ...(recovery ? { sourceBackupId: recovery.backup.id, sourceStackId: recovery.backup.stackId } : {}),
           templateVersionId: r.stack.templateVersionId,
           revisionId: r.revision?.id ?? null,
           operationId: r.operation?.id ?? null,

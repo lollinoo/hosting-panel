@@ -373,7 +373,7 @@ export class SimulatedBackups {
         }
         const scope: BackupResticRepoKind = {
           kind: "stack",
-          stackId: req.stackId,
+          stackId: req.action === "stackRestore" ? req.sourceStackId ?? req.stackId : req.stackId,
           ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
         };
         const status =
@@ -396,7 +396,7 @@ export class SimulatedBackups {
                         target: req.fallback.target,
                         scope: {
                           kind: "stack",
-                          stackId: req.stackId,
+                          stackId: req.sourceStackId ?? req.stackId,
                           ...(req.fallback.repoKeyScope ? { keyScope: req.fallback.repoKeyScope } : {}),
                         },
                         keyHash: this.effectiveKeyHash(

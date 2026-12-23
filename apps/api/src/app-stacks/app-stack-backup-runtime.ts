@@ -25,6 +25,8 @@ import {
   getAppStackBackupByArchiveOperation,
   getAppStackBackupByOperation,
   getAppStackIncompleteDataMark,
+  appStackRecoverySource,
+  purgeExpiredAppStackSecrets,
   getAppStackRestoreSource,
   isNull,
   listAppStackBackupCopies,
@@ -712,6 +714,10 @@ export class AppStackBackupRuntime {
       const stack = await getAppStack(db, scope);
       if (!row || row.status !== "running" || !stack || (kind === "stack.restore" && !from)) throw new BackupStepFailure("other");
       const executor = this.#requirePort(ctx);
+      if (from && (from.organizationId !== stack.organizationId ||
+        (from.stackId !== stack.id && (await appStackRecoverySource(db, stack))?.backup.id !== from.id))) {
+        throw new BackupStepFailure("backup_copy_missing");
+      }
       // The applied plan's order, so a database goes down after what uses it even when an upgrade shifted positions.
       const applied = stack.status === "stopped" ? null : await readAppStackPlan(db, scope, stack.appliedRevisionId);
       if (kind === "stack.backup" && stack.status === "running" && !row.resumeAfter &&
@@ -840,6 +846,7 @@ export class AppStackBackupRuntime {
     for (const copy of (await listAppStackBackupCopies(db, [source.id])).get(source.id) ?? []) {
       if (sources.length === 2) break;
       if (copy.status !== "succeeded" || copy.snapshotId === null) continue;
+      if (copy.backupKeyOrganizationId !== null && copy.backupKeyOrganizationId !== op.organizationId) continue;
       const isPrimary = sources.length === 0;
       // A second copy is only a help: one whose secret cannot be read (a damaged row, a changed key) is left out, so a
       // restore the first copy can serve still goes ahead. The first copy fails the restore, as it always did.
@@ -871,6 +878,7 @@ export class AppStackBackupRuntime {
     try {
       started = await ctx.executor.backups({
         action: "stackRestore",
+        ...(source.stackId !== op.resourceId ? { sourceStackId: source.stackId } : {}),
         jobId,
         stackId: op.resourceId,
         organizationId: op.organizationId,
@@ -1088,6 +1096,8 @@ export class AppStackBackupRuntime {
       await discardAppStackArchive(ctx.executor, row);
       if (held.length > 0 && row.archiveOperationId !== null) await releaseAppStackArchive(db, row.id, row.archiveOperationId);
     }
+    // A copy may expire between scheduling and pruning. Release its credentials before deleting the last row.
+    if (!live) await purgeExpiredAppStackSecrets(db, backups[0]!.organizationId, stackId, new Date(clock.now()));
     await deleteAppStackBackupsWithoutCopies(db, expired);
     return clean;
   }

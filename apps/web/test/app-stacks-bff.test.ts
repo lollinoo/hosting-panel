@@ -25,6 +25,7 @@ import * as linksRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/lin
 import * as linkRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/links/[linkId]/route";
 import * as logsRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/components/[componentKey]/logs/route";
 import * as backupsRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/route";
+import * as recoveryRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/deleted-backups/[backupId]/install/route";
 import * as restoreRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/[backupId]/restore/route";
 import * as taskRunsRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/tasks/[taskKey]/runs/route";
 import * as taskScheduleRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/tasks/[taskKey]/schedule/route";
@@ -326,6 +327,18 @@ const cases: Case[] = [
     status: 202,
     timeoutMs: 8_000,
     badBodies: EMPTY_ONLY,
+  },
+  {
+    name: "install from a deleted application backup",
+    handler: recoveryRoute.POST as unknown as Handler,
+    method: "POST",
+    params: { orgId: ORG, backupId: BACKUP },
+    path: `${BASE}/deleted-backups/${BACKUP}/install`,
+    body: { name: "New Notes", templateVersionId: "atv_a1" },
+    idempotency: true,
+    status: 202,
+    timeoutMs: 20_000,
+    badBodies: [{}, { name: "Notes" }, { name: " ", templateVersionId: "atv_a1" }, { name: "Notes", templateVersionId: "atv_a1", ownerOrganizationId: "org_b" }],
   },
   {
     name: "backup restore",

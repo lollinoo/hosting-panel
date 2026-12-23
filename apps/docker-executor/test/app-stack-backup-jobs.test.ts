@@ -347,6 +347,19 @@ describe("job containers of application backups (ADR-0038 K4)", () => {
     ]);
   });
 
+  it("reads only the selected source repository and writes only the target's volume", () => {
+    const restore = (repo: ReturnType<typeof localRepo>) => buildAppStackRestoreContainerPayload({
+      ...base(repo, RESTORE_JOB), volumeKey: "data", snapshotId: SNAPSHOT, sourceStackId: OTHER_STACK,
+    }).payload;
+    const job = restore(localRepo(OTHER_STACK, true));
+    expect(job.HostConfig.Mounts).toEqual([expect.objectContaining({ ReadOnly: true, Source: guarded(OTHER_STACK).hostDir })]);
+    expect(job.HostConfig.Binds).toEqual([`hp_appvol_${STACK}_data:/data/data`, ...SECRET_BINDS]);
+    expect(job.Cmd).toContain("--no-lock");
+    expect(() => restore(localRepo(OTHER_STACK))).toThrow(coded("HOST_POLICY_DENIED"));
+    expect(() => restore(localRepo(STACK, true))).toThrow(coded("HOST_POLICY_DENIED"));
+    expect(restore(s3Repo(OTHER_STACK)).Cmd).toContain("--no-lock");
+  });
+
   it("restores one volume per container, its own folder included, deleting what the backup does not hold, without locking the repository", () => {
     const restore = buildAppStackRestoreContainerPayload({
       ...base(localRepo(STACK, true), RESTORE_JOB),

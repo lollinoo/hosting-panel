@@ -8172,6 +8172,110 @@ paths:
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/organizations/{orgId}/app-stacks/deleted-backups:
+    get:
+      tags: [App Stacks]
+      operationId: listDeletedAppStackBackups
+      summary: List unexpired backups of deleted applications in this organization
+      description: Requires app.read and app.control on each source. Copies missing pinned credentials are omitted.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      responses:
+        "200":
+          description: Recovery choices, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, stackName, templateVersionId, startedAt, volumeKeys, sizeBytes]
+                      properties:
+                        id:
+                          $ref: "#/components/schemas/AppEntityId"
+                        stackName:
+                          type: string
+                        templateVersionId:
+                          $ref: "#/components/schemas/AppEntityId"
+                        startedAt:
+                          type: string
+                          format: date-time
+                        volumeKeys:
+                          type: array
+                          items:
+                            $ref: "#/components/schemas/AppStackKey"
+                        sizeBytes:
+                          type: [integer, "null"]
+                          minimum: 0
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/app-stacks/deleted-backups/{backupId}/install:
+    post:
+      tags: [App Stacks]
+      operationId: installDeletedAppStackBackup
+      summary: Install privately at the backup's exact template version for a subsequent restore
+      description: >-
+        Requires app.create and the same source permissions as listing. The template must remain enabled.
+        Creates a fresh stack with the saved parameters and re-encrypted credentials. After deployment,
+        restore the selected backup through the new application's restore route. Audited as app.stack.create.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackBackupIdParam"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, templateVersionId]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                templateVersionId:
+                  $ref: "#/components/schemas/AppEntityId"
+      responses:
+        "202":
+          description: Deployment queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppStackAcceptedEnvelope"
+        "400":
+          description: Invalid name, unavailable template or mismatched version
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown, expired or inaccessible backup
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/organizations/{orgId}/app-stacks/{stackId}:
     get:
       tags: [App Stacks]
@@ -8822,7 +8926,7 @@ paths:
     get:
       tags: [App Stacks]
       operationId: listAppStackBackups
-      summary: List the backups of an application, newest first (app.read)
+      summary: List the selected recovery backup, if any, then this application’s backups newest first (app.read)
       description: >-
         Each backup says whether it is good and whether it can be restored, never where its copies are: a copy is
         known by its priority only. `unavailableReason` says why a new backup cannot be asked for now:
@@ -8985,14 +9089,16 @@ paths:
     post:
       tags: [App Stacks]
       operationId: restoreAppStackBackup
-      summary: Restore a backup into the application it was made from (app.control; audited as app.stack.backup.restore)
+      summary: Restore an application backup (app.control, audited as app.stack.backup.restore)
       description: >-
         Queued: follow the returned operation (kind `stack.restore`). `confirmName` is the name of the application,
         typed again (`details[0].reason: confirmation_mismatch` otherwise). The application is stopped, the data it
         holds now are saved first as a safety backup (kind `pre_restore`), then the data of the chosen backup replace
         them and the application is started again if it was running. A backup without a good copy, or whose data no
         longer belong to the application, is refused with 400 (`details[0].reason: not_restorable`); an unknown
-        backup, and one of another application, is a 404. The hourly limit of `POST .../backups` counts restores too.
+        or foreign backup returns 404. A recovery installation may also restore its selected backup from a deleted
+        application of this organization while the exact template version remains applied.
+        The hourly limit of `POST .../backups` counts restores too.
         For an application that opens its first-time setup in the browser, a backup made before that setup (the backup
         recorded no web address open to all when it began, or nothing, as a backup of an earlier release) is refused with
         409 `RESOURCE_LOCKED` (`details[0].field: backupId`, `details[0].reason: protection_required`) while any web address of
@@ -20417,7 +20523,9 @@ components:
           description: The name of the application, exactly
         destroyData:
           type: boolean
-          description: "`true` also removes the volumes and the secrets; `false` keeps them"
+          description: >-
+            Setting this to true removes the volumes. Only encrypted secret versions required by restorable
+            backups survive until those backups expire. Keeping volumes also keeps their credentials.
 
     CreateAppStackBackupInput:
       type: object
@@ -21131,6 +21239,9 @@ components:
       type: object
       required: [id, kind, status, problem, sizeBytes, volumeKeys, copies, startedAt, finishedAt, restore, restorable, incompleteData, lacksCurrentData]
       properties:
+        sourceStackName:
+          type: string
+          description: Original application name for the selected recovery backup
         id:
           $ref: "#/components/schemas/AppEntityId"
         kind:

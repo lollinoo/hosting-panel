@@ -190,7 +190,18 @@ export const CreateAppStackBackupInputSchema = z.object({}).strict();
 export const RestoreAppStackBackupInputSchema = z.object({ confirmName: z.string().max(64) }).strict();
 export type RestoreAppStackBackupInput = z.infer<typeof RestoreAppStackBackupInputSchema>;
 
+export const DeletedAppStackBackupDtoSchema = z.object({
+  id: AppEntityIdSchema,
+  stackName: z.string(),
+  templateVersionId: AppEntityIdSchema,
+  startedAt: IsoDateTimeSchema,
+  volumeKeys: z.array(AppStackKeySchema).max(APP_TEMPLATE_LIMITS.volumes),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+});
+export type DeletedAppStackBackupDto = z.infer<typeof DeletedAppStackBackupDtoSchema>;
+
 export const AppStackBackupDtoSchema = z.object({
+  sourceStackName: z.string().optional(),
   id: AppEntityIdSchema,
   kind: z.enum(APP_STACK_BACKUP_KINDS),
   status: z.enum(APP_STACK_BACKUP_STATUSES),

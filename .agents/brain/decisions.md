@@ -374,6 +374,12 @@ Source: the owner's directive of 2026-11-22 (take the backups of a self-hosted P
 - **K12 Out of scope.** Scheduled application backups, restore into a new application or after a panel restore, download, backups without a stop, a destination per application. Issues, in that order: #59, #60, #61, #58, #62.
 - **Rejected.** `docker pause` instead of a stop; a local staging copy; dump commands declared in the template; restarting inside the backup operation; running as the sites' user `33:33`.
 
+### ADR-0038 supplement · Deleted application recovery (#60, owner approved 2026-12-23)
+
+- K5 and K12 now allow a new installation of the same organization at the exact template version used by one selected backup. The customer needs create permission and read and control access to the source. Normal placement, template policy and quotas still apply. The private installation starts without addresses or links.
+- Migration `0062` binds that installation to its chosen backup. The API checks the organization, deleted source, version and retention window before accepting a restore. The operator confirms the destination name. The executor reads the source repository with `--no-lock` and local read-only mounts, after a successful safety copy. Each restore container writes one destination volume. An active restore blocks source pruning and an active prune blocks recovery.
+- K7 keeps only the encrypted secret versions referenced by usable unexpired backups when deleting the volumes. A recovery installation re-encrypts them for the new application. No response returns them. Expiry ends access immediately, and retention removes obsolete versions even when removing snapshots fails. Existing deliberately retained volumes still keep their own credentials.
+
 ## Standalone Databases and Private Links (2026-11-23)
 Source: the owner's directive of 2026-11-22 («vorrei funzionasse come funziona Coolify»; row "standalone databases" of the feature table: take it, MariaDB, PostgreSQL and Valkey first) and the agent's calls D1–D12, waiting for the owner (`ADR-0039`, `PROPOSTO`; issue #66, PR #67).
 - **D1 A database is an application.** Three built-in templates of category `database` (`mariadb`, `postgresql`, `valkey`), one component each, one data volume, no web address; seeded disabled like the other two. No new resource type: deploy, start, stop, upgrade, rollback, delete, secrets, logs and limits are the application's.

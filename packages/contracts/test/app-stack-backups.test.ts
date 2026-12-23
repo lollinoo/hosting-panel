@@ -204,11 +204,23 @@ describe("application backups: executor requests", () => {
     expect(ok(start)).toBe(true);
     expect(ok({ ...start, jobId: `${OP}-t2` })).toBe(true);
     expect(ok(restore)).toBe(true);
+    expect(ok({ ...restore, sourceStackId: STACK })).toBe(true);
+    expect(ok({ ...restore, sourceStackId: "../other" })).toBe(false);
+    expect(ok({ ...start, sourceStackId: STACK })).toBe(false);
+    expect(ok({ ...forget, sourceStackId: STACK })).toBe(false);
     expect(ok(forget)).toBe(true);
     expect(ok({ ...forget, jobId: `${OP}-forget-t2` })).toBe(true);
     for (const action of ["stackStart", "stackRestore", "stackForget"] as const) {
       expect(BACKUPS_RESULT_SCHEMAS[action]).toBe(BACKUPS_RESULT_SCHEMAS.start);
     }
+  });
+
+  it("refuses a recovery key from another organization on either copy", () => {
+    const source = { ...restore, sourceStackId: "stk_old" };
+    const foreign = { backupKeyOverride: "a".repeat(32), repoKeyScope: { organizationId: "org_2", keyVersion: 1 } };
+    expect(ok({ ...source, ...foreign, repoKeyScope: { organizationId: start.organizationId, keyVersion: 1 } })).toBe(true);
+    expect(ok({ ...source, ...foreign })).toBe(false);
+    expect(ok({ ...source, fallback: { ...foreign, target: LOCAL_TARGET, snapshotId: SNAPSHOT } })).toBe(false);
   });
 
   it("a download names its operation, the application, one destination and one snapshot, and nothing else (#61)", () => {

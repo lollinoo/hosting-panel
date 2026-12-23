@@ -159,6 +159,7 @@ const planA = rehash({
   volumes: VOLUME_KEYS.map((key) => ({ key })),
   ingress: [],
 });
+const planB = rehash({ ...planA, stackId: B, revisionId: `srev_swarmtest_${hex}_3` });
 const planC = rehash({
   schemaVersion: 1,
   stackId: C,
@@ -363,6 +364,8 @@ let localRoot = null;
 let ingressRoot = null;
 const ownIds = new Set(); // container ids the gate saw created, and the name of the destination test container
 const isOwn = (ref) => ref.includes(marker) || ref.includes(jobMarker) || ownIds.has(ref);
+// Only the specific approved recovery job for B may mount A's read-only repository.
+let recoveryJob = null;
 const destinations = [TARGET]; // the destinations a plain (not `-t2`) job may write; the choice's steps add TARGET_CHOICE, and remove it again
 const targetDir = (target = TARGET) => path.join(localRoot, target.targetId);
 const repoDirOf = (stackId, target = TARGET) => path.join(targetDir(target), "stacks", stackId);
@@ -719,12 +722,13 @@ function jobBodyProblem(name, body) {
   // A job that writes (copy, drop, forget, init) works on the destination its job id names: `-t2` is the second copy (#63), any other
   // job one the gate knows (the default, and the chosen one once its steps register it, #62).
   // A job that only reads (restore, listing, download) may read any of them, because a restore falls back to the second copy.
-  const dirs = (kind === "rs" || kind === "ls" || kind === "tar" ? [...destinations, TARGET2] : /-t[2-9]$/.test(opId) ? [TARGET2] : destinations).map((t) => repoDirOf(stackId, t));
+  const repositoryId = kind === "rs" && stackId === B && opId === recoveryJob ? A : stackId;
+  const dirs = (kind === "rs" || kind === "ls" || kind === "tar" ? [...destinations, TARGET2] : /-t[2-9]$/.test(opId) ? [TARGET2] : destinations).map((t) => repoDirOf(repositoryId, t));
   const mountOk =
     more.length === 0 &&
     mount?.Type === "bind" &&
     dirs.includes(mount.Source) &&
-    mount.Target === `/backup/repository/stacks/${stackId}` &&
+    mount.Target === `/backup/repository/stacks/${repositoryId}` &&
     mount.ReadOnly === (kind === "rs" || kind === "tar");
   if (!mountOk) return "mount";
   return same(h.GroupAdd, [String(GID)]) ? null : "groups";
@@ -1030,17 +1034,17 @@ async function main() {
    * decision (the database and API tests cover it), only what the executor does with it. The one rule it needs:
    */
   const destinationsOf = (choice) => (choice === null ? [TARGET] : choice);
+  const listingOf = async (dir) => {
+    const out = [];
+    for (const f of await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => [])) {
+      const p = path.join(f.parentPath, f.name);
+      const st = await stat(p);
+      out.push(`${path.relative(dir, p)} ${f.isDirectory() ? "d" : String(st.size)} ${String(st.mtimeMs)}`);
+    }
+    return out.sort();
+  };
   /** A second destination beside the default one; a backup follows the destination it is told, and no other. The application is at rest. */
   async function destinationsFollowTheChoice() {
-    const listingOf = async (dir) => {
-      const out = [];
-      for (const f of await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => [])) {
-        const p = path.join(f.parentPath, f.name);
-        const st = await stat(p);
-        out.push(`${path.relative(dir, p)} ${f.isDirectory() ? "d" : String(st.size)} ${String(st.mtimeMs)}`);
-      }
-      return out.sort();
-    };
     // restic apart from the adapter, only where a repository exists (docker would make a missing mount source as root).
     const snapshotsOn = async (target) => {
       assert(await exists(path.join(repoDirOf(A, target), "config")), `${target.targetId} holds a repository of the application`, "none");
@@ -1730,11 +1734,53 @@ async function main() {
       assert(same(after.map((x) => x.id), before.map((x) => x.id)), "no snapshot was touched", JSON.stringify(after).slice(0, 200));
     });
 
+    let reinstallSafety = null;
+    await step("restore-on-fresh-volumes-after-reinstall", async () => {
+      assert(backup !== null, "a backup exists", "none");
+      await call("stopAppStack", { stackId: A, organizationId: ORG });
+      await call("removeAppStack", { stackId: A, organizationId: ORG, removeVolumes: true });
+      const fresh = await call("prepareAppStack", { plan: planA });
+      assert(fresh.volumes.length === 2 && fresh.volumes.every((v) => v.created), "the reinstall created empty volumes", JSON.stringify(fresh));
+      await call("createAppStackComponents", { plan: planA });
+      await call("startAppStackComponent", { plan: planA, componentKey: "app", secretFileContents: [] });
+      assert((await docker(["exec", APP, "ls", "-A", "/data"])).trim() === "", "the old data is absent", "not empty");
+      await call("stopAppStack", { stackId: A, organizationId: ORG });
+      const op = newJobId();
+      await bk(startReq(op));
+      const safety = await settled(op);
+      assert(safety.state === "succeeded", "the fresh volumes have a safety copy", JSON.stringify(safety));
+      reinstallSafety = safety.snapshot.snapshotId;
+      await bk(restoreReq(`${op}-apply`, backup.snapshotId));
+      const done = await settled(`${op}-apply`);
+      assert(done.state === "succeeded", "the original copy restored after reinstall", JSON.stringify(done));
+      await call("startAppStackComponent", { plan: planA, componentKey: "app", secretFileContents: [] });
+      assert((await docker(["exec", APP, "cat", "/data/private/notes.txt"])).trim() === NEEDLE, "the reinstalled application reads its file", "wrong content");
+    });
+
+    await step("restore-into-second-application", async () => {
+      assert(backup !== null, "a backup exists", "none");
+      const before = await listingOf(repoDirOf(A));
+      await call("prepareAppStack", { plan: planB });
+      await call("createAppStackComponents", { plan: planB });
+      const op = newJobId();
+      await bk(startReq(op, B));
+      assert((await settled(op)).state === "succeeded", "the new application has its own safety copy", "no safety copy");
+      recoveryJob = `${op}-apply`;
+      await bk({ ...restoreReq(recoveryJob, backup.snapshotId, B), sourceStackId: A });
+      const done = await settled(recoveryJob);
+      assert(done.state === "succeeded", "the new application restored the chosen backup", JSON.stringify(done));
+      assert(same(before, await listingOf(repoDirOf(A))), "the source repository did not change", "changed");
+      await call("startAppStackComponent", { plan: planB, componentKey: "app", secretFileContents: [] });
+      assert((await docker(["exec", cName(B, "app"), "cat", "/data/private/notes.txt"])).trim() === NEEDLE, "the second application reads the restored file", "wrong content");
+      await call("stopAppStack", { stackId: B, organizationId: ORG });
+      await call("removeAppStack", { stackId: B, organizationId: ORG, removeVolumes: true });
+    });
+
     await step("forget-removes-the-snapshot", async () => {
       assert(backup !== null, "a backup exists", "none");
       const jobId = `${newJobId()}-forget`;
       // The safety backup is named by its snapshot id; the first backup, as a copy that lost its id, by its job's tag.
-      const snapshotIds = safetySnapshotId === null ? undefined : [safetySnapshotId];
+      const snapshotIds = [safetySnapshotId, reinstallSafety].filter(Boolean);
       await bk(forgetReq(jobId, A, snapshotIds, [backup.jobId]));
       const done = await settled(jobId);
       assert(done.state === "succeeded" && done.failure === null, "the forget succeeded, with the application running", JSON.stringify(done));
@@ -1749,12 +1795,12 @@ async function main() {
 
     await step("forget-on-missing-repository-is-done", async () => {
       const jobId = `${newJobId()}-forget`;
-      await bk(forgetReq(jobId, B, ["b".repeat(64)]));
+      await bk(forgetReq(jobId, C, ["b".repeat(64)]));
       const done = await settled(jobId);
       assert(done.state === "succeeded" && done.failure === null, "nothing to forget where no repository exists: done", JSON.stringify(done));
       const jobs = createdOf(jobId).map((c) => c.name);
       assert(same(jobs, [`hp_bk_${jobId}_repo`]), "only the repository step ran", jobs.join(","));
-      assert(!(await exists(path.join(repoDirOf(B), "config"))), "and no repository was made for it", "config exists");
+      assert(!(await exists(path.join(repoDirOf(C), "config"))), "and no repository was made for it", "config exists");
     });
 
     // ---- the destination an application chooses (#62), on application A, which it leaves at rest ----
