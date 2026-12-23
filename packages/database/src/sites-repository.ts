@@ -280,11 +280,14 @@ export async function listSitesDueForWarmFailoverSync(
   dbOrTx: DatabaseExecutor,
   now: Date,
   limit?: number,
+  after?: Pick<SiteDueForWarmFailoverSyncRow, "lastWarmSyncAt" | "siteId">,
 ): Promise<SiteDueForWarmFailoverSyncRow[]> {
   if (limit !== undefined && limit <= 0) {
     return [];
   }
   const nowIso = now.toISOString();
+  // Match the precision of the Date cursor, including ties. Never-synced sites sort first.
+  const syncTime = sql`COALESCE(date_trunc('milliseconds', ${sites.lastWarmSyncAt}), '-infinity'::timestamptz)`;
   const baseQuery = dbOrTx
     .select({
       siteId: sites.id,
@@ -304,6 +307,7 @@ export async function listSitesDueForWarmFailoverSync(
     .innerJoin(backupTargets, eq(sites.warmFailoverTargetId, backupTargets.id))
     .where(
       and(
+        after && sql`(${syncTime}, ${sites.id}) > (${after.lastWarmSyncAt?.toISOString() ?? "-infinity"}::timestamptz, ${after.siteId})`,
         eq(sites.haTier, "warm-failover"),
         inArray(sites.status, ["ready", "degraded"]),
         eq(hosts.status, "ready"),
@@ -319,7 +323,7 @@ export async function listSitesDueForWarmFailoverSync(
         ),
       ),
     )
-    .orderBy(sql`${sites.lastWarmSyncAt} ASC NULLS FIRST`, asc(sites.id));
+    .orderBy(syncTime, asc(sites.id));
 
   const rows = limit !== undefined ? await baseQuery.limit(limit) : await baseQuery;
   return rows.map((row) => ({
