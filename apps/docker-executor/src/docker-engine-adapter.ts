@@ -39,6 +39,8 @@ import {
   MAIL_RELAY_ALIAS,
   MAIL_RELAY_CONTAINER_NAME,
   MAIL_RELAY_IMAGE,
+  MAX_SERVICE_CPU_MILLI,
+  MAX_SERVICE_MEMORY_BYTES as SERVICE_MEMORY_CEILING,
   PANEL_CONTAINER_STATES,
   PANEL_CONTAINERS,
   PINNED_PANEL_CONTAINERS,
@@ -455,8 +457,8 @@ export function isServiceHttpExposed(spec: ApprovedServiceSpec): boolean {
 }
 
 /** Largest limits a service may ask for, whatever the API sent (R207 exec.1). */
-export const MAX_SERVICE_MEMORY_BYTES = 64 * 1024 ** 3;
-export const MAX_SERVICE_CPU_MILLI = 64_000;
+export const MAX_SERVICE_MEMORY_BYTES = Number(SERVICE_MEMORY_CEILING);
+export { MAX_SERVICE_CPU_MILLI };
 
 /** Host ports the server itself uses: SSH, the proxy, SFTP, web, API, PostgreSQL, phpMyAdmin. */
 const RESERVED_HOST_PORTS: ReadonlySet<number> = new Set([
