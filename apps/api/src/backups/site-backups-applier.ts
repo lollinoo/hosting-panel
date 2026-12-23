@@ -213,6 +213,14 @@ export async function writeSiteBackupUnconfirmed(tx: HostingPanelDatabase, backu
   await settleSiteBackupAggregate(tx, backupId);
 }
 
+/** Close the operation's unfinished copies and cover legacy backups without a copy ledger. */
+export async function closeInterruptedSiteBackup(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  const [backup] = await tx.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, operationId)).limit(1);
+  if (!backup) return;
+  await writeSiteBackupUnconfirmed(tx, backup.id);
+  await settleSiteBackup(tx, operationId, { status: "failed", problem: "interrupted" });
+}
+
 /**
  * Moves one step of an operation, only when it exists and has not ended. The plain form of `safeUpdateStep`, for the
  * closings that run inside a transaction without an applier (the site import's, which the break-glass unlock also

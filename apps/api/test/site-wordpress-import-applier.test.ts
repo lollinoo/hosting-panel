@@ -7,6 +7,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   BREAK_GLASS_UNLOCK_TEXT,
+  LEGACY_BACKUP_TARGET_ID,
   and,
   auditEvents,
   createDatabaseClient,
@@ -14,7 +15,9 @@ import {
   eq,
   getSiteWordpressState,
   inArray,
+  insertLocalTarget,
   insertSiteBackup,
+  insertSiteBackupCopies,
   listSiteBackupCopies,
   operationSteps,
   operations,
@@ -410,6 +413,37 @@ describe("SiteWordpressImportApplier", () => {
       expect(r.last).toMatchObject({ outcome: "nothing_changed", reason, backup: "skipped", leftOut: [], tables: null });
       expect(await finishedAudits(r.op.id)).toHaveLength(1);
       if (remains) expect(sim.files.importState(svcId).plans).toEqual(["e".repeat(32)]);
+    });
+
+    it("closes both queued safety copies when a staging file has gone missing", async () => {
+      await fill(["archive"]);
+      const op = await enqueue(true);
+      const db = dbClient.db;
+      const [backup] = await db.select().from(siteBackups).where(eq(siteBackups.operationId, op.id));
+      const local = await insertLocalTarget(db, { name: "Local", customerSelectable: false, actorId: null });
+      await insertSiteBackupCopies(db, backup!.id, op.id, [
+        { targetId: LEGACY_BACKUP_TARGET_ID, priority: 1, required: true },
+        { targetId: local.id, priority: 2, required: true },
+      ]);
+
+      await expect(applier().apply(op)).rejects.toThrow();
+      expect(await lastImport()).toMatchObject({ reason: "files_missing", backup: "skipped" });
+      expect(await db.select().from(siteBackups).where(eq(siteBackups.id, backup!.id))).toMatchObject([
+        { status: "failed", problem: "interrupted" },
+      ]);
+      const failed = { status: "failed", problem: "interrupted", finishedAt: expect.any(Date) };
+      expect((await listSiteBackupCopies(db, [backup!.id])).get(backup!.id)).toMatchObject([failed, failed]);
+    });
+
+    it("keeps a completed safety snapshot when unpacking fails", async () => {
+      sim.files.failNextImport("import.unpack", "archive_not_wordpress");
+      const { op, last } = await run({ copy: true });
+      expect(last).toMatchObject({ outcome: "nothing_changed", backup: "taken" });
+      const [backup] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.operationId, op.id));
+      expect(backup).toMatchObject({ status: "succeeded", snapshotId: expect.any(String) });
+      expect((await listSiteBackupCopies(dbClient.db, [backup!.id])).get(backup!.id)).toMatchObject([
+        { status: "succeeded", snapshotId: backup!.snapshotId },
+      ]);
     });
 
     it("backup: a failed copy ends backup_failed without the undo pair", async () => {
