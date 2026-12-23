@@ -17,6 +17,9 @@ export const DEFAULT_SFTP_PORT = 2222 as const;
 // Update: docker buildx imagetools inspect phpmyadmin:5.2.3-apache
 export const PHPMYADMIN_IMAGE =
   "phpmyadmin@sha256:e4b3eb5305cd42d21512bb55def2bab52625d56df927ad4ee1864a9354c84d40" as const;
+// rclone 1.76.1, mounted read-only in backup jobs.
+export const RCLONE_IMAGE =
+  "rclone/rclone@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134" as const;
 export const RESTIC_IMAGE =
   "restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510" as const;
 export const DEFAULT_PHPMYADMIN_PORT = 8306 as const;
