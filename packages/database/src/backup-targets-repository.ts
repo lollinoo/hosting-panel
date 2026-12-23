@@ -1042,6 +1042,7 @@ export async function insertPanelBackupCopies(
   if (targets.length === 0) return;
   await tx.insert(panelBackupCopies).values(
     targets.map((t) => ({
+      keyRevision: sql<number>`(SELECT key_revision FROM backup_policies WHERE scope = 'panel')`,
       id: `pcp_${md5(`${operationId}:${t.targetId}`)}`,
       operationId,
       targetId: t.targetId,

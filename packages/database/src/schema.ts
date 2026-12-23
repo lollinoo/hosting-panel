@@ -1631,6 +1631,7 @@ export const siteBackups = pgTable(
 export const backupPolicies = pgTable(
   "backup_policies",
   {
+    keyRevision: integer("key_revision").notNull().default(0),
     id: text("id").primaryKey(),
     scope: text("scope").$type<BackupPolicyScope>().notNull(),
     siteId: text("site_id").references(() => sites.id, { onDelete: "cascade" }),
@@ -1823,6 +1824,7 @@ export const appStackBackupCopies = pgTable(
 export const panelBackupCopies = pgTable(
   "panel_backup_copies",
   {
+    keyRevision: integer("key_revision").notNull().default(0),
     id: text("id").primaryKey(),
     operationId: text("operation_id")
       .notNull()

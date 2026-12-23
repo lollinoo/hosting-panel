@@ -14,6 +14,7 @@ import {
   desc,
   enqueueOperationTransactional,
   eq,
+  type EffectiveTarget,
   findNextNightlySite,
   finishNightlyRun,
   inArray,
@@ -175,6 +176,12 @@ export class BackupSchedulerService {
           return false;
         }
 
+        if (this.config.panelDump) {
+          const { revision, pending } = await panelKeyCoverage(tx);
+          if (pending.length && await this.#enqueuePanelBackup(tx, `keys-${revision}-${Math.floor(now.getTime() / 1800000)}`, undefined, pending)) {
+            return true;
+          }
+        }
         let runState = locked;
         if (runState.nightlyRunStartedAt === null) {
           const started = await startNightlyRun(tx, today, hourUtc, now);
@@ -388,9 +395,9 @@ export class BackupSchedulerService {
    * fails the run, and neither does a key another request already took (#354): that fails the panel copy of the night
    * alone, and the run is finished like any other.
    */
-  async #enqueuePanelBackup(tx: DatabaseExecutor, date: string, slot?: TargetSlot): Promise<boolean> {
+  async #enqueuePanelBackup(tx: DatabaseExecutor, date: string, slot?: TargetSlot, pending?: EffectiveTarget[]): Promise<boolean> {
     if (!this.config.panelDump) return false;
-    const targets = await scheduledTargets(tx, await resolvePanelTargets(tx), slot);
+    const targets = pending ?? await scheduledTargets(tx, await resolvePanelTargets(tx), slot);
     if (!targets.length) {
       return false;
     }
@@ -407,6 +414,7 @@ export class BackupSchedulerService {
         steps: PANEL_BACKUP_STEPS,
         outboxPayload: {},
       });
+      if (pending && queued.idempotentReplay) return false;
       if (!queued.idempotentReplay) {
         await insertPanelBackupCopies(tx, queued.operation.id, targets);
         await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
@@ -534,4 +542,19 @@ export async function ensurePlatformOpsOrg(tx: DatabaseExecutor): Promise<void> 
       status: "active",
     })
     .onConflictDoNothing();
+}
+
+/** Only a completed copy queued after the latest key change counts. */
+export async function panelKeyCoverage(db: DatabaseExecutor) {
+  const result = await db.execute(sql`SELECT key_revision FROM backup_policies WHERE scope = 'panel'`);
+  const revision = Number(result.rows[0]?.key_revision ?? 0);
+  const pending: EffectiveTarget[] = [];
+  if (!revision) return { revision, pending, covered: true };
+  const targets = await resolvePanelTargets(db);
+  for (const target of targets) {
+    const copies = await db.execute(sql`SELECT 1 FROM panel_backup_copies WHERE target_id = ${target.targetId}
+      AND key_revision = ${revision} AND status = 'succeeded' LIMIT 1`);
+    if (!copies.rows.length) pending.push(target);
+  }
+  return { revision, pending, covered: targets.length > 0 && pending.length === 0 };
 }

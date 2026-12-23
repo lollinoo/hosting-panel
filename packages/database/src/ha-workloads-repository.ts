@@ -1808,6 +1808,7 @@ export async function ensureTenantBackupKey(
         createdAt: tenantBackupKeys.createdAt,
       });
 
+    await tx.execute(sql`UPDATE backup_policies SET key_revision = key_revision + 1 WHERE scope = 'panel'`);
     return {
       organizationId: inserted!.organizationId,
       keyVersion: Number(inserted!.keyVersion),
@@ -1873,6 +1874,7 @@ export async function rotateTenantBackupKey(
         createdAt: tenantBackupKeys.createdAt,
       });
 
+    await tx.execute(sql`UPDATE backup_policies SET key_revision = key_revision + 1 WHERE scope = 'panel'`);
     return {
       organizationId: inserted!.organizationId,
       keyVersion: Number(inserted!.keyVersion),
