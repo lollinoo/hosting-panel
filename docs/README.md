@@ -37,6 +37,7 @@ This documentation is organized by goal: start a server, use the panel, understa
 | [Backups & Recovery](operations/backups-and-recovery.md) | Configure S3 and local **Backup Target**s, restore a lost panel with `hp-restore-panel`, and use `hp-accounts` / `hp-break-glass` recovery tools. |
 | [Live Application Backups](operations/live-application-backups.md) | Configure eligible templates and verify a live backup and recovery. |
 | [Troubleshooting](operations/troubleshooting.md) | Diagnose health check issues, stuck operations, ACME/TLS failures, mail relay queues, notification errors, and WireGuard tunnel status. |
+| [Dedicated server checks for 0.27.0](operations/acceptance-0.27.0.md) | Review the update, reboot, storage, TLS, routing and browser results from 23 December 2026. |
 
 ## 5. Development & Contracts
 
