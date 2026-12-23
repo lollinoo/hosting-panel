@@ -39,6 +39,17 @@ const templateSyntaxIssues = {
 
 export const en: Messages = {
   cloud: {
+    archive: "Age archives",
+    archiveWarning: "Use a new destination. After verification only the owner can decrypt future copies. Automatic restore also requires a managed copy. Keep all private keys on your device, including previous ones.",
+    decrypt: "Decrypt the file on your device and enter the code within ten minutes.",
+    download: "Download challenge",
+    answer: "Verification code",
+    enable: "Activate key",
+    restart: "Start over",
+    recipient: "Public age recipient",
+    challenge: "Check key",
+    allowArchives: "Allow age archives by template",
+    allowWarning: "Owners can read every volume, including databases and credentials stored in files.",
     "title": "Cloud backups",
     "connect": "Connect or reconnect",
     "provider": "Provider",

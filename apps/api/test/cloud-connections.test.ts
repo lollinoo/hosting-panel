@@ -1,5 +1,6 @@
-import { randomBytes } from "node:crypto";
-import { auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { createHash, randomBytes } from "node:crypto";
+import { sql, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { resolveDispatchTarget } from "../src/backups/cloud-connections.js";
 import { CloudBackupsController } from "../src/controllers/cloud-backups.controller.js";
@@ -90,4 +91,48 @@ it.each(["drive", "onedrive"] as const)("binds the %s root before probing", asyn
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({
     remote: provider === "drive" ? { rootFolderId: "team1", sharedDriveId: "team1" } : { driveId: "team1", driveType: "business" },
   });
+});
+
+it("binds exclusive backups to a verified owner, one session and one version per copy", async () => {
+  const organizationId = "org_acme";
+  const owner = { ...actor, claims: { jti: "session" }, impersonation: false, principal: { memberships: [{
+    organizationId, membershipStatus: "active", organizationStatus: "active",
+    roleBindings: [{ roleName: "customer_owner", scopeType: "organization" }],
+  }] } };
+  const answer = "a".repeat(64);
+  const challenge = "-----BEGIN AGE ENCRYPTED FILE-----";
+  const executor = { backups: vi.fn(async ({ action }) => action === "ageChallenge"
+    ? { challenge, digest: createHash("sha256").update(answer).digest("hex") } : { outcome: "ok" }) };
+  const control = new CloudBackupsController({
+    authenticateRequest: async () => owner, requireOrgPermission: async () => undefined,
+  } as never, client, { runtimeBackend: "linux-systemd", secretsMasterKey: key } as never, executor as never, {} as never);
+  const result = await control.connect(req, {
+    organizationId, name: "Private", provider: "webdav", url: "https://nas.example/vault", user: "a", password: "pass",
+  });
+  if (!("targetId" in result.data)) throw new Error();
+  const { targetId } = result.data;
+  const recipient = "age1" + "q".repeat(58);
+  const begin = { action: "challenge", recipient, targetId, organizationId };
+  const finish = { action: "verify", targetId, organizationId, answer };
+  owner.impersonation = true;
+  await expect(control.archives(req, begin)).rejects.toThrow("Owner");
+  owner.impersonation = false;
+  expect(await control.archives(req, begin)).toEqual({ data: { challenge } });
+  owner.claims.jti = "another";
+  await expect(control.archives(req, finish)).rejects.toThrow("verify");
+  owner.claims.jti = "session";
+  await expect(control.archives(req, { ...finish, answer: "0".repeat(64) })).rejects.toThrow("verify");
+  expect(await control.archives(req, finish)).toEqual({ data: { version: 1 } });
+  await expect(control.archives(req, finish)).rejects.toThrow("verify");
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
+  await client.db.execute(sql`INSERT INTO site_backups (id,site_id,kind,status)
+    VALUES ('backup_age','site_acme_shop','nightly','running')`);
+  await client.db.execute(sql`INSERT INTO site_backup_copies (id,backup_id,target_id,status)
+    VALUES ('copy_age','backup_age',${targetId},'running')`);
+  const copy = () => resolveCopy(client.db, key, targetId, "copy_age", organizationId, false);
+  expect(await copy()).toMatchObject({ ownerArchive: { version: 1, recipient } });
+  expect(await resolveCopy(client.db, key, targetId, "copy_age", "org_else", false)).toBeNull();
+  await control.archives(req, begin);
+  expect(await control.archives(req, finish)).toEqual({ data: { version: 2 } });
+  expect(await copy()).toBeNull();
 });
