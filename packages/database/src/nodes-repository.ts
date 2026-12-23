@@ -1993,6 +1993,11 @@ export interface AcquireOrRenewControlPlaneLeaseInput {
   readonly now?: Date;
 }
 
+function leaseTimes(input: AcquireOrRenewControlPlaneLeaseInput) {
+  const now = input.now ? sql`${input.now.toISOString()}::timestamptz` : sql`clock_timestamp()`;
+  return { now, expiresAt: sql`${now} + ${input.ttlMs} * interval '1 millisecond'` };
+}
+
 export async function acquireOrRenewControlPlaneLease(
   db: DatabaseExecutor,
   input: AcquireOrRenewControlPlaneLeaseInput,
@@ -2004,9 +2009,7 @@ export async function acquireOrRenewControlPlaneLease(
     throw createRepoError("ttlMs must be a positive integer", "VALIDATION_ERROR");
   }
 
-  const now = input.now ?? new Date();
-  const nowIso = now.toISOString();
-  const expiresAt = new Date(now.getTime() + input.ttlMs);
+  const { now, expiresAt } = leaseTimes(input);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const wonRows = await db
@@ -2023,12 +2026,12 @@ export async function acquireOrRenewControlPlaneLease(
         target: controlPlaneLeases.leaseKey,
         set: {
           holderId: input.holderId,
-          fencingToken: sql`CASE WHEN ${controlPlaneLeases.holderId} <> ${input.holderId} OR ${controlPlaneLeases.expiresAt} <= ${nowIso}::timestamptz THEN ${controlPlaneLeases.fencingToken} + 1 ELSE ${controlPlaneLeases.fencingToken} END`,
-          acquiredAt: sql`CASE WHEN ${controlPlaneLeases.holderId} <> ${input.holderId} OR ${controlPlaneLeases.expiresAt} <= ${nowIso}::timestamptz THEN ${nowIso}::timestamptz ELSE ${controlPlaneLeases.acquiredAt} END`,
+          fencingToken: sql`CASE WHEN ${controlPlaneLeases.holderId} <> ${input.holderId} OR ${controlPlaneLeases.expiresAt} <= ${now} THEN ${controlPlaneLeases.fencingToken} + 1 ELSE ${controlPlaneLeases.fencingToken} END`,
+          acquiredAt: sql`CASE WHEN ${controlPlaneLeases.holderId} <> ${input.holderId} OR ${controlPlaneLeases.expiresAt} <= ${now} THEN ${now} ELSE ${controlPlaneLeases.acquiredAt} END`,
           expiresAt,
           updatedAt: now,
         },
-        setWhere: sql`${controlPlaneLeases.holderId} = ${input.holderId} OR ${controlPlaneLeases.expiresAt} <= ${nowIso}::timestamptz`,
+        setWhere: sql`${controlPlaneLeases.holderId} = ${input.holderId} OR ${controlPlaneLeases.expiresAt} <= ${now}`,
       })
       .returning();
 
@@ -2055,6 +2058,24 @@ export async function acquireOrRenewControlPlaneLease(
   }
 
   throw createRepoError(`Unable to resolve lease '${input.leaseKey}'`, "INTERNAL_ERROR");
+}
+
+/** Extend only the original, still-live lease. A delayed heartbeat must never reacquire it. */
+export async function renewControlPlaneLease(
+  db: DatabaseExecutor,
+  input: AcquireOrRenewControlPlaneLeaseInput & { readonly fencingToken: number },
+): Promise<Date | undefined> {
+  const { now, expiresAt } = leaseTimes(input);
+  const [renewed] = await db.update(controlPlaneLeases)
+    .set({ updatedAt: now, expiresAt })
+    .where(and(
+      eq(controlPlaneLeases.leaseKey, input.leaseKey),
+      eq(controlPlaneLeases.holderId, input.holderId),
+      eq(controlPlaneLeases.fencingToken, input.fencingToken),
+      gt(controlPlaneLeases.expiresAt, now),
+    ))
+    .returning({ expiresAt: controlPlaneLeases.expiresAt });
+  return renewed?.expiresAt;
 }
 
 export async function releaseControlPlaneLease(

@@ -4,6 +4,8 @@ import { Inject, Injectable, Optional, type OnModuleDestroy } from "@nestjs/comm
 import {
   acquireOrRenewControlPlaneLease,
   releaseControlPlaneLease,
+  renewControlPlaneLease,
+  withDatabaseGuard,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
@@ -22,10 +24,10 @@ export function runWithLeaderIfEnabled(
   leader: ControlPlaneLeaderService | undefined,
   leaseKey: string,
   ttlMs: number,
-  fn: () => Promise<unknown> | unknown,
+  fn: (signal?: AbortSignal, fencingToken?: number) => Promise<unknown> | unknown,
 ): Promise<void> {
   if (leader?.isEnabled()) {
-    return leader.runIfLeader(leaseKey, ttlMs, () => fn()).then(() => undefined);
+    return leader.runIfLeader(leaseKey, ttlMs, (token, signal) => fn(signal, token)).then(() => undefined);
   }
   const result = fn();
   return result instanceof Promise ? (result as Promise<void>) : Promise.resolve();
@@ -52,6 +54,8 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
   public readonly enabled: boolean;
   public readonly holderId: string;
   private readonly heldLeases = new Set<string>();
+  private readonly active = new Map<AbortController, string>();
+  private stopped = false;
 
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
@@ -72,6 +76,7 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
     ttlMs: number = DEFAULT_CONTROL_PLANE_LEASE_TTL_MS,
     now?: Date,
   ): Promise<ControlPlaneLeaseAcquisition> {
+    if (this.stopped) return { acquired: false, fencingToken: 0, holderId: this.holderId };
     if (!this.enabled) {
       return {
         acquired: true,
@@ -94,6 +99,10 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
       ...(now !== undefined ? { now } : {}),
     });
 
+    if (res.acquired && this.stopped) {
+      await this.releaseLease(leaseKey);
+      return { acquired: false, fencingToken: res.lease.fencingToken, holderId: this.holderId };
+    }
     if (res.acquired) {
       this.heldLeases.add(leaseKey);
     } else {
@@ -109,6 +118,9 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
   }
 
   public async releaseLease(leaseKey: string): Promise<boolean> {
+    for (const [run, key] of this.active) {
+      if (key === leaseKey) run.abort();
+    }
     this.heldLeases.delete(leaseKey);
     return releaseControlPlaneLease(this.dbClient.db, leaseKey, this.holderId);
   }
@@ -116,8 +128,9 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
   public async runIfLeader<T>(
     leaseKey: string,
     ttlMs: number,
-    fn: (fencingToken: number) => Promise<T> | T,
+    fn: (fencingToken: number, signal: AbortSignal) => Promise<T> | T,
   ): Promise<ControlPlaneLeaderRunResult<T>> {
+    let deadline = performance.now() + ttlMs;
     const attempt = await this.tryAcquire(leaseKey, ttlMs);
     if (!attempt.acquired) {
       return {
@@ -125,15 +138,56 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
         fencingToken: attempt.fencingToken,
       };
     }
-    const result = await fn(attempt.fencingToken);
-    return {
-      executed: true,
-      result,
-      fencingToken: attempt.fencingToken,
+    const { fencingToken } = attempt;
+    const run = new AbortController();
+    if (!this.enabled) {
+      return { executed: true, result: await fn(fencingToken, run.signal), fencingToken };
+    }
+    const check = () => {
+      if (this.stopped || run.signal.aborted || performance.now() >= deadline) {
+        run.abort();
+        throw new Error("Control plane lease lost");
+      }
     };
+    let pending: Promise<void> | undefined;
+    const renew = async () => {
+      check();
+      const next = performance.now() + ttlMs;
+      const until = await renewControlPlaneLease(this.dbClient.db, {
+        leaseKey, holderId: this.holderId, fencingToken, ttlMs,
+      });
+      if (!until) run.abort();
+      else deadline = next;
+    };
+    this.active.set(run, leaseKey);
+    const timer = setInterval(() => {
+      if (pending) return;
+      pending = renew().catch(() => run.abort()).finally(() => { pending = undefined; });
+    }, Math.max(1, Math.floor(ttlMs / 3)));
+    timer.unref();
+    run.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    try {
+      check();
+      const result = await withDatabaseGuard(
+        { leaseKey, holderId: this.holderId, fencingToken, run },
+        async () => fn(fencingToken, run.signal),
+      );
+      clearInterval(timer);
+      await pending;
+      check();
+      return { executed: true, result, fencingToken };
+    } catch (error) {
+      check();
+      throw error;
+    } finally {
+      run.abort();
+      this.active.delete(run);
+      await pending;
+    }
   }
 
   public async releaseAll(): Promise<void> {
+    for (const run of this.active.keys()) run.abort();
     const keys = [...this.heldLeases];
     this.heldLeases.clear();
     for (const leaseKey of keys) {
@@ -142,6 +196,7 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
   }
 
   public async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
     await this.releaseAll();
   }
 }

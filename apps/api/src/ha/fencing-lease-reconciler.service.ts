@@ -114,7 +114,7 @@ export class FencingLeaseReconcilerService implements OnModuleDestroy {
         this.leader,
         "loop:fencing-lease-reconciler",
         ttlMs,
-        () => (this.#stopped ? undefined : this.tick()),
+        (signal) => (this.#stopped ? undefined : this.tick(undefined, signal)),
       )
         .then(() => undefined)
         .catch((err: unknown) => {
@@ -155,8 +155,9 @@ export class FencingLeaseReconcilerService implements OnModuleDestroy {
   /** Reconciles fencing leases for all active `warm-failover` sites and app stack replicas. */
   public async tick(
     leaseTtlMs: number = DEFAULT_FENCING_LEASE_TTL_MS,
+    signal?: AbortSignal,
   ): Promise<FencingLeaseReconcileResult> {
-    if (this.#stopped) {
+    if (this.#stopped || signal?.aborted) {
       return { renewed: 0, registered: 0, fenced: 0, skipped: 0 };
     }
 
@@ -167,7 +168,7 @@ export class FencingLeaseReconcilerService implements OnModuleDestroy {
     let skipped = 0;
 
     for (const target of targets) {
-      if (this.#stopped) {
+      if (this.#stopped || signal?.aborted) {
         break;
       }
 
@@ -195,6 +196,7 @@ export class FencingLeaseReconcilerService implements OnModuleDestroy {
         continue;
       }
 
+      if (signal?.aborted) break;
       if (!executor.renewFencingLease || !executor.registerFencingLease) {
         skipped += 1;
         continue;
@@ -222,6 +224,7 @@ export class FencingLeaseReconcilerService implements OnModuleDestroy {
         }
       } catch (err: unknown) {
         const code = readErrorCode(err);
+        if (signal?.aborted) break;
         if (code === "NOT_FOUND") {
           try {
             await executor.registerFencingLease({

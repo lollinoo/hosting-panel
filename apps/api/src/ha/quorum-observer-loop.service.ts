@@ -68,7 +68,7 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
         this.leader,
         "loop:quorum-observer",
         ttlMs,
-        () => (this.#stopped ? undefined : this.tick()),
+        (signal) => (this.#stopped ? undefined : this.tick(undefined, signal)),
       )
         .then(() => undefined)
         .catch((err: unknown) => {
@@ -107,8 +107,8 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
   }
 
   /** Records witness and peer WireGuard observations across eligible clusters and evaluates failover. */
-  public async tick(now: Date = new Date()): Promise<QuorumObserverTickResult> {
-    if (this.#stopped) {
+  public async tick(now: Date = new Date(), signal?: AbortSignal): Promise<QuorumObserverTickResult> {
+    if (this.#stopped || signal?.aborted) {
       return { reportsRecorded: 0, failoversExecuted: 0, errors: 0 };
     }
 
@@ -144,7 +144,7 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
     let errors = 0;
 
     for (const clusterHosts of hostsByCluster.values()) {
-      if (this.#stopped) {
+      if (this.#stopped || signal?.aborted) {
         break;
       }
 
@@ -170,11 +170,11 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
       // 1. Control Plane Witness observes remote peer tunnel connectivity.
       if (this.nodeRouter) {
         for (const witness of witnessHosts) {
-          if (this.#stopped) {
+          if (this.#stopped || signal?.aborted) {
             break;
           }
           for (const peer of eligibleTargets) {
-            if (this.#stopped) {
+            if (this.#stopped || signal?.aborted) {
               break;
             }
             if (peer.id === witness.id || peer.transportMode !== "remote-outbound") {
@@ -218,7 +218,7 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
         });
 
         for (const observer of candidateObservers) {
-          if (this.#stopped) {
+          if (this.#stopped || signal?.aborted) {
             break;
           }
           let probe: WireguardPeersProbeResult | undefined;
@@ -244,7 +244,7 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
           }
 
           for (const target of eligibleTargets) {
-            if (this.#stopped) {
+            if (this.#stopped || signal?.aborted) {
               break;
             }
             if (
@@ -290,7 +290,7 @@ export class QuorumObserverLoopService implements OnModuleDestroy {
 
       // 3. Evaluate confirmed quorum node failures for each ready/draining remote target host.
       for (const target of eligibleTargets) {
-        if (this.#stopped) {
+        if (this.#stopped || signal?.aborted) {
           break;
         }
         // The Control Plane host running this observer loop is alive and must never fence itself.

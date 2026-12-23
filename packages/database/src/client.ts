@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
+import { PGlite, type Transaction } from "@electric-sql/pglite";
 import type { ExtractTablesWithRelations } from "drizzle-orm";
 import { drizzle as drizzleNodePg } from "drizzle-orm/node-postgres";
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from "drizzle-orm/pg-core";
@@ -10,6 +11,101 @@ import pg from "pg";
 import * as schema from "./schema.js";
 
 const { Pool } = pg;
+
+interface LeaseGuard {
+  readonly leaseKey: string;
+  readonly holderId: string;
+  readonly fencingToken: number;
+  readonly run: AbortController;
+}
+
+const queryGuard = new AsyncLocalStorage<LeaseGuard>();
+
+/** Fence a job even when it uses a previously captured database handle. */
+export function withDatabaseGuard<T>(guard: LeaseGuard, work: () => T): T {
+  return queryGuard.run(guard, work);
+}
+
+interface LeaseConnection {
+  query(text: string, values: unknown[]): Promise<{ rows: unknown[] }>;
+}
+
+// Lock only at commit so heartbeats and takeovers can proceed during long transactions.
+async function fenceCommit(client: LeaseConnection, guard: LeaseGuard, explicit = false): Promise<void> {
+  // Read-only branding snapshots cannot take row locks or commit writes.
+  const readOnly = explicit && (await client.query("SHOW transaction_read_only", [])).rows
+    .some((row) => (row as { transaction_read_only: string }).transaction_read_only === "on");
+  const { rows } = await client.query(
+    `SELECT 1 FROM control_plane_leases
+      WHERE lease_key = $1 AND holder_id = $2 AND fencing_token = $3
+        AND expires_at > clock_timestamp()${readOnly ? "" : " FOR SHARE"}`,
+    [guard.leaseKey, guard.holderId, guard.fencingToken],
+  );
+  if (!rows.length) guard.run.abort();
+  if (guard.run.signal.aborted) throw new Error("Control plane lease lost");
+}
+
+// Drizzle sends standalone statements through the pool and explicit transactions through connect().
+function guardedPool(pool: pg.Pool): pg.Pool {
+  return new Proxy(pool, {
+    get(target, key) {
+      if (key === "connect") return async () => {
+        const client = await target.connect();
+        const guard = queryGuard.getStore();
+        if (!guard) return client;
+        return new Proxy(client, {
+          get(connection, prop) {
+            if (prop === "query") return async (query: pg.QueryConfig, values: unknown[]) => {
+              if (query.text.toLowerCase() === "commit") await fenceCommit(connection, guard, true);
+              return connection.query(query, values);
+            };
+            return Reflect.get(connection, prop);
+          },
+        });
+      };
+      if (key === "query") return async (query: pg.QueryConfig, values: unknown[]) => {
+        const guard = queryGuard.getStore();
+        if (!guard) return target.query(query, values);
+        const client = await target.connect();
+        try {
+          await client.query("BEGIN");
+          const result = await client.query(query, values);
+          await fenceCommit(client, guard);
+          await client.query("COMMIT");
+          return result;
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+      };
+      return Reflect.get(target, key);
+    },
+  });
+}
+
+function guardedPglite(client: PGlite): PGlite {
+  const transaction = async <T>(work: (tx: Transaction) => Promise<T>) => {
+    const guard = queryGuard.getStore();
+    if (!guard) return client.transaction(work);
+    return client.transaction(async (tx) => {
+      const result = await work(tx);
+      await fenceCommit(tx, guard, true);
+      return result;
+    });
+  };
+  return new Proxy(client, {
+    get(target, key) {
+      if (key === "transaction") return queryGuard.getStore() ? transaction : target.transaction.bind(target);
+      if (key === "query") {
+        if (!queryGuard.getStore()) return target.query.bind(target);
+        return (...args: Parameters<PGlite["query"]>) => transaction((tx) => tx.query(...args));
+      }
+      return Reflect.get(target, key);
+    },
+  });
+}
 
 export interface UnifiedPgQueryResult<TRow> {
   readonly rows: TRow[];
@@ -229,7 +325,7 @@ export function createDatabaseClient(config: DatabaseClientConfig): DatabaseClie
     const poolCfg = config.dataDir ? undefined : pgliteTestPoolConfig();
     const fromPool = poolCfg ? freePglites.pop() : undefined;
     const pglite = fromPool ?? createPglite(config.dataDir);
-    const db = drizzlePglite(pglite, { schema }) as unknown as HostingPanelDatabase;
+    const db = drizzlePglite(guardedPglite(pglite), { schema }) as unknown as HostingPanelDatabase;
     let isClosed = false;
 
     return {
@@ -292,7 +388,7 @@ export function createDatabaseClient(config: DatabaseClientConfig): DatabaseClie
     connectionString: config.connectionString,
     max: config.maxConnections ?? 10,
   });
-  const db = drizzleNodePg(pool, { schema }) as unknown as HostingPanelDatabase;
+  const db = drizzleNodePg(guardedPool(pool), { schema }) as unknown as HostingPanelDatabase;
   let isClosed = false;
 
   return {
