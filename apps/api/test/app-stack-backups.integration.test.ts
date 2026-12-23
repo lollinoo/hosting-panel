@@ -234,7 +234,7 @@ describe("application backups HTTP API (ADR-0038)", () => {
     const target = result.body.data.stackId as string;
     expect((await install(h.a, versionId, key)).body.data.stackId).toBe(target);
     expect(await settle(target)).toBe("running");
-    expect(await read(target)).toEqual(expect.arrayContaining(before));
+    expect(await read(target)).toEqual(expect.arrayContaining([...before]));
     expect((await list(target, limited.token)).raw).not.toContain(backupId);
     const offered = (await list(target)).body.data.backups;
     expect(offered).toContainEqual(expect.objectContaining({ id: backupId, sourceStackName: "recover-source", restorable: true }));
@@ -260,7 +260,7 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect((await restore(target, backupId, recovered)).status).toBe(404);
     expect(await listAppStackPruneCandidates(db(), new Date())).toContain(original);
     expect(await secrets(original)).toHaveLength(0);
-    expect(await read(target)).toEqual(expect.arrayContaining(before));
+    expect(await read(target)).toEqual(expect.arrayContaining([...before]));
   });
 
   it("says why a backup cannot be made: no data, then no destination; both refuse the request and write nothing", async () => {
