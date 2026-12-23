@@ -349,8 +349,10 @@ export class AdminHealthService {
     const disabled = this.config.runtimeBackend === "disabled";
     const generatedAt = now.toISOString();
     const rows = new Map<string, HeartbeatRow>();
-    for (const row of await db.select().from(hostAgentHeartbeats).orderBy(desc(hostAgentHeartbeats.lastSeenAt))) {
-      if (!rows.has(row.component)) rows.set(row.component, row);
+    const panel = db.select({ id: hosts.id }).from(hosts)
+      .where(eq(hosts.transportMode, "local-uds")).orderBy(asc(hosts.id)).limit(1);
+    for (const row of await db.select().from(hostAgentHeartbeats).where(inArray(hostAgentHeartbeats.hostId, panel))) {
+      rows.set(row.component, row);
     }
     const fresh = (row: HeartbeatRow | undefined): row is HeartbeatRow => row !== undefined && now.getTime() - row.lastSeenAt.getTime() <= HEALTH_STALE_AFTER_MS;
     const part = (component: PanelComponent, state: HealthState, reason: HealthReason | null, observedAt: string | null): Part => ({ component, state, reason, observedAt });

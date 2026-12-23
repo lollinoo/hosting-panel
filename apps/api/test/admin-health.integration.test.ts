@@ -317,6 +317,44 @@ describe("admin health and alerts", () => {
     expect(part(health, "sftp")).toMatchObject({ state: "unknown", reason: "not_reporting" });
   });
 
+  it("keeps panel health and alerts independent of newer worker heartbeats", async () => {
+    await start();
+    const [panel] = await dbClient.db.select().from(hosts);
+    const workerId = "hst_worker";
+    await dbClient.db.insert(hosts).values({
+      ...panel!, id: workerId, hostname: "worker.example.test", transportMode: "remote-outbound", nodeRoles: ["worker"],
+    });
+    const report = async (id: string, unhealthy: boolean, lastSeenAt: Date) => {
+      const common = { hostId: id, version: "1", lastSeenAt };
+      await upsertHostAgentHeartbeat(dbClient.db, {
+        ...common, component: "docker_executor", status: unhealthy ? "offline" : "online",
+        telemetrySnapshot: { dockerEngineReachable: true },
+      });
+      await upsertHostAgentHeartbeat(dbClient.db, {
+        ...common, component: "host_agent", status: "online",
+        telemetrySnapshot: { disks: [{ paths: ["root"], usedBytes: unhealthy ? "96" : "12", totalBytes: "100" }] },
+      });
+    };
+    const now = Date.now();
+    await report(workerId, false, new Date(now));
+    const missing = await both();
+    expect(part(missing.health, "executor").state).toBe("unknown");
+    expect(missing.health.disks).toEqual([]);
+
+    await report(hostId, true, new Date(now - 2000));
+    const down = await both();
+    expect(part(down.health, "executor").state).toBe("down");
+    expect(down.health.disks[0]?.usedPercent).toBe(96);
+    expect(kinds(down.alerts)).toEqual(expect.arrayContaining(["component_down", "disk_high"]));
+
+    await report(hostId, false, new Date(now));
+    await report(workerId, true, new Date(now + 2000));
+    const up = await both();
+    expect(part(up.health, "executor").state).toBe("ok");
+    expect(up.health.disks[0]?.usedPercent).toBe(12);
+    expect(up.alerts).toEqual([]);
+  });
+
   it("disk at 90 % raises disk_high, at 89 % it does not", async () => {
     await start();
     await heartbeat("host_agent", { disks: [{ paths: ["root"], usedBytes: "89", totalBytes: "100" }] });
