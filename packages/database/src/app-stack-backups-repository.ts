@@ -245,7 +245,7 @@ export async function enqueueAppStackBackupTransactional(
       const [good] = await tx
         .select({ id: appStackBackupCopies.id })
         .from(appStackBackupCopies)
-        .where(and(eq(appStackBackupCopies.backupId, row.id), eq(appStackBackupCopies.status, "succeeded")))
+        .where(and(eq(appStackBackupCopies.backupId, row.id), isNull(appStackBackupCopies.archiveKeyVersion), eq(appStackBackupCopies.status, "succeeded")))
         .limit(1);
       const usable = (row.status === "succeeded" || row.status === "partial") && good !== undefined;
       if (!usable || !row.volumeKeys.some((key) => present.includes(key))) {
@@ -674,7 +674,7 @@ export async function enqueueAppStackDownloadTransactional(
             and(
               eq(appStackBackupCopies.backupId, backup.id),
               eq(appStackBackupCopies.targetId, input.targetId),
-              eq(appStackBackupCopies.status, "succeeded"),
+              isNull(appStackBackupCopies.archiveKeyVersion), eq(appStackBackupCopies.status, "succeeded"),
               isNotNull(appStackBackupCopies.snapshotId),
             ),
           )
@@ -782,7 +782,7 @@ export async function listAppStackDownloadableBackups(
   const good = and(
     isNull(backupTargets.organizationId),
     eq(appStackBackupCopies.backupId, appStackBackups.id),
-    eq(appStackBackupCopies.status, "succeeded"),
+    isNull(appStackBackupCopies.archiveKeyVersion), eq(appStackBackupCopies.status, "succeeded"),
     isNotNull(appStackBackupCopies.snapshotId),
   );
   const backups = await db
@@ -816,7 +816,7 @@ export async function listAppStackDownloadableBackups(
           appStackBackupCopies.backupId,
           backups.map((b) => b.id),
         ),
-        eq(appStackBackupCopies.status, "succeeded"),
+        isNull(appStackBackupCopies.archiveKeyVersion), eq(appStackBackupCopies.status, "succeeded"),
         isNotNull(appStackBackupCopies.snapshotId),
       ),
     )

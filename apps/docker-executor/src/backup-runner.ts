@@ -1,8 +1,8 @@
 import { encryptRecoveryKey } from "./recovery-kit.js";
 import type { DockerExecTarget } from "./docker-exec.js";
-import { challengeJob, ownerCopy } from "./owner-archive.js";
-import { cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
-import { randomBytes } from "node:crypto";
+import { challengeJob, forgetArchives, ownerCopy } from "./owner-archive.js";
+import { SEND_CLOUD_SNAPSHOT, cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rm, statfs, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -43,6 +43,9 @@ import {
   type BackupResticRepoKind,
   type GuardedLocalRepo,
   type ResolvedBackupRepository,
+  backupRepoSegments,
+  assertSafeBindPath,
+  buildResticBasePayload,
   buildAwsSharedCredentials,
   buildBackupDumpContainerPayload,
   buildBackupForgetContainerPayload,
@@ -224,12 +227,19 @@ type TestBackupRequest = Extract<BackupsIpcRequest, { action: "test" }>;
 type LocalInitRequest = Extract<BackupsIpcRequest, { action: "localInit" }>;
 type RestoreBackupRequest = Extract<BackupsIpcRequest, { action: "restore" }>;
 type ArchiveBackupRequest = Extract<BackupsIpcRequest, { action: "archive" }>;
+type CloudCapture = StartBackupRequest | AppStackBackupRequest | PanelStartRequest;
 type PanelStartRequest = Extract<BackupsIpcRequest, { action: "panelStart" }>;
 type SiteStateRequest = Extract<BackupsIpcRequest, { action: "siteState" }>;
 type AppStackBackupRequest = Extract<BackupsIpcRequest, { action: "stackStart" }>;
 type AppStackRestoreRequest = Extract<BackupsIpcRequest, { action: "stackRestore" }>;
 type AppStackForgetRequest = Extract<BackupsIpcRequest, { action: "stackForget" }>;
 type AppStackArchiveRequest = Extract<BackupsIpcRequest, { action: "stackArchive" }>;
+
+function cloudCaptureScope(req: CloudCapture): BackupResticRepoKind {
+  if (req.action === "panelStart") return { kind: "panel" };
+  const key = req.repoKeyScope ? { keyScope: req.repoKeyScope } : {};
+  return req.action === "stackStart" ? { kind: "stack", stackId: req.stackId, ...key } : { kind: "site", siteId: req.siteId, ...key };
+}
 
 /** The job lane of an application. A site id never holds a colon, so the lane of a site is never this one. */
 export const appStackBackupLane = (stackId: string): string => `stack:${stackId}`;
@@ -536,11 +546,11 @@ export class BackupRunner {
 
   private async ensureDir0700(dirPath: string): Promise<void> {
     await mkdir(dirPath, { recursive: true, mode: 0o700 });
-    await chmod(dirPath, 0o700);
     const st = await lstat(dirPath);
     if (st.isSymbolicLink() || !st.isDirectory()) {
       throw new ExecutorCodedError("Backup work directory must be a regular directory", "HOST_POLICY_DENIED");
     }
+    await chmod(dirPath, 0o700);
   }
 
   private async ensureBackupWorkDirs(): Promise<void> {
@@ -566,18 +576,134 @@ export class BackupRunner {
     target: BackupRepositoryTarget | LocalPanelRepoSource,
     backupKey: string,
     trackedSecretIds: string[],
+    staging = false,
+    probe = false,
   ): Promise<SecretMounts> {
     if (typeof backupKey !== "string" || backupKey.trim().length === 0) {
       throw new ExecutorCodedError("Backup key must not be empty", "VALIDATION_ERROR");
     }
     trackedSecretIds.push(secretInstanceId);
+    if (probe && "kind" in target && target.kind === "cloud") {
+      const nonce = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", Buffer.from(backupKey, "hex"), nonce);
+      const encrypted = Buffer.concat([nonce, cipher.update(randomBytes(768)), cipher.final(), cipher.getAuthTag()]);
+      return writeServiceSecrets(this.deps.secretsRootDir, secretInstanceId, {
+        ...cloudSecrets(target), CLOUD_PROBE_DATA: encrypted.toString("base64"),
+      });
+    }
     return writeServiceSecrets(this.deps.secretsRootDir, secretInstanceId, {
-      // The frozen S3 object is the only target without a `kind`.
       ...("kind" in target
-        ? target.kind === "cloud" ? cloudSecrets(target) : {}
+        ? target.kind === "cloud" && !staging ? cloudSecrets(target) : {}
         : { AWS_SHARED_CREDENTIALS: buildAwsSharedCredentials(target.accessKeyId, target.secretAccessKey) }),
       RESTIC_PASSWORD: backupKey,
     });
+  }
+
+  private cloudStagePath(req: CloudCapture): string {
+    if (!("kind" in req.target) || req.target.kind !== "cloud") {
+      throw new ExecutorCodedError("Expected a cloud destination", "VALIDATION_ERROR");
+    }
+    const source = req.transfer?.action === "send" ? req.transfer.sourceJobId : req.jobId;
+    const binding = [req.target.targetId, source, ...backupRepoSegments(cloudCaptureScope(req))];
+    return assertSafeBindPath(path.join(this.backupWorkDir, "transfers", createHash("sha256").update(binding.join("/")).digest("hex")), "transfer path");
+  }
+
+  /** Expire abandoned ciphertext after the retry window. Only executor-owned direct children qualify. */
+  private async sweepCloudStages(): Promise<void> {
+    const root = path.join(this.backupWorkDir, "transfers");
+    await this.ensureDir0700(root);
+    for (const name of await readdir(root)) {
+      if (!LISTED_SNAPSHOT_ID_PATTERN.test(name)) continue;
+      const dir = path.join(root, name);
+      if (this.activeSiteIds.has("send:" + dir)) continue;
+      const stat = await lstat(dir).catch(() => null);
+      if (!stat?.isDirectory() || stat.uid !== process.getuid?.() || stat.mtimeMs > this.nowMs() - 86_400_000) continue;
+      await rm(dir, { recursive: true, force: true }).catch(() => this.logRunnerError("cloud_cleanup_failed", {}));
+    }
+  }
+
+  private async prepareCloudStage(req: CloudCapture, extraBytes = 0): Promise<PreparedRepository> {
+    const dir = this.cloudStagePath(req);
+    await this.sweepCloudStages();
+    const disk = await (this.deps.statfs ?? statfs)(path.dirname(dir));
+    if (BigInt(disk.bavail) * BigInt(disk.bsize) < BigInt(BACKUP_DISK_FREE_FLOOR_BYTES + extraBytes)) {
+      return { ok: false, problem: "no_space" };
+    }
+    await mkdir(dir, { mode: 0o700 });
+    await chmod(dir, 0o2770);
+    const executorGid = String((await lstat(dir)).gid);
+    const repository = req.action === "stackStart" ? `/stage/stacks/${req.stackId}` : "/stage";
+    return { ok: true, repo: {
+      kind: "local", networkMode: "none", repository, env: [], resticOptions: [],
+      mounts: [{ Type: "bind", Source: dir, Target: repository, ReadOnly: false }], groupAdd: [executorGid],
+    } };
+  }
+
+  private async sendCloudStage(req: CloudCapture, lane: string, entry: JobRecord, keyOverride?: string): Promise<void> {
+    const refs: string[] = [];
+    const ids: string[] = [];
+    let snapshot: BackupJobStatus["snapshot"] = null;
+    let problem: BackupJobStatus["failure"] = "other";
+    const dir = this.cloudStagePath(req);
+    try {
+      if (req.transfer?.action !== "send") return;
+      const { sourceJobId, snapshotId } = req.transfer;
+      const stage = await lstat(dir);
+      if (!stage.isDirectory() || stage.uid !== process.getuid?.() || (stage.mode & 7) !== 0 || (await realpath(dir)) !== dir) return;
+      if (!(await lstat(path.join(dir, "locks"))).isDirectory()) return;
+      if ((await this.tryEnsureImage(RESTIC_IMAGE)) !== "ok") { problem = "tool_unavailable"; return; }
+      const key = await this.resolveJobBackupKey(keyOverride);
+      if (!key) { problem = "key_file_missing"; return; }
+      const prepared = await this.prepareRepository(req.target, cloudCaptureScope(req), "backup", 0);
+      if (!prepared.ok) { problem = prepared.problem; return; }
+      const { repo } = prepared;
+      await this.ensureNetworkFor(repo);
+      const secrets = await this.writeResticSecrets(`job_bk_send_${req.jobId}`, req.target, key, ids);
+      const job = {
+        containerName: `hp_bk_${req.jobId}_send`,
+        payload: buildResticBasePayload({
+          ...secrets, repo, user: this.deps.executorUser,
+          labels: { "io.hostingpanel.managed": "true", "io.hostingpanel.role": "site_job", "io.hostingpanel.job_id": req.jobId },
+          // Restic locks both repositories during copy.
+          binds: [`${dir}:/stage:ro`, `${dir}/locks:/stage/locks`],
+          extraEnv: [`HP_SOURCE=${sourceJobId}`, `HP_SNAP=${snapshotId}`],
+          entrypoint: ["/bin/sh", "-c", SEND_CLOUD_SNAPSHOT],
+        }),
+      };
+      const exclusive = req.action !== "panelStart" && req.ownerArchive;
+      const result = await this.runContainer(req.action === "panelStart" ? job : ownerCopy(job, req), refs, BACKUP_UPLOAD_TIMEOUT_MS, {
+        captureStderr: true, captureStdout: true, wholeStdoutUpTo: APP_STACK_SNAPSHOT_LISTING_MAX_BYTES,
+      });
+      if (result.kind !== "exited") { problem = "tool_unavailable"; return; }
+      problem = classifyResticExitCode(result.exitCode, result.stderr, "cloud");
+      if (problem) return;
+      const digest = exclusive ? result.stdout.slice(0, 64) : null;
+      const listing = exclusive ? result.stdout.slice(65) : result.stdout;
+      const found = parseTaggedSnapshotIds(listing, sourceJobId);
+      if (found?.length !== 1) { problem = "other"; return; }
+      // Restic records the source snapshot ID and summary even after an executor restart.
+      const [copy] = JSON.parse(listing);
+      if ((copy.original ?? copy.id) !== snapshotId) return;
+      snapshot = parseResticSummary(JSON.stringify({
+        ...copy.summary, message_type: "summary", snapshot_id: digest ?? found[0],
+        total_duration: (Date.parse(copy.summary.backup_end) - Date.parse(copy.summary.backup_start)) / 1000,
+      }));
+      if (!snapshot) return;
+      if (req.action === "panelStart") {
+        const keep = await this.tryRunContainer(buildPanelKeepContainerPayload({
+          ...secrets, repo, jobId: req.jobId, retentionDays: req.retentionDays,
+        }), refs, BACKUP_FORGET_TIMEOUT_MS);
+        if (keep.kind !== "exited" || keep.exitCode !== 0) this.logRunnerError("panel_keep_failed", { jobId: req.jobId });
+      }
+    } catch {
+      problem = "other";
+    } finally {
+      await this.cleanupContainersAndSecrets(refs, null, ids);
+      if (snapshot) await rm(dir, { recursive: true, force: true }).catch(() => this.logRunnerError("cloud_cleanup_failed", { jobId: req.jobId }));
+      this.activeSiteIds.delete(lane);
+      this.activeJobCount = Math.max(0, this.activeJobCount - 1);
+      this.settleEntry(entry, snapshot ? "succeeded" : "failed", snapshot ? null : problem ?? "other", snapshot);
+    }
   }
 
   /** Guard deps of the local targets; the executor ids come from `executorUser` (`uid:gid`). */
@@ -1045,6 +1171,8 @@ export class BackupRunner {
         req.target,
         backupKey,
         secretIds,
+        false,
+        cloudTest,
       );
 
       const spec = buildBackupRepoContainerPayload({
@@ -1213,7 +1341,7 @@ export class BackupRunner {
 
       // S3 is probed first as ever; a local target is guarded once the database sizes are known (below).
       let prepared: PreparedRepository | null = null;
-      if (!isLocalBackupTarget(req.target)) {
+      if (!isLocalBackupTarget(req.target) && !req.transfer) {
         prepared = await this.prepareRepository(req.target, scope, "backup", 0);
         if (!prepared.ok) {
           setOutcome("failed", prepared.problem, null);
@@ -1254,7 +1382,7 @@ export class BackupRunner {
           (sum, db) => sum + (Number.isFinite(db.sizeBytes) && db.sizeBytes > 0 ? Math.ceil(db.sizeBytes) : 0),
           0,
         );
-        prepared = await this.prepareRepository(req.target, scope, "backup", dumpBytes);
+        prepared = req.transfer ? await this.prepareCloudStage(req, dumpBytes) : await this.prepareRepository(req.target, scope, "backup", dumpBytes);
         if (!prepared.ok) {
           setOutcome("failed", prepared.problem, null);
           return;
@@ -1267,33 +1395,32 @@ export class BackupRunner {
         req.target,
         backupKey,
         secretIds,
+        !!req.transfer,
       );
 
-      if (!req.ownerArchive) {
-        const repoSpec = buildBackupRepoContainerPayload({
-          mode: "job",
-          jobId: req.jobId,
-          siteId: req.siteId,
-          init: true,
-          repo,
-          secretBinds,
-          secretFileEnv,
-        });
-        const repoOutcome = await this.runContainer(
-          repoSpec,
-          createdRefs,
-          BACKUP_REPO_STEP_TIMEOUT_MS,
-          { captureStderr: true },
-        );
-        if (repoOutcome.kind === "not_found") {
-          setOutcome("failed", "tool_unavailable", null);
-          return;
-        }
-        const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
-        if (repoProblem !== null) {
-          setOutcome("failed", repoProblem, null);
-          return;
-        }
+      const repoSpec = buildBackupRepoContainerPayload({
+        mode: "job",
+        jobId: req.jobId,
+        siteId: req.siteId,
+        init: true,
+        repo,
+        secretBinds,
+        secretFileEnv,
+      });
+      const repoOutcome = await this.runContainer(
+        repoSpec,
+        createdRefs,
+        BACKUP_REPO_STEP_TIMEOUT_MS,
+        { captureStderr: true },
+      );
+      if (repoOutcome.kind === "not_found") {
+        setOutcome("failed", "tool_unavailable", null);
+        return;
+      }
+      const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
+      if (repoProblem !== null) {
+        setOutcome("failed", repoProblem, null);
+        return;
       }
 
       if (databases.length > 0) {
@@ -1350,7 +1477,7 @@ export class BackupRunner {
         stagingVolumeName,
       });
       const uploadOutcome = await this.runContainer(
-        ownerCopy(uploadSpec, req),
+        uploadSpec,
         createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },
@@ -1463,6 +1590,12 @@ export class BackupRunner {
         secretBinds,
         secretFileEnv,
       });
+      if (req.ownerObjects) {
+        const removed = await this.runContainer(forgetArchives(repoSpec, req.ownerObjects, "zip"),
+          createdRefs, BACKUP_FORGET_TIMEOUT_MS);
+        if (removed.kind !== "not_found" && removed.exitCode === 0) setOutcome("succeeded", null);
+        return;
+      }
       const repoOutcome = await this.runContainer(
         repoSpec,
         createdRefs,
@@ -3110,6 +3243,16 @@ export class BackupRunner {
     return null;
   }
 
+  private async openStagedStack(req: AppStackBackupRequest, ctx: AppStackJobContext, override?: string) {
+    const key = await this.resolveJobBackupKey(override);
+    if (!key) return { ok: false, failure: "key_file_missing" } as const;
+    const stage = await this.prepareCloudStage(req);
+    if (!stage.ok) return { ok: false, failure: stage.problem } as const;
+    if ((await this.tryEnsureImage(RESTIC_IMAGE)) !== "ok") return { ok: false, failure: "tool_unavailable" } as const;
+    const secrets = await this.writeResticSecrets(`job_bk_${req.jobId}`, req.target, key, ctx.secretIds, true);
+    return { ok: true, repo: stage.repo, secrets } as const;
+  }
+
   /** One snapshot holding every asked volume of an application, each under `/data/<volumeKey>`. */
   private runAppStackBackupJob(
     req: AppStackBackupRequest,
@@ -3117,22 +3260,22 @@ export class BackupRunner {
     backupKeyOverride?: string,
   ): Promise<void> {
     return this.runAppStackJob(req.stackId, entry, async (ctx) => {
-      const opened = await this.openAppStackRepository(req, "backup", ctx, backupKeyOverride, req.repoKeyScope);
+      const opened = req.transfer
+        ? await this.openStagedStack(req, ctx, backupKeyOverride)
+        : await this.openAppStackRepository(req, "backup", ctx, backupKeyOverride, req.repoKeyScope);
       if (!opened.ok) return appStackJobFailed(opened.failure);
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
 
-      if (!req.ownerArchive) {
-        const repoOutcome = await this.runContainer(
-          buildAppStackRepoContainerPayload({ ...base, init: true }),
-          ctx.createdRefs,
-          BACKUP_REPO_STEP_TIMEOUT_MS,
-          { captureStderr: true },
-        );
-        if (repoOutcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
-        const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
-        if (repoProblem !== null) return appStackJobFailed(repoProblem);
-      }
+      const repoOutcome = await this.runContainer(
+        buildAppStackRepoContainerPayload({ ...base, init: true }),
+        ctx.createdRefs,
+        BACKUP_REPO_STEP_TIMEOUT_MS,
+        { captureStderr: true },
+      );
+      if (repoOutcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
+      const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
+      if (repoProblem !== null) return appStackJobFailed(repoProblem);
 
       if (req.livePlan) {
         for (const volume of req.livePlan.volumes) {
@@ -3142,7 +3285,7 @@ export class BackupRunner {
         }
       }
       const copy = await this.runContainer(
-        ownerCopy(buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }), req),
+        buildAppStackBackupCopyContainerPayload({ ...base, volumeKeys: req.volumeKeys, stages: ctx.stages }),
         ctx.createdRefs,
         BACKUP_UPLOAD_TIMEOUT_MS,
         { captureStdout: true, captureStderr: true },
@@ -3289,6 +3432,12 @@ export class BackupRunner {
       const { repo } = opened;
       const base = { jobId: req.jobId, stackId: req.stackId, repo, ...opened.secrets };
 
+      if (req.ownerObjects) {
+        const spec = buildAppStackRepoContainerPayload({ ...base, init: false });
+        const removed = await this.runContainer(forgetArchives(spec, req.ownerObjects, "tar"),
+          ctx.createdRefs, BACKUP_FORGET_TIMEOUT_MS);
+        return removed.kind !== "not_found" && removed.exitCode === 0 ? APP_STACK_JOB_DONE : appStackJobFailed("other");
+      }
       const repoOutcome = await this.runContainer(
         buildAppStackRepoContainerPayload({ ...base, init: false }),
         ctx.createdRefs,
@@ -3455,6 +3604,12 @@ export class BackupRunner {
     if (request.action === "stackRestore" && request.fallback?.backupKeyOverride !== undefined) {
       validateBackupKeyOverride(request.fallback.backupKeyOverride);
     }
+    if ("transfer" in request && request.transfer?.action === "send") {
+      const lane = "send:" + this.cloudStagePath(request);
+      return this.startBackgroundJob(lane, request.jobId, (entry) =>
+        this.sendCloudStage(request, lane, entry, backupKeyOverride),
+      ) as BackupsResultByAction[R["action"]];
+    }
     switch (request.action) {
       case "recoveryKit": {
         const backupKey = await this.readBackupKey();
@@ -3541,7 +3696,7 @@ export class BackupRunner {
               ? this.runAppStackBackupJob(request, entry, backupKeyOverride)
               : this.runAppStackRestoreJob(request, entry, backupKeyOverride),
           // A live copy can never stand in for the mandatory stopped safety copy.
-          request.action === "stackStart" && !request.livePlan ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
+          request.action === "stackStart" && !request.livePlan && !request.transfer && !request.ownerArchive ? { stackId: request.stackId, volumeKeys: [...request.volumeKeys] } : undefined,
         ) as BackupsResultByAction[R["action"]];
       }
       case "stackForget":
@@ -3728,7 +3883,7 @@ export class BackupRunner {
       if (backupKey === null) return fail("key_file_missing");
       const dump = await this.inspectPanelDump(req.dumpId ?? req.jobId);
       if (dump === null) return fail("panel_dump_missing");
-      const prepared = await this.prepareRepository(
+      const prepared = req.transfer ? await this.prepareCloudStage(req, Number(dump.identity.size)) : await this.prepareRepository(
         req.target,
         { kind: "panel" },
         "panelBackup",
@@ -3743,7 +3898,7 @@ export class BackupRunner {
         repo: panelRepo,
         // Local panel steps all run as the executor (primary gid = the repository group).
         executorUser: this.deps.executorUser,
-        ...(await this.writeResticSecrets(`job_bk_pn_${req.jobId}`, req.target, backupKey, secretIds)),
+        ...(await this.writeResticSecrets(`job_bk_pn_${req.jobId}`, req.target, backupKey, secretIds, !!req.transfer)),
       };
       const masterKeyId = `job_bk_mk_${req.jobId}`;
       secretIds.push(masterKeyId);
@@ -4010,6 +4165,7 @@ export class BackupRunner {
       this.logRunnerError("app_restore_note_prune_failed", {
         code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
       });
+    await this.sweepCloudStages().catch(pruneFailed);
     await sweepAppStackRestoreNotes(this.appRestoresDir, this.nowMs(), BACKUP_STATUS_TTL_MS, pruneFailed).catch(pruneFailed);
     const notes = await this.listRestoreNotesSafe({ logErrors: true });
     const now = this.nowMs();

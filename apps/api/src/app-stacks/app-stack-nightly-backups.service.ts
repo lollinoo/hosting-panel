@@ -1,3 +1,4 @@
+import { resolveCopy } from "../backups/owner-archives.js";
 import { resolveDispatchTarget } from "../backups/cloud-connections.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
 import { normalizeBackupProblem } from "../backups/site-backups-applier.js";
@@ -162,7 +163,8 @@ export class AppStackNightlyBackupsService {
       if (claim.poll) return executor.backups({ action: "status", jobId: claim.jobId });
       if (!row.enabled || row.archived || row.deleted || row.owner !== backup.organizationId ||
         (row.targetOwner && row.targetOwner !== backup.organizationId)) return null;
-      const target = CloudBackupTargetSchema.safeParse(await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId));
+      const dispatch = await resolveCopy(db, this.config.secretsMasterKey, copy.targetId, copy.id, backup.organizationId, true);
+      const target = CloudBackupTargetSchema.safeParse(dispatch?.target);
       if (!target.success) return null;
       const organizationId = backup.organizationId;
       const keyVersion = copy.backupKeyVersion;
@@ -170,7 +172,7 @@ export class AppStackNightlyBackupsService {
       const key = keyVersion !== null ? await this.keys!.resolveDecryptedTenantBackupKeyByVersion(organizationId, keyVersion) : null;
       return executor.backups({
         action: "stackStart", jobId: claim.jobId, stackId: backup.stackId, organizationId,
-        volumeKeys: backup.volumeKeys, target: target.data,
+        volumeKeys: backup.volumeKeys, target: target.data, ownerArchive: dispatch?.ownerArchive,
         ...(key && keyVersion !== null ? { backupKeyOverride: key.backupKey, repoKeyScope: { organizationId, keyVersion } } : {}),
         ...{ transfer: { action: "send" as const, sourceJobId: copy.jobId, snapshotId: claim.snapshotId } },
       });

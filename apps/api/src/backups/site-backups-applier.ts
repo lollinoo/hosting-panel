@@ -1,8 +1,8 @@
+import { archiveObject, resolveCopy } from "./owner-archives.js";
 import {
   beginBackupStage, hasBackupStage, finishBackupStage, stagedBackupReady, claimBackupTransfer,
   completeBackupTransfer, settlePanelBackupCopy, type PanelCopyRow,
 } from "@hosting-panel/database";
-import { resolveCopy } from "./owner-archives.js";
 import { resolveDispatchTarget } from "./cloud-connections.js";
 import { targetRetention } from "./target-schedule.js";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
@@ -587,7 +587,10 @@ export class SiteBackupsApplier {
         sent = true;
         result = await executor.backups({ action: "status", jobId });
       } else {
-        const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId);
+        const dispatch = "backupId" in copy && op.organizationId
+          ? await resolveCopy(db, this.config.secretsMasterKey, copy.targetId, copy.id, op.organizationId, false)
+          : { target: await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId), ownerArchive: undefined };
+        const target = dispatch?.target;
         if (!target || !("kind" in target) || target.kind !== "cloud") throw new Error();
         if ("backupId" in copy) {
           const [site] = await db.select({ id: sites.id, organizationId: sites.organizationId, siteType: sites.siteType, status: sites.status })
@@ -599,7 +602,7 @@ export class SiteBackupsApplier {
           const keys = await this.resolveTenantKeyForCopy(copy);
           sent = true;
           result = await executor.backups({
-            action: "start", target, transfer, jobId, siteType, serviceInstanceId, siteId: site.id, ...keys,
+            action: "start", target, ownerArchive: dispatch?.ownerArchive, transfer, jobId, siteType, serviceInstanceId, siteId: site.id, ...keys,
           });
         } else {
           const fallback = (await getPolicy(db, "panel")).retentionDays ?? DEFAULT_BACKUP_RETENTION_DAYS;
@@ -867,7 +870,7 @@ export class SiteBackupsApplier {
       let tenantKeyFields:
         | { readonly backupKeyOverride: string; readonly repoKeyScope: BackupRepoKeyScope }
         | undefined;
-      if (this.tenantBackupKeys && !dispatch.ownerArchive) {
+      if (this.tenantBackupKeys) {
         const keyRec = await this.tenantBackupKeys.ensureAndResolveLatestTenantBackupKey(job.organizationId);
         // CRITICAL CRASH-RECOVERY RULE: persist copy key metadata BEFORE dispatching to the executor
         // so crash recovery, restores, downloads, and retention always know which key encrypted this copy.
@@ -892,7 +895,7 @@ export class SiteBackupsApplier {
         siteId: job.siteId,
         serviceInstanceId: job.serviceInstanceId,
         siteType: job.siteType,
-        ...dispatch,
+        target: dispatch.target,
         ...(tenantKeyFields ?? {}),
       };
       const startRes =
@@ -1192,7 +1195,9 @@ export class SiteBackupsApplier {
       group.rows.push(row);
     }
 
-    const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId);
+    const exclusive = batch.some((row) => byCopyId.get(row.id)?.archiveKeyVersion);
+    const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId,
+      exclusive ? op.organizationId ?? undefined : undefined);
     if (!target) {
       throw new ControlPlaneError("VALIDATION_ERROR", "not_configured");
     }
@@ -1220,6 +1225,8 @@ export class SiteBackupsApplier {
           siteId: op.resourceId,
           target,
           snapshotIds: group.rows.map((row) => row.snapshotId),
+          ...(exclusive ? { ownerObjects: group.rows.map((row) =>
+            archiveObject(row.id, byCopyId.get(row.id)!.archiveKeyVersion!)) } : {}),
           ...(tenantKey ?? {}),
         });
         const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget, undefined, siteExecutor);

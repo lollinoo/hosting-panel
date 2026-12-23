@@ -295,7 +295,7 @@ export function appStackBackupDto(
   copies: readonly AppStackBackupCopyRow[],
   presentVolumeKeys: ReadonlySet<string>,
 ): AppStackBackupDto {
-  const good = (row.status === "succeeded" || row.status === "partial") && copies.some((copy) => copy.status === "succeeded");
+  const good = (row.status === "succeeded" || row.status === "partial") && copies.some((copy) => copy.status === "succeeded" && !copy.archiveKeyVersion);
   return {
     id: row.id,
     kind: row.kind,

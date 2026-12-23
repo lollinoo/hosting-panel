@@ -1265,6 +1265,7 @@ const AppStackRestoreSourceSchema = z
   })
   .strict();
 
+const ArchiveRemoval = z.array(z.string().regex(/^v[1-9][0-9]{0,9}-[a-f0-9]{64}$/)).min(1).max(100);
 const CloudTransferSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("stage") }).strict(),
   z.object({ action: z.literal("send"), sourceJobId: BackupCopyJobIdSchema, snapshotId: BackupSnapshotIdSchema }).strict(),
@@ -1319,6 +1320,7 @@ export const BackupsIpcRequestSchema = z
       .strict(),
     z
       .object({
+        ownerObjects: ArchiveRemoval.optional(),
         action: z.literal("forget"),
         jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
         siteId: BackupPathIdSchema,
@@ -1450,6 +1452,7 @@ export const BackupsIpcRequestSchema = z
       .strict(),
     z
       .object({
+        ownerObjects: ArchiveRemoval.optional(),
         action: z.literal("stackForget"),
         jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
         stackId: BackupStackIdSchema,
@@ -1471,13 +1474,16 @@ export const BackupsIpcRequestSchema = z
       }),
   ])
   .superRefine((req, ctx) => {
+    if ("ownerObjects" in req && req.ownerObjects && !CloudBackupTargetSchema.safeParse(req.target).success) {
+      ctx.addIssue({ code: "custom", path: ["ownerObjects"], message: "Cloud destination required" });
+    }
+    if ("ownerArchive" in req && req.ownerArchive && req.transfer?.action !== "send") {
+      ctx.addIssue({ code: "custom", path: ["ownerArchive"], message: "Cloud destination required" });
+    }
     if ("transfer" in req && req.transfer &&
         (!("kind" in req.target) || req.target.kind !== "cloud" ||
           (req.transfer.action === "send" && req.jobId === req.transfer.sourceJobId))) {
       ctx.addIssue({ code: "custom", path: ["transfer"], message: "Invalid cloud transfer" });
-    }
-    if ("ownerArchive" in req && req.ownerArchive && !CloudBackupTargetSchema.safeParse(req.target).success) {
-      ctx.addIssue({ code: "custom", path: ["ownerArchive"], message: "Cloud destination required" });
     }
     if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
       ctx.addIssue({

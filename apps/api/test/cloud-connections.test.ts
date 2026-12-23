@@ -134,5 +134,5 @@ it("binds exclusive backups to a verified owner, one session and one version per
   expect(await resolveCopy(client.db, key, targetId, "copy_age", "org_else", false)).toBeNull();
   await control.archives(req, begin);
   expect(await control.archives(req, finish)).toEqual({ data: { version: 2 } });
-  expect(await copy()).toBeNull();
+  expect(await copy()).toMatchObject({ ownerArchive: { version: 1, recipient } });
 });

@@ -201,7 +201,7 @@ function selectCopy(
       ? { targetId: null, targetKind: "s3" }
       : null;
   }
-  const succeeded = copies.filter((c) => c.status === "succeeded");
+  const succeeded = copies.filter((c) => c.status === "succeeded" && !c.archiveKeyVersion);
   const copy = requested === undefined ? succeeded[0] : succeeded.find((c) => c.targetId === requested);
   return copy ? { targetId: copy.targetId, targetKind: copy.targetKind } : null;
 }
@@ -367,7 +367,7 @@ export class SiteRestoreService {
       if (candidateCopies.length === 0) {
         return { copy: selectCopy(candidate, candidateCopies, requestedTargetId), localOnly: false };
       }
-      const succeeded = candidateCopies.filter((c) => c.status === "succeeded");
+      const succeeded = candidateCopies.filter((c) => c.status === "succeeded" && !c.archiveKeyVersion);
       if (requestedTargetId !== undefined) {
         const matched = succeeded.find((c) => c.targetId === requestedTargetId);
         if (!matched) {

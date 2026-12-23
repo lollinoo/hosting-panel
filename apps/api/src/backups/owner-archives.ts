@@ -9,7 +9,7 @@ export async function resolveCopy(db: DatabaseExecutor, key: Buffer, targetId: s
   const target = await resolveDispatchTarget(db, key, targetId, organizationId);
   if (!target) return null;
   if (!("kind" in target) || target.kind !== "cloud") return { target, ownerArchive: undefined };
-  const keys = await db.execute(sql`SELECT version, recipient FROM backup_archive_recipients
+  const keys = await db.execute(sql`SELECT version FROM backup_archive_recipients
     WHERE target_id=${targetId} ORDER BY version DESC LIMIT 1`);
   if (!keys.rows.length) return { target, ownerArchive: undefined };
   const current = keys.rows[0]!;
@@ -24,7 +24,14 @@ export async function resolveCopy(db: DatabaseExecutor, key: Buffer, targetId: s
         FROM site_backups b JOIN sites s ON b.site_id=s.id
         WHERE c.id=${copyId} AND c.backup_id=b.id AND b.kind IN ('manual','nightly') AND s.organization_id=${organizationId}
           AND c.target_id=${targetId} AND c.status='running' RETURNING c.archive_key_version`);
-  if (bound.rows[0]?.archive_key_version !== version) return null;
+  const pinned = bound.rows[0]?.archive_key_version;
+  if (!pinned) return null;
+  const verified = await db.execute(sql`SELECT recipient FROM backup_archive_recipients
+    WHERE target_id=${targetId} AND version=${pinned}`);
   const objectId = createHash("sha256").update(copyId).digest("hex");
-  return { target, ownerArchive: OwnerArchiveSchema.parse({ version, recipient: current.recipient, objectId }) };
+  return { target, ownerArchive: OwnerArchiveSchema.parse({ version: pinned, recipient: verified.rows[0]?.recipient, objectId }) };
+}
+
+export function archiveObject(copyId: string, version: number) {
+  return "v" + version + "-" + createHash("sha256").update(copyId).digest("hex");
 }

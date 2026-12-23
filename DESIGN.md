@@ -1566,9 +1566,6 @@ The 16 colours are the basic foreground colours of a terminal, `term-0` to `term
 ### Cloud backup controls
 
 The destination drawer and owner backup pages use a heading and a native disclosure for connecting an account. Show only provider-specific fields and keep credentials write-only. Private names appear only in owner controls. The default hosting policy marks mandatory copies with a switch and an explanation of the two-slot limit. Clearing all selections restores inheritance.
-### Backup schedules
-
-Each destination has a disclosure for frequency, local time, time zone and retention. Use NativeSelect for frequency and day, Input for time and retention, and inline status feedback. An empty retention field inherits the displayed default.
 
 ### Owner archives
 
@@ -1576,3 +1573,6 @@ In Cloud connections, each private destination has a disclosure for its age key 
 Explain the effect on automatic restore before verification. Show the public recipient field first,
 then a challenge download and a masked code field. Never ask for a private key. The server
 administrator sees the separate template permissions with the database access warning.
+### Backup schedules
+
+Each destination has a disclosure for frequency, local time, time zone and retention. Use NativeSelect for frequency and day, Input for time and retention, and inline status feedback. An empty retention field inherits the displayed default.
