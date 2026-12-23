@@ -10655,7 +10655,10 @@ paths:
 
   /v1/organizations/{orgId}/backup-targets:
     parameters:
-      - {name: orgId, in: path, required: true, schema: {type: string}}
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
     get:
       operationId: listPrivateBackupDestinations
       summary: List private destination names and connection states for the owner
@@ -10666,8 +10669,14 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
   /v1/organizations/{orgId}/backup-targets/{targetId}:
     parameters:
-      - {name: orgId, in: path, required: true, schema: {type: string}}
-      - {name: targetId, in: path, required: true, schema: {type: string}}
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: targetId
+        in: path
+        required: true
+        schema: {type: string}
     delete:
       operationId: disconnectPrivateBackupDestination
       summary: Erase credentials and stop sending copies without deleting remote files
@@ -10678,8 +10687,14 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
   /v1/organizations/{orgId}/app-stacks/{stackId}/backup-targets:
     parameters:
-      - {name: orgId, in: path, required: true, schema: {type: string}}
-      - {name: stackId, in: path, required: true, schema: {type: string}}
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: stackId
+        in: path
+        required: true
+        schema: {type: string}
     get:
       operationId: getOwnerApplicationDestinations
       summary: List eligible destinations and the current application policy
@@ -10707,6 +10722,110 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/backup-targets/{targetId}/schedule:
+    parameters:
+      - name: targetId
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: adminReadBackupSchedule
+      summary: Read frequency, retention, capacity and pending retries
+      responses:
+        "200":
+          description: Current destination schedule and inherited defaults
+    put:
+      operationId: adminUpdateBackupSchedule
+      summary: Set a local calendar and retention or inherit the defaults
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [calendar, retentionDays]
+              properties:
+                retentionDays: {type: [integer, "null"], minimum: 1, maximum: 365}
+                calendar:
+                  type: [object, "null"]
+                  properties:
+                    frequency: {type: string, enum: [daily, weekly, monthly]}
+                    timeZone: {type: string}
+                    time: {type: string}
+                    day: {type: integer, minimum: 1, maximum: 31}
+      responses:
+        "200":
+          description: Updated schedule
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      operationId: adminAdvanceBackupRetries
+      summary: Advance retries of confirmed temporary failures
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        "201":
+          description: Schedule with updated retry availability
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/organizations/{orgId}/backup-targets/{targetId}/schedule:
+    parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: targetId
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: ownerReadBackupSchedule
+      summary: Read frequency, retention, capacity and pending retries
+      responses:
+        "200":
+          description: Current destination schedule and inherited defaults
+    put:
+      operationId: ownerUpdateBackupSchedule
+      summary: Set a local calendar and retention or inherit the defaults
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [calendar, retentionDays]
+              properties:
+                retentionDays: {type: [integer, "null"], minimum: 1, maximum: 365}
+                calendar:
+                  type: [object, "null"]
+                  properties:
+                    frequency: {type: string, enum: [daily, weekly, monthly]}
+                    timeZone: {type: string}
+                    time: {type: string}
+                    day: {type: integer, minimum: 1, maximum: 31}
+      responses:
+        "200":
+          description: Updated schedule
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      operationId: ownerAdvanceBackupRetries
+      summary: Advance retries of confirmed temporary failures
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        "201":
+          description: Schedule with updated retry availability
+        "403":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/cloud-backups/archives:
