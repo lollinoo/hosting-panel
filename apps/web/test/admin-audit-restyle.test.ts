@@ -15,9 +15,10 @@ import { Pager } from "@/components/ui/pager";
 import { DialogContent } from "@/components/ui/dialog";
 import { LogView } from "@/components/ui/log-view";
 import { RowActionsItem, returnFocusToRowActions } from "@/components/ui/row-actions";
-import { callHooks, els, textOf } from "./hook-runtime";
+import { callHooks, els, mountWithHooks, textOf } from "./hook-runtime";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }), usePathname: () => "/x" }));
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, refresh: vi.fn() }), usePathname: () => "/x" }));
 
 const render = (el: ReactElement, locale: "en" | "it" = "en") =>
   renderToStaticMarkup(createElement(I18nProvider, { locale, messages: locale === "en" ? en : itMsgs, children: el }));
@@ -116,6 +117,23 @@ describe("the details of an event", () => {
 });
 
 describe("the filter row", () => {
+  it("clears every unapplied edit on the unfiltered page before Apply", () => {
+    const form = mountWithHooks(AuditFilters, { initial: {} }, en);
+    const controls = () => els(form.tree).filter((e) => e.props.onChange);
+    const drafts = ["org_a", "site.create", "true", "2026-02-01T10:00", "2026-02-02T18:00"];
+    controls().forEach((e, i) => (e.props.onChange as (event: unknown) => void)({ target: { value: drafts[i] } }));
+    form.render();
+    expect(controls().map((e) => e.props.value)).toEqual(drafts);
+    const clear = els(form.tree).find((e) => e.props.type === "button")!;
+    (clear.props.onClick as () => void)();
+    form.render();
+    expect(controls().map((e) => e.props.value)).toEqual(["", "", "", "", ""]);
+    const submit = els(form.tree).find((e) => e.type === "form")!.props.onSubmit as (event: unknown) => void;
+    submit({ preventDefault: vi.fn() });
+    expect(push.mock.calls).toEqual([["/admin/audit"], ["/admin/audit"]]);
+    form.unmount();
+  });
+
   const html = render(createElement(AuditFilters, { initial: {} }));
 
   it("has a label above every field and every control is 34 px", () => {

@@ -1058,6 +1058,18 @@ describe("backups of an application: the nightly switch (ADR-0038 K12)", () => {
     expect(markup).not.toMatch(/\{\w+\}/);
   });
 
+  it.each(locales)("%s: an eligible running application shows live backup guidance in the list, schedule and dialog", (_n, m) => {
+    const t = m.apps.backups;
+    const over = { backups: { ...list(), liveCopy: true as const }, schedule: schedule({ enabled: true }) };
+    const { markup } = run(over, m);
+    expect(markup).toContain(t.liveNote);
+    expect(markup).not.toContain(t.stopNote);
+    expect(markup).toContain(format(t.schedule.live, { kept: MANUAL_BACKUPS_KEPT }));
+    const dialog = run({ ...over, database: true }, m, { 0: true }).markup;
+    expect(count(dialog, t.liveNote)).toBe(2);
+    expect(dialog).not.toContain(t.createBodyDatabase);
+  });
+
   it.each(locales)("%s: on says it stops for the length of its backup and that nightly copies take no manual slot", (_n, m) => {
     const t = m.apps.backups.schedule;
     const { out, markup } = run({ schedule: schedule({ enabled: true }) }, m);

@@ -1,13 +1,16 @@
 import {
   APP_STACK_KEY_PATTERN,
+  appVolumeBackupProblem,
+  type ApprovedStackPlan,
   APP_STACK_RESTORE_JOB_ID_PATTERN,
   APP_TEMPLATE_LIMITS,
   BACKUP_COPY_JOB_ID_PATTERN,
   BACKUP_JOB_ID_PATTERN,
 } from "@hosting-panel/contracts";
-import { appStackVolumeName } from "./app-stacks/names.js";
+import { appStackContainerName, appStackVolumeName } from "./app-stacks/names.js";
 import {
   BACKUP_DISK_FREE_FLOOR_BYTES,
+  BACKUP_DUMP_SIZE_FACTOR,
   BACKUP_HOSTNAME,
   BACKUP_REPO_JOB_SCRIPT,
   BACKUP_REPO_LOCAL_JOB_SCRIPT,
@@ -17,6 +20,7 @@ import {
   assertAppStackRepoId,
   assertSafeBindPath,
   buildResticBasePayload,
+  buildBackupHostConfig,
   localizeResticScript,
 } from "./backup-jobs.js";
 import { RESTORE_EXIT_NO_SPACE } from "./restore-jobs.js";
@@ -188,10 +192,14 @@ export function buildAppStackRepoContainerPayload(input: JobIds & { readonly ini
 
 /** Copies every asked volume, mounted read-only, into one snapshot tagged with the job id. */
 export function buildAppStackBackupCopyContainerPayload(
-  input: JobIds & { readonly volumeKeys: readonly string[] },
+  input: JobIds & { readonly volumeKeys: readonly string[]; readonly stages?: ReadonlyMap<string, string> },
 ): WithCapabilities {
   const { jobId, stackId } = ids(input);
   const { binds, paths } = volumeBinds(stackId, input.volumeKeys, true);
+  input.volumeKeys.forEach((key, index) => {
+    const suffix = input.stages?.get(key);
+    if (suffix !== undefined) binds[index] = `${appDatabaseStageName(suffix)}:${appStackBackupDataPath(key)}:ro`;
+  });
   return {
     containerName: `hp_bk_${jobId}_up`,
     payload: withCapabilities(
@@ -389,5 +397,64 @@ export function buildAppStackArchiveContainerPayload(
         input.repo.kind === "local" ? localizeResticScript(APP_STACK_ARCHIVE_SCRIPT) : APP_STACK_ARCHIVE_SCRIPT,
       ],
     }),
+  };
+}
+
+/** Only the executor allocates these random, single-use staging volume names. */
+export function appDatabaseStageName(suffix: string): string {
+  if (!/^[a-f0-9]{32}$/.test(suffix)) throw new ExecutorCodedError("Invalid database staging id", "HOST_POLICY_DENIED");
+  return `hp_bk_maria_${suffix}`;
+}
+
+// Use only the image-generated credential. Ignore every other directive from the live data volume.
+const MARIA_BACKUP = [
+  "set -eu",
+  "umask 077",
+  "file=/var/lib/mysql/.my-healthcheck.cnf",
+  "test -f \"$file\" && test ! -L \"$file\" || exit 1",
+  "used=$(du -sk --apparent-size /var/lib/mysql)",
+  "used=${used%%[[:space:]]*}",
+  "free=$(df --output=avail -k /run/mysqld | tail -n 1)",
+  `test "$free" -ge "$((used * ${BACKUP_DUMP_SIZE_FACTOR} + ${BACKUP_DISK_FREE_FLOOR_BYTES / 1024}))" || exit 75`,
+  "chmod 0700 /run/mysqld",
+  "printf '[client]\\nuser=healthcheck\\n' >/tmp/client.cnf",
+  "grep -E '^password=[[:graph:]]{32}$' \"$file\" >>/tmp/client.cnf",
+  "mariadb-backup --defaults-file=/tmp/client.cnf --backup --protocol=tcp --host=127.0.0.1 --port=3306 --target-dir=/run/mysqld",
+  "cp --no-dereference \"$file\" /run/mysqld/.my-healthcheck.cnf",
+].join("\n");
+
+/** A local physical backup or its offline prepare pass. Neither gets repository access. */
+export function buildAppMariaBackupJob(
+  plan: ApprovedStackPlan,
+  jobId: string,
+  volumeKey: string,
+  suffix: string,
+  phase: "backup" | "prepare",
+): BackupContainerSpec {
+  const volume = plan.volumes.find((v) => v.key === volumeKey);
+  const component = plan.components.find((c) => c.volumes.some((m) => m.volumeKey === volumeKey));
+  if (volume?.backup !== "mariadb" || !component || appVolumeBackupProblem(volume, plan.components)) {
+    throw new ExecutorCodedError("Invalid database backup plan", "HOST_POLICY_DENIED");
+  }
+  const stage = appDatabaseStageName(suffix);
+  const source = appStackVolumeName(plan.stackId, volumeKey);
+  const backup = phase === "backup";
+  const config = buildBackupHostConfig("none", backup
+    ? [`${source}:/var/lib/mysql:ro`, `${stage}:/run/mysqld`]
+    : [`${stage}:/var/lib/mysql`]);
+  return {
+    containerName: `hp_bk_${assertCopyJobId(jobId)}_${volumeKey}_${phase}`,
+    payload: {
+      Image: component.image,
+      Entrypoint: backup
+        ? ["/bin/bash", "-ec", MARIA_BACKUP]
+        : ["/usr/bin/mariadb-backup", "--no-defaults", "--prepare", "--target-dir=/var/lib/mysql"],
+      User: "999:999",
+      Env: [],
+      Labels: buildAppStackJobLabels(plan.stackId, jobId),
+      HostConfig: backup
+        ? { ...config, NetworkMode: `container:${appStackContainerName(plan.stackId, component.key)}` }
+        : config,
+    },
   };
 }

@@ -73,6 +73,7 @@ const PASS_CODES = new Set<ErrorCode>([
   "RESOURCE_LOCKED",
   "NOT_SUPPORTED",
   "NODE_TUNNEL_OFFLINE",
+  "INTERNAL_ERROR",
 ]);
 
 const SAFE_ERROR_MESSAGES: Partial<Readonly<Record<ErrorCode, string>>> = {
@@ -83,6 +84,7 @@ const SAFE_ERROR_MESSAGES: Partial<Readonly<Record<ErrorCode, string>>> = {
   RESOURCE_LOCKED: "Another change is in progress.",
   NOT_SUPPORTED: "Not available on this server.",
   NODE_TUNNEL_OFFLINE: "The server hosting this site is temporarily unavailable. Try again in a moment.",
+  INTERNAL_ERROR: "The database tools on this server are not working. Contact your hosting provider.",
 };
 
 /** Generates a 24-character [A-Za-z0-9] password (~143 bits of entropy). */

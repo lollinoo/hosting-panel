@@ -36,6 +36,8 @@ export interface DnsProviderHttpOptions {
 
 export interface DnsProviderAdapter {
   readonly provider: "cloudflare" | "hetzner" | "ovh";
+  /** Return cleanup for exactly the TXT record created for this authorization. */
+  presentAcmeTxt(hostname: string, value: string): Promise<() => Promise<void>>;
   syncARecords(
     hostname: string,
     desiredIps: readonly string[],

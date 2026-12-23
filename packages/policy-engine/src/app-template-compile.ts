@@ -8,6 +8,7 @@
 import {
   APP_FOREIGN_ID_PATTERN,
   APP_IMAGE_ALLOWLIST,
+  APP_MARIADB_BACKUP_GRANTS,
   APP_STACK_ID_PATTERN,
   APP_STACK_PLAN_MAX_BYTES,
   APP_STACK_PLAN_SCHEMA_VERSION,
@@ -277,6 +278,9 @@ function compileBody(
       if (holdsAddress) platformEnvironment.push({ componentKey: key, envName: entry.name });
     }
 
+    if (spec.volumes.some((v) => v.backup === "mariadb" && service.volumes.some((mount) => mount.volumeKey === v.key))) {
+      environment.push({ ...APP_MARIADB_BACKUP_GRANTS });
+    }
     components.push({
       key,
       image: `${service.image.name}@${service.image.digest}`,

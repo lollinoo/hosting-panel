@@ -140,9 +140,11 @@ export class NotificationSenderService {
    * applications when every event of the message is about one, and to the sites otherwise.
    */
   async #link(orgId: string | null, events: readonly NotificationEvent[]): Promise<string | null> {
-    const base = await this.mailRelay.panelUrl(orgId);
-    if (!base) return null;
+    const address = await this.mailRelay.panelAddress(orgId);
+    if (!address) return null;
+    if (!orgId) return `${address.url}/admin/health`;
+    if (!address.dedicated) return `${address.url}/notifications/${encodeURIComponent(orgId)}`;
     const aboutApplications = events.length > 0 && events.every((event) => event.kind.startsWith("app_"));
-    return `${base}${!orgId ? "/admin/health" : aboutApplications ? "/apps" : "/sites"}`;
+    return `${address.url}${aboutApplications ? "/apps" : "/sites"}`;
   }
 }

@@ -232,6 +232,7 @@ export const AppStackBackupDtoSchema = z.object({
 export type AppStackBackupDto = z.infer<typeof AppStackBackupDtoSchema>;
 
 export const AppStackBackupsDtoSchema = z.object({
+  liveCopy: z.literal(true).optional(),
   backups: z.array(AppStackBackupDtoSchema), // newest first
   unavailableReason: z.enum(APP_STACK_BACKUP_UNAVAILABLE_REASONS).nullable(),
   /**

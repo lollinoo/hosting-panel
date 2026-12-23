@@ -16,6 +16,7 @@ import {
   backupPolicyTargets,
   backupSettings,
   backupTargets,
+  operations,
   panelBackupCopies,
   siteBackupCopies,
   siteBackups,
@@ -955,7 +956,20 @@ export async function listTargetsWithCopiesForSite(db: DatabaseExecutor, siteId:
 }
 
 export async function deleteSiteBackupCopies(db: DatabaseExecutor, copyIds: string[]): Promise<void> {
-  if (copyIds.length > 0) await db.delete(siteBackupCopies).where(inArray(siteBackupCopies.id, copyIds));
+  if (copyIds.length === 0) return;
+  const removed = await db.delete(siteBackupCopies).where(inArray(siteBackupCopies.id, copyIds))
+    .returning({ backupId: siteBackupCopies.backupId });
+  if (removed.length === 0) return;
+
+  // Copy priorities are unique and limited to 1 and 2, so at most one copy can remain after a deletion.
+  await db.execute(sql`UPDATE site_backups
+    SET status = CASE WHEN c.status = 'succeeded' THEN 'succeeded' ELSE 'failed' END,
+        snapshot_id = CASE WHEN c.status = 'succeeded' THEN c.snapshot_id END,
+        size_bytes = CASE WHEN c.status = 'succeeded' THEN c.size_bytes END,
+        problem = CASE WHEN c.status <> 'succeeded' AND c.required THEN c.problem END
+    FROM site_backup_copies c
+    WHERE site_backups.id = c.backup_id AND site_backups.status IN ('succeeded','partial')
+      AND ${inArray(siteBackups.id, removed.map((r) => r.backupId))}`);
 }
 
 /** Deletes the given logical backups that have no copy left. */
@@ -1043,8 +1057,9 @@ export async function latestPanelBackupOutcome(
   db: DatabaseExecutor,
 ): Promise<{ at: Date; status: "succeeded" | "partial" | "failed"; problem: BackupProblem | null } | null> {
   const [newest] = await db
-    .select({ operationId: panelBackupCopies.operationId })
+    .select({ operationId: panelBackupCopies.operationId, status: operations.status, startedAt: operations.startedAt })
     .from(panelBackupCopies)
+    .innerJoin(operations, eq(operations.id, panelBackupCopies.operationId))
     .where(
       sql`NOT EXISTS (SELECT 1 FROM panel_backup_copies r WHERE r.operation_id = ${panelBackupCopies.operationId} AND r.status = 'running')`,
     )
@@ -1052,6 +1067,10 @@ export async function latestPanelBackupOutcome(
     .limit(1);
   if (!newest) return null;
   const copies = await listPanelBackupCopies(db, newest.operationId);
+  // A restored dump predates the uploads. Recovery confirms the operation but cannot identify its successful destination.
+  if (newest.status === "succeeded" && copies.length > 0 && copies.every((c) => c.status === "unknown" && !c.problem)) {
+    return { at: newest.startedAt ?? copies[0]!.startedAt, status: "succeeded", problem: null };
+  }
   const status = aggregateCopyStatuses(copies);
   if (status === "running") return null;
   const at = copies.reduce<Date | null>(

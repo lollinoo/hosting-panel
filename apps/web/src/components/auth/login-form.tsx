@@ -10,7 +10,7 @@ import { errorMessage } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { LanguageSwitch } from "@/components/shared/language-switch";
 
-export function LoginForm() {
+export function LoginForm({ resume = false }: { resume?: boolean }) {
   const m = useMessages();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -36,7 +36,8 @@ export function LoginForm() {
         setNeedsTotp(true);
       } else {
         // Hard navigation: the root layout (and its locale) must re-render for the signed-in user.
-        window.location.assign("/");
+        if (resume) window.location.reload();
+        else window.location.assign("/");
       }
     } catch {
       setError(m.errors.generic);

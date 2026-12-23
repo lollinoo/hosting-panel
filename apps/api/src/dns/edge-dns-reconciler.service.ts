@@ -19,7 +19,7 @@ import {
   runWithLeaderIfEnabled,
 } from "../runtime/control-plane-leader.service.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
-import { EdgeDnsFailoverService } from "./edge-dns-failover.service.js";
+import { DNS_SYNC_SKIPPED_ALL_DOWN, EdgeDnsFailoverService } from "./edge-dns-failover.service.js";
 
 export const DEFAULT_EDGE_DNS_RECONCILE_INTERVAL_MS = 20_000;
 export const DEFAULT_EDGE_DNS_MIN_SYNC_INTERVAL_MS = 10_000;
@@ -282,6 +282,7 @@ export class EdgeDnsReconcilerService implements OnModuleDestroy {
 
   async #reconcileClusterUnlocked(clusterId: string): Promise<EdgeDnsReconcileSummary> {
     const evaluatedRecords = await this.edgeDnsFailover.evaluateClusterRecords(clusterId);
+    const { providerUpdatedAt } = await this.edgeDnsFailover.getAdapterStatus();
     const minSyncIntervalMs =
       this.options?.minSyncIntervalMs ?? DEFAULT_EDGE_DNS_MIN_SYNC_INTERVAL_MS;
     const totals = {
@@ -303,7 +304,7 @@ export class EdgeDnsReconcilerService implements OnModuleDestroy {
       const plannedIps = sortedUnique(plan.activeIps);
 
       // Preserve live DNS A records when all target edges appear down so a control-plane blip cannot blackhole traffic.
-      if (plannedIps.length === 0 && previousIps.length > 0) {
+      const skipAllDown = () => {
         totals.skippedAllDown += 1;
         const latestForRecord = this.#recentEvents.find((evt) => evt.recordId === record.id);
         if (latestForRecord?.outcome !== "skipped-all-down") {
@@ -320,14 +321,19 @@ export class EdgeDnsReconcilerService implements OnModuleDestroy {
             `Skipping Edge DNS sync for '${record.hostname}' (${record.id}): all target edges appear down; preserving existing A records.`,
           );
         }
+      };
+      if (plannedIps.length === 0 && previousIps.length > 0) {
+        skipAllDown();
         continue;
       }
 
       const ipsChanged = !arraysEqual(previousIps, plannedIps);
       const needsSync =
         ipsChanged ||
-        (record.lastSyncedAt === null && plannedIps.length > 0) ||
-        (record.lastError !== null && plannedIps.length > 0);
+        (plannedIps.length > 0 &&
+          (record.lastSyncedAt === null ||
+            record.lastError !== null ||
+            (providerUpdatedAt !== undefined && record.lastSyncedAt < providerUpdatedAt)));
       if (!needsSync) {
         totals.skippedUnchanged += 1;
         continue;
@@ -360,7 +366,10 @@ export class EdgeDnsReconcilerService implements OnModuleDestroy {
         continue;
       }
 
-      if (updated.lastError) {
+      if (updated.lastError === DNS_SYNC_SKIPPED_ALL_DOWN) {
+        this.#lastRecordSyncAt.delete(record.id);
+        skipAllDown();
+      } else if (updated.lastError) {
         totals.errors += 1;
         this.#lastAutoSyncError = updated.lastError;
         this.#recordEvent({

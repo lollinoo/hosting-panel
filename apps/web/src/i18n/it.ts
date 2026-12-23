@@ -1,4 +1,8 @@
-import type { BackupProblem } from "@hosting-panel/contracts";
+import { TLS_PEM_MAX_BYTES, type BackupProblem } from "@hosting-panel/contracts";
+import { EDITOR_MAX_BYTES, formatSize } from "@/lib/file-size";
+
+const certificateLimit = formatSize(TLS_PEM_MAX_BYTES, "it");
+const editorLimit = formatSize(EDITOR_MAX_BYTES, "it");
 
 /**
  * What the YAML reader says when a template cannot be read, one sentence per code. The site and the application template
@@ -470,7 +474,7 @@ export const it = {
         },
         pemReason: {
           required: "Questo campo è obbligatorio. Incolla qui il testo oppure scegli un file.",
-          too_large: "Il testo è troppo grande. Incolla solo il certificato, la catena e la chiave privata, in tutto meno di 512 KB.",
+          too_large: `Il testo è troppo grande. Incolla solo il certificato, la catena e la chiave privata, in tutto al massimo ${certificateLimit}.`,
           nul_byte: "Questo testo contiene caratteri illeggibili. Copialo di nuovo dal file che hai ricevuto, come testo semplice.",
           not_pem: "Non sembra un testo PEM. Deve iniziare con una riga come -----BEGIN CERTIFICATE-----.",
           wrong_block_type: "Questo campo contiene il tipo sbagliato di elemento. Metti certificato, catena e chiave privata ciascuno nel proprio campo.",
@@ -526,7 +530,7 @@ export const it = {
           keyHint: "La chiave privata creata insieme al certificato, senza frase segreta.",
           keyNote: "La chiave viene inviata una sola volta e non viene mai mostrata di nuovo. Non resta salvata in questo browser.",
           chooseFile: "Scegli un file",
-          fileTooLarge: "Questo file supera i 512 KB. Scegli il file giusto.",
+          fileTooLarge: `Questo file supera i ${certificateLimit}. Scegli il file giusto.`,
           fileUnreadable: "Non è stato possibile leggere il file. Incolla invece il suo testo.",
           submit: "Controlla il certificato",
           submitting: "Controllo in corso…",
@@ -748,9 +752,9 @@ export const it = {
         saveAnyway: "Salva comunque",
         reload: "Ricarica il file",
         tooBig:
-          "Questo file è troppo grande per modificarlo qui (oltre 512 KB). Scaricalo, modificalo sul tuo computer e caricalo di nuovo.",
+          `Questo file è troppo grande per modificarlo qui (oltre ${editorLimit}). Scaricalo, modificalo sul tuo computer e caricalo di nuovo.`,
         tooBigNow:
-          "Il testo ora supera 512 KB e non si può salvare qui. Accorcialo oppure modifica il file sul tuo computer.",
+          `Il testo ora supera ${editorLimit} e non si può salvare qui. Accorcialo oppure modifica il file sul tuo computer.`,
         notText: "Questo file non è testo semplice, quindi non si può modificare qui. Puoi invece scaricarlo.",
       },
       errors: {
@@ -986,6 +990,8 @@ export const it = {
         RESOURCE_LOCKED: "Un'altra modifica è ancora in corso. Attendi un minuto e riprova.",
         DOCKER_ENGINE_UNAVAILABLE:
           "Non è stato possibile aggiornare i database. Attendi un minuto e riprova.",
+        INTERNAL_ERROR:
+          "Gli strumenti per i database su questo server non funzionano. Contatta il tuo fornitore di hosting.",
         OPERATION_AMBIGUOUS:
           "Non abbiamo potuto confermare la modifica. L'elenco è stato aggiornato: controllalo prima di riprovare.",
         NOT_SUPPORTED:
@@ -4880,7 +4886,7 @@ export const it = {
           "Un parametro segreto non si può scrivere come variabile qui: solo un valore d'ambiente (formato v2) può contenerlo; altrimenti passalo come file con una voce «secret».",
         VOLUME_NAME_INVALID: "Il nome di un volume usa lettere minuscole, cifre e «-», senza «_».",
         VOLUME_TOO_MANY: "Ci sono troppi volumi: al massimo {volumes}.",
-        VOLUME_OPTIONS_REFUSED: "Le opzioni di un volume (driver, driver_opts, external, name, labels, …) non sono ammesse: dichiara il volume senza opzioni.",
+        VOLUME_OPTIONS_REFUSED: "Dichiara un volume vuoto oppure usa x-hp-backup con un metodo compatibile con l'immagine e la cartella del componente.",
         VOLUME_UNUSED: "Nessun componente monta questo volume: toglilo.",
         VOLUME_MOUNTS_TOO_MANY: "Un componente può montare al massimo {mountsPerService} volumi.",
         VOLUME_SYNTAX:
@@ -5381,7 +5387,7 @@ x-hp-ingress:
     CERTIFICATE_IN_USE: "Questo certificato è ancora usato da un dominio. Passa prima quel dominio a un altro certificato o a quello automatico, poi riprova.",
     CERTIFICATE_APPLY_FAILED: "Non è stato ancora possibile usare il certificato: quello precedente continua a funzionare. Riprova tra qualche minuto e, se succede ancora, contatta l'assistenza.",
     CERTIFICATE_SNI_MISMATCH: "I visitatori non riceverebbero il certificato atteso per questo nome di dominio, quindi non è stato cambiato nulla. Controlla i certificati degli altri domini e, se non è chiaro, chiedi al tuo amministratore.",
-    CERTIFICATE_UPLOAD_TOO_LARGE: "Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, meno di 512 KB in tutto.",
+    CERTIFICATE_UPLOAD_TOO_LARGE: `Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, al massimo ${certificateLimit} in tutto.`,
     CERTIFICATE_FORMAT_UNSUPPORTED: "Formato non supportato. Usa testo PEM con una chiave privata RSA o EC non protetta; altri formati non sono accettati.",
     BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup, contiene ancora dei backup o è stata scelta per un'applicazione, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino. Un'applicazione che l'ha scelta resta senza backup finché un amministratore non sceglie di nuovo.",
     NODE_ENROLLMENT_INVALID: "Questo token di arruolamento non è valido oppure è già stato usato.",
@@ -5669,6 +5675,7 @@ x-hp-ingress:
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Puoi crearne uno da qui in qualsiasi momento.",
       linkedDatabases:
         "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
+      liveNote: "L'applicazione resta attiva durante il backup. Il ripristino richiede ancora un'interruzione.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
       // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
       stopNoteDatabase:
@@ -5699,6 +5706,7 @@ x-hp-ingress:
         label: "Salva questa applicazione ogni notte",
         off: "Spento: l'applicazione viene salvata solo quando crei un backup a mano.",
         on: "Acceso: ogni notte, finiti i backup del server, l'applicazione viene fermata per la durata del suo backup e riparte da sola; se è ferma, resta ferma. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
+        live: "L'applicazione resta attiva durante i backup notturni. Queste copie seguono il periodo di conservazione del server. Puoi comunque conservare {kept} backup manuali.",
         onDatabase:
           "Acceso: ogni notte, finiti i backup del server, il database viene fermato per la durata del suo backup e riparte da solo, e nel frattempo le applicazioni collegate non riescono a raggiungerlo; se è fermo, resta fermo. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
         notAllowed: "Il tuo account non può cambiarlo: serve il diritto di controllare questa applicazione.",

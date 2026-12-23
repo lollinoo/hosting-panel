@@ -712,6 +712,30 @@ describe("enriched branding previews", () => {
     expect(props.email).toEqual(DEFAULT_ADMIN_BRANDING.email);
   });
 
+  it.each(locales)("previews all sign-in copy in %s even with identity-only access", (code, preview) => {
+    const outer = code === "en" ? itMsgs : en;
+    const branding = {
+      ...DEFAULT_BRANDING,
+      links: { ...DEFAULT_BRANDING.links, supportUrl: "https://help.example.com" },
+      loginTagline: { it: "Sito italiano", en: "English site" },
+    };
+    const owner: OwnerBrandingEditorDto = {
+      revision: 1, delegation: { identity: true, access: false }, overrides: [], ownerFields: [],
+      branding, global: DEFAULT_BRANDING,
+    };
+    const f = mount(BrandingForm, { csrfToken: "csrf", orgId: "org_1", editor: owner, initial: branding }, outer);
+    const language = code === "it" ? outer.admin.branding.localeIt : outer.admin.branding.localeEn;
+    const control = els(f.render()).find((e) => e.type === Button && textOf(e) === language)!;
+    (control.props.onClick as () => void)();
+    const h = markup(outer, f.render());
+    expect(h).toContain(outer.admin.branding.tabs.identity);
+    expect(h).not.toContain(outer.admin.branding.tabs.login);
+    expect(h).toContain(branding.loginTagline[code]);
+    expect(h).toContain(preview.admin.branding.loginPreviewCardTitle);
+    expect(h).toContain(preview.admin.branding.loginPreviewButton);
+    expect(h).toContain(preview.shell.brandingLinks.support);
+  });
+
   it("renders BrandingLoginPreview with tagline and institutional links without interactive controls", () => {
     const h = markup(
       en,
@@ -811,11 +835,24 @@ describe("customer branding", () => {
     expect(customerEditor.mock.calls).toEqual([["v1/admin/branding/customers"]]);
   });
 
+  it("keeps the editor heading and reports a failed account or editor read until recovery", async () => {
+    ownerEditor.mockResolvedValue({ ok: false, outcome: "error", status: 503 });
+    for (const loadError of [true, false]) {
+      ownerContext.mockResolvedValue({ session: ADMIN, loadError, owner: !loadError, orgId: loadError ? null : orgId });
+      const h = markup(en, await AccountBrandingPage());
+      expect(h).toContain(en.admin.branding.title);
+      expect(h).toContain(en.shell.loadErrorTitle);
+      expect(h).not.toContain("<form");
+    }
+    ownerEditor.mockResolvedValue({ ok: true, data: owner });
+    expect(markup(en, await AccountBrandingPage())).toContain("<form");
+  });
+
   it("exposes only the delegated sections to the active owner and refuses a missing grant", async () => {
     ownerContext.mockResolvedValue({ session: ADMIN, orgId, orgName: "Alfa", owner: true });
     const t = en.admin.branding;
     for (const identity of [true, false]) {
-      ownerEditor.mockResolvedValue({ ...owner, delegation: { identity, access: !identity } });
+      ownerEditor.mockResolvedValue({ ok: true, data: { ...owner, delegation: { identity, access: !identity } } });
       const h = markup(en, await AccountBrandingPage());
       expect(ownerEditor).toHaveBeenCalledWith(orgId);
       expect(h).toContain(identity ? t.tabs.identity : t.tabs.login);
@@ -824,7 +861,11 @@ describe("customer branding", () => {
       expect(h).toContain(t.previewTitle);
       for (const text of [t.tabs.email, t.permissions, t.approve, t.testEmailSend]) expect(h).not.toContain(text);
     }
-    ownerEditor.mockResolvedValue(null);
+    for (const status of [403, 404]) {
+      ownerEditor.mockResolvedValue({ ok: false, outcome: status === 404 ? "notFound" : "error", status });
+      await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
+    }
+    ownerEditor.mockResolvedValue({ ok: true, data: { ...owner, delegation: { identity: false, access: false } } });
     await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
     ownerContext.mockResolvedValue({ session: ADMIN, orgId, owner: false });
     await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");

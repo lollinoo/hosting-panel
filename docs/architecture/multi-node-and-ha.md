@@ -61,6 +61,8 @@ This design works seamlessly across `public-direct`, `nat-outbound`, and `nat-po
 Multi-node HTTPS works without sharing ACME state files across disks:
 
 - **Centralized ACME Broker:** The **Control Plane** (`hp-api`) manages Let's Encrypt accounts and certificate issuance centrally (HTTP-01 challenges arriving at any **Edge Node** are forwarded privately to the **Control Plane** over WireGuard).
+- **Certificate renewal** runs at startup and hourly on a serving Linux control plane. The leader renews active ACME certificates with automatic renewal enabled during the last third of their lifetime, up to 30 days before expiry. Each renewal uses the original challenge method and keeps the existing certificate ID. A failed authorization leaves the active version in service.
+- **DNS-01** uses the configured Cloudflare, Hetzner DNS or OVH adapter. Wildcards require DNS-01. The broker adds a separate TXT record, waits for the configured resolvers to see the proof, and removes only its own record. Check for `acme_txt_cleanup_failed` after a provider outage. Existing HTTP-01 certificates keep their original method.
 - **Per-Edge TLS Distribution:** Issued certificates are pushed to every healthy **Edge Node**'s read-only Traefik dynamic store via the signed control channel.
 - **Edge Route Reconciler:** Continuously syncs **Workload** upstream WireGuard targets onto **Edge Node** Traefik configs so traffic routes only to healthy **Replica**s.
 - **Live DNS Failover:** A leader-elected reconciler monitors **Edge Node** health and updates public `A` / `AAAA` DNS records automatically via built-in HTTPS adapters restricted strictly to closed provider origins:
@@ -88,6 +90,8 @@ Every HA **Workload** and **Managed Service** carries a monotonically increasing
 
 ### Control Plane High Availability
 Setting `HP_CONTROL_PLANE_HA=true` enables PostgreSQL lease-based leader election across multiple stateless `hp-api` / `hp-web` instances so periodic loops (Outbox processing, Edge route reconciliation, DNS failover, warm-failover sync, ACME renewals, notifications) run on exactly one active leader at a time.
+
+A running job renews its lease every third of the lease duration. Renewal requires the original holder, fencing token and an unexpired lease. PostgreSQL supplies the lease clock. Both standalone queries and explicit transactions verify the holder, token and expiry under a shared row lock before commit. A failed check rolls back the transaction and cancels the run. Shutdown also cancels active runs. External calls already in flight can still finish. Their targets must enforce workload fencing epochs or idempotency before applying changes.
 
 ### Site Move & Host Drain
 Operators can **drain** a **Node** (blocking new placements while keeping existing workloads serving) and **move** WordPress sites cleanly to another healthy **Node** in the **Cluster** before maintenance or decommissioning.

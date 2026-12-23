@@ -215,7 +215,7 @@ export class DriftReconcilerService {
       }
     }
 
-    const panelHost = allHosts.find((h) => h.transportMode === "local-uds") ?? allHosts[0];
+    const panelHost = allHosts.find((h) => h.transportMode === "local-uds");
     if (panelHost && !this.#stopped) {
       const panelExecutor = this.nodeRouter
         ? await this.nodeRouter.getExecutorForHost(panelHost.id).catch(() => null)

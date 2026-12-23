@@ -47,6 +47,15 @@ export function AuditFilters({ initial }: { initial: Filters }) {
     setTo(isoToLocalInput(initial.to));
   }, [initial.from, initial.to]);
 
+  const clear = () => {
+    setOrg("");
+    setAction("");
+    setImpersonation("");
+    setFrom("");
+    setTo("");
+    router.push("/admin/audit");
+  };
+
   const apply = (e: React.FormEvent) => {
     e.preventDefault();
     router.push(auditHref({ organizationId: org.trim(), action: action.trim(), from: toIso(from), to: toIso(to), impersonation }, []));
@@ -73,7 +82,7 @@ export function AuditFilters({ initial }: { initial: Filters }) {
         <Input id="audit-to" type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
       </Field>
       <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
-        <Button type="button" variant="outline" onClick={() => router.push("/admin/audit")}>
+        <Button type="button" variant="outline" onClick={clear}>
           <Clear aria-hidden />
           {t.clear}
         </Button>

@@ -43,6 +43,10 @@ STUB_USER="$u" exec "$c" "$@"`,
 D="$HP_PANEL_DUMP_DIR"
 if [[ "$*" == *--local-repo* ]]; then umask 007; else umask 077; fi
 printf 'PGDMP-stub' > "$D/restore.pgdump"; printf '%s' "\${STUB_KEY:-${MASTER}}" > "$D/restore.key"
+if [[ -n "\${STUB_OVERLAP:-}" ]]; then
+  STUB_OVERLAP="" HP_S3_ACCESS_KEY_ID=test HP_S3_SECRET_ACCESS_KEY=test bash "$STUB_OVERLAP" --endpoint https://s3.example.test --region eu-test-1 --bucket bkt --yes > "$STUB_DIR/second.log" 2>&1
+  echo "$?" > "$STUB_DIR/second.status"
+fi
 [[ -z "\${STUB_FILE_MODE:-}" ]] || chmod "$STUB_FILE_MODE" "$D/restore.pgdump" "$D/restore.key"
 if [[ -n "\${STUB_REPLACE:-}" ]]; then IFS=: read -r rf rk rt <<<"$STUB_REPLACE"; rm -f -- "$D/$rf"
   if [[ "$rk" == symlink ]]; then ln -s -- "$rt" "$D/$rf"; else ln -- "$rt" "$D/$rf"; fi; fi
@@ -524,6 +528,17 @@ describe("restore-panel.sh fetches into a folder of its own and refuses a file i
     expect(named(r.calls, "node")).toEqual([]);
     expect(named(r.calls, "systemctl")).toEqual([]);
     expect(f.leftovers()).toEqual([]);
+  });
+
+  it("refuses a second restore during fetch and accepts a retry once the first has exited", () => {
+    const f = fixture();
+    const first = f.run(ARGS, { STUB_OVERLAP: SCRIPT });
+    expect(f.file("second.status").trim()).toBe("1");
+    expect(f.file("second.log")).toContain("Another panel restore is running");
+    expect(first.code, first.out).toBe(0);
+    expect(first.calls).toEqual(ORDER);
+    expect(f.leftovers()).toEqual([]);
+    expect(f.run().code).toBe(0);
   });
 
   it("(f) a folder left by an earlier run that was killed is removed", () => {

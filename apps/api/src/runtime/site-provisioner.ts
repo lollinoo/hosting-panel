@@ -872,6 +872,8 @@ export class SiteProvisioner {
         .from(serviceInstances)
         .where(eq(serviceInstances.siteId, op.resourceId))
         .orderBy(asc(serviceInstances.id));
+      // A missing service still reports site-wide calls. Site IDs are distinct from service IDs.
+      if (services.length === 0) services.push({ id: op.resourceId });
       for (const svc of services) {
         let changing: boolean;
         try {

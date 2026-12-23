@@ -84,7 +84,7 @@ Selecting a multi-service application stack opens its six pages:
 ### 3. Data and backups
 - **Volumes:** View persistent data volumes attached to the application.
 - **Private database links:** Link your application privately to a standalone database application (`mariadb`, `postgresql`, or `valkey`) owned by your **Tenant**. Linked databases attach to your application's isolated private network without public ports or container restarts.
-- **Backups & restore:** Stop the application to take a consistent multi-volume restic backup, enable nightly scheduled backups, or restore an earlier snapshot (the panel automatically takes a safety backup before overwriting volumes).
+- **Backups & restore.** Create a backup, enable nightly backups or restore an earlier snapshot. The confirmation says whether the application can stay online. Live files may change during the copy. A restore always stops the application and takes a safety backup first.
   > **Note:** An application backup covers that application's own volumes. Linked databases are backed up independently on their own **Data and backups** page.
 
 #### Recover a deleted application

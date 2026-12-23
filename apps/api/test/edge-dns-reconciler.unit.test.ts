@@ -179,6 +179,41 @@ describe("LiveDnsRecordSyncService & EdgeDnsFailoverService status/verify", () =
     });
   });
 
+  it("publishes an unchanged local plan once on enabling and switching live providers", async () => {
+    const live = new LiveDnsRecordSyncService(dbClient, makeConfig());
+    const failover = new EdgeDnsFailoverService(dbClient, makeNodeRouter(new Set(["hst_edge_1"])), live);
+    const reconciler = new EdgeDnsReconcilerService(dbClient, failover, undefined, { minSyncIntervalMs: 0 });
+    const record = await failover.upsertRecord({
+      clusterId,
+      organizationId: DEMO_IDS.organizations.acme,
+      hostname: "app.example.test",
+      mode: "static-single-a",
+      ttlSeconds: 30,
+    });
+    expect(record.activeIps).toEqual([EDGE_IP_1]);
+    expect((await failover.renderClusterZone(clusterId)).zoneText).toContain(EDGE_IP_1);
+    expect((await reconciler.reconcileAllClusters()).skippedUnchanged).toBe(1);
+
+    const sync = vi.spyOn(live, "syncARecords").mockResolvedValue({
+      providerRecordIds: { [EDGE_IP_1]: "rec_1" },
+    });
+    const rotations: { provider: "cloudflare" | "hetzner"; credentials: Record<string, string> }[] = [
+      { provider: "cloudflare", credentials: { CLOUDFLARE_DNS_API_TOKEN: CF_SECRET_TOKEN } },
+      { provider: "hetzner", credentials: { HETZNER_API_TOKEN: "hetzner_token_12345" } },
+      { provider: "hetzner", credentials: { HETZNER_API_TOKEN: "hetzner_token_rotated" } },
+    ];
+    for (const settings of rotations) {
+      await upsertDnsProviderSettings(dbClient.db, MASTER_KEY_HEX, {
+        ...settings,
+        actorId: DEMO_IDS.users.infra,
+      });
+      expect((await reconciler.reconcileAllClusters()).synced).toBe(1);
+      expect((await reconciler.reconcileAllClusters()).skippedUnchanged).toBe(1);
+      expect(sync).toHaveBeenCalledExactlyOnceWith(record.hostname, [EDGE_IP_1], 30);
+      sync.mockClear();
+    }
+  });
+
   it("skips unsupported providers and preserves existing providerRecordIds on EdgeDnsFailoverService.syncRecord", async () => {
     await upsertDnsProviderSettings(dbClient.db, MASTER_KEY_HEX, {
       provider: "ionos",
@@ -307,6 +342,7 @@ describe("LiveDnsRecordSyncService & EdgeDnsFailoverService status/verify", () =
       adapterMode: "live",
       provider: "cloudflare",
       liveSyncReady: true,
+      providerUpdatedAt: expect.any(Date),
     });
     // Decryption failure on verify must return a structured error result instead of throwing HTTP 500.
     const decryptErrVerify = await statusReader.verifyARecords("app.example.test", [EDGE_IP_1], 30);
@@ -635,6 +671,32 @@ describe("EdgeDnsReconcilerService", () => {
     await dbClient.close();
   });
 
+  it("reports current reachability separately from the retained publication", async () => {
+    const [published] = await failoverService.listRecords({ clusterId });
+    const retained = { activeIps: [EDGE_IP_1, EDGE_IP_2], lastSyncedAt: published?.lastSyncedAt };
+
+    connectedHosts.clear();
+    expect((await reconciler.reconcileAllClusters()).skippedAllDown).toBe(1);
+    const [down] = await failoverService.listRecords({ clusterId });
+    expect(down).toMatchObject({
+      ...retained,
+      healthStatus: "down",
+      healthyEdgeCount: 0,
+      distinctFaultDomains: 0,
+      slaNotice: expect.stringContaining("no healthy"),
+    });
+
+    connectedHosts.add("hst_edge_1");
+    const [recovering] = await failoverService.listRecords({ clusterId });
+    expect(recovering).toMatchObject({
+      ...retained,
+      healthStatus: "degraded",
+      healthyEdgeCount: 1,
+      slaNotice: expect.stringContaining("only 1 healthy"),
+    });
+    expect(syncCalls).toHaveLength(0);
+  });
+
   it("skips sync when activeIps are unchanged", async () => {
     const summary = await reconciler.reconcileAllClusters();
     expect(summary).toEqual({
@@ -729,6 +791,57 @@ describe("EdgeDnsReconcilerService", () => {
       activeIps: [EDGE_IP_1, EDGE_IP_2],
       error: null,
     });
+  });
+
+  it("keeps the previous publication on manual sync and save with no healthy edges", async () => {
+    const before = await findDnsFailoverRecordById(dbClient.db, recordId);
+    connectedHosts.clear();
+    const manual = await failoverService.syncRecord(recordId);
+    const input = {
+      clusterId,
+      organizationId: DEMO_IDS.organizations.acme,
+      hostname: "ha.example.test",
+      mode: "managed-multi-a" as const,
+      ttlSeconds: 60,
+    };
+    const saved = await failoverService.upsertRecord(input);
+    for (const result of [manual, saved]) {
+      expect(result.activeIps).toEqual([EDGE_IP_1, EDGE_IP_2]);
+      expect(result.lastSyncedAt).toBe(before?.lastSyncedAt?.toISOString());
+      expect(result.lastError).toContain("no healthy");
+    }
+    const after = await findDnsFailoverRecordById(dbClient.db, recordId);
+    expect(after?.providerRecordIds).toEqual(before?.providerRecordIds);
+    const fresh = await failoverService.upsertRecord({ ...input, hostname: "new.example.test" });
+    expect(fresh.lastSyncedAt).toBeNull();
+    expect(syncCalls).toHaveLength(0);
+
+    connectedHosts.add("hst_edge_1");
+    connectedHosts.add("hst_edge_2");
+    expect((await reconciler.reconcileAllClusters()).synced).toBe(2);
+    expect(syncCalls).toContainEqual({
+      hostname: input.hostname,
+      ips: [EDGE_IP_1, EDGE_IP_2],
+      ttlSeconds: 60,
+    });
+  });
+
+  it("skips a plan that loses its last edge between evaluation and sync", async () => {
+    connectedHosts.delete("hst_edge_1");
+    const evaluated = await failoverService.evaluateClusterRecords(clusterId);
+    vi.spyOn(failoverService, "evaluateClusterRecords").mockResolvedValueOnce(evaluated);
+    connectedHosts.clear();
+
+    expect(await reconciler.reconcileAllClusters()).toMatchObject({
+      skippedAllDown: 1,
+      synced: 0,
+      errors: 0,
+    });
+    expect(syncCalls).toHaveLength(0);
+    expect((await reconciler.getStatus()).recentEvents[0]?.outcome).toBe("skipped-all-down");
+    connectedHosts.add("hst_edge_2");
+    expect((await reconciler.reconcileAllClusters()).synced).toBe(1);
+    expect(syncCalls[0]?.ips).toEqual([EDGE_IP_2]);
   });
 
   it("retries records with lastError after cooldown and clears lastError on success", async () => {

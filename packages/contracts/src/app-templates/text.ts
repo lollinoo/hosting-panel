@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { validateServiceVolumeMount } from "../ipc-schemas.js";
+import { validateServiceVolumeMount } from "../service-volume-mount.js";
 import {
   APP_STACK_ENV_NAME_PATTERN,
   APP_STACK_HEALTH_PATH_PATTERN,

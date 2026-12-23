@@ -4,6 +4,8 @@ import {
   APP_STACK_BACKUP_ACTION_WINDOW_MS,
   APP_STACK_BACKUP_ACTIONS_PER_HOUR,
   APP_STACK_RESOURCE_TYPE,
+  ApprovedStackPlanSchema,
+  appStackCanCopyLive,
   appStackBackupEnqueueRefusal,
   appStackBackupEnqueueTarget,
   appStackBackupOperationSteps,
@@ -17,10 +19,11 @@ import {
   type BackupTargetKind,
   type ErrorCode,
 } from "@hosting-panel/contracts";
+import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import { appStackRecoverySource, lockAppStackRecoverySource } from "./app-stack-recovery-repository.js";
 import { appStackHasOpenAddress, deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
-import { AppStackRepositoryError, getAppStackLockHolder, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
+import { AppStackRepositoryError, getAppStackLockHolder, getAppStackRevision, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
 import { resolveAppStackBackupTargets } from "./backup-targets-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { enqueueOperationTransactional, findAppStackHostInfo } from "./operations-repository.js";
@@ -135,9 +138,24 @@ export async function appStackBackupRetryAt(
   return rows.length < limit ? null : new Date(rows[limit - 1]!.submittedAt.getTime() + APP_STACK_BACKUP_ACTION_WINDOW_MS);
 }
 
+/** Only running stacks with a complete verified opt-in can skip the stop. */
+export async function appStackLiveCopyAvailable(
+  db: DatabaseExecutor,
+  stack: AppStackRow,
+  present: readonly string[],
+): Promise<boolean> {
+  if (stack.status !== "running" || stack.appliedRevisionId === null || present.length === 0) return false;
+  const revision = await getAppStackRevision(db, { stackId: stack.id, organizationId: stack.organizationId, revisionId: stack.appliedRevisionId });
+  const parsed = ApprovedStackPlanSchema.safeParse(revision?.plan);
+  return parsed.success && revision !== null && parsed.data.stackId === stack.id &&
+    parsed.data.organizationId === stack.organizationId && parsed.data.revisionId === revision.id &&
+    parsed.data.planHash === revision.planHash && verifyAppStackPlanHash(parsed.data) &&
+    appStackCanCopyLive(parsed.data, present);
+}
+
 /**
  * Accepts a backup or a restore in one transaction: the operation, the backup row with one copy per destination, the
- * marker on the backup a restore reads, and the application's status (`stopping`, or `stopped` when it already was).
+ * marker on the backup a restore reads, and the application's status (unchanged for live copies).
  * A restore always writes a safety backup of the data as they are (`pre_restore`) under the same operation.
  * Throws AppStackRepositoryError (NOT_FOUND, INVALID_TRANSITION), AppStackBackupRepositoryError, or a coded error
  * (RESOURCE_LOCKED, IDEMPOTENCY_CONFLICT).
@@ -277,6 +295,8 @@ export async function enqueueAppStackBackupTransactional(
       }
     }
 
+    // A restore always needs a stopped safety copy.
+    const live = input.kind === "stack.backup" && await appStackLiveCopyAvailable(tx, stack, present);
     const now = new Date();
     const [backup] = await tx
       .insert(appStackBackups)
@@ -289,7 +309,7 @@ export async function enqueueAppStackBackupTransactional(
         operationId: operation.id,
         revisionId: stack.appliedRevisionId,
         volumeKeys: present,
-        resumeAfter: stack.status !== "stopped",
+        resumeAfter: !live && stack.status !== "stopped",
         incompleteData,
         hadOpenAddress,
         startedAt: now,
@@ -313,6 +333,7 @@ export async function enqueueAppStackBackupTransactional(
         .set({ restoreOperationId: operation.id, restoreStatus: "running", restoreProblem: null, restoredAt: null })
         .where(eq(appStackBackups.id, source.id));
     }
+    if (live) return { stack, backup: backup!, operation, idempotentReplay: false };
     const [updated] = await tx.update(appStacks).set({ status: target, updatedAt: now }).where(eq(appStacks.id, stack.id)).returning();
     return { stack: updated!, backup: backup!, operation, idempotentReplay: false };
   });

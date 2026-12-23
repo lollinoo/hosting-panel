@@ -1,5 +1,9 @@
-import type { BackupProblem } from "@hosting-panel/contracts";
+import { TLS_PEM_MAX_BYTES, type BackupProblem } from "@hosting-panel/contracts";
+import { EDITOR_MAX_BYTES, formatSize } from "@/lib/file-size";
 import type { Messages } from "./index";
+
+const certificateLimit = formatSize(TLS_PEM_MAX_BYTES, "en");
+const editorLimit = formatSize(EDITOR_MAX_BYTES, "en");
 
 /**
  * What the YAML reader says when a template cannot be read, one sentence per code. The site and the application template
@@ -469,7 +473,7 @@ export const en: Messages = {
         },
         pemReason: {
           required: "This field is required. Paste the text here or choose a file.",
-          too_large: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
+          too_large: `The text is too large. Paste only the certificate, the chain and the private key, up to ${certificateLimit} in all.`,
           nul_byte: "This text contains unreadable characters. Copy it again from the file you received, as plain text.",
           not_pem: "This doesn't look like PEM text. It must start with a line like -----BEGIN CERTIFICATE-----.",
           wrong_block_type: "This field holds the wrong kind of item. Put the certificate, the chain and the private key in their own fields.",
@@ -525,7 +529,7 @@ export const en: Messages = {
           keyHint: "The private key that was created together with the certificate, without passphrase.",
           keyNote: "The key is sent once and never shown again. It is not kept in this browser.",
           chooseFile: "Choose a file",
-          fileTooLarge: "This file is larger than 512 KB. Choose the right file.",
+          fileTooLarge: `This file is larger than ${certificateLimit}. Choose the right file.`,
           fileUnreadable: "The file could not be read. Paste its text instead.",
           submit: "Check certificate",
           submitting: "Checking…",
@@ -746,9 +750,9 @@ export const en: Messages = {
         saveAnyway: "Save anyway",
         reload: "Reload file",
         tooBig:
-          "This file is too big to edit here (over 512 KB). Download it, edit it on your computer and upload it again.",
+          `This file is too big to edit here (over ${editorLimit}). Download it, edit it on your computer and upload it again.`,
         tooBigNow:
-          "The text is now over 512 KB and can't be saved here. Shorten it, or edit the file on your computer.",
+          `The text is now over ${editorLimit} and can't be saved here. Shorten it, or edit the file on your computer.`,
         notText: "This file isn't plain text, so it can't be edited here. You can download it instead.",
       },
       errors: {
@@ -979,6 +983,8 @@ export const en: Messages = {
         RESOURCE_LOCKED: "Another change is still running. Wait a minute and try again.",
         DOCKER_ENGINE_UNAVAILABLE:
           "The databases couldn't be updated right now. Wait a minute and try again.",
+        INTERNAL_ERROR:
+          "The database tools on this server are not working. Contact your hosting provider.",
         OPERATION_AMBIGUOUS:
           "We couldn't confirm the change. The list has been updated: check it before trying again.",
         NOT_SUPPORTED: "This isn't available on this server. Contact your hosting provider if you need it.",
@@ -4849,7 +4855,7 @@ export const en: Messages = {
           "A secret parameter cannot be written as a variable here: only an environment value (v2 format) can hold it; otherwise pass it as a file with a 'secret' entry.",
         VOLUME_NAME_INVALID: "A volume's name uses lowercase letters, digits and '-', without '_'.",
         VOLUME_TOO_MANY: "There are too many volumes: at most {volumes}.",
-        VOLUME_OPTIONS_REFUSED: "A volume's options (driver, driver_opts, external, name, labels, …) are not allowed: declare the volume without options.",
+        VOLUME_OPTIONS_REFUSED: "Declare an empty volume or use x-hp-backup with a method supported by the component image and mount.",
         VOLUME_UNUSED: "No component mounts this volume: remove it.",
         VOLUME_MOUNTS_TOO_MANY: "A component can mount at most {mountsPerService} volumes.",
         VOLUME_SYNTAX: "Write a mount as 'volume:/path' or 'volume:/path:ro', with the volume's name in lowercase; the long form is not allowed.",
@@ -5348,7 +5354,7 @@ x-hp-ingress:
     CERTIFICATE_IN_USE: "This certificate is still used by a domain. Switch that domain to another certificate or to the automatic one first, then try again.",
     CERTIFICATE_APPLY_FAILED: "The certificate could not be put in use yet: the previous one keeps working. Try again in a few minutes, and contact support if it keeps happening.",
     CERTIFICATE_SNI_MISMATCH: "Visitors would not get the expected certificate for this domain name, so nothing was changed. Check the certificates of the other domains and ask your administrator if it is unclear.",
-    CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
+    CERTIFICATE_UPLOAD_TOO_LARGE: `The text is too large. Paste only the certificate, the chain and the private key, up to ${certificateLimit} in all.`,
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
     BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy, still holds backups or was chosen for an application, so it cannot be deleted. Archive it instead, so any backups stay available to restore. An application that chose it has no backups until an administrator chooses again.",
     NODE_ENROLLMENT_INVALID: "This enrollment token is invalid or has already been used.",
@@ -5637,6 +5643,7 @@ x-hp-ingress:
       // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
       linkedDatabases:
         "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
+      liveNote: "The application stays online during this backup. A restore still requires downtime.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
       // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
       stopNoteDatabase:
@@ -5667,6 +5674,7 @@ x-hp-ingress:
         label: "Save this application every night",
         off: "Off: the application is saved only when you create a backup by hand.",
         on: "On: every night, once the server's own backups are done, the application is stopped for the length of its backup and starts again by itself; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
+        live: "The application stays online during nightly backups. The server retention period applies to these copies. You can still keep {kept} manual backups.",
         onDatabase:
           "On: every night, once the server's own backups are done, the database is stopped for the length of its backup and starts again by itself, and the applications connected to it cannot reach it meanwhile; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
         notAllowed: "Your account cannot change this: it needs the right to control this application.",

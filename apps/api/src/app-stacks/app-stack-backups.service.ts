@@ -13,6 +13,7 @@ import {
   deletedAppStackBackups,
   enqueueAppStackBackupTransactional,
   getAppStackIncompleteDataMark,
+  appStackLiveCopyAvailable,
   listAppStackBackupCopies,
   listAppStackBackups,
   listAppStackVolumes,
@@ -42,9 +43,8 @@ export interface AppStackBackupRequester {
 }
 
 /**
- * Backups of an application and the restore into the same application (ADR-0038). Both are queued: the worker stops
- * the application, copies or writes its data and starts it again. Nothing here names a destination, a path or a
- * snapshot: the customer sees that a copy exists and whether it is good.
+ * Queued application backups and restores (ADR-0038). Only eligible copies can skip the stop.
+ * Customers see availability without destination, path or snapshot details.
  */
 @Injectable()
 export class AppStackBackupsService {
@@ -83,6 +83,7 @@ export class AppStackBackupsService {
       })),
       unavailableReason: await this.#unavailableReason(stack.id, present.size),
       goBackTo: appStackBackupToGoBackTo(rows, incomplete !== null)?.id ?? null,
+      ...(await appStackLiveCopyAvailable(db, stack, [...present]) ? { liveCopy: true as const } : {}),
     };
   }
 

@@ -3,6 +3,8 @@ import {
   BACKUP_COPY_JOB_ID_PATTERN,
   BACKUP_PROBLEMS,
   isBackupAvailable,
+  appStackCanCopyLive,
+  type ApprovedStackPlan,
   type AppStackBackupOperationKind,
   type AppStackBackupStepKey,
   type BackupJobStatus,
@@ -49,7 +51,7 @@ import {
   type HostingPanelDatabase,
   type operations,
 } from "@hosting-panel/database";
-import { BACKUP_RESTORE_FETCH_TIMEOUT_MS, PULL_TIMEOUT_MS } from "@hosting-panel/docker-executor";
+import { BACKUP_DUMP_TIMEOUT_MS, BACKUP_RESTORE_FETCH_TIMEOUT_MS, PULL_TIMEOUT_MS } from "@hosting-panel/docker-executor";
 import { isStackExecutor, type DockerExecutorPort, type StackExecutorPort } from "@hosting-panel/executor-contracts";
 import { extractKnownErrorCode, normalizeBackupProblem } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -215,6 +217,7 @@ interface Ctx {
   readonly kind: AppStackBackupOperationKind;
   executor: DockerExecutorPort;
   isRemote: boolean;
+  livePlan?: ApprovedStackPlan;
   current: AppStackBackupStepKey;
 }
 
@@ -484,11 +487,10 @@ export class AppStackBackupRuntime {
   }
 
   /**
-   * The operation is left in doubt and the application is marked `unknown` with it, to be checked. A download only
-   * reads a copy in the repository and never touched the application, so it leaves it as it is.
+   * Neither downloads nor live copies change the application. Park only operations that may have done so.
    */
   async #park(ctx: Ctx): Promise<void> {
-    if (ctx.kind === "stack.download") return;
+    if (ctx.kind === "stack.download" || ctx.livePlan) return;
     await parkAppStackOperationUnknown(this.#deps.db, ctx.op, null);
   }
 
@@ -700,7 +702,7 @@ export class AppStackBackupRuntime {
     });
   }
 
-  /** stack.backup and stack.restore: stop, save a copy, (restore: write the chosen backup back), start again. */
+  /** A restore always follows a stopped safety copy. A regular backup may stay live. */
   async #run(ctx: Ctx, st: Progress): Promise<void> {
     const { db } = this.#deps;
     const { op, kind } = ctx;
@@ -711,7 +713,6 @@ export class AppStackBackupRuntime {
       const from = kind === "stack.restore" ? await getAppStackRestoreSource(db, op.id) : null;
       const stack = await getAppStack(db, scope);
       if (!row || row.status !== "running" || !stack || (kind === "stack.restore" && !from)) throw new BackupStepFailure("other");
-      if (stack.status !== "stopping" && stack.status !== "stopped") throw new BackupStepFailure("site_busy");
       const executor = this.#requirePort(ctx);
       if (from && (from.organizationId !== stack.organizationId ||
         (from.stackId !== stack.id && (await appStackRecoverySource(db, stack))?.backup.id !== from.id))) {
@@ -719,12 +720,19 @@ export class AppStackBackupRuntime {
       }
       // The applied plan's order, so a database goes down after what uses it even when an upgrade shifted positions.
       const applied = stack.status === "stopped" ? null : await readAppStackPlan(db, scope, stack.appliedRevisionId);
+      if (kind === "stack.backup" && stack.status === "running" && !row.resumeAfter &&
+          applied && row.revisionId === applied.revisionId && appStackCanCopyLive(applied, row.volumeKeys)) {
+        ctx.livePlan = applied;
+      } else if (stack.status !== "stopping" && stack.status !== "stopped") {
+        throw new BackupStepFailure("site_busy");
+      }
       return { backup: row, source: from, port: executor, wasStopped: stack.status === "stopped", order: appStackStopOrder(stack, applied) };
     });
 
-    if (wasStopped) {
+    if (wasStopped || ctx.livePlan) {
+      const message = ctx.livePlan ? "The application stays running during this backup" : APP_STACK_BACKUP_STEP_NOT_NEEDED_TEXT;
       for (const key of ["unpublish", "stop"] as const) {
-        await updateOperationStepTransactional(db, op.id, key, "skipped", APP_STACK_BACKUP_STEP_NOT_NEEDED_TEXT);
+        await updateOperationStepTransactional(db, op.id, key, "skipped", message);
       }
     } else {
       // Always asked (idempotent): the stored routes hash can be null while a route file is still in place.
@@ -762,7 +770,7 @@ export class AppStackBackupRuntime {
     });
   }
 
-  /** The destinations one after the other: the application is stopped for both. */
+  /** The destinations one after the other: both use the same validated copy policy. */
   async #copy(ctx: Ctx, backup: AppStackBackupRow): Promise<void> {
     const { db } = this.#deps;
     for (const copy of (await listAppStackBackupCopies(db, [backup.id])).get(backup.id) ?? []) {
@@ -800,6 +808,7 @@ export class AppStackBackupRuntime {
     try {
       started = await ctx.executor.backups({
         action: "stackStart",
+        ...(ctx.livePlan ? { livePlan: ctx.livePlan } : {}),
         jobId: copy.jobId,
         stackId: backup.stackId,
         organizationId: backup.organizationId,
@@ -811,7 +820,10 @@ export class AppStackBackupRuntime {
       if (isAmbiguousFailure(err)) throw err;
       return { status: "failed", problem: refusalProblem(err) };
     }
-    return copyOutcome(await this.#poll(ctx, copy.jobId, started));
+    // Every live database adds two sequential jobs before the upload.
+    const databases = ctx.livePlan?.volumes.filter((v) => v.backup === "mariadb").length ?? 0;
+    const deadline = APP_STACK_BACKUP_POLL_DEADLINE_MS + databases * 2 * BACKUP_DUMP_TIMEOUT_MS;
+    return copyOutcome(await this.#poll(ctx, copy.jobId, started, deadline));
   }
 
   /**

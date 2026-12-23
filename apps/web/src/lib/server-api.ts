@@ -364,9 +364,9 @@ export async function fetchServerAdminBranding(): Promise<AdminBrandingDto | nul
   return orNull(await serverGet<AdminBrandingDto>("v1/admin/branding"));
 }
 
-export const fetchServerOwnerBranding = cache(async (orgId: string): Promise<OwnerBrandingEditorDto | null> => {
-  if (!isValidPathSegment(orgId)) return null;
-  return orNull(await serverGet<OwnerBrandingEditorDto>(`v1/organizations/${orgId}/branding/editor`));
+export const fetchServerOwnerBranding = cache(async (orgId: string): Promise<ServerResult<OwnerBrandingEditorDto>> => {
+  if (!isValidPathSegment(orgId)) return { ok: false, outcome: "notFound" };
+  return serverGet<OwnerBrandingEditorDto>(`v1/organizations/${orgId}/branding/editor`);
 });
 
 export async function fetchServerAdminNotifications(): Promise<NotificationSettingsDto | null> {

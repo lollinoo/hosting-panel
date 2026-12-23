@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error -- plain ESM helper without type declarations
 import { writeReleaseTree } from "./test-release-tree.mjs";
@@ -31,7 +31,11 @@ function makeArchive(version: string, content = version, marker = "", features?:
   const d = tmp();
   mkdirSync(join(d, "src", `hosting-panel-${content}`), { recursive: true });
   writeFileSync(join(d, "src", `hosting-panel-${content}`, "VERSION"), `${content}\n`);
-  if (marker) writeFileSync(join(d, "src", `hosting-panel-${content}`, marker), "");
+  if (marker) {
+    const file = join(d, "src", `hosting-panel-${content}`, marker);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "");
+  }
   if (features !== undefined || node !== undefined) {
     const meta = { version: content, features: features ?? "", ...(node === undefined ? {} : { node }) };
     writeFileSync(join(d, "src", `hosting-panel-${content}`, "RELEASE.json"), `${JSON.stringify(meta, null, 2)}\n`);
@@ -454,6 +458,42 @@ describe("update.sh downgrade gate (features in use)", () => {
     const r = update(["--version", "0.1.0", "--dry-run"], fixture("0.2.0").env);
     expect(r.out).toContain("--allow-feature-loss");
     expect(r.out).toContain("(exit 8)");
+  });
+});
+
+describe("update.sh worker bootstrap", () => {
+  function worker(failedFile = "") {
+    const f = fixture("0.1.0");
+    writeFileSync(join(f.d, "worker-mode"), "");
+    writeFileSync(join(f.d, "install"), `#!/usr/bin/env bash
+echo "$*" >> "$HP_STATE_DIR/install.log"
+[[ "$*" != *"/releases/0.2.0/infra/"*"/$FAIL_FILE "* ]]
+`, { mode: 0o755 });
+    const env = { ...f.env, HP_BOOTSTRAP_CMD: "", HP_STATE_DIR: f.d, FAIL_FILE: failedFile, PATH: `${f.d}:${process.env.PATH}` };
+    const marker = failedFile === "hp-decommission-worker" ? "infra/linux/hp-decommission-worker" : "";
+    const result = update(["--archive", makeArchive("0.2.0", "0.2.0", marker)], env);
+    return { ...result, current: cur(f.root), installs: readFileSync(join(f.d, "install.log"), "utf8"), units: readFileSync(f.log, "utf8") };
+  }
+
+  it.each(["hp-host-agent.service", "hosting-panel-tmpfiles.conf", "hp-update", "hp-decommission-worker"])(
+    "stops at a failed %s install and restores the previous units",
+    (file) => {
+      const r = worker(file);
+      expect(r.code, r.err).toBe(1);
+      expect(r.err).toContain("Bootstrap of 0.2.0 failed");
+      expect(r.current).toBe("releases/0.1.0");
+      expect(r.installs).not.toContain("/0.2.0/infra/linux/nftables-dedicated.conf");
+      expect(r.installs).toContain("/0.1.0/infra/systemd/hp-host-agent.service");
+      expect(r.units).toBe("daemon-reload\n");
+    },
+  );
+
+  it("can install a release without the optional decommission files", () => {
+    const r = worker();
+    expect(r.code, r.err).toBe(0);
+    expect(r.current).toBe("releases/0.2.0");
+    expect(r.installs).not.toContain("decommission");
+    expect(r.units).toContain("restart hp-host-agent hp-docker-executor");
   });
 });
 

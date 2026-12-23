@@ -1,7 +1,7 @@
-import { count, eq } from "drizzle-orm";
+import { and, count, eq, isNotNull } from "drizzle-orm";
 import type { DnsProvider } from "@hosting-panel/contracts";
 import type { DatabaseExecutor } from "./client.js";
-import { dnsProviderSettings, domains } from "./schema.js";
+import { dnsProviderSettings, domains, tlsCertificates } from "./schema.js";
 import { decryptSecretAesGcm, encryptSecretAesGcm } from "./secrets-crypto.js";
 
 export const DNS_PROVIDER_SECRET_AAD = {
@@ -102,5 +102,11 @@ export async function deleteDnsProviderSettings(tx: DatabaseExecutor): Promise<b
 
 export async function countDnsChallengeDomains(db: DatabaseExecutor): Promise<number> {
   const [row] = await db.select({ n: count() }).from(domains).where(eq(domains.certChallenge, "dns-01"));
-  return row?.n ?? 0;
+  const [central] = await db.select({ n: count() }).from(tlsCertificates).where(and(
+    eq(tlsCertificates.source, "acme"),
+    eq(tlsCertificates.acmeChallenge, "dns-01"),
+    eq(tlsCertificates.autoRenew, true),
+    isNotNull(tlsCertificates.activeVersionId),
+  ));
+  return (row?.n ?? 0) + (central?.n ?? 0);
 }

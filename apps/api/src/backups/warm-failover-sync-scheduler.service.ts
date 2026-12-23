@@ -11,6 +11,7 @@ import {
   siteBackups,
   sql,
   type DatabaseClient,
+  type SiteDueForWarmFailoverSyncRow,
 } from "@hosting-panel/database";
 import { NodeRouterService } from "../nodes/node-router.service.js";
 import {
@@ -124,6 +125,18 @@ export class WarmFailoverSyncSchedulerService implements OnModuleDestroy {
     await this.stop();
   }
 
+  /** Page past unavailable sites without loading the entire backlog. */
+  async *#dueSites(now: Date): AsyncGenerator<SiteDueForWarmFailoverSyncRow> {
+    const pageSize = MAX_WARM_SYNCS_PER_TICK * 4;
+    let after: SiteDueForWarmFailoverSyncRow | undefined;
+    while (!this.#stopped) {
+      const page = await listSitesDueForWarmFailoverSync(this.dbClient.db, now, pageSize, after);
+      yield* page;
+      if (page.length < pageSize) return;
+      after = page.at(-1);
+    }
+  }
+
   /** Enqueues due `warm_sync` backups up to `MAX_WARM_SYNCS_PER_TICK` active/enqueued slots. */
   public async tick(now: Date = new Date()): Promise<{ enqueued: number; skipped: number }> {
     if (this.#stopped || (this.config && !isBackupAvailable(this.config.runtimeBackend))) {
@@ -147,16 +160,10 @@ export class WarmFailoverSyncSchedulerService implements OnModuleDestroy {
     }
 
     const remainingSlots = MAX_WARM_SYNCS_PER_TICK - activeWarmSyncs;
-    const candidates = await listSitesDueForWarmFailoverSync(
-      this.dbClient.db,
-      now,
-      MAX_WARM_SYNCS_PER_TICK * 4,
-    );
-
     let enqueued = 0;
     let skipped = 0;
-    for (const candidate of candidates) {
-      if (this.#stopped || enqueued >= remainingSlots) {
+    for await (const candidate of this.#dueSites(now)) {
+      if (this.#stopped) {
         break;
       }
       if (candidate.hostStatus !== "ready") {
@@ -209,6 +216,7 @@ export class WarmFailoverSyncSchedulerService implements OnModuleDestroy {
           skipped += 1;
         } else {
           enqueued += 1;
+          if (enqueued >= remainingSlots) break;
         }
       } catch (err: unknown) {
         if (hasErrorCode(err, "RESOURCE_LOCKED") || isTargetNotConfiguredError(err)) {

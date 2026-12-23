@@ -2,6 +2,7 @@
 // client marker, so the administrator's layout reads its stacks into the same records on the server.
 import type { AdminAppStacksDto, AdminSitesListDto, AdminUserDto } from "@hosting-panel/contracts";
 import { appHref, type AppLink } from "@/components/app-stacks/app-stack-view";
+import { sitePages, type SiteNavKind } from "@/components/customer/site-pages";
 import { appPages } from "@/components/app-stacks/app-pages";
 import type { Messages } from "@/i18n";
 import type { AdminNavGroup } from "./sidebar-nav";
@@ -43,7 +44,10 @@ function scoreOf(item: SearchItem, query: string): number | null {
   const label = normalise(item.label);
   if (label.startsWith(query)) return 0;
   if (label.includes(query)) return 1;
-  if (item.detail !== null && normalise(item.detail).includes(query)) return 2;
+  if (item.detail !== null) {
+    const detail = normalise(item.detail);
+    if (detail.includes(query) || (item.listed === false && `${detail} ${label}`.includes(query))) return 2;
+  }
   return null;
 }
 
@@ -163,7 +167,7 @@ export function adminAppStackItems(read: AppStacksRead): SearchRecords {
  * sidebar leaves it out (`notifications: false`, a support visit), and the list is "Applications" in a visit (`visit`),
  * as the sidebar and the path call it, because they are not the visitor's own.
  */
-export function customerSearchItems(m: Messages, apps: readonly AppLink[], options: { branding?: boolean; notifications?: boolean; visit?: boolean } = {}): SearchItem[] {
+export function customerSearchItems(m: Messages, apps: readonly AppLink[], options: { siteNav?: Record<string, SiteNavKind>; branding?: boolean; notifications?: boolean; visit?: boolean } = {}): SearchItem[] {
   return [
     page("/apps", options.visit ? m.apps.nav : m.shell.yourSites, null),
     page("/apps/new", m.shell.newSite, null),
@@ -173,7 +177,14 @@ export function customerSearchItems(m: Messages, apps: readonly AppLink[], optio
     ...apps.map(
       (app): SearchItem => ({ id: `app:${app.kind}:${app.id}`, label: app.name, detail: app.label, href: appHref(app.kind, app.id), group: "applications" }),
     ),
-    // The pages of an application that is a stack, found by a typed query only (the overview is the application's own row).
+    // An overview already has its application row. Other pages need a typed query.
+    ...apps.flatMap((app) => {
+      const nav = app.kind === "site" && options.siteNav?.[app.id];
+      if (!nav) return [];
+      return sitePages(encodeURIComponent(app.id), nav)
+        .filter((p) => p.key !== "overview")
+        .map((p): SearchItem => ({ id: `app:site:${app.id}:${p.key}`, label: m.site.tabs[p.key], detail: app.name, href: p.href, group: "applications", listed: false }));
+    }),
     ...apps
       .filter((app) => app.kind === "stack")
       .flatMap((app) =>

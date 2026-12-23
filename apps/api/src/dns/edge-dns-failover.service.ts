@@ -42,6 +42,8 @@ import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 
 export const DNS_RECORD_SYNC_PORT_TOKEN = Symbol.for("hosting-panel.api.dnsRecordSyncPort");
 
+export const DNS_SYNC_SKIPPED_ALL_DOWN = "DNS sync skipped because no healthy Edge is available.";
+
 export interface DnsRecordSyncResult {
   readonly providerRecordIds?: Record<string, string>;
   readonly skipped?: boolean;
@@ -51,6 +53,7 @@ export interface DnsSyncPortAdapterStatus {
   readonly adapterMode: EdgeDnsAdapterMode;
   readonly provider: DnsProvider | null;
   readonly liveSyncReady: boolean;
+  readonly providerUpdatedAt?: Date;
 }
 
 export interface DnsRecordVerifyPortResult {
@@ -519,7 +522,12 @@ export class EdgeDnsFailoverService {
     let lastError: string | null = null;
     let lastSyncedAt: Date | null = new Date();
 
-    if (this.dnsSyncPort) {
+    if (plan.activeIps.length === 0) {
+      // An empty plan would tell the provider to delete all existing A records.
+      activeIps = record.activeIps;
+      lastSyncedAt = record.lastSyncedAt;
+      lastError = DNS_SYNC_SKIPPED_ALL_DOWN;
+    } else if (this.dnsSyncPort) {
       try {
         const syncResult = await this.dnsSyncPort.syncARecords(
           record.hostname,
@@ -800,33 +808,13 @@ export class EdgeDnsFailoverService {
     clusterEdges: readonly EdgeFailoverCandidateNode[],
     computedPlan?: EdgeFailoverPlan,
   ): DnsFailoverRecordDto {
-    const candidates = this.#selectTargets(record, clusterEdges);
     const plan =
       computedPlan ??
       evaluateEdgeFailoverPlan({
         mode: record.mode,
         ttlSeconds: record.ttlSeconds,
-        edgeNodes: candidates,
+        edgeNodes: this.#selectTargets(record, clusterEdges),
       });
-
-    const activeIpSet = new Set(record.activeIps);
-    const activeNodes =
-      record.lastSyncedAt !== null
-        ? candidates.filter((node) => {
-            const publicIp = resolvePublicEdgeIpv4(node);
-            return publicIp !== null && activeIpSet.has(publicIp);
-          })
-        : candidates.filter(isHealthyEdgeCandidate);
-    const distinctFaultDomains =
-      record.lastSyncedAt !== null
-        ? new Set(
-            activeNodes
-              .map((n) => n.faultDomainId)
-              .filter((fd): fd is string => fd !== null && fd.trim().length > 0),
-          ).size
-        : plan.distinctFaultDomains;
-    const healthyEdgeCount =
-      record.lastSyncedAt !== null ? activeNodes.length : plan.healthyEdgeCount;
 
     return DnsFailoverRecordDtoSchema.parse({
       id: record.id,
@@ -837,9 +825,9 @@ export class EdgeDnsFailoverService {
       ttlSeconds: record.ttlSeconds,
       targetEdgeHostIds: [...record.targetEdgeHostIds],
       activeIps: [...record.activeIps],
-      healthStatus: record.healthStatus,
-      healthyEdgeCount,
-      distinctFaultDomains,
+      healthStatus: plan.healthStatus,
+      healthyEdgeCount: plan.healthyEdgeCount,
+      distinctFaultDomains: plan.distinctFaultDomains,
       slaLevel: plan.slaLevel,
       slaNotice: plan.slaNotice,
       lastSyncedAt: record.lastSyncedAt ? record.lastSyncedAt.toISOString() : null,

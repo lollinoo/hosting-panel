@@ -147,6 +147,9 @@ db_url="$(env_value "${ETC}/api.env" DATABASE_URL)"
   die 1 "DATABASE_URL in ${ETC}/api.env is not the one install.sh writes (postgresql://hosting_panel:<password>@127.0.0.1:5432/hosting_panel). Put that form back, then run this again. ${SAFE}"
 db_pw="${BASH_REMATCH[1]}"
 unset db_url
+# Lock the installation directory through the exit trap, before reading recovery state or removing old fetches.
+exec 9<"${R}/opt/hosting-panel" || die 1 "Cannot lock the panel installation. Run install.sh first. ${SAFE}"
+flock -n 9 || die 1 "Another panel restore is running. Wait for it to finish before retrying."
 # The marker means an earlier run of this script already dropped this server's panel database.
 if [[ ! -e "${MARKER}" ]]; then
   # As the panel's user too: after a complete restore this database was built from the copy.

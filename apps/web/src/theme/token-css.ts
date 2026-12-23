@@ -21,13 +21,8 @@ type Theme = "light" | "dark";
 const HEADER =
   "/* Generated from src/theme/tokens.ts by test/theme-tokens.test.ts. Do not edit: change tokens.ts, then run vitest on that test with -u. */";
 const DARK_MEDIA = "(prefers-color-scheme: dark)";
-/**
- * The light group is for the page and for any element that chooses it with `data-theme="light"`, so a preview of
- * the light theme can sit inside a dark page. That element declares every token itself, so it inherits none from
- * the page. A light accent needs no selector of its own for this: its bare `[data-accent]` rule follows the light
- * group at the same specificity, and no dark rule matches an element whose `data-theme` is "light".
- */
-const LIGHT_SELECTOR = ':root, [data-theme="light"]';
+/** Nested pickers reset the inherited accent before the OS dark override. */
+const LIGHT_SELECTOR = ':root, [data-theme="light"], [data-theme="system"]';
 /** The accent names that are Tailwind colours next to the tokens: `bg-accent text-on-accent`. */
 const ACCENT_COLOURS = ["accent", "on-accent", "accent-soft"] as const;
 

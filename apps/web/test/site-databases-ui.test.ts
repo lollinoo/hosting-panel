@@ -375,6 +375,30 @@ describe("site databases UI", () => {
     expect(noPrefixMsg).toBe(en.site.database.errors.DOCKER_ENGINE_UNAVAILABLE);
   });
 
+  it("keeps unreadable and explicitly retryable upstream errors temporary", async () => {
+    for (const body of ["not JSON", JSON.stringify({ error: { code: "INTERNAL_ERROR", retryable: true } })]) {
+      vi.stubGlobal("fetch", async () => new Response(body, { status: 500 }));
+      expect(await postDatabaseName(BASE, "database", "shop", "csrf-1"))
+        .toEqual({ ok: false, status: 500, code: "DOCKER_ENGINE_UNAVAILABLE" });
+    }
+  });
+
+  it("directs permanent database faults to support and keeps timeouts retryable", async () => {
+    for (const m of [en, itMsgs]) {
+      const refresh = vi.fn(async () => false);
+      const fault = await resolveDatabaseFailureText(m, 500, "INTERNAL_ERROR", refresh);
+      expect(fault).toMatch(/contact your hosting provider|contatta il tuo fornitore di hosting/i);
+      expect(fault).not.toMatch(/try again|riprova/i);
+      expect(refresh).not.toHaveBeenCalled();
+
+      const prefix = m.site.database.users.grants.partial;
+      expect(await resolveDatabaseFailureText(m, 500, "INTERNAL_ERROR", refresh, prefix)).toBe(`${prefix} ${fault}`);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(await resolveDatabaseFailureText(m, 504, "INTERNAL_ERROR", async () => true))
+        .toBe(m.site.database.errors.DOCKER_ENGINE_UNAVAILABLE);
+    }
+  });
+
   it("surfaces NODE_TUNNEL_OFFLINE on 503 without falling back to DOCKER_ENGINE_UNAVAILABLE", async () => {
     for (const m of [en, itMsgs]) {
       const refreshSpy = vi.fn(async () => false);
@@ -693,6 +717,11 @@ describe("site databases UI", () => {
     serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "error", status: 422, code: "NOT_SUPPORTED" });
     const page422 = renderEn(await SiteDatabasePage({ params }));
     expect(page422).toContain(en.site.database.unavailable);
+
+    serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "error", status: 500, code: "INTERNAL_ERROR" });
+    const pageFault = renderEn(await SiteDatabasePage({ params }));
+    expect(pageFault).toContain(en.site.database.errors.INTERNAL_ERROR);
+    expect(pageFault).not.toContain(en.shell.loadErrorBody);
 
     // 503 load failed
     serverGetMock.mockResolvedValueOnce({ ok: false, outcome: "error", status: 503, code: "SERVICE_UNAVAILABLE" });

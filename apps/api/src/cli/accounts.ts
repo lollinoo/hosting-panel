@@ -114,8 +114,15 @@ export async function setupInstallation(
   const ipv6 = input.hostIpv6 === undefined || input.hostIpv6 === null ? input.hostIpv6 : parseHostIpv6(input.hostIpv6);
   await ensurePresetRolesAndPermissions(db);
   await ensureWordpressTemplate(db);
-  const [inst] = await db.select().from(platformInstallations).limit(1);
-  const [host] = await db.select().from(hosts).limit(1);
+  const [inst, otherInstallation] = await db.select().from(platformInstallations).limit(2);
+  if (otherInstallation) throw new Error("Cannot determine the panel installation: multiple installations found.");
+  const [host, otherLocal] = inst
+    ? await db.select().from(hosts).where(and(
+        eq(hosts.platformInstallationId, inst.id),
+        eq(hosts.transportMode, "local-uds"),
+      )).limit(2)
+    : [];
+  if (otherLocal) throw new Error("Cannot determine the panel host: multiple local hosts found.");
   if (inst && host) {
     // Webhooks may not name the recorded IPv4: behind NAT a detected one is private, so it never replaces it.
     const ipv4 = input.hostIpv4Kind === "default" ? host.ipv4Address : inputIpv4;

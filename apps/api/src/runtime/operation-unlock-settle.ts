@@ -5,8 +5,6 @@ import {
   bumpTlsDesiredGeneration,
   eq,
   getAppStackBackupByOperation,
-  settleSiteBackup,
-  siteBackups,
   sites,
   unlockOperationBreakGlassTransactional,
   type HostingPanelDatabase,
@@ -22,7 +20,7 @@ import { readAppStackOfOperation } from "../app-stacks/app-stack-recovery.js";
 import { writeAppStackSettlement, writeAppStackUnconfirmed } from "../app-stacks/app-stack-settle.js";
 import { writeAppStackTaskRunUnconfirmed } from "../app-stacks/app-stack-task-runtime.js";
 import { writePanelBackupUnconfirmed } from "../backups/panel-backup-applier.js";
-import { writeSiteBackupUnconfirmed } from "../backups/site-backups-applier.js";
+import { closeInterruptedSiteBackup } from "../backups/site-backups-applier.js";
 import { writeSiteDownloadUnconfirmed, writeSiteRestoreUnconfirmed } from "../backups/site-restore-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { settleOpenMoveBackups } from "../sites/site-move-applier.js";
@@ -70,13 +68,7 @@ const stackTask: UnlockSettler = async (tx, op) => {
   if (run) await writeAppStackTaskRunUnconfirmed(tx, run);
 };
 
-const siteBackupCopies: UnlockSettler = async (tx, op) => {
-  const [backup] = await tx.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, op.id)).limit(1);
-  if (!backup) return;
-  await writeSiteBackupUnconfirmed(tx, backup.id);
-  // A row an older release wrote has no copies: the recovery closes its row alone, and so does this.
-  await settleSiteBackup(tx, op.id, { status: "failed", problem: "interrupted" });
-};
+const siteBackupCopies: UnlockSettler = (tx, op) => closeInterruptedSiteBackup(tx, op.id);
 
 const siteDegraded: UnlockSettler = (tx, op) => markSiteDegraded(tx, op.resourceId);
 

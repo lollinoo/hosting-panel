@@ -418,6 +418,29 @@ describe("application backups HTTP API (ADR-0038)", () => {
     }
   });
 
+  it("leaves an opted-in application running on success and failure, but stops before its safety copy", async () => {
+    const source = WEB_SOURCE.replace("    expose:", "    volumes:\n      - files:/srv/data\n    expose:") +
+      "\nvolumes:\n  files:\n    x-hp-backup: files\n";
+    const version = await h.publish(source);
+    const stackId = await running("online", version.versionId);
+    expect(AppStackBackupsDtoSchema.parse((await list(stackId)).body.data).liveCopy).toBe(true);
+    const accepted = await backup(stackId);
+    expect(accepted.body.data.status).toBe("running");
+    expect(await settle(stackId)).toBe("running");
+    const [row] = await rowsOf(stackId);
+    expect(row).toMatchObject({ status: "succeeded", resumeAfter: false });
+    const steps = await db().select().from(operationSteps).where(eq(operationSteps.operationId, row!.operationId));
+    expect(steps.filter((s) => s.status === "skipped").map((s) => s.key).sort()).toEqual(["stop", "unpublish"]);
+    h.sim.backupState.failNext("other");
+    expect((await backup(stackId)).body.data.status).toBe("running");
+    expect(await settle(stackId)).toBe("running");
+    expect((await rowsOf(stackId)).some((r) => r.status === "failed")).toBe(true);
+    expect((await opsOf(stackId)).some((op) => op.idempotencyKey?.startsWith("resume:"))).toBe(false);
+    expect((await restore(stackId, row!.id, "online")).body.data.status).toBe("stopping");
+    expect(await settle(stackId)).toBe("running");
+    expect((await rowsOf(stackId)).find((r) => r.kind === "pre_restore")).toMatchObject({ status: "succeeded", resumeAfter: true });
+  });
+
   it("a stopped application is saved and stays stopped", async () => {
     const stackId = await stopped("fermo");
     const res = await backup(stackId);
