@@ -525,6 +525,11 @@ else
   chmod -R a+rX "${ROOT}/releases/${VERSION}"
   ln -sfn "releases/${VERSION}" "${ROOT}/current.new" && mv -T -- "${ROOT}/current.new" "${ROOT}/current"
 
+  if [[ -f "${ROOT}/current/infra/linux/lib/age.sh" ]]; then
+    # shellcheck source=lib/age.sh
+    . "${ROOT}/current/infra/linux/lib/age.sh"
+    install_age
+  fi
   # Source lib/release.sh before lib/node.sh (lib/node.sh requires _hp_semver_re).
   # shellcheck disable=SC1091
   . "${ROOT}/current/infra/linux/lib/release.sh"

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { RESTIC_IMAGE } from "@hosting-panel/contracts";
+import { MAX_RECOVERY_KIT_CHARS, RESTIC_IMAGE } from "@hosting-panel/contracts";
 import { buildBackupHostConfig } from "./backup-jobs.js";
 import { inspectExecExitCode, startDockerExec, type DockerExecTarget } from "./docker-exec.js";
 import { ExecutorCodedError } from "./traefik-config.js";
@@ -31,7 +31,7 @@ export async function encryptRecoveryKey(target: DockerExecTarget, secretBinds: 
       const prompts = ["Enter passphrase (leave empty to autogenerate a secure one):", "Confirm passphrase:"];
       for await (const chunk of socket) {
         output += String(chunk).replaceAll("\r", "");
-        if (output.length > 4096) throw failure();
+        if (output.length > MAX_RECOVERY_KIT_CHARS) throw failure();
         if (prompts[0] && output.includes(prompts[0])) {
           prompts.shift();
           socket.write(passphrase + "\n");

@@ -74,6 +74,10 @@ run_bootstrap() { # <release dir>
   if [[ -n "${HP_BOOTSTRAP_CMD:-}" ]]; then
     "${HP_BOOTSTRAP_CMD}" "$1"
   elif ((WORKER_MODE)); then
+    # Older releases predate exclusive archives.
+    if [[ -f "$1/infra/linux/lib/age.sh" ]]; then
+      bash -ec '. "$1/infra/linux/lib/age.sh"; install_age' -- "$1" || return 1
+    fi
     local u
     for u in hp-docker-executor.service hp-host-agent.service hp-unit-restart@.path hp-unit-restart@.service hp-panel-update.path hp-panel-update.service hp-os-refresh.path hp-os-refresh.service hp-os-upgrade.path hp-os-upgrade.service hp-worker-decommission.path hp-worker-decommission.service; do
       if [[ "${u}" == hp-worker-decommission.* && ! -e "$1/infra/systemd/${u}" ]]; then
