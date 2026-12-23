@@ -24,7 +24,7 @@ import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notExis
 import { appStackRecoverySource, lockAppStackRecoverySource } from "./app-stack-recovery-repository.js";
 import { appStackHasOpenAddress, deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackRepositoryError, getAppStackLockHolder, getAppStackRevision, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
-import { resolveAppStackBackupTargets } from "./backup-targets-repository.js";
+import { managedBackupTargets, resolveAppStackBackupTargets } from "./backup-targets-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { enqueueOperationTransactional, findAppStackHostInfo } from "./operations-repository.js";
 import {
@@ -262,8 +262,9 @@ export async function enqueueAppStackBackupTransactional(
       source = row;
     }
 
-    const targets = (await resolveAppStackBackupTargets(tx, stack.id))
+    const selected = (await resolveAppStackBackupTargets(tx, stack.id))
       .filter((target) => !input.scheduledTargetIds || input.scheduledTargetIds.includes(target.targetId));
+    const targets = source ? await managedBackupTargets(tx, selected) : selected;
     if (targets.length === 0) {
       throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination can be used for this application.");
     }
