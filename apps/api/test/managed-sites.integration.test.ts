@@ -821,6 +821,39 @@ describe("managed WordPress sites API", () => {
         expect(purge).toHaveBeenCalledTimes(1);
       });
 
+      it("waits for the database drop of a site with no services without replaying it", async () => {
+        const [allocation] = await dbClient.db.select().from(hostAllocations).where(eq(hostAllocations.organizationId, orgId));
+        const siteId = `site_${randomUUID()}`;
+        await dbClient.db.insert(sites).values({
+          id: siteId,
+          organizationId: orgId,
+          hostAllocationId: allocation!.id,
+          name: SITE.name,
+          slug: "no-services",
+          siteType: null,
+          phpVersion: "8.4",
+        });
+        const dropped = dropLosesItsAnswer();
+        const read = vi.spyOn(sim, "getObservedState");
+        const purge = vi.spyOn(sim, "purgeSite");
+        const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+        expect(res.status).toBe(202);
+        const operationId = res.body.data.operationId as string;
+        await run();
+
+        try {
+          expect(await app.outboxWorker.recoverUnknownOperations()).toEqual(idle);
+          expect(await opRow(operationId)).toMatchObject({ status: "unknown", lockKey: `site:${siteId}` });
+          expect(read).toHaveBeenCalledExactlyOnceWith(expect.any(String), siteId);
+        } finally {
+          await dropped.end();
+        }
+        expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ ...idle, convergedFailed: 1 });
+        expect(await opRow(operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect(dropped.drop).toHaveBeenCalledTimes(1);
+        expect(purge).not.toHaveBeenCalled();
+      });
+
       // #480: the delete's last database call has no service of its own either, and the services are still there to read.
       it("a delete whose database drop answer is lost stays unknown with its lock while the drop runs, and the first read after it ended fails it (#480)", async () => {
         const { siteId } = await createAndRun();
