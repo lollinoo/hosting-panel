@@ -212,7 +212,7 @@ describe("the harness can see a read (controls: flag on, customer)", () => {
     fetchUpstream.mockClear();
     upstream(meOf(), { [TYPES]: ok({ siteTypes: [wpType("t1")] }) });
     expect(html(await NewAppPage())).toContain(BAIT_TEMPLATE);
-    expect(appReads()).toEqual([CATALOG]);
+    expect(appReads()).toEqual([CATALOG, `v1/organizations/${ORG_A}/app-stacks/deleted-backups`]);
   });
 });
 

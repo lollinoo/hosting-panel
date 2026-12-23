@@ -1,5 +1,9 @@
 # Active Bounded Operating Contract (`hosting-panel` — Production Hosting Panel)
 
+## FEAT-16 · Issue #60 · Recover deleted applications
+
+Owner-approved scope for #644 covers the API, customer console, contracts, database migration and retention, Docker executor, related tests and acceptance runner, HARNESS.md, DESIGN.md, OpenAPI and recovery guides. Limit read-only recovery to the same customer, the selected backup and exact template version. Retain encrypted credentials for destroyed volumes only while needed by restorable copies.
+
 ## FEAT-83 · Issue #595 · Customer branding
 
 Owner-approved scope for #596 covers per-organization branding, delegation, atomic publication, active organization selection and access, verified panel domains with automatic TLS and lifecycle, and trusted communications. Assigned files are related implementation and tests under apps/api, apps/web, apps/docker-executor, packages/contracts, packages/database, packages/executor-contracts, related infra and contract tests, DESIGN.md, HARNESS.md, OpenAPI and documentation. Preserve hosting limits, existing deployment policy, central account recovery and administrative boundaries.

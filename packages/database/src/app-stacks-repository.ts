@@ -29,8 +29,9 @@ import {
 } from "@hosting-panel/contracts";
 import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, max, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { deleteRemovedAppStackDomains, getAppStackPrimaryDomain } from "./app-stack-domains-repository.js";
+import { purgeExpiredAppStackSecrets } from "./app-stack-recovery-repository.js";
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
-import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
+import { getAppTemplateVersion, getInstallableAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import {
   ACTIVE_OPERATION_LOCK_STATUSES,
@@ -46,7 +47,6 @@ import {
   appStackParameters,
   appStackRevisions,
   appStacks,
-  appStackSecrets,
   appStackVolumes,
   operations,
 } from "./schema.js";
@@ -115,6 +115,7 @@ export interface AppStackWriteResult {
 }
 
 interface CreateAppStackCommon {
+  readonly recoveryBackupId?: string;
   readonly stackId: string;
   readonly organizationId: string;
   readonly hostAllocationId: string;
@@ -476,7 +477,7 @@ export async function createAppStackTransactional(db: HostingPanelDatabase, inpu
     if (usage.maxAppStacks !== null && usage.usedAppStacks >= usage.maxAppStacks) {
       throw new AppStackQuotaError("appStacks", usage.usedAppStacks, usage.maxAppStacks);
     }
-    const published = await getPublishedAppTemplateVersion(tx, { templateVersionId: input.templateVersionId, lock: true });
+    const published = await getInstallableAppTemplateVersion(tx, { ...input, lock: true });
     if (!published) {
       throw new AppStackRepositoryError("TEMPLATE_UNPUBLISHED", "This application is not available for installation.");
     }
@@ -835,7 +836,7 @@ export async function transitionAppStackTransactional(
  * restoreReplaced: an upgrade or a rollback that changed nothing on the executor; the desired revision, template version,
  * parameters, component rows and quota become those of the revision its request replaced (see restoreReplacedRevision).
  * stackStatus "deleted" finalises: quota released, domain rows deleted, volumes retain→retained / destroy, pending or missing→removed,
- * component rows deleted, status + deleted_at set, then secret versions purged when no volume is `retained`.
+ * component rows deleted, status + deleted_at set, then only keys needed for retained volumes or unexpired backups survive.
  */
 export async function updateAppStackDeploymentTransactional(
   db: DatabaseExecutor,
@@ -912,14 +913,7 @@ export async function updateAppStackDeploymentTransactional(
     })
     .where(eq(appStacks.id, stack.id))
     .returning();
-  if (deleted) {
-    const [retained] = await db
-      .select({ key: appStackVolumes.volumeKey })
-      .from(appStackVolumes)
-      .where(and(eq(appStackVolumes.stackId, stack.id), eq(appStackVolumes.status, "retained")))
-      .limit(1);
-    if (!retained) await db.delete(appStackSecrets).where(eq(appStackSecrets.stackId, stack.id));
-  }
+  if (deleted) await purgeExpiredAppStackSecrets(db, stack.organizationId, stack.id, now);
   return updated!;
 }
 

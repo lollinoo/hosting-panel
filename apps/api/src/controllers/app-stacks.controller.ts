@@ -11,6 +11,8 @@ import {
   CreateAppStackInputSchema,
   DeleteAppStackInputSchema,
   DeployAppStackInputSchema,
+  InstallDeletedAppStackBackupInputSchema,
+  type DeletedAppStackBackupDto,
   PlanAppStackInputSchema,
   RestoreAppStackBackupInputSchema,
   RollbackAppStackInputSchema,
@@ -106,6 +108,30 @@ export class AppStacksController {
     // The guard asks for the whole organisation; the applications the caller is denied are left out, as for operations.
     const { refused } = ask(this.authz, auth, orgId, "app.read", await this.stacks.liveIds(orgId));
     return this.#listed(req, rawQuery, (page) => this.stacks.list(orgId, page, refused));
+  }
+
+  @Get("deleted-backups")
+  public async deletedBackups(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+  ): Promise<{ data: DeletedAppStackBackupDto[] }> {
+    const auth = await this.#guard(req, orgId, "app.read", null);
+    return { data: await this.backups.deleted(orgId, this.#mayRecover(auth, orgId)) };
+  }
+
+  @Post("deleted-backups/:backupId/install")
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async installDeletedBackup(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Param("backupId") backupId: string,
+    @Body() raw: unknown,
+  ): Promise<AppStackAcceptedEnvelope> {
+    const auth = await this.#guard(req, orgId, "app.create", null);
+    const ctx = this.#context(auth, req, orgId, requireIdempotencyKey(headersOf(req)));
+    const input = InstallDeletedAppStackBackupInputSchema.parse(raw ?? {});
+    const result = await this.stacks.installDeletedBackup(ctx, backupId, input, this.#mayRecover(auth, orgId));
+    return this.#accepted(orgId, result, { announceReplay: true });
   }
 
   @Get(":stackId")
@@ -273,8 +299,9 @@ export class AppStacksController {
     @Param("orgId") orgId: string,
     @Param("stackId") stackId: string,
   ): Promise<{ data: AppStackBackupsDto }> {
-    const stack = await this.#read(req, orgId, stackId, "app.read");
-    return { data: await this.backups.list(stack) };
+    const auth = await this.#guard(req, orgId, "app.read", stackId);
+    const stack = await this.stacks.require(orgId, stackId);
+    return { data: await this.backups.list(stack, this.#mayRecover(auth, orgId)) };
   }
 
   /** Whether the application is saved every night, the last night that skipped it and why, and whether this caller may change it. */
@@ -320,7 +347,7 @@ export class AppStacksController {
     });
   }
 
-  /** Into the same application, after its name is typed again; the data as they are now are saved first. */
+  /** The target name is typed again and its current data are saved first. */
   @Post(":stackId/backups/:backupId/restore")
   @HttpCode(HttpStatus.ACCEPTED)
   public async restoreBackup(
@@ -366,7 +393,15 @@ export class AppStacksController {
     const ctx = this.#context(auth, req, orgId, requireIdempotencyKey(headersOf(req)));
     const stack = await this.stacks.require(orgId, stackId);
     const limited = !(auth.principal.globalRoles ?? []).includes("infrastructure_admin");
-    return this.#accepted(orgId, await run(ctx, stack, { limited }), { announceReplay: true });
+    return this.#accepted(orgId, await run(ctx, stack, { limited, mayRecover: this.#mayRecover(auth, orgId) }), { announceReplay: true });
+  }
+
+  #mayRecover(auth: AuthenticatedRequestContext, orgId: string) {
+    return (id: string) => {
+      const resource = { id, organizationId: orgId };
+      return this.authz.allowsOrgPermission(auth, orgId, "app.read", resource)
+        && this.authz.allowsOrgPermission(auth, orgId, "app.control", resource);
+    };
   }
 
   /** The permission the backup routes ask, decided as their guard decides (a suspended organization has none). */

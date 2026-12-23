@@ -310,7 +310,7 @@ describe("/apps/new: one chooser, WordPress only with the flag off or in a visit
   it("flag on → reads only under the selected membership's organisation, never the first", async () => {
     upstream(meOf(), { [`v1/organizations/${ORG_A}/app-templates`]: ok({ templates: [], categories: [] }) });
     await NewAppPage().catch(() => undefined); // one choice ends in a redirect; the paths are what is asserted
-    expect(appReads()).toEqual([`v1/organizations/${ORG_A}/app-templates`]);
+    expect(appReads()).toEqual([`v1/organizations/${ORG_A}/app-templates`, `v1/organizations/${ORG_A}/app-stacks/deleted-backups`]);
     for (const p of nonMe()) expect(underA(p), p).toBe(true);
     expect(paths().join("\n")).not.toContain(ORG_B);
   });

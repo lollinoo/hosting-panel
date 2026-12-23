@@ -19,7 +19,9 @@ import {
   listAppStackBackupCopies,
   listAppStackBackupRetentionScopes,
   listAppStackBackupsForRetention,
+  lockAppStackRecoverySource,
   operations,
+  purgeExpiredAppStackSecrets,
   type AppStackBackupCopyRow,
   type AppStackBackupRow,
   type DatabaseExecutor,
@@ -93,6 +95,7 @@ export async function listAppStackPruneCandidates(db: DatabaseExecutor, now: Dat
   const retentionDays = await appStackBackupRetentionDays(db);
   const candidates: string[] = [];
   for (const scope of scopes) {
+    if (!scope.live) await purgeExpiredAppStackSecrets(db, scope.organizationId, scope.stackId, now);
     const backups = await listAppStackBackupsForRetention(db, scope.stackId);
     const copies = await listAppStackBackupCopies(
       db,
@@ -118,6 +121,8 @@ export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string
   try {
     let queued = false;
     await tx.transaction(async (sp) => {
+      // A restore into a new installation holds the destination's operation lock.
+      if (!(await lockAppStackRecoverySource(sp, stackId))) return;
       let targetHostId = (await findAppStackHostInfo(sp, stackId))?.hostId ?? null;
       if (!targetHostId) {
         const [lastOp] = await sp

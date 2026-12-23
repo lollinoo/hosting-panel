@@ -1736,6 +1736,12 @@ export const appStackBackups = pgTable(
   ],
 );
 
+// One recovery installation may read exactly its chosen backup, until retention removes it.
+export const appStackRecoverySources = pgTable("app_stack_recovery_sources", {
+  stackId: text("stack_id").primaryKey().references(() => appStacks.id, { onDelete: "cascade" }),
+  backupId: text("backup_id").notNull().references(() => appStackBackups.id, { onDelete: "cascade" }),
+}, (t) => [index("idx_app_stack_recovery_backup").on(t.backupId)]);
+
 // The nightly switch of an application (0036, ADR-0038 K12). No row = off. `lastRunOn` is the night (the sites' run day)
 // the application was last dealt with; `lastSkip` the reason when that night skipped it.
 export const appStackBackupSchedules = pgTable(

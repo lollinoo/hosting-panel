@@ -18,6 +18,7 @@ import {
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notExists, notInArray, or, sql } from "drizzle-orm";
+import { appStackRecoverySource, lockAppStackRecoverySource } from "./app-stack-recovery-repository.js";
 import { appStackHasOpenAddress, deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackRepositoryError, getAppStackLockHolder, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
 import { resolveAppStackBackupTargets } from "./backup-targets-repository.js";
@@ -76,6 +77,7 @@ export interface EnqueueAppStackBackupInput extends StackScope {
   readonly kind: Exclude<AppStackBackupOperationKind, "stack.prune" | "stack.download">;
   /** The backup a restore reads; null for a backup. */
   readonly sourceBackupId: string | null;
+  readonly mayRecover?: (sourceStackId: string) => boolean;
   readonly requestedByUserId: string | null;
   readonly idempotencyKey: string;
   readonly requestHash: string;
@@ -198,13 +200,24 @@ export async function enqueueAppStackBackupTransactional(
 
     let source: AppStackBackupRow | null = null;
     if (input.kind === "stack.restore") {
+      let sourceId = stack.id;
+      const recovery = await appStackRecoverySource(tx, stack);
+      if (recovery && recovery.backup.id === input.sourceBackupId && input.mayRecover?.(recovery.backup.stackId)) {
+        sourceId = recovery.backup.stackId;
+        if (!(await lockAppStackRecoverySource(tx, sourceId)) || (await getAppStackLockHolder(tx, sourceId))) {
+          throw codedError("The source application is busy.", "RESOURCE_LOCKED");
+        }
+        if ((await appStackRecoverySource(tx, stack))?.backup.id !== input.sourceBackupId) {
+          throw new AppStackBackupRepositoryError("BACKUP_NOT_FOUND", "Backup not found.");
+        }
+      }
       const [row] = await tx
         .select()
         .from(appStackBackups)
         .where(
           and(
             eq(appStackBackups.id, input.sourceBackupId ?? ""),
-            eq(appStackBackups.stackId, stack.id),
+            eq(appStackBackups.stackId, sourceId),
             eq(appStackBackups.organizationId, stack.organizationId),
           ),
         )

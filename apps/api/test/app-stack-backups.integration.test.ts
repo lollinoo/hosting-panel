@@ -17,7 +17,11 @@ import {
   appStackBackupCopies,
   appStackBackups,
   appStackComponents,
+  appStackVolumes,
   appStacks,
+  appStackSecrets,
+  readAppStackSecretFiles,
+  setAppStackSecretTransactional,
   archiveBackupTarget,
   auditEvents,
   backupPolicies,
@@ -43,7 +47,7 @@ import {
   users,
 } from "@hosting-panel/database";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retention.js";
+import { enqueueAppStackPrune, listAppStackPruneCandidates } from "../src/app-stacks/app-stack-backup-retention.js";
 import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
@@ -163,6 +167,101 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect(listed.body.data.backups[0].status).toBe("succeeded");
     return listed.body.data.backups[0].id as string;
   }
+
+  it("restores after a panel recovery marks missing volumes, once a reinstall recreates them", async () => {
+    const stackId = await running("reinstalled");
+    const backupId = await saved(stackId);
+    await h.sim.removeAppStack({ organizationId: h.a.orgId, stackId, removeVolumes: true });
+    // The failed stack and missing volumes written by hp-restore-panel.sql.
+    await db().update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+    await db().update(appStackVolumes).set({ status: "missing" }).where(eq(appStackVolumes.stackId, stackId));
+    expect((await list(stackId)).body.data.backups[0].restorable).toBe(false);
+    expect((await act(h.a.token, stackId, "deploy")).status).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+    expect((await list(stackId)).body.data.backups[0].restorable).toBe(true);
+    expect((await restore(stackId, backupId, "reinstalled")).status).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+    expect(await rowsOf(stackId)).toContainEqual(expect.objectContaining({ id: backupId, restoreStatus: "succeeded" }));
+  });
+
+  it("recovers a deleted application privately at its exact version and protects its repository during restore", async () => {
+    const { templateId, versionId } = await h.publish(APP_BUILT_IN_TEMPLATES[2]!.source);
+    const original = await running("recover-source", versionId);
+    const backupId = await saved(original);
+    const recovered = "recovered";
+    const deleted = (customer = h.a) => h.call(customer.token, "GET", `${base(customer)}/deleted-backups`);
+    const install = (customer = h.a, templateVersionId = versionId, key = randomUUID()) =>
+      h.call(customer.token, "POST", `${base(customer)}/deleted-backups/${backupId}/install`, { name: recovered, templateVersionId }, idem(key));
+    const secrets = (stackId: string) => db().select().from(appStackSecrets).where(eq(appStackSecrets.stackId, stackId));
+    const read = async (stackId: string) => readAppStackSecretFiles(db(), {
+      stackId, organizationId: h.a.orgId, refs: await secrets(stackId), masterKey: APP_TEST_MASTER_KEY,
+    });
+    const before = await read(original);
+    expect(before).toHaveLength(2);
+    // A later value that was never deployed is not needed to recover this copy.
+    await setAppStackSecretTransactional(db(), {
+      stackId: original, organizationId: h.a.orgId, parameterKey: before[0]!.parameterKey, value: randomUUID(), masterKey: APP_TEST_MASTER_KEY,
+    });
+    expect(await secrets(original)).toHaveLength(3);
+    expect((await install()).status).toBe(404);
+    const removed = await h.call(h.a.token, "DELETE", `${base(h.a)}/${original}`, { confirmName: "recover-source", destroyData: true }, idem());
+    expect(removed.status, removed.raw).toBe(202);
+    await settle(original);
+    expect(await secrets(original)).toHaveLength(2);
+    const options = await deleted();
+    expect(options.status, options.raw).toBe(200);
+    expect(options.body.data).toContainEqual(expect.objectContaining({ id: backupId, stackName: "recover-source", templateVersionId: versionId }));
+    expect(options.raw).not.toContain(TARGET_NAME);
+    expect((await deleted(h.b)).raw).not.toContain(backupId);
+    expect((await install(h.b)).status).toBe(404);
+    await db().insert(roles).values({ id: "role_recovery", name: "recovery" as never, description: "Create without control", isPreset: false });
+    await db().insert(rolePermissions).values([
+      { roleId: "role_recovery", permissionKey: "app.read" },
+      { roleId: "role_recovery", permissionKey: "app.create" },
+    ]);
+    const limited = await h.addMember(h.a.orgId, "role_recovery" as "role_customer_collaborator");
+    expect((await deleted(limited)).body.data).toEqual([]);
+    expect((await install(limited)).status).toBe(404);
+    const changed = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${templateId}/versions`, { source: WEB_SOURCE, makeDefault: true });
+    expect(changed.status, changed.raw).toBe(201);
+    expectRefusal(await install(h.a, changed.body.data.versionId), 400, "VALIDATION_ERROR", { reason: "version_mismatch" });
+    const direct = await h.call(h.a.token, "POST", base(h.a), { templateVersionId: versionId, name: "unpublished", deploy: true }, idem());
+    expect(direct.status).toBe(400);
+    expectRefusal(await install(h.a, storage), 400, "VALIDATION_ERROR", { reason: "version_mismatch" });
+    const key = randomUUID();
+    const result = await install(h.a, versionId, key);
+    expect(result.status, result.raw).toBe(202);
+    const target = result.body.data.stackId as string;
+    expect((await install(h.a, versionId, key)).body.data.stackId).toBe(target);
+    expect(await settle(target)).toBe("running");
+    expect(await read(target)).toEqual(expect.arrayContaining(before));
+    expect((await list(target, limited.token)).raw).not.toContain(backupId);
+    const offered = (await list(target)).body.data.backups;
+    expect(offered).toContainEqual(expect.objectContaining({ id: backupId, sourceStackName: "recover-source", restorable: true }));
+    for (const { content } of before) {
+      expect(options.raw + result.raw + JSON.stringify(offered) + JSON.stringify(await audits("app.stack.create", target))).not.toContain(content);
+    }
+    await ensurePlatformOpsOrg(db());
+    expect(await enqueueAppStackPrune(db(), original)).toBe(true);
+    expectRefusal(await restore(target, backupId, recovered), 409, "RESOURCE_LOCKED");
+    await settle(original);
+    expectRefusal(await restore(target, backupId, "wrong"), 400, "VALIDATION_ERROR");
+    const queued = await restore(target, backupId, recovered);
+    expect(queued.status, queued.raw).toBe(202);
+    expect(await enqueueAppStackPrune(db(), original)).toBe(false);
+    expect(await settle(target)).toBe("running");
+    expect(await rowsOf(original)).toEqual([expect.objectContaining({ id: backupId, restoreStatus: "succeeded" })]);
+    expect(await rowsOf(target)).toEqual([expect.objectContaining({ kind: "pre_restore", status: "succeeded" })]);
+    expect(h.sim.backupState.appStackSnapshots(original)).toHaveLength(1);
+    expect(h.sim.backupState.appStackSnapshots(target)).toHaveLength(1);
+    await db().update(appStackBackups).set({ startedAt: new Date(Date.now() - 90 * DAY) }).where(eq(appStackBackups.id, backupId));
+    expect((await deleted()).raw).not.toContain(backupId);
+    expect((await install()).status).toBe(404);
+    expect((await restore(target, backupId, recovered)).status).toBe(404);
+    expect(await listAppStackPruneCandidates(db(), new Date())).toContain(original);
+    expect(await secrets(original)).toHaveLength(0);
+    expect(await read(target)).toEqual(expect.arrayContaining(before));
+  });
 
   it("says why a backup cannot be made: no data, then no destination; both refuse the request and write nothing", async () => {
     const noData = await running("senza-dati", web);

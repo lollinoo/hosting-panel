@@ -93,7 +93,7 @@ describe("/apps/new — one choice goes straight to the WordPress form", () => {
   ])("flag on, one type and %s → redirect", async (_label, entries) => {
     answer({ [TYPES]: ok({ siteTypes: [type("stpl_a")] }), [CATALOG]: entries });
     await expect(NewAppPage()).rejects.toThrow("REDIRECT /sites/new");
-    expect(appReads()).toEqual([CATALOG]);
+    expect(appReads()).toEqual([CATALOG, `v1/organizations/${ORG}/app-stacks/deleted-backups`]);
   });
 
   it("no organisation or a failed session read is the load error, not a redirect", async () => {

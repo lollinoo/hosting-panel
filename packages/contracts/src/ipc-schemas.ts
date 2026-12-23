@@ -1461,6 +1461,8 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("stackRestore"),
+        // Only the read-only repository is selected by this id. Volume ownership always follows stackId.
+        sourceStackId: BackupStackIdSchema.optional(),
         jobId: z.string().regex(APP_STACK_RESTORE_JOB_ID_PATTERN),
         stackId: BackupStackIdSchema,
         organizationId: z.string().regex(APP_FOREIGN_ID_PATTERN),
@@ -1524,6 +1526,11 @@ export const BackupsIpcRequestSchema = z
         path: ["backupKeyOverride"],
         message: "repoKeyScope requires backupKeyOverride",
       });
+    }
+    if (req.action === "stackRestore" && [req.repoKeyScope, req.fallback?.repoKeyScope].some(
+      (scope) => scope !== undefined && scope.organizationId !== req.organizationId,
+    )) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["repoKeyScope"], message: "Restore keys must belong to this organization" });
     }
     if (
       req.action === "stackRestore" &&

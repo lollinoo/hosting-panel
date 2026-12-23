@@ -571,6 +571,16 @@ describe("backups of an application: restoring one", () => {
     ]);
   });
 
+  it.each(locales)("%s: a recovered backup names its deleted source in the row and dialog, and still confirms the new application", (_n, m) => {
+    const sourceStackName = "Deleted notes";
+    const backups = list(backup({ sourceStackName }));
+    const label = format(m.apps.recovery.from, { name: sourceStackName });
+    expect(run({ backups }, m).markup).toContain(label);
+    const dialog = run({ backups }, m, { 1: GOOD.id }).markup;
+    expect(dialog.split(label)).toHaveLength(3);
+    expect(dialog).toContain(format(m.apps.backups.typeName, { name: NAME }));
+  });
+
   it.each(locales)("%s: the dialog says what is replaced, from which date, and asks for the application's name", (_n, m) => {
     const t = m.apps.backups;
     const { out, markup } = run({ backups: list(GOOD, PARTIAL) }, m, { 1: PARTIAL.id });

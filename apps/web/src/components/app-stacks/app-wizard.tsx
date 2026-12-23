@@ -39,9 +39,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatAdminErrorText, resolveAdminApiError } from "@/lib/admin-api-error";
-import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
-import { randomUuid } from "@/lib/random-uuid";
-import { renewKeyAfter } from "@/lib/site-setup";
+import { postAppCreation, postAppRequest, unknownCreationText } from "./app-stack-install";
 import { appStackRefusalText, appStackSecretRefusalText, appStackSettingRefusalText, formatCpu, formatMemory } from "./app-stack-view";
 import { RoutePasswordSuggest } from "./route-password-suggest";
 import { WIZARD_STEPS, WizardSteps, type WizardStep } from "./wizard-steps";
@@ -108,43 +106,6 @@ export function wizardErrorView(
   if (step === null && ADDRESS_CODES.has(code)) step = "domains";
   return { error: appStackRefusalText(m, code, details[0]?.reason), fieldErrors, step };
 }
-
-type Envelope = { data?: { stackId?: unknown }; error?: { code?: string; message?: string; details?: { field?: string; reason?: string; limit?: string; message?: string }[] } } | null;
-
-/** keyedSend, but a refusal keeps every detail so the form can point at each field. `known` is false when the key is kept: whether the request took effect is unknown. `settles` names the refusals that end the request for good. */
-async function post(
-  keys: Record<string, string>,
-  csrfToken: string,
-  name: string,
-  url: string,
-  body: unknown,
-  settles: (status: number, data: Envelope) => boolean = renewKeyAfter,
-): Promise<{ ok: boolean; known: boolean; status: number; data: Envelope }> {
-  const key = (keys[name] ??= randomUuid());
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": key },
-      body: JSON.stringify(body),
-    });
-    const data = (await res.json().catch(() => null)) as Envelope;
-    // A success whose body is lost names nothing the page can go on with: the key stays so a retry replays it.
-    const known = (res.ok && data !== null) || settles(res.status, data);
-    if (known) delete keys[name];
-    // The guard's refusal of a token left over from an earlier sign-in reads as its own code, as in keyedSend.
-    if (refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason) === CSRF_STALE_CODE) data!.error!.code = CSRF_STALE_CODE;
-    return { ok: res.ok, known, status: res.status, data };
-  } catch {
-    return { ok: false, known: false, status: 0, data: null };
-  }
-}
-
-/** A retried create is settled only by a refusal of its content; a session, access or rate answer says nothing of the attempt before it. */
-const refusesCreate = (status: number, data: Envelope) =>
-  // Only an application that holds the key answers a create this way: the first attempt may well have made it.
-  (status === 400 || status === 409 || status === 422) && data?.error?.code !== "IDEMPOTENCY_CONFLICT";
-/** Codes whose own sentence would say more than anyone knows here: «not found» reads as «no application», «key already used» as «reload and try again». */
-const UNKNOWN_CODES = new Set(["NOT_FOUND", "IDEMPOTENCY_CONFLICT"]);
 
 const noteClass = (error: string | undefined) => (error ? "mt-1.5 text-caption text-down" : "mt-1.5 text-caption text-muted");
 
@@ -298,19 +259,11 @@ export function AppWizard({
         domains: domainEntries,
         deploy: typedSecrets.length === 0,
       };
-      const settlesCreate = (status: number, data: Envelope) =>
-        (unsure ? refusesCreate(status, data) : renewKeyAfter(status)) || data?.error?.code === "NODE_TUNNEL_OFFLINE";
-      const r = await post(keys.current, csrfToken, "create", base, body, settlesCreate);
+      const r = await postAppCreation(keys.current, csrfToken, base, body, unsure !== null);
       const created = r.ok ? r.data?.data?.stackId : undefined;
       if (typeof created !== "string" && !r.known) {
         setUnsure(body);
-        const code = r.data?.error?.code;
-        // A 4xx here is about the session, the access or the pace, not the create: its own sentence when the panel has one.
-        const own = code && !UNKNOWN_CODES.has(code) && renewKeyAfter(r.status) ? appStackRefusalText(m, code, r.data?.error?.details?.[0]?.reason) : null;
-        // A stale token says to reload, which drops the kept key: «trying again from this page is safe» no longer holds, the list is where to look.
-        const shown = code === CSRF_STALE_CODE && own ? t.createStaleUnknown : own;
-        // Signed out, every Retry here is refused: the list, after signing in again, is where to look.
-        setError(r.status === 401 ? t.createSignedOut : shown && shown !== m.errors.generic ? shown : t.createUnknown);
+        setError(unknownCreationText(m, r));
         setBusy(false);
         return;
       }
@@ -361,7 +314,7 @@ export function AppWizard({
     let done = saved;
     for (const key of typedSecrets) {
       const value = retyped.current.get(key) ?? secretValues.current.get(key);
-      const r = await post(keys.current, csrfToken, `secret:${key}`, `${at}/secrets`, { parameterKey: key, value });
+      const r = await postAppRequest(keys.current, csrfToken, `secret:${key}`, `${at}/secrets`, { parameterKey: key, value });
       if (!r.ok) {
         // As the secrets panel reads it: a value too long for what the store keeps names no number of characters.
         const first = r.data?.error?.details?.[0];
@@ -377,7 +330,7 @@ export function AppWizard({
       setTypedSecrets(remaining);
       setSaved(done);
     }
-    const r = await post(keys.current, csrfToken, "deploy", `${at}/deploy`, {});
+    const r = await postAppRequest(keys.current, csrfToken, "deploy", `${at}/deploy`, {});
     if (!r.ok) {
       setError(appStackRefusalText(m, r.data?.error?.code ?? "", r.data?.error?.details?.[0]?.reason, "draft"));
       setBusy(false);

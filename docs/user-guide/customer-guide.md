@@ -87,6 +87,15 @@ Selecting a multi-service application stack opens its six pages:
 - **Backups & restore:** Stop the application to take a consistent multi-volume restic backup, enable nightly scheduled backups, or restore an earlier snapshot (the panel automatically takes a safety backup before overwriting volumes).
   > **Note:** An application backup covers that application's own volumes. Linked databases are backed up independently on their own **Data and backups** page.
 
+#### Recover a deleted application
+
+1. Open **New application → Recover a deleted application** in the company that owned it. Select a backup by name and date, enter a new name and choose **Install privately**.
+2. Wait for installation to finish. The panel uses the original template version, public settings and saved credentials. It leaves web addresses and private database links for you to set up.
+3. Under **Data and backups**, choose **Restore** on the copy labelled with the deleted application's name. Type the **new** name to confirm. The panel saves the new application's current data before writing the backup.
+4. Verify the contents before reconnecting other applications or adding public addresses.
+
+Complete both steps before the backup expires. The original template must remain enabled and the original server allocation must be active. A backup with missing credentials cannot be used. This can affect applications deleted before this recovery feature was available.
+
 ### 4. Tasks
 - Run allowlisted one-off maintenance commands defined by the application's template (for example, cache flushes or migrations).
 - Enable or configure recurring schedules and inspect masked run output and exit status.

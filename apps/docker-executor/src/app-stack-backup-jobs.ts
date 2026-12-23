@@ -236,9 +236,13 @@ export function buildAppStackPartialSnapshotDropContainerPayload(
  * repository is only read (`--no-lock`; a local one is mounted read-only by the caller).
  */
 export function buildAppStackRestoreContainerPayload(
-  input: JobIds & { readonly volumeKey: string; readonly snapshotId: string },
+  input: JobIds & { readonly volumeKey: string; readonly snapshotId: string; readonly sourceStackId?: string },
 ): WithCapabilities {
-  const { jobId, stackId } = ids(input);
+  const stackId = assertAppStackRepoId(input.stackId);
+  const { jobId } = ids({ ...input, stackId: input.sourceStackId ?? stackId });
+  if (input.sourceStackId !== undefined && input.repo.mounts.some((mount) => !mount.ReadOnly)) {
+    throw new ExecutorCodedError("The source repository must be read-only", "HOST_POLICY_DENIED");
+  }
   if (!APP_STACK_RESTORE_JOB_ID_PATTERN.test(jobId)) {
     throw new ExecutorCodedError("Invalid restore jobId", "VALIDATION_ERROR");
   }

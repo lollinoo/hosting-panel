@@ -3105,7 +3105,7 @@ export class BackupRunner {
     ): Promise<AppStackJobOutcome> => {
       // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
       const opened = await this.openAppStackRepository(
-        { jobId: req.jobId, stackId: req.stackId, target: source.target },
+        { jobId: req.jobId, stackId: req.sourceStackId ?? req.stackId, target: source.target },
         "restore",
         ctx,
         source.backupKeyOverride,
@@ -3120,6 +3120,7 @@ export class BackupRunner {
         const outcome = await this.runContainer(
           buildAppStackRestoreContainerPayload({
             jobId: req.jobId,
+            ...(req.sourceStackId ? { sourceStackId: req.sourceStackId } : {}),
             stackId: req.stackId,
             repo,
             ...opened.secrets,

@@ -105,11 +105,11 @@ const quotaOfAllocationWhere = (organizationId: string | AnyColumn, hostAllocati
   and(eq(resourceQuotas.organizationId, organizationId), eq(resourceQuotas.hostAllocationId, hostAllocationId));
 
 /** The organisation's active Dedicated allocation (oldest first). */
-export async function findAppStackAllocation(db: DatabaseExecutor, organizationId: string): Promise<{ id: string; hostId: string } | null> {
+export async function findAppStackAllocation(db: DatabaseExecutor, organizationId: string, allocationId?: string): Promise<{ id: string; hostId: string } | null> {
   const [row] = await db
     .select({ id: hostAllocations.id, hostId: hostAllocations.hostId })
     .from(hostAllocations)
-    .where(appStackAllocationWhere(eq(hostAllocations.organizationId, organizationId)))
+    .where(and(appStackAllocationWhere(eq(hostAllocations.organizationId, organizationId)), allocationId ? eq(hostAllocations.id, allocationId) : undefined))
     .orderBy(...APP_STACK_ALLOCATION_ORDER)
     .limit(1);
   return row ?? null;

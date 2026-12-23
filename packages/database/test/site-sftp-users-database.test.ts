@@ -150,6 +150,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0058_email_changes.sql",
       "0059_customer_branding.sql",
       "0060_customer_branding_domains.sql",
+      "0062_app_stack_recovery_sources.sql",
     ]);
 
     const after0008 = await db().execute(

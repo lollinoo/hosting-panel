@@ -11,9 +11,9 @@ import {
   isBuiltInAppTemplateSlug,
   type ErrorCode,
 } from "@hosting-panel/contracts";
-import { and, asc, count, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { appStacks, appTemplates, appTemplateVersions } from "./schema.js";
+import { appStackBackups, appStackRevisions, appStacks, appTemplates, appTemplateVersions } from "./schema.js";
 
 export type AppTemplateRow = typeof appTemplates.$inferSelect;
 export type AppTemplateVersionRow = typeof appTemplateVersions.$inferSelect;
@@ -268,6 +268,33 @@ export async function getPublishedAppTemplateVersion(
   input: { templateVersionId: string; lock: boolean },
 ): Promise<AppTemplateWithVersion | null> {
   const query = published(db, input.templateVersionId);
+  const [row] = await (input.lock ? query.for("share", { of: appTemplates }) : query);
+  return row ?? null;
+}
+
+/** Recovery alone can install a previous revision of an enabled template, pinned by the source backup. */
+export async function getInstallableAppTemplateVersion(
+  db: DatabaseExecutor,
+  input: { organizationId: string; templateVersionId: string; recoveryBackupId?: string; lock: boolean },
+): Promise<AppTemplateWithVersion | null> {
+  if (!input.recoveryBackupId) return getPublishedAppTemplateVersion(db, input);
+  const query = db.select({ template: appTemplates, version: appTemplateVersions })
+    .from(appTemplates)
+    .innerJoin(appTemplateVersions, eq(appTemplateVersions.templateId, appTemplates.id))
+    .innerJoin(appStackRevisions, eq(appStackRevisions.templateVersionId, appTemplateVersions.id))
+    .innerJoin(appStackBackups, eq(appStackBackups.revisionId, appStackRevisions.id))
+    .innerJoin(appStacks, eq(appStacks.id, appStackBackups.stackId))
+    .where(and(
+      eq(appStackBackups.id, input.recoveryBackupId),
+      eq(appStackBackups.organizationId, input.organizationId),
+      eq(appStacks.organizationId, input.organizationId),
+      eq(appStacks.id, appStackRevisions.stackId),
+      eq(appStacks.templateId, appTemplates.id),
+      isNotNull(appStacks.deletedAt),
+      eq(appTemplateVersions.id, input.templateVersionId),
+      eq(appTemplates.enabled, true),
+      isNull(appTemplates.archivedAt),
+    ));
   const [row] = await (input.lock ? query.for("share", { of: appTemplates }) : query);
   return row ?? null;
 }

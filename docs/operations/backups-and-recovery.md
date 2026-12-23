@@ -74,6 +74,16 @@ sudo hp-restore-panel \
 
 `hp-restore-panel` shows the snapshot timestamp and asks for confirmation (`--yes` for non-interactive runs). Re-running after fixing an error is safe.
 
+### Recover an application after restoring the panel
+
+The panel database restores backup records. On the replacement server, installed applications show as failed and their volumes as missing. Keep public traffic away from the new host until you have verified the restored data. Make the original backup destination accessible and configure a destination for a fresh safety backup.
+
+1. Open the existing application and select **Reinstall**. Wait for deployment to create the empty volumes. A missing volume cannot be restored directly.
+2. In **Data and backups**, choose **Restore** on the original copy and type the application name. The panel stops the application, saves its current data and restores the volumes present in both the copy and the installation.
+3. Check the restored contents and any database connections. Recover each linked database from its own backup before reopening traffic.
+
+On 23 December 2026 the real Docker check in `infra/linux/accept-app-stack-backups.mjs` removed and recreated two volumes, verified they were fresh, took a safety copy and read the original file after restore and restart. A second installation read the file from the same backup with the source repository unchanged. The API integration test exercised the failed application and missing volume states that `hp-restore-panel` writes. These checks cover application recovery after the database import. A complete panel restore on a separate server remains unverified.
+
 ---
 
 ## Account and Break-Glass Recovery

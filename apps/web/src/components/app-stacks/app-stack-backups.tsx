@@ -88,10 +88,8 @@ export function appStackBackupBlock(
 }
 
 /**
- * Backups of an application (ADR-0038): made by hand or every night, restored into the same application after its
- * name is typed. A backup by hand and a restore stop the application, so both are confirmed in a dialog that says so;
- * the nightly switch (K12) says it in its own sentence. The list is the server's: a 202 only refreshes the page, which
- * then follows the operation. No destination, path or snapshot is ever shown.
+ * The manual confirmation and nightly switch explain when the application stops. A 202 refreshes the
+ * server's list to follow the operation. No destination, path or snapshot is shown.
  */
 export function AppStackBackups({
   orgId,
@@ -318,6 +316,7 @@ export function AppStackBackups({
                     <div className="space-y-1">
                       <Badge variant={APP_STACK_BACKUP_STATUS_TONE[b.status]}>{t.status[b.status]}</Badge>
                       {b.copies.length > 1 && <p className="text-muted">{format(t.copies, { good, total: b.copies.length })}</p>}
+                      {b.sourceStackName && <p className="text-muted break-words">{format(m.apps.recovery.from, { name: b.sourceStackName })}</p>}
                       {b.incompleteData && <p className="text-muted">{t.incompleteNote}</p>}
                       {b.status === "failed" && <p className="text-down">{appStackBackupProblemText(m, b.problem)}</p>}
                       {b.status === "partial" && (
@@ -384,6 +383,7 @@ export function AppStackBackups({
               <DialogHeader>
                 <DialogTitle>{t.restoreTitle}</DialogTitle>
                 <DialogDescription>
+                  {source.sourceStackName && `${format(m.apps.recovery.from, { name: source.sourceStackName })} `}
                   {format(database ? t.restoreBodyDatabase : t.restoreBody, { date: timeText(source.startedAt) })}
                   {/* Data added after this backup (ADR-0038 K5) is not written back: the customer is told it stays as it is. */}
                   {source.lacksCurrentData && ` ${database ? t.restoreLacksDataDatabase : t.restoreLacksData}`}
