@@ -1568,3 +1568,4 @@ The 16 colours are the basic foreground colours of a terminal, `term-0` to `term
 The destination drawer and owner backup pages use a heading and a native disclosure for connecting an account. Show only provider-specific fields and keep credentials write-only. Private names appear only in owner controls. The default hosting policy marks mandatory copies with a switch and an explanation of the two-slot limit. Clearing all selections restores inheritance.
 
 A disconnected private backup destination keeps its name and a text status in the owner’s connection list. It remains selectable for reconnection only.
+OAuth consent starts on the main panel host. On a custom domain, offer a link to the matching page there so the callback can verify the initiating session.

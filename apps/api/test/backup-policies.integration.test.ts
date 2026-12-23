@@ -7,6 +7,8 @@ import {
   backupTargets,
   listBackupTargets,
   listSiteBackupCopies,
+  listRetentionCopies,
+  listTargetsWithCopiesForSite,
   moveSiteToOrganizationTransactional,
   createDatabaseClient,
   createSiteTransactional,
@@ -430,6 +432,8 @@ describe("backup policies service and admin routes", () => {
       toHostAllocationId: "alloc_polb", masterKey: KEY.toString("hex"),
     });
     expect(await copies()).toEqual([local]);
+    expect(await listRetentionCopies(db(), site.id, id)).toEqual([]);
+    expect(await listTargetsWithCopiesForSite(db(), site.id)).toEqual([local]);
     expect((await service.getSitePolicy(site)).inherited).toBe(true);
   });
 });

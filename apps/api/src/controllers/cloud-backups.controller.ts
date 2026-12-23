@@ -68,7 +68,15 @@ export class CloudBackupsController {
     const payload = seal(this.config.secretsMasterKey, "app:" + app.provider, app);
     await this.client.db.transaction(async (tx) => {
       await tx.execute(sql`INSERT INTO backup_cloud_apps VALUES (${app.provider}, ${JSON.stringify(payload)}::jsonb)
-        ON CONFLICT (provider) DO UPDATE SET credentials = excluded.credentials`);
+        ON CONFLICT (provider) DO NOTHING`);
+      await tx.execute(sql`SELECT 1 FROM backup_cloud_apps WHERE provider=${app.provider} FOR UPDATE`);
+      const previous = await cloudApp(tx, this.config.secretsMasterKey, app.provider);
+      if (previous.clientId !== app.clientId) {
+        const used = await tx.execute(sql`SELECT 1 FROM backup_targets
+          WHERE kind='cloud' AND config_json->>'provider'=${app.provider} LIMIT 1`);
+        if (used.rows.length) throw cloudError();
+      }
+      await tx.execute(sql`UPDATE backup_cloud_apps SET credentials=${JSON.stringify(payload)}::jsonb WHERE provider=${app.provider}`);
       await appendAuditEvent(tx, { actorId: auth.user.id, action: "backup.cloud.register",
         targetType: "backup_cloud_app", targetId: app.provider });
     });
@@ -166,6 +174,10 @@ export class CloudBackupsController {
       lastTestAt: new Date(), lastTestOutcome: "ok" as const, lastTestProblem: null, updatedAt: new Date(),
     };
     await this.client.db.transaction(async (tx) => {
+      if (connection.grant) {
+        await tx.execute(sql`SELECT 1 FROM backup_cloud_apps WHERE provider=${input.provider} FOR SHARE`);
+        if ((await cloudApp(tx, key, input.provider)).clientId !== connection.grant.clientId) throw cloudError();
+      }
       if (input.targetId) {
         const existing = await readConnection(tx, key, id, organizationId, true);
         if (JSON.stringify(location(existing.connection)) !== JSON.stringify(location(connection))) throw cloudError();
