@@ -97,7 +97,7 @@ function guardedPglite(client: PGlite): PGlite {
   };
   return new Proxy(client, {
     get(target, key) {
-      if (key === "transaction") return transaction;
+      if (key === "transaction") return queryGuard.getStore() ? transaction : target.transaction.bind(target);
       if (key === "query") {
         if (!queryGuard.getStore()) return target.query.bind(target);
         return (...args: Parameters<PGlite["query"]>) => transaction((tx) => tx.query(...args));
