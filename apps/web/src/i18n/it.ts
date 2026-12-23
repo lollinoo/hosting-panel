@@ -38,9 +38,10 @@ const templateSyntaxIssues = {
 
 export const it = {
   cloud: {
+    "disconnected": "Scollegata",
     "title": "Backup cloud",
     "connect": "Collega o riconnetti",
-    "provider": "Servizio",
+    "provider": "Fornitore",
     "action": "Azione",
     "register": "Registra applicazione OAuth",
     "approve": "Gestisci server privato",
