@@ -1,3 +1,4 @@
+import { seal } from "../src/backups/cloud-connections.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -8,6 +9,8 @@ import {
   type NotificationEvent,
 } from "@hosting-panel/contracts";
 import {
+  backupTargets, beginBackupStage, finishBackupStage, claimBackupTransfer, completeBackupTransfer,
+  insertSiteBackup, insertSiteBackupCopies, listSiteBackupCopies,
   appStackComponents,
   appStackRevisions,
   appStacks,
@@ -439,6 +442,55 @@ describe("notifications (ADR-0040)", () => {
       // The size of the layer is the administrator's reading of the alerts list, not of the message.
       expect(server[0]!.raw).not.toContain("stk_1");
       expect(server[0]!.raw).not.toContain(String(3 * 1024 ** 3));
+    });
+
+    it("sends a private storage outage and recovery only to the owner and server", async () => {
+      await start();
+      const owner = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const other = await secondCustomer("Studio Anna", "anna@studio.example.test");
+      await adminWebhook();
+      for (const [user, url] of [[owner, CUSTOMER_HOOK], [other, OTHER_HOOK]] as const) {
+        expect((await save(user.base, user.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url })).status).toBe(200);
+      }
+      const id = "bkt_" + randomUUID().replaceAll("-", "");
+      await dbClient.db.insert(backupTargets).values({
+        id, kind: "cloud", organizationId: owner.orgId, name: "Remote", configJson: { provider: "dropbox" },
+        cloudCredentials: seal(KEY, "target:" + id, {}, owner.orgId),
+      });
+      const db = dbClient.db;
+      const { siteId } = await createSite(owner.orgId, "Cloud site", "cloud.example.test");
+      const op = "op_" + randomUUID().replaceAll("-", "");
+      await db.insert(operations).values({
+        id: op, kind: "site.backups.create", status: "unknown", organizationId: owner.orgId, resourceId: siteId, resourceType: "site",
+      });
+      const backup = await insertSiteBackup(db, { siteId, kind: "manual", status: "running", operationId: op });
+      await insertSiteBackupCopies(db, backup.id, op, [{ targetId: id, priority: 1, required: true }]);
+      const copy = (await listSiteBackupCopies(db, [backup.id])).get(backup.id)![0]!;
+      await beginBackupStage(db, copy.id, "site", op);
+      await finishBackupStage(db, copy.id, "snapshot");
+      const first = (await claimBackupTransfer(db, "site", new Date(), copy.id))!;
+      expect(await completeBackupTransfer(db, first, "unreachable", new Date())).toBe("retry");
+      const url = `/v1/organizations/${other.orgId}/backup-targets/${id}/schedule`;
+      expect((await call("POST", url, other.token, {})).status).toBe(404);
+      expect(await claimBackupTransfer(db, "site", new Date(), copy.id)).toBeNull();
+      const retry = url.replace(other.orgId, owner.orgId);
+      expect((await call("POST", retry, owner.token, {})).status).toBe(201);
+      expect(await claimBackupTransfer(db, "site", new Date(), copy.id)).toMatchObject({ attempt: 1, poll: false });
+      await call("POST", retry, owner.token, {});
+      expect(await claimBackupTransfer(db, "site", new Date(), copy.id)).toBeNull();
+      seen.alerts = [{
+        kind: "backup_storage_test_failed", severity: "warning", subject: id, since: null,
+        details: { testedAt: at(0).toISOString(), targetId: id, targetKind: "cloud", problem: "unreachable" },
+      }];
+      await tick(at(0));
+      await tick(at(2));
+      seen.alerts = [];
+      await tick(at(4));
+      await tick(at(6));
+      expect(outbound.to(OTHER_HOOK)).toHaveLength(0);
+      for (const hook of [ADMIN_HOOK, CUSTOMER_HOOK]) {
+        expect(outbound.to(hook).map((x) => NotificationWebhookBodySchema.parse(x.body).events[0]?.state)).toEqual(["opened", "closed"]);
+      }
     });
 
     it("tells a customer's channel only of that customer's sites, and only the kinds a customer hears", async () => {

@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Inject, Param, Put, Req } from "@nestjs/common";
+import { Body, Controller, Get, Inject, Param, Post, Put, Req } from "@nestjs/common";
 import { BackupScheduleInputSchema, BackupTargetIdSchema } from "@hosting-panel/contracts";
 import {
-  and, appendAuditEvent, backupTargets, eq, getPolicy, isNull, lockNightlyRunState, type DatabaseClient,
+  and, appendAuditEvent, backupTargets, eq, getPolicy, isNull, lockNightlyRunState, sql, type DatabaseClient,
 } from "@hosting-panel/database";
+import { z } from "zod";
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
@@ -27,7 +28,12 @@ export class BackupSchedulesController {
     return this.#schedule(req, orgId, id, { raw });
   }
 
-  async #schedule(req: FastifyRequest, orgId: string | undefined, id: string, change: { raw: unknown } | null) {
+  @Post(":targetId/schedule")
+  retry(@Req() req: FastifyRequest, @Param("orgId") orgId: string | undefined, @Param("targetId") id: string, @Body() raw: unknown) {
+    return this.#schedule(req, orgId, id, { raw, retry: true });
+  }
+
+  async #schedule(req: FastifyRequest, orgId: string | undefined, id: string, change: { raw: unknown; retry?: boolean } | null) {
     const auth = orgId === undefined
       ? await requireServerAdmin(this.authz, req, id, "backup_target")
       : await this.authz.authenticateRequest(req);
@@ -43,7 +49,21 @@ export class BackupSchedulesController {
         free: backupTargets.lastTestAvailableBytes, total: backupTargets.lastTestTotalBytes,
       }).from(backupTargets).where(where).for("update");
       if (!target) throw new ControlPlaneError("NOT_FOUND", "Backup target not found.");
-      if (change) {
+      // A retry only advances a known transient failure. Never reissue a pending or ambiguous attempt.
+      const waiting = sql`attempt > 0 AND job_id IS NULL AND due_at > now() AND copy_id IN (
+        SELECT id FROM site_backup_copies WHERE target_id=${id} AND status='running'
+        UNION ALL SELECT id FROM app_stack_backup_copies WHERE target_id=${id} AND status='running'
+        UNION ALL SELECT id FROM panel_backup_copies WHERE target_id=${id} AND status='running'
+      )`;
+      if (change?.retry) {
+        z.object({}).strict().parse(change.raw);
+        const result = await tx.execute(sql`UPDATE backup_transfers SET due_at=now() WHERE ${waiting} RETURNING copy_id`);
+        if (result.rows.length) await appendAuditEvent(tx, {
+          actorType: "user", actorId: auth.user.id, organizationId: orgId ?? null,
+          action: "backup_target.retry", targetType: "backup_target", targetId: id,
+          details: { copies: result.rows.length },
+        });
+      } else if (change) {
         const input = BackupScheduleInputSchema.parse(change.raw);
         await tx.update(backupTargets).set({ ...input, updatedAt: new Date(), updatedByUserId: auth.user.id }).where(where);
         await appendAuditEvent(tx, {
@@ -54,7 +74,8 @@ export class BackupSchedulesController {
         Object.assign(target, input);
       }
       const defaults = await getPolicy(tx, "default_site");
-      return { data: { ...target, defaultHour: defaults.scheduleHourUtc, defaultDays: defaults.retentionDays } };
+      const retryable = (await tx.execute(sql`SELECT 1 FROM backup_transfers WHERE ${waiting} LIMIT 1`)).rows.length > 0;
+      return { data: { ...target, retryable, defaultHour: defaults.scheduleHourUtc, defaultDays: defaults.retentionDays } };
     });
   }
 }

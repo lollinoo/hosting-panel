@@ -157,6 +157,7 @@ export class AppStackNightlyBackupsService {
       return;
     }
     const { copy, backup, hostId } = row;
+    let sent = claim.poll;
     const send = async (): Promise<BackupJobStatus | null> => {
       if (copy.status !== "running" || !copy.jobId || (hostId && !this.nodeRouter)) return null;
       const executor = hostId ? await this.nodeRouter!.getExecutorForHost(hostId) : this.executor;
@@ -170,18 +171,20 @@ export class AppStackNightlyBackupsService {
       const keyVersion = copy.backupKeyVersion;
       if (keyVersion !== null && (!this.keys || copy.backupKeyOrganizationId !== organizationId)) return null;
       const key = keyVersion !== null ? await this.keys!.resolveDecryptedTenantBackupKeyByVersion(organizationId, keyVersion) : null;
+      sent = true;
       return executor.backups({
         action: "stackStart", jobId: claim.jobId, stackId: backup.stackId, organizationId,
         volumeKeys: backup.volumeKeys, target: target.data, ownerArchive: dispatch?.ownerArchive,
         ...(key && keyVersion !== null ? { backupKeyOverride: key.backupKey, repoKeyScope: { organizationId, keyVersion } } : {}),
-        ...{ transfer: { action: "send" as const, sourceJobId: copy.jobId, snapshotId: claim.snapshotId } },
+        transfer: { action: "send", sourceJobId: copy.jobId, snapshotId: claim.snapshotId },
       });
     };
     let job;
     try {
       job = await send();
     } catch {
-      return;
+      if (sent) return;
+      job = null;
     }
     if (job?.state === "running" || job?.state === "unknown") return;
     const snapshot = job?.state === "succeeded" ? job.snapshot : null;
@@ -211,7 +214,7 @@ export class AppStackNightlyBackupsService {
           const room = await this.#room(targets, resolved);
           if (room === "busy") return false;
           if (room === "ok") {
-            const result = await this.queue(due, slot.day, slot);
+            const result = await this.queue(due, slot.day, slot, now);
             if (result === "queued") return true;
             if (result === "stop") return false;
           }
@@ -269,7 +272,7 @@ export class AppStackNightlyBackupsService {
    * destination were answered some time ago, and a customer who turned the switch off since is not stopped for a backup
    * (#407). The order of the locks is the run state, the switch's row, the application's row.
    */
-  private async queue(due: DueAppStackBackup, runDay: string, slot?: TargetSlot): Promise<Dealt> {
+  private async queue(due: DueAppStackBackup, runDay: string, slot?: TargetSlot, now = new Date()): Promise<Dealt> {
     const db = this.dbClient.db;
     const key = appStackNightlyBackupKey(due.stackId, runDay) + (slot ? ":" + slot.targetId : "");
     let queuedNow = false;
@@ -280,6 +283,10 @@ export class AppStackNightlyBackupsService {
         await lockNightlyRunState(tx);
         // Switched off since the pass listed it, or already dealt with for this day by another process: nothing is queued,
         // the application is not touched, and the pass goes on to the next one.
+        if (slot) {
+          const current = (await dueSlots(tx, now, "appProgress")).find((s) => s.targetId === slot.targetId);
+          if (current?.day !== slot.day || current.after !== slot.after) return;
+        }
         const switchNow = await lockAppStackBackupSchedule(tx, due.stackId);
         if (switchNow === null || !switchNow.enabled || (!slot && switchNow.lastRunOn === runDay)) return;
         const selected = await scheduledTargets(tx, await resolveAppStackBackupTargets(tx, due.stackId), slot);
