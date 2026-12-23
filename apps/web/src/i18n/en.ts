@@ -5396,14 +5396,14 @@ x-hp-ingress:
     },
     recovery: {
       title: "Recover a deleted application",
-      steps: "Install a private application with the same template version and saved credentials. Once installation finishes, choose Restore on the selected backup in Data and backups to recover the data.",
+      steps: "Install a private copy of the same application version with its saved credentials. Once installation finishes, choose Restore on the selected backup in Data and backups to recover the data.",
       backup: "Backup of the deleted application",
       choose: "Choose a backup",
       name: "New application name",
       install: "Install privately",
       from: "Backup of the deleted application “{name}”.",
       loadError: "We couldn’t load backups of deleted applications. Reload the page to try again.",
-      unavailable: "This backup or its template version is unavailable. Reload the page to check which copies you can use.",
+      unavailable: "This backup or the required application version is unavailable. Reload the page to check which copies you can use.",
     },
     catalog: {
       title: "Choose an application",
@@ -5813,7 +5813,7 @@ x-hp-ingress:
       typeName: "Type {name} to confirm",
       destroyData: "Also delete the application's data",
       keepNote: "If you leave this box unticked the data is kept.",
-      destroyWarning: "Deleting the volumes permanently removes any data outside the backups.",
+      destroyWarning: "You will permanently lose any data missing from the backups.",
       destroyBackupsNote:
         "Backups stay in storage until they expire. New application lists the copies you can restore. The panel retains the encrypted credentials those copies need.",
       confirm: "Delete the application",

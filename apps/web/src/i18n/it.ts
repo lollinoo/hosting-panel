@@ -5429,14 +5429,14 @@ x-hp-ingress:
     },
     recovery: {
       title: "Recupera un’applicazione eliminata",
-      steps: "Installa un’applicazione privata con la stessa versione del modello e le credenziali salvate. Al termine dell’installazione, scegli Ripristina sul backup selezionato in Dati e backup per recuperare i dati.",
+      steps: "Installa una copia privata della stessa versione dell’applicazione con le credenziali salvate. Al termine dell’installazione, scegli Ripristina sul backup selezionato in Dati e backup per recuperare i dati.",
       backup: "Backup dell’applicazione eliminata",
       choose: "Scegli un backup",
       name: "Nome della nuova applicazione",
       install: "Installa in modalità privata",
       from: "Backup dell’applicazione eliminata «{name}».",
       loadError: "Non è stato possibile caricare i backup delle applicazioni eliminate. Ricarica la pagina per riprovare.",
-      unavailable: "Il backup o la versione del modello non è disponibile. Ricarica la pagina per verificare quali copie puoi usare.",
+      unavailable: "Il backup o la versione richiesta dell’applicazione non è disponibile. Ricarica la pagina per verificare quali copie puoi usare.",
     },
     catalog: {
       title: "Scegli un'applicazione",
@@ -5846,7 +5846,7 @@ x-hp-ingress:
       typeName: "Scrivi {name} per confermare",
       destroyData: "Elimina anche i dati dell'applicazione",
       keepNote: "Se non selezioni questa casella i dati restano conservati.",
-      destroyWarning: "Eliminando i volumi perderai definitivamente i dati esclusi dai backup.",
+      destroyWarning: "Perderai definitivamente tutti i dati esclusi dai backup.",
       destroyBackupsNote:
         "I backup restano disponibili fino alla scadenza. In Nuova applicazione trovi le copie che puoi ripristinare. Il pannello conserva le credenziali cifrate necessarie per queste copie.",
       confirm: "Elimina l'applicazione",
