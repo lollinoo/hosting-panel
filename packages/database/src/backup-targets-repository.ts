@@ -114,6 +114,8 @@ const newId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, "")}`;
 export type DispatchTarget = BackupTarget | { kind: "local"; targetId: string };
 
 export interface BackupTargetRow {
+  organizationId: string | null;
+  mandatory: boolean;
   id: string;
   kind: BackupTargetKind;
   name: string;
@@ -141,6 +143,8 @@ type TargetDbRow = typeof backupTargets.$inferSelect;
 function toTargetRow(row: TargetDbRow, legacyConfig: Record<string, unknown> | null): BackupTargetRow {
   return {
     id: row.id,
+    organizationId: row.organizationId,
+    mandatory: row.mandatory,
     kind: row.kind,
     name: row.name,
     enabled: row.enabled,
