@@ -434,6 +434,21 @@ describe("createCloudflareDnsAdapter", () => {
 });
 
 describe("createHetznerDnsAdapter", () => {
+  it("publishes a relative TXT record and deletes only the returned id", async () => {
+    const recorder = createFetchRecorder((call) => {
+      if (call.method === "GET") return jsonResponse({ zones: [{ name: "example.com", id: "zone" }] });
+      if (call.method === "POST") {
+        expect(call.body).toMatchObject({ name: "_acme-challenge.www", type: "TXT", value: '"proof"' });
+        return jsonResponse({ record: { id: "created" } });
+      }
+      return jsonResponse({});
+    });
+    const adapter = createHetznerDnsAdapter({ HETZNER_API_TOKEN: "test-token" }, { fetchImpl: recorder.fetchImpl });
+    const cleanup = await adapter.presentAcmeTxt("www.example.com", "proof");
+    await cleanup();
+    expect(recorder.calls.at(-1)).toMatchObject({ method: "DELETE", url: { pathname: "/api/v1/records/created" } });
+  });
+
   it("requires a non-empty HETZNER_API_TOKEN credential", () => {
     expect(() => createHetznerDnsAdapter({})).toThrow(/HETZNER_API_TOKEN/);
     expect(() => createHetznerDnsAdapter({ HETZNER_API_TOKEN: "   " })).toThrow(

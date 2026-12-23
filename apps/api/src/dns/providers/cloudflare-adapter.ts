@@ -290,6 +290,19 @@ export function createCloudflareDnsAdapter(
 
   return {
     provider: "cloudflare",
+    async presentAcmeTxt(hostname, value) {
+      const domain = normalizeDnsHostname(hostname);
+      const zone = await findZone(domain);
+      const path = `/zones/${encodeURIComponent(zone.id)}/dns_records`;
+      const created = await requestCloudflare<CloudflareDnsRecord>({
+        path, method: "POST",
+        body: { type: "TXT", name: `_acme-challenge.${domain}`, content: value, ttl: 60 },
+      });
+      const id = assertSafeProviderResourceId(created.result?.id, "Cloudflare TXT record ID");
+      return async () => {
+        await requestCloudflare({ path: `${path}/${encodeURIComponent(id)}`, method: "DELETE" });
+      };
+    },
     syncARecords,
     verifyARecords,
   };

@@ -1081,6 +1081,7 @@ export async function createControlPlaneApp(
     quorumObserverLoop.startBackgroundLoop(quorumObserverIntervalMs);
   }
   tlsPublish.startBackgroundLoop(tlsConvergeIntervalMs);
+  if (shouldListen && runtimeBackend === "linux-systemd") acmeBroker.startRenewalLoop();
   notifications.startBackgroundLoop(notificationsIntervalMs);
   impersonation.startBackgroundLoop();
   terminal.startBackgroundLoop(options?.terminalSweepIntervalMs !== undefined ? options.terminalSweepIntervalMs : TERMINAL_SWEEP_INTERVAL_MS);
@@ -1136,6 +1137,7 @@ export async function createControlPlaneApp(
       await edgeRouteReconciler.stop();
       await edgeDnsReconciler.stop();
       await impersonation.stop();
+      await acmeBroker.stop();
       await controlPlaneLeader.releaseAll();
       await terminal.stop();
       await notifications.stop();

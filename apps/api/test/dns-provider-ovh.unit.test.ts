@@ -81,6 +81,25 @@ function assertSignedHeaders(
 }
 
 describe("ovh-adapter", () => {
+  it("publishes and removes only its ACME TXT record, refreshing after both changes", async () => {
+    const { fetchImpl, calls } = recordFetch(({ url, body }) => {
+      if (url.endsWith("/auth/time")) return jsonResponse(Math.floor(Date.now() / 1000));
+      if (url.endsWith("/domain/zone")) return jsonResponse(["example.test"]);
+      if (url.endsWith("/record")) {
+        expect(JSON.parse(body!)).toMatchObject({
+          fieldType: "TXT", subDomain: "_acme-challenge.www", target: '"proof"',
+        });
+        return jsonResponse({ id: 33 });
+      }
+      return jsonResponse(null);
+    });
+    const remove = await createOvhDnsAdapter(makeCredentials(), { fetchImpl }).presentAcmeTxt("www.example.test", "proof");
+    await remove();
+    expect(calls.slice(-4).map(({ method, url }) => [method, url.split("example.test/")[1]])).toEqual([
+      ["POST", "record"], ["POST", "refresh"], ["DELETE", "record/33"], ["POST", "refresh"],
+    ]);
+  });
+
   describe("computeOvhSignature", () => {
     it("matches the exact OVH APIv1 $1$<sha1-hex> digest specification", () => {
       const sig = computeOvhSignature({
