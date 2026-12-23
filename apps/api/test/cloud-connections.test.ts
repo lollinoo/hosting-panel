@@ -66,6 +66,8 @@ it("consumes state once for the same session, refreshes and refuses another Drop
   vi.stubGlobal("fetch", fetcher);
   const { data: { targetId } } = await api.callback(req, callback);
   await expect(api.callback(req, callback)).rejects.toThrow("verify");
+  await expect(api.register(req, { provider, clientId: "other", clientSecret: "rotated" })).rejects.toThrow("verify");
+  await api.register(req, { provider, clientId: "client", clientSecret: "rotated" });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { accessToken: "renewed" } });
   await expect(api.callback(req, await begin(targetId))).rejects.toThrow("verify");
   await expect(api.callback(req, await begin(targetId))).rejects.toThrow("verify");
