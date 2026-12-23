@@ -61,6 +61,14 @@ const SEED = `
     ('sc_mix_unknown','bk_mix','t_s3',2,'unknown',NULL),
     ('sc_missing','bk_ok','t_s3',2,'missing',NULL);
 
+  INSERT INTO site_backups (id, site_id, kind, status) VALUES
+    ('bk_required','s1','manual','running'), ('bk_optional','s1','manual','running'), ('bk_empty','s1','manual','running');
+  INSERT INTO site_backup_copies (id, backup_id, target_id, priority, required, status, snapshot_id, size_bytes) VALUES
+    ('sc_req_run','bk_required','t_local',1,TRUE,'running',NULL,NULL),
+    ('sc_req_ok','bk_required','t_s3',2,TRUE,'succeeded','${SNAP_2}',42),
+    ('sc_opt_ok','bk_optional','t_local',1,TRUE,'succeeded','${SNAP}',27),
+    ('sc_opt_run','bk_optional','t_s3',2,FALSE,'running',NULL,NULL);
+
   INSERT INTO tls_certificates (id, organization_id, name) VALUES ('c1','o','c1');
   INSERT INTO tls_certificate_versions (id, certificate_id, organization_id, version_number, leaf_pem, chain_pem,
     key_ciphertext_base64, key_iv_base64, key_auth_tag_base64, subject, issuer, serial_number, fingerprint_sha256,
@@ -266,6 +274,18 @@ describe.each([
     expect(byId("sc", "sc_missing")).toMatchObject({ status: "missing" });
     expect(byId("sb", "bk_run")).toMatchObject({ status: "failed", problem: "interrupted" });
     expect(byId("sb", "bk_mix")).toMatchObject({ status: "succeeded", problem: null });
+  });
+
+  it("preserves completed destinations of site backups interrupted between copies", async () => {
+    expect(byId("sb", "bk_empty")).toMatchObject({ status: "failed", problem: "interrupted" });
+    expect(byId("sb", "bk_required")).toMatchObject({ status: "partial", problem: "interrupted" });
+    expect(byId("sb", "bk_optional")).toMatchObject({ status: "succeeded", problem: null });
+    expect(await rows(pg, `SELECT b.snapshot_id, b.size_bytes, c.target_id
+      FROM site_backups b JOIN site_backup_copies c ON c.backup_id = b.id AND c.snapshot_id = b.snapshot_id
+      WHERE b.id IN ('bk_required','bk_optional') AND c.status = 'succeeded' ORDER BY b.id`)).toEqual([
+      { snapshot_id: SNAP, size_bytes: 27, target_id: "t_local" },
+      { snapshot_id: SNAP_2, size_bytes: 42, target_id: "t_s3" },
+    ]);
   });
 
   it("resets the archive including archive_target_id and keeps restore_target_id as history (D7.4)", () => {

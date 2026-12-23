@@ -33,9 +33,26 @@ UPDATE panel_backup_copies SET status = 'failed', problem = 'interrupted', finis
 UPDATE outbox_events SET status = 'failed', locked_at = NULL, last_error = 'Not finished when the panel copy was made'
  WHERE status IN ('pending', 'processing');
 UPDATE quota_reservations SET status = 'released' WHERE status = 'pending';
-UPDATE site_backups SET status = 'failed', problem = 'interrupted', finished_at = COALESCE(finished_at, now()) WHERE status = 'running';
+-- Close interrupted copies first, then mirror settleSiteBackupAggregate for open backups.
 UPDATE site_backup_copies SET status = 'failed', problem = 'interrupted', finished_at = COALESCE(finished_at, now())
  WHERE status = 'running';
+WITH agg AS (
+  SELECT b.id,
+         bool_and(c.status = 'succeeded' OR NOT c.required) AS all_required,
+         (array_agg(c.snapshot_id ORDER BY c.priority) FILTER (WHERE c.status = 'succeeded'))[1] AS snapshot_id,
+         (array_agg(c.size_bytes ORDER BY c.priority) FILTER (WHERE c.status = 'succeeded'))[1] AS size_bytes,
+         (array_agg(c.problem ORDER BY c.priority)
+            FILTER (WHERE c.required AND c.status <> 'succeeded' AND c.problem IS NOT NULL))[1] AS problem
+    FROM site_backups b LEFT JOIN site_backup_copies c ON c.backup_id = b.id
+   WHERE b.status = 'running'
+   GROUP BY b.id)
+UPDATE site_backups b
+   SET status = CASE WHEN agg.snapshot_id IS NULL THEN 'failed' WHEN agg.all_required THEN 'succeeded' ELSE 'partial' END,
+       snapshot_id = agg.snapshot_id, size_bytes = agg.size_bytes,
+       problem = CASE WHEN agg.snapshot_id IS NULL THEN COALESCE(agg.problem, 'interrupted') ELSE agg.problem END,
+       finished_at = COALESCE(b.finished_at, now())
+  FROM agg
+ WHERE b.id = agg.id;
 UPDATE site_backups SET restore_status = 'failed', restore_problem = 'interrupted', restored_at = COALESCE(restored_at, now())
  WHERE restore_status = 'running';
 UPDATE site_backups SET archive_operation_id = NULL, archive_target_id = NULL, archive_status = NULL, archive_problem = NULL, archive_ready_until = NULL
