@@ -74,6 +74,10 @@ describe("per-service env files and wrappers", () => {
     "host-agent": ["EnvironmentFile=-/etc/hosting-panel/node.env"],
   };
 
+  it("stops the API before local PostgreSQL on shutdown", () => {
+    expect(read("infra/systemd/hp-api.service")).toMatch(/^After=.*\bpostgresql\.service\b/m);
+  });
+
   it("each unit loads only its own env file (plus optional worker node.env on data-plane daemons)", () => {
     for (const [n, text] of units) {
       const lines = text.split("\n").filter((l) => l.startsWith("EnvironmentFile="));
