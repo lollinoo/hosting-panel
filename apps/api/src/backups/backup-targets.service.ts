@@ -1,3 +1,4 @@
+import { resolveDispatchTarget } from "./cloud-connections.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   BACKUP_FAILURE_CLASSES,
@@ -28,7 +29,6 @@ import {
   markLocalTargetInitialized,
   recordBackupTest,
   recordTargetTest,
-  resolveDispatchTarget,
   sql,
   updateBackupTarget,
   type BackupTargetRow,

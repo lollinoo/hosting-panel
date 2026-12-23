@@ -1,3 +1,4 @@
+import { resolveDispatchTarget } from "./cloud-connections.js";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
   BACKUP_FAILURE_CLASSES,
@@ -30,7 +31,6 @@ import {
   operations,
   renewOperationLease,
   repairLegacyBackupCopies,
-  resolveDispatchTarget,
   setSiteBackupCopyKeyMetadata,
   settleOperation,
   settleSiteBackup,
