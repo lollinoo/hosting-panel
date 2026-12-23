@@ -18,6 +18,7 @@ This documentation is organized by goal: start a server, use the panel, understa
 | [Roles & Consoles](user-guide/roles-and-consoles.md) | Understand the 4 built-in roles, the Admin Console vs Customer Console, support visits, and security basics. |
 | [Admin Guide](user-guide/admin-guide.md) | Navigate every Admin Console section: Health, Server, Applications, Templates, Certificates, Firewall, Email, Backups, Notifications, Users, Activity log, Logs, Updates, and Branding. |
 | [Customer Guide](user-guide/customer-guide.md) | Create and manage WordPress sites and multi-service application stacks, web addresses, files, SFTP, databases, scheduled tasks, backups, and notifications. |
+| [Database passwords (ADR-0039)](architecture/adr/0039-application-databases.md) | Why built-in database passwords must be saved during setup and how the panel protects them afterwards. |
 
 ## 3. Architecture
 
