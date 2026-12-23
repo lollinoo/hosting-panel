@@ -10411,7 +10411,7 @@ paths:
     delete:
       tags: [Admin Certificates]
       operationId: adminClearDnsProvider
-      summary: Remove the provider and its stored credentials; refused with VALIDATION_ERROR reason dns_challenge_in_use while a domain uses dns-01
+      summary: Remove the provider and its stored credentials; refused with VALIDATION_ERROR reason dns_challenge_in_use while a domain or active auto-renewing certificate uses dns-01
       responses:
         "200":
           description: DNS provider settings
@@ -14146,6 +14146,10 @@ paths:
     post:
       tags: [Edge TLS]
       summary: Issue an ACME v2 certificate centrally and fan out to Edge nodes
+      description: |
+        Use HTTP-01 for ordinary hostnames or DNS-01 with a configured Cloudflare,
+        Hetzner DNS or OVH adapter. Wildcards require DNS-01. The broker renews
+        active certificates with the same challenge method.
       operationId: issueAcmeCertificate
       requestBody:
         required: true

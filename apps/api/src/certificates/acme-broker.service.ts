@@ -17,6 +17,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  asc,
   appStackDomains,
   bumpTlsDesiredGeneration,
   decryptAcmeAccountKey,
@@ -25,8 +26,10 @@ import {
   eq,
   findAcmeAccountByDirectory,
   getAcmeChallenge,
+  getDnsProviderSettings,
   inArray,
   insertTlsCertificateWithVersion,
+  insertTlsCertificateVersion,
   isNull,
   lockTlsPublishState,
   not,
@@ -34,6 +37,7 @@ import {
   pruneExpiredAcmeChallenges,
   putAcmeChallenge,
   sites,
+  sql,
   tlsCertificateVersions,
   tlsCertificates,
   upsertAcmeAccount,
@@ -41,10 +45,14 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { ControlPlaneError, sanitizePublicErrorMessage } from "../common/control-plane.error.js";
+import { createLiveDnsProviderAdapter, isLiveDnsFailoverProvider } from "../dns/providers/index.js";
+import { ControlPlaneLeaderService, loopLeaseTtlMs, runWithLeaderIfEnabled } from "../runtime/control-plane-leader.service.js";
+import type { DnsLookup } from "../sites/dns-check.js";
 import { EdgeRouteReconcilerService } from "../edge/edge-route-reconciler.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
+  DNS_LOOKUP_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { TlsCertificateValidator } from "./tls-certificate-validator.js";
@@ -52,6 +60,7 @@ import { TlsPublishService } from "./tls-publish.service.js";
 
 export const ACME_BROKER_OPTIONS = Symbol.for("hosting-panel.api.acmeBrokerOptions");
 
+const RENEW_INTERVAL_MS = 60 * 60_000;
 const DEFAULT_ACME_DIRECTORY_URL = "https://acme-v02.api.letsencrypt.org/directory";
 const ACME_CHALLENGE_TTL_MS = 10 * 60_000;
 const ACME_HTTP_TIMEOUT_MS = 15_000;
@@ -560,6 +569,9 @@ function parseRetryAfterMs(headerValue: string | null, fallbackMs: number): numb
 
 @Injectable()
 export class AcmeBrokerService {
+  #renewTimer: NodeJS.Timeout | null = null;
+  #renewing: Promise<void> | null = null;
+  #stopped = false;
   readonly #fetchImpl: typeof fetch;
   readonly #now: () => Date;
   readonly #pollIntervalMs: number;
@@ -574,6 +586,8 @@ export class AcmeBrokerService {
     @Inject(TlsPublishService) private readonly tlsPublish: TlsPublishService,
     @Optional() @Inject(ACME_BROKER_OPTIONS) private readonly options: AcmeBrokerOptions = {},
     @Optional() @Inject(EdgeRouteReconcilerService) private readonly edgeRouteReconciler?: EdgeRouteReconcilerService,
+    @Optional() @Inject(DNS_LOOKUP_TOKEN) private readonly dns?: DnsLookup,
+    @Optional() @Inject(ControlPlaneLeaderService) private readonly leader?: ControlPlaneLeaderService,
   ) {
     this.#fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.#now = options.now ?? (() => new Date());
@@ -590,12 +604,66 @@ export class AcmeBrokerService {
     return row ? row.keyAuthorization : null;
   }
 
-  /**
-   * Issues an ACME v2 certificate using RFC 8555 (ES256 JWS, HTTP-01 challenge storage, pure DER CSR),
-   * validates the issued leaf + chain, persists the AES-256-GCM encrypted key into `tls_certificates`,
-   * and triggers per-Edge fleet TLS fan-out.
-   */
-  public async issueCertificate(input: IssueAcmeCertificateParams): Promise<AcmeIssueResultDto> {
+  /** Run at startup and hourly, with one active renewal pass across the fleet. */
+  public startRenewalLoop(): void {
+    if (this.#renewTimer || this.#stopped) return;
+    const run = () => {
+      if (this.#renewing || this.#stopped) return;
+      this.#renewing = runWithLeaderIfEnabled(
+        this.leader, "loop:acme-renewal", loopLeaseTtlMs(RENEW_INTERVAL_MS),
+        () => this.renewDueCertificates(),
+      ).catch(() => {
+        console.warn(JSON.stringify({ event: "acme_renewal_loop_failed" }));
+      }).finally(() => { this.#renewing = null; });
+    };
+    run();
+    this.#renewTimer = setInterval(run, RENEW_INTERVAL_MS);
+    this.#renewTimer.unref();
+  }
+
+  public async stop(): Promise<void> {
+    this.#stopped = true;
+    if (this.#renewTimer) clearInterval(this.#renewTimer);
+    await this.#renewing;
+  }
+
+  /** Renew in the last third of validity, up to 30 days before expiry. */
+  public async renewDueCertificates(now = this.#now()): Promise<number> {
+    const v = tlsCertificateVersions;
+    const c = tlsCertificates;
+    const due = await this.dbClient.db.select({
+      id: c.id, organizationId: c.organizationId, siteId: c.createdForSiteId,
+      versionId: v.id, domains: v.sanDns, challengeKind: c.acmeChallenge,
+    }).from(c).innerJoin(v, eq(c.activeVersionId, v.id))
+      .where(and(
+        eq(c.source, "acme"), eq(c.autoRenew, true), eq(v.status, "active"),
+        sql`${v.notAfter} - least(interval '30 days', (${v.notAfter} - ${v.notBefore}) / 3) <= ${now.toISOString()}::timestamptz`,
+      )).orderBy(asc(v.notAfter), asc(c.id));
+    let renewed = 0;
+    for (const row of due) {
+      if (this.#stopped) break;
+      try {
+        await this.#issue({
+          organizationId: row.organizationId, domains: row.domains, challengeKind: row.challengeKind,
+          ...(row.siteId ? { siteId: row.siteId } : {}),
+        }, row);
+        renewed += 1;
+      } catch {
+        console.warn(JSON.stringify({ event: "acme_renewal_failed", certificateId: row.id }));
+      }
+    }
+    return renewed;
+  }
+
+  /** Issue a validated certificate and distribute it to the Edge fleet. */
+  public issueCertificate(input: IssueAcmeCertificateParams): Promise<AcmeIssueResultDto> {
+    return this.#issue(input);
+  }
+
+  async #issue(
+    input: IssueAcmeCertificateParams,
+    renewal?: { id: string; versionId: string },
+  ): Promise<AcmeIssueResultDto> {
     const parsed = RequestAcmeCertificateInputSchema.parse({
       organizationId: input.organizationId,
       domains: input.domains,
@@ -603,13 +671,6 @@ export class AcmeBrokerService {
       ...(input.siteId !== undefined ? { siteId: input.siteId } : {}),
       ...(input.name !== undefined ? { name: input.name } : {}),
     });
-
-    if (parsed.challengeKind !== "http-01") {
-      throw new ControlPlaneError(
-        "NOT_SUPPORTED",
-        `Centralized ACME broker currently supports 'http-01' challenges only (got '${parsed.challengeKind}').`,
-      );
-    }
 
     const normalizedDomains = validateAndNormalizeAcmeDomains(parsed.domains, parsed.challengeKind);
 
@@ -633,6 +694,7 @@ export class AcmeBrokerService {
       }
     }
 
+    const dns = parsed.challengeKind === "dns-01" ? await this.#dnsProvider() : null;
     const allowLoopbackForTest = this.options.allowLoopbackForTest === true;
     const rawDirectoryUrl = (
       input.directoryUrl ??
@@ -659,6 +721,7 @@ export class AcmeBrokerService {
     const orderUrl = orderCreation.orderUrl;
 
     const insertedTokens: string[] = [];
+    const cleanups: (() => Promise<void>)[] = [];
     try {
       for (const authzUrl of order.authorizations) {
         this.#assertSafeSubUrl(authzUrl, directoryProtocol);
@@ -673,38 +736,37 @@ export class AcmeBrokerService {
         if (authz.status === "valid") {
           continue;
         }
-        const httpChallenge = authz.challenges.find((c) => c.type === "http-01");
-        if (!httpChallenge) {
-          throw new ControlPlaneError(
-            "CERTIFICATE_APPLY_FAILED",
-            "ACME authorization did not provide an http-01 challenge.",
-          );
+        const challenge = authz.challenges.find((c) => c.type === parsed.challengeKind);
+        if (!challenge || !isValidAcmeHttp01Token(challenge.token)) {
+          throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", `ACME authorization has no valid ${parsed.challengeKind} challenge.`);
         }
-        if (!isValidAcmeHttp01Token(httpChallenge.token)) {
-          throw new ControlPlaneError(
-            "CERTIFICATE_APPLY_FAILED",
-            "ACME server returned an invalid HTTP-01 challenge token.",
-          );
-        }
-        this.#assertSafeSubUrl(httpChallenge.url, directoryProtocol);
-
+        this.#assertSafeSubUrl(challenge.url, directoryProtocol);
         const domainName = authz.identifier.value.trim().toLowerCase();
-        const keyAuthorization = `${httpChallenge.token}.${account.jwkThumbprint}`;
-        const expiresAt = new Date(this.#now().getTime() + ACME_CHALLENGE_TTL_MS);
-
-        await putAcmeChallenge(this.dbClient.db, {
-          token: httpChallenge.token,
-          domain: domainName,
-          keyAuthorization,
-          expiresAt,
-        });
-        insertedTokens.push(httpChallenge.token);
+        if (authz.identifier.type !== "dns" || !normalizedDomains.some((d) => d.replace(/^\*\./, "") === domainName)) {
+          throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Unexpected ACME authorization identifier.");
+        }
+        const keyAuthorization = `${challenge.token}.${account.jwkThumbprint}`;
+        if (dns) {
+          const value = createHash("sha256").update(keyAuthorization).digest("base64url");
+          try {
+            cleanups.push(await dns.presentAcmeTxt(domainName, value));
+          } catch {
+            throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Could not publish DNS-01 challenge.");
+          }
+          await this.#waitForTxt(`_acme-challenge.${domainName}`, value);
+        } else {
+          await putAcmeChallenge(this.dbClient.db, {
+            token: challenge.token, domain: domainName, keyAuthorization,
+            expiresAt: new Date(this.#now().getTime() + ACME_CHALLENGE_TTL_MS),
+          });
+          insertedTokens.push(challenge.token);
+        }
 
         await this.#signedPostJson(
           directoryUrl,
           directory,
           account,
-          httpChallenge.url,
+          challenge.url,
           {},
         );
       }
@@ -719,6 +781,9 @@ export class AcmeBrokerService {
         );
       }
     } finally {
+      for (const cleanup of cleanups) {
+        await cleanup().catch(() => console.warn(JSON.stringify({ event: "acme_txt_cleanup_failed" })));
+      }
       for (const token of insertedTokens) {
         await deleteAcmeChallenge(this.dbClient.db, token).catch(() => undefined);
       }
@@ -785,24 +850,34 @@ export class AcmeBrokerService {
       privateKeyPem: leafPrivateKeyPem,
     });
 
+    if (canonicalDomainSetKey(validatedMaterial.sanDns) !== canonicalDomainSetKey(normalizedDomains)) {
+      throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Issued certificate names differ from the request.");
+    }
     const certName = (parsed.name?.trim() || `ACME (${normalizedDomains[0]!})`).slice(0, 120);
     const now = this.#now();
 
     const stored = await this.dbClient.db.transaction(async (tx) => {
       await lockTlsPublishState(tx);
-      const inserted = await insertTlsCertificateWithVersion(
-        tx as unknown as HostingPanelDatabase,
-        {
-          organizationId: parsed.organizationId,
-          name: certName,
-          source: "acme",
-          autoRenew: true,
-          createdForSiteId: parsed.siteId ?? null,
-          createdByUserId: input.actorUserId ?? null,
-          version: validatedMaterial,
-          masterKey: this.config.secretsMasterKey,
-        },
-      );
+      const db = tx as unknown as HostingPanelDatabase;
+      const material = {
+        organizationId: parsed.organizationId,
+        createdByUserId: input.actorUserId ?? null,
+        version: validatedMaterial,
+        masterKey: this.config.secretsMasterKey,
+      };
+      if (renewal) {
+        const [current] = await tx.select({ id: tlsCertificates.id }).from(tlsCertificates)
+          .where(and(
+            eq(tlsCertificates.id, renewal.id), eq(tlsCertificates.activeVersionId, renewal.versionId),
+            eq(tlsCertificates.autoRenew, true), eq(tlsCertificates.source, "acme"),
+          )).for("update");
+        if (!current) throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Certificate changed during renewal.");
+      }
+      const inserted = renewal
+        ? { certificateId: renewal.id, ...await insertTlsCertificateVersion(db, { ...material, certificateId: renewal.id }) }
+        : await insertTlsCertificateWithVersion(db, {
+            ...material, name: certName, source: "acme", autoRenew: true, createdForSiteId: parsed.siteId ?? null,
+          });
       const desiredGeneration = await bumpTlsDesiredGeneration(tx);
       await tx
         .update(tlsCertificateVersions)
@@ -816,6 +891,7 @@ export class AcmeBrokerService {
         .update(tlsCertificates)
         .set({
           activeVersionId: inserted.versionId,
+          acmeChallenge: parsed.challengeKind,
           updatedAt: now,
         })
         .where(eq(tlsCertificates.id, inserted.certificateId));
@@ -904,6 +980,23 @@ export class AcmeBrokerService {
       notAfter: validatedMaterial.notAfter.toISOString(),
       edgeSyncTriggered: true,
     });
+  }
+
+  async #dnsProvider() {
+    const settings = await getDnsProviderSettings(this.dbClient.db, this.config.secretsMasterKey.toString("hex"));
+    if (!settings || !isLiveDnsFailoverProvider(settings.provider) || !this.dns?.lookupTxt) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "DNS-01 requires a supported live DNS provider and TXT resolver.");
+    }
+    return createLiveDnsProviderAdapter(settings.provider, settings.credentials, { fetchImpl: this.#fetchImpl });
+  }
+
+  async #waitForTxt(name: string, value: string): Promise<void> {
+    for (let attempt = 0; attempt < this.#maxPollAttempts && !this.#stopped; attempt++) {
+      const records = await this.dns!.lookupTxt!(name).catch((): string[] => []);
+      if (records.includes(value)) return;
+      if (attempt + 1 < this.#maxPollAttempts) await sleep(this.options.pollIntervalMs ?? 3000);
+    }
+    throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "DNS-01 challenge did not propagate.");
   }
 
   #assertSafeSubUrl(rawUrl: string, directoryProtocol: string): URL {

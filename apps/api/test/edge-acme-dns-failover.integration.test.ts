@@ -57,6 +57,7 @@ import {
   sites,
   tlsCertificateVersions,
   tlsCertificates,
+  upsertDnsProviderSettings,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
@@ -78,6 +79,7 @@ import {
   renderAuthoritativeZoneFile,
   type DnsRecordSyncPort,
 } from "../src/dns/edge-dns-failover.service.js";
+import { ControlPlaneLeaderService } from "../src/runtime/control-plane-leader.service.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { issueCert, issuePki } from "./fixtures/tls-certgen.js";
 
@@ -200,6 +202,7 @@ async function startMockAcmeServer(options: {
   readonly pki: ReturnType<typeof issuePki>;
   readonly resolveChallengeBaseUrl: () => string;
   readonly forceBadNonceOnce?: boolean;
+  readonly txt?: Map<string, string>;
 }): Promise<MockAcmeServer> {
   const issuedNonces = new Set<string>();
   const accounts = new Map<string, { jwk: Json; key: KeyObject; thumbprint: string }>();
@@ -412,9 +415,10 @@ async function startMockAcmeServer(options: {
         return;
       }
       sendJson(res, 200, {
-        identifier: { type: "dns", value: az.domain },
+        identifier: { type: "dns", value: az.domain.replace(/^\*\./, "") },
         status: az.status,
         challenges: [
+          { type: "dns-01", url: `${baseUrl}/dns-chall/${authzId}`, token: az.token, status: az.status },
           {
             type: "http-01",
             url: `${baseUrl}/chall/${authzId}`,
@@ -426,31 +430,36 @@ async function startMockAcmeServer(options: {
       return;
     }
 
-    if (urlPath.startsWith("/chall/")) {
-      const authzId = urlPath.slice("/chall/".length);
+    if (urlPath.startsWith("/chall/") || urlPath.startsWith("/dns-chall/")) {
+      const authzId = urlPath.split("/")[2]!;
       const az = authzs.get(authzId);
       if (!az) {
         sendJson(res, 404, { type: "urn:ietf:params:acme:error:malformed", detail: "Challenge not found" });
         return;
       }
       const acct = accounts.get(az.accountId)!;
-      const challengeUrl = `${options.resolveChallengeBaseUrl()}/.well-known/acme-challenge/${az.token}`;
-      challengedUrls.push(challengeUrl);
-
-      const challengeRes = await fetch(challengeUrl);
-      const challengeBody = await challengeRes.text();
-      if (
-        challengeRes.status !== 200 ||
-        !challengeRes.headers.get("content-type")?.startsWith("text/plain") ||
-        challengeBody !== `${az.token}.${acct.thumbprint}`
-      ) {
+      const authorization = `${az.token}.${acct.thumbprint}`;
+      const dns = urlPath.startsWith("/dns-chall/");
+      let valid: boolean;
+      if (dns) {
+        const name = "_acme-challenge." + az.domain.replace(/^\*\./, "");
+        valid = options.txt?.get(name) === createHash("sha256").update(authorization).digest("base64url");
+      } else {
+        const challengeUrl = `${options.resolveChallengeBaseUrl()}/.well-known/acme-challenge/${az.token}`;
+        challengedUrls.push(challengeUrl);
+        const challengeRes = await fetch(challengeUrl);
+        valid = challengeRes.status === 200 &&
+          challengeRes.headers.get("content-type")?.startsWith("text/plain") === true &&
+          await challengeRes.text() === authorization;
+      }
+      if (!valid) {
         az.status = "invalid";
         for (const ord of orders.values()) {
           if (ord.authzIds.includes(authzId)) ord.status = "invalid";
         }
         sendJson(res, 400, {
           type: "urn:ietf:params:acme:error:unauthorized",
-          detail: "HTTP-01 challenge response mismatch",
+          detail: "Challenge response mismatch",
         });
         return;
       }
@@ -465,8 +474,8 @@ async function startMockAcmeServer(options: {
         }
       }
       sendJson(res, 200, {
-        type: "http-01",
-        url: `${baseUrl}/chall/${authzId}`,
+        type: dns ? "dns-01" : "http-01",
+        url: `${baseUrl}${urlPath}`,
         token: az.token,
         status: "valid",
       });
@@ -891,6 +900,7 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
   let app: ControlPlaneAppHandle;
   let adminToken: string;
   let customerToken: string;
+  const txt = new Map<string, string>();
   let dnsSyncCalls: Array<{ hostname: string; ips: string[]; ttlSeconds: number }>;
 
   async function devToken(userId: string): Promise<string> {
@@ -941,7 +951,9 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
       },
     };
 
+    txt.clear();
     acmeServer = await startMockAcmeServer({
+      txt,
       pki,
       resolveChallengeBaseUrl: () => app.baseUrl!,
       forceBadNonceOnce: true,
@@ -1007,6 +1019,114 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
     await app.close();
     await acmeServer.close();
     await dbClient.close();
+  });
+
+  it("only starts a renewal pass on the current leader and drains it on shutdown", async () => {
+    const active = new ControlPlaneLeaderService(dbClient, { enabled: true, holderId: "active" });
+    const standby = new ControlPlaneLeaderService(dbClient, { enabled: true, holderId: "standby" });
+    const make = (leader: ControlPlaneLeaderService) => new AcmeBrokerService(
+      dbClient, { secretsMasterKey: MASTER_KEY } as never, new TlsCertificateValidator({ trustAnchors: [pki.root.pem] }),
+      app.tlsPublish, {}, undefined, undefined, leader,
+    );
+    const first = make(active);
+    const second = make(standby);
+    const ran = vi.spyOn(first, "renewDueCertificates");
+    const skipped = vi.spyOn(second, "renewDueCertificates");
+    try {
+      first.startRenewalLoop();
+      first.startRenewalLoop();
+      await vi.waitFor(() => expect(ran).toHaveBeenCalledTimes(1));
+      second.startRenewalLoop();
+      await second.stop();
+      expect(skipped).not.toHaveBeenCalled();
+    } finally {
+      await first.stop();
+      await second.stop();
+      await active.releaseAll();
+      await standby.releaseAll();
+    }
+  });
+
+  it("cleans up an unpropagated TXT record and leaves the existing version active", async () => {
+    const domain = "propagation.example.test";
+    const issued = await app.acmeBroker.issueCertificate({ organizationId: "org_acme", domains: [domain], challengeKind: "http-01" });
+    await upsertDnsProviderSettings(dbClient.db, MASTER_KEY.toString("hex"), {
+      actorId: null, provider: "cloudflare", credentials: { CLOUDFLARE_DNS_API_TOKEN: "private-token" },
+    });
+    const removed: string[] = [];
+    const broker = new AcmeBrokerService(
+      dbClient, { secretsMasterKey: MASTER_KEY } as never,
+      new TlsCertificateValidator({ trustAnchors: [pki.root.pem] }), app.tlsPublish,
+      {
+        directoryUrl: acmeServer.directoryUrl, pollIntervalMs: 1, maxPollAttempts: 2, allowLoopbackForTest: true,
+        fetchImpl: async (url, init) => {
+          if (!String(url).startsWith("https://api.cloudflare.com/")) return fetch(url, init);
+          if (init?.method === "GET") return Response.json({ success: true, result: [{ name: "example.test", id: "zone" }] });
+          if (init?.method === "DELETE") removed.push(String(url));
+          return Response.json({ success: true, result: { id: "temporary" } });
+        },
+      },
+      undefined, { lookup: async () => ({ a: [], aaaa: [] }), lookupTxt: async () => ["unrelated"] },
+    );
+    await expect(broker.issueCertificate({ organizationId: "org_acme", domains: [domain], challengeKind: "dns-01" }))
+      .rejects.toThrow("DNS-01 challenge did not propagate");
+    expect(removed).toEqual(["https://api.cloudflare.com/client/v4/zones/zone/dns_records/temporary"]);
+    const [existing] = await dbClient.db.select().from(tlsCertificates).where(eq(tlsCertificates.id, issued.certificateId));
+    expect(existing?.activeVersionId).toBe(issued.versionId);
+  });
+
+  it.each(["dns-01", "http-01"] as const)("renews an active %s certificate in place and republishes", async (challengeKind) => {
+    const domain = challengeKind === "dns-01" ? "*.example.test" : "http.example.test";
+    const publish = vi.spyOn(app.tlsPublish, "publishToEdgeFleet");
+    const txtCalls: string[] = [];
+    const broker = new AcmeBrokerService(
+      dbClient, { secretsMasterKey: MASTER_KEY } as never,
+      new TlsCertificateValidator({ trustAnchors: [pki.root.pem] }), app.tlsPublish,
+      {
+        directoryUrl: acmeServer.directoryUrl, pollIntervalMs: 10, maxPollAttempts: 5, allowLoopbackForTest: true,
+        fetchImpl: async (url, init) => {
+          if (!String(url).startsWith("https://api.cloudflare.com/")) return fetch(url, init);
+          if (init?.method === "GET") return Response.json({ success: true, result: [{ name: "example.test", id: "zone" }] });
+          if (init?.method === "POST") {
+            const record = JSON.parse(String(init.body)) as { name: string; type: string; content: string };
+            expect(record.type).toBe("TXT");
+            txt.set(record.name, record.content);
+          } else {
+            expect(init?.method).toBe("DELETE");
+            expect(String(url)).toMatch(/dns_records\/proof$/);
+            txt.clear();
+          }
+          txtCalls.push(init?.method ?? "");
+          return Response.json({ success: true, result: { id: "proof" } });
+        },
+      },
+      undefined,
+      { lookup: async () => ({ a: [], aaaa: [] }), lookupTxt: async (name) => txt.has(name) ? [txt.get(name)!] : [] },
+      app.controlPlaneLeader,
+    );
+    if (challengeKind === "dns-01") {
+      await upsertDnsProviderSettings(dbClient.db, MASTER_KEY.toString("hex"), {
+        actorId: null, provider: "cloudflare", credentials: { CLOUDFLARE_DNS_API_TOKEN: "private-token" },
+      });
+    }
+    const issued = await broker.issueCertificate({ organizationId: "org_acme", domains: [domain], challengeKind });
+    expect(txt.size).toBe(0);
+    const beforeExpiry = new Date(Date.parse(issued.notAfter) - 60_000);
+    const id = eq(tlsCertificates.id, issued.certificateId);
+    expect(await broker.renewDueCertificates()).toBe(0);
+    await dbClient.db.update(tlsCertificates).set({ autoRenew: false }).where(id);
+    expect(await broker.renewDueCertificates(beforeExpiry)).toBe(0);
+    await dbClient.db.update(tlsCertificates).set({ autoRenew: true }).where(id);
+    expect(await broker.renewDueCertificates(beforeExpiry)).toBe(1);
+    expect(publish).toHaveBeenCalledTimes(2);
+    const [cert] = await dbClient.db.select().from(tlsCertificates).where(id);
+    expect(cert?.activeVersionId).not.toBe(issued.versionId);
+    expect(cert?.acmeChallenge).toBe(challengeKind);
+    const versions = await dbClient.db.select().from(tlsCertificateVersions)
+      .where(eq(tlsCertificateVersions.certificateId, issued.certificateId)).orderBy(tlsCertificateVersions.versionNumber);
+    expect(versions.map((v) => v.status)).toEqual(["inactive", "active"]);
+    expect(txtCalls).toEqual(challengeKind === "dns-01" ? ["POST", "DELETE", "POST", "DELETE"] : []);
+    expect(txt.size).toBe(0);
   });
 
   it("issues an ACME cert end-to-end via RFC 8555 HTTP-01, serves /.well-known/acme-challenge/:token, encrypts keys at rest, fans out to 2 Edge Nodes (and isolates partial failure), and runs Two-Tier DNS Failover", async () => {

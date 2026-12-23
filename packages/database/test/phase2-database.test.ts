@@ -114,6 +114,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0058_email_changes.sql",
       "0059_customer_branding.sql",
       "0060_customer_branding_domains.sql",
+      "0061_acme_challenge.sql",
     ]);
     await seedPhase1Dataset(client.db);
   });
@@ -185,6 +186,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0058_email_changes.sql",
       "0059_customer_branding.sql",
       "0060_customer_branding_domains.sql",
+      "0061_acme_challenge.sql",
     ]);
 
     const firstTimestamps = firstRows.map((r) => r.appliedAt.getTime());
@@ -252,6 +254,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0058_email_changes.sql",
       "0059_customer_branding.sql",
       "0060_customer_branding_domains.sql",
+      "0061_acme_challenge.sql",
     ]);
 
     const secondRows = await client.db.select().from(schemaMigrations);

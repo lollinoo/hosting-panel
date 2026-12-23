@@ -304,6 +304,26 @@ export function createOvhDnsAdapter(
 
   return {
     provider: "ovh",
+    async presentAcmeTxt(hostname, value) {
+      const { zoneName, subDomain } = await resolveZoneAndSubDomain(hostname);
+      const path = `/domain/zone/${encodeURIComponent(zoneName)}`;
+      const created = await signedRequest<OvhCreateRecordResponse>("POST", `${path}/record`, {
+        fieldType: "TXT", target: JSON.stringify(value), ttl: OVH_MIN_TTL_SECONDS,
+        subDomain: subDomain ? `_acme-challenge.${subDomain}` : "_acme-challenge",
+      });
+      if (!isPositiveSafeRecordId(created?.id)) throw new Error("Missing OVH TXT record ID.");
+      const cleanup = async () => {
+        await signedRequest("DELETE", `${path}/record/${String(created.id)}`);
+        await signedRequest("POST", `${path}/refresh`);
+      };
+      try {
+        await signedRequest("POST", `${path}/refresh`);
+      } catch (error) {
+        await cleanup().catch(() => undefined);
+        throw error;
+      }
+      return cleanup;
+    },
 
     async verifyARecords(
       hostname: string,

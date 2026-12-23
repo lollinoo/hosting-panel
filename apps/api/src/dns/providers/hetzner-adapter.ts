@@ -311,6 +311,19 @@ export function createHetznerDnsAdapter(
 
   return {
     provider: "hetzner",
+    async presentAcmeTxt(hostname, value) {
+      const domain = normalizeDnsHostname(hostname);
+      const zone = await findZone(domain);
+      const name = toHetznerRelativeName(`_acme-challenge.${domain}`, zone.name);
+      const created = await requestHetzner<HetznerRecordMutationResponse>({
+        path: "/records", method: "POST",
+        body: { zone_id: zone.id, name, type: "TXT", value: JSON.stringify(value), ttl: HETZNER_MIN_TTL_SECONDS },
+      });
+      const id = assertSafeProviderResourceId(created.data?.record?.id, "Hetzner TXT record ID");
+      return async () => {
+        await requestHetzner({ path: `/records/${encodeURIComponent(id)}`, method: "DELETE" });
+      };
+    },
     syncARecords,
     verifyARecords,
   };
