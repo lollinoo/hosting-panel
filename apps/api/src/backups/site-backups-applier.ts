@@ -1,5 +1,5 @@
 import {
-  beginBackupStage, hasBackupStage, finishBackupStage, stagedBackupReady, claimBackupTransfer,
+  backupTargets, beginBackupStage, hasBackupStage, finishBackupStage, stagedBackupReady, claimBackupTransfer,
   completeBackupTransfer, settlePanelBackupCopy, type PanelCopyRow,
 } from "@hosting-panel/database";
 import { resolveDispatchTarget } from "./cloud-connections.js";
@@ -586,6 +586,11 @@ export class SiteBackupsApplier {
         sent = true;
         result = await executor.backups({ action: "status", jobId });
       } else {
+        const [destination] = await db.select({ owner: backupTargets.organizationId }).from(backupTargets)
+          .where(and(eq(backupTargets.id, copy.targetId), eq(backupTargets.enabled, true), isNull(backupTargets.archivedAt)));
+        if (!destination || (destination.owner !== null && (!("backupId" in copy) || destination.owner !== op.organizationId))) {
+          throw new ControlPlaneError("NOT_FOUND", "Backup destination unavailable.");
+        }
         const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId);
         if (!target || !("kind" in target) || target.kind !== "cloud") throw new Error();
         if ("backupId" in copy) {
@@ -612,7 +617,10 @@ export class SiteBackupsApplier {
       }
       if (!claim.poll && result.state === "running") result = await this.pollJobStatus(op.id, jobId, result, undefined, executor);
     } catch (error) {
-      if (sent && (claim.poll || isAmbiguousError(error))) return false;
+      if (sent && (claim.poll || result || isAmbiguousError(error))) return false;
+      if (sent && extractKnownErrorCode(error) === "RESOURCE_LOCKED") {
+        result = { jobId, state: "failed", failure: "repository_locked", snapshot: null };
+      }
     }
     if (result?.state === "unknown" || result?.state === "running") return false;
     const snapshot = result?.state === "succeeded" ? result.snapshot : null;
