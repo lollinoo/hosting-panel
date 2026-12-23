@@ -885,6 +885,11 @@ export async function setSiteBackupCopyKeyMetadata(
     .where(eq(siteBackupCopies.id, copyId));
 }
 
+// Read, restore and retention must all stop using the former owner's private storage on transfer.
+const SAME_SITE_OWNER = sql`(${backupTargets.organizationId} IS NULL OR EXISTS (
+        SELECT 1 FROM site_backups b JOIN sites s ON s.id = b.site_id
+        WHERE b.id = ${siteBackupCopies.backupId} AND s.organization_id = ${backupTargets.organizationId}))`;
+
 /** The copies of the given backups, by priority. */
 export async function listSiteBackupCopies(db: DatabaseExecutor, backupIds: string[]): Promise<Map<string, CopyRow[]>> {
   const byBackup = new Map<string, CopyRow[]>();
@@ -894,9 +899,7 @@ export async function listSiteBackupCopies(db: DatabaseExecutor, backupIds: stri
     .from(siteBackupCopies)
     .innerJoin(backupTargets, eq(backupTargets.id, siteBackupCopies.targetId))
     .where(and(inArray(siteBackupCopies.backupId, backupIds),
-      sql`(${backupTargets.organizationId} IS NULL OR EXISTS (
-        SELECT 1 FROM site_backups b JOIN sites s ON s.id = b.site_id
-        WHERE b.id = ${siteBackupCopies.backupId} AND s.organization_id = ${backupTargets.organizationId}))`))
+      SAME_SITE_OWNER))
     .orderBy(asc(siteBackupCopies.backupId), asc(siteBackupCopies.priority));
   for (const row of rows) byBackup.set(row.backupId, [...(byBackup.get(row.backupId) ?? []), row]);
   return byBackup;
@@ -984,7 +987,8 @@ export async function listRetentionCopies(db: DatabaseExecutor, siteId: string, 
     })
     .from(siteBackupCopies)
     .innerJoin(siteBackups, eq(siteBackups.id, siteBackupCopies.backupId))
-    .where(and(eq(siteBackups.siteId, siteId), eq(siteBackupCopies.targetId, targetId)))
+    .innerJoin(backupTargets, eq(backupTargets.id, siteBackupCopies.targetId))
+    .where(and(SAME_SITE_OWNER, eq(siteBackups.siteId, siteId), eq(siteBackupCopies.targetId, targetId)))
     .orderBy(desc(siteBackups.startedAt), desc(siteBackups.id));
 }
 
@@ -994,7 +998,8 @@ export async function listTargetsWithCopiesForSite(db: DatabaseExecutor, siteId:
     .selectDistinct({ targetId: siteBackupCopies.targetId })
     .from(siteBackupCopies)
     .innerJoin(siteBackups, eq(siteBackups.id, siteBackupCopies.backupId))
-    .where(eq(siteBackups.siteId, siteId))
+    .innerJoin(backupTargets, eq(backupTargets.id, siteBackupCopies.targetId))
+    .where(and(SAME_SITE_OWNER, eq(siteBackups.siteId, siteId)))
     .orderBy(asc(siteBackupCopies.targetId));
   return rows.map((r) => r.targetId);
 }
