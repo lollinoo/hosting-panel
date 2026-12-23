@@ -22,6 +22,8 @@ export * from "./backups.js";
 export * from "./tls-certificates.js";
 export * from "./tls-sni.js";
 export * from "./backup-targets.js";
+export * from "./cloud-backup.js";
+export * from "./cloud-connection.js";
 export * from "./site-wordpress.js";
 export * from "./site-wordpress-import.js";
 export * from "./admin-health.js";

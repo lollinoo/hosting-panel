@@ -155,6 +155,14 @@ export async function moveSiteToOrganizationTransactional(
       }),
     }));
 
+    // Detach the former owner's policy and invalidate any prepared private download in the move transaction.
+    await tx.execute(sql`DELETE FROM backup_policies p WHERE p.site_id = ${siteId}
+      AND EXISTS (SELECT 1 FROM backup_policy_targets pt JOIN backup_targets t ON t.id = pt.target_id
+        WHERE pt.policy_id = p.id AND t.organization_id IS NOT NULL)`);
+    await tx.execute(sql`UPDATE site_backups SET archive_status = NULL, archive_target_id = NULL,
+      archive_ready_until = NULL, archive_operation_id = NULL
+      WHERE site_id = ${siteId} AND archive_target_id IN (SELECT id FROM backup_targets WHERE organization_id IS NOT NULL)`);
+
     // SFTP logins belong to the previous owner: drop them instead of cascading organization_id.
     await tx.delete(siteSftpUsers).where(eq(siteSftpUsers.siteId, siteId));
 

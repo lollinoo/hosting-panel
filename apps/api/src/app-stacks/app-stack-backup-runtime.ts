@@ -1,3 +1,4 @@
+import { resolveDispatchTarget } from "../backups/cloud-connections.js";
 import {
   APP_STACK_BACKUP_OPERATION_KINDS,
   BACKUP_COPY_JOB_ID_PATTERN,
@@ -34,7 +35,6 @@ import {
   operationSteps,
   releaseAppStackArchive,
   renewOperationLease,
-  resolveDispatchTarget,
   setAppStackBackupCopyKeyMetadata,
   settleAppStackArchive,
   settleAppStackBackupAggregate,

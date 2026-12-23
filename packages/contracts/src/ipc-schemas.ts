@@ -1,3 +1,4 @@
+import { CloudBackupTargetSchema } from "./cloud-backup.js";
 import { z } from "zod";
 import { ApprovedStackPlanSchema } from "./app-templates/plan.js";
 import { WireguardPublicKeySchema } from "./nodes.js";
@@ -1209,7 +1210,7 @@ export const LocalBackupTargetSchema = z
 export type LocalBackupTarget = z.infer<typeof LocalBackupTargetSchema>;
 
 /** The S3 object stays the frozen one (no `kind`), so single-target S3 requests keep their bytes. */
-export const BackupDispatchTargetSchema = z.union([BackupTargetSchema, LocalBackupTargetSchema]);
+export const BackupDispatchTargetSchema = z.union([BackupTargetSchema, LocalBackupTargetSchema, CloudBackupTargetSchema]);
 export type BackupDispatchTarget = z.infer<typeof BackupDispatchTargetSchema>;
 /** Same schema under the name the executor designs use. */
 export const BackupRepositoryTargetSchema = BackupDispatchTargetSchema;
@@ -1487,7 +1488,7 @@ export const BackupTestResultSchema = z
   .object({
     outcome: z.enum(["ok", "failed"]),
     problem: z.enum(BACKUP_FAILURE_CLASSES).nullable(),
-    // Local targets only: free/total bytes of the volume and the executor's own root, for the admin card.
+    // Cloud capacity is optional. Only local targets can return an executor root.
     availableBytes: BackupCountSchema.optional(),
     totalBytes: BackupCountSchema.optional(),
     localRoot: z.string().max(255).regex(/^\/[A-Za-z0-9._@+/-]*$/).optional(),

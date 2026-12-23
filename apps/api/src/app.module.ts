@@ -1,3 +1,4 @@
+import { OwnerBackupTargetsController } from "./controllers/owner-backup-targets.controller.js";
 import { type DynamicModule, Module } from "@nestjs/common";
 import { APP_FILTER } from "@nestjs/core";
 import type { DatabaseClient } from "@hosting-panel/database";
@@ -55,6 +56,7 @@ import { AdminUsersController } from "./controllers/admin-users.controller.js";
 import { AdminAuditController } from "./controllers/admin-audit.controller.js";
 import { AdminBackupPoliciesController } from "./controllers/admin-backup-policies.controller.js";
 import { AdminBackupTargetsController } from "./controllers/admin-backup-targets.controller.js";
+import { CloudBackupsController } from "./controllers/cloud-backups.controller.js";
 import { AdminBackupsController } from "./controllers/admin-backups.controller.js";
 import { AdminBrandingController } from "./controllers/admin-branding.controller.js";
 import { AdminMailRelayController } from "./controllers/admin-mail-relay.controller.js";
@@ -276,7 +278,9 @@ export class AppModule {
         CustomerBrandingController,
         AdminDnsProviderController,
         AdminBackupsController,
+        OwnerBackupTargetsController,
         AdminBackupTargetsController,
+        CloudBackupsController,
         AdminBackupPoliciesController,
         PasswordResetController,
         EmailChangeController,

@@ -5,6 +5,7 @@ import {
   TenantComposeImportRequestSchema,
   WorkloadReplicaDtoSchema,
   type ConfigureWorkloadHaRequest,
+  type BackupTargetKind,
   type HaTier,
   type TenantComposeImportRequest,
   type WorkloadReplicaDto,
@@ -211,7 +212,7 @@ export class WorkloadHaService {
     const effectiveUsesLocalPosixStorage =
       parsed.usesLocalPosixStorage || stackVolumes.length > 0;
 
-    let backupTargetKind: "s3" | "local" | null = null;
+    let backupTargetKind: BackupTargetKind | null = null;
     let backupTargetFaultDomainId: string | null = null;
     if (parsed.backupTargetId !== undefined) {
       const [target] = await this.dbClient.db
@@ -223,7 +224,7 @@ export class WorkloadHaService {
           archivedAt: backupTargets.archivedAt,
         })
         .from(backupTargets)
-        .where(and(eq(backupTargets.id, parsed.backupTargetId), isNull(backupTargets.archivedAt)))
+        .where(and(eq(backupTargets.id, parsed.backupTargetId), isNull(backupTargets.organizationId), isNull(backupTargets.archivedAt)))
         .limit(1);
 
       if (!target) {

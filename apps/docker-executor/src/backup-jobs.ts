@@ -1,3 +1,4 @@
+import { CLOUD_PROBE, cloudRepository } from "./cloud-backup.js";
 import {
   APP_STACK_ID_PATTERN,
   BACKUP_JOB_ID_PATTERN,
@@ -104,6 +105,7 @@ export interface BackupContainerCreatePayload {
       readonly Config: { readonly "max-size": "1m"; readonly "max-file": "1" };
     };
     readonly NetworkMode: string;
+    readonly ExtraHosts?: readonly string[];
     readonly Binds: readonly string[];
     readonly GroupAdd?: readonly string[];
     readonly Mounts?: readonly BackupBindMount[];
@@ -186,13 +188,14 @@ export interface GuardedLocalRepo {
 
 /** Everything a builder needs to reach one restic repository, S3 or local. */
 export interface ResolvedBackupRepository {
-  readonly kind: "s3" | "local";
+  readonly kind: "s3" | "local" | "cloud";
   readonly repository: string;
   readonly resticOptions: readonly string[];
   readonly env: readonly string[];
   readonly mounts: readonly BackupBindMount[];
   readonly groupAdd: readonly string[];
   readonly networkMode: string;
+  readonly pinnedHost?: string;
 }
 
 export type BackupSnapshotSummary = NonNullable<BackupJobStatus["snapshot"]>;
@@ -320,17 +323,19 @@ export function buildResticBasePayload(input: ResticBasePayloadInput): BackupCon
   ];
   return {
     Image: RESTIC_IMAGE,
-    ...(input.entrypoint !== undefined ? { Entrypoint: input.entrypoint } : {}),
+    ...(input.entrypoint !== undefined ? {
+      Entrypoint: repo.kind === "cloud" ? input.entrypoint.map(localizeResticScript) : input.entrypoint,
+    } : {}),
     ...(input.cmd !== undefined ? { Cmd: input.cmd } : {}),
     User: input.user ?? BACKUP_RESTIC_USER,
     Hostname: BACKUP_HOSTNAME,
     Env: env,
     Labels: input.labels,
-    HostConfig: buildBackupHostConfig(
-      repo.networkMode,
-      [...(input.binds ?? []), ...input.secretBinds],
-      { groupAdd: repo.groupAdd, mounts: repo.mounts },
-    ),
+    HostConfig: {
+      ...buildBackupHostConfig(repo.networkMode, [...(input.binds ?? []), ...input.secretBinds],
+        { groupAdd: repo.groupAdd, mounts: repo.mounts }),
+      ...(repo.pinnedHost ? { ExtraHosts: [repo.pinnedHost] } : {}),
+    },
   };
 }
 
@@ -372,6 +377,12 @@ export function resolveBackupRepository(
     readonly readOnly?: boolean;
   },
 ): ResolvedBackupRepository {
+  if ("kind" in target && target.kind === "cloud") {
+    return {
+      kind: "cloud", repository: cloudRepository(backupRepoSegments(scope)),
+      networkMode: ctx.backupNetworkName, resticOptions: [], env: [], mounts: [], groupAdd: [],
+    };
+  }
   if (!isLocalTarget(target)) {
     const region = assertRegion(target.region);
     return {
@@ -506,11 +517,11 @@ export function buildBackupRepoContainerPayload(
           "io.hostingpanel.job_id": testJobId,
         },
         ...(input.user !== undefined ? { user: input.user } : {}),
-        extraEnv: [...repo.env, "HP_INIT=1"],
+        extraEnv: repo.kind === "cloud" ? [`HP_TEST=${input.testId}`] : [...repo.env, "HP_INIT=1"],
         entrypoint: [
           "/bin/sh",
           "-c",
-          repo.kind === "local" ? BACKUP_REPO_LOCAL_TEST_SCRIPT : BACKUP_REPO_TEST_SCRIPT,
+          repo.kind === "cloud" ? CLOUD_PROBE : repo.kind === "local" ? BACKUP_REPO_LOCAL_TEST_SCRIPT : BACKUP_REPO_TEST_SCRIPT,
         ],
       }),
     };
@@ -726,7 +737,7 @@ export function classifyLocalResticStderr(stderrText: string): BackupFailureClas
 export function classifyResticExitCode(
   exitCode: number,
   stderrText = "",
-  kind: "s3" | "local" = "s3",
+  kind: "s3" | "local" | "cloud" = "s3",
 ): BackupFailureClass | null {
   if (exitCode === 0) return null;
   if (exitCode === 124) return "timeout";

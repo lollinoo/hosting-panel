@@ -1,3 +1,4 @@
+import { resolveDispatchTarget } from "./cloud-connections.js";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Logger } from "@nestjs/common";
@@ -23,7 +24,6 @@ import {
   operations,
   recordPanelBackupOutcome,
   renewOperationLease,
-  resolveDispatchTarget,
   resolvePanelTargets,
   runRecoveryFinish,
   settlePanelBackupCopy,

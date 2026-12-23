@@ -38,6 +38,33 @@ const templateSyntaxIssues = {
 } as const;
 
 export const en: Messages = {
+  cloud: {
+    "title": "Cloud backups",
+    "connect": "Connect or reconnect",
+    "provider": "Provider",
+    "action": "Action",
+    "register": "Register OAuth app",
+    "approve": "Manage private server",
+    "callback": "Callback URL",
+    "missing": "Set up OAuth on the server first.",
+    "connection": "Connection",
+    "new": "New connection",
+    "name": "Name",
+    "folder": "Optional folder",
+    "shared": "Shared Drive ID (optional)",
+    "user": "User",
+    "key": "Server public key",
+    "port": "Port",
+    "allow": "Allow this private server. Clear to revoke.",
+    "authorize": "Authorize",
+    "save": "Save",
+    "disconnect": "Disconnect",
+    "confirm": "Stop new copies? Existing copies will remain archived.",
+    "limit": "Select up to two destinations including mandatory copies. Clear all to inherit defaults.",
+    "failed": "Check the details and permissions and try again.",
+    "mandatory": "Mandatory",
+    "hint": "When included in the default site policy, this copy always takes a slot."
+  },
   common: {
     save: "Save",
     cancel: "Cancel",
@@ -4015,7 +4042,7 @@ export const en: Messages = {
         loadFailed: "We can't load the destinations. Reload the page.",
         empty: "No destination saved.",
         columns: { name: "Name", kind: "Type", state: "Status", backups: "Backups", actions: "Actions" },
-        kind: { s3: "S3", local: "Local" },
+        kind: { s3: "S3", cloud: "Cloud storage", local: "Local" },
         legacy: "Original settings",
         copiesCount: "{count} backups",
         applicationsCount: "Chosen by {count} applications",

@@ -286,7 +286,7 @@ export const AdminAppStackBackupDtoSchema = z
     sizeBytes: z.number().int().nonnegative().nullable(),
     /** The good copies, by priority: the first one is read unless the request names another. */
     destinations: z
-      .array(z.object({ targetId: BackupTargetIdSchema, name: z.string().min(1).max(120), kind: z.enum(["s3", "local"]) }).strict())
+      .array(z.object({ targetId: BackupTargetIdSchema, name: z.string().min(1).max(120), kind: z.enum(["s3", "local", "cloud"]) }).strict())
       .min(1)
       .max(2),
     archive: z
