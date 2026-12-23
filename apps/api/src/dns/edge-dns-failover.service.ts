@@ -808,33 +808,13 @@ export class EdgeDnsFailoverService {
     clusterEdges: readonly EdgeFailoverCandidateNode[],
     computedPlan?: EdgeFailoverPlan,
   ): DnsFailoverRecordDto {
-    const candidates = this.#selectTargets(record, clusterEdges);
     const plan =
       computedPlan ??
       evaluateEdgeFailoverPlan({
         mode: record.mode,
         ttlSeconds: record.ttlSeconds,
-        edgeNodes: candidates,
+        edgeNodes: this.#selectTargets(record, clusterEdges),
       });
-
-    const activeIpSet = new Set(record.activeIps);
-    const activeNodes =
-      record.lastSyncedAt !== null
-        ? candidates.filter((node) => {
-            const publicIp = resolvePublicEdgeIpv4(node);
-            return publicIp !== null && activeIpSet.has(publicIp);
-          })
-        : candidates.filter(isHealthyEdgeCandidate);
-    const distinctFaultDomains =
-      record.lastSyncedAt !== null
-        ? new Set(
-            activeNodes
-              .map((n) => n.faultDomainId)
-              .filter((fd): fd is string => fd !== null && fd.trim().length > 0),
-          ).size
-        : plan.distinctFaultDomains;
-    const healthyEdgeCount =
-      record.lastSyncedAt !== null ? activeNodes.length : plan.healthyEdgeCount;
 
     return DnsFailoverRecordDtoSchema.parse({
       id: record.id,
@@ -845,9 +825,9 @@ export class EdgeDnsFailoverService {
       ttlSeconds: record.ttlSeconds,
       targetEdgeHostIds: [...record.targetEdgeHostIds],
       activeIps: [...record.activeIps],
-      healthStatus: record.healthStatus,
-      healthyEdgeCount,
-      distinctFaultDomains,
+      healthStatus: plan.healthStatus,
+      healthyEdgeCount: plan.healthyEdgeCount,
+      distinctFaultDomains: plan.distinctFaultDomains,
       slaLevel: plan.slaLevel,
       slaNotice: plan.slaNotice,
       lastSyncedAt: record.lastSyncedAt ? record.lastSyncedAt.toISOString() : null,

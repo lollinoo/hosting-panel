@@ -671,6 +671,32 @@ describe("EdgeDnsReconcilerService", () => {
     await dbClient.close();
   });
 
+  it("reports current reachability separately from the retained publication", async () => {
+    const [published] = await failoverService.listRecords({ clusterId });
+    const retained = { activeIps: [EDGE_IP_1, EDGE_IP_2], lastSyncedAt: published?.lastSyncedAt };
+
+    connectedHosts.clear();
+    expect((await reconciler.reconcileAllClusters()).skippedAllDown).toBe(1);
+    const [down] = await failoverService.listRecords({ clusterId });
+    expect(down).toMatchObject({
+      ...retained,
+      healthStatus: "down",
+      healthyEdgeCount: 0,
+      distinctFaultDomains: 0,
+      slaNotice: expect.stringContaining("no healthy"),
+    });
+
+    connectedHosts.add("hst_edge_1");
+    const [recovering] = await failoverService.listRecords({ clusterId });
+    expect(recovering).toMatchObject({
+      ...retained,
+      healthStatus: "degraded",
+      healthyEdgeCount: 1,
+      slaNotice: expect.stringContaining("only 1 healthy"),
+    });
+    expect(syncCalls).toHaveLength(0);
+  });
+
   it("skips sync when activeIps are unchanged", async () => {
     const summary = await reconciler.reconcileAllClusters();
     expect(summary).toEqual({
