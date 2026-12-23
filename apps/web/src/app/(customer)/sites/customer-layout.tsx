@@ -38,7 +38,7 @@ export async function CustomerLayout({ children, pageHandlesLoadError = false }:
       ctx.orgId !== null && appsGate(ctx) === null ? getAppStacks(ctx.orgId) : null,
       ctx.owner && ctx.orgId ? fetchServerOwnerBranding(ctx.orgId) : null,
     ]);
-  const branding = !!(editor?.delegation.identity || editor?.delegation.access);
+  const branding = !!editor?.ok && (editor.data.delegation.identity || editor.data.delegation.access);
   const apps = appLinks(m, appEntries(sites ?? [], stacks?.ok ? stacks.data : [], locale));
   // What each site's pages depend on, worked out here because the site types are read on the server only.
   const siteNav = Object.fromEntries((sites ?? []).map((s) => [s.id, siteNavKind(s.siteType, ctx.capabilities)]));

@@ -811,11 +811,24 @@ describe("customer branding", () => {
     expect(customerEditor.mock.calls).toEqual([["v1/admin/branding/customers"]]);
   });
 
+  it("keeps the editor heading and reports a failed account or editor read until recovery", async () => {
+    ownerEditor.mockResolvedValue({ ok: false, outcome: "error", status: 503 });
+    for (const loadError of [true, false]) {
+      ownerContext.mockResolvedValue({ session: ADMIN, loadError, owner: !loadError, orgId: loadError ? null : orgId });
+      const h = markup(en, await AccountBrandingPage());
+      expect(h).toContain(en.admin.branding.title);
+      expect(h).toContain(en.shell.loadErrorTitle);
+      expect(h).not.toContain("<form");
+    }
+    ownerEditor.mockResolvedValue({ ok: true, data: owner });
+    expect(markup(en, await AccountBrandingPage())).toContain("<form");
+  });
+
   it("exposes only the delegated sections to the active owner and refuses a missing grant", async () => {
     ownerContext.mockResolvedValue({ session: ADMIN, orgId, orgName: "Alfa", owner: true });
     const t = en.admin.branding;
     for (const identity of [true, false]) {
-      ownerEditor.mockResolvedValue({ ...owner, delegation: { identity, access: !identity } });
+      ownerEditor.mockResolvedValue({ ok: true, data: { ...owner, delegation: { identity, access: !identity } } });
       const h = markup(en, await AccountBrandingPage());
       expect(ownerEditor).toHaveBeenCalledWith(orgId);
       expect(h).toContain(identity ? t.tabs.identity : t.tabs.login);
@@ -824,7 +837,11 @@ describe("customer branding", () => {
       expect(h).toContain(t.previewTitle);
       for (const text of [t.tabs.email, t.permissions, t.approve, t.testEmailSend]) expect(h).not.toContain(text);
     }
-    ownerEditor.mockResolvedValue(null);
+    for (const status of [403, 404]) {
+      ownerEditor.mockResolvedValue({ ok: false, outcome: status === 404 ? "notFound" : "error", status });
+      await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
+    }
+    ownerEditor.mockResolvedValue({ ok: true, data: { ...owner, delegation: { identity: false, access: false } } });
     await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
     ownerContext.mockResolvedValue({ session: ADMIN, orgId, owner: false });
     await expect(AccountBrandingPage()).rejects.toThrow("NOT_FOUND");
