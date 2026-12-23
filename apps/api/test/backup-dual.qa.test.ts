@@ -815,6 +815,24 @@ describe("QA: two destinations per policy, partial and per-target retention (BKP
       expect((await copiesOf(m1)).map((c) => c.targetKind)).toEqual(["local"]);
     });
 
+    it.each(["local", "s3"])("retires the partial backup after %s loses its last good manual copy", async (destination) => {
+      const oldest = await seed(new Date(Date.now() - 4 * HOUR), "manual", [
+        { targetId: local, snapshotId: snap("1"), outcome: destination === "local" ? "succeeded" : "failed" },
+        { targetId: s3, snapshotId: snap("2"), outcome: destination === "s3" ? "succeeded" : "failed" },
+      ]);
+      for (let i = 1; i <= 3; i++) {
+        await seed(new Date(Date.now() - i * HOUR), "manual", [
+          { targetId: destination === "local" ? local : s3, snapshotId: snap(String(i + 2)) },
+        ]);
+      }
+      expect(await backupById(oldest)).toMatchObject({ status: "partial", sizeBytes: 100 });
+
+      await prune();
+
+      expect((await copiesOf(oldest)).map((c) => c.status)).toEqual(["failed"]);
+      expect(await backupById(oldest)).toMatchObject({ status: "failed", snapshotId: null, sizeBytes: null, problem: "other" });
+    });
+
     it("a forget that the executor reports failed keeps only that target's copy; the other target is still cleaned", async () => {
       await updatePolicySettings(db, "default_site", { retentionDays: 1 }, adminId);
       const old = await seed(new Date(Date.now() - 10 * DAY), "nightly", [
@@ -831,6 +849,7 @@ describe("QA: two destinations per policy, partial and per-target retention (BKP
 
       expect(forgets()).toHaveLength(2);
       expect((await copiesOf(old)).map((c) => [c.targetKind, c.snapshotId])).toEqual([["s3", snap("2")]]);
+      expect(await backupById(old)).toMatchObject({ status: "succeeded", snapshotId: snap("2"), sizeBytes: 100 });
       expect((await opRow(op.id)).status).toBe("succeeded");
 
       // The next night it is retried against the same target only.
