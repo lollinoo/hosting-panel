@@ -122,7 +122,7 @@ export const RELEASE_FEATURES = ["manual-tls", "backup-targets", "site-templates
 export function releaseImages(contracts, traefikImage) {
   const images = [
     contracts.SHARED_MARIADB_IMAGE, contracts.SFTP_IMAGE, contracts.PHPMYADMIN_IMAGE,
-    contracts.RESTIC_IMAGE, contracts.MAIL_RELAY_IMAGE, traefikImage,
+    contracts.RESTIC_IMAGE, contracts.RCLONE_IMAGE, contracts.MAIL_RELAY_IMAGE, traefikImage,
     ...contracts.SUPPORTED_PHP_VERSIONS.flatMap((php) => [contracts.resolveWordpressImage(php), contracts.resolveWordpressCliImage(php)])
   ];
   return [...new Set(images)].sort();

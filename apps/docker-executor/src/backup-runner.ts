@@ -1,3 +1,4 @@
+import { cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rm, statfs, unlink } from "node:fs/promises";
@@ -8,6 +9,7 @@ import {
   type ApprovedStackPlan,
   LEGACY_SITE_TYPE,
   RESTIC_IMAGE,
+  RCLONE_IMAGE,
   SHARED_MARIADB_IMAGE,
   SITE_DATABASE_NAME_PATTERN,
   SITE_FILE_CHUNK_BYTES,
@@ -170,7 +172,7 @@ export type DockerRequest = (
   method: string,
   path: string,
   body?: unknown,
-  options?: { readonly timeoutMs?: number },
+  options?: { readonly timeoutMs?: number; readonly apiPrefix?: string },
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface BackupRunnerDeps {
@@ -568,7 +570,7 @@ export class BackupRunner {
     return writeServiceSecrets(this.deps.secretsRootDir, secretInstanceId, {
       // The frozen S3 object is the only target without a `kind`.
       ...("kind" in target
-        ? {}
+        ? target.kind === "cloud" ? cloudSecrets(target) : {}
         : { AWS_SHARED_CREDENTIALS: buildAwsSharedCredentials(target.accessKeyId, target.secretAccessKey) }),
       RESTIC_PASSWORD: backupKey,
     });
@@ -609,6 +611,13 @@ export class BackupRunner {
         }),
       );
     }
+    if ("kind" in target) {
+      const pinnedHost = await cloudHost(target.remote);
+      const pulled = await this.tryEnsureImage(RCLONE_IMAGE, s3BudgetMs);
+      if (pulled !== "ok") return { ok: false, problem: pulled };
+      const repo = resolveBackupRepository(target, scope, { backupNetworkName: this.deps.backupNetworkName });
+      return { ok: true, repo: pinnedHost ? { ...repo, pinnedHost } : repo };
+    }
     const probe = await probeS3(target, {
       fetch: this.deps.fetch,
       now: () => new Date(this.nowMs()),
@@ -637,9 +646,9 @@ export class BackupRunner {
     };
   }
 
-  /** Only an S3 repository needs the backup network; a local one runs with none. */
+  /** Only remote repositories need a network. */
   private async ensureNetworkFor(repo: ResolvedBackupRepository): Promise<void> {
-    if (repo.kind === "s3") await this.deps.ensureBackupNetwork();
+    if (repo.kind !== "local") await this.deps.ensureBackupNetwork();
   }
 
   private async writeDbSecrets(
@@ -709,7 +718,7 @@ export class BackupRunner {
     method: string,
     path: string,
     body?: unknown,
-    options?: { readonly timeoutMs?: number },
+    options?: { readonly timeoutMs?: number; readonly apiPrefix?: string },
   ): Promise<{ readonly statusCode: number; readonly body: Buffer }> {
     try {
       return await this.deps.request(method, path, body, options);
@@ -790,10 +799,12 @@ export class BackupRunner {
     const containerName = spec.containerName;
     let createRes: Awaited<ReturnType<DockerRequest>>;
     try {
+      const cloud = spec.payload.Env.includes("CLOUD_CONFIG_FILE=/run/secrets/CLOUD_CONFIG");
       createRes = await this.callDocker(
         "POST",
         `/containers/create?name=${encodeURIComponent(containerName)}`,
-        spec.payload,
+        cloud ? withCloudTools(spec.payload) : spec.payload,
+        cloud ? { apiPrefix: "/v1.48" } : undefined,
       );
     } catch (err) {
       // Remove by name right away in case the engine created the container before failing.
@@ -955,7 +966,7 @@ export class BackupRunner {
 
     try {
       // Remote worker S3 probe verifies S3 connectivity/credentials/write+delete without touching backup.key or <prefix>/panel.
-      if (req.action === "test" && req.probeOnly === true && !isLocalBackupTarget(req.target)) {
+      if (req.action === "test" && req.probeOnly === true && !("kind" in req.target)) {
         const remainingBeforeS3 = deadline - this.nowMs();
         if (remainingBeforeS3 <= 0) {
           return { outcome: "failed", problem: "timeout" };
@@ -970,7 +981,8 @@ export class BackupRunner {
           : { outcome: "ok", problem: null };
       }
 
-      const backupKey = await this.resolveJobBackupKey(backupKeyOverride);
+      const cloudTest = "kind" in req.target && req.target.kind === "cloud";
+      const backupKey = cloudTest ? randomBytes(32).toString("hex") : await this.resolveJobBackupKey(backupKeyOverride);
       if (backupKey === null) {
         return { outcome: "failed", problem: "key_file_missing" };
       }
@@ -1042,6 +1054,7 @@ export class BackupRunner {
       });
 
       const outcome = await this.runContainer(spec, createdRefs, remainingAfterPrep, {
+        ...(cloudTest ? { captureStdout: true } : {}),
         captureStderr: true,
       });
       if (outcome.kind === "not_found") {
@@ -1052,6 +1065,7 @@ export class BackupRunner {
       if (problem !== null) {
         return { outcome: "failed", problem };
       }
+      if (cloudTest) return { outcome: "ok", problem: null, ...cloudQuota(outcome.stdout) };
       return prepared.local === undefined
         ? { outcome: "ok", problem: null }
         : {
