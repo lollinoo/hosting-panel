@@ -84,7 +84,7 @@ const start = async () => {
     "-e", "MARIADB_RANDOM_ROOT_PASSWORD=1", "-e", "MARIADB_PASSWORD_FILE=/test/password", db.image, ...db.argv);
   assert.match(active, /^[a-f0-9]{64}$/);
   for (let i = 0; i < 100; i++) {
-    if (await sql("SELECT 1").catch(() => "") === "1") return;
+    if (await sql("SELECT @@skip_networking").catch(() => "") === "0") return;
     await sleep(200);
   }
   throw new Error("MariaDB never accepted a query");
