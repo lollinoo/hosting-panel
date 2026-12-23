@@ -8,6 +8,7 @@ import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 
 type Schedule = {
+  retryable: boolean;
   calendar: BackupCalendar | null;
   retentionDays: number | null;
   defaultHour: number;
@@ -24,7 +25,7 @@ export function BackupSchedule({ targetId, orgId, csrfToken }: { targetId: strin
   const [state, setState] = useState("idle");
   const url = `/api/${orgId ? "bff/orgs/" + orgId : "admin"}/backup-targets/${targetId}/schedule`;
 
-  async function request(form?: FormData) {
+  async function request(form?: FormData, retry = false) {
     setState("busy");
     try {
       const input = form && BackupScheduleInputSchema.parse({
@@ -34,15 +35,15 @@ export function BackupSchedule({ targetId, orgId, csrfToken }: { targetId: strin
         },
         retentionDays: form.get("days") ? Number(form.get("days")) : null,
       });
-      const response = await fetch(url, input ? {
-        method: "PUT", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify(input),
+      const response = await fetch(url, input || retry ? {
+        method: retry ? "POST" : "PUT", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify(input ?? {}),
       } : { cache: "no-store" });
       if (!response.ok) throw new Error();
       const result = (await response.json()).data as Schedule;
       setFrequency(result.calendar?.frequency ?? "inherit");
       setData(result);
-      setState(input ? "saved" : "idle");
+      setState(retry ? "queued" : input ? "saved" : "idle");
     } catch {
       setState("error");
     }
@@ -85,6 +86,10 @@ export function BackupSchedule({ targetId, orgId, csrfToken }: { targetId: strin
         <Button type="submit">{it ? "Salva calendario" : "Save schedule"}</Button>
       </fieldset>
     </form>}
+    {data?.retryable && <Button variant="outline" type="button" disabled={state === "busy"} onClick={() => void request(undefined, true)}>
+      {it ? "Riprova ora le copie in attesa" : "Retry waiting copies now"}
+    </Button>}
+    {state === "queued" && <p role="status">{it ? "Nuovo tentativo in coda" : "Retry queued"}</p>}
     {state === "busy" && <p role="status">{it ? "Attendi…" : "Please wait…"}</p>}
     {state === "saved" && <p role="status">{it ? "Calendario salvato" : "Schedule saved"}</p>}
     {state === "error" && <p role="alert">{it ? "Operazione non riuscita. Riprova." : "Request failed. Try again."}</p>}
