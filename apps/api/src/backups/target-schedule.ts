@@ -17,9 +17,10 @@ export async function dueSlots(db: DatabaseExecutor, now: Date, lane: "appProgre
     .where(and(eq(backupTargets.enabled, true), isNull(backupTargets.archivedAt), isNotNull(backupTargets.calendar)))
     .orderBy(backupTargets.id);
   return rows.flatMap(({ id, calendar, cursor }) => {
+    if (cursor?.after) return [{ targetId: id, ...cursor }];
     const day = calendar && dueBackupDay(calendar, now);
-    if (!day || (cursor && (cursor.day > day || (cursor.day === day && cursor.after === null)))) return [];
-    return [{ targetId: id, day, after: cursor?.day === day ? cursor.after : null }];
+    if (!day || (cursor && cursor.day >= day)) return [];
+    return [{ targetId: id, day, after: null }];
   });
 }
 
