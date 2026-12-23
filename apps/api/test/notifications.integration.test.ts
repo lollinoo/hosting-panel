@@ -479,7 +479,7 @@ describe("notifications (ADR-0040)", () => {
       expect(body.events.map((e) => [e.kind, e.site]).sort()).toEqual([["backup_failed", "Sito Mario"], ["site_container_down", "Sito Mario"]]);
       expect(customer[0]!.raw).not.toContain("Sito Anna");
       expect(customer[0]!.raw).not.toContain(theirs.siteId);
-      expect(body.text).toContain("https://panel.example.test/sites");
+      expect(body.text).toContain(`https://panel.example.test/notifications/${mario.orgId}`);
       expect(body.text).not.toContain("/admin");
 
       // The other customer hears of their own site, and only in the group they turned on.
@@ -487,6 +487,7 @@ describe("notifications (ADR-0040)", () => {
       expect(other).toHaveLength(1);
       expect((other[0]!.body["events"] as NotificationEvent[]).map((e) => [e.kind, e.site])).toEqual([["site_container_down", "Sito Anna"]]);
       expect(other[0]!.raw).not.toContain("Sito Mario");
+      expect(other[0]!.raw).toContain(`https://panel.example.test/notifications/${anna.orgId}`);
 
       const server = outbound.to(ADMIN_HOOK);
       expect(server).toHaveLength(1);
@@ -549,8 +550,8 @@ describe("notifications (ADR-0040)", () => {
       expect(customer[0]!.raw).not.toContain("Blog Lost");
       expect(customer[0]!.raw).not.toContain(theirs);
       expect(customer[0]!.raw).not.toContain(mine);
-      // A message that is only about applications sends the customer to the applications.
-      expect(body.text).toContain("https://panel.example.test/apps");
+      // The central panel first resolves the alerting company.
+      expect(body.text).toContain(`https://panel.example.test/notifications/${mario.orgId}`);
       expect(body.text).not.toContain("/admin");
 
       const other = outbound.to(OTHER_HOOK);
@@ -948,7 +949,7 @@ describe("notifications (ADR-0040)", () => {
       const messages = outbound.to(CUSTOMER_HOOK);
       expect(messages).toHaveLength(2);
       for (const [index, domain] of [hostname, "panel.example.test"].entries()) {
-        const link = `https://${domain}/sites`;
+        const link = domain === hostname ? `https://${domain}/sites` : `https://${domain}/notifications/${mario.orgId}`;
         expect(messages[index]!.raw).toContain(link);
         expect(messages[index]!.raw).toContain("Trusted");
         expect(messages[index]!.raw).not.toContain("Unapproved");
@@ -973,7 +974,7 @@ describe("notifications (ADR-0040)", () => {
 
       const mails = notificationMails();
       expect(mails.map((m) => [m.to, m.locale, m.audience, m.link, m.test]).sort()).toEqual([
-        ["mario@hotel.example.test", "en", "customer", "https://panel.example.test/sites", false],
+        ["mario@hotel.example.test", "en", "customer", `https://panel.example.test/notifications/${mario.orgId}`, false],
         ["ops@example.test", "it", "server", "https://panel.example.test/admin/health", false],
         ["second@example.test", "it", "server", "https://panel.example.test/admin/health", false],
       ]);

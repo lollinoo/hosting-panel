@@ -255,13 +255,18 @@ export class MailRelayService {
   }
 
   public async panelUrl(orgId?: string | null): Promise<string | null> {
+    return (await this.panelAddress(orgId))?.url ?? null;
+  }
+
+  /** A central notification needs an explicit company, unlike a dedicated hostname. */
+  public async panelAddress(orgId?: string | null) {
     if (orgId) {
       const domain = await activeBrandingDomain(this.dbClient.db, orgId);
-      if (domain) return `https://${domain}`;
+      if (domain) return { url: `https://${domain}`, dedicated: true };
     }
     const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts)
       .where(eq(hosts.transportMode, "local-uds")).limit(1);
-    return host ? `https://${host.hostname}` : null;
+    return host ? { url: `https://${host.hostname}`, dedicated: false } : null;
   }
 
   public async customerView(): Promise<{ configured: boolean; fromAddress: string | null }> {
