@@ -1,5 +1,6 @@
 import { Controller, Delete, Get, Inject, Param, Req } from "@nestjs/common";
 import type { FastifyRequest } from "fastify";
+import { CONTROL_PLANE_CONFIG_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { isBackupOwner } from "../backups/backup-owner.js";
 import { BackupPoliciesService } from "../backups/backup-policies.service.js";
@@ -9,6 +10,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 export class OwnerBackupTargetsController {
   public constructor(
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
+    @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(BackupPoliciesService) private readonly policies: BackupPoliciesService,
   ) {}
 
@@ -30,6 +32,6 @@ export class OwnerBackupTargetsController {
   @Delete(":targetId")
   public async disconnect(@Req() req: FastifyRequest, @Param("orgId") orgId: string, @Param("targetId") id: string) {
     const actorId = await this.#owner(req, orgId);
-    return { data: await this.policies.disconnect(orgId, id, actorId) };
+    return { data: await this.policies.disconnect(orgId, id, actorId, this.config.secretsMasterKey) };
   }
 }

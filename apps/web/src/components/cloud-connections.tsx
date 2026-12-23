@@ -10,7 +10,7 @@ import { choiceLabels } from "@/lib/backup-copies";
 import { keyedSend } from "@/lib/keyed-send";
 
 const providers = { drive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox", webdav: "WebDAV", sftp: "SFTP" };
-type Target = { id: string; name: string; provider?: string };
+type Target = { id: string; name: string; provider?: string; disconnected?: boolean };
 type Choices = { choices: BackupTargetChoiceDto[]; targetIds: string[] | null; mandatory?: number };
 type Props = {
   csrfToken: string;
@@ -57,7 +57,7 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
   if (orgId && !targets) return null;
   const choices = site?.policy ?? policy;
   const labels = choiceLabels(m.site.backups.target, choices?.choices ?? []);
-  const owned = globals?.filter((x) => x.kind === "cloud" && !x.archivedAt) ?? targets ?? [];
+  const owned: Target[] = globals?.filter((x) => x.kind === "cloud" && !x.archivedAt) ?? targets ?? [];
   const oauth = !["sftp", "webdav"].includes(provider);
   const approval = action === "approvals";
   const registration = action === "apps";
@@ -89,7 +89,8 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
     <div className="space-y-4 p-5 text-body">
       {owned.map((target) => <div key={target.id} className="flex flex-wrap items-center gap-2">
         <span>{target.name}</span>
-        {orgId && <Button variant="outline" type="button" disabled={busy} onClick={() => {
+        {target.disconnected && <span>{t.disconnected}</span>}
+        {orgId && !target.disconnected && <Button variant="outline" type="button" disabled={busy} onClick={() => {
           if (window.confirm(t.confirm)) void send(base + "/backup-targets/" + target.id, "DELETE", {});
         }}>{t.disconnect}</Button>}
       </div>)}

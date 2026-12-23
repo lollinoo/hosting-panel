@@ -39,6 +39,7 @@ const templateSyntaxIssues = {
 
 export const en: Messages = {
   cloud: {
+    "disconnected": "Disconnected",
     "title": "Cloud backups",
     "connect": "Connect or reconnect",
     "provider": "Provider",
