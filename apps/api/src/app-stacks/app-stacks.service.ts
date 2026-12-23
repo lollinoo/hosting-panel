@@ -324,8 +324,6 @@ export class AppStacksService {
     if (source.revision.templateVersionId !== input.templateVersionId) {
       throw refusal("templateVersionId", "version_mismatch", "Choose the exact version used by this backup.");
     }
-    const plan = ApprovedStackPlanSchema.safeParse(source.revision.plan);
-    if (!plan.success || !verifyAppStackPlanHash(plan.data)) throw damaged("The stored revision is damaged.");
     return this.create(ctx, { ...input, parameters: source.revision.parameters, deploy: true, domains: [] }, { recovery: source });
   }
 

@@ -1,4 +1,5 @@
-import { DEFAULT_BACKUP_RETENTION_DAYS, StoredStackPlanSchema, appStackPlanSecretRefs } from "@hosting-panel/contracts";
+import { ApprovedStackPlanSchema, DEFAULT_BACKUP_RETENTION_DAYS, appStackPlanSecretRefs } from "@hosting-panel/contracts";
+import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getPolicy } from "./backup-targets-repository.js";
 import type { DatabaseExecutor } from "./client.js";
@@ -53,8 +54,9 @@ export async function deletedAppStackBackups(
     inArray(appStackSecrets.stackId, [...new Set(rows.map(({ backup }) => backup.stackId))]),
   ));
   return rows.flatMap(({ backup, name, revision, hostAllocationId }) => {
-    const plan = StoredStackPlanSchema.safeParse(revision.plan);
-    if (!plan.success || plan.data.stackId !== backup.stackId || plan.data.templateVersionId !== revision.templateVersionId
+    const plan = ApprovedStackPlanSchema.safeParse(revision.plan);
+    if (!plan.success || plan.data.revisionId !== revision.id || plan.data.planHash !== revision.planHash
+      || !verifyAppStackPlanHash(plan.data) || plan.data.stackId !== backup.stackId || plan.data.templateVersionId !== revision.templateVersionId
       || plan.data.organizationId !== organizationId || !plan.data.volumes.some(({ key }) => backup.volumeKeys.includes(key))) return [];
     const refs = appStackPlanSecretRefs(plan.data);
     const pinned = secrets.filter((s) => s.stackId === backup.stackId && refs.some((r) => r.parameterKey === s.parameterKey && r.version === s.version));

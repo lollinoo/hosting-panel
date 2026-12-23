@@ -17,6 +17,7 @@ import {
   appStackBackupCopies,
   appStackBackups,
   appStackComponents,
+  appStackRevisions,
   appStackVolumes,
   appStacks,
   appStackSecrets,
@@ -212,6 +213,19 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect(options.status, options.raw).toBe(200);
     expect(options.body.data).toContainEqual(expect.objectContaining({ id: backupId, stackName: "recover-source", templateVersionId: versionId }));
     expect(options.raw).not.toContain(TARGET_NAME);
+    const [revision] = await db().select().from(appStackRevisions).where(eq(appStackRevisions.stackId, original));
+    const damagedId = "srev_" + "1".repeat(24);
+    const badHash = "0".repeat(64);
+    await db().insert(appStackRevisions).values({
+      ...revision!, id: damagedId, revisionNumber: 2, planHash: badHash,
+      plan: { ...revision!.plan, revisionId: damagedId, planHash: badHash },
+    });
+    const setRevision = (revisionId: string) =>
+      db().update(appStackBackups).set({ revisionId }).where(eq(appStackBackups.id, backupId));
+    await setRevision(damagedId);
+    expect((await deleted()).raw).not.toContain(backupId);
+    expect((await install()).status).toBe(404);
+    await setRevision(revision!.id);
     expect((await deleted(h.b)).raw).not.toContain(backupId);
     expect((await install(h.b)).status).toBe(404);
     await db().insert(roles).values({ id: "role_recovery", name: "recovery" as never, description: "Create without control", isPreset: false });
