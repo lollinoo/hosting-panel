@@ -1,3 +1,4 @@
+import { dueSlots } from "../src/backups/target-schedule.js";
 import { randomUUID } from "node:crypto";
 import {
   APP_BUILT_IN_TEMPLATES,
@@ -576,6 +577,9 @@ describe("application backups every night (ADR-0038 K12)", () => {
           expect(await copiesOf(stack)).toEqual([[1, LOCAL]]);
           at.setUTCMinutes(30);
           await pass(at, stack);
+          expect(await dueSlots(db(), new Date(midnight(79)), "appProgress")).toContainEqual({
+            targetId: second, day: day(at), after: stack,
+          });
           await scheduler().tick(at);
           expect((await copiesOf(stack)).sort()).toEqual([[1, LOCAL], [2, second]]);
         } finally {

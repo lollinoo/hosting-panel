@@ -2,7 +2,7 @@ import { seal } from "../src/backups/cloud-connections.js";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { SiteBackupsDtoSchema, type BackupJobStatus, type BackupsIpcRequest } from "@hosting-panel/contracts";
 import {
-  backupTargets,
+  backupTargets, beginBackupStage, finishBackupStage, sql,
   auditEvents,
   createDatabaseClient,
   enqueueOperationTransactional,
@@ -326,6 +326,31 @@ describe("two destinations per policy: both copies, partial, pre_update refusal 
       });
       await policies.updateSitePolicy(site, { targetIds: null }, customer());
     });
+  });
+
+  it("retries a confirmed busy send and rechecks the disabled target before retry", async () => {
+    const id = "bkt_" + randomUUID().replaceAll("-", "");
+    await db.insert(backupTargets).values({
+      id, kind: "cloud", name: "Retry", configJson: { provider: "dropbox" },
+      cloudCredentials: seal(KEY, "target:" + id, { remote: { provider: "dropbox", accessToken: "fixture-token" }, folder: "data" }),
+    });
+    await policies.update("default_site", { targetIds: [id] }, adminId);
+    const { op } = await create("k-cloud-retry");
+    const backup = await backupOf(op.id);
+    const copy = (await copiesOf(backup.id))[0]!;
+    await beginBackupStage(db, copy.id, "site", op.id);
+    await finishBackupStage(db, copy.id, SNAP_S3);
+    const executor = new InMemoryDockerSimulatorAdapter();
+    const sends = vi.spyOn(executor, "backups").mockRejectedValue({ code: "RESOURCE_LOCKED" });
+    expect(await applier.deliverStage(op, copy, executor)).toBe(false);
+    expect(sends).toHaveBeenCalledOnce();
+    const ready = await db.execute(sql`UPDATE backup_transfers SET due_at=now()
+      WHERE copy_id=${copy.id} AND attempt=1 AND job_id IS NULL RETURNING copy_id`);
+    expect(ready.rows).toHaveLength(1);
+    await db.update(backupTargets).set({ enabled: false }).where(eq(backupTargets.id, id));
+    expect(await applier.deliverStage(op, copy, executor)).toBe(true);
+    expect(sends).toHaveBeenCalledOnce();
+    expect((await copiesOf(backup.id))[0]?.status).toBe("failed");
   });
 
   it("uses a separate send job for a cloud copy and only publishes its remote snapshot", async () => {

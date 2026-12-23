@@ -242,7 +242,10 @@ export class BackupSchedulerService {
           }
         }
 
-        const cutoff = new Date(now.getTime() - runState.retentionDays * MS_PER_DAY);
+        // Include archived targets with surviving copies. The pruner applies each destination's own cutoff.
+        const [shortest] = await tx.select({ days: sql<number | null>`min(${backupTargets.retentionDays})` }).from(backupTargets);
+        const days = Math.min(shortest?.days ?? runState.retentionDays, runState.retentionDays);
+        const cutoff = new Date(now.getTime() - days * MS_PER_DAY);
         const warmCutoff = new Date(now.getTime() - WARM_SYNC_RETENTION_MS);
         const orphanSiteIds = await listOrphanSiteIdsWithBackupsBefore(tx, cutoff);
         const warmSyncOrphanSiteIds = await listOrphanSiteIdsWithWarmSyncBackups(tx);

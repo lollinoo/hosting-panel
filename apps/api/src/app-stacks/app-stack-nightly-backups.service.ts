@@ -1,7 +1,7 @@
 import { resolveCopy } from "../backups/owner-archives.js";
 import { resolveDispatchTarget } from "../backups/cloud-connections.js";
 import { TenantBackupKeysService } from "../ha/tenant-backup-keys.service.js";
-import { normalizeBackupProblem } from "../backups/site-backups-applier.js";
+import { isAmbiguousError, normalizeBackupProblem } from "../backups/site-backups-applier.js";
 import { dueSlots, scheduledTargets, type TargetSlot } from "../backups/target-schedule.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
@@ -182,9 +182,11 @@ export class AppStackNightlyBackupsService {
     let job;
     try {
       job = await send();
-    } catch {
-      if (sent) return;
-      job = null;
+    } catch (error) {
+      if (claim.poll || (sent && isAmbiguousError(error))) return;
+      job = sent && hasCode(error, "RESOURCE_LOCKED")
+        ? { state: "failed" as const, failure: "repository_locked" as const }
+        : null;
     }
     if (job?.state === "running" || job?.state === "unknown") return;
     const snapshot = job?.state === "succeeded" ? job.snapshot : null;
