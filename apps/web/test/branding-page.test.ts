@@ -712,6 +712,30 @@ describe("enriched branding previews", () => {
     expect(props.email).toEqual(DEFAULT_ADMIN_BRANDING.email);
   });
 
+  it.each(locales)("previews all sign-in copy in %s even with identity-only access", (code, preview) => {
+    const outer = code === "en" ? itMsgs : en;
+    const branding = {
+      ...DEFAULT_BRANDING,
+      links: { ...DEFAULT_BRANDING.links, supportUrl: "https://help.example.com" },
+      loginTagline: { it: "Sito italiano", en: "English site" },
+    };
+    const owner: OwnerBrandingEditorDto = {
+      revision: 1, delegation: { identity: true, access: false }, overrides: [], ownerFields: [],
+      branding, global: DEFAULT_BRANDING,
+    };
+    const f = mount(BrandingForm, { csrfToken: "csrf", orgId: "org_1", editor: owner, initial: branding }, outer);
+    const language = code === "it" ? outer.admin.branding.localeIt : outer.admin.branding.localeEn;
+    const control = els(f.render()).find((e) => e.type === Button && textOf(e) === language)!;
+    (control.props.onClick as () => void)();
+    const h = markup(outer, f.render());
+    expect(h).toContain(outer.admin.branding.tabs.identity);
+    expect(h).not.toContain(outer.admin.branding.tabs.login);
+    expect(h).toContain(branding.loginTagline[code]);
+    expect(h).toContain(preview.admin.branding.loginPreviewCardTitle);
+    expect(h).toContain(preview.admin.branding.loginPreviewButton);
+    expect(h).toContain(preview.shell.brandingLinks.support);
+  });
+
   it("renders BrandingLoginPreview with tagline and institutional links without interactive controls", () => {
     const h = markup(
       en,
