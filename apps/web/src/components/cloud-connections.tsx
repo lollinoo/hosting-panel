@@ -99,7 +99,7 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
       for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
         const last = offset + CHUNK_BYTES >= file.size;
         const dataBase64 = await toBase64(file.slice(offset, offset + CHUNK_BYTES));
-        const result = await keyedSend({}, csrfToken, "upload", "POST", {
+        const result = await keyedSend({}, csrfToken, "upload", "POST", url, {
           ...input, action: "upload", offset, last, dataBase64,
         });
         if (!result.ok || (last && !(result.data as {data: {verified: boolean}}).data.verified)) return setNotice(t.badFile);

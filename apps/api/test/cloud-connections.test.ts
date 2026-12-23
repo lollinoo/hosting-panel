@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { archiveBackupTarget, sql, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
@@ -151,6 +151,17 @@ it("binds exclusive backups to a verified owner, one session and one version per
   expect(await control.archives(req, upload)).toEqual({ data: { verified: true } });
   expect(executor.backups).toHaveBeenLastCalledWith(expect.objectContaining({ action: "archiveUpload", digest: snapshot }));
   await expect(control.archives(req, { ...archive, action: "import", confirmed: false })).rejects.toThrow();
+  const managed = await api.connect(req, {
+    name: "Managed", provider: "webdav", url: "https://managed.example/dav", user: "a", password: "pass",
+  });
+  if (!("targetId" in managed.data)) throw new Error();
+  await setPolicyTargets(client.db, (await getPolicy(client.db, "default_site")).id, [managed.data.targetId]);
+  const confirmed = { ...archive, action: "import", confirmed: true };
+  expect(await control.archives(req, confirmed)).toMatchObject({ data: { operationId: expect.any(String) } });
+  await expect(control.archives(req, confirmed)).rejects.toThrow("verify");
+  const imported = await client.db.execute(sql`SELECT target_id, archive_import FROM site_backup_copies
+    WHERE archive_import IS NOT NULL`);
+  expect(imported.rows).toMatchObject([{ target_id: managed.data.targetId, archive_import: { digest: snapshot } }]);
 });
 
 it("erases private credentials, refuses further dispatch and reconnects only the original location", async () => {
