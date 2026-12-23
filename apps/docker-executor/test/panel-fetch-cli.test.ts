@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/
 import os from "node:os";
 import path from "node:path";
 import { existsSync } from "node:fs";
-import type { BackupTarget } from "@hosting-panel/contracts";
+import type { BackupRepositoryTarget } from "@hosting-panel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { LocalPanelRepoSource, PanelFetchResult } from "../src/backup-runner.js";
 import { BackupRunner, type DockerRequest } from "../src/index.js";
@@ -17,7 +17,7 @@ function run(overrides: Partial<PanelFetchIo> & { result?: PanelFetchResult | Er
   const out: string[] = [];
   const err: string[] = [];
   const envRead: string[] = [];
-  const fetchPanelCopy = vi.fn(async (_target: BackupTarget | LocalPanelRepoSource, _dir: string): Promise<PanelFetchResult> => {
+  const fetchPanelCopy = vi.fn(async (_target: BackupRepositoryTarget | LocalPanelRepoSource, _dir: string): Promise<PanelFetchResult> => {
     const result = overrides.result ?? { ok: true, snapshotId: SNAP, time: "2026-11-15T09:00:00.000Z" };
     if (result instanceof Error) throw result;
     return result;
@@ -46,6 +46,26 @@ function run(overrides: Partial<PanelFetchIo> & { result?: PanelFetchResult | Er
 }
 
 describe("panel-fetch CLI", () => {
+  it("accepts only typed cloud credentials on stdin and never prints them", async () => {
+    const target = { kind: "cloud", targetId: "bkt_" + "a".repeat(32), folder: "ops",
+      remote: { provider: "dropbox", accessToken: SECRET } };
+    const stdin = JSON.stringify(target);
+    const ctx = run({ argv: ["--cloud"], stdin });
+    expect(await ctx.code()).toBe(0);
+    expect(ctx.fetchPanelCopy.mock.calls[0]![0]).toEqual(target);
+    expect(ctx.out.join()).not.toContain(SECRET);
+    for (const invalid of [
+      { argv: ["--cloud", ...ARGV], stdin },
+      { argv: ["--cloud"], stdin: JSON.stringify({ ...target, config: SECRET }) },
+      { argv: ["--cloud"], stdin: stdin + " ".repeat(65536) },
+    ]) {
+      const bad = run(invalid);
+      expect(await bad.code()).toBe(2);
+      expect(bad.err.join()).not.toContain(SECRET);
+      expect(bad.createAdapter).not.toHaveBeenCalled();
+    }
+  });
+
   it("prints one JSON line and exits 0 with the target read from flags and stdin", async () => {
     const ctx = run();
     expect(await ctx.code()).toBe(0);

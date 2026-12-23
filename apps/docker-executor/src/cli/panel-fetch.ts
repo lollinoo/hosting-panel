@@ -2,7 +2,7 @@ import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { BackupTargetSchema, type BackupTarget } from "@hosting-panel/contracts";
+import { BackupTargetSchema, CloudBackupTargetSchema, type BackupRepositoryTarget } from "@hosting-panel/contracts";
 import { isInvokedDirectly } from "@hosting-panel/contracts/invoked-directly";
 import { buildAwsSharedCredentials } from "../backup-jobs.js";
 import {
@@ -18,8 +18,7 @@ import {
   DockerEngineSocketAdapter,
 } from "../docker-engine-adapter.js";
 
-// Valid input is two keys of at most 256 characters each; anything longer is refused anyway.
-const STDIN_MAX_BYTES = 4096;
+const STDIN_MAX_BYTES = 64 * 1024;
 
 const EXIT_BY_PROBLEM: Partial<Record<PanelFetchProblem, number>> = {
   refused: 2,
@@ -50,14 +49,22 @@ export interface PanelFetchIo {
   readonly stdout: (line: string) => void;
   readonly stderr: (line: string) => void;
   readonly createAdapter?: (paths: { readonly backupKeyFile: string; readonly panelDumpDir: string }) => {
-    fetchPanelCopy(target: BackupTarget | LocalPanelRepoSource, panelDumpDir: string, signal: AbortSignal): Promise<PanelFetchResult>;
+    fetchPanelCopy(target: BackupRepositoryTarget | LocalPanelRepoSource, panelDumpDir: string, signal: AbortSignal): Promise<PanelFetchResult>;
   };
 }
 
-type Source = { readonly s3: BackupTarget } | { readonly localRepo: string };
+type Source = { readonly remote: BackupRepositoryTarget } | { readonly localRepo: string };
 
 /** Reads the source from flags (and stdin for S3); null when anything is off. */
 function readTarget(argv: readonly string[], stdin: string): Source | null {
+  if (argv.length === 1 && argv[0] === "--cloud") {
+    if (Buffer.byteLength(stdin) > STDIN_MAX_BYTES) return null;
+    try {
+      return { remote: CloudBackupTargetSchema.parse(JSON.parse(stdin)) };
+    } catch {
+      return null;
+    }
+  }
   let values: { endpoint?: string; region?: string; bucket?: string; prefix?: string; "local-repo"?: string };
   try {
     values = parseArgs({
@@ -99,7 +106,7 @@ function readTarget(argv: readonly string[], stdin: string): Source | null {
   } catch {
     return null;
   }
-  return { s3: parsed.data };
+  return { remote: parsed.data };
 }
 
 /**
@@ -165,8 +172,8 @@ export async function main(io: PanelFetchIo): Promise<number> {
     const problem = await checkLocalRepo(source.localRepo, panelDumpDir);
     if (problem !== null) return fail(problem);
   }
-  const target: BackupTarget | LocalPanelRepoSource =
-    "localRepo" in source ? { kind: "local_repo", repoDir: source.localRepo } : source.s3;
+  const target: BackupRepositoryTarget | LocalPanelRepoSource =
+    "localRepo" in source ? { kind: "local_repo", repoDir: source.localRepo } : source.remote;
   const backupKeyFile = io.env.HP_BACKUP_KEY_FILE?.trim() || DEFAULT_BACKUP_KEY_FILE;
   const createAdapter =
     io.createAdapter ??

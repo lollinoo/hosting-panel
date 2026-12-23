@@ -8,8 +8,10 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: sudo hp-restore-panel --endpoint <url> --region <region> --bucket <bucket> [--prefix <path>] [--yes]
+       sudo hp-restore-panel --cloud --yes < target.json
        sudo hp-restore-panel --local-repo <panel repository folder> [--yes]
 
+--cloud reads a single CloudBackupTarget JSON object from standard input. Never pass tokens as arguments.
 Brings back the panel's accounts, sites and settings from the copy the old server kept in the
 bucket, or in the panel repository of a local backup target on its old disk (mount the disk first;
 the folder is <root>/<target id>/panel, for instance /mnt/old/local-repos/bkt_<32 hex>/panel).
@@ -41,7 +43,7 @@ info() { printf '[INFO] %s\n' "$1"; }
 SAFE="Nothing on this server was changed; running this again is safe."
 STOPPED="The panel is stopped: run this again (it is safe), or start the empty panel with systemctl start hp-api hp-web."
 
-endpoint="" region="" bucket="" prefix="" has_prefix=0 assume_yes=0 local_repo="" has_local=0
+endpoint="" region="" bucket="" prefix="" has_prefix=0 assume_yes=0 local_repo="" has_local=0 cloud=0
 while (($#)); do
   case "$1" in
     --endpoint | --region | --bucket | --prefix | --local-repo)
@@ -55,12 +57,17 @@ while (($#)); do
       esac
       shift 2
       ;;
+    --cloud) cloud=1; shift ;;
     --yes) assume_yes=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; die 2 "Unknown argument: $1" ;;
   esac
 done
-if ((has_local)); then
+if ((cloud)); then
+  [[ -z "${endpoint}${region}${bucket}" && ${has_prefix} -eq 0 && ${has_local} -eq 0 ]] ||
+    die 2 "--cloud cannot be combined with other sources."
+  [[ ! -t 0 ]] || die 2 "Pipe the cloud target JSON on stdin."
+elif ((has_local)); then
   [[ -z "${endpoint}${region}${bucket}" && ${has_prefix} -eq 0 ]] ||
     { usage >&2; die 2 "--local-repo cannot be combined with --endpoint, --region, --bucket or --prefix."; }
 else
@@ -162,7 +169,7 @@ if [[ ! -e "${MARKER}" ]]; then
   [[ "${sites}" == "0" ]] || die 2 "This panel already has ${sites} site(s): bringing back a copy would erase them. Run this only on a freshly installed server."
   [[ "${stacks}" == "0" ]] || die 2 "This panel already has ${stacks} application(s): bringing back a copy would erase them. Run this only on a freshly installed server."
 fi
-if ((!has_local)); then
+if ((!has_local && !cloud)); then
   [[ -n "${ak}" ]] || read -rp "S3 access key ID: " ak || true
   [[ -n "${sk}" ]] || { read -rsp "S3 secret access key: " sk || true; echo; }
   [[ -n "${ak}" && -n "${sk}" ]] || die 2 "No S3 keys: set HP_S3_ACCESS_KEY_ID and HP_S3_SECRET_ACCESS_KEY, or type them when asked."
@@ -203,6 +210,16 @@ if ((has_local)); then
   rc=0
   fetched="$(HP_PANEL_DUMP_DIR="${FETCH_DIR}" as hp-executor /usr/bin/node "${RELEASE}/apps/docker-executor/dist/cli/panel-fetch.js" --local-repo "${local_repo}" </dev/null)" ||
     rc=$?
+elif ((cloud)); then
+  src="cloud storage"
+  rc=0
+  fetched="$(HP_PANEL_DUMP_DIR="${FETCH_DIR}" as hp-executor /usr/bin/node "${RELEASE}/apps/docker-executor/dist/cli/panel-fetch.js" --cloud)" ||
+    rc=$?
+  case "${rc}" in
+    2) die 2 "Invalid cloud target JSON. ${SAFE}" ;;
+    3) die 1 "Cloud access failed. Reauthorize the provider and check connectivity. ${SAFE}" ;;
+    4) die 1 "No panel copy found. Check the original account, folder and target ID. ${SAFE}" ;;
+  esac
 else
   src="the bucket"
   info "Fetching the newest copy of the panel from the bucket..."
@@ -256,7 +273,11 @@ done <<<"${applied}"
 info "The newest copy in ${src} was made on ${copy_time} (UTC)."
 if ((assume_yes == 0)); then
   answer=""
-  [[ ! -t 0 ]] || read -rp "Replace this server's panel with this copy? [y/N] " answer || true
+  if ((cloud)); then
+    read -rp "Replace this server's panel with this copy? [y/N] " answer </dev/tty || true
+  else
+    [[ ! -t 0 ]] || read -rp "Replace this server's panel with this copy? [y/N] " answer || true
+  fi
   [[ "${answer}" == [yY] ]] || die 2 "Not confirmed. ${SAFE} To go on, run it again and answer y (or add --yes)."
 fi
 "${SYSTEMCTL}" stop hp-web hp-api || die 1 "Stopping the panel failed. Check systemctl status hp-api hp-web. ${STOPPED}"
