@@ -42,7 +42,23 @@ sudo chmod 2770 /var/lib/hosting-panel/local-repos/<subdir>
 | :--- | :--- | :--- |
 | **WordPress site** | Site files + MariaDB database dump | Live site backups, restore, and `.zip` download available to **Tenant**s and admins. |
 | **Application stack** | All persistent data volumes of that application in one consistent snapshot | Application containers must be **stopped** during backup and restore. Restore always takes a verified safety backup first. Linked databases are backed up separately on their own page. |
-| **Control Plane (Panel)** | PostgreSQL 18 panel database (`pg_dump`) | Scheduled or triggered from **Admin Console → Backups**. Used by `hp-restore-panel` for disaster recovery. |
+| **Control Plane (Panel)** | PostgreSQL 18 panel database (`pg_dump`) | The scheduler queues this copy after the nightly site backup run. `hp-restore-panel` uses it for disaster recovery. |
+
+### Check the panel copy before maintenance
+
+1. Open **Admin Console → Backups → Schedule and retention → Edit rules**. Under **Panel copy**, check that at least one selected destination is enabled. The site schedule sets the start of the nightly run. **Back up** on a site row saves only that site. There is no manual panel backup action.
+2. While signed in as a server administrator, open `/api/admin/backups` on the same panel and check `data.lastPanelBackup`. Confirm that `status` is `succeeded` and that `at` is recent enough for your recovery needs. A null result means no completed run is recorded.
+3. The current policy can differ from the destinations used last night. To confirm the most recent successful panel copy recorded for each destination, run this read-only query against the panel database.
+
+```sql
+SELECT DISTINCT ON (t.id) t.name, t.kind, c.finished_at
+FROM panel_backup_copies c
+JOIN backup_targets t ON t.id = c.target_id
+WHERE c.status = 'succeeded'
+ORDER BY t.id, c.finished_at DESC NULLS LAST;
+```
+
+Check that the intended bucket or disk is still accessible. If the copy is missing or too old, correct the destination settings and wait for the next successful nightly run before maintenance.
 
 ---
 
