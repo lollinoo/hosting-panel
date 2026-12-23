@@ -416,7 +416,7 @@ export class BackupSchedulerService {
       });
       if (pending && queued.idempotentReplay) return false;
       if (!queued.idempotentReplay) {
-        if (slot) await insertPanelBackupCopies(tx, queued.operation.id, targets);
+        if (slot || pending) await insertPanelBackupCopies(tx, queued.operation.id, targets);
         await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
           actorId: null,
           actorType: "system",
