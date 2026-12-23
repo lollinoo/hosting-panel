@@ -10,7 +10,7 @@ import {
 } from "./backups.js";
 import { BACKUP_TARGET_ID_PATTERN, BackupTargetSchema } from "./ipc-schemas.js";
 
-export const BACKUP_TARGET_KINDS = ["s3", "local"] as const;
+export const BACKUP_TARGET_KINDS = ["s3", "local", "cloud"] as const;
 export type BackupTargetKind = (typeof BACKUP_TARGET_KINDS)[number];
 
 export const BACKUP_POLICY_SCOPES = ["default_site", "site", "panel"] as const;

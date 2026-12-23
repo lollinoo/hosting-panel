@@ -309,7 +309,7 @@ export function evaluateTenantComposeImportPolicy(
 export interface EvaluateSiteWarmFailoverPolicyInput {
   readonly haTier: HaTier;
   readonly warmFailoverIntervalMinutes: number | null | undefined;
-  readonly backupTargetKind: "s3" | "local" | null | undefined;
+  readonly backupTargetKind: BackupTargetKind | null | undefined;
   readonly backupTargetEnabled: boolean | null | undefined;
   readonly backupTargetFaultDomainId: string | null | undefined;
   readonly primaryHostFaultDomainId: string | null | undefined;

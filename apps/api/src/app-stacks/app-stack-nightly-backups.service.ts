@@ -1,3 +1,4 @@
+import { resolveDispatchTarget } from "../backups/cloud-connections.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
@@ -23,7 +24,6 @@ import {
   lockNightlyRunState,
   markAppStackBackupSchedule,
   resolveAppStackBackupTargets,
-  resolveDispatchTarget,
   tallyAppStackNightlyRun,
   type DatabaseClient,
   type DueAppStackBackup,
