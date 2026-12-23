@@ -49,6 +49,45 @@ describe("accounts CLI", () => {
     expect((await db().select().from(hosts))[0]!.hostingMode).toBe("dedicated");
   });
 
+  it.each([true, false])("updates only the panel and audits its ID (worker first: %s)", async (workerFirst) => {
+    const installationId = "pin_test";
+    await db().insert(platformInstallations).values({ id: installationId, name: "Test" });
+    const createWorker = async () => (await db().insert(hosts).values({
+      id: "hst_worker", platformInstallationId: installationId, hostname: "worker.test", name: "Worker",
+      ipv4Address: "10.0.0.2", transportMode: "remote-outbound", nodeRoles: ["worker"],
+      totalCpuMilli: 123, totalMemoryBytes: "456", totalStorageBytes: "789",
+    }).returning())[0]!;
+    const first = workerFirst ? await createWorker() : undefined;
+    const panel = await setupInstallation(db(), SETUP);
+    const worker = first ?? await createWorker();
+    expect(panel.hostId).not.toBe(worker.id);
+    await db().update(hosts).set({ totalCpuMilli: 1 }).where(eq(hosts.id, panel.hostId));
+    const input = { ...SETUP, hostIpv4: "10.0.0.3", hostHostname: "new.test" };
+    const again = await setupInstallation(db(), input);
+    expect(again).toEqual({ ...panel, recordedIpv4: input.hostIpv4 });
+    expect(await setupInstallation(db(), input)).toEqual(again);
+    expect(await db().select().from(hosts).where(eq(hosts.id, worker.id))).toEqual([worker]);
+    for (const action of ["host.address.change", "host.capacity.change"]) {
+      const changes = await db().select({ id: auditEvents.targetId }).from(auditEvents).where(eq(auditEvents.action, action));
+      expect(changes).toEqual([{ id: panel.hostId }]);
+    }
+  });
+
+  it("refuses to guess which installation owns the panel", async () => {
+    await setupInstallation(db(), SETUP);
+    await db().insert(platformInstallations).values({ id: "pin_other", name: "Other" });
+    await expect(setupInstallation(db(), SETUP)).rejects.toThrow(/multiple installations/i);
+  });
+
+  it("refuses ambiguous local hosts without changing either one", async () => {
+    await setupInstallation(db(), SETUP);
+    const [panel] = await db().select().from(hosts);
+    await db().insert(hosts).values({ ...panel!, id: "hst_second", hostname: "second.test" });
+    const before = await db().select().from(hosts).orderBy(hosts.id);
+    await expect(setupInstallation(db(), { ...SETUP, hostIpv4: "10.0.0.3" })).rejects.toThrow(/multiple local hosts/i);
+    expect(await db().select().from(hosts).orderBy(hosts.id)).toEqual(before);
+  });
+
   it("a second setup with a new --ipv4 updates the host row", async () => {
     const count = async () =>
       (await db().select().from(auditEvents).where(eq(auditEvents.action, "host.address.change"))).length;
