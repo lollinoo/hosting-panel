@@ -37,7 +37,18 @@ describe("long-running control plane leases", () => {
     expect(await b.tryAcquire(key, 600)).toMatchObject({ acquired: true, fencingToken: 2 });
   });
 
-  it.each(["lost", "shutdown"])("blocks stale writes after ownership is %s", async (reason) => {
+  it("allows writes while the original lease is current", async () => {
+    const handle = db.db;
+    await a.runIfLeader(key, 5000, async () => {
+      await handle.insert(platformInstallations).values({ id: "pin_a", name: "One" });
+      await handle.transaction(async (tx) => {
+        await tx.insert(platformInstallations).values({ id: "pin_b", name: "Two" });
+      });
+    });
+    expect(await handle.select().from(platformInstallations)).toHaveLength(2);
+  });
+
+  it.each(["lost", "transaction", "shutdown"])("blocks stale writes after ownership is %s", async (reason) => {
     let start!: () => void;
     let finish!: () => void;
     const started = new Promise<void>((resolve) => { start = resolve; });
@@ -45,17 +56,22 @@ describe("long-running control plane leases", () => {
     const work = a.runIfLeader(key, 600, async (_token, signal) => {
       start();
       await pause;
-      expect(signal.aborted).toBe(true);
+      if (reason === "shutdown") expect(signal.aborted).toBe(true);
+      if (reason === "transaction") {
+        return db.db.transaction(async (tx) => {
+          await tx.insert(platformInstallations).values({ id: "pin_old", name: "Old" });
+        });
+      }
       await db.db.insert(platformInstallations).values({ id: "pin_old", name: "Old" });
     });
     await started;
-    if (reason === "lost") {
+    if (reason !== "shutdown") {
       await releaseControlPlaneLease(db.db, key, a.holderId);
     } else {
       await a.onModuleDestroy();
     }
     expect((await b.tryAcquire(key, 5000)).acquired).toBe(true);
-    await sleep(400);
+    // Resume before the next heartbeat can notice the takeover.
     finish();
     await expect(work).rejects.toThrow(/lease lost/i);
     expect(await db.db.select().from(platformInstallations)).toEqual([]);

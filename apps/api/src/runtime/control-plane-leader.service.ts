@@ -130,6 +130,7 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
     ttlMs: number,
     fn: (fencingToken: number, signal: AbortSignal) => Promise<T> | T,
   ): Promise<ControlPlaneLeaderRunResult<T>> {
+    let deadline = performance.now() + ttlMs;
     const attempt = await this.tryAcquire(leaseKey, ttlMs);
     if (!attempt.acquired) {
       return {
@@ -142,9 +143,8 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
     if (!this.enabled) {
       return { executed: true, result: await fn(fencingToken, run.signal), fencingToken };
     }
-    let expiresAt = attempt.expiresAt!.getTime();
     const check = () => {
-      if (this.stopped || run.signal.aborted || Date.now() >= expiresAt) {
+      if (this.stopped || run.signal.aborted || performance.now() >= deadline) {
         run.abort();
         throw new Error("Control plane lease lost");
       }
@@ -152,11 +152,12 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
     let pending: Promise<void> | undefined;
     const renew = async () => {
       check();
+      const next = performance.now() + ttlMs;
       const until = await renewControlPlaneLease(this.dbClient.db, {
         leaseKey, holderId: this.holderId, fencingToken, ttlMs,
       });
       if (!until) run.abort();
-      else expiresAt = until.getTime();
+      else deadline = next;
     };
     this.active.set(run, leaseKey);
     const timer = setInterval(() => {
@@ -167,11 +168,17 @@ export class ControlPlaneLeaderService implements OnModuleDestroy {
     run.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
     try {
       check();
-      const result = await withDatabaseGuard(check, async () => fn(fencingToken, run.signal));
+      const result = await withDatabaseGuard(
+        { leaseKey, holderId: this.holderId, fencingToken, run },
+        async () => fn(fencingToken, run.signal),
+      );
       clearInterval(timer);
       await pending;
       check();
       return { executed: true, result, fencingToken };
+    } catch (error) {
+      check();
+      throw error;
     } finally {
       run.abort();
       this.active.delete(run);

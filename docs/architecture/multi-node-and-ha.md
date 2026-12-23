@@ -89,7 +89,7 @@ Every HA **Workload** and **Managed Service** carries a monotonically increasing
 ### Control Plane High Availability
 Setting `HP_CONTROL_PLANE_HA=true` enables PostgreSQL lease-based leader election across multiple stateless `hp-api` / `hp-web` instances so periodic loops (Outbox processing, Edge route reconciliation, DNS failover, warm-failover sync, ACME renewals, notifications) run on exactly one active leader at a time.
 
-A running job renews its lease every third of the lease duration. Renewal requires the original holder, fencing token and an unexpired lease. On loss or shutdown the run receives a cancellation signal and its subsequent database queries are refused, including PostgreSQL commits. External calls already in flight can still finish. Their targets must enforce workload fencing epochs or idempotency before applying changes.
+A running job renews its lease every third of the lease duration. Renewal requires the original holder, fencing token and an unexpired lease. PostgreSQL supplies the lease clock. Both standalone queries and explicit transactions verify the holder, token and expiry under a shared row lock before commit. A failed check rolls back the transaction and cancels the run. Shutdown also cancels active runs. External calls already in flight can still finish. Their targets must enforce workload fencing epochs or idempotency before applying changes.
 
 ### Site Move & Host Drain
 Operators can **drain** a **Node** (blocking new placements while keeping existing workloads serving) and **move** WordPress sites cleanly to another healthy **Node** in the **Cluster** before maintenance or decommissioning.
