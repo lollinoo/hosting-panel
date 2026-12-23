@@ -120,6 +120,7 @@ const FILE_OPS: Readonly<Record<SiteFilesOp, readonly ["lost" | "failed", SiteFi
 const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   test: "failed",
   localInit: "lost",
+  archiveUpload: "lost",
   ageChallenge: "lost",
   start: "lost",
   status: "failed",
@@ -228,6 +229,8 @@ describe("an answer the client cannot read after a site's change was sent", () =
     expect(CHANGES.map(([name]) => name)).toEqual([
       "sendTestMail",
       "backups localInit",
+      "backups archiveUpload",
+      "backups ageChallenge",
       "backups start",
       "backups restore",
       "backups archive",

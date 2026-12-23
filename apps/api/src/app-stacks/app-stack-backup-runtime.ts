@@ -829,6 +829,7 @@ export class AppStackBackupRuntime {
         organizationId: backup.organizationId,
         volumeKeys: backup.volumeKeys,
         target: dispatch.target,
+        ...(copy.archiveImport ? { ownerImport: copy.archiveImport } : {}),
         ...keyFields,
       });
     } catch (err) {

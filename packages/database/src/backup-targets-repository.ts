@@ -802,6 +802,7 @@ export async function anyUsableTarget(db: DatabaseExecutor): Promise<boolean> {
 export type BackupAggregateStatus = "running" | "succeeded" | "partial" | "failed";
 
 export interface CopyRow {
+  archiveImport?: import("@hosting-panel/contracts").ArchiveImport | null;
   archiveKeyVersion?: number | null;
   id: string;
   backupId: string;
@@ -845,6 +846,7 @@ export async function insertSiteBackupCopies(
 }
 
 const COPY_COLUMNS = {
+  archiveImport: siteBackupCopies.archiveImport,
   archiveKeyVersion: siteBackupCopies.archiveKeyVersion,
   id: siteBackupCopies.id,
   backupId: siteBackupCopies.backupId,

@@ -101,7 +101,7 @@ it("binds exclusive backups to a verified owner, one session and one version per
   }] } };
   const answer = "a".repeat(64);
   const challenge = "-----BEGIN AGE ENCRYPTED FILE-----";
-  const executor = { backups: vi.fn(async ({ action }) => action === "ageChallenge"
+  const executor = { backups: vi.fn(async ({ action }) => action === "archiveUpload" ? { verified: true } : action === "ageChallenge"
     ? { challenge, digest: createHash("sha256").update(answer).digest("hex") } : { outcome: "ok" }) };
   const control = new CloudBackupsController({
     authenticateRequest: async () => owner, requireOrgPermission: async () => undefined,
@@ -135,4 +135,15 @@ it("binds exclusive backups to a verified owner, one session and one version per
   await control.archives(req, begin);
   expect(await control.archives(req, finish)).toEqual({ data: { version: 2 } });
   expect(await copy()).toMatchObject({ ownerArchive: { version: 1, recipient } });
+  const snapshot = "b".repeat(64);
+  await client.db.execute(sql`UPDATE site_backup_copies SET status='succeeded', snapshot_id=${snapshot} WHERE id='copy_age'`);
+  await client.db.execute(sql`UPDATE site_backups SET status='succeeded', snapshot_id=${snapshot} WHERE id='backup_age'`);
+  const filename = "v1-" + createHash("sha256").update("copy_age").digest("hex") + ".zip";
+  const archive = { filename, organizationId, resourceId: "site_acme_shop", targetId };
+  const upload = { ...archive, action: "upload", dataBase64: "YWJj", offset: 0, last: true };
+  await expect(control.archives(req, { ...archive, action: "import", confirmed: true })).rejects.toThrow("verify");
+  await expect(control.archives(req, { ...upload, resourceId: "site_acme_blog" })).rejects.toThrow("verify");
+  expect(await control.archives(req, upload)).toEqual({ data: { verified: true } });
+  expect(executor.backups).toHaveBeenLastCalledWith(expect.objectContaining({ action: "archiveUpload", digest: snapshot }));
+  await expect(control.archives(req, { ...archive, action: "import", confirmed: false })).rejects.toThrow();
 });

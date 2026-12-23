@@ -343,6 +343,7 @@ const READ_ONLY_BACKUPS_ACTIONS = new Set<BackupsRequest["action"]>([
 
 const CHANGE_BACKUPS_ACTIONS = new Set<BackupsRequest["action"]>([
   "localInit",
+  "archiveUpload",
   "ageChallenge",
   "start",
   "restore",
@@ -821,7 +822,7 @@ export class TunnelDockerExecutorAdapter
     req: R,
   ): Promise<BackupsResult<R["action"]>> {
     const timeoutMs =
-      req.action === "test" || req.action === "ageChallenge" || req.action === "localInit"
+      req.action === "test" || req.action === "archiveUpload" || req.action === "ageChallenge" || req.action === "localInit"
         ? BACKUPS_TEST_TIMEOUT_MS
         : req.action === "siteIdle"
           ? BACKUPS_SITE_IDLE_TIMEOUT_MS

@@ -251,6 +251,7 @@ export type AppStackBackupTargetsDto = z.infer<typeof AppStackBackupTargetsDtoSc
 /** One copy of a site backup on one destination; no snapshot id for customers. */
 export const SiteBackupCopyDtoSchema = z
   .object({
+    ownerArchive: z.literal(true).optional(),
     targetId: BackupTargetIdSchema,
     kind: KindSchema,
     status: z.enum(BACKUP_COPY_STATUSES),
