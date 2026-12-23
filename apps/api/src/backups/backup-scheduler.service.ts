@@ -408,7 +408,7 @@ export class BackupSchedulerService {
         outboxPayload: {},
       });
       if (!queued.idempotentReplay) {
-        await insertPanelBackupCopies(tx, queued.operation.id, targets);
+        if (slot) await insertPanelBackupCopies(tx, queued.operation.id, targets);
         await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
           actorId: null,
           actorType: "system",
