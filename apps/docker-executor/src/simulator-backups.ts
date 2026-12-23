@@ -658,7 +658,9 @@ export class SimulatedBackups {
     if (livePlan && (livePlan.stackId !== stackId || livePlan.organizationId !== organizationId || !appStackCanCopyLive(livePlan, volumeKeys))) {
       throw new ExecutorCodedError("Invalid live backup plan", "HOST_POLICY_DENIED");
     }
-    const readiness = this.appStackReadiness?.(stackId, organizationId, volumeKeys, livePlan) ?? "ready";
+    const readiness = livePlan
+      ? this.appStackReadiness?.(stackId, organizationId, volumeKeys, livePlan)
+      : this.appStackReadiness?.(stackId, organizationId, volumeKeys);
     if (readiness === "running") {
       throw new ExecutorCodedError("The application is running", "RESOURCE_LOCKED");
     }
