@@ -16,6 +16,7 @@ import {
   appStackBackupCopies,
   appStacks,
   auditEvents,
+  beginBackupStage, finishBackupStage, claimBackupTransfer, completeBackupTransfer,
   backupTargets,
   archiveBackupTarget,
   eq,
@@ -537,6 +538,50 @@ describe("application backups every night (ADR-0038 K12)", () => {
           for (const other of stacks) await settle(other);
         }
       }
+
+      it("polls uncertain deliveries and retries only confirmed transient failures after 5, 15 and 60 minutes", async () => {
+        const id = "op_" + randomUUID().replaceAll("-", "");
+        await db().insert(operations).values({
+          id, kind: "stack.backup", status: "succeeded", organizationId: h.a.orgId,
+          resourceId: "test", resourceType: "stack",
+        });
+        await beginBackupStage(db(), "test-copy", "stack", id);
+        let now = night(75);
+        expect(await claimBackupTransfer(db(), "stack", now)).toBeNull();
+        await finishBackupStage(db(), "test-copy", "snapshot");
+        for (const delay of [5, 15, 60]) {
+          const claim = (await claimBackupTransfer(db(), "stack", now))!;
+          expect(claim.poll).toBe(false);
+          expect(await claimBackupTransfer(db(), "stack", new Date(now.getTime() + 31_000))).toEqual({ ...claim, poll: true });
+          expect(await completeBackupTransfer(db(), claim, "unreachable", now)).toBe("retry");
+          expect(await completeBackupTransfer(db(), claim, null, now)).toBe("stale");
+          now = new Date(now.getTime() + delay * 60_000);
+          expect(await claimBackupTransfer(db(), "stack", new Date(now.getTime() - 1))).toBeNull();
+        }
+        const last = (await claimBackupTransfer(db(), "stack", now))!;
+        expect(await completeBackupTransfer(db(), last, "repository_locked", now)).toBe("settle");
+      });
+
+      it("only sends the due copy and never repeats the local slot", async () => {
+        const second = await remote();
+        const stack = await running("due-destinazioni");
+        await setAppStackTargets(db(), stack, [LOCAL, second]);
+        await db().update(backupTargets).set({
+          calendar: { frequency: "daily", time: "23:30", timeZone: "UTC" },
+        }).where(eq(backupTargets.id, second));
+        try {
+          await on(stack);
+          const at = night(78);
+          await pass(at, stack);
+          expect(await copiesOf(stack)).toEqual([[1, LOCAL]]);
+          at.setUTCMinutes(30);
+          await pass(at, stack);
+          await scheduler().tick(at);
+          expect((await copiesOf(stack)).sort()).toEqual([[1, LOCAL], [2, second]]);
+        } finally {
+          await db().update(backupTargets).set({ calendar: null }).where(eq(backupTargets.id, second));
+        }
+      });
 
       it("saves an application where its administrator chose, and one that has no choice where the default says", async () => {
         const second = await remote();

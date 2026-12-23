@@ -75,6 +75,7 @@ export interface EnqueueBackupTxInput {
   /** One chosen destination instead of the site's effective ones (D-create); an administrator may pick any enabled one. */
   readonly targetId?: string;
   /** Explicit enabled, non-archived target IDs to pin instead of resolving effective targets (e.g., warm_sync). */
+  readonly scheduledTargets?: readonly EffectiveTarget[];
   readonly explicitTargetIds?: readonly string[];
   readonly adminSelection?: boolean;
   readonly ownerSelection?: boolean;
@@ -305,12 +306,12 @@ async function enqueueSiteBackupTx(
     };
   }
 
-  const targets =
+  const targets = input.scheduledTargets ?? (
     input.explicitTargetIds !== undefined
       ? await resolveExplicitTargets(tx, input.explicitTargetIds, input.kind === "warm_sync")
       : input.targetId === undefined
         ? undefined
-        : await resolveRequestedTarget(tx, site.id, input.targetId, input.adminSelection === true, input.ownerSelection ? site.organizationId : undefined);
+        : await resolveRequestedTarget(tx, site.id, input.targetId, input.adminSelection === true, input.ownerSelection ? site.organizationId : undefined));
   const { id: backupId } = await createBackupWithCopies(tx, site, {
     kind: input.kind,
     operationId: enqueued.operation.id,

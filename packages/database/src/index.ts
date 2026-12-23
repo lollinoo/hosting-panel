@@ -54,3 +54,4 @@ export * from "./pools-repository.js";
 export * from "./edge-tls-dns-repository.js";
 export * from "./edge-upstream-ports-repository.js";
 export * from "./ha-workloads-repository.js";
+export * from "./backup-transfers.js";

@@ -1,10 +1,11 @@
 import { ApprovedStackPlanSchema, DEFAULT_BACKUP_RETENTION_DAYS, appStackPlanSecretRefs } from "@hosting-panel/contracts";
 import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getPolicy } from "./backup-targets-repository.js";
 import type { DatabaseExecutor } from "./client.js";
 import { ACTIVE_OPERATION_LOCK_STATUSES } from "./operations-repository.js";
 import {
+  backupTargets,
   appStackBackupCopies,
   appStackBackups,
   appStackRecoverySources,
@@ -22,7 +23,7 @@ export async function deletedAppStackBackups(
   options: { backupId?: string; stackId?: string; now?: Date } = {},
 ) {
   const days = (await getPolicy(db, "default_site")).retentionDays ?? DEFAULT_BACKUP_RETENTION_DAYS;
-  const cutoff = new Date((options.now ?? new Date()).getTime() - days * 86_400_000);
+  const now = (options.now ?? new Date()).toISOString();
   const rows = await db
     .select({ backup: appStackBackups, name: appStacks.name, revision: appStackRevisions, hostAllocationId: appStacks.hostAllocationId })
     .from(appStackBackups)
@@ -35,9 +36,10 @@ export async function deletedAppStackBackups(
       isNotNull(appStacks.deletedAt),
       options.backupId ? eq(appStackBackups.id, options.backupId) : undefined,
       options.stackId ? eq(appStacks.id, options.stackId) : undefined,
-      gte(appStackBackups.startedAt, cutoff),
       inArray(appStackBackups.status, ["succeeded", "partial"]),
-      exists(db.select({ one: sql`1` }).from(appStackBackupCopies).where(and(
+      exists(db.select({ one: sql`1` }).from(appStackBackupCopies)
+        .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId)).where(and(
+        sql`${appStackBackups.startedAt} >= ${now}::timestamptz - coalesce(${backupTargets.retentionDays}, ${days}) * interval '24 hours'`,
         eq(appStackBackupCopies.backupId, appStackBackups.id),
         eq(appStackBackupCopies.status, "succeeded"),
         isNotNull(appStackBackupCopies.snapshotId),

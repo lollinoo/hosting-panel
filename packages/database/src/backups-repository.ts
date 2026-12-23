@@ -437,6 +437,7 @@ export async function finishNightlyRun(tx: DatabaseExecutor): Promise<void> {
 export async function findNextNightlySite(
   tx: DatabaseExecutor,
   runStartedAt: Date,
+  slot?: { targetId: string; after: string | null },
 ): Promise<NightlySiteRef | null> {
   const rows = await tx
     .select({
@@ -453,12 +454,16 @@ export async function findNextNightlySite(
         // with nothing configured must not write a failed row per site every night.
         sql`EXISTS (
           SELECT 1 FROM backup_policy_targets pt JOIN backup_targets t ON t.id = pt.target_id
-          WHERE pt.policy_id = COALESCE(
+          WHERE (pt.policy_id = COALESCE(
               (SELECT sp.id FROM backup_policies sp WHERE sp.scope = 'site' AND sp.site_id = ${sites.id}),
               (SELECT dp.id FROM backup_policies dp WHERE dp.scope = 'default_site' AND dp.site_id IS NULL))
+            OR (t.mandatory AND t.organization_id IS NULL AND pt.policy_id IN
+              (SELECT dp.id FROM backup_policies dp WHERE dp.scope='default_site')))
+            AND (t.organization_id IS NULL OR t.organization_id=${sites.organizationId})
             AND t.enabled AND t.archived_at IS NULL
+            AND ${slot ? sql`t.id = ${slot.targetId}` : sql`t.calendar IS NULL`}
             AND (NOT t.legacy_settings OR EXISTS (SELECT 1 FROM backup_settings bs WHERE bs.id = 'default')))`,
-        notExists(
+        slot ? (slot.after ? gt(sites.id, slot.after) : undefined) : notExists(
           tx
             .select({ id: siteBackups.id })
             .from(siteBackups)
