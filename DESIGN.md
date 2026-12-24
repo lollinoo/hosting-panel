@@ -1565,7 +1565,11 @@ The 16 colours are the basic foreground colours of a terminal, `term-0` to `term
 
 ### Cloud backup controls
 
-The destination drawer and owner backup pages use a heading and a native disclosure for connecting an account. Show only provider-specific fields and keep credentials write-only. Private names appear only in owner controls. The default hosting policy marks mandatory copies with a switch and an explanation of the two-slot limit. Clearing all selections restores inheritance.
+The Destinations drawer, Account and owner backup pages use the same Cloud backups panel. The header offers Connect storage. Each saved destination has its own Reconnect action. The wizard takes the place of the panel body so schedules, archive permissions and copy choices stay out of the setup steps. Cancel returns focus to the initiating button.
+
+Use the same numbered step list as the site and application wizards, with one current step. Storage offers five keyboard-accessible rows, each describing the account or server needed. Details checks the main panel address and OAuth availability before collecting information. Administrators can register the app with a copyable callback URL or manage access to the exact private host and port. Owners see the appropriate next step when an administrator is needed. Suggest the provider name and keep optional folders and shared drives in a disclosure. Reconnect keeps the original provider, name and folder. Access shows the destination, explains the check and asks only for the selected provider’s credentials or consent. Keep secrets write-only and out of the summary and draft. Report the outcome and explain that selecting a backup destination is a separate action.
+
+Private names appear only in owner controls. The default hosting policy marks mandatory copies with a switch and an explanation of the two-slot limit. Clearing all selections restores inheritance.
 
 ### Owner archives
 

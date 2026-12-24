@@ -3,6 +3,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   BACKUP_FAILURE_CLASSES,
   BackupTargetIdSchema,
+  CloudProviderSchema,
   CreateBackupTargetInputSchema,
   UpdateBackupTargetInputSchema,
   isBackupAvailable,
@@ -111,6 +112,7 @@ const notFound = (): ControlPlaneError => new ControlPlaneError("NOT_FOUND", "Ba
 function toDto(row: BackupTargetRow, usage: Usage): AdminBackupTargetDto {
   const c = row.config;
   const str = (key: string): string | null => (typeof c[key] === "string" ? (c[key] as string) : null);
+  const provider = row.kind === "cloud" && CloudProviderSchema.safeParse(c.provider).data;
   const endpoint = str("endpoint");
   const region = str("region");
   const bucket = str("bucket");
@@ -122,6 +124,7 @@ function toDto(row: BackupTargetRow, usage: Usage): AdminBackupTargetDto {
   return {
     id: row.id,
     kind: row.kind,
+    ...(provider && { provider }),
     name: row.name,
     enabled: row.enabled,
     customerSelectable: row.customerSelectable,

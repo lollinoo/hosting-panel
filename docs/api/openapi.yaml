@@ -18105,6 +18105,10 @@ components:
           $ref: "#/components/schemas/BackupTargetId"
         kind:
           $ref: "#/components/schemas/BackupTargetKind"
+        provider:
+          type: string
+          enum: [drive, onedrive, dropbox, webdav, sftp]
+          description: The provider of a shared cloud destination, used when reconnecting.
         name:
           type: string
         enabled:

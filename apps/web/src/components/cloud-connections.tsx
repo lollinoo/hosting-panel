@@ -1,18 +1,19 @@
 "use client";
-import { BackupSchedule } from "@/components/backup-schedule";
-
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AdminBackupTargetDto, BackupTargetChoiceDto, SiteBackupPolicyDto } from "@hosting-panel/contracts";
+import { BackupSchedule } from "@/components/backup-schedule";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { ACTION_ICON } from "@/components/ui/action-icons";
+import { Disclosure } from "@/components/ui/disclosure";
+import { Panel } from "@/components/ui/panel";
+import { CloudWizard, providers } from "@/components/cloud-wizard";
 import { useMessages } from "@/i18n/provider";
 import { choiceLabels } from "@/lib/backup-copies";
 import { CHUNK_BYTES, toBase64 } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
 
-const providers = { drive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox", webdav: "WebDAV", sftp: "SFTP" };
-type Target = { id: string; name: string; provider?: string; archiveVersion?: number; disconnected?: boolean };
+type Target = { id: string; name: string; provider?: AdminBackupTargetDto["provider"]; archiveVersion?: number; disconnected?: boolean };
 type Choices = { choices: BackupTargetChoiceDto[]; targetIds: string[] | null; mandatory?: number };
 type Props = {
   csrfToken: string;
@@ -31,12 +32,12 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
   const m = useMessages();
   const t = m.cloud;
   const [targets, setTargets] = useState<Target[] | null>(null);
-  const [apps, setApps] = useState<{ providers: string[]; redirectUri: string | null } | null>(null);
+  const [setup, setSetup] = useState<Target | "new" | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const add = useRef<HTMLButtonElement>(null);
   const [policy, setPolicy] = useState<Choices | null>(null);
   const [templates, setTemplates] = useState<{id: string; name: string; enabled: boolean}[]>([]);
   const [proof, setProof] = useState<{id: string; challenge: string} | null>(null);
-  const [provider, setProvider] = useState("drive");
-  const [action, setAction] = useState("connect");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const base = "/api/bff/orgs/" + encodeURIComponent(orgId ?? "");
@@ -47,8 +48,13 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
       const owned = orgId ? await read<Target[]>(base + "/backup-targets") : [];
       if (!owned || !active) return;
       setTargets(owned);
-      const registered = await read<NonNullable<typeof apps>>("/api/cloud-backups/apps");
-      if (active) setApps(registered);
+      const url = new URL(window.location.href);
+      const outcome = url.searchParams.get("cloud");
+      if (outcome === "ok" || outcome === "error") {
+        setNotice(outcome === "ok" ? t.connected + ". " + t.nextSteps : t.callbackError);
+        url.searchParams.delete("cloud");
+        window.history.replaceState(window.history.state, "", url);
+      }
       if (!orgId) {
         const list = await read<typeof templates>("/api/cloud-backups/archives");
         if (active && list) setTemplates(list);
@@ -60,33 +66,21 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
     }
     void load().catch(() => { if (active) setNotice(m.errors.generic); });
     return () => { active = false; };
-  }, [base, orgId, path, stackId, m.errors.generic]);
+  }, [base, orgId, path, stackId, m.errors.generic, t]);
 
   if (orgId && !targets) return null;
   const choices = site?.policy ?? policy;
   const labels = choiceLabels(m.site.backups.target, choices?.choices ?? []);
   const owned: Target[] = globals?.filter((x) => x.kind === "cloud" && !x.archivedAt) ?? targets ?? [];
-  const oauth = !["sftp", "webdav"].includes(provider);
-  // The callback authenticates the same host-bound session that started consent.
-  const central = apps?.redirectUri ? new URL(apps.redirectUri) : null;
-  const needsLogin = central && central.origin !== window.location.origin;
-  const approval = action === "approvals";
-  const registration = action === "apps";
-  const connect = action === "connect";
   async function send(url: string, method: string, body: unknown) {
     setBusy(true);
     setNotice("");
-    const result = await keyedSend({}, csrfToken, action, method, url, body);
+    const result = await keyedSend({}, csrfToken, url, method, url, body);
     setBusy(false);
     if (!result.ok) return setNotice(t.failed);
     const challenge = (result.data as { data?: { challenge?: string } })?.data?.challenge;
     if (challenge) return setProof({ id: (body as {targetId: string}).targetId, challenge });
-    const redirect = (result.data as { data?: { authorizationUrl?: string } })?.data?.authorizationUrl;
-    if (redirect) {
-      const url = new URL(redirect);
-      if (url.protocol !== "https:" || !["accounts.google.com", "login.microsoftonline.com", "www.dropbox.com"].includes(url.hostname)) return setNotice(t.failed);
-      window.location.assign(redirect);
-    } else window.location.reload();
+    window.location.reload();
   }
   async function upload(file: File, targetId: string) {
     const filename = file.name;
@@ -113,22 +107,30 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
       setBusy(false);
     }
   }
-  function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const data: Record<string, unknown> = Object.fromEntries(new FormData(e.currentTarget));
-    for (const key of Object.keys(data)) if (!data[key]) delete data[key];
-    if (data.port) data.port = Number(data.port);
-    if (approval) data.approved = data.approved === "on";
-    if (orgId) data.organizationId = orgId;
-    void send("/api/cloud-backups/" + action, "POST", { ...data, provider });
+  function start(button: HTMLButtonElement, target: Target | "new") {
+    opener.current = button;
+    setNotice("");
+    setSetup(target);
   }
-  return <div>
-    <h3 className="font-medium">{t.title}</h3>
-    <div className="space-y-4 p-5 text-body">
+
+  return <Panel title={t.title} description={orgId ? t.privateIntro : t.sharedIntro}
+    actions={!setup && <Button ref={add} type="button" variant="outline" disabled={busy} onClick={(event) => start(event.currentTarget, "new")}>
+      <ACTION_ICON.add />{t.connect}
+    </Button>}>
+    {setup && <CloudWizard key={orgId} csrfToken={csrfToken} orgId={orgId} target={setup === "new" ? undefined : setup}
+      onCancel={() => {
+        setSetup(null);
+        requestAnimationFrame(() => (opener.current?.isConnected ? opener.current : add.current)?.focus());
+      }} />}
+    <div hidden={!!setup} className="space-y-4 p-5 text-body empty:hidden">
+      {notice && <p role="status">{notice}</p>}
       {owned.map((target) => <div key={target.id} className="flex flex-wrap items-center gap-2">
-        <span>{target.name}</span>
+        <span className="min-w-0 flex-1 wrap-anywhere font-medium">{target.name}</span>
+        {target.provider && <span className="text-caption text-muted">{providers[target.provider]}</span>}
+        {target.disconnected && <span className="text-caption text-muted">{t.disconnected}</span>}
         {orgId && !target.disconnected && <BackupSchedule targetId={target.id} orgId={orgId} csrfToken={csrfToken} />}
-        {target.disconnected && <span>{t.disconnected}</span>}
+        <Button type="button" variant="outline" size="sm" disabled={busy}
+          onClick={(event) => start(event.currentTarget, target)}>{t.reconnect}</Button>
         {orgId && !target.disconnected && <Button variant="outline" type="button" disabled={busy} onClick={() => {
           if (window.confirm(t.confirm)) void send(base + "/backup-targets/" + target.id, "DELETE", {});
         }}>{t.disconnect}</Button>}
@@ -167,8 +169,7 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
           </>}
         </form>
       </details>)}
-      {!orgId && templates.length > 0 && <details>
-        <summary className="cursor-pointer">{t.allowArchives}</summary>
+      {!orgId && templates.length > 0 && <Disclosure summary={t.allowArchives}>
         <p>{t.allowWarning}</p>
         {templates.map((template) => <label key={template.id} className="flex items-center gap-2">
           <input type="checkbox" checked={template.enabled} disabled={busy} onChange={(event) =>
@@ -176,7 +177,7 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
               action: "template", templateId: template.id, enabled: event.target.checked,
             })} />{template.name}
         </label>)}
-      </details>}
+      </Disclosure>}
       {choices && <form className="space-y-2" onSubmit={(e) => {
         e.preventDefault();
         const ids = new FormData(e.currentTarget).getAll("target");
@@ -190,48 +191,6 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
         </label>)}
         <Button type="submit" disabled={busy}>{t.save}</Button>
       </form>}
-      <details>
-        <summary className="cursor-pointer">{t.connect}</summary>
-        <form className="mt-3 space-y-3" onSubmit={submit}>
-          <label>{t.provider}<NativeSelect value={provider} onChange={(e) => { setProvider(e.target.value); setAction("connect"); }}>
-            {Object.entries(providers).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </NativeSelect></label>
-          {!orgId && <label>{t.action}<NativeSelect value={action} onChange={(e) => setAction(e.target.value)}>
-            <option value="connect">{t.connect}</option>
-            {oauth ? <option value="apps">{t.register}</option> : <option value="approvals">{t.approve}</option>}
-          </NativeSelect></label>}
-          <fieldset key={action + provider} className="space-y-2" disabled={busy}>
-            {registration && <>
-              <p className="break-all">{t.callback} {apps?.redirectUri ?? t.missing}</p>
-              <label>Client ID<Input name="clientId" required /></label>
-              <label>Client secret<Input name="clientSecret" required type="password" autoComplete="new-password" /></label>
-            </>}
-            {connect && <>
-              <label>{t.connection}<NativeSelect name="targetId"><option value="">{t.new}</option>
-                {owned.filter((x: Target) => !x.provider || x.provider === provider).map((x) => <option value={x.id} key={x.id}>{x.name}</option>)}
-              </NativeSelect></label>
-              <label>{t.name}<Input name="name" required maxLength={128} /></label>
-              <label>{t.folder}<Input name="folder" /></label>
-              {provider === "drive" && <label>{t.shared}<Input name="sharedDriveId" /></label>}
-              {provider === "webdav" && <label>URL HTTPS<Input name="url" required type="url" /></label>}
-              {!oauth && <>
-                <label>{t.user}<Input name="user" required /></label>
-                <label>Password<Input type="password" autoComplete="new-password" name="password" required /></label>
-                {provider === "sftp" && <label>{t.key}<Input name="hostKey" required placeholder="ssh-ed25519 …" /></label>}
-              </>}
-            </>}
-            {(approval || provider === "sftp") && <>
-              <label>Host<Input name="host" required /></label>
-              <label>{t.port}<Input name="port" type="number" defaultValue={provider === "sftp" ? 22 : 443} required /></label>
-            </>}
-            {approval && <label><input type="checkbox" name="approved" /> {t.allow}</label>}
-            {connect && oauth && needsLogin && central ? <a className="underline" href={new URL(orgId ? "/account" : "/admin/backups", central).href}>{t.central}</a> :
-              connect && oauth && (!central || !apps?.providers.includes(provider)) ? <p>{t.missing}</p> :
-              <Button type="submit">{connect && oauth ? t.authorize : t.save}</Button>}
-          </fieldset>
-        </form>
-      </details>
-      <p role="status">{notice}</p>
     </div>
-  </div>;
+  </Panel>;
 }

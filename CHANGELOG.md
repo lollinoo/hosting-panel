@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Guide cloud connections with a setup wizard (2026-12-24)
+*hosting-panel v0.29.0*
+
+**New Features**
+- **backups**: Guide cloud connections with a setup wizard
+
+---
+
 ### Add audited customer impersonation for server administrators (2026-12-24)
 *hosting-panel v0.28.0*
 
