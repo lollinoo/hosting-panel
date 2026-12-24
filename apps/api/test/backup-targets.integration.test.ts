@@ -242,6 +242,19 @@ describe("admin backup targets API", () => {
     });
   });
 
+  it("writes a closed calendar and resets both overrides without returning credentials", async () => {
+    const target = await createS3();
+    const url = `${BASE}/${target.id}/schedule`;
+    const body = { calendar: { frequency: "weekly", day: 7, time: "14:25", timeZone: "Europe/Rome" }, retentionDays: 365 };
+    expect((await admin("PUT", url, { body })).status).toBe(200);
+    const read = await admin("GET", url);
+    expect(read.body.data).toMatchObject(body);
+    expect(read.raw).not.toContain(CANARY);
+    expect((await admin("PUT", url, { body: { ...body, retentionDays: 366 } })).status).toBe(400);
+    const reset = { calendar: null, retentionDays: null };
+    expect((await admin("PUT", url, { body: reset })).body.data).toMatchObject(reset);
+  });
+
   describe("list and create", () => {
     it("lists the legacy target read from backup_settings, without its secret", async () => {
       const res = await admin("GET", BASE);

@@ -1,3 +1,4 @@
+import { dueSlots, scheduledTargets, type TargetSlot } from "./target-schedule.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { PLATFORM_OPS_ORG_ID, isBackupAvailable } from "@hosting-panel/contracts";
 import {
@@ -6,6 +7,9 @@ import {
   anyUsableTarget,
   appendAuditEvent,
   asc,
+  backupTargets,
+  resolveEffectiveTargets,
+  insertPanelBackupCopies,
   countNightlyRunResults,
   desc,
   enqueueOperationTransactional,
@@ -175,7 +179,7 @@ export class BackupSchedulerService {
         if (runState.nightlyRunStartedAt === null) {
           const started = await startNightlyRun(tx, today, hourUtc, now);
           if (!started) {
-            return false;
+            return this.#runCustom(tx, now);
           }
           runState = started;
         }
@@ -206,6 +210,7 @@ export class BackupSchedulerService {
             await tx.transaction(async (sp) => {
               const enqueued = await SiteBackupsService.enqueueBackupTx(sp, site, {
                 kind: "nightly",
+                scheduledTargets: await scheduledTargets(sp, await resolveEffectiveTargets(sp, site.id)),
               });
               // Align startedAt with tick clock so synthetic/adjusted ticks stay >= nightlyRunStartedAt.
               await sp
@@ -230,7 +235,10 @@ export class BackupSchedulerService {
           }
         }
 
-        const cutoff = new Date(now.getTime() - runState.retentionDays * MS_PER_DAY);
+        // Include archived targets with surviving copies. The pruner applies each destination's own cutoff.
+        const [shortest] = await tx.select({ days: sql<number | null>`min(${backupTargets.retentionDays})` }).from(backupTargets);
+        const days = Math.min(shortest?.days ?? runState.retentionDays, runState.retentionDays);
+        const cutoff = new Date(now.getTime() - days * MS_PER_DAY);
         const warmCutoff = new Date(now.getTime() - WARM_SYNC_RETENTION_MS);
         const orphanSiteIds = await listOrphanSiteIdsWithBackupsBefore(tx, cutoff);
         const warmSyncOrphanSiteIds = await listOrphanSiteIdsWithWarmSyncBackups(tx);
@@ -304,7 +312,7 @@ export class BackupSchedulerService {
       // After the commit, in transactions of its own: the sites' run is done, or has not begun. A failure here must not
       // keep the outbox from the work this tick has queued, so it is raised once the worker is awake.
       try {
-        nightsQueued = await this.applicationNights.run();
+        nightsQueued = await this.applicationNights.run(now);
       } catch (err: unknown) {
         nightsFailure = err;
       }
@@ -347,13 +355,46 @@ export class BackupSchedulerService {
     return { listed: true, queued: (await enqueueAppStackPrunes(tx, now, today)) > 0 };
   }
 
+  /** Custom passes use the same policy lock and worker budget as inherited runs. */
+  async #runCustom(tx: DatabaseExecutor, now: Date): Promise<boolean> {
+    const slots = await dueSlots(tx, now, "siteProgress");
+    if (!slots.length) return false;
+    const [active] = await tx.select({ id: operations.id }).from(operations)
+      .where(and(inArray(operations.kind, BACKUP_OPERATION_KINDS), inArray(operations.status, ACTIVE_OPERATION_LOCK_STATUSES)))
+      .limit(1);
+    if (active) return false;
+    for (const slot of slots) {
+      const site = await findNextNightlySite(tx, now, slot);
+      const siteProgress = { day: slot.day, after: site?.id ?? null };
+      if (site) {
+        const targets = await scheduledTargets(tx, await resolveEffectiveTargets(tx, site.id), slot);
+        if (targets.length) {
+          try {
+            await tx.transaction(async (sp) => {
+              await SiteBackupsService.enqueueBackupTx(sp, site, { kind: "nightly", scheduledTargets: targets });
+            });
+          } catch (err) {
+            if (!isResourceLockedError(err)) throw err;
+            return false;
+          }
+        }
+      }
+      const queued = site ? false : await this.#enqueuePanelBackup(tx, slot.day, slot);
+      await tx.update(backupTargets).set({ siteProgress }).where(eq(backupTargets.id, slot.targetId));
+      if (site || queued) return true;
+    }
+    return false;
+  }
+
   /**
    * Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never
    * fails the run, and neither does a key another request already took (#354): that fails the panel copy of the night
    * alone, and the run is finished like any other.
    */
-  async #enqueuePanelBackup(tx: DatabaseExecutor, date: string): Promise<boolean> {
-    if (!this.config.panelDump || (await resolvePanelTargets(tx)).length === 0) {
+  async #enqueuePanelBackup(tx: DatabaseExecutor, date: string, slot?: TargetSlot): Promise<boolean> {
+    if (!this.config.panelDump) return false;
+    const targets = await scheduledTargets(tx, await resolvePanelTargets(tx), slot);
+    if (!targets.length) {
       return false;
     }
     await ensurePlatformOpsOrg(tx);
@@ -363,13 +404,14 @@ export class BackupSchedulerService {
         kind: "panel.backups.create",
         resourceType: "host",
         resourceId: "panel",
-        idempotencyKey: `panel-backup:${date}`,
+        idempotencyKey: `panel-backup:${date}${slot ? ":" + slot.targetId : ""}`,
         lockKey: "panel:db",
         leaseDurationMs: BACKUP_LEASE_MS,
         steps: PANEL_BACKUP_STEPS,
         outboxPayload: {},
       });
       if (!queued.idempotentReplay) {
+        if (slot) await insertPanelBackupCopies(tx, queued.operation.id, targets);
         await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
           actorId: null,
           actorType: "system",

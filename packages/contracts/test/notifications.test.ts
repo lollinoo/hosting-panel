@@ -100,6 +100,7 @@ describe("notification groups and audiences", () => {
   it("tell a customer only of the alerts about a site, in the customer's groups", () => {
     expect(CUSTOMER_NOTIFICATION_KINDS).toEqual([
       "site_container_down", "backup_failed", "backup_partial", "restore_undo_incomplete",
+  "backup_target_space_low", "backup_storage_test_failed",
       "certificate_expiring", "certificate_not_issued", "manual_certificate_expiring",
       "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
     ]);
@@ -112,7 +113,7 @@ describe("notification groups and audiences", () => {
     for (const kind of CUSTOMER_NOTIFICATION_KINDS) {
       expect(NOTIFICATION_GROUPS_OF_AUDIENCE.customer, kind).toContain(NOTIFICATION_GROUP_OF[kind]);
     }
-    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_backup_failed", "app_writable_layer_large", "node_failover_triggered"] as const) {
+    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "operation_stuck", "app_backup_failed", "app_writable_layer_large", "node_failover_triggered"] as const) {
       expect(audienceHearsKind("customer", kind), kind).toBe(false);
     }
   });

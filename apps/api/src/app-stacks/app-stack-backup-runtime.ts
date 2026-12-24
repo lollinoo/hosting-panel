@@ -16,6 +16,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  beginBackupStage, finishBackupStage, hasBackupStage,
   appStacks,
   deleteAppStackBackupCopies,
   deleteAppStackBackupsWithoutCopies,
@@ -63,7 +64,7 @@ import {
 } from "../runtime/recovery-read-bound.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { discardAppStackArchive } from "./app-stack-archive-discard.js";
-import { appStackBackupRetentionDays, expiredAppStackBackups } from "./app-stack-backup-retention.js";
+import { appStackBackupRetentionDays, expiredStackCopies } from "./app-stack-backup-retention.js";
 import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { appStackStopOrder, readAppStackPlan, resolveAppStackExecutor, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
@@ -413,6 +414,11 @@ export class AppStackBackupRuntime {
         // Every read that answers starts the count again, also one that a job ended before a later read fails.
         reads?.answered(op.id);
         if (read.job.state === "running") return "pending";
+        if (await hasBackupStage(db, copy.id)) {
+          const snapshot = read.job.state === "succeeded" ? read.job.snapshot?.snapshotId : null;
+          await finishBackupStage(db, copy.id, snapshot ?? null);
+          if (snapshot) continue;
+        }
         await settleAppStackBackupCopy(db, copy.id, copyOutcome(read.job));
       }
     }
@@ -465,7 +471,7 @@ export class AppStackBackupRuntime {
     }
 
     const aggregate = backup ? await settleAppStackBackupAggregate(db, backup.id) : null;
-    const saved = aggregate === "succeeded" || aggregate === "partial";
+    const saved = aggregate === "succeeded" || aggregate === "partial" || (aggregate === "running" && kind === "stack.backup");
     const restored = applied?.state === "succeeded";
     const stoppedState = observed;
     await this.#settle(ctx, {
@@ -749,7 +755,7 @@ export class AppStackBackupRuntime {
     await this.#step(ctx, "copy", async () => {
       await this.#copy(ctx, backup);
       const status = await settleAppStackBackupAggregate(db, backup.id);
-      if (status === "succeeded" || status === "partial") return;
+      if (status === "succeeded" || status === "partial" || (status === "running" && kind === "stack.backup")) return;
       // For a restore this is the safety backup: without it nothing of the application is touched.
       throw new BackupStepFailure(asProblem((await getAppStackBackupByOperation(db, op.id))?.problem ?? null));
     });
@@ -775,7 +781,14 @@ export class AppStackBackupRuntime {
     const { db } = this.#deps;
     for (const copy of (await listAppStackBackupCopies(db, [backup.id])).get(backup.id) ?? []) {
       if (copy.status !== "running") continue;
-      await settleAppStackBackupCopy(db, copy.id, await this.#copyOne(ctx, backup, copy));
+      const stage = copy.targetKind === "cloud" && ctx.kind === "stack.backup";
+      if (stage) await beginBackupStage(db, copy.id, "stack", ctx.op.id);
+      const result = await this.#copyOne(ctx, backup, copy);
+      if (stage) {
+        await finishBackupStage(db, copy.id, result.snapshotId ?? null);
+        if (result.snapshotId) continue;
+      }
+      await settleAppStackBackupCopy(db, copy.id, result);
     }
   }
 
@@ -808,6 +821,7 @@ export class AppStackBackupRuntime {
     try {
       started = await ctx.executor.backups({
         action: "stackStart",
+        ...(copy.targetKind === "cloud" && ctx.kind === "stack.backup" ? { transfer: { action: "stage" as const } } : {}),
         ...(ctx.livePlan ? { livePlan: ctx.livePlan } : {}),
         jobId: copy.jobId,
         stackId: backup.stackId,
@@ -990,7 +1004,8 @@ export class AppStackBackupRuntime {
       .where(and(eq(appStacks.id, stackId), isNull(appStacks.deletedAt)));
     const retentionDays = await appStackBackupRetentionDays(db);
     const incomplete = (await getAppStackIncompleteDataMark(db, stackId)) !== null;
-    const expired = expiredAppStackBackups(backups, copies, new Date(clock.now()), retentionDays, live !== undefined, incomplete);
+    const selected = await expiredStackCopies(db, backups, copies, new Date(clock.now()), retentionDays, live !== undefined, incomplete);
+    const expired = [...selected.keys()];
     if (expired.length === 0) return true;
 
     // A copy with no snapshot id may still have left one (a lost answer, an interrupted job): its job's tag finds it.
@@ -1005,7 +1020,7 @@ export class AppStackBackupRuntime {
       readonly copies: { id: string; snapshotId: string | null; jobId: string | null }[];
     }
     const byGroup = new Map<string, ExpireGroup>();
-    for (const copy of expired.flatMap((id) => copies.get(id) ?? [])) {
+    for (const copy of [...selected.values()].flat()) {
       const jobId = copy.jobId !== null && BACKUP_COPY_JOB_ID_PATTERN.test(copy.jobId) ? copy.jobId : null;
       if (copy.snapshotId === null && jobId === null) {
         unnamed.push(copy.id);

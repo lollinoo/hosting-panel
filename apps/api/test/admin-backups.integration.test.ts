@@ -1345,7 +1345,9 @@ describe("admin backups API, settings service, and nightly scheduler", () => {
     await dbClient.db.update(sites).set({ status: "deploying" }); // isolate orphan prune from site backups
 
     const orphanSiteId = `sit_${randomUUID()}`;
-    const oldDate = new Date("2026-10-01T00:00:00Z");
+    // Older than this copy's two-day limit but younger than the inherited fourteen days.
+    await dbClient.db.update(backupTargets).set({ retentionDays: 2 }).where(eq(backupTargets.id, LEGACY_BACKUP_TARGET_ID));
+    const oldDate = new Date("2026-11-12T00:00:00Z");
     const { id: orphanRowId } = await insertSiteBackup(dbClient.db, {
       siteId: orphanSiteId,
       kind: "nightly",

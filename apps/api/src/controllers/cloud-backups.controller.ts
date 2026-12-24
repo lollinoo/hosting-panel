@@ -171,6 +171,7 @@ export class CloudBackupsController {
     if (probe?.outcome !== "ok") throw cloudError();
     const values = {
       cloudCredentials: seal(key, "target:" + id, connection, organizationId), updatedByUserId: actorId,
+      lastTestAvailableBytes: probe.availableBytes ?? null, lastTestTotalBytes: probe.totalBytes ?? null,
       lastTestAt: new Date(), lastTestOutcome: "ok" as const, lastTestProblem: null, updatedAt: new Date(),
     };
     await this.client.db.transaction(async (tx) => {

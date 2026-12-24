@@ -10,6 +10,8 @@ import {
 import {
   and,
   desc,
+  backupTargets,
+  inArray,
   enqueueOperationTransactional,
   eq,
   findAppStackHostInfo,
@@ -83,6 +85,39 @@ export function expiredAppStackBackups(
   return [...forget, ...drop].map((row) => row.id).filter((id) => id !== kept);
 }
 
+/** Apply the same retention safeguards independently to each destination. */
+export async function expiredStackCopies(
+  db: DatabaseExecutor, backups: readonly AppStackBackupRow[],
+  copies: ReadonlyMap<string, readonly AppStackBackupCopyRow[]>, now: Date, days: number, live: boolean, incomplete: boolean,
+) {
+  const targets = [...new Set([...copies.values()].flat().map((c) => c.targetId))];
+  const policies = targets.length ? await db.select({ id: backupTargets.id, days: backupTargets.retentionDays })
+    .from(backupTargets).where(inArray(backupTargets.id, targets)) : [];
+  const expired = new Map<string, AppStackBackupCopyRow[]>();
+  const empty = backups.filter((b) => !copies.get(b.id)?.length);
+  for (const id of expiredAppStackBackups(empty, copies, now, days, live, incomplete)) expired.set(id, []);
+  const safety = live ? appStackBackupToGoBackTo(backups, incomplete)?.id : undefined;
+  for (const target of policies) {
+    const rows: RetentionRow[] = [];
+    const selected = new Map<string, AppStackBackupCopyRow>();
+    for (const backup of backups) {
+      const copy = copies.get(backup.id)?.find((c) => c.targetId === target.id);
+      if (!copy) continue;
+      selected.set(backup.id, copy);
+      rows.push({
+        id: backup.id, kind: RETENTION_KIND[backup.kind], startedAt: backup.startedAt, snapshotId: copy.snapshotId,
+        status: backup.status === "running" || copy.status === "running"
+          ? "running" : copy.status === "succeeded" ? "succeeded" : "failed",
+      });
+    }
+    const { forget, drop } = selectExpired(rows, now, target.days ?? days, live);
+    for (const { id } of [...forget, ...drop]) {
+      if (id !== safety) expired.set(id, [...(expired.get(id) ?? []), selected.get(id)!]);
+    }
+  }
+  return expired;
+}
+
 /** The retention period of the server's backup policy: applications have none of their own. */
 export async function appStackBackupRetentionDays(db: DatabaseExecutor): Promise<number> {
   return (await getPolicy(db, "default_site")).retentionDays ?? DEFAULT_BACKUP_RETENTION_DAYS;
@@ -103,7 +138,7 @@ export async function listAppStackPruneCandidates(db: DatabaseExecutor, now: Dat
     );
     const open = backups.some((b) => b.status === "running" || b.restoreStatus === "running");
     const incomplete = (await getAppStackIncompleteDataMark(db, scope.stackId)) !== null;
-    if (open || expiredAppStackBackups(backups, copies, now, retentionDays, scope.live, incomplete).length > 0) {
+    if (open || (await expiredStackCopies(db, backups, copies, now, retentionDays, scope.live, incomplete)).size > 0) {
       candidates.push(scope.stackId);
     }
   }
