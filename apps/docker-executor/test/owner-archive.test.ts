@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -45,4 +46,19 @@ it("claims exact archive bytes once and rejects wrong digest, offset or scope", 
   } finally {
     await rm(root, { force: true, recursive: true });
   }
+});
+
+it.each([true, false])("limits expanded bytes and preserves staging reserve before extraction (stack=%s)", (stack) => {
+  const script = unpackJob("job", "archive", "volume", stack, {}).payload.Entrypoint![2]!;
+  // Stub the pinned image tools. A rejected job must never reach either extraction command.
+  const preflight = script.slice(0, script.indexOf(stack ? "tar -xpf" : "unzip -q /input")).replace("cd /unpack", "");
+  const run = (bytes: number, free: number) => spawnSync("bash", ["-c", [
+    `tar() { echo '-rw-r--r-- 0/0 ${bytes} date time file'; }`,
+    `unzip() { echo '${bytes} 1 files'; }`,
+    `df() { echo header; echo 'disk 0 0 ${free}'; }`,
+    preflight, 'echo "$need"',
+  ].join("\n")], { encoding: "utf8" });
+  expect(run(2 ** 31 + 1, 2 ** 30).status).toBe(75);
+  expect(run(1025, 2 ** 20 + 9).status).toBe(75);
+  expect(run(1025, 2 ** 20 + 10).stdout.trim()).toBe("10");
 });

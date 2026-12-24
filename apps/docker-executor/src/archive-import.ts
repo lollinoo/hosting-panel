@@ -75,13 +75,23 @@ export class ArchiveUploads {
 // No network, repository secrets or live volume during extraction.
 export function unpackJob(jobId: string, file: string, volume: string, stack: boolean,
   labels: Readonly<Record<string, string>>): BackupContainerSpec {
+  // Input is digest-bound to our exporter. Budget block rounding and metadata per entry as well as payload.
+  const listing = stack
+    ? "tar -tvf /input | awk '$1 !~ /^[-d]/ || $3 !~ /^[0-9]+$/ {exit 1} {sum+=$3} END {printf \"%.0f %d\\n\",sum,NR}'"
+    : "unzip -ql /input | tail -n 1 | awk '$1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ {exit 1} {print $1,$2}'";
   const script = [
     "set -eu -o pipefail",
     "cd /unpack",
-    stack ? "tar -tvf /input | awk '$1 !~ /^[-d]/ {exit 1}'" : "unzip -t /input >/dev/null",
+    `stats=$(${listing})`,
+    "set -- $stats",
+    '[ "$#" -eq 2 ] && [ "$1" -le 2147483648 ] && [ "$2" -gt 0 ] && [ "$2" -le 250000 ] || exit 75',
+    'need=$(( ($1+1023)/1024 + $2*8 ))',
+    "free=$(df -Pk /unpack | awk 'NR==2 {print $4}')",
+    `[ "$free" -ge "$((need + ${BACKUP_DISK_FREE_FLOOR_BYTES / 1024}))" ] || exit 75`,
     stack ? "tar -xpf /input" : "unzip -q /input",
     'test -z "$(find . ! -type d ! -type f -print -quit)"',
     ...(stack ? [] : ['test -d files', 'test -z "$(find . -mindepth 1 -maxdepth 1 ! -name files ! -name databases -print -quit)"']),
+    'echo "$need"',
   ].join("\n");
   const host = { ...buildBackupHostConfig("none", [file + ":/input:ro", volume + ":/unpack"]),
     CapAdd: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"] };
