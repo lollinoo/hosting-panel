@@ -138,6 +138,22 @@ describe("the Updates page in Catalog + Drawer layout", () => {
     expect(dynamic).toBe("force-dynamic");
   });
 
+  it("only calls the panel up to date after a successful comparison and shows the last check", async () => {
+    for (const [, m] of LOCALES) {
+      const c = m.admin.catalog.updates;
+      for (const state of PANEL_CHECK_STATES) {
+        const checkedAt = state === "never_checked" ? null : T;
+        const latestVersion = state === "newer" ? "0.29.0" : state === "up_to_date" ? "0.28.0" : null;
+        const out = await page(updates({ installedVersion: "0.28.0", check: { state, latestVersion, checkedAt } }), pkgs(), m);
+        const row = out.slice(out.indexOf(c.panelRowTitle), out.indexOf(c.componentsRowTitle));
+        expect(row.includes(`>${c.panelUpToDate}</span>`), state).toBe(state === "up_to_date");
+        expect(row.includes(m.admin.updates.panel.factChecked), state).toBe(!!checkedAt);
+        if (state === "no_release") expect(row).toContain("GitHub");
+        if (state === "newer") expect(row).toContain("0.29.0");
+      }
+    }
+  });
+
   it("offers Update only when a newer release is found or one runs, and disables Check while running", async () => {
     const t = en.admin.updates;
     for (const state of PANEL_CHECK_STATES) {

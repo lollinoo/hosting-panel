@@ -734,6 +734,8 @@ Configuration and operations pages that hold several independent settings groups
 - **Switch controls (`ToggleSwitch`, `ChipToggle`).** `ToggleSwitch` renders a `role="switch"` pill using `bg-accent` / `bg-surface-2` and `border-control-border` tokens (never bare browser checkboxes for on/off states). `ChipToggle` renders `aria-pressed` multi-select chips for option sets such as notification alert groups.
 **Cloud backups.** The administrator sees Cloud as a destination type. In the neutral customer copy selector, number remote copies together across all providers. Never show account addresses, credentials or provider paths in a shared selector.
 
+**Panel updates.** Reserve the green “Up to date” pill for a successful version comparison. Before the first check show only the installed tag and a neutral sentence. Show a warning pill when a release is newer or the check is inconclusive. The check button shows progress while disabled. Announce the result with its timestamp, including seconds, so repeated checks are visible.
+
 - **Pages using Catalog + Drawer:** Admin Email (`/admin/mail`), Admin and Customer Notifications (`/admin/notifications`, `/account/notifications`), Admin Backups (`/admin/backups`), Customer Site and Application Backups (`/sites/[siteId]/backups`, `/apps/[stackId]/data`), Account (`/account`), Admin Branding (`/admin/branding`), Admin Firewall (`/admin/firewall`), Admin Certificates (`/admin/certificates`), Admin Registry Logins (`/admin/registry-logins`), Admin Applications (`/admin/sites`), and Admin Updates (`/admin/updates`).
 
 ### Dialog
