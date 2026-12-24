@@ -156,6 +156,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0065_backup_calendars.sql",
       "0066_owner_archives.sql",
       "0067_backup_key_coverage.sql",
+      "0068_manual_dns_orders.sql",
     ]);
 
     const after0008 = await db().execute(

@@ -19,6 +19,7 @@ import * as adminImportRoute from "@/app/api/admin/sites/[siteId]/tls-certificat
 import * as adminCertRoute from "@/app/api/admin/sites/[siteId]/tls-certificates/[certificateId]/route";
 import * as adminVersionsRoute from "@/app/api/admin/sites/[siteId]/tls-certificates/[certificateId]/versions/route";
 import * as adminActivateRoute from "@/app/api/admin/sites/[siteId]/tls-certificates/[certificateId]/versions/[versionId]/activate/route";
+import * as manualDnsRoute from "@/app/api/admin/sites/[siteId]/domains/[domainId]/manual-dns/route";
 import * as adminDomainTlsRoute from "@/app/api/admin/sites/[siteId]/domains/[domainId]/tls/route";
 import * as adminOrphanRoute from "@/app/api/admin/tls-certificates/[certificateId]/route";
 const realFetchUpstream = async (...a: Parameters<typeof import("@/lib/upstream").fetchUpstream>) =>
@@ -149,6 +150,17 @@ const cases: Case[] = [
     timeoutMs: 20_000,
     idempotency: "admin",
     badBodies: [{ evictAcme: true }, { confirmHostname: "a.test" }, { password: "x" }],
+  },
+  {
+    name: "admin manual DNS-01",
+    handler: manualDnsRoute.POST as unknown as Handler,
+    method: "POST",
+    params: { siteId: "site_1", domainId: "dom_1" },
+    path: `${AP}/domains/dom_1/manual-dns`,
+    body: { action: "start" },
+    timeoutMs: 90_000,
+    idempotency: "admin",
+    badBodies: [{ action: "verify" }, { action: "cancel", orderId: "../other" }, { action: "start", orderUrl: "https://example.test/" }],
   },
   {
     name: "admin domain tls",

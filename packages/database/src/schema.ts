@@ -2042,6 +2042,20 @@ export const acmeChallenges = pgTable(
   (t) => [index("idx_acme_challenges_expires_at").on(t.expiresAt)],
 );
 
+// Keep the original owner when a site changes hands. A different owner must start a fresh order.
+export const manualDnsOrders = pgTable("manual_dns_orders", {
+  domainId: text("domain_id").primaryKey().references(() => domains.id, { onDelete: "cascade" }),
+  orderId: text("order_id").notNull(),
+  organizationId: text("organization_id").notNull(),
+  siteId: text("site_id").notNull(),
+  hostname: text("hostname").notNull(),
+  directoryUrl: text("directory_url").notNull(),
+  orderUrl: text("order_url").notNull(),
+  challengeUrl: text("challenge_url"),
+  txtValue: text("txt_value"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
 export const acmeAccounts = pgTable("acme_accounts", {
   id: text("id").primaryKey(),
   directoryUrl: text("directory_url").notNull().unique(),

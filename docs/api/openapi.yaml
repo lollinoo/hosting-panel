@@ -3941,6 +3941,89 @@ paths:
         "429":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/sites/{siteId}/domains/{domainId}/manual-dns:
+    post:
+      tags: [TLS Certificates]
+      operationId: adminManualDns
+      summary: Request a certificate for one site address using a manually published DNS-01 record
+      description: >-
+        Server administrators only. Start resumes the current order or creates one with a lifetime of at most 24 hours.
+        A null record means the authorization is already valid. Verify returns pending until the exact TXT is visible,
+        then consumes the order and saves a manual certificate for explicit assignment. Retry a lost successful verify
+        with the same idempotency key. Cancel discards the pending order. DNS cleanup and renewal are manual.
+      parameters:
+        - $ref: "#/components/parameters/SiteIdParam"
+        - $ref: "#/components/parameters/DomainIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action]
+                  properties:
+                    action: { const: start }
+                - type: object
+                  additionalProperties: false
+                  required: [action, orderId]
+                  properties:
+                    action: { type: string, enum: [verify, cancel] }
+                    orderId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The pending challenge, saved certificate or cancellation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [status, orderId, expiresAt, record]
+                        properties:
+                          status: { const: pending }
+                          orderId: { type: string, format: uuid }
+                          expiresAt: { type: string, format: date-time }
+                          record:
+                            type: [object, "null"]
+                            additionalProperties: false
+                            required: [name, value]
+                            properties:
+                              name: { type: string }
+                              value: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+                      - type: object
+                        additionalProperties: false
+                        required: [status, certificate]
+                        properties:
+                          status: { const: issued }
+                          certificate: { $ref: "#/components/schemas/TlsCertificateDto" }
+                      - type: object
+                        additionalProperties: false
+                        required: [status]
+                        properties:
+                          status: { const: cancelled }
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Site or domain missing, or the order has expired or ended
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/sites/{siteId}/domains/{domainId}/tls:
     post:
       tags: [TLS Certificates]

@@ -3,6 +3,7 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  randomUUID,
   sign,
   type KeyObject,
 } from "node:crypto";
@@ -13,6 +14,8 @@ import {
   RequestAcmeCertificateInputSchema,
   type AcmeChallengeKind,
   type AcmeIssueResultDto,
+  type ManualDnsRequest,
+  type ManualDnsResult,
   type RequestAcmeCertificateInput,
 } from "@hosting-panel/contracts";
 import {
@@ -27,11 +30,14 @@ import {
   findAcmeAccountByDirectory,
   getAcmeChallenge,
   getDnsProviderSettings,
+  gt,
   inArray,
   insertTlsCertificateWithVersion,
   insertTlsCertificateVersion,
   isNull,
   lockTlsPublishState,
+  lte,
+  manualDnsOrders,
   not,
   organizations,
   pruneExpiredAcmeChallenges,
@@ -42,6 +48,7 @@ import {
   tlsCertificates,
   upsertAcmeAccount,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { ControlPlaneError, sanitizePublicErrorMessage } from "../common/control-plane.error.js";
@@ -55,7 +62,7 @@ import {
   DNS_LOOKUP_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { TlsCertificateValidator } from "./tls-certificate-validator.js";
+import { TlsCertificateValidator, type ValidatedTlsMaterial } from "./tls-certificate-validator.js";
 import { TlsPublishService } from "./tls-publish.service.js";
 
 export const ACME_BROKER_OPTIONS = Symbol.for("hosting-panel.api.acmeBrokerOptions");
@@ -96,6 +103,7 @@ interface AcmeDirectory {
 }
 
 interface AcmeOrderResponse {
+  readonly expires?: string;
   readonly status: string;
   readonly authorizations: readonly string[];
   readonly finalize: string;
@@ -103,6 +111,7 @@ interface AcmeOrderResponse {
 }
 
 interface AcmeAuthorizationResponse {
+  readonly expires?: string;
   readonly identifier: { readonly type: string; readonly value: string };
   readonly status: string;
   readonly challenges: ReadonlyArray<{
@@ -126,6 +135,37 @@ interface AcmeAccountContext {
   readonly privateKey: KeyObject;
   readonly jwk: AcmeEcJwk;
   readonly jwkThumbprint: string;
+}
+
+interface AcmeOrderContext {
+  readonly directoryUrl: string;
+  readonly directory: AcmeDirectory;
+  readonly account: AcmeAccountContext;
+  readonly orderUrl: string;
+}
+
+interface ManualDnsTarget {
+  organizationId: string;
+  siteId: string;
+  domainId: string;
+  hostname: string;
+}
+
+/** Recheck ownership after network calls, in the same lock order as site moves and domain removal. */
+export async function lockManualDnsTarget(tx: DatabaseExecutor, target: ManualDnsTarget): Promise<void> {
+  const { organizationId, siteId, domainId, hostname } = target;
+  const [site] = await tx.select({ id: sites.id }).from(sites)
+    .where(and(eq(sites.id, siteId), eq(sites.organizationId, organizationId))).for("share");
+  if (!site) throw new ControlPlaneError("NOT_FOUND", "Requested site was not found.");
+  const [domain] = await tx.select({ id: domainsTable.id }).from(domainsTable).where(and(
+    eq(domainsTable.id, domainId), eq(domainsTable.siteId, siteId), eq(domainsTable.organizationId, organizationId),
+    eq(domainsTable.hostname, hostname),
+  )).for("share");
+  if (!domain) throw new ControlPlaneError("NOT_FOUND", "Requested domain was not found.");
+}
+
+function dnsTxtValue(keyAuthorization: string): string {
+  return createHash("sha256").update(keyAuthorization).digest("base64url");
 }
 
 export function isValidAcmeHttp01Token(token: string): boolean {
@@ -629,6 +669,7 @@ export class AcmeBrokerService {
 
   /** Renew in the last third of validity, up to 30 days before expiry. */
   public async renewDueCertificates(now = this.#now()): Promise<number> {
+    await this.dbClient.db.delete(manualDnsOrders).where(lte(manualDnsOrders.expiresAt, now));
     const v = tlsCertificateVersions;
     const c = tlsCertificates;
     const due = await this.dbClient.db.select({
@@ -695,59 +736,19 @@ export class AcmeBrokerService {
     }
 
     const dns = parsed.challengeKind === "dns-01" ? await this.#dnsProvider() : null;
-    const allowLoopbackForTest = this.options.allowLoopbackForTest === true;
-    const rawDirectoryUrl = (
-      input.directoryUrl ??
-      this.options.directoryUrl ??
-      process.env["HP_ACME_DIRECTORY_URL"]?.trim() ??
-      DEFAULT_ACME_DIRECTORY_URL
-    ).trim();
-    const dirUrlObj = assertSafeAcmeUrl(rawDirectoryUrl, allowLoopbackForTest);
-    const directoryUrl = dirUrlObj.toString();
-    const directoryProtocol = dirUrlObj.protocol;
-
-    const directory = await this.#fetchDirectory(directoryUrl, directoryProtocol);
-    let account = await this.#getOrCreateAccount(directoryUrl, directory, directoryProtocol);
-
-    const orderCreation = await this.#createOrderWithAccountRecovery(
-      directoryUrl,
-      directory,
-      account,
-      normalizedDomains,
-      directoryProtocol,
-    );
-    account = orderCreation.account;
-    let order = orderCreation.order;
-    const orderUrl = orderCreation.orderUrl;
+    const context = await this.#newOrder(normalizedDomains, this.#directoryUrl(input.directoryUrl));
+    const { directoryUrl, directory, account, orderUrl } = context;
+    let order = context.order;
 
     const insertedTokens: string[] = [];
     const cleanups: (() => Promise<void>)[] = [];
     try {
       for (const authzUrl of order.authorizations) {
-        this.#assertSafeSubUrl(authzUrl, directoryProtocol);
-        const authzRes = await this.#signedPostJson<AcmeAuthorizationResponse>(
-          directoryUrl,
-          directory,
-          account,
-          authzUrl,
-          null,
-        );
-        const authz = authzRes.data;
-        if (authz.status === "valid") {
-          continue;
-        }
-        const challenge = authz.challenges.find((c) => c.type === parsed.challengeKind);
-        if (!challenge || !isValidAcmeHttp01Token(challenge.token)) {
-          throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", `ACME authorization has no valid ${parsed.challengeKind} challenge.`);
-        }
-        this.#assertSafeSubUrl(challenge.url, directoryProtocol);
-        const domainName = authz.identifier.value.trim().toLowerCase();
-        if (authz.identifier.type !== "dns" || !normalizedDomains.some((d) => d.replace(/^\*\./, "") === domainName)) {
-          throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Unexpected ACME authorization identifier.");
-        }
-        const keyAuthorization = `${challenge.token}.${account.jwkThumbprint}`;
+        const proof = await this.#challenge(context, authzUrl, normalizedDomains, parsed.challengeKind);
+        if (!proof) continue;
+        const { challenge, domainName, keyAuthorization } = proof;
         if (dns) {
-          const value = createHash("sha256").update(keyAuthorization).digest("base64url");
+          const value = dnsTxtValue(keyAuthorization);
           try {
             cleanups.push(await dns.presentAcmeTxt(domainName, value));
           } catch {
@@ -790,69 +791,7 @@ export class AcmeBrokerService {
       await pruneExpiredAcmeChallenges(this.dbClient.db, this.#now()).catch(() => undefined);
     }
 
-    const leafKeyPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-    const leafPrivateKeyPem = leafKeyPair.privateKey.export({
-      type: "pkcs8",
-      format: "pem",
-    }) as string;
-    const csrDer = buildEcP256CsrDer(normalizedDomains, leafKeyPair);
-
-    if (order.status !== "valid") {
-      this.#assertSafeSubUrl(order.finalize, directoryProtocol);
-      const finalizeRes = await this.#signedPostJson<AcmeOrderResponse>(
-        directoryUrl,
-        directory,
-        account,
-        order.finalize,
-        { csr: csrDer.toString("base64url") },
-      );
-      order = finalizeRes.data;
-      if (order.status !== "valid" || !order.certificate) {
-        order = await this.#pollOrderUntil(
-          directoryUrl,
-          directory,
-          account,
-          orderUrl,
-          new Set(["valid"]),
-        );
-      }
-    }
-
-    if (!order.certificate) {
-      throw new ControlPlaneError(
-        "CERTIFICATE_APPLY_FAILED",
-        "ACME order became valid without a certificate download URL.",
-      );
-    }
-    this.#assertSafeSubUrl(order.certificate, directoryProtocol);
-
-    let certPemRes: { bodyText: string; location: string | null; retryAfter: string | null };
-    try {
-      certPemRes = await this.#signedPostRaw(
-        directoryUrl,
-        directory,
-        { privateKey: account.privateKey, kid: account.accountUrl },
-        order.certificate,
-        null,
-        "application/pem-certificate-chain",
-      );
-    } catch (err) {
-      if (err instanceof AcmeProtocolError) {
-        throw err.toControlPlaneError();
-      }
-      throw err;
-    }
-    const { leafPem, chainPem } = splitPemCertificateChain(certPemRes.bodyText);
-
-    const validatedMaterial = await this.validator.validate({
-      leafPem,
-      chainPem,
-      privateKeyPem: leafPrivateKeyPem,
-    });
-
-    if (canonicalDomainSetKey(validatedMaterial.sanDns) !== canonicalDomainSetKey(normalizedDomains)) {
-      throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Issued certificate names differ from the request.");
-    }
+    const validatedMaterial = await this.#finalize(context, order, normalizedDomains);
     const certName = (parsed.name?.trim() || `ACME (${normalizedDomains[0]!})`).slice(0, 120);
     const now = this.#now();
 
@@ -980,6 +919,187 @@ export class AcmeBrokerService {
       notAfter: validatedMaterial.notAfter.toISOString(),
       edgeSyncTriggered: true,
     });
+  }
+
+  /** A manual order stays in the database while the operator edits DNS. No leaf key exists yet. */
+  public async manualDns(
+    target: ManualDnsTarget,
+    request: ManualDnsRequest,
+  ): Promise<Exclude<ManualDnsResult, { status: "issued" }> | { status: "validated"; material: ValidatedTlsMaterial }> {
+    if (!this.dns?.lookupTxt) throw new ControlPlaneError("NOT_SUPPORTED", "TXT lookup is unavailable.");
+    const db = this.dbClient.db;
+    const table = manualDnsOrders;
+    const directoryUrl = this.#directoryUrl();
+    const { domainId, hostname } = target;
+    const matches = and(
+      eq(table.domainId, domainId), eq(table.siteId, target.siteId), eq(table.organizationId, target.organizationId),
+      eq(table.hostname, hostname), eq(table.directoryUrl, directoryUrl),
+    );
+    const read = async () => (await db.select().from(table).where(and(matches, gt(table.expiresAt, this.#now()))))[0];
+    let row = await read();
+    if (!row && request.action === "start") {
+      const names = validateAndNormalizeAcmeDomains([hostname], "dns-01");
+      const context = await this.#newOrder(names, directoryUrl);
+      const { order, orderUrl } = context;
+      if (order.authorizations.length !== 1 || !["pending", "ready"].includes(order.status)) {
+        throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Unexpected ACME order.");
+      }
+      const proof = await this.#challenge(context, order.authorizations[0]!, names, "dns-01");
+      const now = this.#now();
+      const expiry = Math.min(now.getTime() + 86_400_000, ...[order.expires, proof?.expires].map(
+        (value) => value === undefined ? Infinity : Date.parse(value),
+      ));
+      if (!Number.isFinite(expiry) || expiry <= now.getTime()) {
+        throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "ACME order expired.");
+      }
+      const values = {
+        ...target, directoryUrl, orderUrl, orderId: randomUUID(), expiresAt: new Date(expiry),
+        challengeUrl: proof?.challenge.url ?? null,
+        txtValue: proof ? dnsTxtValue(proof.keyAuthorization) : null,
+      };
+      // Concurrent starts share the first live order and never replace a displayed record.
+      await db.transaction(async (tx) => {
+        await lockManualDnsTarget(tx, target);
+        await tx.insert(table).values(values).onConflictDoUpdate({
+          target: table.domainId, set: values,
+          setWhere: sql`${table.expiresAt} <= ${now.toISOString()}::timestamptz OR NOT (${matches})`,
+        });
+      });
+      row = await read();
+    }
+    const gone = () => new ControlPlaneError("NOT_FOUND", "Manual DNS order is no longer available.");
+    if (!row || (request.action !== "start" && row.orderId !== request.orderId)) throw gone();
+    const record = row.txtValue ? { name: `_acme-challenge.${hostname}`, value: row.txtValue } : null;
+    if (request.action === "start" || (request.action === "verify" && record &&
+      !(await this.dns.lookupTxt(record.name).catch((): string[] => [])).includes(record.value))) {
+      return { status: "pending", orderId: row.orderId, expiresAt: row.expiresAt.toISOString(), record };
+    }
+
+    // Only the request that consumes this exact order can ask the CA to validate it.
+    const { orderId } = row;
+    await db.transaction(async (tx) => {
+      await lockManualDnsTarget(tx, target);
+      const [claimed] = await tx.delete(table).where(and(
+        matches, eq(table.orderId, orderId), gt(table.expiresAt, this.#now()),
+      )).returning({ id: table.orderId });
+      if (!claimed) throw gone();
+    });
+    if (request.action === "cancel") return { status: "cancelled" };
+
+    const { orderUrl, challengeUrl } = row;
+    const protocol = new URL(directoryUrl).protocol;
+    this.#assertSafeSubUrl(orderUrl, protocol);
+    const directory = await this.#fetchDirectory(directoryUrl, protocol);
+    const account = await this.#getOrCreateAccount(directoryUrl, directory, protocol);
+    if (challengeUrl) {
+      this.#assertSafeSubUrl(challengeUrl, protocol);
+      await this.#signedPostJson(directoryUrl, directory, account, challengeUrl, {});
+    }
+    const order = await this.#pollOrderUntil(directoryUrl, directory, account, orderUrl, new Set(["ready"]));
+    const material = await this.#finalize({ directoryUrl, directory, account, orderUrl }, order, [hostname]);
+    return { status: "validated", material };
+  }
+
+  #directoryUrl(override?: string): string {
+    const url = override ?? this.options.directoryUrl ?? process.env["HP_ACME_DIRECTORY_URL"] ?? DEFAULT_ACME_DIRECTORY_URL;
+    return assertSafeAcmeUrl(url.trim(), this.options.allowLoopbackForTest === true).toString();
+  }
+
+  async #newOrder(domains: string[], directoryUrl: string) {
+    const protocol = new URL(directoryUrl).protocol;
+    const directory = await this.#fetchDirectory(directoryUrl, protocol);
+    const account = await this.#getOrCreateAccount(directoryUrl, directory, protocol);
+    const created = await this.#createOrderWithAccountRecovery(directoryUrl, directory, account, domains, protocol);
+    return { directoryUrl, directory, ...created };
+  }
+
+  async #challenge(context: AcmeOrderContext, authzUrl: string, domains: string[], kind: AcmeChallengeKind) {
+    const { directoryUrl, directory, account } = context;
+    const protocol = new URL(directoryUrl).protocol;
+    this.#assertSafeSubUrl(authzUrl, protocol);
+    const { data: authz } = await this.#signedPostJson<AcmeAuthorizationResponse>(
+      directoryUrl, directory, account, authzUrl, null,
+    );
+    const domainName = authz.identifier.value.trim().toLowerCase();
+    if (authz.identifier.type !== "dns" || !domains.some((d) => d.replace(/^\*\./, "") === domainName)) {
+      throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Unexpected ACME authorization identifier.");
+    }
+    if (authz.status === "valid") return null;
+    const challenge = authz.challenges.find((c) => c.type === kind);
+    if (authz.status !== "pending" || !challenge || !isValidAcmeHttp01Token(challenge.token)) {
+      throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", `ACME authorization has no valid ${kind} challenge.`);
+    }
+    this.#assertSafeSubUrl(challenge.url, protocol);
+    return { domainName, challenge, keyAuthorization: `${challenge.token}.${account.jwkThumbprint}`, expires: authz.expires };
+  }
+
+  async #finalize(context: AcmeOrderContext, order: AcmeOrderResponse, normalizedDomains: string[]) {
+    const { directoryUrl, directory, account, orderUrl } = context;
+    const directoryProtocol = new URL(directoryUrl).protocol;
+    const leafKeyPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const leafPrivateKeyPem = leafKeyPair.privateKey.export({
+      type: "pkcs8",
+      format: "pem",
+    }) as string;
+    const csrDer = buildEcP256CsrDer(normalizedDomains, leafKeyPair);
+
+    if (order.status !== "valid") {
+      this.#assertSafeSubUrl(order.finalize, directoryProtocol);
+      const finalizeRes = await this.#signedPostJson<AcmeOrderResponse>(
+        directoryUrl,
+        directory,
+        account,
+        order.finalize,
+        { csr: csrDer.toString("base64url") },
+      );
+      order = finalizeRes.data;
+      if (order.status !== "valid" || !order.certificate) {
+        order = await this.#pollOrderUntil(
+          directoryUrl,
+          directory,
+          account,
+          orderUrl,
+          new Set(["valid"]),
+        );
+      }
+    }
+
+    if (!order.certificate) {
+      throw new ControlPlaneError(
+        "CERTIFICATE_APPLY_FAILED",
+        "ACME order became valid without a certificate download URL.",
+      );
+    }
+    this.#assertSafeSubUrl(order.certificate, directoryProtocol);
+
+    let certPemRes: { bodyText: string; location: string | null; retryAfter: string | null };
+    try {
+      certPemRes = await this.#signedPostRaw(
+        directoryUrl,
+        directory,
+        { privateKey: account.privateKey, kid: account.accountUrl },
+        order.certificate,
+        null,
+        "application/pem-certificate-chain",
+      );
+    } catch (err) {
+      if (err instanceof AcmeProtocolError) {
+        throw err.toControlPlaneError();
+      }
+      throw err;
+    }
+    const { leafPem, chainPem } = splitPemCertificateChain(certPemRes.bodyText);
+
+    const validatedMaterial = await this.validator.validate({
+      leafPem,
+      chainPem,
+      privateKeyPem: leafPrivateKeyPem,
+    });
+
+    if (canonicalDomainSetKey(validatedMaterial.sanDns) !== canonicalDomainSetKey(normalizedDomains)) {
+      throw new ControlPlaneError("CERTIFICATE_APPLY_FAILED", "Issued certificate names differ from the request.");
+    }
+    return validatedMaterial;
   }
 
   async #dnsProvider() {

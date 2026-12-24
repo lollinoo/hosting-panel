@@ -4,6 +4,8 @@ import {
   AdminSetDomainTlsRequestSchema,
   CreateTlsCertificateVersionRequestSchema,
   ImportTlsCertificateRequestSchema,
+  ManualDnsRequestSchema,
+  type ManualDnsResult,
   type SiteDomainsDto,
   type TlsCertificateDto,
 } from "@hosting-panel/contracts";
@@ -142,6 +144,28 @@ export class AdminSiteTlsCertificatesController {
     });
     if (result.queued) this.outboxWorker.triggerAsync();
     return { data: result.data, moved: result.moved };
+  }
+
+  @Post("domains/:domainId/manual-dns")
+  @HttpCode(HttpStatus.OK)
+  public async manualDns(
+    @Req() req: FastifyRequest,
+    @Param("siteId") siteId: string,
+    @Param("domainId") domainId: string,
+    @Body() raw: unknown,
+  ): Promise<{ data: ManualDnsResult }> {
+    const auth = await requireServerAdmin(this.authz, req, siteId, "site");
+    const idempotencyKey = requireIdempotencyKey(headersOf(req));
+    const organizationId = await this.sitesService.ownerOf(siteId);
+    const data = await this.certificates.manualDns({
+      scope: { organizationId, siteId },
+      actor: this.#actor(auth),
+      domainId,
+      idempotencyKey,
+      body: ManualDnsRequestSchema.parse(raw),
+      audit: this.#audit(auth, req, organizationId),
+    });
+    return { data };
   }
 
   @Post("domains/:domainId/tls")

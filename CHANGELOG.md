@@ -4,6 +4,17 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Support manual DNS-01 challenges for site certificates (2026-12-24)
+*hosting-panel v0.30.0*
+
+**New Features**
+- **tls**: Support manual DNS-01 challenges for site certificates
+
+**Bug Fixes & Stability**
+- **updates**: Check and fetch private panel releases
+
+---
+
 ### Guide cloud connections with a setup wizard (2026-12-24)
 *hosting-panel v0.29.0*
 

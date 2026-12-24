@@ -41,7 +41,8 @@ sudo journalctl -u hp-docker-executor -u hp-host-agent -n 100 --no-pager
 ## 3. HTTPS / Let's Encrypt Certificate Not Issuing
 
 - **Verify DNS:** Confirm the domain's `A` / `AAAA` records resolve to your server (or healthy **Edge Node**s) from the public internet.
-- **Check ports `80` and `443`:** Both must be reachable externally for HTTP-01 challenges (or configure a DNS-01 provider in **Admin Console → Certificates** for wildcards and private networks).
+- HTTP-01 requires public port `80`. For DNS-01, connect a supported provider under **Certificates** or [publish a TXT record manually for a site address](../user-guide/admin-guide.md#manual-dns-01-for-a-site-address).
+- If manual verification is waiting, check the exact TXT name and value, including any zone suffix your DNS editor adds. Retry after propagation. If the order has ended, check the saved certificates before requesting another one.
 - **Check ACME staging vs. production:** Servers installed with `--acme-staging` issue untrusted staging certificates intentionally.
 - **Manual PEM certificates:** Confirm the uploaded file is valid PEM (full chain + matching private key). PKCS#12/PFX files are not supported.
 - **Unhealthy stack component:** An application address whose component has not finished its first health check stays published; once unhealthy, inspect component logs in **Logs**.

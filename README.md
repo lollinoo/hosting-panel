@@ -22,7 +22,7 @@ Multi-tenant, Docker-native hosting platform for running WordPress sites, multi-
 Requires **Ubuntu 24.04 / 26.04** or **Debian 12 / 13** (`x86_64`) with at least **2 GB RAM**.
 
 ```bash
-V=0.29.0
+V=0.30.0
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz.sha256
 sha256sum -c hosting-panel-$V-linux-x64.tar.gz.sha256
@@ -37,7 +37,7 @@ sudo bash hosting-panel-$V/infra/linux/install.sh \
 Upgrade an existing server (automatic health check and rollback on failure):
 
 ```bash
-sudo hp-update --version 0.29.0
+sudo hp-update --version 0.30.0
 ```
 
 See [Installation Guide](docs/getting-started/installation.md) for all flags, DNS, 2FA setup, and key backup steps, and [Upgrades & Maintenance](docs/operations/upgrades-and-maintenance.md) for upgrades and rollbacks.

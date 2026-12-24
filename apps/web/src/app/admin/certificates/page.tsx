@@ -10,6 +10,7 @@ import { EdgeDnsFailoverPanel } from "@/components/admin/edge-dns-failover-panel
 import { EdgeTlsFleetPanel } from "@/components/admin/edge-tls-fleet-panel";
 import { TlsAlerts } from "@/components/admin/tls-alerts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Panel } from "@/components/ui/panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { getMessages, type Messages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
@@ -139,7 +140,9 @@ async function EdgeSection({ csrfToken }: { csrfToken: string }) {
 export default async function AdminCertificatesPage({ searchParams }: { searchParams?: Promise<SearchParams> } = {}) {
   const session = await getServerSession();
   if (!session) redirect("/login");
-  const [m, settings, sp] = await Promise.all([getRequestLocale().then(getMessages), fetchServerAdminDnsProvider(), searchParams ?? {}]);
+  const [m, settings, sp, me] = await Promise.all([
+    getRequestLocale().then(getMessages), fetchServerAdminDnsProvider(), searchParams ?? {}, fetchServerMe(),
+  ]);
   const t = m.admin.certificates;
 
   const inventorySection = <InventorySection searchParams={sp} csrfToken={session.csrfToken} m={m} />;
@@ -155,7 +158,17 @@ export default async function AdminCertificatesPage({ searchParams }: { searchPa
   return (
     <div className="space-y-6">
       <PageHeader title={t.title} subtitle={t.subtitle} />
-      <CertificatesCatalog dnsSettings={settings}>{dnsProviderPanel}</CertificatesCatalog>
+      <CertificatesCatalog dnsSettings={settings}>
+        {dnsProviderPanel}
+        {me?.platformCapabilities?.manualTlsCertificatesAvailable && (
+          <Panel
+            className="mt-4"
+            title={t.manualDns.title}
+            description={t.manualDns.guide}
+            link={{ href: "/admin/sites", label: t.manualDns.choose }}
+          />
+        )}
+      </CertificatesCatalog>
       {inventorySection}
       {edgeSection}
     </div>

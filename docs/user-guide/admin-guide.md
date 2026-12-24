@@ -67,6 +67,17 @@ Manage HTTPS across the entire platform:
 - **Manual PEM certificates:** Import custom PEM certificate chains and private keys (PKCS#12/PFX is not supported), assign them to domains, and rotate them without downtime.
 - **Edge TLS & DNS failover:** On multi-node clusters, inspect centralized ACME broker certificates pushed to **Edge Node**s and configure live DNS failover adapters (Cloudflare, Hetzner, OVH).
 
+#### Manual DNS-01 for a site address
+
+Use this option if you can edit TXT records but your DNS provider has no supported API. Each request covers one address already listed on a managed site. The control plane uses its ACME directory (`HP_ACME_DIRECTORY_URL`, Let's Encrypt production by default). The installer's Traefik staging switch applies separately.
+
+1. Open **Applications → Domains** for the site. In the address menu choose **Certificate… → Manual DNS-01 → Get TXT record**. Opening it again resumes the same pending order until the displayed deadline, up to 24 hours.
+2. Add the displayed TXT value alongside any existing values. A DNS editor that appends the zone name needs only the relative name, such as `_acme-challenge.shop` for `shop.example.com` in the `example.com` zone. If the authority already validated the address, skip this step.
+3. Choose **Verify and issue**. If the value is still propagating, wait and retry. After issuance or cancellation remove only the TXT value you added.
+4. Choose **Review and apply…** and confirm the change. The certificate is also saved under **Imported certificate**. You can apply it later once the address is active.
+
+**Renewal is manual.** Repeat the request and apply the replacement before expiry. Existing provider settings and automatic certificates on other addresses stay unchanged.
+
 ### Firewall (`/admin/firewall`)
 
 Manage the server's `nftables` baseline ruleset (`hp_dedicated_filter`) safely through `hp-host-agent`:

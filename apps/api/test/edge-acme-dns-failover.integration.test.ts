@@ -17,6 +17,7 @@ import {
   EdgeDnsVerifyResultDtoSchema,
   EdgeTlsFleetStatusDtoSchema,
   IpcNonceReplayCache,
+  ManualDnsResultSchema,
   ManualTlsIpcRequestSchema,
   NodeTunnelRpcRequestFrameSchema,
   findForbiddenPublicDtoKeys,
@@ -51,6 +52,7 @@ import {
   eq,
   hostAllocations,
   hosts,
+  manualDnsOrders,
   not,
   putAcmeChallenge,
   readTlsVersionKey,
@@ -916,9 +918,10 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
   async function apiCall<T = Json>(
     method: string,
     urlPath: string,
-    options?: { readonly token?: string; readonly body?: unknown },
+    options?: { readonly token?: string; readonly body?: unknown; readonly key?: string },
   ): Promise<{ status: number; raw: string; body: T }> {
     const headers: Record<string, string> = {};
+    if (options?.key) headers["Idempotency-Key"] = options.key;
     if (options?.token) headers["Authorization"] = `Bearer ${options.token}`;
     if (options?.body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(`${app.baseUrl!}${urlPath}`, {
@@ -978,6 +981,10 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
         maxPollAttempts: 20,
         allowLoopbackForTest: true,
       },
+      dnsLookup: {
+        async lookup() { return { a: [], aaaa: [] }; },
+        async lookupTxt(name) { return ["unrelated", txt.get(name) ?? ""]; },
+      },
       dnsRecordSyncPort: dnsSyncPort,
       autoProcessOutbox: false,
       outboxPollIntervalMs: null,
@@ -1019,6 +1026,74 @@ describe("Wave 3.3 Integration — Centralized ACME Broker, Multi-Edge TLS Fan-O
     await app.close();
     await acmeServer.close();
     await dbClient.close();
+  });
+
+  it("resumes a manual DNS-01 order, waits for the exact TXT and saves one unassigned certificate", async () => {
+    await dbClient.db.update(sites).set({ siteType: "wordpress" }).where(eq(sites.organizationId, "org_acme"));
+    const path = "/v1/admin/sites/site_acme_shop/domains/dom_acme_shop/manual-dns";
+    const start = { token: adminToken, body: { action: "start" }, key: randomUUID() };
+    expect((await apiCall("POST", path, { ...start, token: customerToken })).status).toBe(403);
+    expect((await apiCall("POST", path, { ...start, body: { action: "start", hostname: "other.example" } })).status).toBe(400);
+    expect((await apiCall("POST", path.replace("site_acme_shop", "site_acme_blog"), start)).status).toBe(404);
+
+    const opened = await apiCall("POST", path, start);
+    expect(opened.status, opened.raw).toBe(200);
+    const pending = ManualDnsResultSchema.parse(opened.body.data);
+    if (pending.status !== "pending" || !pending.record) throw new Error("Missing TXT");
+    expect(pending.record.name).toBe("_acme-challenge.negozio.acme.it");
+    expect(opened.raw).not.toMatch(/PRIVATE KEY|keyAuthorization|http:|token/i);
+    expect((await apiCall("POST", path, { ...start, key: randomUUID() })).body).toEqual(opened.body);
+    const verify = { ...start, key: randomUUID(), body: { action: "verify", orderId: pending.orderId } };
+    expect((await apiCall("POST", path.replaceAll("acme_shop", "acme_blog"), verify)).status).toBe(404);
+    txt.set(pending.record.name, "wrong");
+    expect((await apiCall("POST", path, verify)).body).toEqual(opened.body);
+    expect(acmeServer.issuedSans).toEqual([]);
+    txt.set(pending.record.name, pending.record.value);
+    const results = await Promise.all([verify, { ...verify, key: randomUUID() }].map(async (request) => ({
+      request, response: await apiCall("POST", path, request),
+    })));
+    expect(results.map((r) => r.response.status).sort()).toEqual([200, 404]);
+    const { request: accepted, response: done } = results.find((r) => r.response.status === 200)!;
+    expect(done.status, done.raw).toBe(200);
+    const issued = ManualDnsResultSchema.parse(done.body.data);
+    if (issued.status !== "issued") throw new Error("Missing certificate");
+    expect(issued.certificate).toMatchObject({
+      source: "manual", activeVersionId: null, assignedDomains: [],
+      versions: [{ status: "pending", sanDns: ["negozio.acme.it"] }],
+    });
+    expect(findForbiddenPublicDtoKeys(issued)).toEqual([]);
+    expect(done.raw).not.toMatch(/PRIVATE KEY|BEGIN CERTIFICATE/);
+    expect((await apiCall("POST", path, accepted)).body).toEqual(done.body);
+    expect((await apiCall("POST", path, { ...verify, key: randomUUID() })).status).toBe(404);
+    expect(acmeServer.issuedSans).toEqual([["negozio.acme.it"]]);
+    expect(acmeServer.challengedUrls).toEqual([]);
+    expect(await dbClient.db.select().from(tlsCertificates)).toMatchObject([{ autoRenew: false }]);
+    expect(await dbClient.db.select().from(manualDnsOrders)).toEqual([]);
+    expect(JSON.stringify(await dbClient.db.select().from(auditEvents))).not.toContain(pending.record.value);
+    const apply = await apiCall("POST", path.replace("manual-dns", "tls"), {
+      token: adminToken, key: randomUUID(), body: { mode: "manual", versionId: issued.certificate.versions[0]!.id },
+    });
+    expect(apply.status, apply.raw).toBe(202);
+  });
+
+  it("rejects expired or cancelled manual DNS-01 challenges without submitting them", async () => {
+    await dbClient.db.update(sites).set({ siteType: "wordpress" }).where(eq(sites.id, "site_acme_shop"));
+    const path = "/v1/admin/sites/site_acme_shop/domains/dom_acme_shop/manual-dns";
+    const send = (body: unknown) => apiCall("POST", path, { token: adminToken, key: randomUUID(), body });
+    const first = (await send({ action: "start" })).body.data;
+    await dbClient.db.update(manualDnsOrders).set({ expiresAt: new Date(0) });
+    expect((await send({ action: "verify", orderId: first.orderId })).status).toBe(404);
+    const second = (await send({ action: "start" })).body.data;
+    expect(second.orderId).not.toBe(first.orderId);
+    // A start still in flight under a previous owner cannot replace the current order.
+    await expect(app.acmeBroker.manualDns({
+      siteId: "site_acme_shop", domainId: "dom_acme_shop", hostname: "negozio.acme.it", organizationId: "org_beta",
+    }, { action: "start" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await send({ action: "start" })).body.data).toEqual(second);
+    expect((await send({ action: "cancel", orderId: first.orderId })).status).toBe(404);
+    expect((await send({ action: "cancel", orderId: second.orderId })).body.data).toEqual({ status: "cancelled" });
+    expect((await send({ action: "verify", orderId: second.orderId })).status).toBe(404);
+    expect(acmeServer.issuedSans).toEqual([]);
   });
 
   it("only starts a renewal pass on the current leader and drains it on shutdown", async () => {

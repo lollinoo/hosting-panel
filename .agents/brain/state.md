@@ -1,3 +1,7 @@
+## FEAT-91 · Issue #671 · Manual ACME DNS-01 for site domains
+
+Scope covers the ACME broker, TLS service and admin site TLS controller in apps/api, TLS contracts, pending order storage and migration in packages/database, the admin domain BFF, certificate controls and translations in apps/web, related tests, OpenAPI, TLS sections of the admin guide, troubleshooting and multi-node guide, and DESIGN.md. Keep provider automation separate and reuse the manual TLS activation safeguards.
+
 ## BUG-335 · Issue #669 · Panel release checks
 
 Scope covers the release check in apps/api/src/updates, the Updates page, its feedback and translations in apps/web, the hp-update download step in infra/linux, release packaging, their tests, DESIGN.md, OpenAPI and the upgrade guide. Keep the existing host job, archive verification and rollback. Only the API and updater may use the optional server-side read-only release credential.

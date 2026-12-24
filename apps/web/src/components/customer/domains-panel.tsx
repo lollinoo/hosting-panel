@@ -13,6 +13,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Panel } from "@/components/ui/panel";
 import { RowActions, RowActionsItem, RowActionsSeparator, returnFocusToRowActions } from "@/components/ui/row-actions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ManualDnsChallenge } from "@/components/admin/manual-dns-challenge";
 import { CopyValue } from "@/components/app-stacks/copy-value";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -271,6 +272,14 @@ export function DomainsPanel({
     void refreshCertificates();
   };
 
+  function pickCertificate(domain: SiteDomainDto, certificate: TlsCertificateDto) {
+    const version = usableVersion(certificate);
+    if (version && certificate.id !== domain.tls.certificateId) {
+      setCertFor(null);
+      setPending({ domain, mode: "manual", certificate, versionId: version.id });
+    }
+  }
+
   /** What the certificate dialog of one address holds: how it is secured, the progress of a change and the way out of a refusal. */
   const notes = (d: SiteDomainDto, offer: ReturnType<typeof evictionOffer>) => (
     <div className="space-y-3">
@@ -308,13 +317,7 @@ export function DomainsPanel({
                   else setChoosing((c) => (c.delete(d.id), new Set(c)));
                 }}
                 onManual={() => setChoosing((c) => new Set(c).add(d.id))}
-                onPick={(c) => {
-                  const v = usableVersion(c);
-                  if (v && c.id !== d.tls.certificateId) {
-                    setCertFor(null);
-                    setPending({ domain: d, mode: "manual", certificate: c, versionId: v.id });
-                  }
-                }}
+                onPick={(c) => pickCertificate(d, c)}
                 onImport={(c) => {
                   setCertFor(null);
                   setImporting({ domain: d, certificate: c });
@@ -339,6 +342,17 @@ export function DomainsPanel({
               </div>
             ) : (
               <p className="text-caption">{t.challenge[d.challenge]}</p>
+            )}
+            {challenge && manualOn && (
+              <ManualDnsChallenge
+                key={d.id}
+                url={`${basePath}/${d.id}/manual-dns`}
+                csrfToken={csrfToken}
+                disabled={busy !== null || d.tls.state === "applying"}
+                routed={d.routed}
+                onStored={(cert) => setCertificates((list) => [...list.filter((c) => c.id !== cert.id), cert])}
+                onApply={(cert) => pickCertificate(d, cert)}
+              />
             )}
     </div>
   );
@@ -542,7 +556,7 @@ export function DomainsPanel({
       </Alert>
 
       <Dialog open={certFor !== null} onOpenChange={(o) => !o && setCertFor(null)}>
-        <DialogContent onCloseAutoFocus={returnFocusToRowActions}>
+        <DialogContent className="max-h-[90dvh] max-w-xl overflow-y-auto" onCloseAutoFocus={returnFocusToRowActions}>
           {(() => {
             const d = data.domains.find((x) => x.id === certFor);
             if (!d) return null;
