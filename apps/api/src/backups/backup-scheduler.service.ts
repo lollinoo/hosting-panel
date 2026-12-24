@@ -176,16 +176,17 @@ export class BackupSchedulerService {
           return false;
         }
 
-        if (this.config.panelDump) {
-          const { revision, pending } = await panelKeyCoverage(tx);
-          if (pending.length && await this.#enqueuePanelBackup(tx, `keys-${revision}-${Math.floor(now.getTime() / 1800000)}`, undefined, pending)) {
-            return true;
-          }
-        }
         let runState = locked;
         if (runState.nightlyRunStartedAt === null) {
           const started = await startNightlyRun(tx, today, hourUtc, now);
           if (!started) {
+            // A nightly run already queues the panel after the sites and captures their new keys.
+            if (this.config.panelDump) {
+              const { revision, pending } = await panelKeyCoverage(tx);
+              if (pending.length && await this.#enqueuePanelBackup(tx, `keys-${revision}-${Math.floor(now.getTime() / 1800000)}`, undefined, pending)) {
+                return true;
+              }
+            }
             return this.#runCustom(tx, now);
           }
           runState = started;
