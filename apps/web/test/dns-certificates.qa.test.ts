@@ -59,9 +59,11 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => (h.session ? { ...h.session, user: { isServerAdmin: true } } : null),
 }));
 const fetchServerAdminDnsProvider = vi.fn();
+const fetchServerMe = vi.fn();
 const fetchServerAdminSiteDomainsResult = vi.fn();
 vi.mock("@/lib/server-api", () => ({
   fetchServerAdminDnsProvider: () => fetchServerAdminDnsProvider(),
+  fetchServerMe: () => fetchServerMe(),
   fetchServerAdminSiteDomainsResult: () => fetchServerAdminSiteDomainsResult(),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
@@ -556,6 +558,17 @@ describe("admin pages", () => {
     // A failed read is not "no provider": dns-01 stays open and the API refuses it if none is set.
     expect((await domainsPage(null))!.props.challenge).toEqual({ dnsAvailable: true });
     expect((await domainsPage(dto()))!.props.basePath).toBe("/api/admin/sites/s1/domains");
+  });
+
+  it("links to manual DNS from Certificates only when the server supports manual TLS", async () => {
+    fetchServerAdminDnsProvider.mockResolvedValue(dto({ provider: null }));
+    for (const available of [true, false]) {
+      fetchServerMe.mockResolvedValueOnce({ platformCapabilities: { manualTlsCertificatesAvailable: available } });
+      const page = await AdminCertificatesPage();
+      const links = find(page, (n) => n.props.title === en.admin.certificates.manualDns.title);
+      expect(links).toHaveLength(available ? 1 : 0);
+      if (available) expect(links[0]!.props.link.href).toBe("/admin/sites");
+    }
   });
 
   it("the certificates page renders the form with the saved settings, or an error when they cannot be read", async () => {

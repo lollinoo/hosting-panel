@@ -446,6 +446,25 @@ export const TlsCertificateDtoSchema = z
   .strict();
 export type TlsCertificateDto = z.infer<typeof TlsCertificateDtoSchema>;
 
+export const ManualDnsRequestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("start") }).strict(),
+  z.object({ action: z.literal("verify"), orderId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("cancel"), orderId: z.string().uuid() }).strict(),
+]);
+export type ManualDnsRequest = z.infer<typeof ManualDnsRequestSchema>;
+
+export const ManualDnsResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("pending"),
+    orderId: z.string().uuid(),
+    expiresAt: z.string().datetime(),
+    record: z.object({ name: z.string(), value: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().nullable(),
+  }).strict(),
+  z.object({ status: z.literal("issued"), certificate: TlsCertificateDtoSchema }).strict(),
+  z.object({ status: z.literal("cancelled") }).strict(),
+]);
+export type ManualDnsResult = z.infer<typeof ManualDnsResultSchema>;
+
 /** One row of the administrator's inventory: an imported certificate or an automatic (ACME) one. */
 export const AdminTlsInventoryItemDtoSchema = z
   .object({

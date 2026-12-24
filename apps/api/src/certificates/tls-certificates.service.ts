@@ -11,6 +11,8 @@ import {
   type CertChallenge,
   type CreateTlsCertificateVersionRequest,
   type ImportTlsCertificateRequest,
+  type ManualDnsRequest,
+  type ManualDnsResult,
   type SetDomainTlsRequest,
   type SiteDomainsDto,
   type TlsCertificateAlertDto,
@@ -56,7 +58,8 @@ import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRun
 import { SiteDomainsService } from "../sites/site-domains.service.js";
 import { lockDnsProviderRow } from "./dns-provider.service.js";
 import { checkAssignment, enqueueSiteTlsOperation, type AssignmentPlan, type TlsChange } from "./tls-assignment.js";
-import { TlsCertificateValidator, TlsValidationGate } from "./tls-certificate-validator.js";
+import { AcmeBrokerService, lockManualDnsTarget } from "./acme-broker.service.js";
+import { TlsCertificateValidator, TlsValidationGate, type ValidatedTlsMaterial } from "./tls-certificate-validator.js";
 import { manualExpiryAlerts } from "./tls-expiry.js";
 
 // HCP-SPEC-004: the certificates service behind the customer and administrator routes. It validates and stores an
@@ -231,6 +234,7 @@ export class TlsCertificatesService {
     @Inject(TlsCertificateValidator) private readonly validator: TlsCertificateValidator,
     @Inject(TlsValidationGate) private readonly gate: TlsValidationGate,
     @Inject(SiteDomainsService) private readonly domainsService: SiteDomainsService,
+    @Inject(AcmeBrokerService) private readonly acme: AcmeBrokerService,
   ) {}
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -293,11 +297,50 @@ export class TlsCertificatesService {
     await this.#assertCaps(this.dbClient.db, organizationId, input.actor, null);
     const material = await this.gate.run(organizationId, () => this.validator.validate(input.body));
 
+    return this.#storeImport(input, input.body.name, material, requestHash);
+  }
+
+  /** Issue for one existing site address. Activation still requires a separate TLS switch. */
+  public async manualDns(input: {
+    scope: TlsScope;
+    actor: TlsActor;
+    domainId: string;
+    idempotencyKey: string;
+    body: ManualDnsRequest;
+    audit: TlsAuditFn;
+  }): Promise<ManualDnsResult> {
+    const { scope, domainId, body } = input;
+    const { organizationId, siteId } = scope;
+    const [domain] = await this.dbClient.db.select({ hostname: domains.hostname }).from(domains)
+      .where(and(eq(domains.id, domainId), eq(domains.siteId, siteId), eq(domains.organizationId, organizationId)));
+    if (!domain) throw notFound();
+    const requestHash = canonicalRequestHash({ route: "tls.manual-dns", siteId, domainId, body });
+    if (body.action === "verify") {
+      const replay = await this.#replayHolder(organizationId, input.idempotencyKey, requestHash);
+      if (replay) return { status: "issued", certificate: await this.get(organizationId, replay.certificateId) };
+    }
+    if (body.action !== "cancel") await this.#assertCaps(this.dbClient.db, organizationId, input.actor, null);
+    const result = await this.acme.manualDns({ ...scope, domainId, hostname: domain.hostname }, body);
+    if (result.status !== "validated") return result;
+    const name = `DNS-01 · ${domain.hostname}`.slice(0, 128);
+    const certificate = await this.#storeImport(input, name, result.material, requestHash, domainId);
+    return { status: "issued", certificate };
+  }
+
+  async #storeImport(
+    input: { scope: TlsScope; actor: TlsActor; idempotencyKey: string; audit: TlsAuditFn },
+    name: string,
+    material: ValidatedTlsMaterial,
+    requestHash: string,
+    domainId?: string,
+  ): Promise<TlsCertificateDto> {
+    const { organizationId, siteId } = input.scope;
     const stored = await this.#withOrganizationLock(organizationId, async (tx) => {
       await this.#assertCaps(tx, organizationId, input.actor, null);
+      if (domainId) await lockManualDnsTarget(tx, { organizationId, siteId, domainId, hostname: material.sanDns[0]! });
       const inserted = await insertTlsCertificateWithVersion(tx, {
         organizationId,
-        name: input.body.name,
+        name,
         createdForSiteId: siteId,
         createdByUserId: input.actor.userId,
         version: material,
@@ -314,6 +357,7 @@ export class TlsCertificatesService {
             certificateId: inserted.certificateId,
             versionId: inserted.versionId,
             fingerprintSha256: material.fingerprintSha256,
+            ...(domainId ? { domainId, challenge: "manual-dns-01" } : {}),
             siteId,
             notAfter: material.notAfter.toISOString(),
             wildcard: material.wildcard,

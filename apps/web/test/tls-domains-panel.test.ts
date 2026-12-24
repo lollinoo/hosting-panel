@@ -5,6 +5,8 @@ import type { SiteDomainDto, SiteDomainsDto, TlsCertificateDto } from "@hosting-
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
+import { ManualDnsChallenge } from "@/components/admin/manual-dns-challenge";
+import { els, mountWithHooks, textOf } from "./hook-runtime";
 import { certificateDialogs } from "./certificate-dialog";
 
 const fetchCerts = vi.fn();
@@ -255,6 +257,50 @@ describe("administrator eviction of the automatic certificate", () => {
     await postTlsSwitch(keys, "csrf", "/api/admin/sites/s1/domains", "d1", tlsSwitchBody("manual", VID, "shop.example.com"));
     expect(JSON.parse(f.mock.calls[0]![1].body)).toEqual({ mode: "manual", versionId: VID, evictAcme: true, confirmHostname: "shop.example.com" });
     vi.unstubAllGlobals();
+  });
+});
+
+describe("manual DNS-01", () => {
+  it.each(["en", "it"] as const)("offers manual validation only to administrators, even without an API provider (%s)", (locale) => {
+    const tls = { manualAvailable: true, certificates: [] };
+    const t = (locale === "en" ? en : itMsgs).admin.certificates.manualDns;
+    expect(dialogs(data(dom()), tls, { dnsAvailable: false }, locale)).toContain(t.start);
+    expect(dialogs(data(dom()), tls, { dnsAvailable: true }, locale)).toContain(t.renewal);
+    expect(dialogs(data(dom()), tls, undefined, locale)).not.toContain(t.start);
+    expect(dialogs(data(dom()), { ...tls, manualAvailable: false }, { dnsAvailable: false }, locale)).not.toContain(t.start);
+  });
+
+  it("keeps the TXT visible for a retry and asks before applying the issued certificate", async () => {
+    const t = en.admin.certificates.manualDns;
+    const pending = {
+      status: "pending", orderId: crypto.randomUUID(), expiresAt: at(1),
+      record: { name: "_acme-challenge.shop.example.com", value: "x".repeat(43) },
+    };
+    const request = vi.fn().mockResolvedValueOnce(Response.json({ data: pending }))
+      .mockResolvedValueOnce(Response.json({ data: pending }))
+      .mockResolvedValueOnce(Response.json({ data: { status: "issued", certificate: cert() } }));
+    vi.stubGlobal("fetch", request);
+    const props = { url: "/manual-dns", csrfToken: "csrf", disabled: false, routed: true, onStored: vi.fn(), onApply: vi.fn() };
+    const mount = mountWithHooks(ManualDnsChallenge, props, en);
+    const click = (name: string) => (els(mount.render()).find((e) => e.props.onClick && textOf(e) === name)!.props.onClick as () => Promise<void>)();
+    try {
+      await click(t.start);
+      await click(t.verify);
+      const html = render(mount.render());
+      expect(html).toContain(t.waiting);
+      expect(html).toContain(pending.record.name);
+      expect(html).toContain(pending.record.value);
+      expect(props.onStored).not.toHaveBeenCalled();
+      await click(t.verify);
+      expect(JSON.parse(request.mock.calls[2]![1].body)).toEqual({ action: "verify", orderId: pending.orderId });
+      expect(props.onStored).toHaveBeenCalledWith(cert());
+      expect(props.onApply).not.toHaveBeenCalled();
+      await click(t.apply);
+      expect(props.onApply).toHaveBeenCalledWith(cert());
+    } finally {
+      mount.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
