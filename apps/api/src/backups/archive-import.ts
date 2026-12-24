@@ -13,7 +13,8 @@ export async function archiveSource(db: DatabaseExecutor, input: Input, actor: S
   const { organizationId, resourceId, targetId, filename } = input;
   const stack = filename.endsWith(".tar");
   const source = stack
-    ? sql`SELECT c.id, c.snapshot_id, c.archive_key_version, b.had_open_address FROM app_stack_backup_copies c
+    ? sql`SELECT c.id, c.snapshot_id, c.archive_key_version, b.had_open_address,
+        b.incomplete_data, b.revision_id, b.volume_keys FROM app_stack_backup_copies c
         JOIN app_stack_backups b ON b.id=c.backup_id
         JOIN app_stacks s ON s.id=b.stack_id AND s.applied_revision_id=b.revision_id
         JOIN backup_archive_templates a ON a.template_id=s.template_id
@@ -35,6 +36,15 @@ export async function archiveSource(db: DatabaseExecutor, input: Input, actor: S
   return { stack, uploadId, digest: row.snapshot_id, source: row };
 }
 
+// Enqueue locks the stack. Compare that locked snapshot before assigning source metadata.
+export function stackImportMetadata(source: Record<string, unknown>, backup: { revisionId: string | null; volumeKeys: string[] }) {
+  if (!backup.revisionId || source.revision_id !== backup.revisionId ||
+    JSON.stringify(source.volume_keys) !== JSON.stringify(backup.volumeKeys) || source.incomplete_data !== false) {
+    throw cloudError();
+  }
+  return { hadOpenAddress: source.had_open_address, incompleteData: source.incomplete_data };
+}
+
 // Confirmation creates a managed backup. Applying it still goes through the normal restore and safety-copy workflow.
 export async function queueArchiveImport(tx: DatabaseExecutor, input: Input, actor: SiteBackupActor) {
   const { stack, uploadId, digest, source } = await archiveSource(tx, input, actor);
@@ -54,7 +64,9 @@ export async function queueArchiveImport(tx: DatabaseExecutor, input: Input, act
     if (written.idempotentReplay) throw cloudError();
     operationId = written.operation.id;
     backupId = written.backup.id;
-    await tx.execute(sql`UPDATE app_stack_backups SET had_open_address=${source.had_open_address} WHERE id=${backupId}`);
+    const metadata = stackImportMetadata(source, written.backup);
+    await tx.execute(sql`UPDATE app_stack_backups SET had_open_address=${metadata.hadOpenAddress},
+      incomplete_data=${metadata.incompleteData} WHERE id=${backupId}`);
   } else {
     const written = await SiteBackupsService.enqueueBackupTx(tx,
       { id: resourceId, organizationId, status: String(source.status) }, { kind: "manual", ...options });

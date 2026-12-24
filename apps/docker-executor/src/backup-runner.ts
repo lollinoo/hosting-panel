@@ -3598,6 +3598,7 @@ export class BackupRunner {
   private async importArchive(req: StartBackupRequest | AppStackBackupRequest, lane: string, entry: JobRecord, keyOverride?: string) {
     const refs: string[] = [];
     const ids: string[] = [];
+    let failure: BackupJobStatus["failure"] = "other";
     let file: string | undefined;
     let volume: string | null = null;
     let snapshot: BackupJobStatus["snapshot"] = null;
@@ -3613,12 +3614,16 @@ export class BackupRunner {
       if ((await this.callDocker("GET", "/volumes/" + stage.Name)).statusCode !== 404) return;
       if ((await this.callDocker("POST", "/volumes/create", stage)).statusCode !== 201) return;
       volume = stage.Name;
-      const unpacked = await this.runContainer(unpackJob(jobId, file, volume, stack, labels), refs, BACKUP_DUMP_TIMEOUT_MS);
-      if (unpacked.kind !== "exited" || unpacked.exitCode !== 0) return;
-      const bytes = (await lstat(file)).size;
+      const unpacked = await this.runContainer(unpackJob(jobId, file, volume, stack, labels), refs, BACKUP_DUMP_TIMEOUT_MS,
+        { wholeStdoutUpTo: 64 });
+      if (unpacked.kind !== "exited") return;
+      if (unpacked.exitCode === 75) failure = "no_space";
+      if (unpacked.exitCode !== 0) return;
+      const bytes = Number(unpacked.stdout.trim()) * 1024;
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) return;
       const prepared = req.transfer ? await this.prepareCloudStage(req, bytes)
         : await this.prepareRepository(req.target, cloudCaptureScope(req), "backup", bytes);
-      if (!prepared.ok) return;
+      if (!prepared.ok) { failure = prepared.problem; return; }
       const { repo } = prepared;
       await this.ensureNetworkFor(repo);
       const secrets = await this.writeResticSecrets("job_bk_" + jobId, req.target, key, ids, !!req.transfer);
@@ -3644,7 +3649,7 @@ export class BackupRunner {
       if (file) await unlink(file).catch(() => this.logRunnerError("archive_cleanup_failed", { jobId }));
       this.activeSiteIds.delete(lane);
       this.activeJobCount = Math.max(0, this.activeJobCount - 1);
-      this.settleEntry(entry, snapshot ? "succeeded" : "failed", snapshot ? null : "other", snapshot);
+      this.settleEntry(entry, snapshot ? "succeeded" : "failed", snapshot ? null : failure, snapshot);
     }
   }
 

@@ -10846,6 +10846,7 @@ paths:
         Decrypt locally and submit the 64-character hexadecimal answer in the same session within ten minutes.
         Never send the private identity. For imports, send the original archive name without the .age suffix.
         Upload sequential chunks of up to 512 KiB, at most 2 GiB total. After verification, confirm within 30 minutes.
+        Imports support up to 2 GiB expanded and 250,000 entries. Extraction requires 1 GiB of free space beyond the estimated footprint.
         Exactly one managed destination must be configured. Applying the resulting backup is a separate restore.
       requestBody:
         required: true
