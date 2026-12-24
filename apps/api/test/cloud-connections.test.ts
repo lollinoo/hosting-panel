@@ -1,3 +1,5 @@
+import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { createHash, randomBytes } from "node:crypto";
 import { managedBackupTargets, getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
@@ -129,6 +131,14 @@ it("binds exclusive backups to a verified owner, one session and one version per
   await expect(control.archives(req, { ...finish, answer: "0".repeat(64) })).rejects.toThrow("verify");
   expect(await control.archives(req, finish)).toEqual({ data: { version: 1 } });
   await expect(control.archives(req, finish)).rejects.toThrow("verify");
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
+  await client.db.execute(sql`UPDATE backup_targets SET last_test_at=NULL WHERE id=${targetId}`);
+  const simulator = new InMemoryDockerSimulatorAdapter();
+  const probes = vi.spyOn(simulator, "backups");
+  await new AppStackNightlyBackupsService(client, {
+    runtimeBackend: "linux-systemd", secretsMasterKey: key,
+  } as never, simulator).run();
+  expect(probes).toHaveBeenCalledWith({ action: "test", target: expect.objectContaining({ targetId }) });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
   await client.db.execute(sql`INSERT INTO site_backups (id,site_id,kind,status)
     VALUES ('backup_age','site_acme_shop','nightly','running')`);
