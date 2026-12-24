@@ -42,6 +42,7 @@ const EXPECTED_ROUTES = [
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/[action]/route.ts",
   // ADR-0038 K12: the nightly backup switch of an application.
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backup-schedule/route.ts",
+  "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backup-targets/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/[backupId]/restore/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/components/[componentKey]/logs/route.ts",
@@ -155,11 +156,12 @@ describe("M6 web guards: the BFF route inventory", () => {
       // no hand-rolled upstream call that would skip session, CSRF or Origin checks
       expect(c, rel(f)).not.toMatch(/\bfetch(Upstream)?\s*\(/);
       expect(c, rel(f)).not.toMatch(/\bGET\b[^\n]*\bPOST\b[^\n]*=>|export (const|async function) (HEAD|OPTIONS)\b/);
-      // Three routes replace a value and are a PUT: the schedule of a task (ADR-0042), the nightly backup switch (ADR-0038), and HA configuration (ADR-0052). No other route exports PUT.
+      // Only the four synchronous replacement routes export PUT.
       const exportsPut = /export (const|async function) PUT\b/.test(c);
       expect(exportsPut, rel(f)).toBe(
         rel(f).endsWith("/tasks/[taskKey]/schedule/route.ts") ||
           rel(f).endsWith("/[stackId]/backup-schedule/route.ts") ||
+          rel(f).endsWith("/[stackId]/backup-targets/route.ts") ||
           rel(f).endsWith("/[stackId]/ha/route.ts"),
       );
     }
@@ -194,7 +196,7 @@ describe("M6 web guards: the BFF route inventory", () => {
   });
 
   it("only the synchronous routes carry no Idempotency-Key (secrets, domains, links, plan, logs, the schedule of a task, the nightly backup switch, replicas, ha, managed-services)", () => {
-    const sync = ["secrets", "domains", "links", "plan", "components", "schedule", "backup-schedule", "replicas", "ha", "managed-services"];
+    const sync = ["secrets", "domains", "links", "plan", "components", "schedule", "backup-schedule", "backup-targets", "replicas", "ha", "managed-services"];
     for (const f of customerRoutes) {
       const r = rel(f);
       const isSync = sync.some((s) => r.includes(`/${s}/`) || r.includes(`/${s}`));
@@ -500,7 +502,10 @@ function directCalls(text: string): { method: string; checked: boolean }[] {
     }
     if (method === "GET" || method === "HEAD") continue;
     const before = clean.slice(Math.max(0, ...handlers.filter((h) => h < at)), at);
-    const read = BODY_READ.exec(before);
+    // OAuth redirects supply validated query parameters to a GET handler.
+    const read = /export async function GET\b/.test(before)
+      ? /new URL\(req\.url\)\.searchParams\b/.exec(before) ?? BODY_READ.exec(before)
+      : BODY_READ.exec(before);
     calls.push({ method, checked: read !== null && BODY_CHECK.test(before.slice(read.index + read[0].length)) });
   }
   return calls;
@@ -555,6 +560,10 @@ describe("M6 web guards: every BFF route that calls the API itself checks the bo
     const call = 'await fetchUpstream("v1/things", { method: "POST", accessToken: "t", body });';
     const read = "const read = await readBoundedJsonBody(req, { requireJsonBody: true });\nconst body = read.body;";
     const verdicts = (text: string) => directCalls(text).map((c) => `${c.method}:${c.checked}`);
+    const callback = 'export async function GET(req) { const params = new URL(req.url).searchParams; Schema.safeParse(params); fetchUpstream(path, { method: "POST" }); }';
+    expect(verdicts(callback)).toEqual(["POST:true"]);
+    expect(verdicts(callback.replace("Schema.safeParse(params);", ""))).toEqual(["POST:false"]);
+    expect(verdicts(callback.replace("function GET", "function POST"))).toEqual(["POST:false"]);
 
     // Read, checked, called.
     expect(verdicts(handler(`${read}\nif (!Schema.safeParse(body).success) return bad();\n${call}`))).toEqual(["POST:true"]);
