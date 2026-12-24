@@ -44,12 +44,12 @@ export function copyLabel(t: TargetTexts, kind: BackupTargetKind, n: number | nu
 
 /** Labels for a list of destinations, keyed by position; off-server ones are numbered only when two or more. */
 export function choiceLabels(t: TargetTexts, items: readonly { kind: BackupTargetKind }[]): string[] {
-  const offServer = items.filter((i) => i.kind === "s3").length;
+  const offServer = items.filter((i) => i.kind !== "local").length;
   let seen = 0;
   return items.map((i) => {
     if (i.kind === "local") return copyLabel(t, "local");
     seen += 1;
-    return copyLabel(t, "s3", offServer > 1 ? seen : null);
+    return copyLabel(t, i.kind, offServer > 1 ? seen : null);
   });
 }
 

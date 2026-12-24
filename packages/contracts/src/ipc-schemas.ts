@@ -1,3 +1,4 @@
+import { CloudBackupTargetSchema } from "./cloud-backup.js";
 import { z } from "zod";
 import { ApprovedStackPlanSchema } from "./app-templates/plan.js";
 import { WireguardPublicKeySchema } from "./nodes.js";
@@ -1209,7 +1210,7 @@ export const LocalBackupTargetSchema = z
 export type LocalBackupTarget = z.infer<typeof LocalBackupTargetSchema>;
 
 /** The S3 object stays the frozen one (no `kind`), so single-target S3 requests keep their bytes. */
-export const BackupDispatchTargetSchema = z.union([BackupTargetSchema, LocalBackupTargetSchema]);
+export const BackupDispatchTargetSchema = z.union([BackupTargetSchema, LocalBackupTargetSchema, CloudBackupTargetSchema]);
 export type BackupDispatchTarget = z.infer<typeof BackupDispatchTargetSchema>;
 /** Same schema under the name the executor designs use. */
 export const BackupRepositoryTargetSchema = BackupDispatchTargetSchema;
@@ -1264,6 +1265,12 @@ const AppStackRestoreSourceSchema = z
   })
   .strict();
 
+const CloudTransferSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("stage") }).strict(),
+  z.object({ action: z.literal("send"), sourceJobId: BackupCopyJobIdSchema, snapshotId: BackupSnapshotIdSchema }).strict(),
+]);
+export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
+
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
     z
@@ -1277,6 +1284,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("start"),
+        transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         siteId: BackupPathIdSchema,
         serviceInstanceId: BackupPathIdSchema,
@@ -1357,6 +1365,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("panelStart"),
+        transfer: CloudTransferSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         // The dump file the API keeps until both copies settle; the second copy (`op_x-t2`) re-reads the first one's.
         dumpId: BackupOpJobIdSchema.optional(),
@@ -1384,6 +1393,7 @@ export const BackupsIpcRequestSchema = z
     z
       .object({
         action: z.literal("stackStart"),
+        transfer: CloudTransferSchema.optional(),
         livePlan: ApprovedStackPlanSchema.optional(),
         jobId: BackupCopyJobIdSchema,
         stackId: BackupStackIdSchema,
@@ -1449,6 +1459,11 @@ export const BackupsIpcRequestSchema = z
       }),
   ])
   .superRefine((req, ctx) => {
+    if ("transfer" in req && req.transfer &&
+        (!("kind" in req.target) || req.target.kind !== "cloud" ||
+          (req.transfer.action === "send" && req.jobId === req.transfer.sourceJobId))) {
+      ctx.addIssue({ code: "custom", path: ["transfer"], message: "Invalid cloud transfer" });
+    }
     if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -1487,7 +1502,7 @@ export const BackupTestResultSchema = z
   .object({
     outcome: z.enum(["ok", "failed"]),
     problem: z.enum(BACKUP_FAILURE_CLASSES).nullable(),
-    // Local targets only: free/total bytes of the volume and the executor's own root, for the admin card.
+    // Cloud capacity is optional. Only local targets can return an executor root.
     availableBytes: BackupCountSchema.optional(),
     totalBytes: BackupCountSchema.optional(),
     localRoot: z.string().max(255).regex(/^\/[A-Za-z0-9._@+/-]*$/).optional(),

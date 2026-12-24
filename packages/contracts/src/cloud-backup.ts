@@ -1,0 +1,40 @@
+import { z } from "zod";
+
+// Only the control plane builds these objects. No rclone command lines, INI or paths from callers.
+const Id = z.string().regex(/^[A-Za-z0-9!_-]{1,256}$/);
+const Token = z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/);
+const Credentials = {
+  user: z.string().regex(/^[A-Za-z0-9@._+-]{1,255}$/),
+  password: z.string().min(1).max(4096).regex(/^[^\0\r\n]+$/),
+  approvedPrivate: z.boolean().optional(),
+};
+const Host = z.string().max(253).regex(/^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9-]{1,63}$/);
+const WebDavUrl = z.string().max(2048).regex(/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?(?:\/[a-zA-Z0-9._~@%+-]*)*$/).refine((value) => {
+  try {
+    const url = new URL(value);
+    return Host.safeParse(url.hostname).success && url.port !== "0" &&
+      !/\.{2}|%(?:0[ad]|00|2e|2f|5c)/i.test(value);
+  } catch {
+    return false;
+  }
+});
+
+export const CloudRemoteSchema = z.discriminatedUnion("provider", [
+  z.object({ provider: z.literal("drive"), accessToken: Token, rootFolderId: Id, sharedDriveId: Id.optional() }).strict(),
+  z.object({ provider: z.literal("onedrive"), accessToken: Token, driveId: Id, driveType: z.enum(["personal", "business", "documentLibrary"]) }).strict(),
+  z.object({ provider: z.literal("dropbox"), accessToken: Token }).strict(),
+  z.object({ provider: z.literal("webdav"), url: WebDavUrl, ...Credentials }).strict(),
+  z.object({
+    provider: z.literal("sftp"), host: Host, port: z.number().int().min(1).max(65535), ...Credentials,
+    hostKey: z.string().max(4096).regex(/^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}$/),
+  }).strict(),
+]);
+export type CloudRemote = z.infer<typeof CloudRemoteSchema>;
+
+export const CloudBackupTargetSchema = z.object({
+  kind: z.literal("cloud"),
+  targetId: z.string().regex(/^bkt_[0-9a-f]{32}$/),
+  folder: z.string().max(255).regex(/^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$/),
+  remote: CloudRemoteSchema,
+}).strict();
+export type CloudBackupTarget = z.infer<typeof CloudBackupTargetSchema>;

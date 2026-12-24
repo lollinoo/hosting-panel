@@ -66,6 +66,8 @@ interface SimBackupJob {
   /** Repository store (`localRepositories` or shared S3 store) and repo key `(targetKey, repoPath)`. */
   readonly repoStore: Map<string, SimulatedRepoState>;
   readonly repoKey: string;
+  readonly stageSource?: string;
+  readonly staged: boolean;
   /** SHA-256 hex digest of the effective backup key for this job (never plaintext). */
   readonly effectiveKeyHash: string;
   // Service instance whose files volume this restore creates, if any.
@@ -167,7 +169,7 @@ type SimTarget = BackupsIpcRequest extends infer R ? (R extends { target: infer 
 
 /** One key per repository: a local target by id, an S3 target by endpoint/bucket/prefix. */
 function targetKeyOf(target: SimTarget): string {
-  if (isLocalBackupTarget(target)) return `local:${target.targetId}`;
+  if ("kind" in target) return `${target.kind}:${target.targetId}`;
   return `s3:${target.endpoint}/${target.bucket}/${target.prefix ?? ""}`;
 }
 
@@ -230,6 +232,7 @@ export class SimulatedBackups {
     this.hostKeyHash = hashBackupKey(options.hostBackupKey ?? `sim-host-key-${randomUUID()}`);
   }
 
+  private readonly stages = new Map<string, SimulatedRepoState>();
   private readonly jobs = new Map<string, SimBackupJob>();
   private readonly readyArchives = new Map<string, string>();
   private readonly archiveBySite = new Map<string, string>();
@@ -283,6 +286,21 @@ export class SimulatedBackups {
     }
     const keyHash = this.effectiveKeyHash(backupKeyOverride);
 
+    if ("transfer" in req && req.transfer?.action === "send") {
+      const transfer = req.transfer;
+      const scope: BackupResticRepoKind = req.action === "panelStart" ? { kind: "panel" } : {
+        ...(req.action === "start" ? { kind: "site" as const, siteId: req.siteId } : { kind: "stack" as const, stackId: req.stackId }),
+        ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}),
+      };
+      const stage = this.stages.get(transfer.sourceJobId);
+      const source = this.jobs.get(transfer.sourceJobId);
+      const valid = source?.repoKey === repoKeyOf(req.target, scope) && source.effectiveKeyHash === keyHash &&
+        stage?.snapshots.has(transfer.snapshotId);
+      return this.enqueueJob("start", req.jobId, "send:" + transfer.sourceJobId, {
+        target: req.target, scope, effectiveKeyHash: keyHash, stageSource: transfer.sourceJobId,
+        ...(valid ? {} : { failure: "other" as const }),
+      }) as BackupsResultByAction[R["action"]];
+    }
     switch (req.action) {
       case "test":
       case "localInit": {
@@ -299,7 +317,7 @@ export class SimulatedBackups {
         try {
           // Yield a turn so concurrent test calls hit the single-test lock like the real runner.
           await new Promise<void>((resolve) => setImmediate(resolve));
-          if (req.action === "test" && req.probeOnly === true && !isLocalBackupTarget(req.target)) {
+          if (req.action === "test" && (req.probeOnly === true || ("kind" in req.target && req.target.kind === "cloud"))) {
             const problem = this.pendingFailures.shift()?.problem ?? null;
             return (
               problem !== null ? { outcome: "failed", problem } : { outcome: "ok", problem: null }
@@ -348,7 +366,7 @@ export class SimulatedBackups {
           req.jobId,
           req.siteId,
           {
-            target: req.target,
+            target: req.target, staged: req.transfer?.action === "stage",
             scope: { kind: "site", siteId: req.siteId, ...(req.repoKeyScope ? { keyScope: req.repoKeyScope } : {}) },
             effectiveKeyHash: keyHash,
           },
@@ -379,7 +397,7 @@ export class SimulatedBackups {
         const status =
           req.action === "stackStart"
             ? this.enqueueJob("start", req.jobId, stackLane(req.stackId), {
-                target: req.target,
+                target: req.target, staged: req.transfer?.action === "stage",
                 scope,
                 effectiveKeyHash: keyHash,
               })
@@ -452,7 +470,7 @@ export class SimulatedBackups {
         // The master key is dropped here: only the job id reaches the simulator's state.
         const known = this.jobs.has(req.jobId);
         const status = this.enqueueJob("panelStart", req.jobId, PANEL_LANE, {
-          target: req.target,
+          target: req.target, staged: req.transfer?.action === "stage",
           scope: { kind: "panel" },
           effectiveKeyHash: keyHash,
         });
@@ -684,7 +702,7 @@ export class SimulatedBackups {
       return (
         copy?.action === "start" &&
         copy.siteId === stackLane(stackId) &&
-        !asked?.live &&
+        !asked?.live && !copy.staged &&
         volumeKeys.every((key) => asked?.volumeKeys.includes(key) === true) &&
         copy.state === "succeeded" &&
         copy.snapshot !== null
@@ -755,6 +773,8 @@ export class SimulatedBackups {
     jobId: string,
     siteId: string,
     options: {
+      staged?: boolean;
+      stageSource?: string;
       snapshotIdsToForget?: readonly string[];
       jobIdsToForget?: readonly string[];
       requiredSnapshotId?: string;
@@ -780,9 +800,9 @@ export class SimulatedBackups {
     if (action === "archive" || action === "stackArchive") {
       this.removeSiteArchive(siteId);
     }
-    const repoStore = this.repoStoreFor(options.target);
+    const repoStore = options.staged ? new Map<string, SimulatedRepoState>() : this.repoStoreFor(options.target);
     const repoKey = repoKeyOf(options.target, options.scope);
-    const first = this.evaluateRepoSource({
+    const first = options.staged ? { failure: null, wroteNothing: false } : this.evaluateRepoSource({
       target: options.target,
       scope: options.scope,
       keyHash: options.effectiveKeyHash,
@@ -812,6 +832,8 @@ export class SimulatedBackups {
       siteId,
       repoStore,
       repoKey,
+      staged: !!options.staged,
+      ...(options.stageSource ? { stageSource: options.stageSource } : {}),
       effectiveKeyHash: options.effectiveKeyHash,
       createsVolumeFor: options.createsVolumeFor ?? null,
       snapshotIdsToForget: options.snapshotIdsToForget ? [...options.snapshotIdsToForget] : [],
@@ -928,7 +950,9 @@ export class SimulatedBackups {
         job.repoStore.set(job.repoKey, repo);
       }
       const snapshot = createSimulatedSnapshot();
-      repo.snapshots.set(snapshot.snapshotId, { snapshotId: snapshot.snapshotId, jobId: job.jobId });
+      repo.snapshots.set(snapshot.snapshotId, { snapshotId: snapshot.snapshotId, jobId: job.stageSource ?? job.jobId });
+      if (job.staged) this.stages.set(job.jobId, repo);
+      if (job.stageSource) this.stages.delete(job.stageSource);
       job.state = "succeeded";
       job.failure = null;
       job.snapshot = snapshot;
