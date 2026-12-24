@@ -14,7 +14,7 @@ import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/a
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
 import { isBackupOwner } from "../backups/backup-owner.js";
 import { cloudApp, dispatchCloud, readConnection, seal, unseal } from "../backups/cloud-connections.js";
-import { authorize, cloudError, digest, redeem, type Connection } from "../backups/cloud-oauth.js";
+import { authorize, cloudError, digest, pinDriveFolder, redeem, type Connection } from "../backups/cloud-oauth.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { MailRelayService } from "../mail/mail-relay.service.js";
 import {
@@ -258,11 +258,16 @@ export class CloudBackupsController {
     const key = this.config.secretsMasterKey;
     if (input.targetId) {
       const old = await readConnection(this.client.db, key, id, organizationId);
+      if (connection.remote.provider === "drive" && old.connection.remote.provider === "drive") {
+        connection.remote.rootFolderId = old.connection.remote.rootFolderId;
+      }
       if (JSON.stringify(location(old.connection)) !== JSON.stringify(location(connection))) throw cloudError();
     }
+    if (input.targetId && connection.remote.provider === "drive") await pinDriveFolder(connection.remote, id, true);
     const target = await dispatchCloud(this.client.db, id, connection);
     const probe = await this.executor.backups({ action: "test", target }).catch(() => null);
     if (probe?.outcome !== "ok") throw cloudError();
+    if (!input.targetId && connection.remote.provider === "drive") await pinDriveFolder(connection.remote, id, false);
     const values = {
       cloudCredentials: seal(key, "target:" + id, connection, organizationId), updatedByUserId: actorId,
       lastTestAvailableBytes: probe.availableBytes ?? null, lastTestTotalBytes: probe.totalBytes ?? null,

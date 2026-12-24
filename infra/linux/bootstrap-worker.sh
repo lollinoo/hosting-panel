@@ -525,6 +525,11 @@ else
   chmod -R a+rX "${ROOT}/releases/${VERSION}"
   ln -sfn "releases/${VERSION}" "${ROOT}/current.new" && mv -T -- "${ROOT}/current.new" "${ROOT}/current"
 
+  if [[ -f "${ROOT}/current/infra/linux/lib/age.sh" ]]; then
+    # shellcheck source=lib/age.sh
+    . "${ROOT}/current/infra/linux/lib/age.sh"
+    install_age
+  fi
   # Source lib/release.sh before lib/node.sh (lib/node.sh requires _hp_semver_re).
   # shellcheck disable=SC1091
   . "${ROOT}/current/infra/linux/lib/release.sh"
@@ -646,6 +651,7 @@ else
   install -d -m 0700 -o hp-executor -g hp-executor /var/lib/hosting-panel/ingress/acme /var/lib/hosting-panel/ingress/dynamic/manual-certs /var/lib/hosting-panel/sftp /var/lib/hosting-panel/backups
   install -d -m 0700 -o hp-mariadb -g hp-mariadb /var/lib/hosting-panel/mariadb/data
   install -d -m 0755 -o hp-executor -g hp-executor /var/lib/hosting-panel/site-mail /var/lib/hosting-panel/site-php /var/lib/hosting-panel/phpmyadmin
+  install -d -m 2700 -o hp-executor -g hp-executor /var/lib/hosting-panel/backups/transfers
   install -d -m 2770 -o hp-executor -g hp-executor /var/lib/hosting-panel/local-repos
   install -d -m 2770 -o root -g hp-ipc /var/lib/hosting-panel/panel-dump
 

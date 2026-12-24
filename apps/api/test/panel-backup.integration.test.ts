@@ -7,6 +7,8 @@ import { PLATFORM_OPS_ORG_ID, type BackupsIpcRequest } from "@hosting-panel/cont
 import {
   LEGACY_BACKUP_TARGET_ID,
   auditEvents,
+  ensureTenantBackupKey,
+  rotateTenantBackupKey,
   backupPolicies,
   backupSettings,
   backupTargets,
@@ -44,7 +46,7 @@ import { Logger } from "@nestjs/common";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module.js";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
-import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
+import { BackupSchedulerService, panelKeyCoverage, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { BackupSettingsService } from "../src/backups/backup-settings.service.js";
 import { PANEL_BACKUP_STEPS } from "../src/backups/panel-backup-applier.js";
 import { PanelDumpError, type PanelDumpCommand } from "../src/backups/panel-dump.js";
@@ -288,6 +290,28 @@ describe("nightly panel copy (panel.backups.create)", () => {
     }
     for (const name of await dumpFiles()) {
       await rm(join(dumpDir, name), { force: true });
+    }
+  });
+
+  it("covers a new key outside the nightly window and retries a rotation during the dump", async () => {
+    const db = dbClient.db;
+    await ensurePlatformOpsOrg(db);
+    const input = { organizationId: PLATFORM_OPS_ORG_ID, masterKey: KEY };
+    const early = new Date("2026-11-15T00:10:00Z");
+    try {
+      await ensureTenantBackupKey(db, input);
+      expect((await panelKeyCoverage(db)).covered).toBe(false);
+      await queuePanel(early);
+      await rotateTenantBackupKey(db, input);
+      await app.outboxWorker.processPendingOnce();
+      expect((await panelKeyCoverage(db)).covered).toBe(false);
+      await scheduler.tick(early);
+      await app.outboxWorker.processPendingOnce();
+      expect((await panelKeyCoverage(db)).covered).toBe(true);
+      await scheduler.tick(early);
+      expect(await panelOps()).toHaveLength(2);
+    } finally {
+      await db.update(backupPolicies).set({ keyRevision: 0 }).where(eq(backupPolicies.scope, "panel"));
     }
   });
 

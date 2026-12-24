@@ -10987,6 +10987,60 @@ paths:
         "400":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/backups/recovery:
+    get:
+      tags: [Admin Backups]
+      operationId: adminRecoveryCoverage
+      summary: Read managed key coverage for panel destinations
+      responses:
+        "200":
+          description: The current key revision and whether every usable panel target covers it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      revision: {type: integer}
+                      covered: {type: boolean}
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Admin Backups]
+      operationId: adminRecoveryKit
+      summary: Download a password-encrypted kit after a fresh server administrator TOTP check
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, code]
+              properties:
+                password: {type: string, minLength: 16, maxLength: 128, writeOnly: true}
+                code: {type: string, pattern: '^[0-9]{6}$', writeOnly: true}
+      responses:
+        "200":
+          description: Armored age ciphertext containing the panel backup key and cloud location templates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      armored: {type: string}
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/backups/test:
     post:
       tags: [Admin Backups]

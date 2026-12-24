@@ -381,6 +381,7 @@ install -d -m 0755 -o hp-executor -g hp-executor /var/lib/hosting-panel/phpmyadm
 install -d -m 0700 -o hp-executor -g hp-executor /var/lib/hosting-panel/backups
 # 2770: the executor runs with RestrictSUIDSGID=yes and cannot ask for the setgid bit, so the directories it creates
 # here (<id>, sites/<site>, panel) inherit it, and the executor group, from this one.
+install -d -m 2700 -o hp-executor -g hp-executor /var/lib/hosting-panel/backups/transfers
 install -d -m 2770 -o hp-executor -g hp-executor /var/lib/hosting-panel/local-repos
 chmod 2770 /var/lib/hosting-panel/local-repos
 # The API writes the panel copy here, the executor reads it (group hp-ipc via setgid).

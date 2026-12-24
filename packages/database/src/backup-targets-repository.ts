@@ -801,8 +801,9 @@ export async function resolvePanelTargets(db: DatabaseExecutor): Promise<Effecti
 }
 
 /** At least one target a backup could be written to. */
-export async function anyUsableTarget(db: DatabaseExecutor): Promise<boolean> {
-  const result = await db.execute(sql`SELECT 1 AS x FROM backup_targets t WHERE t.organization_id IS NULL AND ${USABLE_TARGET} LIMIT 1`);
+export async function anyUsableTarget(db: DatabaseExecutor, scope: "platform" | "scheduler" = "platform"): Promise<boolean> {
+  const owner = scope === "platform" ? sql`t.organization_id IS NULL AND` : sql``;
+  const result = await db.execute(sql`SELECT 1 AS x FROM backup_targets t WHERE ${owner} ${USABLE_TARGET} LIMIT 1`);
   return result.rows.length > 0;
 }
 
@@ -1062,6 +1063,7 @@ export async function insertPanelBackupCopies(
   if (targets.length === 0) return;
   await tx.insert(panelBackupCopies).values(
     targets.map((t) => ({
+      keyRevision: sql<number>`(SELECT key_revision FROM backup_policies WHERE scope = 'panel')`,
       id: `pcp_${md5(`${operationId}:${t.targetId}`)}`,
       operationId,
       targetId: t.targetId,

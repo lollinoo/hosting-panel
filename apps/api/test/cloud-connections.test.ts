@@ -1,5 +1,7 @@
+import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { createHash, randomBytes } from "node:crypto";
-import { managedBackupTargets, getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { anyUsableTarget, managedBackupTargets, getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
@@ -88,14 +90,35 @@ it.each(["drive", "onedrive"] as const)("binds the %s root before probing", asyn
   });
   if (!("authorizationUrl" in result.data)) throw new Error();
   const state = new URL(result.data.authorizationUrl).searchParams.get("state");
-  vi.stubGlobal("fetch", vi.fn()
+  const folder = { id: "leaf", driveId: "team1", trashed: false, mimeType: "application/vnd.google-apps.folder" };
+  const fetcher = vi.fn();
+  const grant = () => fetcher
     .mockResolvedValueOnce(Response.json({ access_token: "access", refresh_token: "refresh", expires_in: 3600 }))
     .mockResolvedValueOnce(Response.json(provider === "drive"
-      ? { user: { permissionId: "owner" } } : { id: "team1", driveType: "business" })));
+      ? { user: { permissionId: "owner" } } : { id: "team1", driveType: "business" }));
+  vi.stubGlobal("fetch", grant());
+  if (provider === "drive") fetcher.mockResolvedValueOnce(Response.json({ files: [folder] }));
   const { data: { targetId } } = await api.callback(req, { code: "code", state });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({
-    remote: provider === "drive" ? { rootFolderId: "team1", sharedDriveId: "team1" } : { driveId: "team1", driveType: "business" },
+    remote: provider === "drive" ? { rootFolderId: "leaf", sharedDriveId: "team1" } : { driveId: "team1", driveType: "business" },
   });
+  if (provider !== "drive") return;
+  expect(new URL(fetcher.mock.calls[2]![0]).searchParams.get("q")).toContain(targetId.slice(4));
+  const reconnect = async (item: object) => {
+    const { data } = await api.connect(req, { name: "Team", provider, targetId });
+    if (!("authorizationUrl" in data)) throw new Error();
+    grant().mockResolvedValueOnce(Response.json(item));
+    return api.callback(req, { code: "code", state: new URL(data.authorizationUrl).searchParams.get("state") });
+  };
+  await reconnect({ ...folder, name: "renamed" });
+  expect(fetcher.mock.calls.at(-1)![0]).toContain("/files/leaf?");
+  expect(probe).toHaveBeenLastCalledWith(expect.objectContaining({
+    target: expect.objectContaining({ remote: expect.objectContaining({ rootFolderId: "leaf" }) }),
+  }));
+  probe.mockClear();
+  await expect(reconnect({ ...folder, trashed: true })).rejects.toThrow("verify");
+  await expect(reconnect({ ...folder, id: "replacement" })).rejects.toThrow("verify");
+  expect(probe).not.toHaveBeenCalled();
 });
 
 it("binds exclusive backups to a verified owner, one session and one version per copy", async () => {
@@ -129,6 +152,14 @@ it("binds exclusive backups to a verified owner, one session and one version per
   await expect(control.archives(req, { ...finish, answer: "0".repeat(64) })).rejects.toThrow("verify");
   expect(await control.archives(req, finish)).toEqual({ data: { version: 1 } });
   await expect(control.archives(req, finish)).rejects.toThrow("verify");
+  expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
+  await client.db.execute(sql`UPDATE backup_targets SET last_test_at=NULL WHERE id=${targetId}`);
+  const simulator = new InMemoryDockerSimulatorAdapter();
+  const probes = vi.spyOn(simulator, "backups");
+  await new AppStackNightlyBackupsService(client, {
+    runtimeBackend: "linux-systemd", secretsMasterKey: key,
+  } as never, simulator).run();
+  expect(probes).toHaveBeenCalledWith({ action: "test", target: expect.objectContaining({ targetId }) });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toBeNull();
   await client.db.execute(sql`INSERT INTO site_backups (id,site_id,kind,status)
     VALUES ('backup_age','site_acme_shop','nightly','running')`);
@@ -191,4 +222,7 @@ it("erases private credentials, refuses further dispatch and reconnects only the
   await expect(owner.connect(req, { ...input, targetId, folder: "other" })).rejects.toThrow();
   await owner.connect(req, { ...input, targetId, password: "new-pass" });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { password: "new-pass" } });
+  await client.db.execute(sql`UPDATE backup_targets SET enabled=false WHERE id<>${targetId}`);
+  expect(await anyUsableTarget(client.db)).toBe(false);
+  expect(await anyUsableTarget(client.db, "scheduler")).toBe(true);
 });

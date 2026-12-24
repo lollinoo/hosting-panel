@@ -2533,6 +2533,7 @@ describe("backups shared base and IPC", () => {
       if (req.action === "siteIdle") {
         return { busy: null } as never;
       }
+      if (req.action === "recoveryKit") throw new Error("Unexpected recovery kit");
       if (req.action === "localInit") {
         return { outcome: "ok", problem: null } as never;
       }

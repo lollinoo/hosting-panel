@@ -1,3 +1,5 @@
+import { encryptRecoveryKey } from "./recovery-kit.js";
+import type { DockerExecTarget } from "./docker-exec.js";
 import { ArchiveUploads, unpackJob } from "./archive-import.js";
 import { challengeJob, forgetArchives, ownerCopy } from "./owner-archive.js";
 import { SEND_CLOUD_SNAPSHOT, cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "./cloud-backup.js";
@@ -184,6 +186,7 @@ export type DockerRequest = (
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface BackupRunnerDeps {
+  readonly execTarget?: DockerExecTarget;
   readonly request: DockerRequest;
   readonly ensureImage: (image: string) => Promise<void>;
   readonly ensureBackupNetwork: () => Promise<void>;
@@ -614,7 +617,12 @@ export class BackupRunner {
   /** Expire abandoned ciphertext after the retry window. Only executor-owned direct children qualify. */
   private async sweepCloudStages(): Promise<void> {
     const root = path.join(this.backupWorkDir, "transfers");
-    await this.ensureDir0700(root);
+    // The installer sets the group bit. RestrictSUIDSGID prevents the daemon from adding it.
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const parent = await lstat(root);
+    if (!parent.isDirectory() || parent.uid !== process.getuid?.() || (parent.mode & 0o077) !== 0) {
+      throw new ExecutorCodedError("Invalid transfer directory", "HOST_POLICY_DENIED");
+    }
     for (const name of await readdir(root)) {
       if (!LISTED_SNAPSHOT_ID_PATTERN.test(name)) continue;
       const dir = path.join(root, name);
@@ -632,9 +640,10 @@ export class BackupRunner {
     if (BigInt(disk.bavail) * BigInt(disk.bsize) < BigInt(BACKUP_DISK_FREE_FLOOR_BYTES + extraBytes)) {
       return { ok: false, problem: "no_space" };
     }
-    await mkdir(dir, { mode: 0o700 });
-    await chmod(dir, 0o2770);
-    const executorGid = String((await lstat(dir)).gid);
+    await mkdir(dir, { mode: 0o770 });
+    const stage = await lstat(dir);
+    if ((stage.mode & 0o7777) !== 0o2770) await chmod(dir, 0o2770);
+    const executorGid = String(stage.gid);
     const repository = req.action === "stackStart" ? `/stage/stacks/${req.stackId}` : "/stage";
     return { ok: true, repo: {
       kind: "local", networkMode: "none", repository, env: [], resticOptions: [],
@@ -3678,6 +3687,21 @@ export class BackupRunner {
       ) as BackupsResultByAction[R["action"]];
     }
     switch (request.action) {
+      case "recoveryKit": {
+        const backupKey = await this.readBackupKey();
+        if (!this.deps.execTarget || !backupKey || await this.tryEnsureImage(RESTIC_IMAGE) !== "ok") {
+          throw new ExecutorCodedError("Recovery kit unavailable", "HOST_POLICY_DENIED");
+        }
+        const id = "recovery_" + randomBytes(16).toString("hex");
+        try {
+          const { secretBinds } = await writeServiceSecrets(this.deps.secretsRootDir, id, {
+            RECOVERY: JSON.stringify({ version: 1, backupKey, destinations: request.destinations }),
+          });
+          return await encryptRecoveryKey(this.deps.execTarget, secretBinds, request.password) as BackupsResultByAction[R["action"]];
+        } finally {
+          await purgeServiceSecrets(this.deps.secretsRootDir, id);
+        }
+      }
       case "archiveUpload":
         await this.ensureDir0700(path.join(this.backupWorkDir, "imports"));
         return await this.uploads.append(request) as BackupsResultByAction[R["action"]];

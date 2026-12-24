@@ -186,6 +186,7 @@ function scriptBackupExecutor(sim: InMemoryDockerSimulatorAdapter): BackupExecut
       case "panelStart":
       case "siteState":
       case "siteIdle":
+      case "recoveryKit":
       case "stackStart":
       case "stackRestore":
       case "archiveUpload":

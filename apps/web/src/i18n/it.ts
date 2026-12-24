@@ -4198,7 +4198,21 @@ export const it = {
       recovery: {
         title: "Se il server è perso",
         intro: "Come riportare il pannello su un server nuovo.",
-        introMore: "Questa pagina è solo informativa: il recupero si fa dalla riga di comando del nuovo server, come root, dopo l'installazione.",
+        introMore: "Installa prima il pannello sul nuovo server. Esegui i comandi di recupero come root.",
+        kit: {
+          title: "Kit di recupero",
+          help: "Conserva offline il file cifrato che contiene la chiave di backup del pannello e i riferimenti alle destinazioni cloud. Tieni la password separata. Decifra con age e autorizza di nuovo il provider prima di eseguire hp-restore-panel --cloud.",
+          password: "Password del kit (16–128 caratteri ASCII stampabili)",
+          confirm: "Ripeti la password",
+          code: "Nuovo codice a sei cifre dell’app di autenticazione",
+          download: "Scarica il kit cifrato",
+          busy: "Cifratura in corso…",
+          mismatch: "Le password non coincidono.",
+          failed: "Download non riuscito. Verifica la password e riprova con un nuovo codice.",
+          stale: "Manca una copia aggiornata del pannello per le chiavi gestite. Controlla le destinazioni del pannello e riprova le copie fallite.",
+          current: "Nessuna modifica alle chiavi gestite in attesa di backup del pannello.",
+          unknown: "Impossibile verificare il backup delle chiavi gestite.",
+        },
         key: {
           title: "La chiave di recupero",
           body: "Tutti i backup sono cifrati con il file {backupKeyPath} di questo server. Conservane subito una copia fuori dal server: senza questa chiave nessun backup, dei siti o del pannello, può essere letto.",

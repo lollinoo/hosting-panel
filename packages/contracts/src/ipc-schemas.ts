@@ -1272,8 +1272,22 @@ const CloudTransferSchema = z.discriminatedUnion("action", [
 ]);
 export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
 
+export const MAX_RECOVERY_KIT_CHARS = 32 * 1024;
+export const RecoveryPasswordSchema = z.string().min(16).max(128).regex(/^[ -~]+$/).refine((value) => value.trim().length >= 16);
+export const RecoveryKitInputSchema = z.object({
+  password: RecoveryPasswordSchema,
+  code: z.string().regex(/^\d{6}$/),
+}).strict();
+
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
+    z.object({
+      action: z.literal("recoveryKit"),
+      password: RecoveryPasswordSchema,
+      destinations: z.array(CloudBackupTargetSchema.refine(({ remote }) => "accessToken" in remote
+        ? remote.accessToken === "REAUTHORIZE"
+        : remote.password === "REAUTHORIZE" && !remote.approvedPrivate)).max(2),
+    }).strict(),
     z.object({ action: z.literal("archiveUpload"), ...ArchiveImportSchema.shape, ...ArchiveChunk }).strict(),
     z.object({ action: z.literal("ageChallenge"), recipient: AgeRecipientSchema }).strict(),
     z
@@ -1585,6 +1599,9 @@ export type BackupsIpcRequest = z.infer<typeof BackupsIpcRequestSchema>;
 export type BackupsAction = BackupsIpcRequest["action"];
 
 export const BACKUPS_RESULT_SCHEMAS = {
+  recoveryKit: z.object({
+    armored: z.string().max(MAX_RECOVERY_KIT_CHARS).regex(/^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/),
+  }).strict(),
   archiveUpload: z.object({ verified: z.boolean() }).strict(),
   ageChallenge: z.object({
     digest: z.string().regex(/^[a-f0-9]{64}$/),

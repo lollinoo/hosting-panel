@@ -626,7 +626,8 @@ export class SiteBackupsApplier {
         result = { jobId, state: "failed", failure: "repository_locked", snapshot: null };
       }
     }
-    if (result?.state === "unknown" || result?.state === "running") return false;
+    // The next claim polls after the 30-second dispatch grace period.
+    if (result?.state === "running" || (result?.state === "unknown" && !claim.poll)) return false;
     const snapshot = result?.state === "succeeded" ? result.snapshot : null;
     const problem = snapshot ? null : result?.state === "failed" ? normalizeBackupProblem(result.failure) : "interrupted";
     return db.transaction(async (tx) => {

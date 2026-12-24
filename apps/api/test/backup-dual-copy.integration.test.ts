@@ -2,7 +2,7 @@ import { seal } from "../src/backups/cloud-connections.js";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { SiteBackupsDtoSchema, type BackupJobStatus, type BackupsIpcRequest } from "@hosting-panel/contracts";
 import {
-  backupTargets, beginBackupStage, finishBackupStage, sql,
+  backupTargets, claimBackupTransfer, beginBackupStage, finishBackupStage, sql,
   auditEvents,
   createDatabaseClient,
   enqueueOperationTransactional,
@@ -326,6 +326,22 @@ describe("two destinations per policy: both copies, partial, pre_update refusal 
       });
       await policies.updateSitePolicy(site, { targetIds: null }, customer());
     });
+  });
+
+  it("interrupts a missing send after the claim lease without replaying it", async () => {
+    const { op } = await create("k-cloud-missing");
+    const copy = (await copiesOf((await backupOf(op.id)).id))[0]!;
+    await beginBackupStage(db, copy.id, "site", op.id);
+    await finishBackupStage(db, copy.id, SNAP_S3);
+    const claim = await claimBackupTransfer(db, "site", new Date(), copy.id);
+    const executor = new InMemoryDockerSimulatorAdapter();
+    const calls = vi.spyOn(executor, "backups");
+    expect(await applier.deliverStage(op, copy, executor)).toBe(false);
+    expect(calls).not.toHaveBeenCalled();
+    await db.execute(sql`UPDATE backup_transfers SET due_at=now() WHERE copy_id=${copy.id}`);
+    expect(await applier.deliverStage(op, copy, executor)).toBe(true);
+    expect(calls.mock.calls).toEqual([[{ action: "status", jobId: claim!.jobId }]]);
+    expect((await copiesOf(copy.backupId))[0]).toMatchObject({ status: "failed", problem: "interrupted" });
   });
 
   it("retries a confirmed busy send and rechecks the disabled target before retry", async () => {

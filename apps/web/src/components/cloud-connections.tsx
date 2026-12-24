@@ -133,7 +133,7 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
           if (window.confirm(t.confirm)) void send(base + "/backup-targets/" + target.id, "DELETE", {});
         }}>{t.disconnect}</Button>}
       </div>)}
-      {orgId && targets?.map((target) => <details key={target.id}>
+      {orgId && targets?.filter((target) => !target.disconnected).map((target) => <details key={target.id}>
         <summary className="cursor-pointer">{target.name} · {t.archive} {target.archiveVersion && "v" + target.archiveVersion}</summary>
         {target.archiveVersion && (site || stackId) && <form className="space-y-2" onSubmit={(event) => {
           event.preventDefault();

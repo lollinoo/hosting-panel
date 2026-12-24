@@ -4,6 +4,57 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Add audited customer impersonation for server administrators (2026-12-24)
+*hosting-panel v0.28.0*
+
+**New Features**
+- **auth**: Add audited customer impersonation for server administrators
+- **accounts**: Edit profiles, sign-in emails and organization names
+- **branding**: Scope panel identity to each customer
+- **web**: Include site pages in customer search
+- **ha**: Complete automated certificate renewal and runtime wiring
+- **backups**: Add opt-in live files and MariaDB backups
+- **backups**: Restore deleted apps for the same customer
+- **backups**: Add encrypted rclone transport
+- **backups**: Connect five cloud storage providers
+- **backups**: Manage private and shared cloud targets
+- **backups**: Schedule and monitor deferred copies
+- **backups**: Support owner encrypted archives
+- **backups**: Recover the panel from cloud storage
+
+**Bug Fixes & Stability**
+- **dns**: Preserve records when all edges are offline
+- **backups**: Preserve completed copies during recovery
+- **web**: Distinguish branding outages from missing pages
+- **ha**: Renew leases throughout background jobs
+- **dns**: Publish existing records when enabling a provider
+- **backups**: Avoid false failures after panel restore
+- **web**: Use shared branding on the company picker
+- **alerts**: Isolate control plane health from workers
+- **dns**: Reflect disconnected edges in health
+- **backups**: Retire partial backups without usable copies
+- **web**: Localize the sign-in preview consistently
+- **cli**: Scope installation updates to the local host
+- **import**: Settle safety copies after preflight failure
+- **web**: Select the alerting company from central links
+- **restore**: Serialize panel restores before staging
+- **api**: Wait for service-free site deletion to settle
+- **backups**: Schedule warm copies for connected workers
+- **web**: Clear pending audit filter edits
+- **update**: Fail when required worker unit installation fails
+- **databases**: Differentiate permanent tool faults from outages
+- **web**: Honor language choices on public account forms
+- **web**: Derive upload and editor limits from constants
+- **api**: Drain elected SFTP jobs before stopping PostgreSQL
+
+**Performance & Refactoring**
+- **executor**: Share service resource ceilings
+
+**Maintenance, CI & Documentation**
+- **firewall**: Use the original upgrade ruleset fixture
+
+---
+
 ### Enrich panel branding with logos, login details, and email templates (2026-12-19)
 *hosting-panel v0.27.0*
 

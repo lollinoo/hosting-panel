@@ -118,12 +118,12 @@ export class AppStackNightlyBackupsService {
   async #probe(now: Date) {
     const db = this.dbClient.db;
     const cutoff = new Date(now.getTime() - 6 * 3_600_000);
-    const [target] = await db.select({ id: backupTargets.id }).from(backupTargets)
+    const [target] = await db.select({ id: backupTargets.id, organizationId: backupTargets.organizationId }).from(backupTargets)
       .where(sql`kind='cloud' AND enabled AND archived_at IS NULL AND (last_test_at IS NULL OR last_test_at < ${cutoff.toISOString()})`)
       .orderBy(sql`last_test_at NULLS FIRST`).limit(1);
     if (!target) return;
     try {
-      const dispatch = await resolveDispatchTarget(db, this.config.secretsMasterKey, target.id);
+      const dispatch = await resolveDispatchTarget(db, this.config.secretsMasterKey, target.id, target.organizationId ?? undefined);
       if (!dispatch) throw new Error();
       const answer = await this.executor.backups({ action: "test", target: dispatch });
       await recordTargetTest(db, target.id, {
@@ -188,7 +188,8 @@ export class AppStackNightlyBackupsService {
         ? { state: "failed" as const, failure: "repository_locked" as const }
         : null;
     }
-    if (job?.state === "running" || job?.state === "unknown") return;
+    // The next claim polls after the 30-second dispatch grace period.
+    if (job?.state === "running" || (job?.state === "unknown" && !claim.poll)) return;
     const snapshot = job?.state === "succeeded" ? job.snapshot : null;
     const problem = snapshot ? null : job?.state === "failed" ? normalizeBackupProblem(job.failure) : "interrupted";
     await db.transaction(async (tx) => {

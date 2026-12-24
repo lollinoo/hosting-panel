@@ -6,7 +6,7 @@ import { cloudHost, cloudQuota, cloudSecrets, withCloudTools } from "../src/clou
 
 const target: CloudBackupTarget = {
   kind: "cloud", targetId: "bkt_" + "a".repeat(32), folder: "private/data",
-  remote: { provider: "drive", rootFolderId: "root", sharedDriveId: "team", accessToken: "secret-sentinel" },
+  remote: { provider: "drive", rootFolderId: "leaf", sharedDriveId: "team", accessToken: "secret-sentinel" },
 };
 const sftp = {
   provider: "sftp", host: "10.10.10.10", port: 2222, user: "backup",
@@ -18,6 +18,8 @@ describe("encrypted cloud repositories", () => {
     expect(BackupsIpcRequestSchema.safeParse({ action: "test", target }).success).toBe(true);
     const files = cloudSecrets(target);
     expect(files.CLOUD_CONFIG).toContain("team_drive = team");
+    expect(files.CLOUD_CONFIG).toContain("root_folder_id = leaf");
+    expect(files.CLOUD_CONFIG).toContain("remote = store:\n");
     const repo = resolveBackupRepository(target, { kind: "site", siteId: "private-site" }, { backupNetworkName: "hp_backup" });
     expect(repo.repository).toMatch(/^rclone:hp:sites\/[a-f0-9]{64}$/);
     const { payload } = buildBackupRepoContainerPayload({

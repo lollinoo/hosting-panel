@@ -49,7 +49,7 @@ import {
   type PanelContainerState,
   type BackupsIpcRequest,
   type BackupsResultByAction,
-  type BackupTarget,
+  type BackupRepositoryTarget,
   type ManualTlsIpcRequest,
   type ManualTlsIpcRequestParsed,
   type ManualTlsResultByAction,
@@ -1644,6 +1644,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     assertSafeIdentifier(this.backupNetworkName, "backupNetworkName");
     assertSafeIdentifier(this.sharedDbNetworkName, "sharedDbNetworkName");
     this.backupRunner = new BackupRunner({
+      execTarget,
       resolveSiteType: this.resolveSiteType,
       request: (method, endpointPath, body, opts) =>
         this.dockerClient.request(method, endpointPath, body, opts),
@@ -3280,7 +3281,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   /** Fetches the newest panel copy into `panelDumpDir` (used by the panel-fetch CLI). */
   public fetchPanelCopy(
-    target: BackupTarget | LocalPanelRepoSource,
+    target: BackupRepositoryTarget | LocalPanelRepoSource,
     panelDumpDir: string,
     signal?: AbortSignal,
   ): Promise<PanelFetchResult> {
