@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { BackupScheduleInputSchema, type BackupCalendar } from "@hosting-panel/contracts";
-import { useLocale } from "@/i18n/provider";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
+import { useLocale, useMessages } from "@/i18n/provider";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
@@ -19,6 +20,7 @@ type Schedule = {
 
 export function BackupSchedule({ targetId, orgId, csrfToken }: { targetId: string; orgId?: string | undefined; csrfToken: string }) {
   const locale = useLocale();
+  const messages = useMessages();
   const it = locale === "it";
   const [data, setData] = useState<Schedule>();
   const [frequency, setFrequency] = useState("inherit");
@@ -39,8 +41,12 @@ export function BackupSchedule({ targetId, orgId, csrfToken }: { targetId: strin
         method: retry ? "POST" : "PUT", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
         body: JSON.stringify(input ?? {}),
       } : { cache: "no-store" });
-      if (!response.ok) throw new Error();
-      const result = (await response.json()).data as Schedule;
+      const body = await response.json();
+      if (!response.ok) {
+        const code = refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason);
+        return setState(code === CSRF_STALE_CODE ? "stale" : "error");
+      }
+      const result = body.data as Schedule;
       setFrequency(result.calendar?.frequency ?? "inherit");
       setData(result);
       setState(retry ? "queued" : input ? "saved" : "idle");
@@ -92,6 +98,7 @@ export function BackupSchedule({ targetId, orgId, csrfToken }: { targetId: strin
     {state === "queued" && <p role="status">{it ? "Nuovo tentativo in coda" : "Retry queued"}</p>}
     {state === "busy" && <p role="status">{it ? "Attendi…" : "Please wait…"}</p>}
     {state === "saved" && <p role="status">{it ? "Calendario salvato" : "Schedule saved"}</p>}
+    {state === "stale" && <p role="alert">{messages.errors.csrfStale}</p>}
     {state === "error" && <p role="alert">{it ? "Operazione non riuscita. Riprova." : "Request failed. Try again."}</p>}
   </details>;
 }
