@@ -139,7 +139,7 @@ describe("BackupTargets (destinations tab)", () => {
     expect(out).not.toContain("<table");
   });
 
-  it("is two panels, not cards, and the table's dates are marked for hydration", () => {
+  it("groups cloud setup, all destinations and local storage in panels and marks dates for hydration", () => {
     const tested = { ...S3, lastTest: { at: NOW, outcome: "ok" as const, problem: null, availableBytes: null, totalBytes: null } };
     const page = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [tested], localRootConfigured: true } }, en);
     const tree = page.tree;
@@ -149,7 +149,7 @@ describe("BackupTargets (destinations tab)", () => {
     expect(caption!.props.suppressHydrationWarning).toBe(true);
     expect(textOf(caption)).toContain(formatDateTime(NOW, "en"));
     const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }));
-    expect(out.match(/<section/g)).toHaveLength(2);
+    expect(out.match(/<section/g)).toHaveLength(3);
     expect(out).not.toContain("rounded-xl");
   });
 
@@ -157,7 +157,9 @@ describe("BackupTargets (destinations tab)", () => {
     for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
       const t = m.admin.backups.targets;
       const out = html(m, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }), locale);
-      const [destinations = "", local = "", ...rest] = out.split("<section").slice(1);
+      const [cloud = "", destinations = "", local = "", ...rest] = out.split("<section").slice(1);
+      expect(cloud).toContain(m.cloud.sharedIntro);
+      expect(cloud).toContain(m.cloud.connect);
       expect(rest).toHaveLength(0);
       for (const [panel, intro, more] of [
         [destinations, t.intro, t.introMore],
@@ -174,7 +176,7 @@ describe("BackupTargets (destinations tab)", () => {
 
   it("leaves the same 16 px between the body line and the alert under it in both panels", () => {
     const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3], localRootConfigured: true } }));
-    const local = out.split("<section")[2] ?? "";
+    const local = out.split("<section").find((section) => section.includes(en.admin.backups.targets.local.intro)) ?? "";
     // The line owns the space above the warning: the warning's block has no top padding of its own.
     expect(local).toContain(`${en.admin.backups.targets.local.introMore}</p><div class="px-5"><div role="note"`);
     const page = mountWithHooks(BackupTargets as (p: object) => never, { ...props, initial: { targets: [S3], localRootConfigured: true } }, en);

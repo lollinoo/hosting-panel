@@ -10,8 +10,10 @@ export async function GET(req: Request) {
     "v1/cloud-backups/callback", { method: "POST", accessToken: session.accessToken, body: input.data, timeoutMs: 30_000 },
   );
   const data = result && result.ok && result.data?.data;
+  const admin = data ? data.organizationId === null : session?.activeConsole === "admin";
+  const page = admin ? "/admin/backups?tab=destinations&" : "/account?";
   return new Response(null, { status: 303, headers: {
-    Location: data ? data.organizationId === null ? "/admin/backups?cloud=ok" : "/account?cloud=ok" : "/account?cloud=error",
+    Location: page + (data ? "cloud=ok" : "cloud=error"),
     "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
   } });
 }

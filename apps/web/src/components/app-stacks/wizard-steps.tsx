@@ -7,14 +7,18 @@ export type WizardStep = (typeof WIZARD_STEPS)[number];
 /** Uses the messages context: render it inside a client component (AppWizard). `steps` leaves out the ones an application skips. */
 export function WizardSteps({ current, steps = WIZARD_STEPS }: { current: WizardStep; steps?: readonly WizardStep[] }) {
   const m = useMessages();
-  const at = steps.indexOf(current);
+  return <StepList label={m.apps.wizard.stepsLabel} at={steps.indexOf(current)} steps={steps.map((step) => m.apps.wizard.step[step])} />;
+}
+
+export function StepList({ label, at, steps }: { label: string; at: number; steps: string[] }) {
+  const m = useMessages();
   return (
-    <ol aria-label={m.apps.wizard.stepsLabel} className="flex flex-wrap gap-x-6 gap-y-2 text-body">
+    <ol aria-label={label} className="flex flex-wrap gap-2 text-caption sm:gap-x-6 sm:text-body">
       {steps.map((step, i) => (
         <li
           key={step}
           aria-current={i === at ? "step" : undefined}
-          className={cn("flex items-center gap-2", i === at ? "font-semibold text-foreground" : "text-muted")}
+          className={cn("flex items-center gap-1 sm:gap-2", i === at ? "font-semibold text-foreground" : "text-muted")}
         >
           <span
             aria-hidden="true"
@@ -26,7 +30,7 @@ export function WizardSteps({ current, steps = WIZARD_STEPS }: { current: Wizard
             {i < at ? "✓" : i + 1}
           </span>
           <span>
-            {m.apps.wizard.step[step]}
+            {step}
             {i < at && (
               <>
                 {" "}
