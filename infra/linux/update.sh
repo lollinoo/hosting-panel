@@ -308,7 +308,15 @@ main() {
   step 1 "Resolve and fetch the release"
   # Fresh 0700 dir: a predictable shared path would let a local user plant an archive root installs.
   DOWNLOAD_DIR="$(mktemp -d)" || die 1 "Cannot create a private download directory."
-  if [[ -z "${archive}" ]]; then
+  local token_file="${STATE_DIR}/release.token"
+  if [[ -z "${archive}" && ( -e "${token_file}" || -L "${token_file}" ) ]]; then
+    [[ "${HP_RELEASE_REPO}" == lollinoo/hosting-panel ]] || die 1 "Private updates require the panel repository."
+    version="$("$(node_link)" "${SCRIPT_DIR}/lib/github-release.mjs" "${token_file}" "${version}" "${DOWNLOAD_DIR}")" ||
+      die 1 "Could not download the private release. Check GitHub access and the release assets."
+    [[ "${version}" =~ ${_hp_semver_re} ]] || die 1 "Invalid release version."
+    archive="${DOWNLOAD_DIR}/hosting-panel-${version}-linux-x64.tar.gz"
+    info "Release: ${version}"
+  elif [[ -z "${archive}" ]]; then
     if [[ "${version}" == latest ]]; then
       version="$(latest_release_version)" || die 1 "Could not determine the latest release; pass --version."
       info "Latest release: ${version}"

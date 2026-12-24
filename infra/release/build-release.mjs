@@ -47,6 +47,7 @@ export const REQUIRED_RELEASE_PATHS = [
   "infra/linux/install.sh",
   "infra/linux/update.sh",
   "infra/linux/lib/common.sh",
+  "infra/linux/lib/github-release.mjs",
   "infra/linux/lib/age.sh",
   "infra/linux/lib/node.sh",
   "infra/linux/lib/os.sh",
@@ -170,6 +171,7 @@ async function main() {
   copy("apps/web/.next", keepWebBuildPath);
   copy("infra/systemd");
   copy("infra/linux", (src) => !src.endsWith(".mjs") && !src.endsWith(".test.ts"));
+  copy("infra/linux/lib/github-release.mjs");
 
   run("corepack", ["pnpm", "install", "--prod", "--frozen-lockfile", "--offline", "--ignore-scripts"], stage);
   rmSync(path.join(stage, "node_modules/.cache"), { recursive: true, force: true });

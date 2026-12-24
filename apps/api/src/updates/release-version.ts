@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import type { PathLike } from "node:fs";
 import {
   PANEL_CHECK_MAX_BYTES,
@@ -71,12 +71,24 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
 }
 
 /** One request for the latest release; it names neither the server nor its administrator. */
-export async function checkPanelRelease(installedVersion: string | null, fetchFn: typeof fetch = fetch): Promise<PanelReleaseCheck> {
+export async function checkPanelRelease(
+  installedVersion: string | null,
+  fetchFn: typeof fetch = fetch,
+  tokenFile?: string,
+): Promise<PanelReleaseCheck> {
   try {
+    const headers: Record<string, string> = { accept: "application/vnd.github+json", "user-agent": "hosting-panel-update-check" };
+    const file = tokenFile && lstatSync(tokenFile, { throwIfNoEntry: false });
+    if (file && tokenFile) {
+      if (!file.isFile() || file.size > 512 || (file.mode & 0o037)) return FAILED;
+      const token = readFileSync(tokenFile, "utf8").trim();
+      if (!/^[A-Za-z0-9_]+$/.test(token)) return FAILED;
+      headers.authorization = `Bearer ${token}`;
+    }
     const res = await fetchFn(PANEL_RELEASE_LATEST_URL, {
       redirect: "error",
       signal: AbortSignal.timeout(PANEL_CHECK_TIMEOUT_MS),
-      headers: { accept: "application/vnd.github+json", "user-agent": "hosting-panel-update-check" },
+      headers,
     });
     if (res.status === 404) return { state: "no_release", latestVersion: null };
     if (!res.ok) return FAILED;

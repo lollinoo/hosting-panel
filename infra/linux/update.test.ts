@@ -81,6 +81,67 @@ function update(args: string[], env: Record<string, string>) {
 const cur = (root: string) => readlinkSync(join(root, "current"));
 const restarts = (log: string) => readFileSync(log, "utf8").split("\n").filter((l) => l === RESTART).length;
 
+describe("hp-update with a private release", () => {
+  function privateRelease() {
+    const f = fixture("0.28.0");
+    const archive = makeArchive("0.29.0");
+    const mock = join(f.d, "github.mjs");
+    writeFileSync(join(f.d, "release.token"), "test_read_only\n", { mode: 0o600 });
+    writeFileSync(mock, `
+      import { readFileSync } from "node:fs";
+      const base = "https://api.github.com/repos/lollinoo/hosting-panel/releases/";
+      const name = "hosting-panel-0.29.0-linux-x64.tar.gz";
+      const signed = "https://release-assets.githubusercontent.com/download?sig=private";
+      globalThis.fetch = async (url, init) => {
+        const headers = new Headers(init?.headers);
+        if (String(url) === (process.env.TEST_REDIRECT || signed) && !headers.has("authorization")) return new Response(readFileSync("${archive}"));
+        if (headers.get("authorization") !== "Bearer test_read_only") return new Response(null, {status:404});
+        if (String(url) === base + (process.env.TEST_TAG || "latest")) return Response.json({
+          tag_name: "v0.29.0", assets: [{name:"other",id:9},{name:name+".sha256",id:2},{name,id:1}]
+        });
+        if (headers.get("accept") !== "application/octet-stream") throw Error();
+        if (String(url) === base + "assets/1") return Response.redirect(process.env.TEST_REDIRECT || signed, 302);
+        if (String(url) === base + "assets/2") return new Response(readFileSync("${archive}.sha256"));
+        throw Error();
+      };
+    `);
+    // Keep an old or broken updater from reaching the real repository.
+    writeFileSync(join(f.d, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
+    Object.assign(f.env, { HP_STATE_DIR: f.d, HP_NODE_LINK: process.execPath, NODE_OPTIONS: `--import=${mock}`, PATH: `${f.d}:${process.env.PATH}` });
+    return f;
+  }
+
+  it("uses the private release and both matching assets for the panel job and explicit version", () => {
+    for (const pinned of [false, true]) {
+      const f = privateRelease();
+      if (pinned) f.env.TEST_TAG = "tags/v0.29.0";
+      const result = update(pinned ? ["--version", "0.29.0"] : [], f.env);
+      expect(result.code, result.err).toBe(0);
+      expect(result.out + result.err).not.toMatch(/test_read_only|sig=private/);
+      expect(cur(f.root)).toBe("releases/0.29.0");
+    }
+  });
+
+  it("refuses an untrusted redirect and leaves the current release in place", () => {
+    const f = privateRelease();
+    const result = update([], { ...f.env, TEST_REDIRECT: "https://untrusted.example/?sig=private" });
+    expect(result.code).toBe(1);
+    expect(result.out + result.err).not.toMatch(/test_read_only|sig=private/);
+    expect(cur(f.root)).toBe("releases/0.28.0");
+    expect(restarts(f.log)).toBe(0);
+  });
+
+  it("rejects a mismatched tag and keeps offline upgrades independent of private access", () => {
+    const f = privateRelease();
+    const env = { ...f.env, TEST_TAG: "tags/v0.28.1" };
+    expect(update(["--version", "0.28.1"], env).code).toBe(1);
+    expect(cur(f.root)).toBe("releases/0.28.0");
+    writeFileSync(join(f.d, "release.token"), "invalid\ncredential");
+    expect(update(["--archive", makeArchive("0.29.0")], env).code).toBe(0);
+    expect(cur(f.root)).toBe("releases/0.29.0");
+  });
+});
+
 describe("update.sh downgrade gate (features in use)", () => {
   const BOTH = "manual-tls backup-targets";
   const gated = (featuresCmd: string, features = BOTH) => fixture("0.2.0", [], "", { features, featuresCmd });

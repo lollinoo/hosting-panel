@@ -96,6 +96,7 @@ describe("listReleaseViolations", () => {
   });
 
   it("requires the updater, its wrapper and the shared helpers", () => {
+    expect(REQUIRED_RELEASE_PATHS).toContain("infra/linux/lib/github-release.mjs");
     // lib/node.sh: install.sh and update.sh both source it (the Node.js of a release, issue #302).
     for (const p of ["infra/linux/update.sh", "infra/linux/hp-update", "infra/linux/lib/common.sh", "infra/linux/lib/node.sh"]) {
       expect(REQUIRED_RELEASE_PATHS).toContain(p);
