@@ -188,7 +188,8 @@ export class AppStackNightlyBackupsService {
         ? { state: "failed" as const, failure: "repository_locked" as const }
         : null;
     }
-    if (job?.state === "running" || job?.state === "unknown") return;
+    // The next claim polls after the 30-second dispatch grace period.
+    if (job?.state === "running" || (job?.state === "unknown" && !claim.poll)) return;
     const snapshot = job?.state === "succeeded" ? job.snapshot : null;
     const problem = snapshot ? null : job?.state === "failed" ? normalizeBackupProblem(job.failure) : "interrupted";
     await db.transaction(async (tx) => {
