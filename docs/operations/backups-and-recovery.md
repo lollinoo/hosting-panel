@@ -33,7 +33,7 @@ Open **Admin Console → Backups** (`/admin/backups`) to register up to two **Ba
 4. An administrator can connect shared destinations. A customer owner can connect private ones under **Account**. Start OAuth from the main panel address. Complete consent in the same browser session within ten minutes. The worker must be able to write, read and remove its encrypted test file. A provider that cannot report free space shows no capacity estimate.
 5. Assign the destination in the site or application backup settings. A mandatory hosting destination in the default site policy occupies one of the two slots. Panel recovery uses administrator destinations. Warm failover still needs S3. Run a manual backup and confirm a successful remote copy before relying on its schedule.
 
-The panel writes under the chosen folder in `HostingPanel/<opaque destination ID>/`. Leave these objects in place. Reconnect with the original account and folder to renew access. Disconnecting a private destination removes its reusable credentials and leaves existing files on the drive. Reconnect before using its old copies.
+The panel writes under the chosen folder in `HostingPanel/<opaque destination ID>/`. Leave these objects in place. Reconnect with the original account and folder to renew access. Google Drive connections remember the folder ID, so a renamed folder still resolves to the same data. The OAuth app needs access to the files it created. Disconnecting a private destination removes its reusable credentials and leaves existing files on the drive. Reconnect before using its old copies.
 
 Each destination can inherit the default UTC schedule or use a daily, weekly or monthly calendar in a named time zone. Retention is 1–365 days. The scheduler retries confirmed temporary transfer failures after 5, 15 and 60 minutes. A manual retry advances a waiting attempt. If delivery is uncertain the panel checks the recorded job before taking further action. A pending stage alone cannot be restored. Keep the original worker available until delivery completes.
 
@@ -41,7 +41,17 @@ Each destination can inherit the default UTC schedule or use a daily, weekly or 
 
 Use a separate private destination. Generate an age identity on your own device, save a second offline copy of the private key and paste only the public recipient into the panel. Decrypt the challenge locally and enter its verification code. Keep prior keys after rotation. An administrator must enable application exports for the template because archives can contain credentials saved in files or databases.
 
-The drive stores a full site ZIP or application TAR under `archives/`, encrypted with the verified recipient. Only the owner can decrypt it. To recover, decrypt the file locally, keep its original name without the final `.age` and use the original site or application page over HTTPS. Select one managed destination, upload the unchanged archive (maximum 2 GiB), verify it and confirm the import. The panel needs the original copy record, matching customer and resource, and the same application revision. It prepares a managed backup in isolation. Inspect that backup, then use the normal restore action and its safety copy. A key held only by the owner cannot provide unattended restore or the panel's recovery kit.
+The drive stores a full site ZIP or application TAR under `archives/`, encrypted with the verified recipient. Only the owner can decrypt it. To recover, decrypt the file locally, keep its original name without the final `.age` and use the original site or application page over HTTPS. Select one managed destination, upload the unchanged archive (maximum 2 GiB both uploaded and expanded, up to 250,000 entries), verify it and confirm the import. The panel needs the original copy record, matching customer and resource, and the same application revision. It prepares a managed backup in isolation. Inspect that backup, then use the normal restore action and its safety copy. A key held only by the owner cannot provide unattended restore or the panel's recovery kit.
+
+### Verify the cloud transport on an isolated test host
+
+With the pinned rclone and Restic images cached in Docker, the following commands test both protocols using disposable local storage and synthetic data. They exercise an encrypted probe, site, application and panel transfers, and panel dump recovery. The WebDAV test trusts a temporary certificate inside its test containers only.
+
+```bash
+corepack pnpm run build:tests
+node infra/linux/accept-cloud-backups.mjs
+node infra/linux/accept-cloud-backups.mjs --webdav
+```
 
 ### Preparing a Local Backup Directory
 

@@ -1,4 +1,4 @@
-// Run after build:tests on Linux with the two pinned images cached. All resources are disposable.
+// Run after build:tests on Linux with the two pinned images cached. Pass --webdav for TLS instead of SFTP.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -17,8 +17,15 @@ const dir = mkdtempSync("/tmp/" + name);
 const secrets = mkdtempSync("/dev/shm/" + name);
 const client = new DockerSocketHttpClient({ socketPath: "/var/run/docker.sock" });
 const volumes = new Set();
+const webdav = process.argv.includes("--webdav");
 const makeRunner = () => new BackupRunner({
-  request: (...args) => client.request(...args),
+  request: (...args) => {
+    // Trust the disposable server certificate in these test containers only.
+    if (webdav && args[1].startsWith("/containers/create")) {
+      args[2].HostConfig.Binds.push(secrets + "/web.crt:/etc/ssl/certs/ca-certificates.crt:ro");
+    }
+    return client.request(...args);
+  },
   ensureImage: async () => {}, ensureBackupNetwork: async () => {}, listSiteDatabases: async () => [],
   executorUser: process.getuid() + ":" + process.getgid(), backupNetworkName: name,
   backupWorkDir: dir + "/work", backupKeyFile: secrets + "/key", secretsRootDir: secrets + "/jobs",
@@ -43,18 +50,32 @@ function seed(volume, labels = []) {
     RESTIC_IMAGE, "-c", "echo test-plaintext-sentinel > /data/test");
 }
 
-try {
+function startServer(password) {
+  const run = ["run", "--pull=never", "--name", name, "--network", name, "--rm", "-d", "--env-file", secrets + "/server"];
+  const auth = { user: "test", password, approvedPrivate: true };
+  if (webdav) {
+    const host = docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", name).replace(/\.1$/, ".2");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", secrets + "/web.key",
+      "-out", secrets + "/web.crt", "-days", "1", "-nodes", "-subj", "/CN=" + host, "-addext", "subjectAltName=IP:" + host],
+    { stdio: "pipe" });
+    docker(...run, "--ip", host, "-v", secrets + "/web.key:/key:ro", "-v", secrets + "/web.crt:/crt:ro",
+      RCLONE_IMAGE, "serve", "webdav", "/data", "--addr", ":8443", "--cert", "/crt", "--key", "/key", "--user", auth.user);
+    return { provider: "webdav", url: "https://" + host + ":8443/", ...auth };
+  }
   execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", secrets + "/host"]);
   const hostKey = readFileSync(secrets + "/host.pub", "utf8").split(" ").slice(0, 2).join(" ");
+  docker(...run, "-v", secrets + "/host:/key:ro", RCLONE_IMAGE, "serve", "sftp", "/data", "--addr", ":2222",
+    "--key", "/key", "--user", auth.user);
+  const host = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name);
+  return { provider: "sftp", host, port: 2222, hostKey, ...auth };
+}
+
+try {
   const password = hex();
   writeFileSync(secrets + "/key", hex() + hex());
   writeFileSync(secrets + "/server", "RCLONE_PASS=" + password);
   docker("network", "create", "--internal", name);
-  docker("run", "--pull=never", "--name", name, "--network", name, "--rm", "-d", "-v", secrets + "/host:/key:ro",
-    "--env-file", secrets + "/server", RCLONE_IMAGE, "serve", "sftp", "/data", "--addr", ":2222", "--key", "/key", "--user", "test");
-  const host = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name);
-  const target = { kind: "cloud", targetId: "bkt_" + hex(), folder: "test",
-    remote: { provider: "sftp", host, port: 2222, user: "test", hostKey, password, approvedPrivate: true } };
+  const target = { kind: "cloud", targetId: "bkt_" + hex(), folder: "test", remote: startServer(password) };
   mkdirSync(dir + "/work/transfers", { recursive: true, mode: 0o700 });
   chmodSync(dir + "/work/transfers", 0o2700);
   process.umask(0o007);
@@ -94,7 +115,7 @@ try {
   const restored = await makeRunner().fetchPanelCopy(target, dir + "/panel");
   assert.equal(restored.ok, true);
   assert.equal(readFileSync(dir + "/panel/restore.pgdump", "utf8"), "PGDMPtest-plaintext-sentinel");
-  console.log("SFTP probe, encrypted site, stack and panel transfers and panel recovery passed.");
+  console.log(target.remote.provider + " probe, encrypted site, stack and panel transfers and panel recovery passed.");
 } finally {
   for (const volume of volumes) docker("volume", "rm", volume);
   try { docker("rm", "-f", name); } finally {
