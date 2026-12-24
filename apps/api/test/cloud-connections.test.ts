@@ -1,7 +1,7 @@
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { createHash, randomBytes } from "node:crypto";
-import { managedBackupTargets, getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
+import { anyUsableTarget, managedBackupTargets, getPolicy, setPolicyTargets, sql, archiveBackupTarget, auditEvents, backupTargets, createDatabaseClient, seedPhase1Dataset } from "@hosting-panel/database";
 import { resolveCopy } from "../src/backups/owner-archives.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
@@ -201,4 +201,7 @@ it("erases private credentials, refuses further dispatch and reconnects only the
   await expect(owner.connect(req, { ...input, targetId, folder: "other" })).rejects.toThrow();
   await owner.connect(req, { ...input, targetId, password: "new-pass" });
   expect(await resolveDispatchTarget(client.db, key, targetId)).toMatchObject({ remote: { password: "new-pass" } });
+  await client.db.execute(sql`UPDATE backup_targets SET enabled=false WHERE id<>${targetId}`);
+  expect(await anyUsableTarget(client.db)).toBe(false);
+  expect(await anyUsableTarget(client.db, "scheduler")).toBe(true);
 });

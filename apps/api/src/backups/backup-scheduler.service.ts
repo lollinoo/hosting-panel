@@ -163,9 +163,9 @@ export class BackupSchedulerService {
     let nightsFailure: unknown = null;
     try {
       shouldTriggerOutbox = await this.dbClient.db.transaction(async (tx) => {
-        // No enabled, non-archived target (S3 or local) → no run for the sites: no run state, no rows, no audit.
+        // No enabled, non-archived target (including private destinations) → no run for the sites: no run state, no rows, no audit.
         // The applications still get their clean-up, which needs no destination to close the rows left open.
-        if (!(await anyUsableTarget(tx))) {
+        if (!(await anyUsableTarget(tx, "scheduler"))) {
           const cleanUp = await this.#cleanUpApplicationsOnly(tx, now, today, hourUtc);
           applicationsListed = cleanUp.listed;
           return cleanUp.queued;
