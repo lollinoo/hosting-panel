@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Req } from "@nestjs/common";
 import {
   AdminRestoreBackupInputSchema,
-  RecoveryPasswordSchema,
+  RecoveryKitInputSchema,
   CreateSiteBackupInputSchema,
   isBackupAvailable,
   type AdminSiteBackupStatusDto,
@@ -11,7 +11,6 @@ import {
 } from "@hosting-panel/contracts";
 import { and, eq, users, resolvePanelTargets, type DatabaseClient } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
-import { z } from "zod";
 import { reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
 import { checkUserTotp, saveTotpStep } from "../auth/totp-secret.js";
 import { readConnection } from "../backups/cloud-connections.js";
@@ -58,7 +57,7 @@ export class AdminBackupsController {
   @HttpCode(HttpStatus.OK)
   public async recovery(@Req() req: FastifyRequest, @Body() raw: unknown) {
     const auth = await requireServerAdmin(this.authz, req, null, TARGET);
-    const input = z.object({ password: RecoveryPasswordSchema, code: z.string().regex(/^\d{6}$/) }).strict().safeParse(raw);
+    const input = RecoveryKitInputSchema.safeParse(raw);
     if (!input.success) throw new ControlPlaneError("VALIDATION_ERROR", "Invalid recovery input.");
     const db = this.dbClient.db;
     const [user] = await db.select().from(users).where(eq(users.id, auth.user.id)).limit(1);

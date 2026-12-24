@@ -1274,6 +1274,10 @@ export type CloudTransfer = z.infer<typeof CloudTransferSchema>;
 
 export const MAX_RECOVERY_KIT_CHARS = 32 * 1024;
 export const RecoveryPasswordSchema = z.string().min(16).max(128).regex(/^[ -~]+$/).refine((value) => value.trim().length >= 16);
+export const RecoveryKitInputSchema = z.object({
+  password: RecoveryPasswordSchema,
+  code: z.string().regex(/^\d{6}$/),
+}).strict();
 
 export const BackupsIpcRequestSchema = z
   .discriminatedUnion("action", [
