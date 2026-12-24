@@ -27,6 +27,7 @@ const EntityIdSchema = z.string().min(1).max(128);
 const BytesSchema = z.number().int().nonnegative();
 const RetentionDaysSchema = z.number().int().min(1).max(365);
 const KindSchema = z.enum(BACKUP_TARGET_KINDS);
+export const CloudProviderSchema = z.enum(["drive", "onedrive", "dropbox", "webdav", "sftp"]);
 
 export const BackupTargetIdSchema = z.string().regex(BACKUP_TARGET_ID_PATTERN);
 export type BackupTargetId = z.infer<typeof BackupTargetIdSchema>;
@@ -115,6 +116,7 @@ export const AdminBackupTargetDtoSchema = z
   .object({
     id: BackupTargetIdSchema,
     kind: KindSchema,
+    provider: CloudProviderSchema.optional(),
     name: z.string(),
     enabled: z.boolean(),
     customerSelectable: z.boolean(),
