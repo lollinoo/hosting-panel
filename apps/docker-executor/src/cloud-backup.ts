@@ -30,7 +30,8 @@ export async function cloudHost(remote: CloudRemote): Promise<string | undefined
 /** Keep account details, paths and access tokens in the job's read-only secret mounts. */
 export function cloudSecrets(input: CloudBackupTarget): Record<string, string> {
   const { remote, targetId, folder } = CloudBackupTargetSchema.parse(input);
-  const base = [folder, "HostingPanel", targetId.slice(4)].filter(Boolean).join("/");
+  const pinned = remote.provider === "drive" && remote.rootFolderId !== "root" && remote.rootFolderId !== remote.sharedDriveId;
+  const base = pinned ? "" : [folder, "HostingPanel", targetId.slice(4)].filter(Boolean).join("/");
   const lines = ["[hp]", "type = alias", `remote = store:${base}`, "", "[store]", `type = ${remote.provider}`];
   const files: Record<string, string> = {};
   if ("accessToken" in remote) {

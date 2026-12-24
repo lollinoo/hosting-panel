@@ -117,6 +117,44 @@ export async function redeem(
   };
 }
 
+const driveFolder = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
+  mimeType: z.literal("application/vnd.google-apps.folder"),
+  trashed: z.literal(false),
+  driveId: field.optional(),
+});
+
+/** Discover the random leaf only once. Reconnect by ID even if the folder was renamed. */
+export async function pinDriveFolder(remote: Extract<CloudRemote, { provider: "drive" }>, targetId: string, reconnect: boolean) {
+  const { rootFolderId, sharedDriveId } = remote;
+  const headers = { Authorization: "Bearer " + remote.accessToken };
+  const files = "https://www.googleapis.com/drive/v3/files";
+  const fields = "id,mimeType,trashed,driveId";
+  let item: unknown;
+  if (reconnect) {
+    if (rootFolderId === "root" || rootFolderId === sharedDriveId) throw cloudError();
+    item = await request(
+      files + "/" + encodeURIComponent(rootFolderId) + "?supportsAllDrives=true&fields=" + fields, { headers },
+    );
+  } else {
+    const query = new URLSearchParams({
+      q: "name = '" + targetId.slice(4) + "' and trashed = false",
+      fields: "nextPageToken,incompleteSearch,files(" + fields + ")",
+      supportsAllDrives: "true",
+      ...(sharedDriveId ? { corpora: "drive", driveId: sharedDriveId, includeItemsFromAllDrives: "true" } : {}),
+    });
+    const result = z.object({
+      files: z.array(z.unknown()).length(1), nextPageToken: z.never().optional(), incompleteSearch: z.literal(false).optional(),
+    }).safeParse(await request(files + "?" + query, { headers }));
+    if (!result.success) throw cloudError();
+    item = result.data.files[0];
+  }
+  const folder = driveFolder.safeParse(item);
+  if (!folder.success || folder.data.driveId !== sharedDriveId || folder.data.id === "root" || folder.data.id === sharedDriveId ||
+    (reconnect && folder.data.id !== rootFolderId)) throw cloudError();
+  remote.rootFolderId = folder.data.id;
+}
+
 export async function renew(app: CloudApp, current: Connection): Promise<Connection> {
   const grant = current.grant;
   if (!grant || grant.clientId !== app.clientId || current.remote.provider !== app.provider) throw cloudError();
