@@ -97,7 +97,7 @@ export const en: Messages = {
     callback: "Add this address to the allowed redirect URIs.",
     callbackLabel: "Callback URL",
     credentials: "Enter the credentials generated for the app. Copy the secret value.",
-    rotateHelp: "Keep the same app ID and paste the new secret value.",
+    rotateHelp: "Open the existing app and generate a new secret. Enter the same app ID and the new secret value.",
     rotate: "Update OAuth credentials",
     saveApp: "Save and continue",
     registered: "App registered. You can now connect the account.",

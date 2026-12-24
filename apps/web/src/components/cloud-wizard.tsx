@@ -49,11 +49,12 @@ export function CloudWizard({ csrfToken, orgId, target, onCancel }: Props) {
   const name = provider ? providers[provider] : "";
   const registered = oauth && apps?.providers.includes(oauth);
   const registering = oauth && !orgId && (!registered || step === "register");
-  const central = apps?.redirectUri?.startsWith("https://") && URL.canParse(apps.redirectUri) ? new URL(apps.redirectUri) : null;
+  const central = apps?.redirectUri?.startsWith("https://") ? URL.parse(apps.redirectUri) : null;
   const elsewhere = central && central.origin !== window.location.origin;
   const blocked = oauth && (!central || elsewhere || (!registered && orgId));
   const title = step === "provider" ? t.choose : step === "done" ? t.connected :
-    step === "private" ? t.manage : registering && !blocked ? format(t.register, { provider: name }) :
+    step === "private" ? t.manage : step === "register" ? t.rotate :
+    registering && !blocked ? format(t.register, { provider: name }) :
     target ? format(t.reconnectTitle, { name: target.name }) : format(t.setup, { provider: name });
 
   useEffect(() => { heading.current?.focus(); }, [step, title]);
@@ -125,9 +126,9 @@ export function CloudWizard({ csrfToken, orgId, target, onCancel }: Props) {
       if (registering && apps) setApps({ ...apps, providers: [...apps.providers, provider] });
       go("destination", approval ? (values.approved ? t.allowed : t.revoked) : t.registered);
     } else if (oauth) {
-      const url = data?.authorizationUrl;
-      if (!url || !URL.canParse(url) || new URL(url).origin !== "https://" + consentHosts[oauth]) return setError(t.failed);
-      window.location.assign(url);
+      const url = data?.authorizationUrl && URL.parse(data.authorizationUrl);
+      if (!url || url.protocol !== "https:" || url.host !== consentHosts[oauth]) return setError(t.failed);
+      window.location.assign(url.href);
     } else if (data?.targetId) go("done");
     else setError(t.failed);
   }
@@ -182,14 +183,14 @@ export function CloudWizard({ csrfToken, orgId, target, onCancel }: Props) {
                 <a className="inline-flex items-center gap-1 font-medium text-accent underline" target="_blank" rel="noreferrer" href={consoles[oauth]}>
                   {t.console[oauth]} <ACTION_ICON.external className="inline size-4" />
                 </a>
-                <p className="mt-1 wrap-anywhere text-muted">{t.instructions[oauth]}</p>
+                {!registered && <p className="mt-1 wrap-anywhere text-muted">{t.instructions[oauth]}</p>}
               </li>
-              <li>{t.callback}
+              {!registered && <li>{t.callback}
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   <code className="select-all font-mono text-caption wrap-anywhere">{central.href}</code>
                   <CopyValue label={t.callbackLabel} value={central.href} />
                 </div>
-              </li>
+              </li>}
               <li>{registered ? t.rotateHelp : t.credentials}</li>
             </ol>
             <Label className="grid gap-1.5">{oauth === "dropbox" ? "App key" : "Client ID"}

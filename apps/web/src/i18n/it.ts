@@ -96,7 +96,7 @@ export const it = {
     callback: "Aggiungi questo indirizzo tra gli URI di reindirizzamento autorizzati.",
     callbackLabel: "URL di ritorno",
     credentials: "Inserisci qui le credenziali generate per l’app. Copia il valore del segreto.",
-    rotateHelp: "Mantieni lo stesso ID dell’app e incolla il nuovo valore del segreto.",
+    rotateHelp: "Apri l’app già registrata e genera un nuovo segreto. Inserisci lo stesso ID e il nuovo valore del segreto.",
     rotate: "Aggiorna credenziali OAuth",
     saveApp: "Salva e continua",
     registered: "App registrata. Ora puoi collegare l’account.",

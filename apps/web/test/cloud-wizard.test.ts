@@ -67,6 +67,9 @@ it("guides the administrator through registration and consent without reusing th
   expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body))).toEqual({ provider: "drive", name: "Daily", sharedDriveId: "team" });
   expect(assign).not.toHaveBeenCalled();
   expect(textOf(app.tree)).toContain(en.cloud.failed);
+  fetch.mockResolvedValueOnce(Response.json({ data: { authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth" } }));
+  await submit({});
+  expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth");
 });
 
 it("directs owners to their administrator before collecting details, including on other panel hosts", async () => {
