@@ -1555,6 +1555,9 @@ export const backupTargets = pgTable(
   {
     id: text("id").primaryKey(),
     kind: text("kind").$type<BackupTargetKind>().notNull(),
+    organizationId: text("organization_id").references(() => organizations.id),
+    mandatory: boolean("mandatory").notNull().default(false),
+    cloudCredentials: jsonb("cloud_credentials").$type<import("./secrets-crypto.js").EncryptedSecretEnvelope>(),
     name: text("name").notNull(),
     enabled: boolean("enabled").notNull().default(true),
     legacySettings: boolean("legacy_settings").notNull().default(false),

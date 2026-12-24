@@ -55,6 +55,7 @@ import { AdminUsersController } from "./controllers/admin-users.controller.js";
 import { AdminAuditController } from "./controllers/admin-audit.controller.js";
 import { AdminBackupPoliciesController } from "./controllers/admin-backup-policies.controller.js";
 import { AdminBackupTargetsController } from "./controllers/admin-backup-targets.controller.js";
+import { CloudBackupsController } from "./controllers/cloud-backups.controller.js";
 import { AdminBackupsController } from "./controllers/admin-backups.controller.js";
 import { AdminBrandingController } from "./controllers/admin-branding.controller.js";
 import { AdminMailRelayController } from "./controllers/admin-mail-relay.controller.js";
@@ -277,6 +278,7 @@ export class AppModule {
         AdminDnsProviderController,
         AdminBackupsController,
         AdminBackupTargetsController,
+        CloudBackupsController,
         AdminBackupPoliciesController,
         PasswordResetController,
         EmailChangeController,
