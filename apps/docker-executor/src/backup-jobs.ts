@@ -196,6 +196,7 @@ export interface ResolvedBackupRepository {
   readonly groupAdd: readonly string[];
   readonly networkMode: string;
   readonly pinnedHost?: string;
+  readonly cloudScope?: BackupResticRepoKind;
 }
 
 export type BackupSnapshotSummary = NonNullable<BackupJobStatus["snapshot"]>;
@@ -324,7 +325,9 @@ export function buildResticBasePayload(input: ResticBasePayloadInput): BackupCon
   return {
     Image: RESTIC_IMAGE,
     ...(input.entrypoint !== undefined ? {
-      Entrypoint: repo.kind === "cloud" ? input.entrypoint.map(localizeResticScript) : input.entrypoint,
+      // Transfers can overlap retention. Never clear another process's locks.
+      Entrypoint: repo.kind === "cloud" ? input.entrypoint.map((arg) =>
+        localizeResticScript(arg === BACKUP_REPO_JOB_SCRIPT ? BACKUP_REPO_TEST_SCRIPT : arg)) : input.entrypoint,
     } : {}),
     ...(input.cmd !== undefined ? { Cmd: input.cmd } : {}),
     User: input.user ?? BACKUP_RESTIC_USER,
@@ -379,7 +382,7 @@ export function resolveBackupRepository(
 ): ResolvedBackupRepository {
   if ("kind" in target && target.kind === "cloud") {
     return {
-      kind: "cloud", repository: cloudRepository(backupRepoSegments(scope)),
+      kind: "cloud", cloudScope: scope, repository: cloudRepository(backupRepoSegments(scope)),
       networkMode: ctx.backupNetworkName, resticOptions: [], env: [], mounts: [], groupAdd: [],
     };
   }
@@ -741,6 +744,14 @@ export function classifyResticExitCode(
 ): BackupFailureClass | null {
   if (exitCode === 0) return null;
   if (exitCode === 124) return "timeout";
+  if (kind === "cloud") {
+    if (/quota exceeded|storageQuotaExceeded|insufficient[_ ]space|disk full|507 Insufficient/i.test(stderrText)) return "no_space";
+    if (/invalid_grant|invalid_token|expired_access_token|unauthorized|authentication failed|unable to authenticate|401 /i.test(stderrText)) return "auth_failed";
+    if (/forbidden|permission denied|403 /i.test(stderrText)) return "write_denied";
+    if (/connection reset|temporarily unavailable|429 |503 |504 /i.test(stderrText)) return "unreachable";
+    const failure = classifyResticStderr(stderrText);
+    if (failure !== "other") return failure;
+  }
   if (exitCode === 12) return "wrong_key";
   if (exitCode === 11) return "repository_locked";
   if (exitCode === 3) return "files_unreadable";

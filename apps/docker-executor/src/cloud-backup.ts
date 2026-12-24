@@ -62,7 +62,7 @@ export function cloudSecrets(input: CloudBackupTarget): Record<string, string> {
 
 /** Never expose domain names or customer identifiers in object names. */
 export function cloudRepository(segments: readonly string[]): string {
-  const group = segments.at(-2) ?? "panel";
+  const group = segments.at(-2) === "stacks" ? "applications" : segments.at(-2) ?? "panel";
   return `rclone:hp:${group}/${createHash("sha256").update(segments.join("/")).digest("hex")}`;
 }
 
@@ -103,7 +103,7 @@ export const CLOUD_PROBE = [
   "set -eu",
   'object="hp:.checks/$HP_TEST"',
   'trap \'rclone deletefile "$object" >/dev/null 2>&1 || true\' EXIT',
-  "head -c 1024 /dev/urandom > /tmp/probe",
+  "cat /run/secrets/CLOUD_PROBE_DATA > /tmp/probe",
   'rclone copyto /tmp/probe "$object"',
   'rclone cat "$object" > /tmp/read',
   "cmp /tmp/probe /tmp/read",
@@ -123,3 +123,11 @@ export function cloudQuota(stdout: string): { availableBytes?: number; totalByte
     return {};
   }
 }
+
+// No application volume is mounted here. A retry selects exactly the snapshot from the original capture.
+export const SEND_CLOUD_SNAPSHOT = [
+  "set -eu",
+  'restic cat config --no-lock >/dev/null || { rc=$?; [ "$rc" = 10 ] || exit "$rc"; restic init --from-repo /stage --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >/dev/null; }',
+  'restic copy --from-repo /stage --from-password-file "$RESTIC_PASSWORD_FILE" "$HP_SNAP" >/dev/null',
+  'restic snapshots --json --tag "$HP_SOURCE"',
+].join("\n");
