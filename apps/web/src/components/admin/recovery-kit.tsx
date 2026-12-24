@@ -5,12 +5,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
 const endpoint = "/api/admin/backups/recovery";
 
 export function RecoveryKit({ csrfToken }: { csrfToken: string }) {
-  const t = useMessages().admin.backups.recovery.kit;
+  const messages = useMessages();
+  const t = messages.admin.backups.recovery.kit;
   const [coverage, setCoverage] = useState<"current" | "stale" | "unknown" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -35,8 +37,11 @@ export function RecoveryKit({ csrfToken }: { csrfToken: string }) {
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
         body: JSON.stringify({ password, code: fields.get("code") }),
       });
-      if (!response.ok) return setError(t.failed);
-      const { data } = await response.json();
+      const { data, error } = await response.json();
+      if (!response.ok) {
+        const code = refusalCode(error?.code, error?.details?.[0]?.reason);
+        return setError(code === CSRF_STALE_CODE ? messages.errors.csrfStale : t.failed);
+      }
       if (!data.armored?.startsWith("-----BEGIN AGE ENCRYPTED FILE-----")) return setError(t.failed);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([data.armored], { type: "application/octet-stream" }));
