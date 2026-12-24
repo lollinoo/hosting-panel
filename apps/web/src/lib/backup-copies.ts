@@ -63,7 +63,7 @@ export function bothChoiceIds(choices: readonly { id: string }[]): [string, stri
 
 /** The copies a restore or a download can read from. */
 export function restorableCopies(b: Pick<SiteBackupDto, "copies">): BackupCopy[] {
-  return (b.copies ?? []).filter((c) => c.status === "succeeded");
+  return (b.copies ?? []).filter((c) => c.status === "succeeded" && !c.ownerArchive);
 }
 
 /**

@@ -23,6 +23,7 @@ import {
   listSiteBackupCopies,
   listSiteBackups,
   resolveEffectiveTargets,
+  managedBackupTargets,
   withMandatoryTargets,
   siteBackups,
   sites,
@@ -110,6 +111,7 @@ function mapCopyDto(copy: CopyRow): SiteBackupDto["copies"][number] {
   return {
     targetId: copy.targetId,
     kind: copy.targetKind,
+    ...(copy.archiveKeyVersion ? { ownerArchive: true as const } : {}),
     status: copy.status,
     sizeBytes: copy.sizeBytes,
     problem: copy.problem,
@@ -234,7 +236,8 @@ export async function createBackupWithCopies(
     readonly targets?: readonly EffectiveTarget[];
   },
 ): Promise<{ id: string }> {
-  const targets = input.targets ?? (await resolveEffectiveTargets(tx, site.id));
+  const selected = input.targets ?? (await resolveEffectiveTargets(tx, site.id));
+  const targets = input.kind === "pre_update" ? await managedBackupTargets(tx, selected) : selected;
   if (targets.length === 0) {
     throw notConfigured();
   }

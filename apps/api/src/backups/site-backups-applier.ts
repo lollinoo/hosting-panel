@@ -1,3 +1,4 @@
+import { archiveObject, resolveCopy } from "./owner-archives.js";
 import {
   backupTargets, beginBackupStage, hasBackupStage, finishBackupStage, stagedBackupReady, claimBackupTransfer,
   completeBackupTransfer, settlePanelBackupCopy, type PanelCopyRow,
@@ -591,7 +592,10 @@ export class SiteBackupsApplier {
         if (!destination || (destination.owner !== null && (!("backupId" in copy) || destination.owner !== op.organizationId))) {
           throw new ControlPlaneError("NOT_FOUND", "Backup destination unavailable.");
         }
-        const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId);
+        const dispatch = "backupId" in copy && op.organizationId
+          ? await resolveCopy(db, this.config.secretsMasterKey, copy.targetId, copy.id, op.organizationId, false)
+          : { target: await resolveDispatchTarget(db, this.config.secretsMasterKey, copy.targetId), ownerArchive: undefined };
+        const target = dispatch?.target;
         if (!target || !("kind" in target) || target.kind !== "cloud") throw new Error();
         if ("backupId" in copy) {
           const [site] = await db.select({ id: sites.id, organizationId: sites.organizationId, siteType: sites.siteType, status: sites.status })
@@ -603,7 +607,7 @@ export class SiteBackupsApplier {
           const keys = await this.resolveTenantKeyForCopy(copy);
           sent = true;
           result = await executor.backups({
-            action: "start", target, transfer, jobId, siteType, serviceInstanceId, siteId: site.id, ...keys,
+            action: "start", target, ownerArchive: dispatch?.ownerArchive, transfer, jobId, siteType, serviceInstanceId, siteId: site.id, ...keys,
           });
         } else {
           const fallback = (await getPolicy(db, "panel")).retentionDays ?? DEFAULT_BACKUP_RETENTION_DAYS;
@@ -858,8 +862,9 @@ export class SiteBackupsApplier {
     busyWait: BusyWait | null,
     siteExecutor: DockerExecutorPort,
   ): Promise<CopyFailure | null> {
-    const target = await resolveDispatchTarget(this.dbClient.db, this.config.secretsMasterKey, copy.targetId);
-    if (!target) {
+    const dispatch = await resolveCopy(this.dbClient.db, this.config.secretsMasterKey, copy.targetId,
+      copy.id, job.organizationId, false);
+    if (!dispatch) {
       await this.#settleCopy(op, backupId, copy, { status: "failed", problem: "other" });
       return {
         code: "VALIDATION_ERROR",
@@ -898,7 +903,8 @@ export class SiteBackupsApplier {
         siteId: job.siteId,
         serviceInstanceId: job.serviceInstanceId,
         siteType: job.siteType,
-        target,
+        target: dispatch.target,
+        ...(copy.archiveImport ? { ownerImport: copy.archiveImport } : {}),
         ...(tenantKeyFields ?? {}),
       };
       const startRes =
@@ -1198,7 +1204,9 @@ export class SiteBackupsApplier {
       group.rows.push(row);
     }
 
-    const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId);
+    const exclusive = batch.some((row) => byCopyId.get(row.id)?.archiveKeyVersion);
+    const target = await resolveDispatchTarget(db, this.config.secretsMasterKey, targetId,
+      exclusive ? op.organizationId ?? undefined : undefined);
     if (!target) {
       throw new ControlPlaneError("VALIDATION_ERROR", "not_configured");
     }
@@ -1226,6 +1234,8 @@ export class SiteBackupsApplier {
           siteId: op.resourceId,
           target,
           snapshotIds: group.rows.map((row) => row.snapshotId),
+          ...(exclusive ? { ownerObjects: group.rows.map((row) =>
+            archiveObject(row.id, byCopyId.get(row.id)!.archiveKeyVersion!)) } : {}),
           ...(tenantKey ?? {}),
         });
         const forgetStatus = await this.pollJobStatus(op.id, forgetJobId, startForget, undefined, siteExecutor);

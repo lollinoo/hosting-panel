@@ -56,11 +56,17 @@ export async function dispatchCloud(db: DatabaseExecutor, targetId: string, inpu
 
 const due = (c: Connection) => c.grant && c.grant.expiresAt < Date.now() + 300_000;
 
-export async function resolveDispatchTarget(db: DatabaseExecutor, masterKey: Buffer, id: string) {
+export async function resolveDispatchTarget(db: DatabaseExecutor, masterKey: Buffer, id: string, copyOrganizationId?: string) {
   const target = await resolveStoredTarget(db, masterKey, id);
   if (target) return target;
   try {
-    let { connection } = await readConnection(db, masterKey, id);
+    const stored = await readConnection(db, masterKey, id);
+    if (stored.organizationId) {
+      if (copyOrganizationId && copyOrganizationId !== stored.organizationId) return null;
+      if (!copyOrganizationId && (await db.execute(sql`SELECT 1 FROM backup_archive_recipients
+          WHERE target_id=${id} LIMIT 1`)).rows.length) return null;
+    }
+    let { connection } = stored;
     if (due(connection)) {
       // Serialize token rotation across workers and recheck after waiting for another refresh.
       connection = await db.transaction(async (tx) => {

@@ -1,3 +1,4 @@
+import { archiveObject, resolveCopy } from "../backups/owner-archives.js";
 import { resolveDispatchTarget } from "../backups/cloud-connections.js";
 import {
   APP_STACK_BACKUP_OPERATION_KINDS,
@@ -794,8 +795,8 @@ export class AppStackBackupRuntime {
 
   async #copyOne(ctx: Ctx, backup: AppStackBackupRow, copy: AppStackBackupCopyRow): Promise<AppStackBackupCopySettlement> {
     const { db, config, tenantBackupKeys } = this.#deps;
-    const target = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
-    if (target === null || copy.jobId === null) return { status: "failed", problem: "other" };
+    const dispatch = await resolveCopy(db, config.secretsMasterKey, copy.targetId, copy.id, backup.organizationId, true);
+    if (dispatch === null || copy.jobId === null) return { status: "failed", problem: "other" };
     let keyFields: TransientTenantBackupKey = {};
     if (tenantBackupKeys) {
       try {
@@ -827,7 +828,8 @@ export class AppStackBackupRuntime {
         stackId: backup.stackId,
         organizationId: backup.organizationId,
         volumeKeys: backup.volumeKeys,
-        target,
+        target: dispatch.target,
+        ...(copy.archiveImport ? { ownerImport: copy.archiveImport } : {}),
         ...keyFields,
       });
     } catch (err) {
@@ -1017,7 +1019,7 @@ export class AppStackBackupRuntime {
       readonly targetId: string;
       readonly backupKeyOrganizationId: string | null;
       readonly backupKeyVersion: number | null;
-      readonly copies: { id: string; snapshotId: string | null; jobId: string | null }[];
+      readonly copies: { id: string; snapshotId: string | null; jobId: string | null; archiveKeyVersion: number | null }[];
     }
     const byGroup = new Map<string, ExpireGroup>();
     for (const copy of [...selected.values()].flat()) {
@@ -1028,13 +1030,13 @@ export class AppStackBackupRuntime {
         const groupKey = `${copy.targetId}\0${copy.backupKeyOrganizationId ?? ""}\0${String(copy.backupKeyVersion ?? 0)}`;
         const existing = byGroup.get(groupKey);
         if (existing) {
-          existing.copies.push({ id: copy.id, snapshotId: copy.snapshotId, jobId });
+          existing.copies.push({ id: copy.id, snapshotId: copy.snapshotId, jobId, archiveKeyVersion: copy.archiveKeyVersion });
         } else {
           byGroup.set(groupKey, {
             targetId: copy.targetId,
             backupKeyOrganizationId: copy.backupKeyOrganizationId,
             backupKeyVersion: copy.backupKeyVersion,
-            copies: [{ id: copy.id, snapshotId: copy.snapshotId, jobId }],
+            copies: [{ id: copy.id, snapshotId: copy.snapshotId, jobId, archiveKeyVersion: copy.archiveKeyVersion }],
           });
         }
       }
@@ -1044,7 +1046,13 @@ export class AppStackBackupRuntime {
     let clean = true;
     let jobs = 0;
     for (const group of byGroup.values()) {
-      const target = await resolveDispatchTarget(db, config.secretsMasterKey, group.targetId);
+      const exclusive = group.copies.some((copy) => copy.archiveKeyVersion);
+      const target = await resolveDispatchTarget(db, config.secretsMasterKey, group.targetId,
+        exclusive ? ctx.op.organizationId ?? undefined : undefined);
+      if (exclusive && target === null) {
+        clean = false;
+        continue;
+      }
       if (target === null) {
         // A destination that is no longer configured cannot be reached: only the rows go.
         await deleteAppStackBackupCopies(
@@ -1079,6 +1087,7 @@ export class AppStackBackupRuntime {
           stackId,
           target,
           ...(snapshotIds.length > 0 ? { snapshotIds } : {}),
+          ...(exclusive ? { ownerObjects: batch.map((copy) => archiveObject(copy.id, copy.archiveKeyVersion!)) } : {}),
           ...(jobIds.length > 0 ? { jobIds } : {}),
           ...keyFields,
         });

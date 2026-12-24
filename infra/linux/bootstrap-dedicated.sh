@@ -360,6 +360,10 @@ install -m 0750 -o root -g root "${SCRIPT_DIR}/hp-break-glass" /usr/local/sbin/h
 install -m 0750 -o root -g root "${SCRIPT_DIR}/hp-update" /usr/local/sbin/hp-update
 install -m 0750 -o root -g root "${SCRIPT_DIR}/hp-restore-panel" /usr/local/sbin/hp-restore-panel
 
+# shellcheck source=lib/age.sh
+. "${SCRIPT_DIR}/lib/age.sh"
+install_age
+
 # 8. Provision /var/lib/hosting-panel data hierarchy & /run/hosting-panel tmpfs (setgid+sticky 3770 root:hp-ipc)
 install -d -m 0750 -o hp-executor -g hp-ipc /var/lib/hosting-panel
 install -d -m 0750 -o hp-executor -g hp-ipc /var/lib/hosting-panel/ingress

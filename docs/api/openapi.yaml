@@ -10828,6 +10828,65 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/cloud-backups/archives:
+    get:
+      operationId: archiveTemplatePermissions
+      summary: List application templates and their opt-in permissions for owner archives as a server administrator
+      responses:
+        "200":
+          description: Template identifiers, names and current permissions
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      operationId: manageOwnerArchives
+      summary: Control owner archives and verify a locally decrypted file before managed import
+      description: |
+        Only a server administrator may change template permissions. All other actions require the destination's
+        organization owner without impersonation or support access. A challenge returns an armored age file.
+        Decrypt locally and submit the 64-character hexadecimal answer in the same session within ten minutes.
+        Never send the private identity. For imports, send the original archive name without the .age suffix.
+        Upload sequential chunks of up to 512 KiB, at most 2 GiB total. After verification, confirm within 30 minutes.
+        Imports support up to 2 GiB expanded and 250,000 entries. Extraction requires 1 GiB of free space beyond the estimated footprint.
+        Exactly one managed destination must be configured. Applying the resulting backup is a separate restore.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                action: {type: string, enum: [template, challenge, verify, upload, import]}
+                templateId: {type: string}
+                enabled: {type: boolean}
+                organizationId: {type: string}
+                targetId: {type: string}
+                recipient: {type: string}
+                answer: {type: string, writeOnly: true}
+                resourceId: {type: string}
+                filename: {type: string}
+                dataBase64: {type: string, writeOnly: true}
+                offset: {type: integer, minimum: 0}
+                last: {type: boolean}
+                confirmed: {type: boolean, const: true}
+              oneOf:
+                - required: [action, templateId, enabled]
+                  properties: {action: {const: template}}
+                - required: [action, organizationId, targetId, recipient]
+                  properties: {action: {const: challenge}}
+                - required: [action, organizationId, targetId, answer]
+                  properties: {action: {const: verify}}
+                - required: [action, organizationId, targetId, resourceId, filename, dataBase64, offset, last]
+                  properties: {action: {const: upload}}
+                - required: [action, organizationId, targetId, resourceId, filename, confirmed]
+                  properties: {action: {const: import}}
+      responses:
+        "201":
+          description: Permission, challenge, key version, verification status or accepted import operation
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
   /v1/cloud-backups/apps:
     get:
       operationId: cloudBackupApplications

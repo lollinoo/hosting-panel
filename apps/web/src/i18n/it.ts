@@ -38,6 +38,22 @@ const templateSyntaxIssues = {
 
 export const it = {
   cloud: {
+    importHelp: "Decifra localmente il file con age e conserva il nome senza .age. Seleziona una sola destinazione gestita prima di importare. Il server riceverà il contenuto in chiaro e lo conserverà temporaneamente per la verifica.",
+    decrypted: "Archivio decifrato (massimo 2 GiB)",
+    checkImport: "Carica e verifica",
+    badFile: "Verifica non riuscita. Controlla nome, contenuto e origine del file.",
+    confirmImport: "Archivio verificato. Creare una copia gestita ripristinabile? I dati attivi resteranno invariati. Durante la copia l’applicazione potrebbe fermarsi.",
+    archive: "Archivi age",
+    archiveWarning: "Usa una destinazione nuova. Dopo la verifica solo il proprietario potrà decifrare le copie future. Per il ripristino automatico serve anche una copia gestita. Conserva tutte le chiavi private sul tuo dispositivo, comprese quelle precedenti.",
+    decrypt: "Decifra il file sul tuo dispositivo e inserisci il codice entro dieci minuti.",
+    download: "Scarica verifica",
+    answer: "Codice di verifica",
+    enable: "Attiva chiave",
+    restart: "Ricomincia",
+    recipient: "Chiave pubblica age",
+    challenge: "Verifica chiave",
+    allowArchives: "Consenti archivi age per modello",
+    allowWarning: "I proprietari potranno leggere tutti i dati salvati, inclusi i database e le credenziali nei file.",
     "disconnected": "Scollegata",
     "title": "Backup cloud",
     "connect": "Collega o riconnetti",

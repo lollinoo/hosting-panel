@@ -537,6 +537,7 @@ describe("SiteBackupCopyDtoSchema", () => {
 
   it("carries no snapshot id, name, path or endpoint for customers", () => {
     expect(Object.keys(SiteBackupCopyDtoSchema.shape)).toEqual([
+      "ownerArchive",
       "targetId",
       "kind",
       "status",
@@ -545,9 +546,11 @@ describe("SiteBackupCopyDtoSchema", () => {
       "startedAt",
       "finishedAt",
     ]);
-    for (const extra of ["snapshotId", "name", "root", "path", "endpoint", "jobId"]) {
+    for (const extra of ["snapshotId", "name", "root", "path", "endpoint", "jobId", "recipient", "archiveImport"]) {
       expect(SiteBackupCopyDtoSchema.safeParse({ ...COPY, [extra]: "x" }).success, extra).toBe(false);
     }
+    expect(SiteBackupCopyDtoSchema.safeParse({ ...COPY, kind: "cloud", ownerArchive: true }).success).toBe(true);
+    expect(SiteBackupCopyDtoSchema.safeParse({ ...COPY, ownerArchive: "secret" }).success).toBe(false);
     expect(SiteBackupCopyDtoSchema.safeParse({ ...COPY, status: "partial" }).success).toBe(false);
     expect(SiteBackupCopyDtoSchema.safeParse({ ...COPY, sizeBytes: -1 }).success).toBe(false);
     expect(SiteBackupCopyDtoSchema.safeParse({ ...COPY, problem: "made_up" }).success).toBe(false);

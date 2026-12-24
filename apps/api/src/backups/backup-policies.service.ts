@@ -19,6 +19,7 @@ import {
   mandatoryBackupTargets,
   setAppStackTargets,
   sites,
+  sql,
   getBackupTargetRow,
   getPolicy,
   getSitePolicyTargetIds,
@@ -150,8 +151,12 @@ export class BackupPoliciesService {
   /** Only the owner receives names of their own connections. */
   public async connections(orgId: string) {
     const targets = await listBackupTargets(this.dbClient.db, orgId);
+    const versions = await this.dbClient.db.execute(sql`SELECT target_id, max(version) AS version
+      FROM backup_archive_recipients r JOIN backup_targets t ON t.id=r.target_id
+      WHERE t.organization_id=${orgId} GROUP BY target_id`);
     return targets.filter((t) => t.organizationId === orgId)
-      .map((t) => ({ id: t.id, name: t.name, provider: t.config.provider, enabled: t.enabled, disconnected: !!t.archivedAt }));
+      .map((t) => ({ id: t.id, name: t.name, provider: t.config.provider, enabled: t.enabled, disconnected: !!t.archivedAt,
+        archiveVersion: versions.rows.find((row) => row.target_id === t.id)?.version }));
   }
 
   public async disconnect(orgId: string, id: string, actorId: string, key: Buffer) {

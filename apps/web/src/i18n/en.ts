@@ -39,6 +39,22 @@ const templateSyntaxIssues = {
 
 export const en: Messages = {
   cloud: {
+    importHelp: "Decrypt the file locally with age and keep the filename without .age. Select a single managed destination before importing. The server will receive the plaintext and store it temporarily for verification.",
+    decrypted: "Decrypted archive (up to 2 GiB)",
+    checkImport: "Upload and verify",
+    badFile: "Verification failed. Check the filename, contents and source.",
+    confirmImport: "Archive verified. Create a restorable managed copy? Live data will remain unchanged. The application may stop during the copy.",
+    archive: "Age archives",
+    archiveWarning: "Use a new destination. After verification only the owner can decrypt future copies. Automatic restore also requires a managed copy. Keep all private keys on your device, including previous ones.",
+    decrypt: "Decrypt the file on your device and enter the code within ten minutes.",
+    download: "Download challenge",
+    answer: "Verification code",
+    enable: "Activate key",
+    restart: "Start over",
+    recipient: "Public age recipient",
+    challenge: "Check key",
+    allowArchives: "Allow age archives by application type",
+    allowWarning: "Owners can read all saved data, including databases and credentials stored in files.",
     "disconnected": "Disconnected",
     "title": "Cloud backups",
     "connect": "Connect or reconnect",

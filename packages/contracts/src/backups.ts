@@ -219,6 +219,7 @@ export type BackupLastRestoreDto = z.infer<typeof BackupLastRestoreDtoSchema>;
 // file, so it cannot be imported here); a contracts test pins that the shapes are identical.
 const SiteBackupCopyLineSchema = z
   .object({
+    ownerArchive: z.literal(true).optional(),
     targetId: BackupCopyTargetIdSchema,
     kind: z.enum(["s3", "local", "cloud"]),
     status: z.enum(["running", "succeeded", "failed", "missing", "unknown"]),

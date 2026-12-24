@@ -447,7 +447,7 @@ export async function findLatestSucceededS3BackupCopyForSite(
     .where(
       and(
         eq(siteBackups.siteId, siteId),
-        eq(siteBackupCopies.status, "succeeded"),
+        isNull(siteBackupCopies.archiveKeyVersion), eq(siteBackupCopies.status, "succeeded"),
         isNotNull(siteBackupCopies.snapshotId),
         eq(backupTargets.kind, "s3"),
         eq(backupTargets.enabled, true),

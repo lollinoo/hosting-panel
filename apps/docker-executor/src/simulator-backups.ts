@@ -302,6 +302,8 @@ export class SimulatedBackups {
       }) as BackupsResultByAction[R["action"]];
     }
     switch (req.action) {
+      case "archiveUpload": throw new ExecutorCodedError("Age unavailable", "HOST_POLICY_DENIED");
+      case "ageChallenge": throw new ExecutorCodedError("Age unavailable", "HOST_POLICY_DENIED");
       case "test":
       case "localInit": {
         if (req.action === "test" && req.probeOnly === true && isLocalBackupTarget(req.target)) {

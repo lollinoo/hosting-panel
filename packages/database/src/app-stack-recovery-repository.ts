@@ -41,7 +41,7 @@ export async function deletedAppStackBackups(
         .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId)).where(and(
         sql`${appStackBackups.startedAt} >= ${now}::timestamptz - coalesce(${backupTargets.retentionDays}, ${days}) * interval '24 hours'`,
         eq(appStackBackupCopies.backupId, appStackBackups.id),
-        eq(appStackBackupCopies.status, "succeeded"),
+        isNull(appStackBackupCopies.archiveKeyVersion), eq(appStackBackupCopies.status, "succeeded"),
         isNotNull(appStackBackupCopies.snapshotId),
         or(isNull(appStackBackupCopies.backupKeyOrganizationId), eq(appStackBackupCopies.backupKeyOrganizationId, organizationId)),
       ))),

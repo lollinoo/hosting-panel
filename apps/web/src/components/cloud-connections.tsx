@@ -8,17 +8,18 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useMessages } from "@/i18n/provider";
 import { choiceLabels } from "@/lib/backup-copies";
+import { CHUNK_BYTES, toBase64 } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
 
 const providers = { drive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox", webdav: "WebDAV", sftp: "SFTP" };
-type Target = { id: string; name: string; provider?: string; disconnected?: boolean };
+type Target = { id: string; name: string; provider?: string; archiveVersion?: number; disconnected?: boolean };
 type Choices = { choices: BackupTargetChoiceDto[]; targetIds: string[] | null; mandatory?: number };
 type Props = {
   csrfToken: string;
   orgId?: string;
   globals?: AdminBackupTargetDto[];
   stackId?: string;
-  site?: { policy: SiteBackupPolicyDto; path: string };
+  site?: { id: string; policy: SiteBackupPolicyDto; path: string };
 };
 
 async function read<T,>(url: string): Promise<T | null> {
@@ -32,6 +33,8 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
   const [targets, setTargets] = useState<Target[] | null>(null);
   const [apps, setApps] = useState<{ providers: string[]; redirectUri: string | null } | null>(null);
   const [policy, setPolicy] = useState<Choices | null>(null);
+  const [templates, setTemplates] = useState<{id: string; name: string; enabled: boolean}[]>([]);
+  const [proof, setProof] = useState<{id: string; challenge: string} | null>(null);
   const [provider, setProvider] = useState("drive");
   const [action, setAction] = useState("connect");
   const [busy, setBusy] = useState(false);
@@ -46,6 +49,10 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
       setTargets(owned);
       const registered = await read<NonNullable<typeof apps>>("/api/cloud-backups/apps");
       if (active) setApps(registered);
+      if (!orgId) {
+        const list = await read<typeof templates>("/api/cloud-backups/archives");
+        if (active && list) setTemplates(list);
+      }
       if (stackId) {
         const choices = await read<Choices>(path);
         if (active) setPolicy(choices);
@@ -72,12 +79,39 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
     const result = await keyedSend({}, csrfToken, action, method, url, body);
     setBusy(false);
     if (!result.ok) return setNotice(t.failed);
+    const challenge = (result.data as { data?: { challenge?: string } })?.data?.challenge;
+    if (challenge) return setProof({ id: (body as {targetId: string}).targetId, challenge });
     const redirect = (result.data as { data?: { authorizationUrl?: string } })?.data?.authorizationUrl;
     if (redirect) {
       const url = new URL(redirect);
       if (url.protocol !== "https:" || !["accounts.google.com", "login.microsoftonline.com", "www.dropbox.com"].includes(url.hostname)) return setNotice(t.failed);
       window.location.assign(redirect);
     } else window.location.reload();
+  }
+  async function upload(file: File, targetId: string) {
+    const filename = file.name;
+    if (!/^v[1-9][0-9]{0,9}-[a-f0-9]{64}\.(?:tar|zip)$/.test(filename) ||
+      !filename.endsWith(stackId ? ".tar" : ".zip") || !file.size || file.size > 2 ** 31) return setNotice(t.badFile);
+    const input = { organizationId: orgId, targetId, resourceId: stackId ?? site?.id, filename };
+    const url = "/api/cloud-backups/archives";
+    setBusy(true);
+    try {
+      for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
+        const last = offset + CHUNK_BYTES >= file.size;
+        const dataBase64 = await toBase64(file.slice(offset, offset + CHUNK_BYTES));
+        const result = await keyedSend({}, csrfToken, "upload", "POST", url, {
+          ...input, action: "upload", offset, last, dataBase64,
+        });
+        if (!result.ok || (last && !(result.data as {data: {verified: boolean}}).data.verified)) return setNotice(t.badFile);
+        setNotice(Math.min(100, Math.floor(100 * (offset + CHUNK_BYTES) / file.size)) + "%");
+      }
+      setNotice("");
+      if (window.confirm(t.confirmImport)) await send(url, "POST", { ...input, action: "import", confirmed: true });
+    } catch {
+      setNotice(t.failed);
+    } finally {
+      setBusy(false);
+    }
   }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -99,6 +133,50 @@ export function CloudConnections({ csrfToken, orgId, globals, stackId, site }: P
           if (window.confirm(t.confirm)) void send(base + "/backup-targets/" + target.id, "DELETE", {});
         }}>{t.disconnect}</Button>}
       </div>)}
+      {orgId && targets?.map((target) => <details key={target.id}>
+        <summary className="cursor-pointer">{target.name} · {t.archive} {target.archiveVersion && "v" + target.archiveVersion}</summary>
+        {target.archiveVersion && (site || stackId) && <form className="space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          const file = new FormData(event.currentTarget).get("archive");
+          if (file instanceof File) void upload(file, target.id);
+        }}>
+          <p>{t.importHelp}</p>
+          <label>{t.decrypted}<Input type="file" name="archive" required accept={stackId ? ".tar" : ".zip"} /></label>
+          <Button type="submit" variant="outline" disabled={busy}>{t.checkImport}</Button>
+        </form>}
+        <p>{t.archiveWarning}</p>
+        <form className="mt-3 space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = Object.fromEntries(new FormData(event.currentTarget));
+          void send("/api/cloud-backups/archives", "POST", {
+            organizationId: orgId, targetId: target.id, action: fields.answer ? "verify" : "challenge", ...fields,
+          });
+        }}>
+          {proof?.id === target.id ? <>
+            <p>{t.decrypt}</p>
+            <a className="underline" href={"data:text/plain;charset=utf-8," + encodeURIComponent(proof.challenge)}
+              download="challenge.age">{t.download}</a>
+            <code className="block break-all">age -d -i key.txt challenge.age</code>
+            <label>{t.answer}<Input required type="password" autoComplete="off" name="answer" pattern="[0-9a-f]{64}" /></label>
+            <Button disabled={busy} type="submit">{t.enable}</Button>
+            <Button type="button" variant="outline" onClick={() => setProof(null)}>{t.restart}</Button>
+          </> : <>
+            <code className="block break-all">age-keygen -o key.txt</code>
+            <label>{t.recipient}<Input required name="recipient" placeholder="age1…" pattern="age1[a-z0-9]+" /></label>
+            <Button disabled={busy} type="submit">{t.challenge}</Button>
+          </>}
+        </form>
+      </details>)}
+      {!orgId && templates.length > 0 && <details>
+        <summary className="cursor-pointer">{t.allowArchives}</summary>
+        <p>{t.allowWarning}</p>
+        {templates.map((template) => <label key={template.id} className="flex items-center gap-2">
+          <input type="checkbox" checked={template.enabled} disabled={busy} onChange={(event) =>
+            void send("/api/cloud-backups/archives", "POST", {
+              action: "template", templateId: template.id, enabled: event.target.checked,
+            })} />{template.name}
+        </label>)}
+      </details>}
       {choices && <form className="space-y-2" onSubmit={(e) => {
         e.preventDefault();
         const ids = new FormData(e.currentTarget).getAll("target");
