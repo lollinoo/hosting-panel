@@ -13,6 +13,33 @@ It never touches `docker.service`, running customer containers, or the ingress p
 ### From the Admin Console
 Open **Admin Console → Updates** (`/admin/updates`) to check for releases and trigger `hp-panel-update`, OS package refresh (`hp-os-refresh`), or OS upgrades (`hp-os-upgrade`).
 
+**Check for a new version** only reads the latest release. When a newer version is available, choose **Update the panel** and confirm. If GitHub cannot show the server a release, the check is inconclusive. A private repository can return 404 even when a release exists.
+
+### Private GitHub releases
+
+Versions 0.28.0 and 0.29.0 check and download anonymously. To upgrade one of these installations, sign in to [GitHub Releases](https://github.com/lollinoo/hosting-panel/releases), download the Linux archive and its matching `.sha256` file, then copy both into the same private directory on the server. For the upgrade from 0.28.0 to 0.29.0, run the following from that directory.
+
+```bash
+sudo hp-update --archive "$PWD/hosting-panel-0.29.0-linux-x64.tar.gz" --dry-run
+sudo hp-update --archive "$PWD/hosting-panel-0.29.0-linux-x64.tar.gz"
+```
+
+Use the same archive procedure once to install a release containing [#670](https://github.com/lollinoo/hosting-panel/pull/670). That release can authenticate both the console check and the update job. Create a fine-grained GitHub token restricted to `lollinoo/hosting-panel` with [Contents read access](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). This permission also allows reading repository source. Use it only on trusted servers.
+
+On the Control Plane server, run the following in Bash and paste the token at the hidden prompt. Use the same steps to rotate it.
+
+```bash
+sudo -v && (
+  set +x
+  IFS= read -rs -p 'GitHub release token: ' token
+  printf '\n'
+  [[ -n "$token" ]] && printf '%s\n' "$token" |
+    sudo install -o root -g hp-api -m 0440 /dev/stdin /etc/hosting-panel/release.token
+)
+```
+
+Check again from **Updates**. The API and `hp-update` read the file on each request. No restart is required. Without the file they use public access. If the check fails, verify file permissions, token expiry, repository access and connectivity to GitHub. The local `--archive` option works independently of the token.
+
 ### From the CLI
 
 ```bash

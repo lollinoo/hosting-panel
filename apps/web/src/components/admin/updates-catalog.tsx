@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import type { UpdatesDto } from "@hosting-panel/contracts";
 import { Boxes, Globe, Package, RefreshCw, ScrollText, Server, Settings2 } from "lucide-react";
 import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,10 +14,9 @@ import { useMessages } from "@/i18n/provider";
 /** Catalog + Drawer view for /admin/updates. */
 export function UpdatesCatalog({
   panelInstalled,
-  panelLatest,
-  panelStateText,
+  panelCheck,
+  checkedAt,
   panelLastResultText,
-  panelUpdateAvailable,
   componentsBehind,
   componentsTotal,
   sitesBehind,
@@ -30,10 +30,9 @@ export function UpdatesCatalog({
   packagesContent,
 }: {
   panelInstalled: string;
-  panelLatest: string;
-  panelStateText: string;
+  panelCheck: UpdatesDto["panel"]["check"];
+  checkedAt: string | null;
   panelLastResultText?: string | null;
-  panelUpdateAvailable: boolean;
   componentsBehind: number;
   componentsTotal: number;
   sitesBehind: number;
@@ -56,14 +55,20 @@ export function UpdatesCatalog({
   const hasOsSecurity = osSecurity > 0;
   const hasOsTotal = osTotal > 0;
 
-  const panelTone: Tone = panelUpdateAvailable ? "warn" : "ok";
+  const panel = m.admin.updates.panel;
+  const panelStatus = {
+    never_checked: null,
+    newer: <StatusPill tone="warn">{format(c.newVersionTag, { version: panelCheck.latestVersion ?? panel.noValue })}</StatusPill>,
+    up_to_date: <StatusPill tone="ok">{c.panelUpToDate}</StatusPill>,
+    failed: <StatusPill tone="warn">{c.checkUnavailable}</StatusPill>,
+    no_release: <StatusPill tone="warn">{c.checkUnavailable}</StatusPill>,
+  }[panelCheck.state];
   const compTone: Tone = hasCompBehind ? "warn" : "ok";
   const sitesTone: Tone = hasSitesBehind ? "warn" : "ok";
   const osTone: Tone = hasOsSecurity || osRebootRequired ? "warn" : hasOsTotal ? "idle" : "ok";
 
   const compSummaryText = hasCompBehind ? format(c.behindCount, { count: componentsBehind }) : c.upToDate;
   const osSummaryText = hasOsSecurity ? `${osTotal} ${format(c.securityShort, { count: osSecurity })}` : String(osTotal);
-  const panelStatusText = panelUpdateAvailable ? format(c.newVersionTag, { version: panelLatest }) : c.panelUpToDate;
   const compRowPillText = hasCompBehind
     ? format(c.componentsBehindOfTotal, { behind: componentsBehind, total: componentsTotal })
     : format(c.componentsUpToDateTotal, { total: componentsTotal });
@@ -100,12 +105,15 @@ export function UpdatesCatalog({
             meta={
               <>
                 <Tag>{panelInstalled}</Tag>
-                <StatusPill tone={panelTone}>{panelStatusText}</StatusPill>
+                {panelStatus}
               </>
             }
             summary={
               <div className="space-y-0.5">
-                <p>{panelStateText}</p>
+                <div role="status" aria-atomic="true">
+                  <p>{panel.states[panelCheck.state]}</p>
+                  {checkedAt && <p>{panel.factChecked} <time dateTime={panelCheck.checkedAt ?? undefined}>{checkedAt}</time></p>}
+                </div>
                 {panelLastResultText ? <p className="text-foreground">{panelLastResultText}</p> : null}
               </div>
             }

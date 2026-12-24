@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -55,6 +55,30 @@ describe("versionGt, the vectors of release.sh version_gt", () => {
 describe("checkPanelRelease with an injected fetch", () => {
   const answer = (status: number, body: unknown) => async () =>
     new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+
+  it("finds 0.29.0 behind a private release check and rereads the credential on each click", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hp-release-access-"));
+    const file = path.join(dir, "release.token");
+    const lookup = vi.fn(async (url: string, init: RequestInit) => {
+      const allowed = url === PANEL_RELEASE_LATEST_URL && init.redirect === "error" &&
+        new Headers(init.headers).get("authorization") === "Bearer test_read_only";
+      return allowed ? Response.json({ tag_name: "v0.29.0" }) : new Response(null, { status: 404 });
+    });
+    const check = () => checkPanelRelease("0.28.0", lookup as unknown as typeof fetch, file);
+    try {
+      expect(await check()).toEqual({ state: "no_release", latestVersion: null });
+      writeFileSync(file, "test_read_only\n", { mode: 0o600 });
+      expect(await check()).toEqual({ state: "newer", latestVersion: "0.29.0" });
+      writeFileSync(file, "bad\nextra");
+      expect(await check()).toEqual({ state: "failed", latestVersion: null });
+      writeFileSync(file, "test_read_only");
+      chmodSync(file, 0o644);
+      expect(await check()).toEqual({ state: "failed", latestVersion: null });
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("sends one GET to the release URL with redirect error, a time-out and only Accept and User-Agent", async () => {
     const fetchFn = vi.fn(answer(200, { tag_name: "v1.5.0" }));

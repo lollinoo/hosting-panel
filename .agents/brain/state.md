@@ -1,3 +1,7 @@
+## BUG-335 · Issue #669 · Panel release checks
+
+Scope covers the release check in apps/api/src/updates, the Updates page, its feedback and translations in apps/web, the hp-update download step in infra/linux, release packaging, their tests, DESIGN.md, OpenAPI and the upgrade guide. Keep the existing host job, archive verification and rollback. Only the API and updater may use the optional server-side read-only release credential.
+
 ## Encrypted cloud backups · issues #655, #657, #659, #661, #663 and #665
 
 Owner approved phases 1–6. Scope covers backup, restore, cloud account and policy changes, isolation, scheduling, key recovery, UI and tests in apps/api, apps/docker-executor, apps/web, packages/contracts, packages/database, packages/executor-contracts, related infra, operations, OpenAPI, DESIGN.md and HARNESS.md. Use pinned rclone and age in controlled jobs, no arbitrary commands, paths or client-supplied configuration. Preserve S3 HA and local recovery.

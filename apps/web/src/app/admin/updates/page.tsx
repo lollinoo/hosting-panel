@@ -91,6 +91,7 @@ export default async function AdminUpdatesPage() {
         name="updates:check"
         url="/api/admin/updates/panel/check"
         label={t.panel.check}
+        busyLabel={t.panel.checking}
         icon={<Refresh aria-hidden />}
         size="default"
         className={HEADER_ACTION}
@@ -347,8 +348,10 @@ export default async function AdminUpdatesPage() {
       ) : (
         <UpdatesCatalog
           panelInstalled={u.panel.installedVersion ?? t.panel.noValue}
-          panelLatest={u.panel.check.latestVersion ?? t.panel.noValue}
-          panelStateText={t.panel.states[u.panel.check.state]}
+          panelCheck={u.panel.check}
+          checkedAt={u.panel.check.checkedAt
+            ? new Date(u.panel.check.checkedAt).toLocaleString(m.common.dateLocale, { dateStyle: "medium", timeStyle: "long" })
+            : null}
           panelLastResultText={
             u.panel.last
               ? format(t.panel.results[u.panel.last.result === "succeeded" ? "updated" : u.panel.last.result], {
@@ -356,7 +359,6 @@ export default async function AdminUpdatesPage() {
                 })
               : null
           }
-          panelUpdateAvailable={canUpdatePanel(u)}
           componentsBehind={u.components.filter((c) => c.expected !== false && c.imageCurrent === false).length}
           componentsTotal={u.components.length}
           sitesBehind={u.sitesTotal}

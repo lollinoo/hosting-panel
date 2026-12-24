@@ -30,7 +30,7 @@ export type ConfirmActionOptions = {
 };
 
 export type ConfirmActionProps = ConfirmActionOptions & {
-  label: string; ariaLabel?: string; disabled?: boolean;
+  label: string; busyLabel?: string; ariaLabel?: string; disabled?: boolean;
   /** The button's size: "sm" (the default) is for a table; a panel's header action takes "default", like every other button. */
   size?: "default" | "sm";
   /** An action icon (`ACTION_ICON.*`) before the label. */
@@ -142,7 +142,7 @@ export function ConfirmAction(p: ConfirmActionProps) {
     <div className={cn("space-y-1", p.className)}>
       <Button type="button" size={p.size ?? "sm"} variant={p.variant ?? "outline"} disabled={p.disabled || busy} aria-label={p.ariaLabel} onClick={start}>
         {p.icon}
-        {p.label}
+        {busy && p.busyLabel ? p.busyLabel : p.label}
       </Button>
       {dialog}
       {status}

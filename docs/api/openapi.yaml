@@ -12350,9 +12350,10 @@ paths:
       operationId: checkAdminPanelRelease
       summary: Ask the release source for the latest panel version (server administrator; audited as admin.update.check)
       description: >-
-        One request to the project's public release source, bound to 10 seconds and 1 MiB. It never
-        fails the call: an error, a timeout or a rate limit reads `failed`, no published release
-        reads `no_release`. The result replaces `panel.check` until the API stops. The row
+        One request to the fixed GitHub release source, bound to 10 seconds and 1 MiB.
+        The server can supply a read-only credential. A timeout, rate limit or other error
+        reads `failed`. A 404 reads `no_release` when no release exists or access is missing.
+        The result replaces `panel.check` until the API stops. The row
         `admin.update.check` keeps `outcome`, `state` and `latestVersion` in `details`.
       responses:
         "200":

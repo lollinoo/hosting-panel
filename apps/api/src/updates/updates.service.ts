@@ -195,7 +195,8 @@ export class UpdatesService {
 
   /** Asks the release source for the latest panel version and writes the check row. */
   public async checkPanel(auth: AuthenticatedRequestContext, req: FastifyRequest): Promise<UpdatesDto> {
-    const result = await checkPanelRelease(installedPanelVersion());
+    const tokenFile = this.config.runtimeBackend === "linux-systemd" ? "/etc/hosting-panel/release.token" : undefined;
+    const result = await checkPanelRelease(installedPanelVersion(), fetch, tokenFile);
     this.#check = { ...result, checkedAt: new Date().toISOString() };
     await ensurePlatformOpsOrg(this.dbClient.db);
     await appendAuditEvent(this.dbClient.db, {
