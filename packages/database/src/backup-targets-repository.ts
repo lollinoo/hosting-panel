@@ -186,8 +186,10 @@ async function withLegacyView(db: DatabaseExecutor, rows: TargetDbRow[]): Promis
 }
 
 /** Every target, archived ones included, oldest first. */
-export async function listBackupTargets(db: DatabaseExecutor): Promise<BackupTargetRow[]> {
-  return withLegacyView(db, await db.select().from(backupTargets).orderBy(asc(backupTargets.createdAt), asc(backupTargets.id)));
+export async function listBackupTargets(db: DatabaseExecutor, organizationId?: string): Promise<BackupTargetRow[]> {
+  return withLegacyView(db, await db.select().from(backupTargets)
+    .where(sql`${backupTargets.organizationId} IS NULL OR ${backupTargets.organizationId} = ${organizationId ?? null}`)
+    .orderBy(asc(backupTargets.createdAt), asc(backupTargets.id)));
 }
 
 export async function getBackupTargetRow(db: DatabaseExecutor, id: string): Promise<BackupTargetRow | null> {
@@ -303,6 +305,7 @@ export interface BackupTargetPatch {
   name?: string;
   enabled?: boolean;
   customerSelectable?: boolean;
+  mandatory?: boolean;
   faultDomainId?: string | null;
   /** Non-legacy S3 only; a location (endpoint, bucket, prefix) is never editable: a target id is a repository. */
   region?: string;
@@ -329,6 +332,7 @@ export async function updateBackupTarget(
     throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "target_archived");
   }
   const set: Partial<typeof backupTargets.$inferInsert> = { updatedAt: new Date() };
+  if (patch.mandatory !== undefined) set.mandatory = patch.mandatory;
   if (patch.name !== undefined) set.name = patch.name;
   if (patch.enabled !== undefined) set.enabled = patch.enabled;
   if (patch.customerSelectable !== undefined) set.customerSelectable = patch.customerSelectable;
@@ -546,7 +550,10 @@ async function policyTargets(db: DatabaseExecutor, policyId: string | null, usab
   if (policyId === null) return [];
   const result = await db.execute(sql`SELECT t.id AS target_id, t.kind, pt.priority, pt.required
     FROM backup_policy_targets pt JOIN backup_targets t ON t.id = pt.target_id
-    WHERE pt.policy_id = ${policyId} AND (${usableOnly}::boolean = FALSE OR (${USABLE_TARGET}))
+    JOIN backup_policies p ON p.id = pt.policy_id
+    LEFT JOIN sites s ON s.id = p.site_id
+    WHERE (t.organization_id IS NULL OR t.organization_id = s.organization_id)
+      AND pt.policy_id = ${policyId} AND (${usableOnly}::boolean = FALSE OR (${USABLE_TARGET}))
     ORDER BY pt.priority`);
   return (result.rows as { target_id: string; kind: BackupTargetKind; priority: number; required: boolean }[]).map((r) => ({
     targetId: r.target_id,
@@ -682,18 +689,40 @@ export async function resolveEffectiveTargets(db: DatabaseExecutor, siteId: stri
     .from(backupPolicies)
     .where(and(eq(backupPolicies.scope, "site"), eq(backupPolicies.siteId, siteId)))
     .limit(1);
-  return policyTargets(db, own?.id ?? (await scopePolicyId(db, "default_site")), true);
+  if (!own) return policyTargets(db, await scopePolicyId(db, "default_site"), true);
+  return withMandatoryTargets(db, await policyTargets(db, own.id, true));
+}
+
+/** Mandatory hosting copies follow the default site policy, including when a customer overrides it. */
+export async function mandatoryBackupTargets(db: DatabaseExecutor): Promise<EffectiveTarget[]> {
+  const result = await db.execute(sql`SELECT t.id, t.kind
+    FROM backup_targets t JOIN backup_policy_targets pt ON pt.target_id = t.id
+    JOIN backup_policies p ON p.id = pt.policy_id
+    WHERE p.scope = 'default_site' AND t.organization_id IS NULL AND t.mandatory AND (${USABLE_TARGET})
+    ORDER BY pt.priority`);
+  return (result.rows as { id: string; kind: BackupTargetKind }[]).map((row, i) => ({
+    targetId: row.id, kind: row.kind, required: true, priority: i + 1,
+  }));
+}
+
+/** A policy change can displace an old optional selection but never a mandatory one. */
+export async function withMandatoryTargets(db: DatabaseExecutor, selected: EffectiveTarget[]): Promise<EffectiveTarget[]> {
+  const required = await mandatoryBackupTargets(db);
+  if (!required.length) return selected;
+  return [...required, ...selected.filter((t) => !required.some((r) => r.targetId === t.targetId))]
+    .slice(0, 2).map((target, i) => ({ ...target, priority: i + 1 }));
 }
 
 /**
  * The destinations an administrator chose for one application, in priority order, usable or not (an archived or switched-off
  * one stays in the list, so the page can say so); null = no choice, the application uses default_site's.
  */
-export async function getAppStackTargetIds(db: DatabaseExecutor, stackId: string): Promise<string[] | null> {
+export async function getAppStackTargetIds(db: DatabaseExecutor, stackId: string, globalOnly = false): Promise<string[] | null> {
   const rows = await db
     .select({ targetId: appStackBackupTargets.targetId })
     .from(appStackBackupTargets)
-    .where(eq(appStackBackupTargets.stackId, stackId))
+    .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupTargets.targetId))
+    .where(and(eq(appStackBackupTargets.stackId, stackId), globalOnly ? sql`${backupTargets.organizationId} IS NULL` : undefined))
     .orderBy(asc(appStackBackupTargets.priority));
   return rows.length === 0 ? null : rows.map((row) => row.targetId);
 }
@@ -707,14 +736,20 @@ export async function getAppStackTargetIds(db: DatabaseExecutor, stackId: string
  * the application's delete, which takes the same lock before it removes the rows: an application that is deleted, or does
  * not exist, takes no choice (`NOT_FOUND`, `stack_not_found`).
  */
-export async function setAppStackTargets(tx: DatabaseExecutor, stackId: string, targetIds: string[] | null): Promise<void> {
+export async function setAppStackTargets(tx: DatabaseExecutor, stackId: string, targetIds: string[] | null, organizationId?: string): Promise<void> {
   const [stack] = await tx
-    .select({ id: appStacks.id, deletedAt: appStacks.deletedAt })
+    .select({ id: appStacks.id, organizationId: appStacks.organizationId, deletedAt: appStacks.deletedAt })
     .from(appStacks)
     .where(eq(appStacks.id, stackId))
     .limit(1)
     .for("update");
-  if (!stack || stack.deletedAt !== null) throw new BackupTargetsRepositoryError("NOT_FOUND", "stack_not_found");
+  if (!stack || stack.deletedAt !== null || (organizationId !== undefined && stack.organizationId !== organizationId)) throw new BackupTargetsRepositoryError("NOT_FOUND", "stack_not_found");
+  if (!organizationId) {
+    const chosen = await getAppStackTargetIds(tx, stackId);
+    if (chosen && chosen.length !== (await getAppStackTargetIds(tx, stackId, true))?.length) {
+      throw new BackupTargetsRepositoryError("PERMISSION_DENIED", "private_backup_policy");
+    }
+  }
   if (targetIds !== null) {
     if (targetIds.length === 0) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "no_targets");
     if (targetIds.length > 2) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "too_many_targets");
@@ -722,7 +757,8 @@ export async function setAppStackTargets(tx: DatabaseExecutor, stackId: string, 
     const found = await tx
       .select({ id: backupTargets.id })
       .from(backupTargets)
-      .where(and(inArray(backupTargets.id, targetIds), sql`${backupTargets.archivedAt} IS NULL`));
+      .where(and(inArray(backupTargets.id, targetIds), sql`${backupTargets.archivedAt} IS NULL`,
+        sql`(${backupTargets.organizationId} IS NULL OR ${backupTargets.organizationId} = ${organizationId ?? null})`));
     if (found.length !== targetIds.length) throw new BackupTargetsRepositoryError("NOT_FOUND", "target_not_found");
   }
   await tx.delete(appStackBackupTargets).where(eq(appStackBackupTargets.stackId, stackId));
@@ -740,14 +776,15 @@ export async function resolveAppStackBackupTargets(db: DatabaseExecutor, stackId
   if ((await getAppStackTargetIds(db, stackId)) === null) return policyTargets(db, await scopePolicyId(db, "default_site"), true);
   const result = await db.execute(sql`SELECT t.id AS target_id, t.kind, ast.priority
     FROM app_stack_backup_targets ast JOIN backup_targets t ON t.id = ast.target_id
-    WHERE ast.stack_id = ${stackId} AND (${USABLE_TARGET})
+    JOIN app_stacks s ON s.id = ast.stack_id
+    WHERE (t.organization_id IS NULL OR t.organization_id = s.organization_id) AND ast.stack_id = ${stackId} AND (${USABLE_TARGET})
     ORDER BY ast.priority`);
-  return (result.rows as { target_id: string; kind: BackupTargetKind; priority: number }[]).map((r) => ({
+  return withMandatoryTargets(db, (result.rows as { target_id: string; kind: BackupTargetKind; priority: number }[]).map((r) => ({
     targetId: r.target_id,
     kind: r.kind,
     priority: Number(r.priority),
     required: true,
-  }));
+  })));
 }
 
 export async function resolvePanelTargets(db: DatabaseExecutor): Promise<EffectiveTarget[]> {
@@ -756,7 +793,7 @@ export async function resolvePanelTargets(db: DatabaseExecutor): Promise<Effecti
 
 /** At least one target a backup could be written to. */
 export async function anyUsableTarget(db: DatabaseExecutor): Promise<boolean> {
-  const result = await db.execute(sql`SELECT 1 AS x FROM backup_targets t WHERE ${USABLE_TARGET} LIMIT 1`);
+  const result = await db.execute(sql`SELECT 1 AS x FROM backup_targets t WHERE t.organization_id IS NULL AND ${USABLE_TARGET} LIMIT 1`);
   return result.rows.length > 0;
 }
 
@@ -848,6 +885,11 @@ export async function setSiteBackupCopyKeyMetadata(
     .where(eq(siteBackupCopies.id, copyId));
 }
 
+// Read, restore and retention must all stop using the former owner's private storage on transfer.
+const SAME_SITE_OWNER = sql`(${backupTargets.organizationId} IS NULL OR EXISTS (
+        SELECT 1 FROM site_backups b JOIN sites s ON s.id = b.site_id
+        WHERE b.id = ${siteBackupCopies.backupId} AND s.organization_id = ${backupTargets.organizationId}))`;
+
 /** The copies of the given backups, by priority. */
 export async function listSiteBackupCopies(db: DatabaseExecutor, backupIds: string[]): Promise<Map<string, CopyRow[]>> {
   const byBackup = new Map<string, CopyRow[]>();
@@ -856,7 +898,8 @@ export async function listSiteBackupCopies(db: DatabaseExecutor, backupIds: stri
     .select(COPY_COLUMNS)
     .from(siteBackupCopies)
     .innerJoin(backupTargets, eq(backupTargets.id, siteBackupCopies.targetId))
-    .where(inArray(siteBackupCopies.backupId, backupIds))
+    .where(and(inArray(siteBackupCopies.backupId, backupIds),
+      SAME_SITE_OWNER))
     .orderBy(asc(siteBackupCopies.backupId), asc(siteBackupCopies.priority));
   for (const row of rows) byBackup.set(row.backupId, [...(byBackup.get(row.backupId) ?? []), row]);
   return byBackup;
@@ -944,7 +987,8 @@ export async function listRetentionCopies(db: DatabaseExecutor, siteId: string, 
     })
     .from(siteBackupCopies)
     .innerJoin(siteBackups, eq(siteBackups.id, siteBackupCopies.backupId))
-    .where(and(eq(siteBackups.siteId, siteId), eq(siteBackupCopies.targetId, targetId)))
+    .innerJoin(backupTargets, eq(backupTargets.id, siteBackupCopies.targetId))
+    .where(and(SAME_SITE_OWNER, eq(siteBackups.siteId, siteId), eq(siteBackupCopies.targetId, targetId)))
     .orderBy(desc(siteBackups.startedAt), desc(siteBackups.id));
 }
 
@@ -954,7 +998,8 @@ export async function listTargetsWithCopiesForSite(db: DatabaseExecutor, siteId:
     .selectDistinct({ targetId: siteBackupCopies.targetId })
     .from(siteBackupCopies)
     .innerJoin(siteBackups, eq(siteBackups.id, siteBackupCopies.backupId))
-    .where(eq(siteBackups.siteId, siteId))
+    .innerJoin(backupTargets, eq(backupTargets.id, siteBackupCopies.targetId))
+    .where(and(SAME_SITE_OWNER, eq(siteBackups.siteId, siteId)))
     .orderBy(asc(siteBackupCopies.targetId));
   return rows.map((r) => r.targetId);
 }

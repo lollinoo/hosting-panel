@@ -10653,6 +10653,77 @@ paths:
           description: Backups runtime unavailable on the active backend (`NOT_SUPPORTED`)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/organizations/{orgId}/backup-targets:
+    parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: listPrivateBackupDestinations
+      summary: List private destination names and connection states for the owner
+      responses:
+        "200":
+          description: Redacted private destinations
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+  /v1/organizations/{orgId}/backup-targets/{targetId}:
+    parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: targetId
+        in: path
+        required: true
+        schema: {type: string}
+    delete:
+      operationId: disconnectPrivateBackupDestination
+      summary: Erase credentials and stop sending copies without deleting remote files
+      responses:
+        "200":
+          description: Disconnected destination
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+  /v1/organizations/{orgId}/app-stacks/{stackId}/backup-targets:
+    parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: stackId
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: getOwnerApplicationDestinations
+      summary: List eligible destinations and the current application policy
+      responses:
+        "200":
+          description: Selections and number of mandatory destinations
+    put:
+      operationId: setOwnerApplicationDestinations
+      summary: Choose up to two destinations including mandatory copies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetIds]
+              properties:
+                targetIds:
+                  type: [array, "null"]
+                  maxItems: 2
+                  items: {type: string}
+      responses:
+        "200":
+          description: Updated selection or inherited defaults
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/cloud-backups/apps:
     get:
       operationId: cloudBackupApplications

@@ -38,6 +38,35 @@ const templateSyntaxIssues = {
 } as const;
 
 export const en: Messages = {
+  cloud: {
+    "disconnected": "Disconnected",
+    "title": "Cloud backups",
+    "connect": "Connect or reconnect",
+    "provider": "Provider",
+    "action": "Action",
+    "register": "Register OAuth app",
+    "approve": "Manage private server",
+    "callback": "Callback URL",
+    "missing": "Set up OAuth on the server first.",
+    "central": "Sign in to the main panel and connect your account there.",
+    "connection": "Connection",
+    "new": "New connection",
+    "name": "Name",
+    "folder": "Optional folder",
+    "shared": "Shared Drive ID (optional)",
+    "user": "User",
+    "key": "Server public key",
+    "port": "Port",
+    "allow": "Allow this private server. Clear to revoke.",
+    "authorize": "Authorize",
+    "save": "Save",
+    "disconnect": "Disconnect",
+    "confirm": "Stop new copies? Existing copies will remain archived.",
+    "limit": "Select up to two destinations including mandatory copies. Clear all to inherit defaults.",
+    "failed": "Check the details and permissions and try again.",
+    "mandatory": "Mandatory",
+    "hint": "When included in the default site policy, this copy always takes a slot."
+  },
   common: {
     save: "Save",
     cancel: "Cancel",

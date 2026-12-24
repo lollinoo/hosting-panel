@@ -85,6 +85,7 @@ export const UpdateBackupTargetInputSchema = z
     name: TargetNameSchema,
     enabled: z.boolean(),
     customerSelectable: z.boolean(),
+    mandatory: z.boolean().optional(),
     /** null = inherit the policy retention. */
     retentionDays: RetentionDaysSchema.nullable(),
     archived: z.literal(true),
@@ -117,6 +118,7 @@ export const AdminBackupTargetDtoSchema = z
     name: z.string(),
     enabled: z.boolean(),
     customerSelectable: z.boolean(),
+    mandatory: z.boolean().optional(),
     legacy: z.boolean(),
     archivedAt: IsoDateTimeSchema.nullable(),
     retentionDays: RetentionDaysSchema.nullable(),

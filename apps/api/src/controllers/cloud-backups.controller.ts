@@ -179,8 +179,9 @@ export class CloudBackupsController {
         if ((await cloudApp(tx, key, input.provider)).clientId !== connection.grant.clientId) throw cloudError();
       }
       if (input.targetId) {
-        await readConnection(tx, key, id, organizationId, true);
-        await tx.update(backupTargets).set(values).where(eq(backupTargets.id, id));
+        const existing = await readConnection(tx, key, id, organizationId, true);
+        if (JSON.stringify(location(existing.connection)) !== JSON.stringify(location(connection))) throw cloudError();
+        await tx.update(backupTargets).set(organizationId ? { ...values, archivedAt: null, enabled: true } : values).where(eq(backupTargets.id, id));
       } else {
         await tx.insert(backupTargets).values({ ...values, id, kind: "cloud", organizationId, name: input.name,
           configJson: { provider: input.provider }, createdByUserId: actorId });

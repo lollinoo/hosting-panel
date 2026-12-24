@@ -12,6 +12,7 @@ import {
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
+import { isBackupOwner } from "../backups/backup-owner.js";
 import { BackupPoliciesService } from "../backups/backup-policies.service.js";
 import { SiteBackupsService } from "../backups/site-backups.service.js";
 import { SiteRestoreService } from "../backups/site-restore.service.js";
@@ -71,8 +72,8 @@ export class SiteBackupsController {
     @Param("orgId") orgId: string,
     @Param("siteId") siteId: string,
   ): Promise<SiteBackupPolicyEnvelope> {
-    const { site } = await this.#authorize(req, orgId, siteId);
-    return { data: await this.policies.getSitePolicy(site) };
+    const { auth, site } = await this.#authorize(req, orgId, siteId);
+    return { data: await this.policies.getSitePolicy(site, isBackupOwner(auth, orgId) ? orgId : undefined) };
   }
 
   @Patch("backup-policy")

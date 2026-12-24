@@ -8,6 +8,7 @@ import {
   AppStackLogsQuerySchema,
   AppTemplateParameterKeySchema,
   CreateAppStackBackupInputSchema,
+  SetAppStackBackupTargetsInputSchema,
   CreateAppStackInputSchema,
   DeleteAppStackInputSchema,
   DeployAppStackInputSchema,
@@ -44,7 +45,9 @@ import { AppStacksService, type AppStackRequestContext } from "../app-stacks/app
 import { appRefusal } from "../app-templates/app-template-errors.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { ask } from "../auth/operation-read-rules.js";
-import { parsePaginationQuery, requireIdempotencyKey, resolveRequestId, type PaginationParams } from "../common/control-plane.error.js";
+import { isBackupOwner } from "../backups/backup-owner.js";
+import { BackupPoliciesService } from "../backups/backup-policies.service.js";
+import { ControlPlaneError, parsePaginationQuery, requireIdempotencyKey, resolveRequestId, type PaginationParams } from "../common/control-plane.error.js";
 import { peekBody } from "../common/deferred-body-error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 
@@ -82,6 +85,7 @@ export class AppStacksController {
   public constructor(
     @Inject(AppStacksService) private readonly stacks: AppStacksService,
     @Inject(AppStackBackupsService) private readonly backups: AppStackBackupsService,
+    @Inject(BackupPoliciesService) private readonly policies: BackupPoliciesService,
     @Inject(AppStackBackupScheduleService) private readonly backupSchedule: AppStackBackupScheduleService,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
@@ -305,6 +309,27 @@ export class AppStacksController {
   }
 
   /** Whether the application is saved every night, the last night that skipped it and why, and whether this caller may change it. */
+  @Get(":stackId/backup-targets")
+  public async destinations(@Req() req: FastifyRequest, @Param("orgId") orgId: string, @Param("stackId") stackId: string) {
+    await this.#backupOwner(req, orgId, stackId);
+    return { data: await this.policies.destinations(orgId, stackId) };
+  }
+
+  @Put(":stackId/backup-targets")
+  public async setDestinations(@Req() req: FastifyRequest, @Param("orgId") orgId: string,
+    @Param("stackId") stackId: string, @Body() raw: unknown) {
+    const actorId = await this.#backupOwner(req, orgId, stackId);
+    const { targetIds } = SetAppStackBackupTargetsInputSchema.parse(raw);
+    return { data: await this.policies.destinations(orgId, stackId, { actorId, targetIds }) };
+  }
+
+  async #backupOwner(req: FastifyRequest, orgId: string, stackId: string) {
+    const auth = await this.#guard(req, orgId, APP_STACK_KIND_PERMISSIONS["stack.backup"], stackId);
+    if (!isBackupOwner(auth, orgId)) throw new ControlPlaneError("PERMISSION_DENIED", "Private backup policy");
+    await this.stacks.require(orgId, stackId);
+    return auth.user.id;
+  }
+
   @Get(":stackId/backup-schedule")
   public async getBackupSchedule(
     @Req() req: FastifyRequest,
