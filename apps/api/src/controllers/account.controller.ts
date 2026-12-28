@@ -25,7 +25,7 @@ import {
   DATABASE_CLIENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { updateUserProfile } from "./user-profile.js";
+import { requireSelfEditor, updateUserProfile } from "./user-profile.js";
 
 const PasswordBody = z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(1) });
 const EnableBody = z.object({ code: z.string().min(1) });
@@ -190,8 +190,7 @@ export class AccountController {
   @Patch("profile")
   @HttpCode(HttpStatus.NO_CONTENT)
   public async updateProfile(@Req() req: FastifyRequest, @Body() raw: unknown): Promise<void> {
-    const auth = await this.authz.authenticateRequest(req);
-    raiseDeferredBodyError(req);
+    const auth = await requireSelfEditor(this.authz, req);
     await updateUserProfile(this.dbClient.db, this.authz, auth, req, raw);
   }
 

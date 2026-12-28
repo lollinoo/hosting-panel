@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const locale = vi.hoisted(() => ({ current: "en" as "en" | "it" }));
 const session = vi.hoisted(() => ({ csrfToken: "csrf", activeOrgId: "org_1", user: { isServerAdmin: false, mustChangePassword: false } }));
 const me = vi.hoisted(() => ({ current: { user: { totpEnabled: false } } as unknown }));
+const requests = vi.hoisted(() => ({ current: [] as unknown[] }));
 const request = vi.hoisted(() => ({ current: null as unknown }));
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "panel.test" }) }));
@@ -14,7 +15,7 @@ vi.mock("@/lib/upstream", () => ({
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => locale.current }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: async () => session }));
-vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => me.current, serverGet: async () => ({ ok: true, data: request.current }) }));
+vi.mock("@/lib/server-api", () => ({ fetchServerMe: async () => me.current, serverGet: async (path: string) => ({ ok: true, data: path === "v1/me/change-requests" ? requests.current : request.current }) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
@@ -50,6 +51,7 @@ beforeEach(() => {
   locale.current = "en";
   me.current = { user: { name: "Anna", email: "anna@example.test", totpEnabled: false }, memberships: [] };
   request.current = null;
+  requests.current = [];
   router.refresh.mockClear();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -59,9 +61,9 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     const h = await page(m);
     expect(tags(h, "h1")).toEqual([m.account.title]);
     expect(h).toContain(`<p class="mt-1.5 max-w-[68ch] text-subtitle text-muted">${m.account.subtitle}</p>`);
-    expect(tags(h, "h2")).toEqual([m.account.catalog.sectionTitle]);
-    expect(tags(h, "h3")).toEqual([m.account.details.profile, m.account.details.email, m.account.passwordTitle, m.account.totpTitle]);
-    expect(h.match(/<section /g)).toHaveLength(1);
+    expect(tags(h, "h2")).toEqual([m.account.catalog.sectionTitle, m.account.requests.mine]);
+    expect(tags(h, "h3")).toEqual([m.account.details.profile, m.account.details.email, m.account.languageTitle, m.account.passwordTitle, m.account.totpTitle]);
+    expect(h.match(/<section /g)).toHaveLength(2);
   });
 
   it("has no way back of its own", async () => {
@@ -75,8 +77,8 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     expect(h).toMatch(/^<div class="[^"]*\bspace-y-6\b[^"]*"><header/);
     expect(h).toContain(m.account.catalog.changePassword);
     expect(h).toContain(m.account.catalog.enableTotp);
-    expect(h).toContain(m.account.details.edit);
-    expect(h).toContain(m.account.details.change);
+    expect(h).toContain(m.account.requests.request);
+    expect(h).toContain(m.account.languageLabel);
     expect(h).toContain("Anna");
     expect(h).toContain("anna@example.test");
     expect(h).toContain(m === itMsgs ? "Italiano" : "English");
@@ -98,12 +100,38 @@ describe.each(locales)("the account page (%s)", (_l, m) => {
     const h = await page(m);
     expect(h).toContain(m.account.details.approval);
     expect(h).toContain(m.account.details.review);
-    expect(h).toContain(m.account.details.rename);
+    expect(h).toContain(`${m.account.requests.request} · Active Co`);
     expect(h).toContain("Active Co");
     expect(h).not.toContain("Other owner");
     expect(h).not.toContain("Not selected");
     expect(h).not.toContain("Internal Co");
     expect(h).not.toContain("Inactive Co");
+  });
+
+  it("only sends personal requests and changes in the selected company to the customer", async () => {
+    const item = { id: "one", status: "approved", field: "organization", createdAt: "2026-01-01T10:00:00Z" };
+    requests.current = [
+      { ...item, organizationId: "org_1", organizationName: "Selected" },
+      { ...item, id: "two", organizationId: "org_2", organizationName: "Other company" },
+      { ...item, id: "three", field: "name", status: "pending", organizationId: null },
+    ];
+    const h = await page(m);
+    expect(h).toContain("Selected");
+    expect(h).not.toContain("Other company");
+    expect(h).toContain(m.account.requests.status.pending);
+    expect(h).toContain(m.account.details.review);
+  });
+
+  it("keeps direct administrator settings out of the customer request flow", async () => {
+    session.user.isServerAdmin = true;
+    try {
+      const h = await page(m);
+      expect(h).not.toContain(m.account.requests.mine);
+      expect(h).toContain(m.account.details.edit);
+      expect(h).toContain(m.account.details.change);
+    } finally {
+      session.user.isServerAdmin = false;
+    }
   });
 
   it("shows an alert when the two-step state cannot be read", async () => {

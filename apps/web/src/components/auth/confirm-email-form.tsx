@@ -16,11 +16,15 @@ export function ConfirmEmailForm() {
   const [token, setToken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [completed, setCompleted] = useState<boolean | null>(null);
+  const [result, setResult] = useState<"completed" | "partial" | "awaitingReview" | null>(null);
 
   useEffect(() => {
     const fragment = takeFragmentToken(EmailChangeConfirmSchema.shape.token);
     setToken((prior) => prior ?? fragment);
+    // Opening the other mailbox link in the same tab changes only the fragment.
+    const reopen = () => window.location.reload();
+    window.addEventListener("hashchange", reopen);
+    return () => window.removeEventListener("hashchange", reopen);
   }, []);
 
   async function confirm() {
@@ -35,7 +39,7 @@ export function ConfirmEmailForm() {
       });
       const data = await res.json().catch(() => null);
       if (res.ok && typeof data?.data?.completed === "boolean") {
-        setCompleted(data.data.completed);
+        setResult(data.data.completed ? "completed" : data.data.awaitingReview ? "awaitingReview" : "partial");
         setToken("");
       } else if (data?.error?.code === "VALIDATION_ERROR") {
         setToken("");
@@ -56,9 +60,9 @@ export function ConfirmEmailForm() {
         <CardTitle asChild><h1>{t.confirmTitle}</h1></CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        {completed !== null ? (
+        {result !== null ? (
           <p role="status" tabIndex={-1} ref={(el) => el?.focus()} className="text-body outline-none">
-            {completed ? t.completed : t.partial}
+            {result === "awaitingReview" ? m.account.requests.awaitingReview : t[result]}
           </p>
         ) : token === "" ? (
           <p role="alert" className="text-body text-down">{error || t.invalidLink}</p>

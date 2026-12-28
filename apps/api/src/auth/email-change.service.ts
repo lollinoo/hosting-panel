@@ -2,17 +2,18 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { EMAIL_CHANGE_EXPIRY_MINUTES, type PendingEmailChangeDto } from "@hosting-panel/contracts";
 import {
-  and, appendAuditEvent, emailChanges, eq, gt, inArray, isNull, lt, or, passwordResetTokens,
+  and, appendAuditEvent, changeRequests, emailChanges, eq, gt, inArray, isNull, lt, or, passwordResetTokens,
   recordAuthRateLimitHit, sql, userSessions, users, type DatabaseClient, type DatabaseExecutor,
 } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
 import { isEmailTaken } from "../cli/accounts.js";
 import { ControlPlaneError, extractClientIp, resolveRequestId } from "../common/control-plane.error.js";
-import { hasCurrentCustomer } from "../controllers/user-profile.js";
+import { hasCurrentCustomer, standaloneOperator } from "../controllers/user-profile.js";
 import { MailRelayService } from "../mail/mail-relay.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { reservePasswordAttempt, reserveTotpAttempt, rightCodeFields } from "./attempt-limits.js";
 import { AuthzContextService, type AuthenticatedRequestContext as Actor } from "./authz-context.service.js";
+import { recordCorrection, requestDenied, reviewDeadline } from "./change-request-records.js";
 import { assertPasswordGateOpen, oneCheckPerAccount, verifyPassword } from "./password.js";
 import { checkUserTotp, saveTotpStep } from "./totp-secret.js";
 
@@ -36,7 +37,7 @@ const locked = () => new ControlPlaneError("ACCOUNT_LOCKED", "Too many attempts.
 const inactive = () => new ControlPlaneError("UNAUTHENTICATED", "Sign in again.");
 
 /** Check at both request and commit. The unique constraint also covers concurrent claims. */
-async function checkAddress(tx: DatabaseExecutor, user: User, email: string) {
+export async function checkAddress(tx: DatabaseExecutor, user: User, email: string) {
   if (user.email === email) throw invalid("email_unchanged");
   // Older invitations stored the submitted casing.
   const [taken] = await tx.select({ id: users.id }).from(users)
@@ -45,7 +46,7 @@ async function checkAddress(tx: DatabaseExecutor, user: User, email: string) {
 }
 
 /** Lock users before requests, sessions or reset links, in the same order as password recovery. */
-async function lockAccounts(tx: DatabaseExecutor, auth: Actor, id: string, proof?: User) {
+export async function lockAccounts(tx: DatabaseExecutor, auth: Actor, id: string, proof?: User) {
   // Concurrent audits take KEY SHARE on the administrator through actor_id (#442).
   const rows = await tx.select().from(users).where(inArray(users.id, [auth.user.id, id])).orderBy(users.id).for("no key update");
   const actor = rows.find((u) => u.id === auth.user.id);
@@ -66,8 +67,9 @@ async function lockAccounts(tx: DatabaseExecutor, auth: Actor, id: string, proof
 }
 
 /** Replace the old proof with one request and keep only hashes of the links. */
-async function issue(tx: DatabaseExecutor, user: User, email: string,
+export async function issueEmailLinks(tx: DatabaseExecutor, user: User, email: string,
   { needsApproval, needsCurrent, needsNew }: Pick<PendingEmailChangeDto, "needsApproval" | "needsCurrent" | "needsNew">,
+  requestId?: string | null,
 ) {
   const now = new Date();
   for (const [bucketKey, maxHits] of [[`email-change:user:${user.id}`, 3], ["email-change:total", 20]] as const) {
@@ -76,16 +78,24 @@ async function issue(tx: DatabaseExecutor, user: User, email: string,
   }
   const delivery = { id: randomUUID(), user, email, current: needsCurrent ? token() : null, next: needsNew ? token() : null };
   await tx.delete(emailChanges).where(or(eq(emailChanges.userId, user.id), lt(emailChanges.expiresAt, now)));
+  const expiresAt = new Date(now.getTime() + EMAIL_CHANGE_EXPIRY_MINUTES * 60_000);
+  if (requestId) {
+    const [linked] = await tx.update(changeRequests).set({ expiresAt }).where(and(
+      eq(changeRequests.id, requestId), eq(changeRequests.userId, user.id), eq(changeRequests.status, "verifying"),
+      eq(changeRequests.value, email), gt(changeRequests.expiresAt, now),
+    )).returning({ id: changeRequests.id });
+    if (!linked) throw expired();
+  }
   await tx.insert(emailChanges).values({
     id: delivery.id, userId: user.id, email, needsApproval,
     currentHash: delivery.current && hash(delivery.current), newHash: delivery.next && hash(delivery.next),
-    expiresAt: new Date(now.getTime() + EMAIL_CHANGE_EXPIRY_MINUTES * 60_000),
+    expiresAt, requestId,
   });
   return delivery;
 }
 
 /** The account update trigger also discards any outstanding email change. */
-async function applyEmail(tx: DatabaseExecutor, req: FastifyRequest, user: User, email: string, actorId: string) {
+export async function applyEmail(tx: DatabaseExecutor, req: FastifyRequest, user: User, email: string, actorId: string) {
   const now = new Date();
   try {
     await tx.update(users).set({ email, updatedAt: now }).where(eq(users.id, user.id));
@@ -137,12 +147,14 @@ export class EmailChangeService {
       if (targetId && !user.platformRole) {
         if (input.confirmEmail !== input.email) throw invalid("email_mismatch");
         await applyEmail(tx, req, user, input.email, auth.user.id);
+        await recordCorrection(tx, auth.user.id, "email", id, user.email, input.email);
         return { changed: user };
       }
+      if (!user.platformRole && !(await standaloneOperator(tx, id))) throw requestDenied();
       if (user.userStatus !== "active") throw invalid("email_disabled");
       if (!ready) throw unavailable();
       const approval = targetId !== undefined;
-      const delivery = await issue(tx, user, input.email, {
+      const delivery = await issueEmailLinks(tx, user, input.email, {
         needsApproval: approval, needsCurrent: !approval && !user.totpEnabledAt, needsNew: !approval,
       });
       await this.authz.recordAudit(auth, req, {
@@ -150,7 +162,7 @@ export class EmailChangeService {
       }, tx);
       return { delivery };
     });
-    if (result.changed) await this.notifyPrevious(result.changed);
+    if (result.changed) void this.mail.notifyAccount(id, result.changed.email);
     else await this.deliver(result.delivery);
   }
 
@@ -165,9 +177,9 @@ export class EmailChangeService {
       )).for("update");
       if (!row || row.needsApproval !== approve || (approve && !user.platformRole)) throw expired();
       await checkAddress(tx, user, row.email);
-      const mail = await issue(tx, user, row.email, {
+      const mail = await issueEmailLinks(tx, user, row.email, {
         needsApproval: false, needsCurrent: !!row.currentHash, needsNew: approve || !!row.newHash,
-      });
+      }, row.requestId);
       await this.authz.recordAudit(auth, req, {
         action: approve ? "account.email.approve" : "account.email.resend", targetType: "user", targetId: user.id,
       }, tx);
@@ -181,8 +193,12 @@ export class EmailChangeService {
       await lockAccounts(tx, auth, auth.user.id);
       const [removed] = await tx.delete(emailChanges).where(and(
         eq(emailChanges.id, id), eq(emailChanges.userId, auth.user.id),
-      )).returning({ id: emailChanges.id });
+      )).returning({ requestId: emailChanges.requestId });
       if (!removed) throw expired();
+      if (removed.requestId) {
+        await tx.update(changeRequests).set({ status: "cancelled", closedAt: new Date() })
+          .where(and(eq(changeRequests.id, removed.requestId), eq(changeRequests.status, "verifying")));
+      }
       await this.authz.recordAudit(auth, req, { action: "account.email.cancel", targetType: "user", targetId: auth.user.id }, tx);
     });
   }
@@ -204,15 +220,38 @@ export class EmailChangeService {
         return null;
       }
       await checkAddress(tx, user, row.email);
+      if (!user.platformRole && !(await standaloneOperator(tx, user.id))) {
+        if (!row.requestId || !(await hasCurrentCustomer(tx, user.id))) throw expired();
+        const verifiedAt = new Date();
+        const [request] = await tx.update(changeRequests).set({
+          status: "pending", verifiedAt, expiresAt: reviewDeadline(verifiedAt),
+        }).where(and(
+          eq(changeRequests.id, row.requestId), eq(changeRequests.userId, user.id),
+          eq(changeRequests.status, "verifying"), eq(changeRequests.previousValue, user.email),
+          eq(changeRequests.value, row.email), gt(changeRequests.expiresAt, verifiedAt),
+        )).returning({ id: changeRequests.id });
+        if (!request) throw expired();
+        await tx.delete(emailChanges).where(eq(emailChanges.id, row.id));
+        await appendAuditEvent(tx, {
+          actorId: user.id, targetType: "change_request", targetId: request.id, action: "account.change.verified",
+          ipAddress: extractClientIp(req), details: { requestId: resolveRequestId(req) },
+        });
+        return "review";
+      }
+      if (row.requestId) throw expired();
       await applyEmail(tx, req, user, row.email, user.id);
       return user;
     });
+    if (previous === "review") {
+      void this.mail.notifyReviewers();
+      return { completed: false, awaitingReview: true };
+    }
     if (previous) await this.notifyPrevious(previous);
-    return previous !== null;
+    return { completed: previous !== null };
   }
 
   /** Count guesses outside the change transaction so a refusal cannot undo the limits. */
-  private async verify(auth: Actor, req: FastifyRequest, proof: Proof, action: string, targetId: string) {
+  async verify(auth: Actor, req: FastifyRequest, proof: Proof, action: string, targetId: string) {
     const db = this.client.db;
     const [user] = await db.select().from(users).where(eq(users.id, auth.user.id));
     if (!user || user.userStatus !== "active") throw inactive();
@@ -246,7 +285,7 @@ export class EmailChangeService {
   }
 
   /** No relay call while holding the account lock. A failed send retires only this issuance. */
-  private async deliver({ id, user, email, current, next }: Delivery) {
+  async deliver({ id, user, email, current, next }: Delivery) {
     const base = await this.mail.panelUrl().catch(() => null);
     const orgId = user.platformRole ? null : await this.mail.accountOrganization(user.id).catch(() => null);
     const locale = user.locale;
@@ -257,7 +296,11 @@ export class EmailChangeService {
       ? (!current || await confirm(user.email, current) === "queued") && (!next || await confirm(email, next) === "queued")
       : await this.mail.sendPanelMail({ kind: "email_approval", to: user.email, locale, link: `${base}/account` }, orgId) === "queued");
     if (!queued) {
-      await this.client.db.delete(emailChanges).where(eq(emailChanges.id, id));
+      await this.client.db.transaction(async (tx) => {
+        const [failed] = await tx.delete(emailChanges).where(eq(emailChanges.id, id)).returning({ requestId: emailChanges.requestId });
+        if (failed?.requestId) await tx.update(changeRequests).set({ status: "superseded", closedAt: new Date() })
+          .where(and(eq(changeRequests.id, failed.requestId), eq(changeRequests.status, "verifying")));
+      });
       throw unavailable();
     }
   }

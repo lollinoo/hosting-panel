@@ -20,6 +20,7 @@ vi.mock("@/lib/server-session", () => ({
   getSessionFromRequest: async () => ({ accessToken: "tok", csrfToken: "csrf" }),
 }));
 vi.mock("@/lib/server-api", () => ({
+  fetchPendingChangeCount: async () => 0,
   fetchServerMe: () => fetchServerMe(),
   fetchServerOrgSites: (...a: unknown[]) => fetchServerOrgSites(...a),
   fetchServerOrgSite: (...a: unknown[]) => fetchServerOrgSite(...a),

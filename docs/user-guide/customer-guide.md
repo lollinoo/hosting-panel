@@ -124,9 +124,15 @@ Complete both steps before the backup expires. The original template must remain
 Configure **Tenant**-scoped alert channels (Email, signed HTTPS Webhook, or Telegram) to get notified about your own applications' health, backups, and TLS certificates. Your channels never receive alerts about other **Tenant**s or platform-internal events.
 
 ### Account (`/account`)
-- Open **Personal details → Edit details** to change your name or choose Italian or English. Password and two-factor settings have separate controls.
-- Choose **Change email**. With two-factor authentication, enter a fresh code and confirm the new mailbox. Otherwise, enter your current password and confirm both mailboxes. If outgoing mail is unavailable or you cannot access your old mailbox, contact your server administrator.
-- Your current address works until you finish. Open each link and press **Confirm address** within 30 minutes. Review the pending request in **My account** to cancel it or resend the outstanding links. Only the latest links work. An address linked to another account, even a disabled one, is unavailable.
-- The change ends all sessions and invalidates outstanding password reset links. A notice goes to your previous address when possible. Sign in again with your new email and existing password and authenticator.
-- If you own an active organization, choose **Rename company** on its row. The new name appears for everyone in that organization. Access and web addresses stay the same.
-- If you are a `customer_owner`, invite and manage your **Tenant**'s collaborators.
+You can change your language, password and two-factor settings directly. A server administrator reviews changes to your full name, sign-in email and company name.
+
+1. Choose **Request change** beside **Personal details**, **Sign-in email** or an active company you own. Your name and email apply across all your companies. Renaming a company changes its displayed name for all members and leaves access and web addresses unchanged.
+2. Enter the new value and a reason of up to 500 characters. Choose **Review details** and compare the old and new values. Enter a fresh authenticator code if you use two-factor authentication, or your current password otherwise. Choose **Confirm and send**.
+3. For email changes, open the link sent to the new address. Without two-factor authentication, also open the link sent to the current address. Choose **Confirm this address** within 30 minutes for each link. **Review request → Resend confirmation** replaces outstanding links. Contact your administrator if you cannot receive the messages. An address used by another account, even a disabled one, is unavailable.
+4. Check **My requests and changes** for the outcome. You can cancel an open request. Only one request per personal field or company can be open at a time. Review lasts up to seven days, starting after mailbox verification for email. Until approval, keep using your current details.
+
+An approved email change ends all sessions and invalidates outstanding password reset links. Sign in again with your new email, existing password and usual authenticator. The panel sends a notice to both addresses when possible.
+
+Open **Details** to read the reason for a rejection. A direct correction or a change in permissions may mark a request **Superseded**. You can submit a new request after the previous one closes. The panel removes values and reasons after 90 days and keeps the outcome and dates. Account notices are automatic and direct you to the signed-in panel for details.
+
+If you are a `customer_owner`, you can also manage your **Tenant**'s collaborators.

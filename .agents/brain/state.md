@@ -1,3 +1,7 @@
+## FEAT-92 · Issue #673 · Customer identity changes
+
+Owner-approved scope for #674 covers account and organization corrections, customer review, verification, lifecycle, history and notifications in apps/api, apps/web, apps/docker-executor, packages/contracts, packages/database and packages/executor-contracts, related tests, DESIGN.md, OpenAPI and user guides. Preserve administrator account behavior, credential management, support and impersonation isolation. See issue #673 for the approval and retention rules.
+
 ## FEAT-91 · Issue #671 · Manual ACME DNS-01 for site domains
 
 Scope covers the ACME broker, TLS service and admin site TLS controller in apps/api, TLS contracts, pending order storage and migration in packages/database, the admin domain BFF, certificate controls and translations in apps/web, related tests, OpenAPI, TLS sections of the admin guide, troubleshooting and multi-node guide, and DESIGN.md. Keep provider automation separate and reuse the manual TLS activation safeguards.

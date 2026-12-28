@@ -1,3 +1,4 @@
+import type { AccountNoticeMailRequest } from "./ipc-schemas.js";
 import type { NotificationAudience, NotificationEvent } from "./notifications.js";
 import { notificationLine, renderNotification, type NotificationLocale } from "./notification-texts.js";
 import {
@@ -41,6 +42,9 @@ interface DefaultEmailCopy {
   readonly emailConfirmation: AccountEmailCopy;
   readonly emailApproval: AccountEmailCopy;
   readonly emailChanged: AccountEmailCopy;
+  readonly review: AccountEmailCopy;
+  readonly account: AccountEmailCopy;
+  readonly organization: AccountEmailCopy;
   readonly fallbackLinkPrefix: string;
   readonly notification: {
     readonly intro: string;
@@ -87,6 +91,24 @@ export const DEFAULT_EMAIL_COPY: Readonly<Record<BrandingLocale, DefaultEmailCop
       subject: "Indirizzo email di accesso modificato — {{panel_name}}",
       intro: "L'indirizzo email di accesso al tuo account su {{panel_name}} è cambiato. Per accedere, usa il nuovo indirizzo.",
       ctaLabel: "Accedi al pannello",
+      outro: "Se non riconosci questa modifica, contatta subito l'assistenza.",
+    },
+    review: {
+      subject: "Nuova richiesta di modifica — {{panel_name}}",
+      intro: "Un cliente ha richiesto una modifica dei dati. Accedi al pannello per esaminare la richiesta.",
+      ctaLabel: "Esamina le richieste",
+      outro: "",
+    },
+    account: {
+      subject: "Aggiornamento del tuo account — {{panel_name}}",
+      intro: "C'è un aggiornamento sui dati del tuo account o sulle tue richieste. Accedi al pannello per vedere i dettagli.",
+      ctaLabel: "Apri il mio account",
+      outro: "Se non riconosci questa attività, contatta subito l'assistenza.",
+    },
+    organization: {
+      subject: "Nome dell'organizzazione modificato — {{panel_name}}",
+      intro: "Il nome di un'organizzazione di cui sei titolare è cambiato. Accedi al pannello per controllarlo.",
+      ctaLabel: "Apri il mio account",
       outro: "Se non riconosci questa modifica, contatta subito l'assistenza.",
     },
     fallbackLinkPrefix: "Se il pulsante non funziona, copia e incolla questo link nel browser:",
@@ -141,6 +163,24 @@ export const DEFAULT_EMAIL_COPY: Readonly<Record<BrandingLocale, DefaultEmailCop
       ctaLabel: "Sign in",
       outro: "If you don’t recognize this change, contact support immediately.",
     },
+    review: {
+      subject: "New change request — {{panel_name}}",
+      intro: "A customer has requested a change to their details. Sign in to review the request.",
+      ctaLabel: "Review requests",
+      outro: "",
+    },
+    account: {
+      subject: "Account update — {{panel_name}}",
+      intro: "There’s an update to your account details or one of your requests. Sign in to see the details.",
+      ctaLabel: "Open my account",
+      outro: "If you don’t recognize this activity, contact support immediately.",
+    },
+    organization: {
+      subject: "Organization name changed — {{panel_name}}",
+      intro: "An organization you own has a new name. Sign in to check it.",
+      ctaLabel: "Open my account",
+      outro: "If you don’t recognize this change, contact support immediately.",
+    },
     fallbackLinkPrefix: "If the button does not work, copy and paste this link into your browser:",
     notification: {
       intro: "",
@@ -193,6 +233,7 @@ export function accountEmailPreviewLink(kind: AccountEmailKind, baseUrl = "https
 
 export type BrandedEmailPayload =
   | { readonly kind: AccountEmailKind; readonly locale: BrandingLocale; readonly link: string }
+  | Pick<AccountNoticeMailRequest, "kind" | "notice" | "locale" | "link">
   | {
       readonly kind: "notification";
       readonly locale: NotificationLocale;
@@ -378,7 +419,7 @@ export function renderBrandedEmail(branding: EmailBrandingRenderContext, payload
     textParts.push(headerTitle);
   }
 
-  if (payload.kind !== "notification" && payload.kind !== "test") {
+  if (payload.kind !== "notification" && payload.kind !== "test" && payload.kind !== "account_notice") {
     const key = BRANDING_TEMPLATE_KEYS[payload.kind];
     const tpl = branding.email.templates[key];
     const rawSubject = resolveLocalizedText(tpl.subject, locale) || copy[key].subject;
@@ -464,11 +505,11 @@ export function renderBrandedEmail(branding: EmailBrandingRenderContext, payload
     }
     bodyHtml = htmlChunks.join("");
   } else {
-    // test email
-    subject = applySubjectPrefix(fill(copy.test.subject), prefix);
-    const intro = fill(copy.test.intro);
-    const ctaLabel = fill(copy.test.ctaLabel);
-    const outro = fill(copy.test.outro);
+    const fixed = payload.kind === "account_notice" ? copy[payload.notice] : copy.test;
+    subject = applySubjectPrefix(fill(fixed.subject), prefix);
+    const intro = fill(fixed.intro);
+    const ctaLabel = fill(fixed.ctaLabel);
+    const outro = fill(fixed.outro);
     const htmlChunks = [paragraphHtml(intro)];
     textParts.push(intro);
     if (payload.link) {

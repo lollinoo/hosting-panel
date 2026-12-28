@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminUserDto, ImpersonationDto } from "@hosting-panel/contracts";
 import { ImpersonationDialog } from "@/components/admin/impersonation-dialog";
+import { DetailsForm } from "@/components/account/details-form";
 import { UsersTable } from "@/components/admin/users-table";
 import { ImpersonationBanner } from "@/components/customer/impersonation-banner";
 import { Button } from "@/components/ui/button";
@@ -79,6 +80,27 @@ describe("Enter as customer", () => {
     expect(actions[0]?.disabled).toBe(false);
     actions[0]!.onSelect!();
     expect(els(table.render()).find((e) => e.type === ImpersonationDialog)?.props.user).toEqual(user);
+    table.unmount();
+  });
+
+  it("edits all associated active companies separately and keeps suspended ones read-only", async () => {
+    send.mockImplementation(async () => Response.json({ data: null }));
+    const organizations = [
+      { ...org, active: true },
+      { organizationId: "org_2", organizationName: "Other", active: true },
+      { organizationId: "org_3", organizationName: "Suspended Co", active: false },
+    ];
+    const customer = { ...user, organizationId: org.organizationId, organizations, memberships: [] };
+    const table = mountWithHooks(UsersTable, { users: [customer], csrfToken: "admin", currentUserId: "me" }, en);
+    await vi.advanceTimersByTimeAsync(0);
+    menusOf(table.tree)[0]!.items.find((item) => item.label === en.account.details.edit)!.onSelect!();
+    const drawer = els(table.render());
+    const sections = drawer.map((e) => e.props.title);
+    expect(sections.indexOf(en.account.requests.organizations)).toBeGreaterThan(sections.indexOf(en.account.details.profile));
+    expect(sections.indexOf(en.account.requests.organizations)).toBeLessThan(sections.indexOf(en.account.details.change));
+    const forms = drawer.filter((e) => e.type === DetailsForm);
+    expect(forms.map((e) => e.props.orgId)).toEqual([undefined, "org_1", "org_2"]);
+    expect(textOf(table.tree)).toContain("Suspended Co");
     table.unmount();
   });
 

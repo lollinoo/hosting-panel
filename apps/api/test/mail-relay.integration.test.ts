@@ -3,14 +3,19 @@ import {
   appendStackRevisionTransactional,
   auditEvents,
   createDatabaseClient,
+  customerBranding,
   enqueueOperationTransactional,
   eq,
+  membershipRoles,
+  memberships,
   operations,
+  organizations,
   outboxEvents,
   serviceInstances,
   sql,
   stackRevisions,
   upsertMailRelaySettings,
+  users,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
@@ -167,6 +172,70 @@ describe("mail relay API", () => {
     for (const extra of extraApps.splice(0)) await extra.close();
     await app.close();
     await dbClient.close();
+  });
+
+  it("sends account notices only to active reviewers and active owners scoped to that customer", async () => {
+    await saveAndApply();
+    const db = dbClient.db;
+    await db.insert(users).values([
+      { id: "review", email: "review@x.it", name: "Reviewer", platformRole: "infrastructure_admin", locale: "en" },
+      { id: "former", email: "former@x.it", name: "Former", platformRole: "infrastructure_admin", userStatus: "disabled" },
+      { id: "owner", email: "owner@x.it", name: "Owner", locale: "en" },
+      { id: "scoped", email: "scoped@x.it", name: "Scoped" },
+      { id: "blocked", email: "blocked@x.it", name: "Blocked", userStatus: "disabled" },
+      { id: "inactive", email: "inactive@x.it", name: "Inactive" },
+    ]);
+    for (const id of ["owner", "scoped", "blocked", "inactive"]) {
+      await db.insert(memberships).values({ id, organizationId: orgId, userId: id, status: id === "inactive" ? "suspended" : "active" });
+      await db.insert(membershipRoles).values({
+        id, membershipId: id, roleId: "role_customer_owner", scopeType: id === "scoped" ? "resource" : "organization",
+      });
+    }
+    await db.insert(customerBranding).values({ organizationId: orgId, revision: 1, approved: { name: "Hotel" } });
+    await app.mailRelay.notifyReviewers();
+    await app.mailRelay.notifyOwners(orgId);
+    expect(sim.accountNotices).toHaveLength(4);
+    const recipients = sim.accountNotices.map((m) => [m.notice, m.to, m.locale, m.branding?.name, m.link]);
+    expect(recipients).toEqual(expect.arrayContaining([
+      ["review", "admin@x.it", "it", "Hosting Panel", "https://panel.test/admin/users?tab=requests"],
+      ["review", "review@x.it", "en", "Hosting Panel", "https://panel.test/admin/users?tab=requests"],
+      ["organization", "mario@hotel.it", "it", "Hotel", "https://panel.test/account"],
+      ["organization", "owner@x.it", "en", "Hotel", "https://panel.test/account"],
+    ]));
+  });
+
+  it("sends account notices to both mailboxes, skips reassigned mailboxes and tolerates delivery failures", async () => {
+    const db = dbClient.db;
+    const [member] = await db.select().from(memberships).where(eq(memberships.organizationId, orgId));
+    const id = member!.userId;
+    const old = "old@hotel.it";
+    await app.mailRelay.notifyAccount(id);
+    expect(sim.accountNotices).toHaveLength(0);
+    await saveAndApply();
+    await db.insert(customerBranding).values({ organizationId: orgId, revision: 1, approved: { name: "Hotel" } });
+    await db.update(users).set({ userStatus: "disabled" }).where(eq(users.id, id));
+    await app.mailRelay.notifyAccount(id, old);
+    expect(sim.accountNotices.map((m) => [m.notice, m.to, m.branding?.name])).toEqual([
+      ["emailChanged", "mario@hotel.it", "Hotel"], ["emailChanged", old, "Hotel"],
+    ]);
+    const deliver = sim.sendPanelMail.bind(sim);
+    vi.spyOn(sim, "sendPanelMail").mockImplementationOnce(async (req) => {
+      await db.insert(users).values({ id: "other", name: "Other", email: old.toUpperCase() });
+      return deliver(req);
+    });
+    await app.mailRelay.notifyAccount(id, old);
+    expect(sim.accountNotices.map((m) => m.to)).toEqual(["mario@hotel.it", old, "mario@hotel.it"]);
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, orgId));
+    await db.insert(organizations).values({ id: "two", platformInstallationId: org!.platformInstallationId, slug: "two", name: "Two" });
+    await db.insert(memberships).values({ id: "second", userId: id, organizationId: "two" });
+    await app.mailRelay.notifyAccount(id);
+    expect(sim.accountNotices.at(-1)).toMatchObject({ notice: "account", branding: { name: "Hosting Panel" } });
+    vi.spyOn(sim, "sendPanelMail").mockRejectedValueOnce(new Error("relay unavailable"));
+    await app.mailRelay.notifyAccount(id, "prior@hotel.it");
+    expect(sim.accountNotices.at(-1)?.to).toBe("prior@hotel.it");
+    await db.delete(memberships).where(eq(memberships.userId, id));
+    await app.mailRelay.notifyAccount(id, old);
+    expect(sim.accountNotices).toHaveLength(5);
   });
 
   it("admin saves settings and the relay is applied", async () => {

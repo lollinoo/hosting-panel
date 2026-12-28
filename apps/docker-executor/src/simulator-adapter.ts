@@ -40,6 +40,7 @@ import {
   PINNED_PANEL_CONTAINERS,
   type PanelContainer,
   PanelMailIpcRequestSchema,
+  type AccountNoticeMailRequest,
   type EmailChangeMailRequest,
   type NotificationMailRequest,
   type PanelMailRequest,
@@ -351,6 +352,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   /** Every password reset mail request in order. */
   public readonly panelMails: PasswordResetMailRequest[] = [];
   public readonly emailChangeMails: EmailChangeMailRequest[] = [];
+  public readonly accountNotices: AccountNoticeMailRequest[] = [];
   /** Every notification mail request in order. */
   public readonly notificationMails: NotificationMailRequest[] = [];
   private failingMailApplies = 0;
@@ -651,6 +653,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     if (!parsed.success) throw new ExecutorCodedError("Invalid panel mail", "VALIDATION_ERROR");
     if (parsed.data.kind === "notification") this.notificationMails.push(parsed.data);
     else if (parsed.data.kind === "password_reset") this.panelMails.push(parsed.data);
+    else if (parsed.data.kind === "account_notice") this.accountNotices.push(parsed.data);
     else this.emailChangeMails.push(parsed.data);
     return { outcome: this.mailRelay ? "queued" : "failed" };
   }

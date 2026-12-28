@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdminUserDto } from "@hosting-panel/contracts";
+import type { AdminUserDto, ChangeRequestDto } from "@hosting-panel/contracts";
+import { POST as submitRequest } from "@/app/api/account/change-requests/route";
+import { POST as cancelRequest } from "@/app/api/account/change-requests/[requestId]/cancel/route";
+import { POST as decide } from "@/app/api/admin/change-requests/[requestId]/decision/route";
+import { RequestForm, RequestDetails } from "@/components/account/change-request";
 import { PATCH as profile } from "@/app/api/account/profile/route";
 import { GET as pending, POST as change } from "@/app/api/account/email-change/route";
 import { POST as approve } from "@/app/api/account/email-change/approve/route";
@@ -41,7 +45,12 @@ const code = "012345";
 const id = "11b52ad8-b3b3-4969-8500-7e00fe6e9a1f";
 const token = "x".repeat(43);
 const request = { id, email, expiresAt: "2026-01-01T10:30:00.000Z", needsCurrent: true, needsNew: true, needsApproval: false };
-const params = Promise.resolve({ userId: user.id, orgId: "org_1" });
+const params = Promise.resolve({ userId: user.id, orgId: "org_1", requestId: id });
+const changeRequest: ChangeRequestDto = {
+  id, field: "email", status: "pending", previousValue: user.email, value: email, reason: "Changed address", rejectionReason: null,
+  organizationId: null, organizationName: null, userId: user.id, userName: user.name, createdAt: user.createdAt,
+  verifiedAt: user.createdAt, closedAt: null, expiresAt: request.expiresAt, reviewerId: null, reviewerName: null,
+};
 
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...args: unknown[]) => upstream(...args) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
@@ -73,6 +82,27 @@ async function req(method: string, body?: unknown, headers: Record<string, strin
 }
 
 describe("account BFF", () => {
+  it("checks requests, decisions and withdrawal before forwarding", async () => {
+    const body = { field: "organization", value: "New name", organizationId: "org_1", code, reason: "Correction" };
+    const invalid = { params: Promise.resolve({ requestId: "../other" }) };
+    expect((await submitRequest(await req("POST", { ...body, reason: " " }))).status).toBe(400);
+    expect((await submitRequest(await req("POST", { ...body, password: "pass" }))).status).toBe(400);
+    expect((await submitRequest(await req("POST", body, { "X-CSRF-Token": "stale" }))).status).toBe(403);
+    expect((await cancelRequest(await req("POST", { id }), { params })).status).toBe(400);
+    expect((await cancelRequest(await req("POST"), invalid)).status).toBe(400);
+    expect((await decide(await req("POST", { decision: "reject" }), { params })).status).toBe(400);
+    expect((await decide(await req("POST", { decision: "approve" }), invalid)).status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+    await submitRequest(await req("POST", body));
+    await cancelRequest(await req("POST"), { params });
+    await decide(await req("POST", { decision: "approve", code }), { params });
+    expect(upstream.mock.calls.map(([path, opts]) => [path, opts.body])).toEqual([
+      ["v1/me/change-requests", body],
+      [`v1/me/change-requests/${id}/cancel`, undefined],
+      [`v1/admin/change-requests/${id}/decision`, { decision: "approve", code }],
+    ]);
+  });
+
   it("saves name and locale on the account without replacing a newer session cookie", async () => {
     const body = { name: "  Anna Rossi ", locale: "it" };
     const res = await profile(await req("PATCH", body));
@@ -172,9 +202,109 @@ it("refreshes pending requests on focus and expiry, and removes both listeners o
 describe.each([en, italian])("account forms in $common.dateLocale", (m) => {
   const t = m.account.details;
 
+  const r = m.account.requests;
+
+  it.each(["name", "email", "organization"] as const)("reviews a %s change with a reason and one proof before sending", async (field) => {
+    const totpEnabled = field !== "name";
+    const organizationId = field === "organization" ? "org_1" : undefined;
+    const value = field === "email" ? email : "New name";
+    const onDone = vi.fn();
+    const form = mountWithHooks(RequestForm, { csrfToken, field, current: "Current", organizationId, totpEnabled, onDone }, m);
+    const fields = { code, password: "pass", value, reason: "Correction" };
+    await submit(form.tree, { ...fields, reason: " " });
+    expect(textOf(form.render())).toContain(r.invalidReason);
+    await submit(form.tree, fields);
+    expect(send).not.toHaveBeenCalled();
+    expect(textOf(form.render())).toContain(r.send);
+    await submit(form.tree, fields);
+    expect(send.mock.calls[0]![0]).toBe("/api/account/change-requests");
+    expect(JSON.parse(String(send.mock.calls[0]![1]?.body))).toEqual({
+      field, value, reason: fields.reason, organizationId, ...(totpEnabled ? { code } : { password: fields.password }),
+    });
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("resends only for a matching unverified mailbox and cancels using the request ID", async () => {
+    const form = mountWithHooks(RequestDetails, {
+      request: { ...changeRequest, status: "verifying" }, pending: { ...request, id: "mail-id" }, csrfToken, admin: false, onDone: vi.fn(),
+    }, m);
+    expect(textOf(form.tree)).not.toContain(r.approve);
+    await click(form.tree, t.resend);
+    expect(send).toHaveBeenCalledWith("/api/account/email-change/resend", expect.objectContaining({ body: JSON.stringify({ id: "mail-id" }) }));
+    await click(form.render(), t.cancel);
+    expect(send).toHaveBeenCalledWith(`/api/account/change-requests/${id}/cancel`, expect.objectContaining({ method: "POST", body: undefined }));
+  });
+
+  it("asks the reviewer for a fresh email approval code or a nonblank rejection reason", async () => {
+    const props = { request: changeRequest, csrfToken, admin: true, onDone: vi.fn() };
+    const approval = mountWithHooks(RequestDetails, props, m);
+    await click(approval.tree, r.approve);
+    expect(textOf(approval.render())).toContain(r.confirmApproval);
+    expect(textOf(approval.tree)).toContain(r.emailWarning);
+    expect(send).not.toHaveBeenCalled();
+    await submit(approval.tree, { code, reason: "ignored" });
+    const path = `/api/admin/change-requests/${id}/decision`;
+    expect(send).toHaveBeenCalledWith(path, expect.objectContaining({ body: JSON.stringify({ decision: "approve", code }) }));
+    const rejection = mountWithHooks(RequestDetails, props, m);
+    await click(rejection.tree, r.reject);
+    await submit(rejection.render(), { reason: " " });
+    expect(textOf(rejection.render())).toContain(r.invalidReason);
+    expect(send).toHaveBeenCalledTimes(1);
+    await submit(rejection.tree, { reason: " Mistake ", code });
+    expect(send).toHaveBeenCalledWith(path, expect.objectContaining({ body: JSON.stringify({ decision: "reject", reason: "Mistake" }) }));
+  });
+
+  it("refreshes a stale name approval without replaying the decision", async () => {
+    const onDone = vi.fn();
+    const form = mountWithHooks(RequestDetails, { request: { ...changeRequest, field: "name" }, csrfToken, admin: true, onDone }, m);
+    await click(form.tree, r.approve);
+    send.mockResolvedValueOnce(Response.json({ error: { code: "RESOURCE_LOCKED" } }, { status: 409 }));
+    refresh.mockClear();
+    await submit(form.render(), { code });
+    expect(send.mock.calls[0]![1]?.body).toBe(JSON.stringify({ decision: "approve" }));
+    expect(textOf(form.render())).toContain(r.stale);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("keeps closed requests read-only and shows rejection or expired detail", () => {
+    const closed = { ...changeRequest, status: "rejected" as const, closedAt: request.expiresAt, rejectionReason: "Invalid address" };
+    const form = mountWithHooks(RequestDetails, { request: closed, csrfToken, admin: false, onDone: vi.fn() }, m);
+    expect(textOf(form.tree)).toContain(closed.rejectionReason);
+    expect(textOf(form.tree)).not.toContain(t.cancel);
+    const removed = mountWithHooks(RequestDetails, {
+      request: { ...closed, value: null, previousValue: null, reason: null, rejectionReason: null }, csrfToken, admin: true, onDone: vi.fn(),
+    }, m);
+    expect(textOf(removed.tree)).toContain(r.removed);
+    expect(textOf(removed.tree)).not.toContain(r.approve);
+  });
+
+  it("reports mailbox verification separately from approval", async () => {
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { hash: "#" + token, pathname: "/confirm-email" }, history: { replaceState: vi.fn() } }));
+    const form = mountWithHooks(ConfirmEmailForm, {}, m);
+    send.mockResolvedValueOnce(Response.json({ data: { completed: false, awaitingReview: true } }));
+    await click(form.render(), t.confirm);
+    expect(textOf(form.render())).toContain(r.awaitingReview);
+    expect(textOf(form.tree)).not.toContain(t.completed);
+  });
+
+  it("requires a fresh confirmation for a revised organization name", async () => {
+    const form = mountWithHooks(DetailsForm, { orgId: "org_1", name: "First", isAdmin: true, csrfToken }, m);
+    await submit(form.tree, { name: "Second" });
+    expect(textOf(form.render())).toContain(r.company);
+    await submit(form.tree, { name: "Third" });
+    expect(send).not.toHaveBeenCalled();
+    await submit(form.render(), { name: "Third" });
+    expect(send).toHaveBeenCalledWith("/api/admin/organizations/org_1/name", expect.objectContaining({ body: JSON.stringify({ name: "Third" }) }));
+  });
+
   it("keeps profile changes independent of the address and credentials", async () => {
     const form = mountWithHooks(DetailsForm, { user, name: user.name, csrfToken, isAdmin: false }, m);
     expect(els(form.tree).find((el) => el.props.name === "locale")?.props.defaultValue).toBe("it");
+    await submit(form.tree, { name: " Alice New ", locale: "en", email, code });
+    expect(send).not.toHaveBeenCalled();
+    expect(textOf(form.render())).toContain(m.account.requests.confirmChange);
     await submit(form.tree, { name: " Alice New ", locale: "en", email, code });
     expect(send).toHaveBeenCalledWith("/api/admin/users/usr_2/profile", expect.objectContaining({
       method: "PATCH", body: JSON.stringify({ name: "Alice New", locale: "en" }),
@@ -236,7 +366,7 @@ describe.each([en, italian])("account forms in $common.dateLocale", (m) => {
   });
 
   it("reports an expired mailbox link without reusing it", async () => {
-    vi.stubGlobal("window", { location: { hash: "#" + token, pathname: "/confirm-email" }, history: { replaceState: vi.fn() } });
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { hash: "#" + token, pathname: "/confirm-email" }, history: { replaceState: vi.fn() } }));
     const form = mountWithHooks(ConfirmEmailForm, {}, m);
     send.mockResolvedValueOnce(Response.json({ error: { code: "VALIDATION_ERROR", details: [{ reason: "email_expired" }] } }, { status: 400 }));
     await click(form.render(), t.confirm);
@@ -246,7 +376,8 @@ describe.each([en, italian])("account forms in $common.dateLocale", (m) => {
 
   it.each([true, false])("removes the fragment, waits for a click, and distinguishes completion %s", async (completed) => {
     const replaceState = vi.fn();
-    vi.stubGlobal("window", { location: { hash: "#" + token, pathname: "/confirm-email" }, history: { replaceState } });
+    const reload = vi.fn();
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { hash: "#" + token, pathname: "/confirm-email", reload }, history: { replaceState } }));
     const form = mountWithHooks(ConfirmEmailForm, {}, m);
     expect(replaceState).toHaveBeenCalledWith(null, "", "/confirm-email");
     expect(send).not.toHaveBeenCalled();
@@ -255,5 +386,7 @@ describe.each([en, italian])("account forms in $common.dateLocale", (m) => {
     await click(form.tree, t.confirm);
     expect(send).toHaveBeenCalledWith("/api/session/email-change/confirm", expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }));
     expect(textOf(form.render())).toContain(completed ? t.completed : t.partial);
+    window.dispatchEvent(new Event("hashchange"));
+    expect(reload).toHaveBeenCalledOnce();
   });
 });

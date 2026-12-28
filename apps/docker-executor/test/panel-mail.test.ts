@@ -237,6 +237,26 @@ describe("notification mail", () => {
 });
 
 describe("branded panel mail delivery", () => {
+  it.each([
+    ["review", "Nuova richiesta", "New change request"],
+    ["account", "Aggiornamento", "Account update"],
+    ["organization", "Nome dell'organizzazione", "Organization name changed"],
+    ["emailChanged", "Indirizzo email", "Your sign-in email"],
+  ] as const)("uses fixed, branded %s notices in both languages", (notice, itSubject, enSubject) => {
+    const { accent, email, links, footerText } = cloneDefaultAdminBranding();
+    const branding = { name: "Studio Rossi", accent, email, links, footerText };
+    const link = "https://panel.example.test" + (notice === "review" ? "/admin/users?tab=requests" : "/account");
+    for (const locale of ["it", "en"] as const) {
+      email.templates.emailChanged.subject[locale] = "Custom text";
+      const mail = composePanelMail({ ...req(locale), kind: "account_notice", notice, link, branding });
+      expect(mail.subject).toContain(locale === "it" ? itSubject : enSubject);
+      expect(mail.subject).toContain(branding.name);
+      expect(mail.html).toContain(link);
+      expect(mail.text).toContain(link);
+      expect(JSON.stringify(mail)).not.toContain("customer@example.test");
+    }
+  });
+
   it("uses the matching console for notification previews", () => {
     const panelUrl = "https://panel.example.test";
     const preview = { ...req("en"), kind: "notification" as const, panelUrl, branding: cloneDefaultAdminBranding() };

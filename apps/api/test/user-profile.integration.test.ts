@@ -36,18 +36,34 @@ describe("profile and organization updates", () => {
   });
   afterAll(async () => { await app.close(); });
 
-  it("edits a collaborator's own name and language without changing credentials or the session", async () => {
-    const before = await account("usr_marco");
-    expect((await call(collaborator, own, { name: "  José  ", locale: "en" })).status).toBe(204);
-    expect((await call(collaborator, own, { name: "José" })).status).toBe(204);
+  it("lets administrators edit their own name and language without changing credentials or the session", async () => {
+    const before = await account("usr_infra");
+    expect((await call(admin, own, { name: "  José  ", locale: "en" })).status).toBe(204);
+    expect((await call(admin, own, { name: "José" })).status).toBe(204);
     expect(await account(before.id)).toEqual({ ...before, name: "José", locale: "en", updatedAt: expect.any(Date) });
-    const me = (await (await call(collaborator, "/v1/me")).json() as { data: MeDto }).data;
+    const me = (await (await call(admin, "/v1/me")).json() as { data: MeDto }).data;
     expect(me.user).toMatchObject({ id: before.id, email: before.email, name: "José", locale: "en" });
     const rows = await audits("account.profile.update");
     expect(rows.filter((r) => r.targetId === before.id)).toEqual([expect.objectContaining({
       actorId: before.id, details: { outcome: "succeeded", requestId: expect.any(String), changedFields: ["name", "locale"] },
     })]);
     expect((await call(admin, own, { name: "A".repeat(200) })).status).toBe(204);
+  });
+
+  it("preserves self-editing for a standalone hosting operator without granting review access", async () => {
+    const operator = await token("usr_hosting");
+    expect((await call(operator, own, { name: "Hosting operator" })).status).toBe(204);
+    expect((await call(operator, "/v1/admin/change-requests")).status).toBe(403);
+    expect((await call(operator, profile("usr_elena"), edit)).status).toBe(403);
+  });
+
+  it("keeps customer language independent of the name approval process", async () => {
+    const before = await account("usr_marco");
+    expect((await call(collaborator, own, edit)).status).toBe(403);
+    expect((await call(owner, own, edit)).status).toBe(403);
+    expect(await account(before.id)).toEqual(before);
+    expect((await call(collaborator, "/v1/me/locale", { locale: "en" })).status).toBe(204);
+    expect(await account(before.id)).toMatchObject({ name: before.name, locale: "en" });
   });
 
   it("lets administrators edit other disabled customers and administrators, keeping access unchanged", async () => {
@@ -68,37 +84,43 @@ describe("profile and organization updates", () => {
     }
     const list = (await (await call(admin, "/v1/admin/users")).json() as { data: AdminUserDto[] }).data;
     expect(list.find((u) => u.id === "usr_disabled")).toMatchObject({ ...edit, status: "disabled", organizationId: "org_acme" });
+    expect(list.find((u) => u.id === "usr_elena")?.organizations).toEqual(expect.arrayContaining([
+      { organizationId: "org_acme", organizationName: "Acme S.r.l.", active: true },
+      { organizationId: "org_beta", organizationName: "Beta Digital S.r.l.", active: true },
+    ]));
+    expect(list.find((u) => u.id === "usr_giulia")?.organizations).toEqual([
+      { organizationId: "org_gamma", organizationName: "Gamma Archivio S.r.l.", active: false },
+    ]);
   });
 
   it("keeps roles, email and status out of profiles and refuses former customers even if re-enabled", async () => {
     expect((await call(admin, profile("usr_infra"), edit)).status).toBe(403);
     expect((await call(owner, profile("usr_infra"), edit)).status).toBe(403);
     expect((await call(admin, profile("usr_missing"), edit)).status).toBe(404);
-    for (const fields of [{ name: "X".repeat(121) }, { role: "server_admin" }, { email: "other@example.test" }, { status: "active" }]) {
-      expect((await call(owner, own, { ...edit, ...fields })).status).toBe(400);
+    expect((await call(admin, own, { name: "X".repeat(201) })).status).toBe(400);
+    expect((await call(admin, profile("usr_elena"), { ...edit, name: "X".repeat(121) })).status).toBe(400);
+    for (const fields of [{ role: "server_admin" }, { email: "other@example.test" }, { status: "active" }]) {
+      expect((await call(admin, own, { ...edit, ...fields })).status).toBe(400);
       expect((await call(admin, profile("usr_elena"), { ...edit, ...fields })).status).toBe(400);
     }
     await app.dbClient.db.insert(users).values({ id: "usr_former", email: "former@example.test", name: "Former" });
     expect((await call(admin, profile("usr_former"), edit)).status).toBe(404);
-    expect((await call(await token("usr_former"), own, edit)).status).toBe(404);
+    expect((await call(await token("usr_former"), own, edit)).status).toBe(403);
   });
 
-  it("keeps the slug on both rename routes and reflects the name in memberships", async () => {
+  it("blocks direct owner edits, keeps the slug and reflects administrator changes in memberships", async () => {
     const before = await acme();
-    expect((await call(owner, customer, { name: "  Nuovo nome  " })).status).toBe(204);
-    expect(await acme()).toEqual({ ...before, name: "Nuovo nome", updatedAt: expect.any(Date) });
-    expect((await call(admin, organization(before.id), { name: "Azienda" })).status).toBe(204);
+    expect((await call(owner, customer, { name: "Nuovo nome" })).status).toBe(403);
+    expect(await acme()).toEqual(before);
+    expect((await call(admin, organization(before.id), { name: "  Azienda  " })).status).toBe(204);
     expect(await acme()).toEqual({ ...before, name: "Azienda", updatedAt: expect.any(Date) });
     const me = (await (await call(owner, "/v1/me")).json() as { data: MeDto }).data;
     expect(me.memberships.find((m) => m.organizationId === before.id)?.organizationName).toBe("Azienda");
     const rows = await audits("organization.rename");
-    expect(rows).toHaveLength(2);
-    for (const actorId of ["usr_elena", "usr_infra"]) {
-      expect(rows).toContainEqual(expect.objectContaining({
-        actorId, organizationId: before.id, targetId: before.id,
-        details: { outcome: "succeeded", requestId: expect.any(String), changedFields: ["name"] },
-      }));
-    }
+    expect(rows).toEqual([expect.objectContaining({
+      actorId: "usr_infra", organizationId: before.id, targetId: before.id,
+      details: { outcome: "succeeded", requestId: expect.any(String), changedFields: ["name"] },
+    })]);
   });
 
   it("reports ownership only at organization scope, independently of other roles", async () => {
@@ -129,7 +151,7 @@ describe("profile and organization updates", () => {
     expect((await call(owner, organization("org_acme"), body)).status).toBe(403);
     expect((await call(admin, organization("org_gamma"), body)).status).toBe(403);
     expect((await call(await token("usr_giulia"), "/v1/organizations/org_gamma/name", body)).status).toBe(403);
-    expect((await call(owner, customer, { ...body, slug: "other" })).status).toBe(400);
+    expect((await call(admin, organization("org_acme"), { ...body, slug: "other" })).status).toBe(400);
     await app.dbClient.db.insert(organizations).values([
       { id: "org_removed", slug: "removed", name: "Former", platformInstallationId: "inst_local_01", deletedAt: new Date() },
       { id: PLATFORM_OPS_ORG_ID, slug: "ops", name: "Ops", platformInstallationId: "inst_local_01" },
@@ -144,7 +166,7 @@ describe("profile and organization updates", () => {
     const person = await account("usr_elena");
     const audit = vi.spyOn(app.nestApp.get(AuthzContextService), "recordAudit").mockRejectedValue(new Error("audit refused"));
     try {
-      expect((await call(owner, own, edit)).status).toBe(500);
+      expect((await call(admin, own, edit)).status).toBe(500);
       expect((await call(admin, profile(person.id), edit)).status).toBe(500);
       expect((await call(admin, organization(before.id), { name: "Unsaved" })).status).toBe(500);
       expect(await account(person.id)).toEqual(person);

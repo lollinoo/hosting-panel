@@ -8,6 +8,7 @@ import {
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService } from "../auth/authz-context.service.js";
+import { requireSelfEditor } from "./user-profile.js";
 import { EmailChangeService } from "../auth/email-change.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
 
@@ -27,7 +28,7 @@ export class EmailChangeController {
   @Post("me/email-change")
   @HttpCode(204)
   async request(@Req() req: FastifyRequest, @Body() raw: unknown) {
-    const auth = await this.authz.authenticateRequest(req);
+    const auth = await requireSelfEditor(this.authz, req);
     await this.changes.request(auth, req, EmailChangeInputSchema.parse(raw));
   }
 
@@ -64,6 +65,6 @@ export class EmailChangeController {
   @HttpCode(200)
   async confirm(@Req() req: FastifyRequest, @Body() raw: unknown) {
     const { token } = EmailChangeConfirmSchema.parse(raw);
-    return { data: { completed: await this.changes.confirm(req, token) } };
+    return { data: await this.changes.confirm(req, token) };
   }
 }

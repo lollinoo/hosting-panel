@@ -85,6 +85,7 @@ import { AppStackObserverService } from "./app-stacks/app-stack-observer.service
 import { APP_STACK_TASK_SCHEDULE_INTERVAL_MS, AppStackTaskSchedulerService } from "./app-stacks/app-stack-task-scheduler.service.js";
 import { AuthzContextService } from "./auth/authz-context.service.js";
 import { ImpersonationService } from "./auth/impersonation.service.js";
+import { ChangeRequestsService } from "./auth/change-requests.service.js";
 import { OidcService } from "./auth/oidc.service.js";
 import { deferMalformedBody } from "./common/deferred-body-error.js";
 import { setRawJsonBody } from "./common/raw-body.js";
@@ -968,6 +969,7 @@ export async function createControlPlaneApp(
   const fencingLeaseReconciler = nestApp.get(FencingLeaseReconcilerService);
   const quorumObserverLoop = nestApp.get(QuorumObserverLoopService);
   const impersonation = nestApp.get(ImpersonationService);
+  const changeRequests = nestApp.get(ChangeRequestsService);
   const terminal = nestApp.get(AdminTerminalService);
   const tlsPublish = nestApp.get(TlsPublishService);
   const acmeBroker = nestApp.get(AcmeBrokerService);
@@ -1084,6 +1086,7 @@ export async function createControlPlaneApp(
   if (shouldListen && runtimeBackend === "linux-systemd") acmeBroker.startRenewalLoop();
   notifications.startBackgroundLoop(notificationsIntervalMs);
   impersonation.startBackgroundLoop();
+  changeRequests.startBackgroundLoop();
   terminal.startBackgroundLoop(options?.terminalSweepIntervalMs !== undefined ? options.terminalSweepIntervalMs : TERMINAL_SWEEP_INTERVAL_MS);
 
   let isClosed = false;
@@ -1137,6 +1140,7 @@ export async function createControlPlaneApp(
       await edgeRouteReconciler.stop();
       await edgeDnsReconciler.stop();
       await impersonation.stop();
+      await changeRequests.stop();
       await acmeBroker.stop();
       await controlPlaneLeader.releaseAll();
       await terminal.stop();

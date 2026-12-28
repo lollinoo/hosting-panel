@@ -3,6 +3,7 @@ export * from "./errors.js";
 export * from "./operations.js";
 export * from "./resources.js";
 export * from "./email-change.js";
+export * from "./change-requests.js";
 export * from "./ipc-auth.js";
 export * from "./ipc-schemas.js";
 export * from "./site-runtime.js";
