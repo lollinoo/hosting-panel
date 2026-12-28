@@ -25,7 +25,6 @@ import {
 import { assertPasswordPolicy, generateTemporaryPassword, hashPassword } from "../auth/password.js";
 import { buildOtpauthUri, generateTotpSecret } from "../auth/totp.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
-import { resolveSecretsMasterKey } from "../create-app.js";
 
 const normEmail = (email: string): string => email.trim().toLowerCase();
 
@@ -384,7 +383,8 @@ export async function runCli(argv: readonly string[], dbClient = databaseClientF
     // Idempotent: `accounts setup` is the first thing run on a new server, before the API ever migrated.
     await dbClient.migrate();
     const db = dbClient.db;
-    const key = () => resolveSecretsMasterKey("linux-systemd");
+    // Account helpers are also imported while the API registers its services.
+    const key = async () => (await import("../create-app.js")).resolveSecretsMasterKey("linux-systemd");
     if (command === "setup") {
       // --ipv4 is typed by the administrator; --ipv4-default is what the installer kept or detected.
       const ipv4Default = argv.includes("--ipv4-default");
