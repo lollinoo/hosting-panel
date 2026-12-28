@@ -38,6 +38,8 @@ import ChangePasswordPage from "@/app/account/change-password/page";
 import HomePage from "@/app/page";
 import AdminLayout from "@/app/admin/layout";
 import { getCustomerContext } from "@/app/(customer)/sites/data";
+import { PasswordForm } from "@/components/account/password-form";
+import { callHooks, els } from "./hook-runtime";
 
 const session = (mustChangePassword: boolean, over: Partial<SessionData["user"]> = {}): SessionData => ({
   accessToken: "flagged-token",
@@ -247,6 +249,29 @@ describe("the way out of the forced screen", () => {
     expect(after?.user.mustChangePassword).toBe(false);
     expect(after?.accessToken).toBe("flagged-token");
     expect(after?.csrfToken).toBe("csrf-1");
+  });
+
+  it.each([en, itMsgs])("explains temporary password reuse and keeps the session restricted ($common.dateLocale)", async (m) => {
+    const temporary = "temporary-password";
+    fetchUpstream.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      error: createErrorEnvelope({
+        code: "VALIDATION_ERROR", message: "Invalid password", requestId: "r",
+        details: [{ field: "newPassword", reason: "temporary_password_reused", message: "Choose another password" }],
+      }),
+    });
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+      const res = await changePassword(await request("POST", path, session(true), JSON.parse(String(init.body))));
+      expect(res.headers.get("set-cookie")).toBeNull();
+      return res;
+    });
+    const onDone = vi.fn();
+    const { tree, sets } = callHooks(PasswordForm, { csrfToken: "t", onDone }, m, { 0: temporary, 1: temporary, 2: temporary });
+    const form = els(tree).find((el) => el.type === "form")!;
+    await (form.props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {} });
+    expect(sets).toContain(m.account.temporaryPasswordReused);
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it("a wrong current password keeps the flag: the error passes through and the cookie is untouched", async () => {

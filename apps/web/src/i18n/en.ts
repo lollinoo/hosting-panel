@@ -300,6 +300,7 @@ export const en: Messages = {
     confirmPassword: "Confirm new password",
     passwordRule: "At least 12 characters.",
     passwordMismatch: "The two passwords do not match.",
+    temporaryPasswordReused: "Choose a password different from your temporary password.",
     currentPasswordWrong: "Your current password is incorrect.",
     passwordTitle: "Password",
     passwordSaved: "Password saved.",

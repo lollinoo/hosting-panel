@@ -57,8 +57,14 @@ export class AccountController {
   public async changePassword(@Req() req: FastifyRequest, @Body() raw: unknown): Promise<void> {
     const { auth, user } = await this.load(req, { allowPasswordChangePending: true });
     const body = PasswordBody.parse(raw ?? {});
-    // Before any try is counted: a right current password with a new one that is too short is not a wrong try.
+    // Policy errors do not count as failed password attempts.
     assertPasswordPolicy(body.newPassword);
+    if (user.mustChangePassword && body.newPassword === body.currentPassword) {
+      const message = "Choose a password different from your temporary password.";
+      throw new ControlPlaneError("VALIDATION_ERROR", message, {
+        details: [{ field: "newPassword", reason: "temporary_password_reused", message }],
+      });
+    }
     // In the account's line with its sign-ins and other checks (LR-M1).
     await oneCheckPerAccount(user.email, async () => {
       // A full gate refuses here, before the try is counted (as at sign-in).

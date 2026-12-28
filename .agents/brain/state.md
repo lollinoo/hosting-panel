@@ -1,3 +1,7 @@
+## BUG-336 · Issue #675 · Temporary password reuse
+
+Scope covers the required password change in the account API, first-login form and translations, related tests, contracts, OpenAPI and DESIGN.md. Keep the session restricted until a different password is accepted.
+
 ## FEAT-92 · Issue #673 · Customer identity changes
 
 Owner-approved scope for #674 covers account and organization corrections, customer review, verification, lifecycle, history and notifications in apps/api, apps/web, apps/docker-executor, packages/contracts, packages/database and packages/executor-contracts, related tests, DESIGN.md, OpenAPI and user guides. Preserve administrator account behavior, credential management, support and impersonation isolation. See issue #673 for the approval and retention rules.

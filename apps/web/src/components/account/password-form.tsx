@@ -51,7 +51,9 @@ export function PasswordForm({
         return;
       }
       const data = await res.json().catch(() => null);
-      const code: string = refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason);
+      const reason = data?.error?.details?.[0]?.reason;
+      if (reason === "temporary_password_reused") return setError(m.account.temporaryPasswordReused);
+      const code = refusalCode(data?.error?.code, reason);
       setError(
         code === "INVALID_CREDENTIALS"
           ? m.account.currentPasswordWrong
