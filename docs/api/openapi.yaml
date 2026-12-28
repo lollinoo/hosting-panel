@@ -445,6 +445,10 @@ paths:
       tags: [Account]
       operationId: changeMyPassword
       summary: Change own password (min 12 chars); revokes the other sessions
+      description: >-
+        When `mustChangePassword` is true, `newPassword` must differ from `currentPassword`.
+        Matching values return `VALIDATION_ERROR` (400) with reason `temporary_password_reused`
+        on `newPassword` before any attempt is counted. The session remains restricted until a successful change.
       requestBody:
         required: true
         content:

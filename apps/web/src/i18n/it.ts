@@ -299,6 +299,7 @@ export const it = {
     confirmPassword: "Conferma nuova password",
     passwordRule: "Almeno 12 caratteri.",
     passwordMismatch: "Le due password non coincidono.",
+    temporaryPasswordReused: "Scegli una password diversa da quella provvisoria.",
     currentPasswordWrong: "La password attuale non è corretta.",
     passwordTitle: "Password",
     passwordSaved: "Password salvata.",

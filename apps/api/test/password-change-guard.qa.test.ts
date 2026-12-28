@@ -168,10 +168,18 @@ describe("password change guard (#8)", () => {
     return out;
   }
 
-  it("the same token works on guarded routes right after the change, and a failed change keeps the flag", async () => {
+  it("rejects temporary password reuse and unlocks the same session only after a successful change", async () => {
     const u = await seed({ totp: "pending" });
     const token = (await login(u.email, PW)).accessToken;
     expectRefused(await call(token, "PATCH", "/v1/me/locale", { locale: "en" }), "before");
+
+    const reuse = await call(token, "POST", "/v1/me/password", { currentPassword: PW, newPassword: PW });
+    expect(reuse.status).toBe(400);
+    expect(reuse.body.error).toMatchObject({
+      code: "VALIDATION_ERROR",
+      details: [{ field: "newPassword", reason: "temporary_password_reused" }],
+    });
+    expect((await userRow(u.id)).failedLoginCount).toBe(0);
 
     // A wrong current password and a too-short new password both leave the session flagged.
     expect((await call(token, "POST", "/v1/me/password", { currentPassword: "nope nope nope", newPassword: NEW_PW })).status).toBe(401);
@@ -298,6 +306,7 @@ describe("password change guard (#8)", () => {
     expect((await call(old, "GET", "/v1/me")).status).toBe(401);
 
     const token = (await login(u.email, temporary)).accessToken;
+    expect((await call(token, "POST", "/v1/me/password", { currentPassword: temporary, newPassword: temporary })).status).toBe(400);
     expect((await call(token, "GET", "/v1/me")).body.data.user.mustChangePassword).toBe(true);
     for (const [method, path, body] of [
       ["GET", "/v1/me/organizations", undefined],
