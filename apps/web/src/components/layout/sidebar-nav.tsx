@@ -85,7 +85,9 @@ export function pathOfNavRow(pathname: string): string {
  * The administrator's navigation: Health first, then the groups. It is only the `nav`: the `aside` that holds it, with its
  * width, edge and ground, belongs to the layout.
  */
-export function SidebarNav({ applicationTemplatesAvailable = false }: { applicationTemplatesAvailable?: boolean }) {
+export function SidebarNav({ applicationTemplatesAvailable = false, pendingChanges }: {
+  applicationTemplatesAvailable?: boolean; pendingChanges?: number;
+}) {
   // An application's own pages (`/admin/apps/<id>`) are listed under Applications, as their breadcrumb names them.
   const pathname = pathOfNavRow(usePathname());
   const t = useMessages().admin.nav;
@@ -96,7 +98,7 @@ export function SidebarNav({ applicationTemplatesAvailable = false }: { applicat
     <ul className="space-y-0.5">
       {group.items.map(({ key, href, icon }) => (
         <li key={href}>
-          <NavRow href={href} icon={icon} label={t[key]} current={isCurrentPath(pathname, href)} />
+          <NavRow href={href} icon={icon} label={key === "users" && pendingChanges ? `${t.users} (${pendingChanges})` : t[key]} current={isCurrentPath(pathname, href)} />
         </li>
       ))}
     </ul>

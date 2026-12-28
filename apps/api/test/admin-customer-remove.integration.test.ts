@@ -785,6 +785,10 @@ describe("an administrator removes a customer (issue #14)", () => {
   });
 
   it("takes over the account of a former collaborator as well, and leaves the other people of the removed customer disabled (#403)", async () => {
+    const mine = "/v1/me/change-requests";
+    const proposal = { field: "name", value: "Former name", reason: "Private details", password: PW };
+    expect((await call("POST", mine, soloToken, proposal)).status).toBe(204);
+    const [{ id }] = (await call("GET", mine, soloToken)).body.data;
     expect((await remove(orgId, adminToken)).status).toBe(200);
 
     const res = await createCustomer("solo@hotel.it", "Solo Rossi");
@@ -795,6 +799,14 @@ describe("an administrator removes a customer (issue #14)", () => {
     expect((await userRow(ownerId)).userStatus).toBe("disabled");
     expect((await userRow(bothId)).userStatus).toBe("active");
     expect(await dbClient.db.select().from(memberships).where(eq(memberships.userId, ownerId))).toHaveLength(0);
+    await skipPasswordChange(dbClient.db, "solo@hotel.it");
+    const replacement = await login("solo@hotel.it", res.body.data.temporaryPassword);
+    expect((await call("GET", mine, replacement)).body.data).toEqual([]);
+    expect((await call("POST", `${mine}/${id}/cancel`, replacement, {})).status).toBe(404);
+    const history = (await call("GET", "/v1/admin/change-requests", adminToken)).body.data;
+    expect(history).toContainEqual(expect.objectContaining({ id, status: "superseded" }));
+    expect((await call("POST", `/v1/admin/change-requests/${id}/decision`, adminToken, { decision: "approve" })).status).toBe(409);
+    expect((await userRow(soloId)).name).toBe("Solo Rossi");
   });
 
   it("still refuses an address that is not a removed customer's person, with the same answer and no change (#403)", async () => {

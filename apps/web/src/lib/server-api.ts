@@ -319,6 +319,11 @@ export async function fetchServerHostTelemetry(hostId: string): Promise<HostTele
   return orNull(await serverGet<HostTelemetryOverviewDto>(`v1/hosts/${hostId}/telemetry`));
 }
 
+export const fetchPendingChangeCount = cache(async () => {
+  const count = orNull(await serverGet<{ count: number }>("v1/admin/change-requests/count"));
+  return count?.count;
+});
+
 /** null = the read failed: an empty list is a list that was read and has no user. */
 export async function fetchServerAdminUsers(): Promise<AdminUserDto[] | null> {
   return orNull(await serverGet<AdminUserDto[]>("v1/admin/users"));

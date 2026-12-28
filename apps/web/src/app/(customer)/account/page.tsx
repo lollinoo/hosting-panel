@@ -1,5 +1,5 @@
 import { CloudConnections } from "@/components/cloud-connections";
-import { PLATFORM_OPS_ORG_ID, type PendingEmailChangeDto } from "@hosting-panel/contracts";
+import { COMPANY_NAME_FIELD, PLATFORM_OPS_ORG_ID, type ChangeRequestDto, type PendingEmailChangeDto } from "@hosting-panel/contracts";
 import { redirect } from "next/navigation";
 import { AccountCatalog } from "@/components/account/account-catalog";
 import { AccountLanguagePanel } from "@/components/account/language-panel";
@@ -27,9 +27,10 @@ export default async function AccountPage() {
   if (session.impersonation) redirect("/admin/users");
   if (session.user.mustChangePassword) redirect("/account/change-password");
 
-  const [me, change, m] = await Promise.all([
+  const [me, change, requests, m] = await Promise.all([
     fetchServerMe(),
     serverGet<PendingEmailChangeDto | null>("v1/me/email-change"),
+    session.user.isServerAdmin ? null : serverGet<ChangeRequestDto[]>("v1/me/change-requests"),
     getRequestLocale().then(getMessages),
   ]);
 
@@ -58,10 +59,14 @@ export default async function AccountPage() {
         userEmail={me?.user.email ?? session.user.email}
         userName={me?.user.name ?? session.user.name}
         pending={change.ok ? change.data : undefined}
+        requests={requests?.ok ? requests.data.filter((request) =>
+          request.field !== COMPANY_NAME_FIELD || request.organizationId === session.activeOrgId,
+        ) : undefined}
         companies={me?.memberships.filter((member) =>
           (session.user.isServerAdmin || member.organizationId === session.activeOrgId) && member.role === "customer_owner" && member.organizationStatus === "active" && member.organizationId !== PLATFORM_OPS_ORG_ID,
         ) ?? []}
         isServerAdmin={session.user.isServerAdmin}
+        standaloneOperator={me?.globalRoles?.includes("hosting_admin") && !me.memberships.length}
         totpEnabled={me?.user.totpEnabled ?? false}
         meLoaded={me !== null}
         passwordPanel={passwordPanel}

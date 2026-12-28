@@ -62,6 +62,7 @@ export function CustomerSiteLimits({
   const [resources, setResources] = useState<SiteLimitCustomer | null>(null);
   const [removing, setRemoving] = useState<SiteLimitCustomer | null>(null);
   const [renaming, setRenaming] = useState<SiteLimitCustomer | null>(null);
+  const renameTarget = customers.find((c) => c.organizationId === renaming?.organizationId);
   if (customers.length === 0) return null;
 
   const parsed = editing ? parseSiteLimit(value, unlimited) : null;
@@ -163,8 +164,8 @@ export function CustomerSiteLimits({
       </Table>
       {applications && appLimit && <CustomerAppLimitDialog customer={appLimit} csrfToken={csrfToken} keys={keys} open onClose={() => setAppLimit(null)} />}
       {applications && resources && <CustomerResourceLimitsDialog customer={resources} csrfToken={csrfToken} keys={keys} open onClose={() => setResources(null)} />}
-      {renaming && (
-        <RenameDrawer orgId={renaming.organizationId} name={renaming.name} isAdmin csrfToken={csrfToken} onClose={() => setRenaming(null)} />
+      {renameTarget && (
+        <RenameDrawer orgId={renameTarget.organizationId} name={renameTarget.name} isAdmin csrfToken={csrfToken} onClose={() => setRenaming(null)} />
       )}
       {removing && <RemoveCustomerDialog customer={removing} csrfToken={csrfToken} keys={keys} open onOpenChange={(o) => !o && setRemoving(null)} />}
 

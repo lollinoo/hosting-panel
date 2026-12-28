@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminUserDto } from "@hosting-panel/contracts";
+import { ChangeComparison } from "./change-comparison";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
@@ -27,8 +28,10 @@ export function DetailsForm({ csrfToken, name, isAdmin, user, orgId }: Details) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const id = useId();
+  const [confirming, setConfirming] = useState("");
   const max = isAdmin && !orgId ? 200 : 120;
-  const label = orgId ? (isAdmin ? m.admin.users.details.orgName : t.company) : t.name;
+  const label = orgId ? m.admin.users.details.orgName : t.name;
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -36,8 +39,12 @@ export function DetailsForm({ csrfToken, name, isAdmin, user, orgId }: Details) 
     const value = String(form.get("name") ?? "").trim();
     setSaved(false);
     if (!value) return setError(format(t.invalidName, { max }));
+    if ((orgId || user?.role === "customer") && value !== name && confirming !== value) {
+      setError("");
+      return setConfirming(value);
+    }
     const path = orgId
-      ? `${isAdmin ? "/api/admin/organizations" : "/api/bff/orgs"}/${encodeURIComponent(orgId)}/name`
+      ? `/api/admin/organizations/${encodeURIComponent(orgId)}/name`
       : user ? `/api/admin/users/${encodeURIComponent(user.id)}/profile` : "/api/account/profile";
     setBusy(true);
     setError("");
@@ -50,8 +57,10 @@ export function DetailsForm({ csrfToken, name, isAdmin, user, orgId }: Details) 
       if (!res.ok) {
         const data = await res.json().catch(() => null);
         const code = refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason);
+        if (orgId && code === "ORGANIZATION_SUSPENDED") return setError(m.account.requests.suspendedRename);
         return setError(code === "VALIDATION_ERROR" ? format(t.invalidName, { max }) : errorMessage(m, code));
       }
+      setConfirming("");
       setSaved(true);
       router.refresh();
     } catch {
@@ -62,10 +71,10 @@ export function DetailsForm({ csrfToken, name, isAdmin, user, orgId }: Details) 
   }
 
   return (
-    <form className="space-y-4" onSubmit={submit} onChange={() => { setSaved(false); setError(""); }}>
+    <form className="space-y-4" onSubmit={submit} onChange={() => { setConfirming(""); setSaved(false); setError(""); }}>
       <div className="space-y-1.5">
-        <Label htmlFor="details-name">{label}</Label>
-        <Input id="details-name" name="name" defaultValue={name} maxLength={max} autoComplete="off" disabled={busy} required />
+        <Label htmlFor={id}>{label}</Label>
+        <Input id={id} name="name" defaultValue={name} maxLength={max} autoComplete="off" disabled={busy} required />
       </div>
       {user && (
         <div className="space-y-1.5">
@@ -76,10 +85,17 @@ export function DetailsForm({ csrfToken, name, isAdmin, user, orgId }: Details) 
           </NativeSelect>
         </div>
       )}
+      {confirming && (
+        <div role="status" className="space-y-2">
+          <p className="text-body">{orgId ? m.account.requests.company : m.account.requests.shared}</p>
+          <ChangeComparison previousValue={name} value={confirming} />
+        </div>
+      )}
       {error && <p role="alert" className="text-caption text-down">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {saved && <p role="status" className="text-body text-ok">{t.saved}</p>}
-        <Button type="submit" disabled={busy}>{m.common.save}</Button>
+        {confirming && <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirming("")}>{m.common.cancel}</Button>}
+        <Button type="submit" disabled={busy}>{confirming ? m.account.requests.confirmChange : m.common.save}</Button>
       </div>
     </form>
   );
@@ -89,7 +105,7 @@ export function RenameDrawer({ onClose, ...props }: Omit<Details, "user"> & { or
   const m = useMessages();
   const t = m.account.details;
   return (
-    <Drawer open onOpenChange={(open) => !open && onClose()} title={props.isAdmin ? m.admin.users.details.rename : t.rename} description={t.renameHint}>
+    <Drawer open onOpenChange={(open) => !open && onClose()} title={m.admin.users.details.rename} description={t.renameHint}>
       <DetailsForm {...props} />
     </Drawer>
   );

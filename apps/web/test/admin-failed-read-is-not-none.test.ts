@@ -162,6 +162,30 @@ describe("the user list", () => {
     expect(out).not.toContain(en.shell.loadErrorTitle);
   });
 
+  it("keeps the review queue, history and unverified mailboxes separate", async () => {
+    const row = { id: "request-1", userName: "Anna", field: "name", status: "pending", createdAt: "2026-01-01T10:00:00Z" };
+    route({ "v1/admin/change-requests": ok([
+      row,
+      { ...row, id: "request-2", userName: "Closed", status: "approved" },
+      { ...row, id: "request-3", userName: "Unverified", status: "verifying" },
+    ]) });
+    const read = async (tab: string) => html(await AdminUsersPage({ searchParams: Promise.resolve({ tab }) }));
+    const queue = await read("requests");
+    expect(queue).toContain("Requests (1)");
+    expect(queue).toContain("Anna");
+    expect(queue).not.toContain("Closed");
+    expect(queue).not.toContain("Unverified");
+    const history = await read("history");
+    expect(history).toContain("Requests (1)");
+    expect(history).toContain("Closed");
+    expect(history).not.toContain("Anna");
+    expect(history).not.toContain("Unverified");
+    route({ "v1/admin/change-requests": failure(503) });
+    const failurePage = await read("requests");
+    expect(failurePage).toContain(en.account.requests.unavailable);
+    expect(failurePage).not.toContain(en.account.requests.queueEmpty);
+  });
+
   it("speaks Italian", async () => {
     mockLocale.current = "it";
     route({ "v1/admin/users": failure(502) });

@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/server-session";
-import { fetchServerAdminAppStacks, fetchServerMe } from "@/lib/server-api";
+import { fetchPendingChangeCount, fetchServerAdminAppStacks, fetchServerMe } from "@/lib/server-api";
 import { getServerAddress } from "@/lib/server-address";
 import { AdminBreadcrumb, AdminSwitcher } from "@/components/layout/admin-shell";
 import { AdminSearchProvider } from "@/components/layout/admin-search";
@@ -19,7 +19,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session.user.isServerAdmin) redirect("/");
   if (session.user.mustChangePassword) redirect("/account/change-password");
   // A revoked/expired API session redirects to login instead of rendering empty tables.
-  const [me, address] = await Promise.all([fetchServerMe(), getServerAddress()]);
+  const [me, address, pendingChanges] = await Promise.all([fetchServerMe(), getServerAddress(), fetchPendingChangeCount()]);
   const applicationTemplatesAvailable = me?.platformCapabilities?.applicationTemplatesAvailable === true;
   const stacksOn = me?.platformCapabilities?.applicationStacksAvailable === true;
   // The applications of every customer, for the search. Started here but not awaited: nothing waits for it until the
@@ -37,7 +37,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
             search={<SearchTrigger />}
             footer={<SidebarFooter who="admin" name={me?.user?.name ?? session.user.name} email={session.user.email} csrfToken={session.csrfToken} />}
           >
-            <SidebarNav applicationTemplatesAvailable={applicationTemplatesAvailable} />
+            <SidebarNav applicationTemplatesAvailable={applicationTemplatesAvailable} pendingChanges={pendingChanges} />
           </Sidebar>
         }
         breadcrumb={<AdminBreadcrumb applicationTemplatesAvailable={applicationTemplatesAvailable} />}

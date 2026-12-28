@@ -784,7 +784,7 @@ export const MailRelayStatusReportWireSchema = z.object({
 });
 export type MailRelayStatusReport = z.infer<typeof MailRelayStatusReportWireSchema>;
 
-export const PANEL_MAIL_KINDS = ["password_reset", "notification", ...EMAIL_CHANGE_MAIL_KINDS] as const;
+export const PANEL_MAIL_KINDS = ["password_reset", "notification", ...EMAIL_CHANGE_MAIL_KINDS, "account_notice"] as const;
 // Printable ASCII only: no space, CR or LF can reach the mail body.
 const PanelMailLinkSchema = z
   .string()
@@ -818,6 +818,15 @@ export const PasswordResetMailIpcRequestSchema = z
 export const EmailChangeMailIpcRequestSchema = z
   .object({ kind: z.enum(EMAIL_CHANGE_MAIL_KINDS), ...panelMailEnvelope, link: PanelMailLinkSchema })
   .strict();
+const AccountNoticeSchema = z.enum(["review", "account", "organization", "emailChanged"]);
+export function accountNoticePath(notice: z.infer<typeof AccountNoticeSchema>) {
+  return notice === "review" ? "/admin/users?tab=requests" : "/account";
+}
+/** Only the signed-in panel can show request details. */
+const AccountNoticeMailIpcRequestSchema = z
+  .object({ kind: z.literal("account_notice"), ...panelMailEnvelope, notice: AccountNoticeSchema, link: PanelMailLinkSchema })
+  .strict()
+  .refine((m) => URL.canParse(m.link) && m.link === new URL(m.link).origin + accountNoticePath(m.notice));
 /** A notification (ADR-0040) carries events, never text: the executor writes the words from them. */
 export const NotificationMailIpcRequestSchema = z
   .object({
@@ -835,11 +844,13 @@ export const PanelMailIpcRequestSchema = z.discriminatedUnion("kind", [
   PasswordResetMailIpcRequestSchema,
   NotificationMailIpcRequestSchema,
   EmailChangeMailIpcRequestSchema,
+  AccountNoticeMailIpcRequestSchema,
 ]);
 export const PanelMailIpcResponseSchema = z.object({ outcome: z.enum(["queued", "failed"]) });
 export type PanelMailRequest = z.infer<typeof PanelMailIpcRequestSchema>;
 export type PasswordResetMailRequest = z.infer<typeof PasswordResetMailIpcRequestSchema>;
 export type EmailChangeMailRequest = z.infer<typeof EmailChangeMailIpcRequestSchema>;
+export type AccountNoticeMailRequest = z.infer<typeof AccountNoticeMailIpcRequestSchema>;
 export type NotificationMailRequest = z.infer<typeof NotificationMailIpcRequestSchema>;
 export type PanelMailResult = z.infer<typeof PanelMailIpcResponseSchema>;
 

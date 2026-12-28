@@ -580,11 +580,166 @@ paths:
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/me/change-requests:
+    get:
+      tags: [Account]
+      operationId: listMyChangeRequests
+      summary: Read the signed-in customer's requests and history
+      description: Includes unverified email requests. Reassigning an account does not transfer its history.
+      responses:
+        "200":
+          $ref: "#/components/responses/ChangeRequestList"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Account]
+      operationId: submitChangeRequest
+      summary: Request a change to your full name, sign-in email or an active organization you own
+      description: >-
+        Submit one field with a reason and a fresh authenticator code, or the current password if 2FA is off.
+        Personal changes apply across memberships. Only one request per personal field or organization can be open.
+        Email requests require the new mailbox with 2FA, or both mailboxes without it. Links expire after 30 minutes.
+        The seven-day review period starts at submission for names and after mailbox verification for email.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [field, value, reason]
+              properties:
+                field: { type: string, enum: [name, email, organization] }
+                value: { type: string, minLength: 1 }
+                organizationId: { type: string, minLength: 1, maxLength: 128 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+                code: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
+                password: { type: string, minLength: 1, maxLength: 1024, writeOnly: true }
+              oneOf:
+                - required: [code]
+                - required: [password]
+              allOf:
+                - if:
+                    properties: { field: { const: organization } }
+                  then:
+                    required: [organizationId]
+                  else:
+                    not: { required: [organizationId] }
+                - if:
+                    properties: { field: { const: email } }
+                  then:
+                    properties: { value: { format: email, maxLength: 254 } }
+                  else:
+                    properties: { value: { maxLength: 120 } }
+      responses:
+        "204":
+          description: Submitted for review or awaiting mailbox verification. The existing value remains in use.
+        "409":
+          description: An open request already exists for that field and subject.
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: Email verification could not be sent.
+          $ref: "#/components/responses/ErrorResponse"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/me/change-requests/{id}/cancel:
+    post:
+      tags: [Account]
+      operationId: cancelChangeRequest
+      summary: Withdraw your own verifying or pending request
+      parameters:
+        - $ref: "#/components/parameters/ChangeRequestIdParam"
+      responses:
+        "204":
+          description: Request withdrawn and any verification links invalidated
+        "404":
+          description: No such request in your account
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Request already closed
+          $ref: "#/components/responses/ErrorResponse"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/change-requests:
+    get:
+      tags: [Account]
+      operationId: listAdminChangeRequests
+      summary: List customer requests and direct corrections as a server administrator
+      description: Excludes email changes still awaiting mailbox verification.
+      responses:
+        "200":
+          $ref: "#/components/responses/ChangeRequestList"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/change-requests/count:
+    get:
+      tags: [Account]
+      operationId: countPendingChangeRequests
+      summary: Count requests awaiting a server administrator's decision
+      responses:
+        "200":
+          description: Only pending requests within the review period count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [count]
+                    properties:
+                      count: { type: integer, minimum: 0 }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/change-requests/{id}/decision:
+    post:
+      tags: [Account]
+      operationId: decideChangeRequest
+      summary: Approve or reject a pending request as a server administrator
+      description: >-
+        Approval rechecks the applicant's permissions and the current value.
+        Email approval requires a fresh administrator code and revokes existing sessions and password reset links.
+        Every rejection requires a reason visible to the applicant.
+      parameters:
+        - $ref: "#/components/parameters/ChangeRequestIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [decision]
+                  properties:
+                    decision: { const: approve }
+                    code: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
+                - type: object
+                  additionalProperties: false
+                  required: [decision, reason]
+                  properties:
+                    decision: { const: reject }
+                    reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "204":
+          description: Decision recorded. Approved changes take effect immediately.
+        "409":
+          description: The request is stale, closed or awaiting verification.
+          $ref: "#/components/responses/ErrorResponse"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/me/profile:
     patch:
       tags: [Account]
       operationId: updateMyProfile
-      summary: Edit your display name and optionally your language
+      summary: Edit your own administrator name and optionally your language
+      description: Customers use POST /v1/me/change-requests for their name and PATCH /v1/me/locale for their language.
       requestBody:
         required: true
         content:
@@ -594,7 +749,7 @@ paths:
               additionalProperties: false
               required: [name]
               properties:
-                name: { type: string, minLength: 1, maxLength: 200, description: Up to 120 characters for customers }
+                name: { type: string, minLength: 1, maxLength: 200 }
                 locale: { type: string, enum: [it, en] }
       responses:
         "204":
@@ -653,7 +808,8 @@ paths:
     patch:
       tags: [Account]
       operationId: renameOwnOrganization
-      summary: Rename an active organization as a customer owner
+      summary: Rename an active organization with administrator access
+      description: Customer owners receive 403 and must submit a request to POST /v1/me/change-requests.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
       requestBody:
@@ -676,7 +832,8 @@ paths:
     get:
       tags: [Account]
       operationId: readPendingEmailChange
-      summary: Read the pending request for the signed-in user
+      summary: Read outstanding mailbox verification steps or a proposal for a server administrator
+      description: Use this verification ID for resend. After customer verification, follow the review in GET /v1/me/change-requests.
       responses:
         "200":
           description: Outstanding steps or null when no request is live
@@ -703,7 +860,8 @@ paths:
     post:
       tags: [Account]
       operationId: requestEmailChange
-      summary: Verify a fresh TOTP code and the new mailbox, or the password and both mailboxes
+      summary: Request a change to your own administrator email
+      description: Customers receive 403 and must use POST /v1/me/change-requests.
       requestBody:
         required: true
         content:
@@ -832,7 +990,10 @@ paths:
                 token: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', writeOnly: true }
       responses:
         "200":
-          description: When completed is true the address changed and all sessions and reset links were revoked. Otherwise the other mailbox still needs confirmation.
+          description: >-
+            A completed administrator change revokes sessions and reset links. When completed is false,
+            awaitingReview indicates that a customer has finished verification and is waiting for approval.
+            Otherwise the other mailbox still needs confirmation.
           content:
             application/json:
               schema:
@@ -844,6 +1005,7 @@ paths:
                     required: [completed]
                     properties:
                       completed: { type: boolean }
+                      awaitingReview: { const: true }
         default:
           $ref: "#/components/responses/ErrorResponse"
 
@@ -15483,6 +15645,11 @@ components:
       description: The key of a task the template version of the installed revision declares
       schema:
         type: string
+    ChangeRequestIdParam:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
     UserIdParam:
       in: path
       name: userId
@@ -15557,6 +15724,18 @@ components:
         default: 50
 
   responses:
+    ChangeRequestList:
+      description: Requests and history visible to the caller
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ChangeRequestDto"
     ErrorResponse:
       description: Standard normalized RFC-style error envelope
       headers:
@@ -15703,6 +15882,29 @@ components:
           type: string
           format: date-time
 
+    ChangeRequestDto:
+      type: object
+      description: Values and reasons are cleared 90 days after closing. The outcome and timestamps remain available.
+      required: [id, field, status, userId, userName, organizationId, organizationName, previousValue, value, reason, rejectionReason, createdAt, verifiedAt, expiresAt, closedAt, reviewerId, reviewerName]
+      properties:
+        id: { type: string, format: uuid }
+        field: { type: string, enum: [name, email, organization] }
+        status: { type: string, enum: [verifying, pending, approved, rejected, cancelled, expired, superseded, direct] }
+        userId: { type: string }
+        userName: { type: [string, "null"] }
+        organizationId: { type: [string, "null"] }
+        organizationName: { type: [string, "null"] }
+        previousValue: { type: [string, "null"] }
+        value: { type: [string, "null"] }
+        reason: { type: [string, "null"] }
+        rejectionReason: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        verifiedAt: { type: [string, "null"], format: date-time }
+        expiresAt: { type: [string, "null"], format: date-time }
+        closedAt: { type: [string, "null"], format: date-time }
+        reviewerId: { type: [string, "null"] }
+        reviewerName: { type: [string, "null"] }
+
     AdminUserDto:
       type: object
       required: [id, email, name, locale, role, status, totpEnabled, mustChangePassword, lockedUntil, createdAt]
@@ -15740,6 +15942,16 @@ components:
           description: >-
             Only in the answer of the list. The customer the person belongs to now; null for a server administrator and
             for a person whose customer was removed.
+        organizations:
+          type: array
+          description: Associated customer organizations in the users list. Only active organizations can be renamed.
+          items:
+            type: object
+            required: [organizationId, organizationName, active]
+            properties:
+              organizationId: { type: string }
+              organizationName: { type: string }
+              active: { type: boolean }
         memberships:
           type: array
           description: Customer memberships available for selection in the users list.

@@ -255,6 +255,26 @@ export function UsersTable({
                 <DetailsForm name={editing.name} user={editing} isAdmin={editing.role === "server_admin"} csrfToken={csrfToken} />
               </div>
             </Panel>
+            {!!editing.organizations?.length && (
+              <Panel title={m.account.requests.organizations}>
+                <ul className="divide-y divide-border-soft">
+                  {editing.organizations.map((org) => (
+                    <li key={org.organizationId} className="space-y-3 p-5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="wrap-anywhere font-semibold">{org.organizationName}</span>
+                        {editing.organizations?.some((other) => other.organizationId !== org.organizationId && other.organizationName === org.organizationName) &&
+                          <span className="wrap-anywhere text-caption text-muted">{org.organizationId}</span>}
+                        {!org.active && <Badge variant="idle">{m.account.requests.suspended}</Badge>}
+                      </div>
+                      {org.active && (
+                        <DetailsForm key={org.organizationName} orgId={org.organizationId} name={org.organizationName}
+                          isAdmin csrfToken={csrfToken} />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
+            )}
             <Panel title={m.account.details.change}>
               <div className="p-5">
                 <EmailChange user={editing} csrfToken={csrfToken} />

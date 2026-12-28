@@ -127,6 +127,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { STEP_KEY_ORDER } from "./hosts.controller.js";
+import { MailRelayService } from "../mail/mail-relay.service.js";
 import { renameOrganization } from "./user-profile.js";
 
 const SERVICE_OPERATION_STEPS = [
@@ -302,6 +303,7 @@ function mapOperationToDto(
 export class OrganizationsController {
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
+    @Inject(MailRelayService) private readonly mail: MailRelayService,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly dockerExecutor: DockerExecutorPort,
     @Inject(HOST_AGENT_TOKEN) private readonly hostAgent: HostAgentPort,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
@@ -366,7 +368,7 @@ export class OrganizationsController {
       targetId: orgId,
       refuseSupportVisit: true,
     });
-    await renameOrganization(this.dbClient.db, this.authzService, auth, req, orgId, raw);
+    if (await renameOrganization(this.dbClient.db, this.authzService, auth, req, orgId, raw)) void this.mail.notifyOwners(orgId);
   }
 
   @Get()

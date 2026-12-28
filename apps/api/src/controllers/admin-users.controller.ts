@@ -19,6 +19,7 @@ import {
   allocateHostTransactional,
   and,
   asc,
+  changeRequests,
   eq,
   hosts,
   hostingAdminScopes,
@@ -48,6 +49,7 @@ import { ControlPlaneError, requireIdempotencyKey } from "../common/control-plan
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { BrandingDomainsService } from "../branding/branding-domains.js";
 import { removeCustomerTransactional } from "./customer-removal.js";
+import { MailRelayService } from "../mail/mail-relay.service.js";
 import { renameOrganization, updateUserProfile } from "./user-profile.js";
 
 const CUSTOMER_OWNER_ROLE_ID = "role_customer_owner";
@@ -107,6 +109,8 @@ async function resetReusedAccount(
   fields: { name: string; passwordHash: string },
 ): Promise<void> {
   const now = new Date();
+  // Reusing a user id must not transfer the former customer's private history.
+  await tx.update(changeRequests).set({ detached: true }).where(eq(changeRequests.userId, id));
   await tx
     .update(users)
     .set({
@@ -134,6 +138,7 @@ async function resetReusedAccount(
 export class AdminUsersController {
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
+    @Inject(MailRelayService) private readonly mail: MailRelayService,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Inject(OidcService) private readonly oidc: OidcService,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
@@ -164,10 +169,14 @@ export class AdminUsersController {
       .orderBy(asc(memberships.createdAt));
     const customerOf = new Map<string, string>();
     const operators = new Set((await this.dbClient.db.select({ id: hostingAdminScopes.userId }).from(hostingAdminScopes)).map((r) => r.id));
+    const associated = new Map<string, NonNullable<AdminUserDto["organizations"]>>();
     const choices = new Map<string, NonNullable<AdminUserDto["memberships"]>>();
     for (const m of held) {
       if (m.organizationId === PLATFORM_OPS_ORG_ID) continue;
       if (!customerOf.has(m.userId)) customerOf.set(m.userId, m.organizationId);
+      const accounts = associated.get(m.userId) ?? [];
+      accounts.push({ organizationId: m.organizationId, organizationName: m.organizationName, active: m.organizationStatus === "active" });
+      associated.set(m.userId, accounts);
       if (operators.has(m.userId) || m.membershipStatus !== "active" || m.organizationStatus === "archived") continue;
       const list = choices.get(m.userId) ?? [];
       list.push({ organizationId: m.organizationId, organizationName: m.organizationName });
@@ -177,6 +186,7 @@ export class AdminUsersController {
       data: rows.map((u) => u.platformRole === "infrastructure_admin" ? toDto(u, null) : {
         ...toDto(u, customerOf.get(u.id) ?? null),
         memberships: choices.get(u.id) ?? [],
+        organizations: associated.get(u.id) ?? [],
       }),
     };
   }
@@ -308,7 +318,7 @@ export class AdminUsersController {
     @Body() raw: unknown,
   ): Promise<void> {
     const auth = await requireServerAdmin(this.authz, req, orgId, "organization");
-    await renameOrganization(this.dbClient.db, this.authz, auth, req, orgId, raw);
+    if (await renameOrganization(this.dbClient.db, this.authz, auth, req, orgId, raw)) void this.mail.notifyOwners(orgId);
   }
 
   @Patch("organizations/:orgId/site-limit")
@@ -496,7 +506,7 @@ export class AdminUsersController {
     @Body() raw: unknown,
   ): Promise<void> {
     const auth = await this.#guard(req, userId);
-    await updateUserProfile(this.dbClient.db, this.authz, auth, req, raw, userId);
+    if (await updateUserProfile(this.dbClient.db, this.authz, auth, req, raw, userId)) void this.mail.notifyAccount(userId);
   }
 
   @Patch("users/:userId")

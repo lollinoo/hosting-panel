@@ -2321,6 +2321,11 @@ describe("mail relay IPC", () => {
     const change = { ...req, kind: "email_confirmation" as const, link: "https://panel.example.test/confirm-email#token" };
     expect(await client.sendPanelMail(change)).toEqual({ outcome: "queued" });
     expect(simulator.emailChangeMails).toEqual([change]);
+    const notice = {
+      ...req, kind: "account_notice" as const, notice: "review" as const, link: "https://panel.example.test/admin/users?tab=requests",
+    };
+    expect(await client.sendPanelMail(notice)).toEqual({ outcome: "queued" });
+    expect(simulator.accountNotices).toEqual([notice]);
     expect(simulator.panelMails).toEqual([req, req]);
     const res = await raw("/v1/mail-relay/panel", { ...req, link: "http://panel.example.test/reset-password#x" });
     expect(res.status).toBe(400);

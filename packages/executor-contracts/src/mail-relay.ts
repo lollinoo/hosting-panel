@@ -1,4 +1,5 @@
 export type {
+  AccountNoticeMailRequest,
   EmailChangeMailRequest,
   MailFailureDto,
   MailRelayApplyRequest,

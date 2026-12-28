@@ -8,6 +8,7 @@ import {
   and,
   appStackVolumes,
   appStacks,
+  changeRequests,
   customerBranding,
   customerBrandingDomains,
   encryptedSecrets,
@@ -131,8 +132,6 @@ export async function removeCustomerTransactional(
   await tx
     .delete(appStacks)
     .where(and(eq(appStacks.organizationId, orgId), keptStackIds.length === 0 ? undefined : not(inArray(appStacks.id, keptStackIds))));
-  // The roles of a membership go with it (foreign key).
-  await tx.delete(memberships).where(eq(memberships.organizationId, orgId));
   // The one-customer slot of the server: a new customer can be allocated again (a released slot does not hold it).
   await tx
     .delete(hostAllocations)
@@ -158,6 +157,8 @@ export async function removeCustomerTransactional(
             .orderBy(users.id)
             .for("no key update")
         ).map((u) => u.id);
+  // Lock users before cascading role deletes can close their pending requests.
+  await tx.delete(memberships).where(eq(memberships.organizationId, orgId));
   const now = new Date();
   let disabledUserIds: string[] = [];
   if (people.length > 0) {
@@ -171,6 +172,8 @@ export async function removeCustomerTransactional(
     disabledUserIds = people.filter((id) => !stays.has(id));
     if (disabledUserIds.length > 0) {
       await tx.update(users).set({ userStatus: "disabled", updatedAt: now }).where(inArray(users.id, disabledUserIds));
+      // A later invitation may reuse the account without going through customer creation.
+      await tx.update(changeRequests).set({ detached: true }).where(inArray(changeRequests.userId, disabledUserIds));
     }
     await tx
       .update(userSessions)

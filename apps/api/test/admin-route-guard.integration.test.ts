@@ -266,6 +266,9 @@ describe("every administrator route refuses a customer before it does anything",
       ["GET", "/v1/admin/impersonation"],
       ["POST", "/v1/admin/impersonation"],
       ["DELETE", "/v1/admin/impersonation/:id"],
+      ["GET", "/v1/admin/change-requests"],
+      ["GET", "/v1/admin/change-requests/count"],
+      ["POST", "/v1/admin/change-requests/:id/decision"],
       ["GET", "/v1/admin/tls-certificates"],
       ["GET", "/v1/admin/tls-certificates/alerts"],
       ["DELETE", "/v1/admin/tls-certificates/:certificateId"],
@@ -507,6 +510,9 @@ describe("every administrator route refuses a customer before it does anything",
       if (INTERNAL_IPC_ROUTES.includes(key)) return ["401:UNAUTHENTICATED"];
       if (OPEN_ROUTES.includes(key)) return [BAD];
       if (who === "anonymous") return ["401:UNAUTHENTICATED"];
+      if (key === "PATCH /v1/me/profile" || key === "POST /v1/me/email-change") {
+        return who === "admin" ? [BAD] : [DENIED];
+      }
       if (isGuardedPath(r.path) || key === "POST /v1/cloud-backups/apps" || key === "POST /v1/cloud-backups/approvals") {
         return who === "admin" ? [BAD] : [DENIED];
       }

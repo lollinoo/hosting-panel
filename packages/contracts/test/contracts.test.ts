@@ -1197,8 +1197,17 @@ describe("@hosting-panel/contracts — Panel mail IPC", () => {
   };
 
   it("accepts a reset link of 43 url-safe characters", () => {
-    expect(PANEL_MAIL_KINDS).toEqual(["password_reset", "notification", "email_confirmation", "email_approval", "email_changed"]);
+    expect(PANEL_MAIL_KINDS).toEqual(["password_reset", "notification", "email_confirmation", "email_approval", "email_changed", "account_notice"]);
     expect(PanelMailIpcRequestSchema.parse(valid)).toEqual(valid);
+  });
+
+  it("limits account notices to the matching signed-in page without private details", () => {
+    const mail = { ...valid, kind: "account_notice", notice: "account", link: "https://panel.example.test/account" };
+    expect(PanelMailIpcRequestSchema.parse(mail)).toEqual(mail);
+    for (const patch of [
+      { notice: "review" }, { notice: "unknown" }, { reason: "private" }, { value: "private" },
+      { link: mail.link + "?email=user@example.test" }, { link: valid.link }, { link: "https://!" },
+    ]) expect(PanelMailIpcRequestSchema.safeParse({ ...mail, ...patch }).success).toBe(false);
   });
 
   it.each(["email_confirmation", "email_approval", "email_changed"])("accepts only closed %s messages with an HTTPS link", (kind) => {

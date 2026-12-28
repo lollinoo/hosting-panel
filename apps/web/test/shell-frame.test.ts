@@ -663,7 +663,14 @@ describe("the admin layout", () => {
     expect(h).toContain('<a href="#main"');
     inOrder(h, ["<aside", '<nav aria-label="Administration"', "<header", '<nav aria-label="Breadcrumb"', "<main", "PAGE"]);
     expect(h.indexOf('<nav aria-label="Administration"')).toBeLessThan(h.indexOf(en.shell.roleAdmin));
-    expect(paths()).toEqual(["v1/me"]);
+    expect(paths()).toEqual(["v1/me", "v1/admin/change-requests/count"]);
+  });
+
+  it("adds the pending customer request count only to the Users link", async () => {
+    fetchUpstream.mockImplementation(async (path: string) => ok(path === "v1/me" ? me() : { count: 3 }));
+    const h = html(en, await AdminLayout({ children: p("PAGE") }));
+    expect(h).toContain("Users (3)");
+    expect(h.split("(3)")).toHaveLength(2);
   });
 
   it("puts the alert line and then the page inside the one main", async () => {

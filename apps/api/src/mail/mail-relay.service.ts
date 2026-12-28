@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+  accountNoticePath,
   mailSenderAddress,
   PLATFORM_OPS_ORG_ID,
+  type AccountNoticeMailRequest,
   type BrandingTestEmailInput,
   type MailRelaySettingsDto,
   type MailRelaySettingsInput,
@@ -10,7 +12,7 @@ import {
   type PanelMailBranding,
 } from "@hosting-panel/contracts";
 import {
-  and, appendAuditEvent, eq, isNull, memberships, not, organizations,
+  and, appendAuditEvent, eq, isNull, membershipRoles, memberships, not, organizations, sql, users,
   deleteMailRelaySettings,
   getMailRelaySettings,
   getMailRelaySettingsPublic,
@@ -42,6 +44,7 @@ const STATUS_WINDOW_MS = 24 * 3600_000;
 const UNAVAILABLE_CODES: ReadonlySet<unknown> = new Set(["MAIL_RELAY_UNAVAILABLE", "DOCKER_ENGINE_UNAVAILABLE", "NOT_SUPPORTED"]);
 
 type PublicRow = Awaited<ReturnType<typeof getMailRelaySettingsPublic>>;
+const mailbox = { to: users.email, locale: users.locale };
 
 const fingerprint = (row: PublicRow): string =>
   row === null
@@ -64,6 +67,7 @@ export class MailRelayService {
   /** In memory on purpose: a restarted API applies once at boot, which also repairs a lost relay. */
   #appliedFingerprint: string | null = null;
   #serial: Promise<unknown> = Promise.resolve();
+  #notices = Promise.resolve();
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
   #ticks = 0;
@@ -219,6 +223,62 @@ export class MailRelayService {
     return (await this.#panelSender()) !== null;
   }
 
+  public notifyReviewers(): Promise<void> {
+    return this.#notify("review", () => this.dbClient.db.select(mailbox).from(users).where(and(
+      eq(users.platformRole, "infrastructure_admin"), eq(users.userStatus, "active"),
+    )));
+  }
+
+  public notifyOwners(organizationId: string): Promise<void> {
+    return this.#notify("organization", () => this.dbClient.db.selectDistinct(mailbox).from(users)
+      .innerJoin(memberships, eq(memberships.userId, users.id))
+      .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
+      .innerJoin(membershipRoles, eq(membershipRoles.membershipId, memberships.id))
+      .where(and(
+        eq(organizations.id, organizationId), not(eq(organizations.id, PLATFORM_OPS_ORG_ID)),
+        eq(organizations.status, "active"), isNull(organizations.deletedAt),
+        eq(users.userStatus, "active"), eq(memberships.status, "active"),
+        eq(membershipRoles.roleId, "role_customer_owner"), eq(membershipRoles.scopeType, "organization"),
+      )), organizationId);
+  }
+
+  public notifyAccount(userId: string, previousEmail?: string): Promise<void> {
+    const notice = previousEmail ? "emailChanged" : "account";
+    return this.#notify(notice, () => this.dbClient.db.select(mailbox).from(users)
+      .innerJoin(memberships, eq(memberships.userId, users.id))
+      .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
+      .where(and(eq(users.id, userId), isNull(users.platformRole),
+        isNull(organizations.deletedAt), not(eq(organizations.id, PLATFORM_OPS_ORG_ID)))).limit(1), () => this.accountOrganization(userId).catch(() => null), previousEmail);
+  }
+
+  #notify(
+    notice: AccountNoticeMailRequest["notice"],
+    recipients: () => Promise<Pick<AccountNoticeMailRequest, "to" | "locale">[]>,
+    scope?: string | (() => Promise<string | null>),
+    previousEmail?: string,
+  ): Promise<void> {
+    // Keep best-effort delivery out of the committed request's response time.
+    this.#notices = this.#notices.then(async () => {
+      if (this.#stopped) return;
+      if (!(await this.panelMailReady())) return;
+      const orgId = typeof scope === "function" ? await scope() : scope;
+      const base = await this.panelUrl(notice === "organization" ? orgId : null);
+      if (!base) return;
+      const link = base + accountNoticePath(notice);
+      const branding = await this.#readBrandingSnapshot(orgId);
+      for (const { to, locale } of await recipients()) {
+        const mail = { kind: "account_notice" as const, notice, to, locale, link, branding };
+        await this.sendPanelMail(mail, orgId);
+        if (!previousEmail || previousEmail.toLowerCase() === to.toLowerCase()) continue;
+        // Another account may have claimed the old mailbox during the first delivery.
+        const [claimed] = await this.dbClient.db.select({ id: users.id }).from(users)
+          .where(sql`lower(${users.email}) = ${previousEmail.toLowerCase()}`).limit(1);
+        if (!claimed) await this.sendPanelMail({ ...mail, to: previousEmail }, orgId);
+      }
+    }).catch(() => undefined);
+    return this.#notices;
+  }
+
   /** Hands one panel mail to the relay; never throws and writes no audit row of its own. */
   public async sendPanelMail(req: PanelMailWithoutSender, orgId?: string | null): Promise<"queued" | "failed" | "not_sent"> {
     try {
@@ -333,9 +393,10 @@ export class MailRelayService {
     }
   }
 
-  /** Resolves when the running background tick, if any, has finished. */
+  /** Wait for background work, including account notices. */
   public async idle(): Promise<void> {
     await this.#running;
+    await this.#notices;
   }
 
   public async stop(): Promise<void> {
@@ -345,7 +406,7 @@ export class MailRelayService {
       this.#timer = null;
     }
     // Queued work skips once stopped, so this waits only for the call in flight.
-    await this.#running;
+    await this.idle();
     await this.#serial;
   }
 

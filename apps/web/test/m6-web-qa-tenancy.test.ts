@@ -508,7 +508,7 @@ describe("the admin layout keeps customers out before any application-template r
       items: [{ id: "app:stk_a1", label: "Notes", detail: "Customer A", href: "/admin/apps/stk_a1", group: "applications" }],
       failed: false,
     });
-    expect(paths()).toEqual(["v1/me", "v1/admin/app-stacks"]);
+    expect(paths()).toEqual(["v1/me", "v1/admin/change-requests/count", "v1/admin/app-stacks"]);
   });
 
   it("a server without application stacks reads none for the search, and the search is not marked as failed", async () => {
@@ -517,7 +517,7 @@ describe("the admin layout keeps customers out before any application-template r
     const tree = await AdminLayout({ children: child });
     const provider = find(tree, (e) => "appStacks" in e.props);
     expect(await (provider!.props.appStacks as Promise<unknown>)).toEqual({ items: [], failed: false });
-    expect(paths()).toEqual(["v1/me"]);
+    expect(paths()).toEqual(["v1/me", "v1/admin/change-requests/count"]);
   });
 
   it("a failed read of the applications is a failed search record, not a failed page", async () => {
