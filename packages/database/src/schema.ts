@@ -45,6 +45,7 @@ import type {
   BackupProblem,
   BackupStatus,
   BackupTargetKind,
+  ChangeRequestDto,
   CertChallenge,
   CertProblem,
   CertStatus,
@@ -322,7 +323,26 @@ export const customerImpersonations = pgTable("customer_impersonations", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+export const changeRequests = pgTable("change_requests", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id),
+  organizationId: text("organization_id").references(() => organizations.id),
+  field: text("field").$type<ChangeRequestDto["field"]>().notNull(),
+  status: text("status").$type<ChangeRequestDto["status"]>().notNull(),
+  previousValue: text("previous_value"),
+  value: text("value"),
+  reason: text("reason"),
+  rejectionReason: text("rejection_reason"),
+  reviewerId: text("reviewer_id").references(() => users.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+  detached: boolean("detached").notNull().default(false),
+});
+
 export const emailChanges = pgTable("email_changes", {
+  requestId: text("request_id").references(() => changeRequests.id),
   userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
   id: text("id").notNull().unique(),
   email: text("email").notNull(),

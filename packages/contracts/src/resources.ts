@@ -1181,6 +1181,7 @@ export const AdminUserDtoSchema = z.object({
   lockedUntil: IsoDateTimeSchema.nullable(),
   createdAt: IsoDateTimeSchema,
   memberships: z.array(ImpersonationOrganizationSchema).optional(),
+  organizations: z.array(ImpersonationOrganizationSchema.extend({ active: z.boolean() })).optional(),
   // The customer the person belongs to now; null for a server administrator and for a person whose customer was removed.
   // Optional on the wire: an answer of an older release does not carry it.
   organizationId: EntityIdSchema.nullable().optional(),

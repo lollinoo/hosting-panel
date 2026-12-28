@@ -121,6 +121,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0066_owner_archives.sql",
       "0067_backup_key_coverage.sql",
       "0068_manual_dns_orders.sql",
+      "0069_change_requests.sql",
     ]);
     await seedPhase1Dataset(client.db);
   });
@@ -199,6 +200,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0066_owner_archives.sql",
       "0067_backup_key_coverage.sql",
       "0068_manual_dns_orders.sql",
+      "0069_change_requests.sql",
     ]);
 
     const firstTimestamps = firstRows.map((r) => r.appliedAt.getTime());
@@ -273,6 +275,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0066_owner_archives.sql",
       "0067_backup_key_coverage.sql",
       "0068_manual_dns_orders.sql",
+      "0069_change_requests.sql",
     ]);
 
     const secondRows = await client.db.select().from(schemaMigrations);
